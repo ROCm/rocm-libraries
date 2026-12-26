@@ -378,6 +378,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
+    "test_fp8_decode_3d_verify.py"
     # The shared fp8 KV sync-dequant loader both dense kernels call: the
     # host-side chunk deal and the emitted op mix of its loop. Host unit
     # and IR structure (TESTING.md 5.0.3 levels 1 and 2), no GPU, so it

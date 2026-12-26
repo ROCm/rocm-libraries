@@ -1,12 +1,17 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""CPU-only unit tests for gfx950 fp8 3D decode verification kernarg packing.
+"""CPU-only unit tests for gfx950 fp8 3D decode verification harness.
 
-Verifies that ``fp8_decode_3d_verify`` packs the trailing i32
-``RUNTIME_KERNARG_FIELDS`` (136 B for the segment kernel with
-``num_query_heads``, ``num_kv_heads``, ``sliding_window`` at offset 124;
-44 B for the reduce kernel with ``num_query_heads`` at offset 40) and poisons
-workspace/output buffers with NaN bytes before launch.
+Verifies:
+- ``_pack_3d_kernargs`` packs segment (136 B) and reduce (44 B) kernargs from
+  ``au.tiled_3d_signatures`` with trailing ``RUNTIME_KERNARG_FIELDS`` at
+  offsets 124 and 40.
+- ``_check_numeric_output`` rejects all-zero outputs (even when ``max|ref| <= tol``),
+  NaN, and Inf, while accepting accurate non-zero outputs.
+- ``_poison_3d_buffers`` fills the output and split-KV fp32 workspace buffers
+  with ``0xFF`` (NaN) bytes via the runtime interface.
+- ``fp8_decode_nseg_sweep`` shares the same packing, poisoning, and output-check
+  helpers so both scripts stay in lockstep with the kernel ABI.
 
 No GPU needed:
 
@@ -15,30 +20,34 @@ No GPU needed:
 
 from __future__ import annotations
 
-from pathlib import Path
 import struct
 import unittest
 
+import numpy as np
+
+import benchmarks.gfx950.attention.decode.fp8_decode_nseg_sweep as sweep_mod
 import builders.gfx950.attention.decode.fp8_decode_3d_verify as verify_mod
 import kernels.common.attention_unified as au
+from rocke.runtime.packing import kernarg_slots
 
 
 def _signature_nbytes(signature: list[dict]) -> int:
-    total = 0
-    for arg in signature:
-        ty = arg["type"]
-        if ty.startswith("ptr<") or ty in ("i64", "u64", "f64"):
-            total += 8
-        elif ty in ("i32", "u32", "f32"):
-            total += 4
-        else:
-            raise AssertionError(f"unexpected kernarg type {ty!r}")
-    return total
+    slots = kernarg_slots(signature)
+    return 0 if not slots else slots[-1].offset + slots[-1].size
 
 
-class TestFp8Decode3DVerifyKernargs(unittest.TestCase):
+class _StubRuntime:
+    """Records memset calls for behavioral poisoning verification."""
+
+    def __init__(self) -> None:
+        self.memsets: list[tuple[int, int, int]] = []
+
+    def memset(self, ptr: int, value: int, nbytes: int) -> None:
+        self.memsets.append((ptr, value, nbytes))
+
+
+class TestFp8Decode3DVerify(unittest.TestCase):
     def test_pack_3d_kernargs_lengths_and_trailing_fields(self):
-        Spec3D, ReduceSpec, _, _, _ = au._tiled_3d_impl("gfx950")
         for sliding_window in (0, 128):
             with self.subTest(sliding_window=sliding_window):
                 problem = au.UnifiedAttentionProblem(
@@ -59,8 +68,7 @@ class TestFp8Decode3DVerifyKernargs(unittest.TestCase):
                     num_kv_blocks=132,
                 )
                 seg_packed, red_packed = verify_mod._pack_3d_kernargs(
-                    seg_spec_cls=Spec3D,
-                    red_spec_cls=ReduceSpec,
+                    arch="gfx950",
                     problem=problem,
                     od=0x1000,
                     segm_out_d=0x2000,
@@ -96,18 +104,61 @@ class TestFp8Decode3DVerifyKernargs(unittest.TestCase):
                 self.assertEqual(len(seg_packed), _signature_nbytes(seg_sig))
                 self.assertEqual(len(red_packed), _signature_nbytes(red_sig))
 
-    def test_verify_and_sweep_poison_buffers_with_nan_bytes(self):
-        library_root = Path(__file__).resolve().parents[1]
-        for rel in (
-            "builders/gfx950/attention/decode/fp8_decode_3d_verify.py",
-            "benchmarks/gfx950/attention/decode/fp8_decode_nseg_sweep.py",
-        ):
-            src = (library_root / rel).read_text(encoding="utf-8")
-            with self.subTest(file=rel):
-                self.assertIn("rt.memset(od, 0xFF", src)
-                self.assertIn("rt.memset(segm_out_d, 0xFF", src)
-                self.assertIn("rt.memset(segm_max_d, 0xFF", src)
-                self.assertIn("rt.memset(segm_exp_d, 0xFF", src)
+    def test_check_numeric_output_rejects_all_zero_nan_and_inf(self):
+        # Cohort references have max|ref| ~ 1.1e-2..2.4e-2, below tol=5e-2.
+        ref = np.full((1, 64, 64), 0.015, dtype=np.float32)
+        tol = 5e-2
+
+        zeros = np.zeros_like(ref)
+        ok, max_abs, has_nan = verify_mod._check_numeric_output(zeros, ref, tol)
+        self.assertFalse(ok)
+        self.assertFalse(has_nan)
+        self.assertLessEqual(max_abs, tol)
+
+        nans = np.full_like(ref, np.nan)
+        ok, _, has_nan = verify_mod._check_numeric_output(nans, ref, tol)
+        self.assertFalse(ok)
+        self.assertTrue(has_nan)
+
+        infs = np.full_like(ref, np.inf)
+        ok, _, has_nan = verify_mod._check_numeric_output(infs, ref, tol)
+        self.assertFalse(ok)
+        self.assertFalse(has_nan)
+
+        good = ref + np.float32(1e-4)
+        ok, max_abs, has_nan = verify_mod._check_numeric_output(good, ref, tol)
+        self.assertTrue(ok)
+        self.assertFalse(has_nan)
+        self.assertLessEqual(max_abs, tol)
+
+    def test_poison_3d_buffers_fills_output_and_workspace_with_nan_bytes(self):
+        rt = _StubRuntime()
+        verify_mod._poison_3d_buffers(
+            rt,
+            od=0x1000,
+            out_nbytes=8192,
+            segm_out_d=0x2000,
+            segm_max_d=0x3000,
+            segm_exp_d=0x4000,
+            segm_out_n=262144,
+            segm_ml_n=4096,
+        )
+        self.assertEqual(
+            rt.memsets,
+            [
+                (0x1000, 0xFF, 8192),
+                (0x2000, 0xFF, 4 * 262144),
+                (0x3000, 0xFF, 4 * 4096),
+                (0x4000, 0xFF, 4 * 4096),
+            ],
+        )
+        # Confirm 0xFF bytes decode as NaN in fp32 (and bf16 exponent=0xFF, mantissa!=0).
+        self.assertTrue(np.isnan(np.frombuffer(b"\xff" * 4, dtype=np.float32)[0]))
+
+    def test_nseg_sweep_shares_verify_helpers(self):
+        self.assertIs(sweep_mod._pack_3d_kernargs, verify_mod._pack_3d_kernargs)
+        self.assertIs(sweep_mod._poison_3d_buffers, verify_mod._poison_3d_buffers)
+        self.assertIs(sweep_mod._check_numeric_output, verify_mod._check_numeric_output)
 
 
 if __name__ == "__main__":

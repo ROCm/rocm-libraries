@@ -30,13 +30,13 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import struct
 
 import numpy as np
 
 from rocke.helpers import compile_kernel
 from kernels.common import attention_unified as au
 from rocke.runtime.hip_module import Runtime, get_device_arch
+from rocke.runtime.packing import pack_args
 
 # Soft import: bf16/fp8 host encodings need ml_dtypes (numpy has neither). Kept
 # soft so the arch self-skip below fires FIRST on non-gfx950 boxes -- the driver
@@ -87,8 +87,7 @@ def _ref_decode(q_f32, kc_f32, vc_f32, *, block_tables, seq_lens, scale, sinks_f
 
 def _pack_3d_kernargs(
     *,
-    seg_spec_cls,
-    red_spec_cls,
+    arch: str,
     problem,
     od,
     segm_out_d,
@@ -108,45 +107,79 @@ def _pack_3d_kernargs(
     v_scale,
     num_seqs,
     block_table_stride,
-):
-    """Pack segment and reduce kernarg structs including trailing RUNTIME_KERNARG_FIELDS."""
+) -> tuple[bytes, bytes]:
+    """Pack segment and reduce kernarg blobs from the canonical tiled 3D signatures."""
+    seg_sig, red_sig = au.tiled_3d_signatures(arch, "bf16", kv_dtype="fp8e4m3")
     rt_vals = au.runtime_kernarg_values(problem)
-    seg_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(seg_spec_cls))
-    red_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(red_spec_cls))
-
-    seg_packed = struct.pack(
-        "<" + "Q" * 12 + "f" * 4 + "i" * (3 + len(seg_rt_args)),
-        segm_out_d,
-        segm_max_d,
-        segm_exp_d,
-        qd,
-        kd,
-        vd,
-        sink_d,
-        bt_d,
-        sl_d,
-        alibi_d,
-        qq_d,
-        cuq_d,
-        scale,
-        k_scale,
-        v_scale,
-        0.0,
-        num_seqs,
-        int(block_table_stride),
-        0,
-        *seg_rt_args,
+    seg_packed = pack_args(
+        seg_sig,
+        {
+            "segm_output_ptr": segm_out_d,
+            "segm_max_ptr": segm_max_d,
+            "segm_expsum_ptr": segm_exp_d,
+            "query_ptr": qd,
+            "key_cache_ptr": kd,
+            "value_cache_ptr": vd,
+            "sink_ptr": sink_d,
+            "block_tables_ptr": bt_d,
+            "seq_lens_ptr": sl_d,
+            "alibi_slopes_ptr": alibi_d,
+            "qq_bias_ptr": qq_d,
+            "query_start_len_ptr": cuq_d,
+            "scale": scale,
+            "k_scale": k_scale,
+            "v_scale": v_scale,
+            "softcap": 0.0,
+            "num_seqs": num_seqs,
+            "block_table_stride": int(block_table_stride),
+            "qq_bias_stride0": 0,
+            **rt_vals,
+        },
     )
-    red_packed = struct.pack(
-        "<" + "Q" * 5 + "i" * len(red_rt_args),
-        od,
-        segm_out_d,
-        segm_max_d,
-        segm_exp_d,
-        sl_d,
-        *red_rt_args,
+    red_packed = pack_args(
+        red_sig,
+        {
+            "output_ptr": od,
+            "segm_output_ptr": segm_out_d,
+            "segm_max_ptr": segm_max_d,
+            "segm_expsum_ptr": segm_exp_d,
+            "seq_lens_ptr": sl_d,
+            **rt_vals,
+        },
     )
     return seg_packed, red_packed
+
+
+def _poison_3d_buffers(
+    rt,
+    *,
+    od: int,
+    out_nbytes: int,
+    segm_out_d: int,
+    segm_max_d: int,
+    segm_exp_d: int,
+    segm_out_n: int,
+    segm_ml_n: int,
+    fill_byte: int = 0xFF,
+) -> None:
+    """Poison output and fp32 split-KV workspace buffers with NaN bytes before launch."""
+    rt.memset(od, fill_byte, out_nbytes)
+    rt.memset(segm_out_d, fill_byte, 4 * segm_out_n)
+    rt.memset(segm_max_d, fill_byte, 4 * segm_ml_n)
+    rt.memset(segm_exp_d, fill_byte, 4 * segm_ml_n)
+
+
+def _check_numeric_output(
+    out_f: np.ndarray, ref: np.ndarray, tol: float
+) -> tuple[bool, float, bool]:
+    """Compare output against reference; reject NaN, Inf, tolerance violations, and all-zero outputs."""
+    diff = np.abs(out_f - ref)
+    max_abs = float(diff.max())
+    has_nan = bool(np.isnan(out_f).any())
+    has_inf = bool(np.isinf(out_f).any())
+    has_nonzero = bool(np.any(out_f != 0))
+    ok = (not has_nan) and (not has_inf) and has_nonzero and max_abs <= tol
+    return ok, max_abs, has_nan
 
 
 def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
@@ -268,8 +301,6 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     kd = alloc_copy(kc)
     vd = alloc_copy(vc)
     od = rt.alloc(out.nbytes)
-    # Poison output with NaN (0xFF -> bf16 NaN) so a silent no-op cannot falsely pass.
-    rt.memset(od, 0xFF, out.nbytes)
     sink_d = alloc_copy(sinks_bf16) if use_sinks else rt.alloc(2 * _NQH)
     bt_d = alloc_copy(block_tables)
     sl_d = alloc_copy(seq_lens_np)
@@ -283,10 +314,16 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     segm_out_d = rt.alloc(4 * segm_out_n)
     segm_max_d = rt.alloc(4 * segm_ml_n)
     segm_exp_d = rt.alloc(4 * segm_ml_n)
-    # Poison workspace with NaN (0xFF -> fp32 NaN) so an unwritten segment fails loudly.
-    rt.memset(segm_out_d, 0xFF, 4 * segm_out_n)
-    rt.memset(segm_max_d, 0xFF, 4 * segm_ml_n)
-    rt.memset(segm_exp_d, 0xFF, 4 * segm_ml_n)
+    _poison_3d_buffers(
+        rt,
+        od=od,
+        out_nbytes=out.nbytes,
+        segm_out_d=segm_out_d,
+        segm_max_d=segm_max_d,
+        segm_exp_d=segm_exp_d,
+        segm_out_n=segm_out_n,
+        segm_ml_n=segm_ml_n,
+    )
 
     # Grid x follows the shipped spec (all-decode grid -> one CTA per sequence).
     total_num_q_blocks = au._num_q_blocks(
@@ -299,8 +336,7 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     red_grid = (int(total_q), int(_NQH), 1)
 
     seg_packed, red_packed = _pack_3d_kernargs(
-        seg_spec_cls=Spec3D,
-        red_spec_cls=ReduceSpec,
+        arch=arch,
         problem=problem,
         od=od,
         segm_out_d=segm_out_d,
@@ -358,10 +394,7 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
         sinks_f32=sinks_f32,
     )
     out_f = out.astype(np.float32)
-    diff = np.abs(out_f - ref)
-    max_abs = float(diff.max())
-    has_nan = bool(np.isnan(out_f).any())
-    ok = (not has_nan) and max_abs <= tol
+    ok, max_abs, has_nan = _check_numeric_output(out_f, ref, tol)
     return ("PASS" if ok else "FAIL"), max_abs, has_nan, label, num_segments, ""
 
 
