@@ -49,6 +49,19 @@ miopenStatus_t ReadActivationMode(miopenActivationDescriptor_t desc, miopenActiv
 // rounded into. A null `value` never matches.
 bool ScalarEquals(const void* value, miopenDataType_t type, double expected);
 
+// MIOpen's packed test: the elements exactly fill the span the strides reach.
+// It is computed in the same unsigned 64-bit arithmetic MIOpen uses, so the
+// two agree even where the products wrap.
+bool IsPacked(const TensorInfo& info);
+
+// The data types every MIOpen solver takes for a tensor's elements: FLOAT, HALF
+// or BFLOAT16.
+bool IsSolverIoType(miopenDataType_t type);
+
+// The number of elements in dims[first..]. Unsigned, so a product past 64 bits wraps
+// instead of overflowing. A caller that needs the true volume must bound the dims itself.
+size_t ElementCount(const std::vector<int64_t>& dims, size_t first = 0);
+
 // Returns why hipDNN cannot describe one of these tensors, or null when it can.
 // The data type is left to the caller, whose message names the operation.
 const char* CheckTensorLayouts(const std::vector<TensorInfo>& tensors);

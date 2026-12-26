@@ -129,7 +129,9 @@ const char* CheckGroupCount(const ConvProblem& problem)
     case GraphKind::BnFwdInference:
     case GraphKind::BnFwdInferenceInvVar:
     case GraphKind::BnBackward:
-    case GraphKind::BnBackwardActivation: break;
+    case GraphKind::BnBackwardActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     if(x == nullptr || x->dims.size() < 2 || w->dims.size() < 2)
         return "tensors need at least a batch and a channel dimension";
@@ -267,7 +269,9 @@ bool PopulateGraph(const ConvProblem& problem, fe::graph::Graph& graph)
     case GraphKind::BnFwdInference:
     case GraphKind::BnFwdInferenceInvVar:
     case GraphKind::BnBackward:
-    case GraphKind::BnBackwardActivation: break;
+    case GraphKind::BnBackwardActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
 
     if(out == nullptr)
@@ -335,7 +339,9 @@ bool ToOrdinaryRoles(ConvProblem& problem)
     case GraphKind::BnFwdInference:
     case GraphKind::BnFwdInferenceInvVar:
     case GraphKind::BnBackward:
-    case GraphKind::BnBackwardActivation: break;
+    case GraphKind::BnBackwardActivation:
+    case GraphKind::PoolFwd:
+    case GraphKind::PoolBwd: break;
     }
     return false;
 }
