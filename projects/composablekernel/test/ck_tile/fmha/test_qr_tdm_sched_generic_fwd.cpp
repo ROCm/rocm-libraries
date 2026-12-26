@@ -168,10 +168,13 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96SampledRe
         mask_enum mask;
         int win_l, win_r;
     };
-    // B=5, HQ=16, Q=512 -> 320 M128 blocks (> 256 CUs and > 96 CUs), selecting b128x128 for D128
-    // (exercising the v_ballot_b32 rescale skip under CausalMask), b128x96 for D192 causal
-    // (K - Q >= 4096 per sequence), and local-window GenericAttentionMask<true, true> (mg) across
-    // D64 b128x64 (o3), D128 b128x128 (o1), and D192 b128x64 (o2).
+    // B=5, HQ=16, Q=512 -> 320 M128 blocks on a 256-CU topology (the override below), selecting
+    // b128x128 for D128 (exercising the v_ballot_b32 rescale skip under CausalMask), b128x96 for
+    // D192 causal (K - Q >= 4096 per sequence), and local-window GenericAttentionMask<true, true>
+    // (mg) across D64 b128x64 (o3), D128 b128x128 (o1) and D192 b128x64 (o2). The windows stay
+    // on qr_tdm_sched: D128's is wider than GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW_KEYS, and D192's
+    // case has HQ=14 (280 blocks, inside D192's GFX125_QR_TDM_SCHED_GRID).
+    ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu{256u, 8u};
     const GroupM128Case group_cases[] = {
         {"D128Group128x128Causal",
          128,
@@ -219,13 +222,13 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96SampledRe
          640,
          128,
          mask_enum::window_generic,
-         200,
+         300,
          7},
         {"D192Group128x64WindowMg",
          192,
          128,
          5,
-         16,
+         14,
          2,
          512,
          640,

@@ -637,8 +637,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy
             max(kSAlignment, kRegionAlignment));
         static constexpr index_t kArenaBytes =
             integer_least_multiple(kSOffset + kSBytes, kArenaAlignment);
-        // a CU has 320 KiB of LDS: two workgroups of the arena reside on it
-        static_assert(2 * kArenaBytes <= 320 * 1024);
+        // two workgroups of the arena reside on a CU
+        static_assert(2 * kArenaBytes <= detail::kQrTdmCuLdsBytes);
     };
 
     template <typename Problem>

@@ -68,7 +68,7 @@ struct FmhaFwdPagedKVKernel
     // O layout allows it (see operator()); other layouts use EpiloguePipeline.
     static constexpr bool kUseAsyncLdsOStore =
         kUsesTdmAffineDramPath && kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
-    static constexpr index_t kAsyncOStoreBytes = 16;
+    static constexpr index_t kAsyncOStoreBytes = kFmhaOTileAsyncStoreBytes;
 
     using AttentionVariant = ck_tile::remove_cvref_t<typename FmhaPipeline::AttentionVariant>;
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
@@ -1604,7 +1604,7 @@ struct FmhaFwdPagedKVKernel
                kargs.stride_o >= 0 && kargs.stride_o % kAsyncOStoreVec == 0 &&
                tile_span_bytes <= (uint64_t{1} << 32))
             {
-                fmha_tdm_sched_store_o_tile_async_from_lds<FmhaPipeline, kAsyncOStoreBytes>(
+                fmha_tdm_sched_store_o_tile_async_from_lds<FmhaPipeline>(
                     smem_ptr + FmhaPipeline::Policy::GetLdsOffsetK0(),
                     o_tile_ptr,
                     kargs.stride_o,

@@ -674,6 +674,11 @@ std::vector<at::Tensor> mha_varlen_fwd(
                                                     drop_seed_offset);
 
             traits.qscale_type = qscale_type;
+            // the XCD-locality hint (fmha_fwd_args::uniform_seqlens), from the rows of q and k
+            // (the packed totals the shapes of q and k promise)
+            args.uniform_seqlens =
+                fmha_fwd_seqlens_near_mean(max_seqlen_k, batch_size, k.size(0)) &&
+                fmha_fwd_seqlens_near_mean(max_seqlen_q, batch_size, q.size(0));
             if(is_fp8 && qscale_type != quant_scale_enum::no_scale)
             {
                 args.q_descale_ptr = q_descale_.value().data_ptr();

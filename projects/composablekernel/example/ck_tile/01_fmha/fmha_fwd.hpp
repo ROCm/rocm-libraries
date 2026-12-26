@@ -361,6 +361,12 @@ struct fmha_fwd_args
     // the sink; -inf for fully masked rows. Same layout and strides as lse_ptr. Setting it selects
     // the instances that store them (kStoreMaxLogits); fmha_fwd returns -1 if none matches.
     void* max_logits_ptr = nullptr;
+
+    // Group mode: a hint that the batches' query and key lengths are about equal. FmhaFwdKernel
+    // then keeps the m-tiles of a (batch, head), which stream the same K/V, on one XCD, as it
+    // does in batch mode; with uneven lengths whole-batch XCD segments would leave the XCDs
+    // unbalanced. Either value gives the same results.
+    bool uniform_seqlens = false;
 };
 
 struct fmha_fwd_pagedkv_args
@@ -836,7 +842,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
                                              args.batch,
                                              args.max_seqlen_q,
                                              args.seqlen_k,
-                                             s.stream_id_);
+                                             s.stream_id_,
+                                             args.uniform_seqlens);
         }
         else
         { // create batch mode kernel arguments
@@ -916,8 +923,20 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
-        return ck_tile::make_tuple(kargs, grids);
+        if constexpr(FmhaKernel::kIsPersistent)
+        {
+            // (group mode's seqlen_k is the batches' total)
+            dim3 grids = FmhaKernel::PersistentGridSize(args.batch,
+                                                        args.nhead_q,
+                                                        args.seqlen_k / ck_tile::max(args.batch, 1),
+                                                        args.uniform_seqlens);
+            return ck_tile::make_tuple(kargs, grids);
+        }
+        else
+        {
+            dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
+            return ck_tile::make_tuple(kargs, grids);
+        }
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
     {
@@ -935,6 +954,32 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
             FmhaKernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, false);
         return ck_tile::make_tuple(kargs, grids);
     }
+}
+
+// The XCD-locality hint (fmha_fwd_args::uniform_seqlens) of one side: the longest of `count`
+// sequences is within 1/8 of the mean length (`total` rows over all `count`).
+inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t total)
+{
+    return 8 * longest * count <= 9 * total;
+}
+
+// The blocks a CU below which fmha_fwd_pack_gqa_leaves_grid_short keeps the heads unfolded
+inline constexpr long long fmha_fwd_pack_gqa_min_blocks_per_cu = 4;
+
+// Whether folding the query heads of a KV head into one tile leaves the grid short of blocks:
+// a short query (one head's rows fit qr_tdm_pingpong's smallest tile) folded past that tile
+// runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than
+// fmha_fwd_pack_gqa_min_blocks_per_cu times over.
+inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
+                                                ck_tile::index_t nhead_q,
+                                                ck_tile::index_t nhead_ratio,
+                                                ck_tile::index_t seqlen_q,
+                                                unsigned num_cus)
+{
+    constexpr ck_tile::index_t smallest_tile_rows = 16; // of qr_tdm_pingpong's Q tiles
+    return seqlen_q >= 1 && seqlen_q <= smallest_tile_rows &&
+           nhead_ratio * seqlen_q > smallest_tile_rows &&
+           1LL * batch * nhead_q < fmha_fwd_pack_gqa_min_blocks_per_cu * num_cus;
 }
 
 // Batch-mode decode GQA whose query heads fold into one tile of query rows per KV head.
@@ -1877,6 +1922,10 @@ inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_q,
                                               ck_tile::index_t hdim_v);
+
+// Generated: whether dispatch's head-dim case for these traits holds a qr_tdm_pingpong 16-row
+// tile serving these traits.
+bool fmha_fwd_has_short_query_tile(fmha_fwd_traits traits);
 
 // qr_pagedkv_tdm_sched loads each kN0 tile from a single page's view, so a tile
 // must not straddle two pages: the rows past the page would be zero-filled instead

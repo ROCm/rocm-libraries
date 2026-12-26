@@ -93,10 +93,49 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
+            # the head dims of the instance list (--optdim) the suites register cases by
+            foreach(hdim 96 128 160 256 512)
+                if(sources MATCHES "fmha_fwd_d${hdim}_${type}_")
+                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_HAS_D${hdim})
+                endif()
+            endforeach()
             if(type MATCHES "^(fp8|fp8bf16|mxfp8|mxfp8bf16)$")
                 target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_LSE)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
+                endif()
+                # The head dims this build has FP8's per-head and block descales at; the tests
+                # skip the two scale kinds at the other head dims.
+                if(type MATCHES "^(fp8|fp8bf16)$")
+                    foreach(scale perhead blockscale)
+                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_"
+                               scale_sources "${sources}")
+                        set(scale_hdims "")
+                        foreach(scale_source ${scale_sources})
+                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1"
+                                   scale_hdim "${scale_source}")
+                            list(APPEND scale_hdims ${scale_hdim})
+                        endforeach()
+                        list(REMOVE_DUPLICATES scale_hdims)
+                        if(NOT scale_hdims)
+                            # Every test of the scale kind would skip. The default instance
+                            # list has to build it; a caller's own filter, head dims or receipt
+                            # may not.
+                            if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
+                               AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
+                                message(FATAL_ERROR
+                                        "${name}: no ${type} ${scale} FMHA FWD instances "
+                                        "in the default instance list")
+                            else()
+                                message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, "
+                                        "its ${scale} tests skip")
+                            endif()
+                        endif()
+                        list(JOIN scale_hdims "," scale_hdims_arg)
+                        string(TOUPPER ${scale} scale_name)
+                        target_compile_definitions(${name} PRIVATE
+                            CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
+                    endforeach()
                 endif()
             endif()
             # The head dims with normal forward instances in this build; the tests skip the others.
@@ -393,12 +432,13 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
             97)
         # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
-        # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
-        # qr_tdm mc fallback x BF16/FP16 x LSE off/on (4 kernels) and the generated API.
+        # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128
+        # group-mode qr_tdm_pingpong mc fallbacks (64x64, 128x128, 128x64) x BF16/FP16 x LSE
+        # off/on (12 kernels) and the generated API.
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_m64_fwd
             "generic group M64" "64,128,192"
-            "fmha_fwd_d*_*_group_b64x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_group_b128x64x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_vr_pssk_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_kvlp_plk_nsink"
-            33)
+            "fmha_fwd_d*_*_group_b64x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_group_b64x64x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_pingpong_vr_pssk_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_sp64_nsink|fmha_fwd_d128_*_group_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_pingpong_vr_pssk*_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_sp64_vbs128_nsink"
+            41)
     endif()
 
     set(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
@@ -692,8 +732,16 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_fwd_codegen.py -v
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
+# Its tests that compile or run CMake scripts use this configuration's tools: named here,
+# a tool that does not run fails the tests instead of skipping.
+set(fmha_fwd_codegen_test_tools
+    "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}"
+    "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"
+    "CK_FMHA_TEST_HIP_CXX=${CMAKE_HIP_COMPILER}"
+    "CK_FMHA_TEST_HIP_INCLUDE_DIR=${hip_INCLUDE_DIR}")
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
-    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
+    ENVIRONMENT "${fmha_fwd_codegen_test_tools}")
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.
