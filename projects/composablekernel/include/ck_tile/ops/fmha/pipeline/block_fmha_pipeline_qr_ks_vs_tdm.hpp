@@ -3695,8 +3695,7 @@ struct BlockFmhaPipelineQRKSVSTdm
             // KV tiles, and the padded / masked ones take the clamp below.
             if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
             {
-                bool need_perpixel_check =
-                    mask.IsEdgeTile(q_origin.at(I0), k_origin.at(I0), number<kM0>{}, number<kN0>{});
+                bool need_perpixel_check = NeedPerPixelMask(mask, q_origin.at(I0), k_origin.at(I0));
                 if(need_perpixel_check)
                 {
                     set_tile_if(
