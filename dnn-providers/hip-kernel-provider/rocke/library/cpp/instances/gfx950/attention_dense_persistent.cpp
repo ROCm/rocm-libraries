@@ -22,8 +22,6 @@ namespace
 constexpr int max_d_tiles = max_head_size / 32, max_kk_steps = max_block_n / 16;
 using Scores = std::array<V, max_block_n / 32 * 16>; // [nsub][MFMA accumulator element]
 using Carry = std::array<V, 2 + max_d_tiles + max_kk_steps>;
-// pre_qk_invariant: the wave-uniform ALiBi offset of each 32-key sub-block.
-using Offsets = std::array<V, max_block_n / 32>;
 
 // Braced tuple operands preserve the original, observable left-to-right node order.
 #define OP DENSE_OP
@@ -583,7 +581,7 @@ struct Persistent
     }
 
     // Returns whether the caller applies offs (a folded-scale pre_qk_invariant body).
-    bool do_qk(Scores& scores, V kbuf, V tile_idx, Offsets& offs)
+    bool do_qk(Scores& scores, V kbuf, V tile_idx, AlibiOffsets& offs)
     {
         const bool pre_qk = alibi && std::strcmp(alibi_mode, "pre_qk") == 0;
         const bool post_qk = alibi && std::strcmp(alibi_mode, "post_qk") == 0;
@@ -775,7 +773,7 @@ struct Persistent
         V m, alpha, skip;
     };
 
-    MaxUpdate softmax_max(const Scores& scores, const Offsets* offs, V old_m)
+    MaxUpdate softmax_max(const Scores& scores, const AlibiOffsets* offs, V old_m)
     {
         V local = neg_inf;
         for(int ns = 0; ns < n_sub; ++ns)
@@ -819,7 +817,7 @@ struct Persistent
 
     // The folded-scale neg_m of each sub-block; pre_qk_invariant moves it by the
     // sub-block's offset.
-    std::array<V, max_block_n / 32> exp_offsets(const Offsets* offs, V neg_m)
+    std::array<V, max_block_n / 32> exp_offsets(const AlibiOffsets* offs, V neg_m)
     {
         std::array<V, max_block_n / 32> neg_ms{};
         for(int ns = 0; ns < n_sub; ++ns)
@@ -867,7 +865,7 @@ struct Persistent
          const V* carry,
          V buf,
          Scores* scores = nullptr,
-         const Offsets* offs = nullptr,
+         const AlibiOffsets* offs = nullptr,
          V m = nullptr)
     {
         V neg_m = scores && fold_scale ? OP(fneg, m) : nullptr;
@@ -950,8 +948,8 @@ struct Persistent
         V vbuf_prev = OP(mod, OP(add, j, c(nbuf - 1)), c(nbuf));
         wait_barrier(loop_vmcnt);
         Scores scores;
-        Offsets offs{};
-        const Offsets* offs_p = do_qk(scores, kbuf, j, offs) ? &offs : nullptr;
+        AlibiOffsets offs{};
+        const AlibiOffsets* offs_p = do_qk(scores, kbuf, j, offs) ? &offs : nullptr;
         V next_key0{};
         if(early_k)
         {
@@ -1023,8 +1021,8 @@ struct Persistent
         load_tile(buf1, OP(add, start, c(1)));
         wait_barrier(0);
         Scores scores;
-        Offsets offs0{};
-        const Offsets* offs0_p = do_qk(scores, buf, start, offs0) ? &offs0 : nullptr;
+        AlibiOffsets offs0{};
+        const AlibiOffsets* offs0_p = do_qk(scores, buf, start, offs0) ? &offs0 : nullptr;
         mask(scores, start, sw > 0, p.causal);
         if(kbound)
             mask_keys(scores, start);
@@ -1167,8 +1165,13 @@ struct Persistent
                                                         runtime ? rt.num_query_heads : nullptr,
                                                         int(p.num_query_heads),
                                                         alibi_slopes);
-                V anchor_e = rocke_attn_alibi_dense_anchor(
-                    b, qtok, p.causal, right, runtime ? rt.seqlen_kv : nullptr, int(p.seqlen_kv));
+                V anchor_e = rocke_attn_alibi_dense_anchor(b,
+                                                           qtok,
+                                                           p.causal,
+                                                           nullptr,
+                                                           right,
+                                                           runtime ? rt.seqlen_kv : nullptr,
+                                                           int(p.seqlen_kv));
                 V shift = rocke_attn_alibi_lse_shift(b, slope_e, anchor_e, qtok);
                 m_lse = OP(fadd, m_lse, shift);
             }

@@ -47,11 +47,6 @@ rocke_kernel_def_t* rocke_gfx942_build_attention_dense_new(
                             ROCKE_ERR_NOTIMPL,
                             "NOT_YET_IMPLEMENTED: gfx942 C++ builder does not yet mirror "
                             "qk_lookahead=True (follow-up)");
-        if(spec->base.use_alibi)
-            rocke_i_set_err(b,
-                            ROCKE_ERR_NOTIMPL,
-                            "NOT_YET_IMPLEMENTED: gfx942 C++ builder does not yet mirror "
-                            "use_alibi=True (follow-up)");
         char name[ROCKE_ATTENTION_DENSE_NAME_CAP];
         const auto status = rocke_gfx942_attention_dense_kernel_name(spec, name, sizeof(name));
         if(status != ROCKE_OK)

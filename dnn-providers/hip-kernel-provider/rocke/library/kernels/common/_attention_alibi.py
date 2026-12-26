@@ -34,10 +34,8 @@ One kernel serves both slope sources: the pointer is a kernel argument, so the
 choice is uniform and costs a few prologue instructions, and hipDNN (which has
 no slopes tensor) binds a null pointer to the same binary.
 
-The unified tiled kernels and the gfx950 dense kernel have hand-written C++
-twins, so the helpers they call are mirrored in
-``cpp/instances/common/_attention_alibi.cpp``; the gfx942 dense kernel has none
-(the C++ engine lowers its IR generically).
+The unified tiled and the dense kernels have hand-written C++ twins, so the
+helpers they call are mirrored in ``cpp/instances/common/_attention_alibi.cpp``.
 """
 
 from __future__ import annotations

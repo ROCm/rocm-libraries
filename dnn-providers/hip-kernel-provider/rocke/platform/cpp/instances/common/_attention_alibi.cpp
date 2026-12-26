@@ -388,6 +388,7 @@ void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
 rocke_value_t* rocke_attn_alibi_dense_anchor(rocke_ir_builder_t* b,
                                              rocke_value_t* query,
                                              bool causal,
+                                             rocke_value_t* anchor_off_v,
                                              int anchor_off,
                                              rocke_value_t* seqlen_kv_v,
                                              int seqlen_kv)
@@ -397,6 +398,8 @@ rocke_value_t* rocke_attn_alibi_dense_anchor(rocke_ir_builder_t* b,
         rocke_value_t* kv = seqlen_kv_v != NULL ? seqlen_kv_v : rocke_b_const_i32(b, seqlen_kv);
         return rocke_b_sub(b, kv, rocke_b_const_i32(b, 1));
     }
+    if(anchor_off_v != NULL)
+        return rocke_b_add(b, query, anchor_off_v);
     if(anchor_off == 0)
         return query;
     return rocke_b_add(b, query, rocke_b_const_i32(b, anchor_off));
@@ -413,8 +416,13 @@ void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
     out->slope_raw = rocke_b_fdiv(b, out->slope, in->qk_scale);
     rocke_value_t* col = rocke_mfma_32x32_c_col(b, in->lane, 0);
     out->query = rocke_b_add(b, in->q_tok0, col);
-    out->anchor = rocke_attn_alibi_dense_anchor(
-        b, out->query, in->causal, in->anchor_off, in->seqlen_kv_v, in->seqlen_kv);
+    out->anchor = rocke_attn_alibi_dense_anchor(b,
+                                                out->query,
+                                                in->causal,
+                                                in->anchor_off_v,
+                                                in->anchor_off,
+                                                in->seqlen_kv_v,
+                                                in->seqlen_kv);
     out->lane_key = rocke_b_mul(b, in->lane_h, rocke_b_const_i32(b, 4));
     if(!in->invariant)
         return;
@@ -427,8 +435,13 @@ void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
     }
     else
     {
-        out->anchor0 = rocke_attn_alibi_dense_anchor(
-            b, in->q_tok0, in->causal, in->anchor_off, in->seqlen_kv_v, in->seqlen_kv);
+        out->anchor0 = rocke_attn_alibi_dense_anchor(b,
+                                                     in->q_tok0,
+                                                     in->causal,
+                                                     in->anchor_off_v,
+                                                     in->anchor_off,
+                                                     in->seqlen_kv_v,
+                                                     in->seqlen_kv);
         rocke_value_t* seed_col = rocke_mfma_32x32_c_col(b, in->lane, 0);
         seed_key = rocke_b_sub(b, out->lane_key, seed_col);
     }

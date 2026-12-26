@@ -303,7 +303,7 @@ void Grid::pipeline()
     DENSE_OP(s_waitcnt, 0, -1, -1);
     DENSE_OP(s_barrier_bare);
 
-    Offsets offs0{};
+    AlibiOffsets offs0{};
     Scores s0 = do_qk(buf, start_tile, offs0);
     if(USE_BIAS)
         add_bias(s0, start_tile);
@@ -314,7 +314,7 @@ void Grid::pipeline()
     if(use_sinks)
         m_init = DENSE_OP(
             fmul, DENSE_OP(cast_to_f32, DENSE_OP(global_load, sinks, hq, dtype, 2)), rcp_ln2);
-    const Offsets* offs0_p = ALIBI_INVARIANT ? &offs0 : nullptr;
+    const AlibiOffsets* offs0_p = ALIBI_INVARIANT ? &offs0 : nullptr;
     auto [m, alpha, skip] = softmax_max(s0, offs0_p, m_init);
     V neg_m = DENSE_OP(fneg, m);
     const auto neg_ms = exp_offsets(offs0_p, neg_m);

@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: MIT
  *
  * rocke/helper_rocke.instances.common._attention_alibi.h -- C port of the
- * ALiBi helpers of library/kernels/common/_attention_alibi.py used by the
- * unified tiled attention kernels.
+ * ALiBi helpers of library/kernels/common/_attention_alibi.py, shared by the
+ * unified tiled and the dense attention kernels.
  *
  *   Python (_attention_alibi.py)                    C (this header)
  *   ----------------------------------------------  ----------------------------
@@ -197,12 +197,13 @@ void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
                                   const rocke_attn_alibi_tiled_in_t* in,
                                   rocke_attn_alibi_tiled_state_t* out);
 
-/* A dense query's anchor: the causal diagonal, shifted by the baked
- * ``anchor_off`` off the top-left one, else the last key (``seqlen_kv_v``, or
- * the baked ``seqlen_kv`` when it is NULL). */
+/* A dense query's anchor: the causal diagonal, shifted off the top-left one by
+ * ``anchor_off_v`` (or the baked ``anchor_off`` when it is NULL), else the last
+ * key (``seqlen_kv_v``, or the baked ``seqlen_kv`` when it is NULL). */
 rocke_value_t* rocke_attn_alibi_dense_anchor(rocke_ir_builder_t* b,
                                              rocke_value_t* query,
                                              bool causal,
+                                             rocke_value_t* anchor_off_v,
                                              int anchor_off,
                                              rocke_value_t* seqlen_kv_v,
                                              int seqlen_kv);
@@ -221,6 +222,7 @@ typedef struct rocke_attn_alibi_dense_in
     rocke_value_t* lane_h;
     rocke_value_t* lane;
     bool causal;
+    rocke_value_t* anchor_off_v;
     int anchor_off;
     rocke_value_t* seqlen_kv_v;
     int seqlen_kv;

@@ -5,7 +5,6 @@
  * No builder, launcher, or provider dependencies belong in this layer. */
 #include "../common/attention_dense_spec_internal.h"
 #include "rocke/arch_target.h"
-#include "rocke/helper_rocke.instances.common._attention_alibi.h" /* rocke_attn_alibi_mode_token */
 #include "rocke/instance_gfx942_attention_dense.h"
 #include "rocke/intexpr.h"
 
@@ -71,11 +70,8 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     const auto* s = static_cast<const rocke_gfx942_attention_dense_spec_t*>(ctx);
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
-    /* The last check of Python's base __post_init__, here because emit_lse is an
-     * arch field; no later base check can fail for a spec reaching it. */
-    if(s->base.use_alibi && s->base.causal_bottom_right && s->emit_lse)
-        ROCKE_SPEC_FAIL(
-            reason, cap, "use_alibi with causal_bottom_right does not support emit_lse");
+    if(!rocke_dense_detail::validate_alibi_lse(s->base, s->emit_lse, reason, cap))
+        return false;
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -518,8 +514,9 @@ rocke_status_t rocke_gfx942_attention_dense_name_parts(const rocke_gfx942_attent
         return ROCKE_ERR_VALUE;
     if(rocke_attention_dense_name_parts_base(&s->base, false, out) != ROCKE_OK)
         return ROCKE_ERR_VALUE;
-    if(const char* alibi_mode = rocke_gfx942_attention_dense_resolved_alibi_mode(s))
-        snprintf(out->alibi, sizeof(out->alibi), "am%s", rocke_attn_alibi_mode_token(alibi_mode));
+    if(!rocke_dense_detail::set_alibi_name_part(rocke_gfx942_attention_dense_resolved_alibi_mode(s),
+                                                out))
+        return ROCKE_ERR_VALUE;
     const bool rt = rocke_gfx942_attention_dense_runtime_shape(s);
     out->shape_parts = !rt;
     out->head_parts = !rt;

@@ -861,6 +861,29 @@ const char* rocke_attention_dense_spec_resolved_alibi_mode(const rocke_attention
     return auto_mode;
 }
 
+bool rocke_dense_detail::validate_alibi_lse(const rocke_attention_dense_spec_t& base,
+                                            bool emit_lse,
+                                            char* reason,
+                                            size_t cap)
+{
+    if(base.use_alibi && base.causal_bottom_right && emit_lse)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "use_alibi with causal_bottom_right does not support emit_lse");
+    return true;
+}
+
+bool rocke_dense_detail::set_alibi_name_part(const char* resolved_mode,
+                                             rocke_attention_dense_name_parts_t* out)
+{
+    if(resolved_mode == NULL)
+        return true;
+    const char* token = rocke_attn_alibi_mode_token(resolved_mode);
+    if(token == NULL)
+        return false;
+    snprintf(out->alibi, sizeof(out->alibi), "am%s", token);
+    return true;
+}
+
 rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense_spec_t* s,
                                                      bool lookahead,
                                                      rocke_attention_dense_name_parts_t* out)
@@ -886,14 +909,7 @@ rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense
         out->nonpersist_decode, sizeof(out->nonpersist_decode), "%s", np != NULL ? np->tag : "");
     const char* alibi_mode = rocke_attention_dense_spec_resolved_alibi_mode(
         s, ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE);
-    if(alibi_mode != NULL)
-    {
-        const char* token = rocke_attn_alibi_mode_token(alibi_mode);
-        if(token == NULL)
-            return ROCKE_ERR_VALUE;
-        snprintf(out->alibi, sizeof(out->alibi), "am%s", token);
-    }
-    return ROCKE_OK;
+    return rocke_dense_detail::set_alibi_name_part(alibi_mode, out) ? ROCKE_OK : ROCKE_ERR_VALUE;
 }
 
 rocke_status_t rocke_attention_dense_kernel_name(const rocke_attention_dense_spec_t* s,

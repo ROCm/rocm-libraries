@@ -26,7 +26,7 @@ void pv_steps(const Spec& spec, int d_tiles, int kk_steps, F step)
 }
 }
 
-Scores Grid::do_qk(V kbuf, V tile_idx, Offsets& offs)
+Scores Grid::do_qk(V kbuf, V tile_idx, AlibiOffsets& offs)
 {
     Scores scores{};
     const bool pre_qk = ALIBI && std::strcmp(ALIBI_MODE, "pre_qk") == 0;
@@ -211,7 +211,7 @@ V Grid::p_exp(V s, V neg_m)
     return exp2(DENSE_OP(fma, s, qk_scale, neg_m));
 }
 
-std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, const Offsets* offs, V m_i)
+std::tuple<V, V, V> Grid::softmax_max(const Scores& scores, const AlibiOffsets* offs, V m_i)
 {
     V local = neg_inf;
     for(int n = 0; n < N_SUB; ++n)
@@ -285,7 +285,7 @@ void Grid::rescale_o(Acc& out, V alpha)
     }
 }
 
-std::array<V, max_block_n / 32> Grid::exp_offsets(const Offsets* offs, V neg_m)
+std::array<V, max_block_n / 32> Grid::exp_offsets(const AlibiOffsets* offs, V neg_m)
 {
     std::array<V, max_block_n / 32> neg_ms{};
     for(int n = 0; n < N_SUB; ++n)
@@ -294,7 +294,7 @@ std::array<V, max_block_n / 32> Grid::exp_offsets(const Offsets* offs, V neg_m)
 }
 
 std::pair<Scores, V> Grid::pv_fused_exp(
-    Acc& out, const Packs& packs, V vbuf, const Scores& scores, const Offsets* offs, V m_new)
+    Acc& out, const Packs& packs, V vbuf, const Scores& scores, const AlibiOffsets* offs, V m_new)
 {
     V neg_m = DENSE_OP(fneg, m_new);
     const auto neg_ms = exp_offsets(offs, neg_m);

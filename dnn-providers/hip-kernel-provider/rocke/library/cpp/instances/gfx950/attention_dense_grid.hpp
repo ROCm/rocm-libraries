@@ -14,8 +14,6 @@ namespace rocke_dense_gfx950::grid
 using Scores = std::array<std::array<V, 16>, max_block_n / 32>;
 using Acc = std::array<V, max_head_size / 32>;
 using Packs = std::array<V, max_block_n / 16>;
-// pre_qk_invariant: the wave-uniform ALiBi offset of each 32-key sub-block.
-using Offsets = std::array<V, max_block_n / 32>;
 
 struct Grid
 {
@@ -85,19 +83,19 @@ struct Grid
     void prepare_loads();
     void load_tile(V buf_val, V tile_idx);
     // offs is filled for pre_qk_invariant only.
-    Scores do_qk(V kbuf, V tile_idx, Offsets& offs);
+    Scores do_qk(V kbuf, V tile_idx, AlibiOffsets& offs);
     void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true);
     void do_kbound_mask(Scores&, V tile_idx);
     void add_bias(Scores&, V tile_idx);
     V p_exp(V s, V neg_m);
     // offs: the pre_qk_invariant offsets, else nullptr.
-    std::tuple<V, V, V> softmax_max(const Scores&, const Offsets* offs, V m);
-    std::array<V, max_block_n / 32> exp_offsets(const Offsets* offs, V neg_m);
+    std::tuple<V, V, V> softmax_max(const Scores&, const AlibiOffsets* offs, V m);
+    std::array<V, max_block_n / 32> exp_offsets(const AlibiOffsets* offs, V neg_m);
     Packs relayout_p(const Scores&);
     void do_pv(Acc&, const Packs&, V vbuf);
     void rescale_o(Acc&, V alpha);
     std::pair<Scores, V>
-        pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, const Offsets* offs, V m);
+        pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, const AlibiOffsets* offs, V m);
     void run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev);
     void pipeline();
     void epilogue(V m, V l, Acc& o_acc, const Packs& p_prev);

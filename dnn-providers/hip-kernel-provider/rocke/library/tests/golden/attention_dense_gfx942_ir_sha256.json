@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "f8d28a255791c90f4f5b27ae0c51101d2bc74ccbdb57a0d7442fa6f22cd4d89d",
+  "fingerprint": "b7927b1ea785186c4b6ed28ea95f87ef1fd963ce91cb17bb2679fde9ae1a4cf1",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -111,6 +111,18 @@
         },
         "attention_dense_gfx942/default_d64_fp16_causal": {
           "differential_config": 5
+        },
+        "attention_dense_gfx942/dispatch_alibi_d128_bf16_causal": {
+          "differential_config": 199
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_bf16_causal": {
+          "differential_config": 201
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_fp16_causal": {
+          "differential_config": 202
+        },
+        "attention_dense_gfx942/dispatch_alibi_lse_d128_fp16_full": {
+          "differential_config": 200
         },
         "attention_dense_gfx942/dispatch_bias_d128_bf16_causal": {
           "differential_config": 109
@@ -368,6 +380,18 @@
         "attention_dense_gfx942/default_d64_fp16_causal": {
           "differential_config": 5
         },
+        "attention_dense_gfx942/dispatch_alibi_d128_bf16_causal": {
+          "differential_config": 199
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_bf16_causal": {
+          "differential_config": 201
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_fp16_causal": {
+          "differential_config": 202
+        },
+        "attention_dense_gfx942/dispatch_alibi_lse_d128_fp16_full": {
+          "differential_config": 200
+        },
         "attention_dense_gfx942/dispatch_bias_d128_bf16_causal": {
           "differential_config": 109
         },
@@ -624,6 +648,18 @@
         "attention_dense_gfx942/default_d64_fp16_causal": {
           "differential_config": 5
         },
+        "attention_dense_gfx942/dispatch_alibi_d128_bf16_causal": {
+          "differential_config": 199
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_bf16_causal": {
+          "differential_config": 201
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_fp16_causal": {
+          "differential_config": 202
+        },
+        "attention_dense_gfx942/dispatch_alibi_lse_d128_fp16_full": {
+          "differential_config": 200
+        },
         "attention_dense_gfx942/dispatch_bias_d128_bf16_causal": {
           "differential_config": 109
         },
@@ -879,6 +915,18 @@
         },
         "attention_dense_gfx942/default_d64_fp16_causal": {
           "differential_config": 5
+        },
+        "attention_dense_gfx942/dispatch_alibi_d128_bf16_causal": {
+          "differential_config": 199
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_bf16_causal": {
+          "differential_config": 201
+        },
+        "attention_dense_gfx942/dispatch_alibi_d64_fp16_causal": {
+          "differential_config": 202
+        },
+        "attention_dense_gfx942/dispatch_alibi_lse_d128_fp16_full": {
+          "differential_config": 200
         },
         "attention_dense_gfx942/dispatch_bias_d128_bf16_causal": {
           "differential_config": 109

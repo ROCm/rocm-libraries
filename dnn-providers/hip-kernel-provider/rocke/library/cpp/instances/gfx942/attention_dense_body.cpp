@@ -6,6 +6,7 @@
 
 #include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
@@ -74,6 +75,9 @@ struct Body
     bool runtime_shape;
     int KVS;
     bool USE_BIAS;
+    bool ALIBI;
+    std::string_view ALIBI_MODE;
+    bool ALIBI_INVARIANT;
     bool STRIDED;
     bool USE_CFVST;
     bool PACK_P_BF16;
@@ -107,7 +111,7 @@ struct Body
     V k_scale_p = nullptr, v_scale_p = nullptr;
     DecodeRuntime rt{};
     V stride_q_p = nullptr, stride_k_p = nullptr;
-    V sinks = nullptr;
+    V sinks = nullptr, alibi_slopes = nullptr;
     V block_tables = nullptr, kv_lens = nullptr, bt_stride = nullptr;
     V lse = nullptr;
     std::array<V, 3> segment_ws{};
@@ -152,6 +156,9 @@ struct Body
         , runtime_shape(rocke_gfx942_attention_dense_runtime_shape(&spec))
         , KVS(spec.kv_segments)
         , USE_BIAS(spec.use_additive_bias)
+        , ALIBI(p.use_alibi)
+        , ALIBI_MODE(ALIBI ? rocke_gfx942_attention_dense_resolved_alibi_mode(&spec) : "")
+        , ALIBI_INVARIANT(ALIBI_MODE == "pre_qk_invariant")
         , STRIDED(rocke_gfx942_dense_reads_strides(&spec))
         , USE_CFVST(rocke_gfx942_attention_dense_resolved_use_cfvst(&spec))
         , PACK_P_BF16(USE_CFVST && std::strcmp(p.dtype, "bf16") == 0)
@@ -482,6 +489,8 @@ struct Body
 
         if(p.use_sinks)
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
+        if(ALIBI)
+            alibi_slopes = pointer_param(b, "alibi_slopes_ptr", rocke_f32(), false, 4);
         if(p.paged)
         {
             block_tables = pointer_param(b, "block_tables", rocke_i32(), false, 4);
@@ -573,6 +582,25 @@ struct Body
             hkv = DENSE_OP(div, hq, runtime_shape ? rt.gqa : c(gqa));
         V diag_off = BR ? diag_off_expr() : nullptr;
         V q_tok0 = DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), DENSE_OP(mul, wave, c(32)));
+        rocke_attn_alibi_dense_t alibi{};
+        if(ALIBI)
+        {
+            rocke_attn_alibi_dense_in_t in{};
+            in.head = hq;
+            in.num_heads_v = runtime_shape ? rt.num_query_heads : nullptr;
+            in.num_heads = Hq;
+            in.slopes = alibi_slopes;
+            in.qk_scale = qk_scale;
+            in.q_tok0 = q_tok0;
+            in.lane_h = lane_h;
+            in.lane = lane;
+            in.causal = causal;
+            in.anchor_off_v = diag_off;
+            in.seqlen_kv_v = runtime_shape ? rt.seqlen_kv : nullptr;
+            in.seqlen_kv = Skv;
+            in.invariant = ALIBI_INVARIANT;
+            rocke_attn_alibi_dense_prologue(b, &in, &alibi);
+        }
 
         V kr = nullptr, vr = nullptr;
         V q_slab = nullptr, s_q = nullptr;
@@ -824,11 +852,36 @@ struct Body
         };
 
         using Scores = std::vector<std::array<V, 16>>;
-        auto do_qk = [&](V kbuf) -> Scores {
+        auto do_qk = [&](V tile_idx, V kbuf) -> Scores {
             Scores s_reg(N_SUB);
+            const bool pre_qk = ALIBI_MODE == "pre_qk", post_qk = ALIBI_MODE == "post_qk";
+            std::array<V, max_block_n / 32 * 16> bias{};
+            if(ALIBI && !ALIBI_INVARIANT)
+            {
+                V key0 = DENSE_OP(mul, tile_idx, c(BN));
+                rocke_attn_alibi_tile_bias(b,
+                                           pre_qk ? alibi.slope_raw : alibi.slope,
+                                           key0,
+                                           alibi.lane_key,
+                                           alibi.anchor,
+                                           N_SUB,
+                                           bias.data());
+            }
+            AlibiOffsets offs{};
+            if(ALIBI_INVARIANT)
+            {
+                // Log2 units, folded into the scale FMA; the unclamped offsets reach
+                // masked keys only before do_mask overwrites them.
+                V key0 = DENSE_OP(mul, tile_idx, c(BN));
+                rocke_attn_alibi_invariant_tile_offsets(
+                    b, alibi.slope, key0, alibi.anchor0, N_SUB, offs.data());
+            }
             for(int nsub = 0; nsub < N_SUB; ++nsub)
             {
-                V acc = rocke_b_zero_vec_f32(b, 16);
+                // ALiBi seeds the accumulator, so the MFMA adds the bias for free.
+                V acc = pre_qk            ? rocke_b_vec_pack(b, &bias[nsub * 16], 16, rocke_f32())
+                        : ALIBI_INVARIANT ? alibi.seed
+                                          : rocke_b_zero_vec_f32(b, 16);
                 V krow = DENSE_OP(add, c(nsub * 32), lane_m);
                 V k_group = nullptr, k_within_off = nullptr;
                 if(KPAD_D64)
@@ -855,8 +908,15 @@ struct Body
                     }
                     acc = rocke_mfma_32x32x8_for_dtype(b, dtype, k_pack, q_packs[ks], acc);
                 }
+                // Into the log2 domain in fp32, so masking, the row max and
+                // exp2(s - m) all see the same rounded score.
                 for(int i = 0; i < 16; ++i)
-                    s_reg[nsub][i] = DENSE_OP(fmul, DENSE_OP(vec_extract, acc, i), qk_scale);
+                {
+                    V raw = DENSE_OP(vec_extract, acc, i);
+                    V term = post_qk ? bias[nsub * 16 + i] : ALIBI_INVARIANT ? offs[nsub] : nullptr;
+                    s_reg[nsub][i] = term != nullptr ? rocke_b_fma(b, raw, qk_scale, term)
+                                                     : rocke_b_fmul(b, raw, qk_scale);
+                }
             }
             return s_reg;
         };
@@ -1094,7 +1154,7 @@ struct Body
             std::vector<V> o_acc(D_TILES);
             for(int dt = 0; dt < D_TILES; ++dt)
                 o_acc[dt] = carry_vals[2 + dt];
-            Scores s = do_qk(nullptr);
+            Scores s = do_qk(j, nullptr);
             auto [m_new, l_new] = softmax_pv(s, j, m_i, l_i, o_acc, masked);
             std::vector<V> out;
             out.reserve(2 + D_TILES);
@@ -1221,7 +1281,7 @@ struct Body
                 if(spec.iglp)
                     rocke_b_iglp_opt(b, spec.iglp_mode);
                 V kbuf = DENSE_OP(mod, j, c(K_BUFS));
-                Scores s = do_qk(kbuf);
+                Scores s = do_qk(j, kbuf);
                 V next_j = DENSE_OP(add, j, c(1));
                 V next_kbuf = DENSE_OP(mod, next_j, c(K_BUFS));
                 if(USE_KDB)
@@ -1307,7 +1367,7 @@ struct Body
             for(int dt = 0; dt < D_TILES; ++dt)
                 o_acc[dt] = final_loop.op->results[2 + dt];
             V last_kbuf = DENSE_OP(mod, last_j, c(K_BUFS));
-            Scores s = do_qk(last_kbuf);
+            Scores s = do_qk(last_j, last_kbuf);
             std::tie(m_i, l_i)
                 = softmax_pv(s, last_j, m_i, l_i, o_acc, MaskSpec{MaskSpec::All, false, true});
             rocke_b_sync_lds_only(b);
@@ -1509,9 +1569,15 @@ struct Body
                          runtime_shape ? rt.seqlen_q : c(Sq)),
                 qtok);
             V row_has_mass = p.use_sinks ? DENSE_OP(cmp_eq, c(1), c(1)) : row_has_key;
+            V m_lse = m_i;
+            if(ALIBI && !causal)
+            {
+                V shift = rocke_attn_alibi_lse_shift(b, alibi.slope, alibi.anchor, alibi.query);
+                m_lse = rocke_b_fadd(b, m_i, shift);
+            }
             rocke_if_t guard = rocke_b_scf_if(b, DENSE_OP(cmp_eq, lane_h, c(0)));
             rocke_b_region_enter(b, guard.then_region);
-            rocke_lse_store(b, lse, lse_index, m_i, l_i, row_has_mass);
+            rocke_lse_store(b, lse, lse_index, m_lse, l_i, row_has_mass);
             rocke_b_region_leave(b);
         }
 
