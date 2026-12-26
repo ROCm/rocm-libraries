@@ -404,7 +404,7 @@ class TestStickyHomeGate:
         writer.labels = LabelManager()
         writer.states.asmCaps = {"HasSAtomic": True}
         writer.states.archCaps["WorkGroupIdFromTTM"] = False
-        writer.states.memTokenLdsBuffer0 = 0
+        writer.states.ldsTokens = types.SimpleNamespace(buffer0=0)
         kernel = writer.states.kernel
         kernel.update({"WorkAssignment": assignment.__name__, "WorkQueueStealing": True,
                        "WorkGroupMappingXCC": 1, "PersistentXCCMapping": 8})

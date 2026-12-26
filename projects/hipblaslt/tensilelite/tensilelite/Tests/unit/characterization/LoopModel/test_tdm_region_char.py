@@ -11,6 +11,8 @@ emitters -- and assert the emitted text. The text is the contract: which SGPR
 moves, in which direction, under which wave predicate.
 """
 
+import types
+
 import pytest
 
 from rocisa.code import Module
@@ -44,7 +46,7 @@ class _States:
         self.staggerUCode = True
         self.unrollIdx = 0
         self.inTailLoop = inTailLoop
-        self.ldsTensorTokenIdx = 7
+        self.ldsTokens = types.SimpleNamespace(tensorIdx=7)
 
 
 class _Geometry:
