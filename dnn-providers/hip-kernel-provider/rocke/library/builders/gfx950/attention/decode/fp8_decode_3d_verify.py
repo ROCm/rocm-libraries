@@ -260,7 +260,15 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, rtol, seed):
     # nodes while still verifying every shape that does route 3D.
     routed = problem.select_path()
     if routed != "3d":
-        return "SKIP", None, None, None, label, None, f"routes {routed} at num_cus={num_cus}"
+        return (
+            "SKIP",
+            None,
+            None,
+            None,
+            label,
+            None,
+            f"routes {routed} at num_cus={num_cus}",
+        )
     ok_support, why = au.supports_native_unified_attention_3d_tiled(problem, arch)
     if not ok_support:
         raise SystemExit(f"[{arch}] decode3d UNSUPPORTED: {why}")
@@ -416,7 +424,15 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, rtol, seed):
     )
     out_f = out.astype(np.float32)
     ok, max_abs, rel_err, has_nan = _check_numeric_output(out_f, ref, rtol)
-    return ("PASS" if ok else "FAIL"), max_abs, rel_err, has_nan, label, num_segments, ""
+    return (
+        ("PASS" if ok else "FAIL"),
+        max_abs,
+        rel_err,
+        has_nan,
+        label,
+        num_segments,
+        "",
+    )
 
 
 def main() -> int:

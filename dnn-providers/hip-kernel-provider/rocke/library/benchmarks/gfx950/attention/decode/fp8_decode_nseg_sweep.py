@@ -77,7 +77,17 @@ def _ref_decode(
 
 
 def _sweep_shape(
-    arch, *, num_seqs, kv_len, use_sinks, seed, warmup, iters, repeat, shipped, rtol=_RTOL
+    arch,
+    *,
+    num_seqs,
+    kv_len,
+    use_sinks,
+    seed,
+    warmup,
+    iters,
+    repeat,
+    shipped,
+    rtol=_RTOL,
 ):
     total_q = num_seqs
     scale = float(_HD**-0.5)

@@ -51,11 +51,15 @@ def _make_cohort_scale_ref_and_broken_kv() -> tuple[np.ndarray, np.ndarray]:
         np.float32
     )
     kc_f32 = (
-        rng.standard_normal((num_blocks, verify_mod._BS, verify_mod._NKVH, verify_mod._HD))
+        rng.standard_normal(
+            (num_blocks, verify_mod._BS, verify_mod._NKVH, verify_mod._HD)
+        )
         * 0.3
     ).astype(np.float32)
     vc_f32 = (
-        rng.standard_normal((num_blocks, verify_mod._BS, verify_mod._NKVH, verify_mod._HD))
+        rng.standard_normal(
+            (num_blocks, verify_mod._BS, verify_mod._NKVH, verify_mod._HD)
+        )
         * 0.3
     ).astype(np.float32)
     block_tables = np.arange(num_blocks, dtype=np.int32).reshape(1, num_blocks)
