@@ -51,7 +51,8 @@ namespace rocsparse
                                                    Y* __restrict__ y,
                                                    rocsparse_index_base idx_base)
     {
-        static constexpr int SQBSRDIM = BSRDIM * BSRDIM;
+        static constexpr int SQBSRDIM   = BSRDIM * BSRDIM;
+        static constexpr int ROW_STRIDE = (BSRDIM == 32) ? (BSRDIM + 2) : BSRDIM;
 
         // BSR block lane id
         J lid = hipThreadIdx_x % BSRDIM;
@@ -97,15 +98,17 @@ namespace rocsparse
             }
         }
 
-        // Accumulate each row sum of the BSR block
-        __shared__ T sdata[SQBSRDIM];
-
-        sdata[hipThreadIdx_x] = sum;
-
-        __syncthreads();
+        // Accumulate each row sum of the BSR block.
+        // Pad the row stride for BSRDIM == 32 on the row-major path so the final
+        // strided read (`sdata[tid * ROW_STRIDE] + sdata[tid * ROW_STRIDE + 1]`)
+        // avoids 16-way/31-way LDS bank conflicts on CDNA3/CDNA4.
+        __shared__ T sdata[BSRDIM * ROW_STRIDE];
 
         if(dir == rocsparse_direction_column)
         {
+            sdata[hipThreadIdx_x] = sum;
+            __syncthreads();
+
             if(hipThreadIdx_x < SQBSRDIM - BSRDIM * 16)
                 sdata[hipThreadIdx_x] += sdata[hipThreadIdx_x + BSRDIM * 16];
             __syncthreads();
@@ -123,23 +126,28 @@ namespace rocsparse
         }
         else
         {
+            const J sidx = (hipThreadIdx_x / BSRDIM) * ROW_STRIDE + lid;
+
+            sdata[sidx] = sum;
+            __syncthreads();
+
             // Reduce the intra block row sum
             if(lid < BSRDIM - 16)
-                sdata[hipThreadIdx_x] += sdata[hipThreadIdx_x + 16];
+                sdata[sidx] += sdata[sidx + 16];
             __syncthreads();
             if(lid < 8)
-                sdata[hipThreadIdx_x] += sdata[hipThreadIdx_x + 8];
+                sdata[sidx] += sdata[sidx + 8];
             __syncthreads();
             if(lid < 4)
-                sdata[hipThreadIdx_x] += sdata[hipThreadIdx_x + 4];
+                sdata[sidx] += sdata[sidx + 4];
             __syncthreads();
             if(lid < 2)
-                sdata[hipThreadIdx_x] += sdata[hipThreadIdx_x + 2];
+                sdata[sidx] += sdata[sidx + 2];
             __syncthreads();
 
             // Final reduction
             if(hipThreadIdx_x < BSRDIM)
-                sum = sdata[hipThreadIdx_x * BSRDIM] + sdata[hipThreadIdx_x * BSRDIM + 1];
+                sum = sdata[hipThreadIdx_x * ROW_STRIDE] + sdata[hipThreadIdx_x * ROW_STRIDE + 1];
         }
 
         // First bunch of threads write row sums to global memory
