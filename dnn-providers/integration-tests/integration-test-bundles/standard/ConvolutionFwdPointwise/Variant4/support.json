@@ -1,4 +1,36 @@
 {
-  "claims": {},
+  "claims": {
+    "hipkernel:ConvFwdResidualFmaIgemm": [
+      {
+        "cases": [
+          "s12b_2d_i16x16_n2c16k32_f3x1_fp32_cf",
+          "s14_1d_i15_n2c13k17_f3_fp32_cl",
+          "s14_2d_i15x15_n2c13k17_f3x3_fp16_cl",
+          "s14_3d_i15x15x15_n2c13k17_f3x3x3_fp32_cl",
+          "s15_2d_i16x16_n2c16k32_f3x3_bf16_cf",
+          "s15_3d_i16x16x16_n2c16k32_f3x3x3_fp16_cf",
+          "s16_1d_i32_n2c16k32_f3_fp16_cf",
+          "s16_2d_i32x32_n2c16k32_f3x3_bf16_cl",
+          "s16_3d_i32x32x32_n2c16k32_f3x3x3_fp16_cl",
+          "s17_1d_i16_n2c1k16_f3_fp16_cl",
+          "s17_3d_i16x16x16_n2c1k16_f3x3x3_bf16_cf",
+          "s18_1d_i16_n2c16k32_f2_bf16_cf",
+          "s18_3d_i16x16x16_n2c16k32_f2x2x2_bf16_cl",
+          "s19_1d_i16_n2c16k32_f16_bf16_cl"
+        ],
+        "support": {
+          "gfx1100": [
+            "linux"
+          ],
+          "gfx1151": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
   "version": 1
 }

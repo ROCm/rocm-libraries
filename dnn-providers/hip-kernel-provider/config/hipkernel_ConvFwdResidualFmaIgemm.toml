@@ -1,0 +1,85 @@
+# Integration test configuration for hipkernel:ConvFwdResidualFmaIgemm
+# Filters use GTest-style globs: * matches any sequence of characters
+
+[meta]
+version = 1
+
+# The engine serves conv_fprop -> [ADD(bias) ->] ADD(residual) [-> activation] and
+# conv_fprop -> [ADD(bias) ->] activation -> ADD(residual) on gfx1100, gfx1151 and gfx1201:
+# the convolutions of hipkernel:ConvFwdFmaIgemm, a bias of one value per output
+# channel in the data dtype, a residual of the output's dims, strides and dtype, virtual
+# intermediates, and the activations of hipkernel:ConvFwdBiasActFmaIgemm in fp32
+# compute. It declines anything else, and the harness skips a declined case.
+#
+# No arch [[test_skips]] entry: the engine's pack ships only for gfx1100, gfx1151 and gfx1201, so
+# another device declines through the ordinary path (see hipkernel_ConvFwdFmaIgemm.toml).
+
+# -- Test Skips --
+# Reference gap, not an engine defect: in the 16-bit Variant6 graphs (conv -> ReLU -> residual ADD)
+# the ADD takes the fp32 ReLU output and a 16-bit residual into a 16-bit output, which neither the
+# GPU nor the CPU reference implements, so the harness has no oracle for them. The engine's own GPU
+# suite covers that chain with data-dtype intermediates. Remove when the references implement the
+# mixed-dtype ADD.
+[[test_skips]]
+filters = ["*_ConvolutionFwdPointwise_Variant6.*_fp16_*", "*_ConvolutionFwdPointwise_Variant6.*_bf16_*"]
+reason  = "conv -> ReLU -> residual ADD in 16 bits: neither the GPU nor the CPU reference implements the ADD of an fp32 and a 16-bit operand into a 16-bit output, so the case is unverifiable"
+
+# -- Tolerance Overrides --
+# The fp32 conv-forward classes of hipkernel_ConvFwdFmaIgemm.toml (MIOPEN_ENGINE.toml's,
+# plus s10), for the same reason: this engine and the GPU reference accumulate a long fp32
+# reduction in different orders, so the absolute error grows with the accumulation length
+# (C / groups x filter volume) and the default 1e-5 atol falls below it for outputs near zero.
+# Each class keeps rtol at the 1e-5 default. Temporary, like those classes: removed when the
+# dynamic conv-fwd tolerance (ROCm/rocm-libraries#15481) grades fp32 conv forward.
+[[tolerance_overrides]]
+filters = ["*_ConvolutionFwdPointwise_*.*_3d_*_fp32_*"]
+atol = 5e-5
+rtol = 1e-5
+
+[[tolerance_overrides]]
+filters = [
+    "*_ConvolutionFwd*.l*_fp32_*",
+    "*_ConvolutionFwd*.m*_fp32_*",
+    "*_ConvolutionFwd*.h*_fp32_*",
+    "*_ConvolutionFwd*.x*_fp32_*",
+    "*_ConvolutionFwd*.s31_*_fp32_*",
+    "*_ConvolutionFwd*.s59_*_fp32_*",
+    "*_ConvolutionFwd*.r029_*_fp32_*",
+    "*_ConvolutionFwd*.r061_*_fp32_*",
+    "*_ConvolutionFwd*.r065_*_fp32_*",
+    "*_ConvolutionFwd*.r121_*_fp32_*",
+    "*_ConvolutionFwd*.r122_*_fp32_*",
+]
+atol = 1e-4
+rtol = 1e-5
+
+[[tolerance_overrides]]
+filters = [
+    "*_ConvolutionFwd*.a*_fp32_*",
+    "*_ConvolutionFwd*.l10_*_fp32_*",
+    "*_ConvolutionFwd*.l30_*_fp32_*",
+    "*_ConvolutionFwd*.l36_*_fp32_*",
+    "*_ConvolutionFwd*.l40_*_fp32_*",
+    "*_ConvolutionFwd*.l41_*_fp32_*",
+    "*_ConvolutionFwd*.l43_*_fp32_*",
+    "*_ConvolutionFwd*.r028_*_fp32_*",
+    "*_ConvolutionFwd*.r083_*_fp32_*",
+    "*_ConvolutionFwd*.r119_*_fp32_*",
+    "*_ConvolutionFwd*.r131_*_fp32_*",
+    "*_ConvolutionFwd*.s10_*_fp32_*",
+]
+atol = 5e-4
+rtol = 1e-5
+
+[[tolerance_overrides]]
+filters = [
+    "*_ConvolutionFwd*.s19_*_fp32_*",
+    "*_ConvolutionFwd*.l19_*_fp32_*",
+    "*_ConvolutionFwd*.x4_*_fp32_*",
+    "*_ConvolutionFwd*.s45_*_fp32_*",
+    "*_ConvolutionFwd*.l45_*_fp32_*",
+    "*_ConvolutionFwd*.r066_*_fp32_*",
+    "*_ConvolutionFwd*.r067_*_fp32_*",
+]
+atol = 2e-2
+rtol = 1e-5

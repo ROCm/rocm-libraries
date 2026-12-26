@@ -787,6 +787,10 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
+        "hipkernel.conv_fwd_fma_igemm.dispatch",
+        "hipkernel.conv_fwd_bias_fma_igemm.dispatch",
+        "hipkernel.conv_fwd_bias_act_fma_igemm.dispatch",
+        "hipkernel.conv_fwd_residual_fma_igemm.dispatch",
     };
     // Standalone pointwise retains the v1 handler for saved plans.
     EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)

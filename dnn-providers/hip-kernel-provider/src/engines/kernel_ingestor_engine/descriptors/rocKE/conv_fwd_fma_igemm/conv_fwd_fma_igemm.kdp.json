@@ -1,0 +1,448 @@
+{
+  "version": "1.0",
+  "id": "19334cda-19d3-433b-81c7-fdf1e413f0a5",
+  "name": "hipkernel:conv_fwd_fma_igemm",
+  "matchers": [
+    "f8406fe8-9da1-4707-ae86-727091fee9a2"
+  ],
+  "engine": "7c830415-e2d6-42ce-8bfb-da5a174311c4",
+  "dispatch": "8f802f2c-751c-4716-b462-e5d8f2780e3d",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "7c830415-e2d6-42ce-8bfb-da5a174311c4",
+          "kmd_id": "08440b88-66ed-4ff1-8654-31700410fdca",
+          "metadata_fields": [
+            "dtype",
+            "channels_last",
+            "tile_n"
+          ],
+          "matcher_only_fields": [],
+          "bindings": {
+            "dtype": {
+              "field": "dtype"
+            },
+            "channels_last": {
+              "field": "channels_last"
+            },
+            "tile_n": {
+              "field": "tile_n"
+            }
+          },
+          "vocabulary": {
+            "dtype": {
+              "fp32": "FLOAT",
+              "fp16": "HALF",
+              "bf16": "BFLOAT16"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "4e247db4-90ab-4037-aa8b-16a32e277b3d",
+      "name": "conv_fwd_fma_igemm.fp32_cl0_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": false,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 0,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "35f9a462-2f6a-451f-ba35-9a5e07c4175b",
+      "name": "conv_fwd_fma_igemm.fp32_cl0_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": false,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 0,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c05c6099-4656-49e7-ab90-04b5bd9972d1",
+      "name": "conv_fwd_fma_igemm.fp32_cl0_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": false,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 0,
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "488411b5-6890-4155-b605-a1c3f56da31e",
+      "name": "conv_fwd_fma_igemm.fp32_cl1_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": true,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 1,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "5031b0d9-d87d-4318-929d-00259c85e7ab",
+      "name": "conv_fwd_fma_igemm.fp32_cl1_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": true,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 1,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c0816ba6-0d11-4e87-9cb9-212a0c26a862",
+      "name": "conv_fwd_fma_igemm.fp32_cl1_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp32",
+          "channels_last": true,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "FLOAT",
+        "channels_last": 1,
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1ff8ebc8-d1d6-4dd8-9f51-bcc43d021185",
+      "name": "conv_fwd_fma_igemm.fp16_cl0_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": false,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 0,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ca9aa9cd-5d61-4afe-9761-324b91ff6317",
+      "name": "conv_fwd_fma_igemm.fp16_cl0_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": false,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 0,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c180ea03-ec47-47e5-becd-324088392565",
+      "name": "conv_fwd_fma_igemm.fp16_cl0_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": false,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 0,
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6e5950b7-7ac4-4320-a12c-bc91e1395269",
+      "name": "conv_fwd_fma_igemm.fp16_cl1_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": true,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 1,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3e7b3b11-5121-4c0f-94cf-246ac04bd85b",
+      "name": "conv_fwd_fma_igemm.fp16_cl1_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": true,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 1,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1a40d78e-34ae-4444-9da6-cdd403f71858",
+      "name": "conv_fwd_fma_igemm.fp16_cl1_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "channels_last": true,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "channels_last": 1,
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "00d02774-f093-4308-89f1-6b0d8c9c8908",
+      "name": "conv_fwd_fma_igemm.bf16_cl0_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": false,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 0,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "30106857-7ba5-4ae2-8d65-f3be275431ca",
+      "name": "conv_fwd_fma_igemm.bf16_cl0_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": false,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 0,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "266adc16-6857-4491-9d1e-36cf0be31d2c",
+      "name": "conv_fwd_fma_igemm.bf16_cl0_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": false,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 0,
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b019e6a5-23fd-41f6-8537-008fa9d121b3",
+      "name": "conv_fwd_fma_igemm.bf16_cl1_n32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": true,
+          "tile_n": 32
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 1,
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b2e72b11-a6a0-4d80-a565-9343f220264f",
+      "name": "conv_fwd_fma_igemm.bf16_cl1_n64",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": true,
+          "tile_n": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 1,
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "966b130d-89e8-40a0-a11f-de448a201d87",
+      "name": "conv_fwd_fma_igemm.bf16_cl1_n128",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/conv_fwd_fma_igemm.py",
+        "builder": "build_conv_fwd_fma_igemm",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "channels_last": true,
+          "tile_n": 128
+        }
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "channels_last": 1,
+        "tile_n": 128
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx1100",
+    "gfx1151",
+    "gfx1201"
+  ]
+}

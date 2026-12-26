@@ -1267,6 +1267,7 @@ library/dispatch/                         # library-owned kernels
     bindings.py        # Torch bindings; grid and block read from the spec
   kda/  gdn/                              # per-arch lanes for their kernels
   grouped_convolution.py
+  conv_fwd_fma_igemm.py
 
 platform/python/rocke/dispatch/           # platform-owned kernels
   core.py              # request / candidate / registry / result / identity
