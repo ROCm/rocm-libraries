@@ -20,6 +20,7 @@ Usage:
 """
 
 import csv
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +33,9 @@ from helpers import HARDWARE, create_config_list, get_matrix_instructions
 
 BASELINE_DIR = Path(__file__).parent / "baselines" / "rankings"
 PROBLEM_DATA_FILE = Path(__file__).parent / "data" / "problem_data.csv"
+MATRIX_INSTRUCTION_ORDER = json.loads(
+    (Path(__file__).parent / "data" / "matrix_instruction_order.json").read_text()
+)
 
 SUPPORTED_DTYPES = ["f16", "bf16", "f32", "xf32", "f8"]
 TRANSPOSE_VALUES = [origami.transpose_t.T, origami.transpose_t.N]
@@ -139,6 +143,11 @@ def generate_rankings(
         depth_unroll=[16, 32, 64, 128, 512, 1024],
         occupancy_values=[1, 2],
         wgm_values=[1, 4, 8],
+        # Stable ranking preserves input order among ties. The baseline's input
+        # order must not depend on the C++ standard library's unordered map.
+        matrix_instructions=[
+            tuple(mi) for mi in MATRIX_INSTRUCTION_ORDER[arch_name][dtype]
+        ],
     )
 
     if not configs:
