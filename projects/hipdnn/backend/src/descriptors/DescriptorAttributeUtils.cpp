@@ -47,6 +47,7 @@ void setString(std::string& target,
                 static_cast<int64_t>(0),
                 HIPDNN_STATUS_BAD_PARAM,
                 std::string(errorPrefix) + ": elementCount is negative");
+    checkElementCount<char>(elementCount, target.max_size(), errorPrefix);
     target
         = std::string(static_cast<const char*>(arrayOfElements), static_cast<size_t>(elementCount));
 }
@@ -115,6 +116,7 @@ void setByteArray(std::vector<uint8_t>& target,
                 static_cast<int64_t>(0),
                 HIPDNN_STATUS_BAD_PARAM,
                 std::string(errorPrefix) + ": elementCount is negative");
+    checkElementCount<uint8_t>(elementCount, target.max_size(), errorPrefix);
     auto ptr = static_cast<const uint8_t*>(arrayOfElements);
     target.assign(ptr, ptr + static_cast<size_t>(elementCount));
 }

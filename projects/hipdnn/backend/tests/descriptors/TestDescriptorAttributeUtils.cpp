@@ -7,11 +7,14 @@
 #include "descriptors/BackendDescriptor.hpp"
 #include "descriptors/DescriptorAttributeUtils.hpp"
 #include "descriptors/TensorDescriptor.hpp"
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -86,6 +89,39 @@ TEST(TestDescriptorAttributeUtils, SetScalarVectorInt64Success)
     EXPECT_EQ(target[0], 10);
     EXPECT_EQ(target[1], 20);
     EXPECT_EQ(target[2], 30);
+}
+
+TEST(TestDescriptorAttributeUtils, ElementCountChecksBoundsBeforeAccess)
+{
+    const auto maxCount = std::min(std::vector<int64_t>().max_size(),
+                                   static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max())
+                                       / sizeof(int64_t));
+    ASSERT_NO_THROW(checkElementCount<int64_t>(0, maxCount, "test"));
+    ASSERT_NO_THROW(checkElementCount<int64_t>(static_cast<int64_t>(maxCount), maxCount, "test"));
+    ASSERT_THROW_HIPDNN_STATUS(
+        checkElementCount<int64_t>(static_cast<int64_t>(maxCount) + 1, maxCount, "test"),
+        HIPDNN_STATUS_BAD_PARAM);
+    ASSERT_THROW_HIPDNN_STATUS(checkElementCount<int64_t>(2, 1, "test"), HIPDNN_STATUS_BAD_PARAM);
+}
+
+TEST(TestDescriptorAttributeUtils, OversizedArraysAndStringsLeaveValuesUnchanged)
+{
+    const int64_t number = 42;
+    std::vector<int64_t> numbers = {7};
+    std::vector<uint8_t> bytes = {7};
+    std::string text = "original";
+    const char value = 'a';
+    const auto count = std::numeric_limits<int64_t>::max();
+    ASSERT_THROW_HIPDNN_STATUS(
+        setScalarVector(numbers, HIPDNN_TYPE_INT64, HIPDNN_TYPE_INT64, count, &number, "test"),
+        HIPDNN_STATUS_BAD_PARAM);
+    ASSERT_THROW_HIPDNN_STATUS(setByteArray(bytes, HIPDNN_TYPE_CHAR, count, &value, "test"),
+                               HIPDNN_STATUS_BAD_PARAM);
+    ASSERT_THROW_HIPDNN_STATUS(setString(text, HIPDNN_TYPE_CHAR, count, &value, "test"),
+                               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(numbers, (std::vector<int64_t>{7}));
+    EXPECT_EQ(bytes, (std::vector<uint8_t>{7}));
+    EXPECT_EQ(text, "original");
 }
 
 // --- getScalarVector (int64_t) ---

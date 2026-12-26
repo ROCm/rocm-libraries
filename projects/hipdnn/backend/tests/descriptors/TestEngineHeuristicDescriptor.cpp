@@ -30,7 +30,10 @@
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -785,6 +788,34 @@ TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderValid)
                                        HIPDNN_TYPE_INT64,
                                        static_cast<int64_t>(policyIds.size()),
                                        policyIds.data()));
+}
+
+TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderRejectsOversizedCountsAndKeepsState)
+{
+    const auto heur = getEngineHeuristicDescriptor();
+    const std::array<int64_t, 2> policyIds = {1, 2};
+    heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT,
+                       HIPDNN_TYPE_INT64,
+                       static_cast<int64_t>(policyIds.size()),
+                       policyIds.data());
+    const auto original = heur->toString();
+    const auto maxCount = std::min(std::vector<int64_t>().max_size(),
+                                   static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max())
+                                       / sizeof(int64_t));
+    for(const auto count : {static_cast<int64_t>(maxCount) + 1,
+                            (int64_t{1} << 61) + 1,
+                            std::numeric_limits<int64_t>::max()})
+    {
+        ASSERT_THROW_HIPDNN_STATUS(heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT,
+                                                      HIPDNN_TYPE_INT64,
+                                                      count,
+                                                      policyIds.data()),
+                                   HIPDNN_STATUS_BAD_PARAM);
+        EXPECT_EQ(heur->toString(), original);
+    }
+    ASSERT_NO_THROW(
+        heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 0, nullptr));
+    EXPECT_NE(heur->toString(), original);
 }
 
 TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderInvalidType)

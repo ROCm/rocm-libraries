@@ -4,7 +4,9 @@
 #include "HipdnnException.hpp"
 #include "TestMacros.hpp"
 #include "descriptors/VariantDescriptor.hpp"
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -222,6 +224,49 @@ TEST_F(TestVariantPackDescriptorWhenInitialized, InvalidSetAttributes)
         _descriptor.setAttribute(
             HIPDNN_ATTR_VARIANT_PACK_DATA_POINTERS, HIPDNN_TYPE_VOID_PTR, devPtrs.size(), nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+}
+
+TEST_F(TestVariantPackDescriptorWhenInitialized, DataPointersRejectOversizedCountsAndKeepState)
+{
+    const std::array<const void*, 2> pointers = {nullptr, &_descriptor};
+    const std::array<int64_t, 2> ids = {1, 2};
+    _descriptor.setAttribute(HIPDNN_ATTR_VARIANT_PACK_DATA_POINTERS,
+                             HIPDNN_TYPE_VOID_PTR,
+                             static_cast<int64_t>(pointers.size()),
+                             pointers.data());
+
+    const auto maxCount = std::min(std::vector<const void*>().max_size(),
+                                   static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max())
+                                       / sizeof(const void*));
+    for(const auto count : {static_cast<int64_t>(maxCount) + 1,
+                            (int64_t{1} << 61) + 1,
+                            std::numeric_limits<int64_t>::max()})
+    {
+        ASSERT_THROW_HIPDNN_STATUS(_descriptor.setAttribute(HIPDNN_ATTR_VARIANT_PACK_DATA_POINTERS,
+                                                            HIPDNN_TYPE_VOID_PTR,
+                                                            count,
+                                                            pointers.data()),
+                                   HIPDNN_STATUS_BAD_PARAM);
+    }
+
+    _descriptor.setAttribute(HIPDNN_ATTR_VARIANT_PACK_UNIQUE_IDS,
+                             HIPDNN_TYPE_INT64,
+                             static_cast<int64_t>(ids.size()),
+                             ids.data());
+    ASSERT_NO_THROW(_descriptor.finalize());
+    EXPECT_EQ(_descriptor.getDataPointers(), (std::vector<const void*>{nullptr, &_descriptor}));
+}
+
+TEST_F(TestVariantPackDescriptorWhenInitialized, DataPointersZeroCountClearsPointers)
+{
+    const std::array<const void*, 1> pointers = {&_descriptor};
+    _descriptor.setAttribute(
+        HIPDNN_ATTR_VARIANT_PACK_DATA_POINTERS, HIPDNN_TYPE_VOID_PTR, 1, pointers.data());
+    ASSERT_NO_THROW(_descriptor.setAttribute(
+        HIPDNN_ATTR_VARIANT_PACK_DATA_POINTERS, HIPDNN_TYPE_VOID_PTR, 0, pointers.data()));
+    const int64_t id = 1;
+    _descriptor.setAttribute(HIPDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, HIPDNN_TYPE_INT64, 1, &id);
+    ASSERT_THROW_HIPDNN_STATUS(_descriptor.finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
 TEST_F(TestVariantPackDescriptorWhenInitialized, DataPointersRejectNegativeCountAndKeepState)
