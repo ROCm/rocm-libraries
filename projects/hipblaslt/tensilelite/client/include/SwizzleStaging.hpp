@@ -12,6 +12,7 @@
 #include <Tensile/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -78,6 +79,12 @@ namespace TensileLite
                     MiK  = 32;
                     MiKv = 16;
                     break;
+                case rocisa::DataType::Float6:
+                case rocisa::DataType::BFloat6:
+                    MiK   = 128;
+                    MiKv  = 32;
+                    PackK = 1;
+                    return;
                 default:
                     throw std::runtime_error("unsupported datatype for swizzling");
                 }
@@ -134,7 +141,8 @@ namespace TensileLite
             // ----------------------------------------------------------------
             //  Host-side staging of a swizzled operand (SwizzleTensorA/B): per batch
             //  the [free, K] source is padded to [roundUp(free, MI), roundUp(K, padUnitK)]
-            //  and permuted to [nO, kO, kM, nI, kI]; batches sit at the source batch stride.
+            //  and permuted to [nO, kO, kM, nI, kI] (fp6 then split into planes, see
+            //  splitFp6Planes); batches sit at the source batch stride.
             // ----------------------------------------------------------------
             struct SwizzleStageGeometry
             {
@@ -212,6 +220,24 @@ namespace TensileLite
                 return g;
             }
 
+            // Splits each 1536 B block of a pre-shuffled fp6 operand (16 rows x 128 K, its 64
+            // MFMA lanes' 24 B in lane order) into planes: every lane's first 16 B at
+            // 16 * lane, then every lane's last 8 B at 1024 + 8 * lane.
+            inline void splitFp6Planes(uint8_t* data, size_t bytes)
+            {
+                constexpr size_t lanes = 64, laneBytes = 24, blockBytes = lanes * laneBytes;
+                std::array<uint8_t, blockBytes> block;
+                for(size_t b = 0; b < bytes; b += blockBytes)
+                {
+                    memcpy(block.data(), data + b, blockBytes);
+                    for(size_t l = 0; l < lanes; ++l)
+                    {
+                        memcpy(data + b + 16 * l, &block[laneBytes * l], 16);
+                        memcpy(data + b + 16 * lanes + 8 * l, &block[laneBytes * l + 16], 8);
+                    }
+                }
+            }
+
             // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
             inline ::Tensor::Manipulation::Tensor
                 stageSwizzledTensor(const TensorDescriptor&   desc,
@@ -246,6 +272,9 @@ namespace TensileLite
                                           g.effMiK / g.effMiKv,
                                           g.effMiKv * g.effPackK});
                     Tensor permuted = permute(paddedTensor, {0, 2, 3, 1, 4});
+                    if(desc.dataType() == rocisa::DataType::Float6
+                       || desc.dataType() == rocisa::DataType::BFloat6)
+                        splitFp6Planes(permuted.as<uint8_t>(), permuted.getNumBytes());
                     memcpy(staged.as<char>()
                                + multiplyElementSize(b * g.batchStride, desc.elementBytes()),
                            permuted.as<void>(),

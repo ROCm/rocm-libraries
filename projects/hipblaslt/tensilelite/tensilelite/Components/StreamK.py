@@ -655,9 +655,7 @@ class StreamK(TileProcessingStrategy):
         """
         if tc not in ("A", "B"):
             return 1
-        if not kernel["ProblemType"].get("SwizzleTensor%s" % tc):
-            return 1
-        if not isSubtileSwizzledTensor(kernel):
+        if not isSubtileSwizzledTensor(kernel, tc):
             return 1
         return kernel["MatrixInstM"] if tc == "A" else kernel["MatrixInstN"]
 
