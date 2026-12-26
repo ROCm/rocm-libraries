@@ -1,0 +1,18 @@
+# LeakSanitizer suppressions for the hipThreads lit suite (ROCM-32182).
+#
+# hipThreads keeps two HIP streams for the whole process: the scheduler stream
+# (prepDeviceForWork) and the enqueue stream (getEnqueingStream). They are never
+# destroyed on purpose; destroying them at exit races static destruction. The
+# HIP runtime memory behind them (hostcall buffer, queue buffers) is therefore
+# still allocated at exit, and LSan reports it because the runtime keeps no
+# pointer to it that LSan can see.
+leak:cuda::internal::prepDeviceForWork
+leak:cuda::internal::getEnqueingStream
+
+# Completion-signal pool of those streams' queues. ROCr's allocation stack stops
+# inside libhsa-runtime64, so it can't be matched to the hipThreads frames above.
+leak:rocr::AMD::hsa_amd_signal_create
+
+# ROCr's code-object loader keeps a copy of each code object's name for the
+# process. Not hipThreads; any HIP program that loads code shows it.
+leak:rocr::amd::hsa::loader::ExecutableImpl::LoadCodeObject
