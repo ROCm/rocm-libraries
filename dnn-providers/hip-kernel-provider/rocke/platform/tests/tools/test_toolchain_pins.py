@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from rocke.assets import platform_root
+from rocke.tests.pending_lanes import TEST_FILE_ROOTS
 from rocke.tests.source_allowlist import (
     AllowlistEntry,
     file_kinds,
@@ -254,6 +255,26 @@ def test_library_code_is_held_to_every_kind_and_platform_tests_to_the_pins(path,
     """The platform's tests may test its private helpers, and its detector unit
     tests check what the detector reports, so they are not read."""
     assert checked_kinds(path) == kinds
+
+
+@pytest.mark.parametrize("root", TEST_FILE_ROOTS)
+def test_test_files_under_each_test_file_root_are_read(root):
+    assert checked_kinds(f"{root}/tests/test_example.py")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tools/some_tool/tests/test_example.py",
+        "tools/some_tool/conftest.py",
+        "tests/test_example.py",
+        "test_example.py",
+    ],
+)
+def test_files_outside_the_test_file_roots_are_not_read(path):
+    """A tool's own tests, and any test file outside the test file roots, are
+    not rocKE's tests."""
+    assert checked_kinds(path) == frozenset()
 
 
 def _git(repository: Path, *arguments: str) -> None:
