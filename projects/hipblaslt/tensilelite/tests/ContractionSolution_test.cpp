@@ -1566,14 +1566,16 @@ TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
     EXPECT_EQ(launchedXCC(228, mi300A, 4, 38, 4), 1u);
     EXPECT_EQ(launchedXCC(228, mi300A, 3, -1, 3), 1u);
     EXPECT_EQ(launchedXCC(76, mi300A, 1, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(76, mi300A, 8, -1, 0), 1u);
     // Legal values are kept.
     EXPECT_EQ(launchedXCC(228, mi300A, 1, -1, 1), 1u);
     EXPECT_EQ(launchedXCC(228, mi300A, 4, -1, 4), 4u);
     EXPECT_EQ(launchedXCC(76, mi300A, 4, -1, 4), 4u);
     EXPECT_EQ(launchedXCC(76, mi300A, 8, 80, 8), 8u);
     EXPECT_EQ(launchedXCC(228, mi300A, 8, -1, 4), 4u);
-    // The caller's own value wins.
+    // The caller's own value wins, legal or not.
     EXPECT_EQ(launchedXCC(228, mi300A, 4, -1, 4, 2), 2u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 4, -1, 4, 8), 8u);
     // Other devices are unchanged.
     EXPECT_EQ(launchedXCC(304, mi300X, 8, -1, 8), 8u);
     EXPECT_EQ(launchedXCC(76, mi300X, 8, -1, 8), 8u);

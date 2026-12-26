@@ -3795,8 +3795,8 @@ namespace TensileLite
 
                 /// True when the XCC baked into this solution need not be legal on this
                 /// device, so the predicate must be evaluated with XCC=1. On MI300A that is
-                /// every solution: calculateInternalArgs() launches at XCC=1 whenever the
-                /// baked XCC is illegal there. Legal ones may still launch as built.
+                /// every solution: calculateInternalArgs() replaces an automatic XCC that is
+                /// illegal there with 1. Legal ones may still launch as built.
                 bool fallbackXCC(ContractionProblemGemm const& problem) const
                 {
                     return problem.getParams().fallbackStatus() || isMI300A();

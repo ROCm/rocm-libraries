@@ -137,12 +137,16 @@ namespace TensileLite
             {
                 // MI300A is the only gfx942 device that carries its chip ID, so that its TPX and
                 // CPX partitions can be recognised. All others are matched by CU count alone.
-                int pciChipId = 0;
-                if(processor == AMDGPU::Processor::gfx942
-                   && hipDeviceGetAttribute(&pciChipId, hipDeviceAttributePciChipId, deviceId)
-                          == hipSuccess
-                   && pciChipId == AMDGPU::MI300AChipId)
-                    return std::make_shared<HipAMDGPU>(prop, deviceId, pciChipId);
+                if(processor == AMDGPU::Processor::gfx942)
+                {
+                    int        pciChipId = 0;
+                    const bool known
+                        = hipDeviceGetAttribute(&pciChipId, hipDeviceAttributePciChipId, deviceId)
+                          == hipSuccess;
+                    // If the ID cannot be read: MI300A is the only gfx942 APU.
+                    if(known ? pciChipId == AMDGPU::MI300AChipId : prop.integrated != 0)
+                        return std::make_shared<HipAMDGPU>(prop, deviceId, AMDGPU::MI300AChipId);
+                }
                 return std::make_shared<HipAMDGPU>(prop, deviceId);
             }
 

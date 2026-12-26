@@ -50,7 +50,7 @@ namespace TensileLite
 
     /**
      * The devices a mapping is for: one kernel target, compute unit count and,
-     * where the device reports one, PCI chip ID. A mapping is tuned on one
+     * on architectures that use PciChipIdEqual, PCI chip ID. A mapping is tuned on one
      * kind of device, so another kind in the same process does not take it,
      * even where the kernel could run there.
      *

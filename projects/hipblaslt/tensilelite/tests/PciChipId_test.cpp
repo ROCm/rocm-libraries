@@ -25,13 +25,14 @@ using namespace TensileLite::testing;
 
 namespace
 {
-    // Asks HIP directly, so it does not depend on the code under test.
+    // MI300A is the only gfx942 APU. Does not use the chip ID, which the code under test reads.
     bool currentDeviceIsMI300A()
     {
-        int device = 0, chipId = 0;
+        int             device = 0;
+        hipDeviceProp_t prop;
         return hipGetDevice(&device) == hipSuccess
-               && hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, device) == hipSuccess
-               && chipId == AMDGPU::MI300AChipId;
+               && hipGetDeviceProperties(&prop, device) == hipSuccess && prop.integrated
+               && AMDGPU::toProcessor(prop.gcnArchName) == AMDGPU::Processor::gfx942;
     }
 } // namespace
 
@@ -45,7 +46,7 @@ TEST(PciChipIdTest, QueryDeviceChipId)
     ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess) << "Failed to get device properties";
     auto processor = AMDGPU::toProcessor(prop.gcnArchName);
     if(!ChipIdRegistry::supportsChipIdPredicate(processor))
-        GTEST_SKIP() << "only gfx950 selects kernels by chip ID";
+        GTEST_SKIP() << "only gfx950 uses PciChipIdEqual";
 
     // Query PCI Chip ID using hipDeviceGetAttribute directly
     int pciChipId = 0;
