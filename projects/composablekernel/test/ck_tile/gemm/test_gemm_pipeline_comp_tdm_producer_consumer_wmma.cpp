@@ -18,6 +18,7 @@ TYPED_TEST_SUITE(TestCkTileGemmPipelineCompTDMProducerConsumerWmma,
 
 #include "test_gemm_pipeline_ut_cases.inc"
 
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 // TdmEpilogue overwrites C, so this pairing must keep rejecting split-K on the host; the
 // CShuffleEpilogue twin (test_gemm_pipeline_comp_tdm_producer_consumer_cshuffle_wmma.cpp) is the
 // only split-K path for this pipeline. Host-only: nothing is allocated or launched.
@@ -46,25 +47,23 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerWmma, TdmEpilogueRejects
     }
 }
 
+#endif
+
 #undef TEST_SUITE_NAME
 
+#ifndef CK_TILE_GEMM_UT_CASES_LARGE
 // BatchedGemmKernel arms the producer/consumer named barriers: every batch has its own A, B and
-// C, and a batch boundary lies between two workgroups of one launch. The kernel is not
-// persistent, so the persistent rows have nothing to add.
+// C, and a batch boundary lies between two workgroups of one launch. On the persistent rows two
+// workgroups run the first call's 2 work items (one each) and loop over the second call's 30
+// (2 x 3 tiles x 5 batches), so a batch boundary also lies between two work items of one
+// workgroup.
 TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerWmma, Batched)
 {
-    if constexpr(TestFixture::Persistent)
-    {
-        GTEST_SKIP() << "BatchedGemmKernel is not persistent";
-    }
-    else
-    {
-        constexpr auto M_Tile = TestFixture::M_Tile;
-        constexpr auto N_Tile = TestFixture::N_Tile;
-        constexpr auto K_Tile = TestFixture::K_Tile;
-        this->RunBatched(M_Tile, N_Tile, K_Tile, 2);
-        this->RunBatched(2 * M_Tile, 3 * N_Tile, 8 * K_Tile, 5);
-    }
+    constexpr auto M_Tile = TestFixture::M_Tile;
+    constexpr auto N_Tile = TestFixture::N_Tile;
+    constexpr auto K_Tile = TestFixture::K_Tile;
+    this->RunBatched(M_Tile, N_Tile, K_Tile, 2);
+    this->RunBatched(2 * M_Tile, 3 * N_Tile, 8 * K_Tile, 5);
 }
 
 // TdmEpilogue stores C with a plain TDM store, so a split-K launch would overwrite C rather than
@@ -97,3 +96,4 @@ TEST(TestCkTileGemmPipelineCompTDMProducerConsumerWmmaArgs, SplitKRejectedForFlo
     EXPECT_TRUE(Fixture::IsArgSupported(M, N, K, K, K, N, 1));
     EXPECT_FALSE(Fixture::IsArgSupported(M, N, K, K, K, N, 2));
 }
+#endif

@@ -1461,6 +1461,27 @@ def gemm_pipeline_skips_launch_checks(pipeline: str) -> bool:
     return pipeline in TDM_PIPELINES
 
 
+# BatchedGemmKernel's persistent loop (tile x batch x K split) is generic, but it is
+# validated on hardware only with the TDM pipelines. Batched Stream-K is a separate
+# variant (StreamKKernel, its own persistent partitioner) and is not affected.
+BATCHED_PERSISTENT_REJECT_REASON = (
+    "the persistent batched GEMM kernel is enabled only for the TDM pipelines "
+    f"{', '.join(TDM_PIPELINES)}"
+)
+
+
+def batched_persistent_reject_reason(pipeline: str, persistent: bool) -> str:
+    """Reason string if a batched (non-Stream-K) GEMM kernel is persistent with a
+    non-TDM pipeline, else "". ``pipeline`` may carry a ring suffix.
+
+    Mirrors batched_persistent_reject_reason in
+    tile_engine/ops/gemm/gemm_validation_utils.py.
+    """
+    if persistent and split_pipeline_ring(pipeline)[0] not in TDM_PIPELINES:
+        return BATCHED_PERSISTENT_REJECT_REASON
+    return ""
+
+
 GFX1250_ONLY_PIPELINES = ("comp_async",) + TDM_PIPELINES
 TDM_PAD_REJECT_REASON = (
     "TDM clips every box to the pre-pad extent (tdm_real_lengths), so kPad is a "
@@ -1966,7 +1987,9 @@ def gfx1250_pipeline_reject_reason(
     ``streamk`` marks the Stream-K variant: only STREAMK_GFX1250_PIPELINES are
     accepted, with a row-major C and warp_k=1, and the epilogue rules are
     streamk_trait_reject_reason's (they depend on the reduction strategy); Stream-K
-    has no persistence restriction.
+    has no persistence restriction. Otherwise ``persistent`` is accepted only for
+    the standard and batched variants (``variant_name`` "standard" or "batched", or
+    "" when not given).
     An empty ``layout`` skips the comp_async layout and tdmstaged row-major C
     rules, and empty dtypes skip the 8-bit warp_tile_k and warp_tile_m/n rules.
     ``warp_tile_m``/``warp_tile_n`` of 0 (unknown) skip the 8-bit
@@ -2012,8 +2035,20 @@ def gfx1250_pipeline_reject_reason(
         staged_reason = tdm_staged_layout_reject_reason(epilogue, layout)
         if staged_reason:
             return staged_reason
-        if not streamk and persistent:
-            return f"pipeline={pipeline} does not support the persistent kernel"
+        # The persistent kernel only loops over work items: each tile still runs
+        # the whole pipeline and epilogue, and the epilogues retire their own TDM
+        # ops before the next tile reuses LDS. It is enabled, and validated on
+        # hardware, for standard GEMM (UniversalGemmKernel) and batched GEMM
+        # (BatchedGemmKernel, which loops over tile x batch x K split) with every
+        # TDM pipeline and epilogue they accept. Preshuffle runs on
+        # UniversalGemmKernel too but is not validated persistent with TDM. Stream-K
+        # has its own persistent mode. An empty variant_name (not given) counts as
+        # standard.
+        if persistent and not streamk and variant_name not in ("standard", "batched", ""):
+            return (
+                f"pipeline={pipeline} supports the persistent kernel only for standard "
+                f"(gemm_universal) and batched GEMM, not {variant_name}"
+            )
         if streamk and layout[2:3] not in ("", "r"):
             return STREAMK_TDM_C_LAYOUT_REJECT_REASON
         if streamk and warp_k not in (None, 1):
