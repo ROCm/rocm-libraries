@@ -47,7 +47,7 @@ struct abi_t
     bool lookahead; /* the arch's right_bound != 0 */
     bool baked_shape_fallback; /* non-persistent baked specs still pass b/sq/skv */
     const char* fp8_kv_dtype; /* K/V storage dtype with k_scale/v_scale; NULL otherwise */
-    bool varlen_ptrs; /* cu_seqlens_q / cu_seqlens_kv follow the sinks */
+    bool reads_strides; /* the body reads its stride kernargs; else they are passed as 0 */
     bool emit_lse;
     int kv_segments;
     bool use_additive_bias;

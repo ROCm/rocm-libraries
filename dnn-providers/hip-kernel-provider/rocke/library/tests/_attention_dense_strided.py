@@ -46,6 +46,7 @@ from kernels.common._attention_dense_strides import (
     DENSE_STRIDE_AXES,
     DENSE_STRIDE_TENSORS,
     admit_dense_launch_strides,
+    packed_launch_strides,
 )
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.compare import tolerance_excess
@@ -714,9 +715,13 @@ class ModelBackend:
         if not ok:
             raise NotImplementedError(f"attention_dense unsupported for spec: {why}")
         views = dict(zip(ROLES, (q, k, v, o)))
+        served = kmod.body_serves_strides(spec)
         strides = admit_dense_launch_strides(
-            spec, q=q, k=k, v=v, o=o, serves_strides=kmod.body_serves_strides(spec)
+            spec, q=q, k=k, v=v, o=o, serves_strides=served
         )
+        if not served:
+            # The launch passes 0 and the body addresses packed tensors itself.
+            strides = packed_launch_strides(spec)
         if self.defect == "blind":
             for role, view in views.items():
                 b, h, s, d = view.dims

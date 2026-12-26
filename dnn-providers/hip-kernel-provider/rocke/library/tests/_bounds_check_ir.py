@@ -19,6 +19,8 @@ Two clamp shapes are recognised:
   * ``select(cmp, x, load(param) - 1)`` -- bound to the last key or token, and
   * ``smin(x, (load(param) - 1) >> log2(block_size))`` -- bound to the last page.
 
+The dense paged bodies mask instead of clamping (:func:`masked_to_page_count_of`).
+
 The page form pins the shift: one short would bound to a page past the last.
 """
 
@@ -109,3 +111,45 @@ def clamped_to_last_of(value, param, block_size=None):
             return True
         stack.extend(op.operands)
     return False
+
+
+def _is_page_count_of(value, param, block_size):
+    """``value`` is ``(load(param, ...) + block_size - 1) / block_size``."""
+    op = value.op
+    if op is None or op.name != "arith.div":
+        return False
+    add, divisor = op.operands[0].op, op.operands[1].op
+    return (
+        divisor is not None
+        and divisor.name == "arith.constant"
+        and divisor.attrs.get("value") == block_size
+        and add is not None
+        and add.name == "arith.add"
+        and add.operands[0].op is not None
+        and add.operands[0].op.name.startswith("memref.global_load")
+        and add.operands[0].op.operands[0].name == f"%{param}"
+        and add.operands[1].op is not None
+        and add.operands[1].op.attrs.get("value") == block_size - 1
+    )
+
+
+def masked_to_page_count_of(index, param, block_size):
+    """``index`` is ``select(page < ceil(load(param) / block_size), row + page, 0)``:
+    a table read at a page past the sequence's own pages goes to element 0 (and
+    its value is discarded), so no column past them is read."""
+    op = index.op
+    if op is None or op.name != "arith.select":
+        return False
+    cond, live, dead = (v.op for v in op.operands)
+    if cond is None or cond.name != "arith.cmp" or cond.attrs.get("pred") != "lt":
+        return False
+    page = cond.operands[0]
+    return (
+        _is_page_count_of(cond.operands[1], param, block_size)
+        and dead is not None
+        and dead.name == "arith.constant"
+        and dead.attrs.get("value") == 0
+        and live is not None
+        and live.name == "arith.add"
+        and live.operands[1] is page
+    )

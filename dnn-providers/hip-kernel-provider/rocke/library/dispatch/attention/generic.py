@@ -44,6 +44,7 @@ from .common import (
     _request_errors,
     _selector_matches,
     _unified_path_coverage,
+    unified_band_refusal,
 )
 
 # The unified paths are portable, so they declare every known target rather than
@@ -68,9 +69,12 @@ _UNIFIED_CAPABILITY = Capability(
     # Unified kernels shift the causal diagonal by the runtime difference
     # between each sequence's KV and query lengths (bottom-right); top-left
     # cross-length selects the ``causal_top_left`` kernel variant on gfx950 and
-    # the scalar kernel elsewhere (tiled gates reject it off gfx950). Additive
-    # bias runs on the tiled kernels only; the tiled gate limits it to gfx950.
-    supports_features=ATTENTION_FEATURES | {"attn_bias"},
+    # the scalar kernel elsewhere (tiled gates reject it off gfx950). Every
+    # unified kernel reads paged K/V, so an explicit ``layout="paged"`` request
+    # that no dense kernel takes falls back here; ``support`` refuses it where
+    # unified would compute another mask. Additive bias runs on the
+    # tiled kernels only; the tiled gate limits it to gfx950.
+    supports_features=ATTENTION_FEATURES | {"layout_paged", "attn_bias"},
 )
 # Both unified paths write the optional LSE output; each path's own gate (run
 # by ``_unified_path_coverage`` in ``support`` below) still refuses it on
@@ -103,6 +107,12 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
         ok, why = _selector_matches(req, candidate)
         if not ok:
             return False, why
+        # Paged only: other layouts keep the ``normalize_band`` gaps, which
+        # serve gfx942 top-left causal through SDPA.
+        if "layout_paged" in req.features():
+            refusal = unified_band_refusal(req)
+            if refusal is not None:
+                return False, refusal
         problem = attention_problem(req)
         ok, why = _unified_path_coverage(req, problem, path, req.arch)
         if not ok:

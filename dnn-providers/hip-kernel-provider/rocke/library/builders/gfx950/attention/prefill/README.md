@@ -36,18 +36,24 @@ excludes them, and one compiled binary therefore serves every shape and head cou
 [runtime param field](../../../../../platform/dsl_docs/instances/attention.md#runtime-param-fields)).
 The persistent body also takes a host-computed fast-division magic/shift pair per
 work-decode divisor, so its grid-stride decode does no runtime division.
-Sub-modes that still bake the shape into the body — ragged, varlen, paged, moving
-bottom-right causal, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
+Sub-modes that still bake the shape into the body — ragged, contiguous varlen, moving
+bottom-right causal, paged with a ragged single sequence, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
 workgroup count is a formula of the shape) — keep per-shape identity. Baked grid kernels
 still take batch and both seqlens as parameters; that ABI does not make a baked
 diagonal safe to reuse for a different sequence-length difference.
+
+Paged K/V (one sequence, several, or packed varlen) reads the cache through one
+buffer resource over the whole cache with i32 offsets. A cache past the i32 K/V buffer
+range needs `use_i64_kv_addr`, which the spec requires and dispatch sets at selection and binding raises, never clears,
+([when it is set](../../../../../platform/dsl_docs/instances/attention.md));
+the mechanism is in [ALGORITHM.md](../ALGORITHM.md) §7.2 and §8.4.
 
 Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits,
 through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
 owns the contract and the admission rules). On gfx950 the grid body, its KV-segment form,
 the persistent body in every order that reads the runtime shape, and the wide-DMA form read
-them; the `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs, and
-the additive-bias bodies launch packed tensors only.
+them; the `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs
+(paged on every body, persistent and wide-DMA included), and the additive-bias bodies launch packed tensors only.
 
 Tile/resource knobs are `block_n`, `waves_per_eu`, and `lds_k_group_pad`;
 persistent scheduling knobs are `num_persistent`, `interleave`, and `wide_lds_dma`;
@@ -251,8 +257,9 @@ never read their keys. These offset-content checks may synchronize; LSE buffer
 checks use metadata only.
 
 The same offset checks run on every packed launch, with LSE or without
-(`validate_varlen_offsets`; without LSE, `validate_varlen=False` skips them,
-except for a launch with an additive bias). Two valid inputs are not implemented:
+(`validate_varlen_offsets`; without LSE, `unsafe_skip_varlen_validation=True`
+skips them, except for a launch with an additive bias; the caller then guarantees
+them, since bad offsets make the kernel write outside the sequence's rows). Two valid inputs are not implemented:
 a sequence with queries and no keys (`NotImplementedError` without LSE), and,
 without LSE or an additive bias, with a sliding window, a sequence whose last query
 rows see no key (`q_len - kv_len >= window`; `NotImplementedError`), because only
@@ -391,8 +398,7 @@ routes it to the unified kernels.
 Per-sequence alignment: for the paged unified kernels `seqlen_q` / `seqlen_k` are
 the batch maxima and the diagonal is derived per sequence at runtime, so on gfx950
 `TOP_LEFT_CAUSAL` (or the top-left alignment of the band fields) selects the `_tl`
-body even when the two maxima are equal; it is never folded into bottom-right. Only
-dense, which takes uniform lengths, folds the alignments at equal length. On arches
+body even when the two maxima are equal; it is never folded into bottom-right. On arches
 without a top-left kernel (gfx942 / gfx1250) the legacy equal-length shortcut remains
 and serves top-left with the bottom-right body, which is correct only when every
 sequence has `q_len == kv_len`.

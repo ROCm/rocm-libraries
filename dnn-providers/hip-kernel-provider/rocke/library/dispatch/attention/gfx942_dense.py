@@ -31,10 +31,12 @@ from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 from .candidate import make_dense_candidate
 from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
+    Alignment,
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
     f32_bias_refusal,
+    requested_alignment,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -251,11 +253,14 @@ def tuned_base_spec(req: AttentionRequest):
         return _bias_geometry_spec(req)
     head_size = int(req.hdim_q)
     # The persistent grid measured ahead at D128 for every batch and mask; at
-    # D64 the non-persistent grid did. Paged K/V runs on the default grid.
-    paged = bool(dense_paged_fields(req))
+    # D64 the non-persistent grid did. Paged K/V takes the grid: the persistent
+    # body has no varlen path (see dense_paged_fields). The grid order is a
+    # measured choice: re-measure it when the compiler or the bodies change.
+    paged = dense_paged_fields(req)
+    block_m = _default_block_m(req)
     spec = _make_spec(
         req,
-        _default_block_m(req),
+        block_m,
         _DENSE_BLOCK_N,
         # fp8 KV takes the default grid at both head sizes: the sync-dequant
         # loader has no persistent path, so supports_attention_dense refuses
@@ -374,13 +379,20 @@ def _make_spec(
     mask_type = _parse_attention_mask_type(req.mask_type)
     # on-chip ragged padding for ragged self-attention lengths (seqlen_q==seqlen_kv,
     # not a block_m/block_n multiple). Cross-attention ragged is left to the
-    # validator.
-    ragged = (sq == sk) and ((sq % bm != 0) or (sk % bn != 0))
+    # validator. Paged varlen handles each sequence's tails itself; its lengths
+    # are maxima.
+    paged = dense_paged_fields(req)
     # Bottom-right causal with seqlen_q != seqlen_k: the same predicate the router
     # matches against ``features`` below, so a band this body cannot shift (a
     # bottom-right window) reaches ``supports_attention_dense`` and is rejected
     # there instead of running top-left.
     bottom_right = "causal_bottom_right" in req.features()
+    if paged and mask_type != AttentionMaskType.NO_MASK:
+        # Paged lengths are maxima, and equal ones do not make each q_len ==
+        # kv_len, so the requested alignment stands; the varlen body shifts each
+        # sequence's diagonal at run time.
+        bottom_right = requested_alignment(req) is Alignment.BOTTOM_RIGHT
+    ragged = (sq == sk) and ((sq % bm != 0) or (sk % bn != 0)) and not paged
     if bottom_right and mask_type == AttentionMaskType.NO_MASK:
         # The band normalizer maps a cross-length NO_MASK request on this arch to
         # the bottom-right causal band; the dense body serves only explicit
@@ -435,7 +447,7 @@ def _make_spec(
         causal_diag_split=diag_split,
         window_wave_skip=window_wave_skip,
         use_additive_bias=req.use_attn_bias,
-        **dense_paged_fields(req),
+        **paged,
         kv_storage_dtype="fp8e4m3" if req.use_fp8 else None,
         # fp8 opts out of the conflict-free transposed V path explicitly rather
         # than leaving it to policy. default_use_cfvst resolves ON at D128 and

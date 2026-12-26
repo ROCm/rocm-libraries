@@ -37,8 +37,10 @@ def rows_in_sequence(
 def buffer_offset_in_sequence(
     b: IRBuilder, voff: Value, row: Value, rows: Value
 ) -> Value:
-    """``voff`` for a tile-local ``row`` inside the sequence; an out-of-range offset (the load
-    writes zero) past it."""
+    """``voff`` for a ``row`` inside the sequence, an out-of-range offset (the load writes zero)
+    past it. ``row`` and ``rows`` share one origin: a tile-local row and the tile's rows in the
+    sequence, or a key and the sequence's length. The zero relies on the buffer range check
+    (CDNA3/CDNA4 ISA §9.1.5.1 range checking, §9.1.9.1 LDS-DMA clamping)."""
     return b.select(b.cmp_lt(row, rows), voff, b.const_i32(OUT_OF_RANGE_OFFSET))
 
 

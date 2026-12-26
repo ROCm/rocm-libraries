@@ -30,14 +30,17 @@ def pinned(req, spec_id):
     return opt_in_probe(req, candidates[spec_id])
 
 
-def int32_table(values, *, dtype="i32", device=0, inner_stride=1):
+def int32_table(values, *, dtype="i32", device=0, inner_stride=1, row_stride=None):
     """A block table or length vector holding ``values`` (a list, or a list of
     rows), as a host-only stand-in for an int32 device array on HIP device
     ``device`` (``None``: host memory). ``inner_stride`` > 1 spaces the elements of
-    each row (a column slice of a wider buffer)."""
+    each row (a column slice of a wider buffer); ``row_stride`` spaces the rows
+    (overlapping rows, or rows past the i32 element index)."""
     values = np.asarray(values, dtype=np.int64)
     if values.ndim == 2:
-        strides = (values.shape[1] * inner_stride, inner_stride)
+        if row_stride is None:
+            row_stride = values.shape[1] * inner_stride
+        strides = (row_stride, inner_stride)
     else:
         strides = (inner_stride,)
     return HostArray(values.shape, dtype, values=values, strides=strides, device=device)

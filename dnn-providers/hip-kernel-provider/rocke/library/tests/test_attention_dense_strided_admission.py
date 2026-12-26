@@ -75,6 +75,7 @@ from kernels.common._attention_dense_strides import (
     emit_dense_slab_ptr,
     packed_dense_operand,
     packed_launch_strides,
+    unread_launch_strides,
 )
 from kernels.gfx942.attention_dense import Gfx942AttentionDenseSpec
 from kernels.gfx950.attention_dense import Gfx950AttentionDenseSpec
@@ -1180,6 +1181,9 @@ def test_operand_from_a_view():
 # --------------------------------------------------------------------------- #
 
 
+_UNREAD = unread_launch_strides()
+
+
 def _launch_spec(p=None, **extra):
     fields = dict(_prob() if p is None else p, kv_segments=1, varlen=False, paged=False)
     fields.update(extra)
@@ -1198,11 +1202,11 @@ def _views(p, make=_bshd_view, **replace):
 def test_launch_packed_views_give_the_packed_values(serves):
     spec = _launch_spec()
     got = admit_dense_launch_strides(spec, **_views(P0), serves_strides=serves)
-    assert got == _P0_BSHD
-    assert got == packed_launch_strides(spec)
+    assert got == (_P0_BSHD if serves else _UNREAD)
+    assert got == (packed_launch_strides(spec) if serves else _UNREAD)
     # Raw addresses (no .stride()) are taken as packed.
     bare = admit_dense_launch_strides(spec, **_BASES, serves_strides=serves)
-    assert bare == _P0_BSHD
+    assert bare == (_P0_BSHD if serves else _UNREAD)
 
 
 def test_launch_takes_an_object_without_stride_as_packed():
@@ -1216,7 +1220,7 @@ def test_launch_takes_an_object_without_stride_as_packed():
         o=SimpleNamespace(data_ptr=lambda: _BASES["o"]),
         serves_strides=False,
     )
-    assert got == _P0_BSHD
+    assert got == _UNREAD
     assert list(got) == list(DENSE_STRIDE_NAMES)
 
 
@@ -1232,7 +1236,7 @@ def test_launch_a_batch_of_one_canonicalizes_the_unused_stride():
     p = _prob(batch=1)
     spec = _launch_spec(p)
     views = _views(p, q=_View((1, 64, 8, 128), (99999, 1024, 128, 1), _BASES["q"]))
-    got = admit_dense_launch_strides(spec, **views, serves_strides=False)
+    got = admit_dense_launch_strides(spec, **views, serves_strides=True)
     assert got["stride_q_batch"] == 0
     assert got["stride_k_batch"] == got["stride_v_batch"] == got["stride_o_batch"] == 0
     assert (got["stride_q_head"], got["stride_q_token"]) == (128, 1024)
@@ -1319,7 +1323,7 @@ def test_launch_measures_the_alignment_of_a_raw_address(serves):
         "o": _BASES["o"],
     }
     got = admit_dense_launch_strides(spec, **aligned, serves_strides=serves)
-    assert got == _P0_BSHD
+    assert got == (_P0_BSHD if serves else _UNREAD)
 
 
 @pytest.mark.parametrize("flag", ["varlen", "paged"])
@@ -1334,7 +1338,7 @@ def test_launch_varlen_and_paged_read_contiguous_storage_only(flag):
     tokens = _View((128, 8, 128), (1024, 128, 1), _BASES["q"])
     for views in (_views(P0), dict(_BASES), _views(P0, q=tokens)):
         got = admit_dense_launch_strides(spec, **views, serves_strides=False)
-        assert got == packed_launch_strides(spec) == _P0_BSHD
+        assert got == _UNREAD
 
 
 @pytest.mark.parametrize("flag", ["varlen", "paged"])
@@ -1370,7 +1374,7 @@ def test_launch_varlen_and_paged_check_the_alignment_of_every_address(flag):
         {"q": 0, "k": object(), "v": _BASES["v"], "o": _BASES["o"]},
     ):
         got = admit_dense_launch_strides(spec, **views, serves_strides=False)
-        assert got == _P0_BSHD
+        assert got == _UNREAD
 
 
 @pytest.mark.parametrize("flag", ["varlen", "paged"])
@@ -1393,7 +1397,7 @@ def test_launch_varlen_and_paged_judge_a_view_by_its_strides(flag):
         _StridesOnly((1, S, H, D), (12345, H * D, D, 1), base),
     ):
         got = admit_dense_launch_strides(spec, **_views(P0, q=q), serves_strides=False)
-        assert got == _P0_BSHD
+        assert got == _UNREAD
 
 
 @pytest.mark.parametrize("varlen", [False, True])
@@ -1407,7 +1411,7 @@ def test_launch_refuses_a_non_contiguous_view_without_strides(varlen):
         admit_dense_launch_strides(spec, **_views(P0, v=gap), serves_strides=True)
     dense = SimpleNamespace(is_contiguous=lambda: True, data_ptr=lambda: _BASES["v"])
     got = admit_dense_launch_strides(spec, **_views(P0, v=dense), serves_strides=True)
-    assert got == _P0_BSHD
+    assert got == (_UNREAD if varlen else _P0_BSHD)
 
 
 # --------------------------------------------------------------------------- #
@@ -1460,7 +1464,7 @@ def test_launch_refuses_an_o_that_shares_bytes_with_an_input(serves):
     assert q_end == _BASES["q"] + 0x40000
     touching = _views(P0, o=_bshd_view(P0, "o", q_end))
     got = admit_dense_launch_strides(spec, **touching, serves_strides=serves)
-    assert got == _P0_BSHD
+    assert got == (_P0_BSHD if serves else _UNREAD)
     inside = _views(P0, o=_bshd_view(P0, "o", q_end - 16))
     with pytest.raises(ValueError, match="o overlaps q - "):
         admit_dense_launch_strides(spec, **inside, serves_strides=serves)
@@ -1489,7 +1493,7 @@ def test_launch_does_not_span_a_zero_or_unknown_address():
         got = admit_dense_launch_strides(
             spec, q=0, k=_BASES["k"], v=_BASES["v"], o=o, serves_strides=False
         )
-        assert got == _P0_BSHD
+        assert got == _UNREAD
 
 
 # --------------------------------------------------------------------------- #

@@ -8,6 +8,7 @@
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
+#include "rocke/instance_attention_kv_seq_tail_internal.h"
 #include "rocke/instance_lse_store_internal.h"
 
 #include <algorithm>
@@ -90,6 +91,7 @@ struct Body
     int V_SWZ_MASK = 0;
     int n_ktiles, n_per, SW, SWt;
     bool BR;
+    bool varlen, BR_RUNTIME, KV_CLAMP;
     int K_LDROW_BYTES, ROWS_PER_WAVE, THREADS;
     int V_TOK_PAIRS = 0, V_DIM_PAIRS = 0, V_BLOCKS = 0, V_ITEMS = 0;
     bool LDS_ROW_VGPR = false;
@@ -108,6 +110,7 @@ struct Body
     DecodeRuntime rt{};
     V stride_q_p = nullptr, stride_k_p = nullptr;
     V sinks = nullptr;
+    V cu_q = nullptr;
     V block_tables = nullptr, kv_lens = nullptr, bt_stride = nullptr;
     V lse = nullptr;
     std::array<V, 3> segment_ws{};
@@ -120,6 +123,7 @@ struct Body
     V zero_soff = nullptr, K_lds_addr = nullptr, V_lds_addr = nullptr;
     std::optional<WaveLds> kernel_wave_lds;
     V k_rsrc = nullptr, v_rsrc = nullptr;
+    PageBounds page_bounds{};
 
     Body(Builder* builder, const Spec& s)
         : b(builder)
@@ -166,6 +170,9 @@ struct Body
         , SW(p.sliding_window)
         , SWt(SW / BN)
         , BR(causal && p.causal_bottom_right)
+        , varlen(p.varlen)
+        , BR_RUNTIME(BR && varlen)
+        , KV_CLAMP(p.paged && varlen && causal && !p.causal_bottom_right)
         , K_LDROW_BYTES(LDROW * 2)
         , ROWS_PER_WAVE(BN / WAVES)
         , THREADS(WAVES * 64)
@@ -482,6 +489,9 @@ struct Body
 
         if(p.use_sinks)
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
+        // Paged only: each sequence's KV length is its kv_lens entry.
+        if(varlen)
+            cu_q = pointer_param(b, "cu_seqlens_q", rocke_i32(), false, 4);
         if(p.paged)
         {
             block_tables = pointer_param(b, "block_tables", rocke_i32(), false, 4);
@@ -537,6 +547,18 @@ struct Body
         {
             k_rsrc = v_rsrc = nullptr;
         }
+        else if(p.paged)
+        {
+            // The spec refuses ragged, so paged always runs the runtime-shape body.
+            assert(runtime_shape);
+            V page_bytes
+                = paged_page_bytes_ir(b, p.block_size, DENSE_OP(mul, rt.num_kv_heads, c(D * 2)));
+            const PagedKvRsrcs rsrcs
+                = paged_kv_rsrcs(b, k, v, rt.num_kv_blocks, page_bytes, p.use_i64_kv_addr);
+            k_rsrc = rsrcs.k_rsrc;
+            v_rsrc = rsrcs.v_rsrc;
+            page_bounds = rsrcs.page_bounds;
+        }
         else if(runtime_shape)
         {
             V kv_bytes
@@ -545,19 +567,6 @@ struct Body
                            c(D * KV_ELEM_BYTES));
             k_rsrc = rocke_b_buffer_rsrc(b, k, kv_bytes);
             v_rsrc = rocke_b_buffer_rsrc(b, v, kv_bytes);
-        }
-        else if(p.paged)
-        {
-            // CDNA3 ISA 9.1.5.1 (Range Checking): raw-buffer OOB reads zero-fill;
-            // the range check excludes SGPR_offset. Paged loads use zero_soff and
-            // carry their row/head offsets in voffset. NumRecords covers the whole
-            // cache, not Skv; the host validator must still check physical page ids
-            // because an invalid id can wrap its i32 voffset back into range.
-            // CDNA3 ISA reference: https://gpuopen.com/amd-gpu-architecture-programming-documentation/
-            const int64_t pg_bytes
-                = static_cast<int64_t>(p.num_kv_blocks) * p.block_size * Hkv * D * 2;
-            k_rsrc = DENSE_OP(buffer_rsrc, k, c(pg_bytes));
-            v_rsrc = DENSE_OP(buffer_rsrc, v, c(pg_bytes));
         }
         else
         {
@@ -571,13 +580,14 @@ struct Body
     {
         if(hkv == nullptr)
             hkv = DENSE_OP(div, hq, runtime_shape ? rt.gqa : c(gqa));
-        V diag_off = BR ? diag_off_expr() : nullptr;
+        V diag_off = BR && !BR_RUNTIME ? diag_off_expr() : nullptr;
         V q_tok0 = DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), DENSE_OP(mul, wave, c(32)));
 
         V kr = nullptr, vr = nullptr;
         V q_slab = nullptr, s_q = nullptr;
         V q_base = nullptr, k_base = nullptr;
-        V pg_seq_base = nullptr, pg_n_pages = nullptr;
+        PagedSeq pg{};
+        V q_seq0 = nullptr, seqlen_q_b = nullptr, seqlen_kv_b = nullptr;
 
         if(STRIDED)
         {
@@ -590,15 +600,38 @@ struct Body
         {
             kr = k_rsrc;
             vr = v_rsrc;
-            q_base = DENSE_OP(
-                add,
-                DENSE_OP(mul, DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)), stride_q()),
-                DENSE_OP(mul, hq, c(D)));
+            if(varlen)
+            {
+                // Query blocks past this sequence's length exit early.
+                q_seq0 = DENSE_OP(global_load_i32, cu_q, bt, 4);
+                V q_seq1 = DENSE_OP(global_load_i32, cu_q, DENSE_OP(add, bt, c(1)), 4);
+                seqlen_q_b = DENSE_OP(sub, q_seq1, q_seq0);
+                rocke_if_t past = rocke_b_scf_if(
+                    b, DENSE_OP(cmp_ge, DENSE_OP(mul, qb, c(BLOCK_M)), seqlen_q_b));
+                rocke_b_region_enter(b, past.then_region);
+                rocke_b_ret(b);
+                rocke_b_region_leave(b);
+                q_base = DENSE_OP(add, DENSE_OP(mul, q_seq0, stride_q()), DENSE_OP(mul, hq, c(D)));
+            }
+            else
+            {
+                q_base = DENSE_OP(add,
+                                  DENSE_OP(mul,
+                                           DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)),
+                                           stride_q()),
+                                  DENSE_OP(mul, hq, c(D)));
+            }
             if(p.paged)
             {
+                // The block table places the sequence's keys; no batch term.
                 k_base = DENSE_OP(mul, hkv, c(D));
-                std::tie(pg_seq_base, pg_n_pages)
-                    = paged_seq_setup(b, bt, kv_lens, bt_stride, p.block_size);
+                pg = paged_seq_setup(b, bt, kv_lens, bt_stride, p.block_size);
+                if(varlen)
+                    seqlen_kv_b = pg.kv_len;
+                // The host checks q_len <= kv_len per sequence under bottom-right, so
+                // the shift is non-negative and the tile divides round like shifts.
+                if(BR_RUNTIME)
+                    diag_off = DENSE_OP(sub, seqlen_kv_b, seqlen_q_b);
             }
             else
             {
@@ -611,6 +644,9 @@ struct Body
         }
 
         V q_tok = rocke_b_add(b, q_tok0, lane_m);
+        // The sequence's tail rows (output dropped) re-read its last row, so the last
+        // sequence never reads past the packed Q.
+        V q_row = varlen ? DENSE_OP(smin, q_tok, DENSE_OP(sub, seqlen_q_b, c(1))) : q_tok;
         std::vector<V> q_packs;
         q_packs.reserve(K_STEPS);
         for(int ks = 0; ks < K_STEPS; ++ks)
@@ -624,18 +660,22 @@ struct Body
             else
             {
                 V addr
-                    = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
+                    = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_row, stride_q())), col);
                 q_packs.push_back(rocke_b_global_load_vN(b, q, addr, dtype, 4, 8));
             }
         }
 
-        auto async_load = [&](V rsrc,
+        // With tail_len, keys at or past it copy zeros: their scores are masked, but
+        // P = 0 times a NaN V row is still NaN.
+        auto async_load = [&](V src,
+                              V rsrc,
                               V lds_base,
                               V tile_key0,
                               bool group_pad,
                               V kbuf,
                               rocke_dense_stride_tensor_t t,
-                              const WaveLds* wave_lds) {
+                              const WaveLds* wave_lds,
+                              V tail_len) {
             if(STRIDED)
             {
                 strided_async_load(rsrc, lds_base, tile_key0, group_pad, t, wave_lds);
@@ -644,13 +684,27 @@ struct Body
             V buf_off = kbuf != nullptr
                             ? DENSE_OP(zext, DENSE_OP(mul, kbuf, c(BN * LDROW * 2)), rocke_i64())
                             : nullptr;
-            V wphys_base = nullptr;
+            PagedWaveView view{};
             if(p.paged)
             {
+                // A wave's rows of the tile sit in one page (spec paged validation).
                 V wkey0 = DENSE_OP(add, tile_key0, DENSE_OP(mul, wave, c(ROWS_PER_WAVE)));
-                wphys_base = paged_wave_row_base(
-                    b, block_tables, pg_seq_base, pg_n_pages, wkey0, p.block_size);
+                view = paged_wave_view(b,
+                                       src,
+                                       rsrc,
+                                       block_tables,
+                                       pg.seq_base,
+                                       pg.n_pages,
+                                       wkey0,
+                                       p.block_size,
+                                       page_bounds);
+                rsrc = view.rsrc;
             }
+            auto byte_offset = [&](V voff, V key) {
+                V bytes = DENSE_OP(mul, voff, c(2));
+                return tail_len ? rocke_kv_buffer_offset_in_sequence(b, bytes, key, tail_len)
+                                : bytes;
+            };
             if(ROWS_PER_INSTR == 1)
             {
                 for(int r = 0; r < ROWS_PER_WAVE; ++r)
@@ -663,13 +717,13 @@ struct Body
                     V row_base = rocke_b_smem_ptr_add(b, lds_base, row_lds_off);
                     V gkey = rocke_b_add(b, tile_key0, row);
                     V gcol = DENSE_OP(mul, lane, c(2));
-                    V kv_row = p.paged ? paged_kv_row(b, wphys_base, gkey, p.block_size) : gkey;
+                    V kv_row = p.paged ? view.row_of(b, gkey) : gkey;
                     V voff = DENSE_OP(
                         add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), gcol);
                     DENSE_OP(async_buffer_load_lds_addr,
                              rsrc,
                              row_base,
-                             DENSE_OP(mul, voff, c(2)),
+                             byte_offset(voff, gkey),
                              zero_soff,
                              DMA_DWORDS,
                              0);
@@ -698,15 +752,14 @@ struct Body
                             = DENSE_OP(zext, DENSE_OP(mul, row0, c(K_LDROW_BYTES)), rocke_i64());
                     }
                     V row_base = rocke_b_smem_ptr_add(b, lds_base, row_lds_off);
-                    V gkey = DENSE_OP(add, DENSE_OP(add, tile_key0, row0), sub_row);
-                    if(p.paged)
-                        gkey = paged_kv_row(b, wphys_base, gkey, p.block_size);
+                    V key = DENSE_OP(add, DENSE_OP(add, tile_key0, row0), sub_row);
+                    V gkey = p.paged ? view.row_of(b, key) : key;
                     V voff = DENSE_OP(
                         add, DENSE_OP(add, k_base, DENSE_OP(mul, gkey, stride_k())), col);
                     DENSE_OP(async_buffer_load_lds_addr,
                              rsrc,
                              row_base,
-                             DENSE_OP(mul, voff, c(2)),
+                             byte_offset(voff, key),
                              zero_soff,
                              DMA_DWORDS,
                              0);
@@ -755,20 +808,73 @@ struct Body
                 tile_wave_lds = lds_wave_bases();
                 wlds = &tile_wave_lds;
             }
-            async_load(kr, K_lds_addr, tk0, KPAD_D64, nullptr, ROCKE_DENSE_STRIDE_K, wlds);
+            async_load(
+                k, kr, K_lds_addr, tk0, KPAD_D64, nullptr, ROCKE_DENSE_STRIDE_K, wlds, nullptr);
             if(!USE_CFVST)
-                async_load(vr, V_lds_addr, tk0, false, nullptr, ROCKE_DENSE_STRIDE_V, wlds);
+                async_load(v,
+                           vr,
+                           V_lds_addr,
+                           tk0,
+                           false,
+                           nullptr,
+                           ROCKE_DENSE_STRIDE_V,
+                           wlds,
+                           varlen ? pg.kv_len : nullptr);
         };
 
         auto load_pipeline_k = [&](V kbuf, V tile_idx) {
             V tk0 = DENSE_OP(mul, tile_idx, c(BN));
-            async_load(kr, K_lds_addr, tk0, false, kbuf, ROCKE_DENSE_STRIDE_K, nullptr);
+            async_load(k, kr, K_lds_addr, tk0, false, kbuf, ROCKE_DENSE_STRIDE_K, nullptr, nullptr);
+        };
+
+        // cfvst_load_v for paged K/V: wave w loads the keys its async K copy takes, two
+        // per item with the lane as the dim pair, so one block-table lookup per wave
+        // serves them.
+        auto cfvst_load_v_paged = [&](V tile_tok0) -> std::vector<CfvstItem> {
+            assert(V_DIM_PAIRS == 64);
+            V w_row0 = DENSE_OP(mul, wave, c(ROWS_PER_WAVE));
+            V wave_key0 = rocke_b_add(b, tile_tok0, w_row0);
+            const PagedWaveView view = paged_wave_view(b,
+                                                       v,
+                                                       v_rsrc,
+                                                       block_tables,
+                                                       pg.seq_base,
+                                                       pg.n_pages,
+                                                       wave_key0,
+                                                       p.block_size,
+                                                       page_bounds);
+            V d0 = DENSE_OP(mul, lane, c(2));
+            std::vector<CfvstItem> payload;
+            payload.reserve(V_ITEMS);
+            for(int it = 0; it < V_ITEMS; ++it)
+            {
+                V t0 = DENSE_OP(add, w_row0, c(2 * it));
+                V gk0 = rocke_b_add(b, tile_tok0, t0);
+                V gks[2] = {gk0, DENSE_OP(add, gk0, c(1))};
+                V xs[2];
+                for(int j = 0; j < 2; ++j)
+                {
+                    V eoff = DENSE_OP(
+                        add,
+                        DENSE_OP(add, k_base, DENSE_OP(mul, view.row_of(b, gks[j]), stride_k())),
+                        d0);
+                    V off = DENSE_OP(mul, eoff, c(2));
+                    if(varlen)
+                        off = rocke_kv_buffer_offset_in_sequence(b, off, gks[j], pg.kv_len);
+                    V x = rocke_b_buffer_load_vN(b, view.rsrc, off, zero_soff, dtype, 2);
+                    xs[j] = rocke_b_bitcast(b, x, rocke_i32());
+                }
+                payload.push_back({d0, t0, xs[0], xs[1]});
+            }
+            return payload;
         };
 
         auto cfvst_load_v = [&](V tile_idx) -> std::vector<CfvstItem> {
             if(STRIDED)
                 return strided_cfvst_load_v(vr, tile_idx);
             V tile_tok0 = DENSE_OP(mul, tile_idx, c(BN));
+            if(p.paged)
+                return cfvst_load_v_paged(tile_tok0);
             std::vector<CfvstItem> payload;
             payload.reserve(V_ITEMS);
             for(int it = 0; it < V_ITEMS; ++it)
@@ -869,6 +975,8 @@ struct Body
             if(BR)
                 query_tok = rocke_b_add(b, query_tok, diag_off);
             V win_lo = lower ? DENSE_OP(sub, query_tok, c(SW)) : nullptr;
+            V up_tok = KV_CLAMP ? DENSE_OP(smin, query_tok, DENSE_OP(sub, seqlen_kv_b, c(1)))
+                                : query_tok;
             for(int nsub = 0; nsub < N_SUB; ++nsub)
             {
                 V sub_base = DENSE_OP(add, tile_key0, c(nsub * 32));
@@ -877,7 +985,7 @@ struct Body
                     V ktok = DENSE_OP(add, sub_base, rocke_mfma_32x32_c_row(b, lane, i));
                     if(upper)
                         s_reg[nsub][i] = DENSE_OP(
-                            select, DENSE_OP(cmp_le, ktok, query_tok), s_reg[nsub][i], neg_inf);
+                            select, DENSE_OP(cmp_le, ktok, up_tok), s_reg[nsub][i], neg_inf);
                     if(lower)
                         s_reg[nsub][i] = DENSE_OP(
                             select, DENSE_OP(cmp_gt, ktok, win_lo), s_reg[nsub][i], neg_inf);
@@ -885,7 +993,13 @@ struct Body
             }
         };
 
-        V n_ktiles_c = runtime_shape ? DENSE_OP(div, rt.seqlen_kv, c(BN)) : c(n_ktiles);
+        V n_ktiles_c = varlen          ? paged_ceil_tiles(b, seqlen_kv_b, BN)
+                       : runtime_shape ? DENSE_OP(div, rt.seqlen_kv, c(BN))
+                                       : c(n_ktiles);
+        // Keeps the partial last KV tile out of the phases without the causal mask.
+        auto below_kv_tail = [&](V tile) {
+            return KV_CLAMP ? paged_kv_tail_tile(b, tile, seqlen_kv_b, BN) : tile;
+        };
         V n_up;
         if(BR)
         {
@@ -1316,7 +1430,7 @@ struct Body
         {
             V diag_start
                 = BR ? DENSE_OP(div, DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), diag_off), c(BN))
-                     : DENSE_OP(mul, qb, c(n_per));
+                     : below_kv_tail(DENSE_OP(mul, qb, c(n_per)));
             V body_lower = nullptr, body_upper = nullptr, tail_upper = nullptr;
             if(KVS > 1)
             {
@@ -1375,7 +1489,7 @@ struct Body
                 return DENSE_OP(select, DENSE_OP(cmp_lt, x, hi), x, hi);
             };
             V mid_lo = clamp(left_end, start_tile, n_up);
-            V mid_hi = clamp(diag_start, mid_lo, n_up);
+            V mid_hi = clamp(below_kv_tail(diag_start), mid_lo, n_up);
             struct Phase
             {
                 const char* iv;
@@ -1383,7 +1497,8 @@ struct Body
                 bool lower, upper;
             };
             const Phase phases[3] = {
-                {"kl", start_tile, mid_lo, true, false},
+                // The window-edge tiles can hold the partial last KV tile too.
+                {"kl", start_tile, mid_lo, true, KV_CLAMP},
                 {"km", mid_lo, mid_hi, false, false},
                 {"kt", mid_hi, n_up, false, true},
             };
@@ -1480,19 +1595,25 @@ struct Body
         else
         {
             o_dst = o;
-            V o_base = DENSE_OP(
-                add,
-                DENSE_OP(mul, DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)), stride_q()),
-                DENSE_OP(mul, hq, c(D)));
+            V o_base
+                = varlen ? DENSE_OP(add, DENSE_OP(mul, q_seq0, stride_q()), DENSE_OP(mul, hq, c(D)))
+                         : DENSE_OP(add,
+                                    DENSE_OP(mul,
+                                             DENSE_OP(mul, bt, runtime_shape ? rt.seqlen_q : c(Sq)),
+                                             stride_q()),
+                                    DENSE_OP(mul, hq, c(D)));
             qtok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
-            q_row_byte = DENSE_OP(add, o_base, DENSE_OP(mul, qtok, stride_q()));
+            q_row_byte = DENSE_OP(add, o_base, DENSE_OP(mul, varlen ? q_row : qtok, stride_q()));
         }
         V d_half = DENSE_OP(mul, lane_h, c(4));
 
         V row_has_key = nullptr;
-        if(spec.emit_lse || (SW && !p.use_sinks))
+        // Top-left paged varlen can leave a row without keys at run time; bottom-right
+        // has q_len <= kv_len, so every row sees its diagonal key.
+        const bool paged_keyless = varlen && !p.causal_bottom_right;
+        if(spec.emit_lse || (SW && !p.use_sinks) || paged_keyless)
         {
-            V kv_len = runtime_shape ? rt.seqlen_kv : c(Skv);
+            V kv_len = varlen ? seqlen_kv_b : runtime_shape ? rt.seqlen_kv : c(Skv);
             row_has_key = rocke_dense_row_has_key(b, qtok, kv_len, causal, 0, SW, 0);
             if(USE_BIAS)
                 row_has_key = rocke_b_land(b, row_has_key, bias_row_live);
@@ -1515,8 +1636,15 @@ struct Body
             rocke_b_region_leave(b);
         }
 
+        // The sequence's partial last q-block: its tail rows are the next sequence's tokens.
+        rocke_region_t* live_rows
+            = varlen ? rocke_b_scf_if(b, DENSE_OP(cmp_lt, qtok, seqlen_q_b)).then_region : nullptr;
+        if(live_rows)
+            rocke_b_region_enter(b, live_rows);
         emit_o_store(
             b, o_dst, q_row_byte, d_half, o_acc, rcp_l, dtype, spec.o_store_width, row_has_key);
+        if(live_rows)
+            rocke_b_region_leave(b);
     }
 
     void emit()
@@ -1528,7 +1656,7 @@ struct Body
                 rocke_i_set_err(b,
                                 ROCKE_ERR_VALUE,
                                 "gfx942 attention_dense: the persistent grid needs runtime_shape "
-                                "(ragged/varlen/paged are not supported)");
+                                "(ragged and contiguous varlen are not supported)");
             const int NP = p.num_persistent;
             rt.nqb = DENSE_OP(div, rt.seqlen_q, c(BLOCK_M));
             rt.w = DENSE_OP(mul, DENSE_OP(mul, rt.nqb, rt.num_query_heads), rt.batch);

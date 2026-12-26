@@ -458,6 +458,8 @@ void declare_runtime_kernargs(Builder* b,
             rt.num_query_heads = arg;
         else if(name == "num_kv_heads")
             rt.num_kv_heads = arg;
+        else if(name == "num_kv_blocks")
+            rt.num_kv_blocks = arg;
     }
     rt.gqa = DENSE_OP(div, rt.num_query_heads, rt.num_kv_heads);
     stride_q_p = DENSE_OP(mul, rt.num_query_heads, DENSE_OP(const_i32, head_size));

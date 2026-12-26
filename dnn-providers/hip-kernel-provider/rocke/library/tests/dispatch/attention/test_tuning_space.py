@@ -1599,6 +1599,11 @@ class TestAutoDispatchUnchanged(unittest.TestCase):
         self.assertEqual(result.candidate.name, "attention_unified_3d")
 
 
+_PAGED_VARLEN_OVERRIDES = dict(
+    paged=True, block_size=16, num_kv_blocks=64, varlen=True, batch=2
+)
+
+
 class TestGfx950ScalarKnobGates(unittest.TestCase):
     """Pin include/exclude sets for scalar_dma_offset and scalar_mask_key."""
 
@@ -1616,6 +1621,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         # Each row: (label, spec overrides, want scalar_dma_offset, want scalar_mask_key).
         # scalar_dma_offset: admits standard + varlen; excludes wide_lds_dma, paged, fp8e4m3.
         # scalar_mask_key: excludes plain aligned non-causal; admits causal, SWA, ragged.
+        # Its mask skips the KV-tail clamp of top-left causal paged varlen.
         cases = (
             ("aligned_noncausal", {}, True, False),
             ("varlen", {"varlen": True, "batch": 2, "causal": True}, True, True),
@@ -1628,6 +1634,22 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
             (
                 "paged",
                 {"paged": True, "block_size": 16, "num_kv_blocks": 64, "causal": True},
+                False,
+                True,
+            ),
+            (
+                "paged_varlen_top_left",
+                {**_PAGED_VARLEN_OVERRIDES, "causal": True},
+                False,
+                False,
+            ),
+            (
+                "paged_varlen_bottom_right",
+                {
+                    **_PAGED_VARLEN_OVERRIDES,
+                    "causal": True,
+                    "causal_bottom_right": True,
+                },
                 False,
                 True,
             ),

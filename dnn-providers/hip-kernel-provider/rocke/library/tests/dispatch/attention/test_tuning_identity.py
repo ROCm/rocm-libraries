@@ -264,8 +264,35 @@ def _pin(spec_id: str, spec, **kw) -> AttentionRequest:
     )
 
 
+# The dense spec_hash of these requests as the base branch computes it, before the
+# paged i64 address flag existed. A spec field that is off by default must leave
+# every key it does not apply to where it was, or every stored entry stops
+# resolving; this pin fails when the next such field moves them.
+_PRE_I64_DENSE_SPEC_HASH = {
+    ("gfx942", 4096): "e9547e8c2e02d3dd",
+    ("gfx942", 256): "adc6a9f16c5bfb04",
+    ("gfx950", 4096): "ab4d7acb0f06cd05",
+    ("gfx950", 256): "235bba54e1a67a8e",
+}
+
+
 class TestStoredPinsAcrossReleases(unittest.TestCase):
     """What a long-lived cache (hipDNN) sees when it replays a stored pin."""
+
+    def test_default_off_fields_leave_dense_spec_hashes_unchanged(self):
+        for (arch, seqlen), spec_hash in _PRE_I64_DENSE_SPEC_HASH.items():
+            heads = (32, 8) if seqlen == 4096 else (8, 8)
+            req = _req(
+                arch=arch,
+                seqlen_q=seqlen,
+                seqlen_k=seqlen,
+                nhead_q=heads[0],
+                nhead_k=heads[1],
+                num_cus=256 if arch == "gfx950" else 304,
+                layout="dense",
+            )
+            with self.subTest(arch=arch, seqlen=seqlen):
+                self.assertEqual(dispatch_attention(req).kernel_id.spec_hash, spec_hash)
 
     def test_a_changed_default_refuses_the_pin_instead_of_drifting(self):
         from dispatch.attention import gfx950_dense

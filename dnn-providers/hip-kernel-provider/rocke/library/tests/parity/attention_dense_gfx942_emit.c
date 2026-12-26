@@ -277,6 +277,45 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             OPT(use_cfvst, false);
             s->emit_lse = true;
             s->kv_storage_dtype = "fp8e4m3");
+        /* 175..194: paged KV with multi-sequence, i64 page and persistent forms. */
+        ROW(175, PAGED; b->varlen = true; b->batch = 2);
+        ROW(176, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 0);
+        ROW(177, PAGED; b->varlen = true; b->batch = 2; s->pv_loop_order = "k_major";
+            s->o_store_width = 2);
+        ROW(178, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 0;
+            b->causal_bottom_right = true;
+            b->head_size = 64;
+            b->dtype = "fp16");
+        ROW(179, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 0;
+            b->causal_bottom_right = true;
+            s->causal_diag_split = true;
+            b->seqlen_kv = 1024);
+        ROW(180, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 0;
+            s->causal_diag_split = true);
+        ROW(181, PAGED; b->varlen = true; b->batch = 2; b->head_size = 64; b->dtype = "fp16");
+        ROW(182, PAGED; b->varlen = true; b->batch = 2; b->head_size = 64; b->lds_k_group_pad = 0);
+        ROW(183, PAGED; b->varlen = true; b->batch = 2; OPT(use_cfvst, false));
+        ROW(184, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 128; b->block_m = 128;
+            b->block_n = 32;
+            s->window_wave_skip = true);
+        ROW(185, PAGED; b->varlen = true; b->batch = 2; b->use_sinks = true);
+        ROW(186, PAGED; b->use_i64_kv_addr = true; b->num_kv_blocks = 1 << 20);
+        ROW(187, PAGED; b->use_i64_kv_addr = true; b->num_kv_blocks = 1 << 20; b->varlen = true;
+            b->batch = 2;
+            b->head_size = 64;
+            b->dtype = "fp16";
+            b->sliding_window = 0);
+        ROW(188, PAGED; b->sliding_window = 0; PERSIST);
+        ROW(189, PAGED; b->use_sinks = true; PERSIST);
+        ROW(190, PAGED; b->sliding_window = 0; b->use_i64_kv_addr = true; b->head_size = 64;
+            b->dtype = "fp16";
+            PERSIST);
+        ROW(191, PAGED; b->use_sinks = true);
+        ROW(192, PAGED; b->varlen = true; b->batch = 2; b->sliding_window = 0;
+            b->causal_bottom_right = true;
+            b->use_i64_kv_addr = true);
+        ROW(193, PAGED; b->head_size = 64; b->sliding_window = 0);
+        ROW(194, PAGED; b->varlen = true; b->batch = 3; LENGTHS(1000, 1000));
     default:
         return -1;
     }

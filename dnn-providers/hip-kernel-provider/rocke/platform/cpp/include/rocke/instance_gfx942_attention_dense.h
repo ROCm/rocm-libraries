@@ -72,13 +72,13 @@ int rocke_gfx942_attention_dense_kv_elem_bytes(const rocke_gfx942_attention_dens
 /* Policy and layout helpers mirroring library/kernels/gfx942/attention_dense.py. */
 int rocke_gfx942_dense_rows_per_instr(int head_size);
 bool rocke_gfx942_dense_default_use_exp2_fast(int head_size, const char* dtype, bool persistent);
-bool rocke_gfx942_dense_default_use_cfvst(int head_size, const char* dtype, bool paged);
+bool rocke_gfx942_dense_default_use_cfvst(int head_size, const char* dtype);
 /* Exact for every int block_n: the swizzle width reaches 2^31 above block_n = 2^30,
  * and the derived pad is a wide result too, so both are int64 (matching Python's
  * unbounded ints). */
 int64_t rocke_gfx942_dense_v_swizzle_width(int block_n);
-bool rocke_gfx942_dense_use_v_swizzle(int head_size, const char* dtype, bool paged);
-int64_t rocke_gfx942_dense_v_row_pad(int head_size, const char* dtype, int block_n, bool paged);
+bool rocke_gfx942_dense_use_v_swizzle(int head_size, const char* dtype);
+int64_t rocke_gfx942_dense_v_row_pad(int head_size, const char* dtype, int block_n);
 int rocke_gfx942_dense_tuned_waves_per_eu(int head_size, const char* dtype);
 /* Wide results remain exact even for refused specs whose pads exceed int32. */
 int64_t rocke_gfx942_dense_lds_row_stride(const rocke_gfx942_attention_dense_spec_t* spec);
