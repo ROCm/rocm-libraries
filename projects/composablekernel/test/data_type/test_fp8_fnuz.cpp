@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
 #include "gtest/gtest.h"
 #include "ck/utility/data_type.hpp"
 #include "ck/utility/type_convert.hpp"
@@ -170,4 +171,10 @@ TEST(FP8FNUZ, ConvertFP16Stochastic)
     // negative subnorm fp16 value to fp8 and back, check if holds
     neg_half = half_t{-0.001953125};
     ASSERT_NEAR(neg_half, type_convert<half_t>(f8_convert_sr<f8_fnuz_t>(neg_half)), abs_tol);
+
+    // deep subnormals must underflow to zero without 32-bit/64-bit shift-count UB wrap-around
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_fnuz_t>(1.0e-12f)));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_fnuz_t>(std::ldexp(1.0f, -39))));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_fnuz_t>(1.0e-21f)));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_fnuz_t>(std::ldexp(1.0f, -70))));
 }

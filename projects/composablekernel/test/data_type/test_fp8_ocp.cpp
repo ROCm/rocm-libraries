@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <cmath>
 #include "gtest/gtest.h"
 #include "ck/library/utility/device_memory.hpp"
 #include "ck/utility/data_type.hpp"
@@ -79,6 +80,12 @@ TEST(FP8OCP, ConvertFP32Nearest)
     // smaller than min subnorm fp8 value to fp8 must be zero
     auto less_than_min_subnorm = 0.0009765625f; // 2^-10
     ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_ocp_t>(less_than_min_subnorm)));
+
+    // deep subnormals must underflow to zero without shift-count UB wrap-around
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_ocp_t>(1.0e-12f)));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_ocp_t>(1.0e-21f)));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_ocp_t>(std::ldexp(1.0f, -70))));
+    ASSERT_EQ(0.0f, type_convert<float>(f8_convert_rne<f8_ocp_t>(std::ldexp(1.0f, -71))));
 
     // convert quiet NaN to f8_ocp_t and check if it is quiet NaN
     auto f8_nan = f8_convert_rne<f8_ocp_t>(std::numeric_limits<float>::quiet_NaN());

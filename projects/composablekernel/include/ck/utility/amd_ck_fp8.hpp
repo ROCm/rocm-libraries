@@ -1457,8 +1457,30 @@ __host__ __device__ static inline fp8_storage_t cast_to_f8(T _x, unsigned int rn
         mantissa += (1ull << mfmt); // Add the implicit 1 into mantissa
     }
 
-    bool midpoint = (mantissa & ((1ull << (mfmt - wm + exponent_diff)) - 1)) ==
-                    (1ull << (mfmt - wm + exponent_diff - 1));
+    // Early-exit values strictly below half the minimum denormal (for RNE) or
+    // shifted completely out of the mantissa (for stochastic rounding) to avoid
+    // undefined behavior from shift counts >= type width.
+    if constexpr(!stoch)
+    {
+        if(exponent_diff > wm + 1)
+        {
+            return is_fnuz ? 0 : (sign << (we + wm));
+        }
+    }
+    else
+    {
+        if(exponent_diff > mfmt)
+        {
+            return is_fnuz ? 0 : (sign << (we + wm));
+        }
+    }
+
+    bool midpoint = false;
+    if constexpr(!stoch)
+    {
+        midpoint = (mantissa & ((1ull << (mfmt - wm + exponent_diff)) - 1)) ==
+                   (1ull << (mfmt - wm + exponent_diff - 1));
+    }
     /* This part is a bit tricky. The judgment of whether it is a tie needs to be
   done before we shift right as shift right could rip off some residual part and
   make something not midpoint look like midpoint. For example, the fp16 number

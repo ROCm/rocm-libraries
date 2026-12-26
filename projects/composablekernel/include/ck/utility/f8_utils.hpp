@@ -53,9 +53,11 @@ __host__ __device__ Y run_cast_to_f8(X x, uint32_t rng)
     sign     = head >> (in_exp + in_mant);
     bias     = NumericUtils<X>::bias;
 
-    uint32_t signed_inf   = (sign << (in_exp + in_mant)) + (((1 << in_exp) - 1) << in_mant);
+    constexpr bool is_e4m3_fn = (!negative_zero_nan && out_exp == 4 && out_mant == 3);
+    uint8_t signed_inf =
+        static_cast<uint8_t>((sign << (out_exp + out_mant)) | (((1 << out_exp) - 1) << out_mant));
     uint32_t drop_mask    = (1 << (in_mant - out_mant)) - 1;
-    constexpr int max_exp = (1 << out_exp) - (negative_zero_nan ? 1 : 2);
+    constexpr int max_exp = (1 << out_exp) - ((negative_zero_nan || is_e4m3_fn) ? 1 : 2);
 
     if constexpr(negative_zero_nan)
     {
@@ -65,7 +67,15 @@ __host__ __device__ Y run_cast_to_f8(X x, uint32_t rng)
     else
     {
         if((x_bitwise & nan_mask) == nan_mask)
+        {
+            if constexpr(is_e4m3_fn)
+            {
+                if(mantissa != 0 || !clip)
+                    return Y{static_cast<uint8_t>((sign << 7) | 0x7Fu)};
+                return Y{static_cast<uint8_t>((sign << 7) | 0x7Eu)};
+            }
             return Y{static_cast<uint8_t>(signed_inf + (mantissa != 0 ? 1 : 0))};
+        }
     }
 
     // check if x is 0.0
@@ -120,8 +130,30 @@ In this case, the fp16 mantissa should be shift left by 1 */
         mantissa += (1 << in_mant); // Add the implicit 1 into mantissa
     }
 
-    bool midpoint = (mantissa & ((1 << (in_mant - out_mant + exponent_diff)) - 1)) ==
-                    (1 << (in_mant - out_mant + exponent_diff - 1));
+    // Early-exit values strictly below half the minimum denormal (for RNE) or
+    // shifted completely out of the mantissa (for stochastic rounding) to avoid
+    // undefined behavior from 32-bit shift counts >= 32.
+    if constexpr(!stoch)
+    {
+        if(exponent_diff > out_mant + 1)
+        {
+            return Y{negative_zero_nan ? 0 : static_cast<uint8_t>(sign << (out_exp + out_mant))};
+        }
+    }
+    else
+    {
+        if(exponent_diff > in_mant)
+        {
+            return Y{negative_zero_nan ? 0 : static_cast<uint8_t>(sign << (out_exp + out_mant))};
+        }
+    }
+
+    bool midpoint = false;
+    if constexpr(!stoch)
+    {
+        midpoint = (mantissa & ((1u << (in_mant - out_mant + exponent_diff)) - 1)) ==
+                   (1u << (in_mant - out_mant + exponent_diff - 1));
+    }
     /* This part is a bit tricky. The judgment of whether it is a tie needs to be done before we
  shift right as shift right could rip off some residual part and make something not midpoint look
  like midpoint. For example, the fp16 number 0x1002 (0 00100 0000000010), it is larger than
@@ -163,7 +195,23 @@ In this case, the fp16 mantissa should be shift left by 1 */
 
     mantissa >>= (in_mant - out_mant);
 
-    if(out_exponent > max_exp)
+    if constexpr(is_e4m3_fn)
+    {
+        // OCP E4M3FN has no Inf; 0x7F/0xFF is NaN and max finite is 0x7E/0xFE (448.0).
+        if(out_exponent > max_exp || (out_exponent == max_exp && (mantissa & 0x7u) == 0x7u))
+        {
+            if constexpr(clip)
+            {
+                mantissa     = (1 << out_mant) - 2;
+                out_exponent = max_exp;
+            }
+            else
+            {
+                return Y{static_cast<uint8_t>((sign << 7) | 0x7Fu)};
+            }
+        }
+    }
+    else if(out_exponent > max_exp)
     {
         if constexpr(clip)
         {
@@ -172,7 +220,7 @@ In this case, the fp16 mantissa should be shift left by 1 */
         }
         else
         {
-            return signed_inf;
+            return Y{signed_inf};
         }
     }
 
