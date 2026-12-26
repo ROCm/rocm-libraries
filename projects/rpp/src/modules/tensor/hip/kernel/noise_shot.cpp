@@ -133,6 +133,7 @@ __global__ void shot_noise_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstP
         xorwowState.x[3] = xorwowInitialStatePtr->x[3] + xorwowSeed;
         xorwowState.x[4] = xorwowInitialStatePtr->x[4] + xorwowSeed;
         xorwowState.counter = xorwowInitialStatePtr->counter + xorwowSeed;
+        xorwowState.boxMullerFlag = 0;
 
         shot_noise_24_adjusted_input_hip_compute(srcPtr, &pix_f24);
         rpp_hip_math_multiply24_const(&pix_f24, &pix_f24, MAKE_FLOAT4(shotNoiseFactorInv));
@@ -181,6 +182,7 @@ __global__ void shot_noise_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dst
         xorwowState.x[3] = xorwowInitialStatePtr->x[3] + xorwowSeed;
         xorwowState.x[4] = xorwowInitialStatePtr->x[4] + xorwowSeed;
         xorwowState.counter = xorwowInitialStatePtr->counter + xorwowSeed;
+        xorwowState.boxMullerFlag = 0;
 
         rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &pix_f8);
         shot_noise_8_adjusted_input_hip_compute(srcPtr, &pix_f8);
@@ -274,6 +276,7 @@ __global__ void shot_noise_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH, T
         xorwowState.x[3] = xorwowInitialStatePtr->x[3] + xorwowSeed;
         xorwowState.x[4] = xorwowInitialStatePtr->x[4] + xorwowSeed;
         xorwowState.counter = xorwowInitialStatePtr->counter + xorwowSeed;
+        xorwowState.boxMullerFlag = 0;
 
         shot_noise_24_adjusted_input_hip_compute(srcPtr, &pix_f24);
         rpp_hip_math_multiply24_const(&pix_f24, &pix_f24, MAKE_FLOAT4(shotNoiseFactorInv));
@@ -322,6 +325,7 @@ __global__ void shot_noise_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
         xorwowState.x[3] = xorwowInitialStatePtr->x[3] + xorwowSeed;
         xorwowState.x[4] = xorwowInitialStatePtr->x[4] + xorwowSeed;
         xorwowState.counter = xorwowInitialStatePtr->counter + xorwowSeed;
+        xorwowState.boxMullerFlag = 0;
 
         shot_noise_24_adjusted_input_hip_compute(srcPtr, &pix_f24);
         rpp_hip_math_multiply24_const(&pix_f24, &pix_f24, MAKE_FLOAT4(shotNoiseFactorInv));
