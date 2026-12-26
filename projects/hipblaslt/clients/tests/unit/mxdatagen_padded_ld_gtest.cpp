@@ -124,7 +124,7 @@ TEST(HostUnitMXDataGenPaddedLd, smoke_PaddedColumnsMatchTheDenseMatrix)
                                   HIP_R_6F_E3M2,
                                   static_cast<hipDataType>(HIP_R_4F_E2M1)};
     for(hipDataType type : types)
-        for(char const* method : {"hpl", "maf1_0", "maf2_0", "maf2_0_unit_scale"})
+        for(char const* method : {"hpl", "maf1_0", "maf2_0", "maf2_0_unit_scale", "maf2_1"})
             for(Shape s : shapes)
             {
                 size_t const bits = elementBits(type);
