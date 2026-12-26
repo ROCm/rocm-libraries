@@ -14,6 +14,7 @@
 #include "stinkytofu/transforms/asm/StinkyBuildImplicitDependencyPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyWaitCntInsertionPass.hpp"
+#include "stinkytofu/transforms/asm/waitcnt/GirFrameCounterFlow.hpp"
 #include "transforms/asm/dag/RegionDAG.hpp"
 
 using namespace stinkytofu;
@@ -1020,7 +1021,11 @@ TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     context.setGemmTileConfig(function.getGemmTileConfig());
     AnalysisManager analyses;
     registerAllAnalyses(analyses);
+    const size_t before = waitcnt::girPlannerWork().simulations;
     insertGirFrameWaits(function, context, analyses);
+    // One evaluation finds the wait and one confirms it. Evaluating the settled decisions again
+    // would only cost compile time.
+    EXPECT_EQ(waitcnt::girPlannerWork().simulations - before, 2u);
 
     StinkyInstruction* beforeRead = nullptr;
     for (IRBase& node : *loop) {
