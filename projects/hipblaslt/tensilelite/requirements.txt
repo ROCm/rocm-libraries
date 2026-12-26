@@ -11,7 +11,7 @@ filelock==3.25.2
 invoke==3.0.3
 joblib==1.5.3
     # via tensilelite
-msgpack==1.1.2
+msgpack==1.2.3
     # via tensilelite
 nanobind==2.12.0
 numpy==2.2.6 ; python_full_version < '3.11'
