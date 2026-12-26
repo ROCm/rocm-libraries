@@ -25,7 +25,7 @@ The hipBLAS prerequisites are different than the :doc:`rocBLAS <rocblas:index>` 
 
 *  The prerequisites required to use the rocBLAS backend with AMD components are as follows:
 
-   * A ROCm-enabled platform. For more information, see :ref:`ROCm Core SDK components <rocm:release-components>`.
+   * A ROCm-enabled platform. For more information, see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
    * A compatible version of `hipblas-common <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipblas-common>`_.
    * A compatible version of rocBLAS.
    * For full functionality, optionally install a compatible version of :doc:`rocSOLVER <rocsolver:index>` and its dependencies.

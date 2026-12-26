@@ -9,7 +9,7 @@ Install rocThrust
 *****************
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`Build from source <./source-build>`.
@@ -43,8 +43,8 @@ CCL package (a subset of the ROCm Core SDK ``amdrocm-core-sdk``) without
 additional ROCm libraries and tools, install the ``amdrocm-hipccl`` package.
 This includes rocThrust, hipCUB, and rocPRIM.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the hipCCL package that matches your desired ROCm version,
    development package needs, and AMD GPU architecture. Package names use the

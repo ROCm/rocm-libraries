@@ -19,7 +19,7 @@ ROCm Performance Primitives (RPP) supports HIP and CPU-only backends. The CPU ba
     other RPP function works without it. For more information, see :doc:`./rpp-build`.
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./rpp-build`.
