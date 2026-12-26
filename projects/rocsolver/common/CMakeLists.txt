@@ -69,6 +69,11 @@ if(BUILD_ADDRESS_SANITIZER)
   )
 endif()
 
+# Must be a compile definition so host and device code select the same ROCSOLVER_ASAN_VALUE.
+if(BUILD_ADDRESS_SANITIZER OR (DEFINED THEROCK_SANITIZER AND THEROCK_SANITIZER MATCHES "ASAN"))
+  target_compile_definitions(rocsolver-common INTERFACE ROCSOLVER_WITH_ASAN)
+endif()
+
 if(BUILD_CODE_COVERAGE)
   target_compile_options(rocsolver-common INTERFACE
     -g
