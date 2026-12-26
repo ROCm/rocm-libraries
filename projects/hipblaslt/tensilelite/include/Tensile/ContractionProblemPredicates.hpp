@@ -3794,10 +3794,10 @@ namespace TensileLite
                     return processor == AMDGPU::Processor::gfx942 && cuCount == MI300ACuCount;
                 }
 
-                /// True when this solution will be launched at WGMXCC=1 regardless of the
-                /// XCC baked into it, so the predicate must be evaluated with XCC=1.
-                /// On MI300A this is unconditionally true: every solution there takes the
-                /// WGMXCC=1 launch path, so isMI300A() short-circuits the whole check.
+                /// True when the XCC baked into this solution need not be legal on this
+                /// device, so the predicate must be evaluated with XCC=1. On MI300A that is
+                /// every solution: calculateInternalArgs() launches at XCC=1 whenever the
+                /// baked XCC is illegal there. Legal ones may still launch as built.
                 bool fallbackXCC(ContractionProblemGemm const& problem) const
                 {
                     return problem.getParams().fallbackStatus() || isMI300A();
