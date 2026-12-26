@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2021-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -158,13 +158,14 @@ rocsparse_status rocsparse::bsrsm_buffer_size_core(rocsparse_handle          han
     // int workspace2
     *buffer_size += ((sizeof(int) * mb - 1) / 256 + 1) * 256;
 
-    uint32_t startbit = 0;
-    uint32_t endbit   = rocsparse::clz(mb);
+    uint32_t startbit     = 0;
+    uint32_t depth_endbit = rocsparse::radix_end_bit<int32_t>(mb);
+    uint32_t endbit       = rocsparse::clz(mb);
 
     size_t rocprim_size;
     RETURN_IF_ROCSPARSE_ERROR(
         (rocsparse::primitives::radix_sort_pairs_buffer_size<int, rocsparse_int>(
-            handle, mb, startbit, endbit, &rocprim_size)));
+            handle, mb, startbit, depth_endbit, &rocprim_size)));
 
     // rocprim buffer
     *buffer_size += rocprim_size;
