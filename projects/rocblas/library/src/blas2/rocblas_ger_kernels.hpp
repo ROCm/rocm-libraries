@@ -183,6 +183,89 @@ rocblas_sger_gfx942_kernel(rocblas_int    m,
 #endif
 }
 
+//optimized kernel for SGER for gfx125x (MI455X/MI430X, Wave32, CDNA5)
+template <rocblas_int DIM_X, rocblas_int RPT, typename T, typename V, typename U, typename W>
+ROCBLAS_KERNEL(DIM_X)
+rocblas_ger_gfx125x_kernel(rocblas_int    m,
+                             rocblas_int    n,
+                             V              alpha_device_host,
+                             rocblas_stride stride_alpha,
+                             const U        xa,
+                             rocblas_stride shiftx,
+                             int64_t        incx,
+                             rocblas_stride stridex,
+                             const U        ya,
+                             rocblas_stride shifty,
+                             int64_t        incy,
+                             rocblas_stride stridey,
+                             W              Aa,
+                             rocblas_stride shifta,
+                             int64_t        lda,
+                             rocblas_stride strideA)
+{
+#if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
+
+    // Coalesced tx: thread t owns rows tx, tx+DIM_X, ..., tx+(RPT-1)*DIM_X within its block.
+    const rocblas_int tx  = blockIdx.x * DIM_X * RPT + threadIdx.x;
+    const rocblas_int col = blockIdx.y;
+
+    auto alpha = load_scalar(alpha_device_host, blockIdx.z, stride_alpha);
+
+    if(!alpha)
+        return;
+
+    const T* __restrict__ x = load_ptr_batch(xa, blockIdx.z, shiftx, stridex);
+    const T* __restrict__ y = load_ptr_batch(ya, blockIdx.z, shifty, stridey);
+
+    T* __restrict__ A = load_ptr_batch(Aa, blockIdx.z, shifta, strideA);
+
+    const T reg_y = y[col * incy] * alpha;
+
+    T xreg[RPT];
+    T areg[RPT];
+
+    // Fast path: scalar branch on blockIdx.x and m — both uniform per wavefront,
+    // Inside this block, all loads are unconditional, letting the compiler issue
+    // all 2*RPT load instructions back-to-back with no wait/sync walls between
+    // them. Only the last block (at most 1 per column) falls into the slow path.
+    if(((rocblas_int)blockIdx.x + 1) * (DIM_X * RPT) <= m)
+    {
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            xreg[r] = x[(tx + r * DIM_X) * incx];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] = A[(tx + r * DIM_X) + col * lda];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] += reg_y * xreg[r];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            A[(tx + r * DIM_X) + col * lda] = areg[r];
+    }
+    else
+    {
+        // Slow path: last partial block only, branching and conditional load.
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            xreg[r] = (tx + r * DIM_X < m) ? x[(tx + r * DIM_X) * incx] : T(0);
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] = (tx + r * DIM_X < m) ? A[(tx + r * DIM_X) + col * lda] : T(0);
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] += reg_y * xreg[r];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+        {
+            if(tx + r * DIM_X < m)
+                A[(tx + r * DIM_X) + col * lda] = areg[r];
+        }
+    }
+
+#endif
+}
+
 //optimized kernel for SGER
 template <rocblas_int DIM_X, typename T, typename V, typename U, typename W>
 ROCBLAS_KERNEL(DIM_X)
@@ -390,8 +473,9 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
 
     int batches = handle->getBatchGridDim((int)batch_count);
 
-    bool is_gfx90a = handle->getArch() == 910 ? true : false;
-    bool is_gfx942 = handle->getArch() == 942 ? true : false;
+    bool is_gfx90a  = handle->getArch() == 910 ? true : false;
+    bool is_gfx942  = handle->getArch() == 942 ? true : false;
+    bool is_gfx125x = (handle->getArch() == 1250 || handle->getArch() == 1251);
 
 #define ger_KARGS(alpha_)                                                                  \
     ger_grid, ger_threads, 0, rocblas_stream, m, n, alpha_, stride_alpha, x, shiftx, incx, \
@@ -442,6 +526,25 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
             lda,
             strideA,
             batch_count);
+    }
+    else if(is_gfx125x && (is_float || is_double) && m > 1024)
+    {
+        static constexpr int DIM_X   = 256;
+        static constexpr int RPT     = is_float ? 8 : 4;
+        rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
+        dim3                 ger_grid(blocksX, n, batch_count);
+        dim3                 ger_threads(DIM_X);
+
+        if(handle->pointer_mode == rocblas_pointer_mode_device)
+        {
+            ROCBLAS_LAUNCH_KERNEL((rocblas_ger_gfx125x_kernel<DIM_X, RPT, T>),
+                                  ger_gfx942_KARGS(alpha));
+        }
+        else
+        {
+            ROCBLAS_LAUNCH_KERNEL((rocblas_ger_gfx125x_kernel<DIM_X, RPT, T>),
+                                  ger_gfx942_KARGS(*alpha));
+        }
     }
     else if(is_float && m > 1024)
     {
