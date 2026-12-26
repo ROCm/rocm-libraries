@@ -101,3 +101,24 @@ TEST(RocprimConfigTypesTests, GetHostWarpSizeFromStream)
 
     HIP_CHECK(hipStreamDestroy(stream));
 }
+
+TEST(RocprimConfigTypesTests, BlockSizeSoftLimitPerArch)
+{
+    using rocprim::detail::fallback_block_size;
+    using rocprim::detail::max_lds_per_block;
+
+    static_assert(max_lds_per_block(target_arch::unknown) == 64 * 1024);
+    static_assert(max_lds_per_block(target_arch::gfx942) == 64 * 1024);
+    static_assert(max_lds_per_block(target_arch::gfx950) == 160 * 1024);
+    static_assert(max_lds_per_block(target_arch::gfx1250) == 320 * 1024);
+
+    // The soft limit is half the LDS: 32 KiB by default (unchanged), 80 KiB on gfx950,
+    // 160 KiB on gfx1250. With 512 bytes per thread that allows 64, 128 and 256 threads.
+    static_assert(fallback_block_size<256, 512, 64>::value == 64);
+    static_assert(fallback_block_size<256, 512, 64, 0, target_arch::gfx942>::value == 64);
+    static_assert(fallback_block_size<256, 512, 64, 0, target_arch::gfx950>::value == 128);
+    static_assert(fallback_block_size<256, 512, 64, 0, target_arch::gfx1250>::value == 256);
+
+    // Exactly at the 32 KiB default limit still fits.
+    static_assert(fallback_block_size<256, 128, 64>::value == 256);
+}
