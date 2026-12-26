@@ -114,6 +114,7 @@ table SerializedExecutionPlan {
     // Required byte alignment of each tensor's device pointer. Parallel to
     // tensor_uids: tensor_alignments[i] applies to tensor_uids[i].
     tensor_alignments: [int64];
+    required_tensor_uids: [int64];
 }
 
 root_type SerializedExecutionPlan;
@@ -130,6 +131,8 @@ Field ownership:
 - `plugin_payload`: opaque plugin-specific execution context bytes.
 - `is_override_shape_enabled`: whether the plan was built with override shapes enabled (RFC 0008).
 - `tensor_alignments`: required device-pointer byte alignment per tensor, parallel to `tensor_uids`.
+- `required_tensor_uids`: device tensor UIDs that the variant pack must contain. Plans that
+  omit this field still deserialize and rely on the engine plugin to check for missing UIDs.
 
 There is deliberately no operation graph in the envelope. A backend may not use graph execution, and
 plugins that need graph-derived data must store it in their own payload.

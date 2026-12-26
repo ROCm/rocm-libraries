@@ -180,6 +180,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendExecute(hipdnnHandle_t handle,
 
         const auto plan = executionPlan->asDescriptor<ExecutionPlanDescriptor>();
         plan->validateExecutionDevice(*handle);
+        plan->validateVariantPack(*variantPack->asDescriptor<const VariantDescriptor>());
 
         handle->getPluginResourceManager()->executeOpGraph(executionPlan, variantPack);
         const auto executionCount = plan->recordExecution();
