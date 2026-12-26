@@ -182,16 +182,12 @@ rocsparse_status rocsparse::csr2hyb_template(rocsparse_handle          handle,
         // ELL width cannot be 0 or negative
         if(user_ell_width < 0)
         {
-            // LCOV_EXCL_START
             return rocsparse_status_invalid_value;
-            // LCOV_EXCL_STOP
         }
 
         if(user_ell_width > max_row_nnz)
         {
-            // LCOV_EXCL_START
             return rocsparse_status_invalid_value;
-            // LCOV_EXCL_STOP
         }
     }
 
@@ -251,9 +247,7 @@ rocsparse_status rocsparse::csr2hyb_template(rocsparse_handle          handle,
     // Re-check ELL width
     if(hyb->ell_width > max_row_nnz)
     {
-        // LCOV_EXCL_START
         return rocsparse_status_invalid_value;
-        // LCOV_EXCL_STOP
     }
 
     // Compute ELL non-zeros

@@ -706,11 +706,9 @@ rocsparse_status rocsparse::csrmv_nnzsplit_template_dispatch(rocsparse_handle   
 
     if(csrmv_info->nnzsplit.get_indextype() != rocsparse::get_indextype<J>())
     {
-        // LCOV_EXCL_START
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
             rocsparse_status_internal_error,
             "the nnz-split analysis was run with a different column index type");
-        // LCOV_EXCL_STOP
     }
 
     const J ysize = (trans == rocsparse_operation_none) ? m : n;

@@ -204,7 +204,6 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
 
-                // LCOV_EXCL_START
             case rocsparse_format_coo_aos:
             case rocsparse_format_bsr:
             case rocsparse_format_ell:
@@ -215,6 +214,7 @@ namespace rocsparse
             }
             }
 
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
             // LCOV_EXCL_STOP
@@ -242,7 +242,6 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
 
-                // LCOV_EXCL_START
             case rocsparse_format_coo_aos:
             case rocsparse_format_bsr:
             case rocsparse_format_ell:
@@ -253,10 +252,13 @@ namespace rocsparse
             }
             }
 
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
+            // LCOV_EXCL_STOP
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }

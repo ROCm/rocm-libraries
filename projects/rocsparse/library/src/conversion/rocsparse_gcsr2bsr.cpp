@@ -86,9 +86,7 @@ namespace rocsparse
             CASE(rocsparse_indextype_i64, int64_t);
 #undef CASE
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     template <typename T>
@@ -115,12 +113,10 @@ namespace rocsparse
 
         switch(csr_row_ptr_indextype)
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
 
 #define CASE(VAL, TYPE)                                                           \
     case VAL:                                                                     \
@@ -147,9 +143,7 @@ namespace rocsparse
             CASE(rocsparse_indextype_i64, int64_t);
 #undef CASE
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 }
 
@@ -220,9 +214,7 @@ rocsparse_status rocsparse::gcsr2bsr(rocsparse_handle          handle,
         CASE(rocsparse_datatype_f64_c, rocsparse_double_complex);
 #undef CASE
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }
 
 rocsparse_status rocsparse::spmat_csr2bsr_nnz(rocsparse_handle            handle,

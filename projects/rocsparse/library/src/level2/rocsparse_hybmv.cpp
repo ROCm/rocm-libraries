@@ -104,7 +104,6 @@ rocsparse_status rocsparse::hybmv_template(rocsparse_handle          handle,
                        (descr->storage_mode != rocsparse_storage_mode_sorted),
                        rocsparse_status_requires_sorted_storage);
 
-    // LCOV_EXCL_START
     // Check sizes
     ROCSPARSE_CHECKARG(4,
                        hyb,
@@ -127,8 +126,6 @@ rocsparse_status rocsparse::hybmv_template(rocsparse_handle          handle,
                         && (hyb->coo_row_ind == nullptr || hyb->coo_col_ind == nullptr
                             || hyb->coo_val == nullptr)),
                        rocsparse_status_invalid_pointer);
-
-    // LCOV_EXCL_STOP
 
     // Quick return if possible
     if(hyb->m == 0 || hyb->n == 0 || hyb->ell_nnz + hyb->coo_nnz == 0)

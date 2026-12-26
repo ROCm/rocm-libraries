@@ -54,7 +54,6 @@ namespace rocsparse
                     rocsparse_itilu0_alg_sync_split>::compute<T, I, J>::run(parameters...)));
             return rocsparse_status_success;
         }
-        // LCOV_EXCL_START
         case deprecated_rocsparse_itilu0_alg_sync_split_fusion:
         {
             RETURN_IF_ROCSPARSE_ERROR(
@@ -62,11 +61,8 @@ namespace rocsparse
                      compute<T, I, J>::run(parameters...)));
             return rocsparse_status_success;
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 }
 
@@ -275,47 +271,33 @@ rocsparse_status rocsparse::csritilu0x_compute_impl(rocsparse_handle     handle_
 
     if(rocsparse::enum_utils::is_invalid(base_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     if(rocsparse::enum_utils::is_invalid(ubase_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     if(rocsparse::enum_utils::is_invalid(lbase_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     if(rocsparse::enum_utils::is_invalid(udiag_type_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     if(rocsparse::enum_utils::is_invalid(udir_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     if(rocsparse::enum_utils::is_invalid(ldiag_type_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     if(rocsparse::enum_utils::is_invalid(ldir_))
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     if((m_ > 0)

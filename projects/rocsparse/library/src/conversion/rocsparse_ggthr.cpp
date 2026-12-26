@@ -104,12 +104,10 @@ rocsparse_status rocsparse::ggthr(rocsparse_handle     handle_,
 
     switch(perm_type)
     {
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
     }
-    // LCOV_EXCL_STOP
     case rocsparse_indextype_i32:
     {
         DISPATCH_DATA_TYPE(int32_t);
@@ -119,9 +117,7 @@ rocsparse_status rocsparse::ggthr(rocsparse_handle     handle_,
         DISPATCH_DATA_TYPE(int64_t);
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 
 #undef CALL_TEMPLATE
 #undef DISPATCH_DATA_TYPE

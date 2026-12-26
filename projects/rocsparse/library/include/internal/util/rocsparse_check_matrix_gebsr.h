@@ -80,7 +80,9 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval rocsparse_status_invalid_value \p dir, \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid.
+*  \retval rocsparse_status_invalid_value \p dir, \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid,
+*          or the row-pointer span is inconsistent with \p nnzb (callers must check this return status
+*          before reading \p data_status).
 *  \retval rocsparse_status_invalid_size \p mb, \p nb, \p nnzb, \p row_block_dim, or \p col_block_dim is invalid.
 *  \retval rocsparse_status_invalid_pointer \p bsr_val, \p bsr_row_ptr, \p bsr_col_ind, or \p buffer_size pointer
 *          is invalid.
@@ -215,7 +217,9 @@ rocsparse_status rocsparse_zcheck_matrix_gebsr_buffer_size(rocsparse_handle    h
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval rocsparse_status_invalid_value \p dir, \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid.
+*  \retval rocsparse_status_invalid_value \p dir, \p idx_base, \p matrix_type, \p uplo, or \p storage is invalid,
+*          or the row-pointer span is inconsistent with \p nnzb (callers must check this return status
+*          before reading \p data_status).
 *  \retval rocsparse_status_invalid_size \p mb, \p nb, \p nnzb, \p row_block_dim, or \p col_block_dim is invalid.
 *  \retval rocsparse_status_invalid_pointer \p bsr_val, \p bsr_row_ptr, \p bsr_col_ind, \p temp_buffer, or \p data_status pointer
 *          is invalid.
