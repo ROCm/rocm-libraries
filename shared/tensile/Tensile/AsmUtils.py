@@ -88,6 +88,79 @@ def accvgpr(*args):
     return gpr("acc", args)
 
 ########################################
+# true16 half-select (.l / .h)
+#
+# gfx11/gfx12 (NoSDWA archs) address the low/high 16 bits of a VGPR with an
+# operand suffix (v0.l / v0.h) instead of SDWA WORD_0/WORD_1. Mirrors the rocisa
+# RegisterContainer half-select and the t16()/ECvt* helpers in tensilelite.
+########################################
+
+class HighBitSel:
+    NONE = -1
+    LOW  = 0
+    HIGH = 1
+
+def _isSingleVgpr(reg):
+    if not isinstance(reg, str) or not reg.startswith("v"):
+        return False
+    if reg.endswith((".l", ".h")):
+        return False
+    # v12 or v[vgprName+3]; multi-register ranges contain ':'
+    return ":" not in reg
+
+def vgprHalf(reg, sel):
+    """Tag a single VGPR operand string with a true16 half-select suffix."""
+    if sel is None or sel == HighBitSel.NONE:
+        return reg
+    assert _isSingleVgpr(reg), "half-select needs a single, untagged VGPR: %s" % reg
+    return reg + (".h" if sel == HighBitSel.HIGH else ".l")
+
+def t16(reg, sel, noSDWA):
+    """NoSDWA-gated half-select: tag VGPR operands on true16 targets, leave
+    legacy (SDWA) targets and non-VGPR operands (sgpr, literals) unchanged."""
+    if noSDWA and _isSingleVgpr(reg):
+        return vgprHalf(reg, sel)
+    return reg
+
+def cvtF16toF32Args(dst, src, sel, noSDWA, comment=""):
+    """inst() args for v_cvt_f32_f16 reading the low/high half of src: .l/.h on
+    true16, SDWA src0_sel:WORD_1 on legacy (the low half needs no modifier there).
+    Use as inst(*args) or Module.addInst(*args)."""
+    if noSDWA:
+        return ("v_cvt_f32_f16", dst, vgprHalf(src, sel), comment)
+    if sel == HighBitSel.HIGH:
+        return ("v_cvt_f32_f16", dst, src, "src0_sel:WORD_1", comment)
+    return ("v_cvt_f32_f16", dst, src, comment)
+
+def cvtF32toF16Args(dst, src, noSDWA, sel=None, comment=""):
+    """inst() args for v_cvt_f16_f32 writing the low/high half of dst. sel=None
+    writes the low half (plain cvt on legacy; true16 must name a half, so it
+    defaults to .l). Use as inst(*args) or Module.addInst(*args)."""
+    if noSDWA:
+        return ("v_cvt_f16_f32", vgprHalf(dst, HighBitSel.LOW if sel is None else sel), src, comment)
+    if sel is None:
+        return ("v_cvt_f16_f32", dst, src, comment)
+    dstSel = "dst_sel:WORD_1" if sel == HighBitSel.HIGH else "dst_sel:WORD_0"
+    return ("v_cvt_f16_f32", dst, src, "%s dst_unused:UNUSED_PRESERVE" % dstSel, comment)
+
+def cvtF8toF32(dst, src, byteIdx, isBF8, noSDWA, comment=""):
+    """v_cvt_f32_{fp8,bf8} of byte `byteIdx` (0..3) of src: VOP3 byte_sel on
+    true16, SDWA src0_sel:BYTE_n on legacy."""
+    assert 0 <= byteIdx <= 3
+    op = "v_cvt_f32_bf8" if isBF8 else "v_cvt_f32_fp8"
+    mod = ("byte_sel:%u" % byteIdx) if noSDWA else ("src0_sel:BYTE_%u" % byteIdx)
+    return "%s %s, %s %s   // %s\n" % (op, dst, src, mod, comment)
+
+def cvtPkF8toF32(dst, src, sel, isBF8, noSDWA, comment=""):
+    """v_cvt_pk_f32_{fp8,bf8} of the low/high 16 bits of src: .l/.h on true16,
+    SDWA src0_sel:WORD_1 on legacy (the low half needs no modifier there)."""
+    op = "v_cvt_pk_f32_bf8" if isBF8 else "v_cvt_pk_f32_fp8"
+    if noSDWA:
+        return "%s %s, %s   // %s\n" % (op, dst, vgprHalf(src, sel), comment)
+    mod = "src0_sel:WORD_1" if sel == HighBitSel.HIGH else ""
+    return "%s %s, %s  %s  // %s\n" % (op, dst, src, mod, comment)
+
+########################################
 # Log 2
 ########################################
 
