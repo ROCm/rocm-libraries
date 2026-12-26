@@ -2504,7 +2504,8 @@ private:
 
         // --- Ranking and winner selection ---
         size_t winnerPlanIndex = _activePlanIndex;
-        auto rankErr = autotune::detail::rankAndSelectWinner(allResults, config, winnerPlanIndex);
+        auto rankErr = autotune::detail::rankAndSelectWinner(
+            allResults, config, _compiledPlans.size(), winnerPlanIndex);
         if(rankErr.is_bad())
         {
             return rankErr;

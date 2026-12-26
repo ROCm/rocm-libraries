@@ -323,10 +323,11 @@ public:
     /// production ranking/winner-selection code).
     static Error callRankAndSelectWinner(std::vector<AutotuneResult>& results,
                                          const AutotuneConfig& config,
+                                         size_t planCount,
                                          size_t& activePlanIndex)
     {
         return hipdnn_frontend::autotune::detail::rankAndSelectWinner(
-            results, config, activePlanIndex);
+            results, config, planCount, activePlanIndex);
     }
 
     // True when an execution plan descriptor is attached (created) to the active
@@ -15782,7 +15783,7 @@ TEST_F(TestGraph, RankAndSelectWinnerDefaultRankingByMinTime)
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
     const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-        results, config, activePlanIndex);
+        results, config, 3, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
     EXPECT_EQ(activePlanIndex, 1u); // winner's compiledPlanIndex
@@ -15805,7 +15806,7 @@ TEST_F(TestGraph, RankAndSelectWinnerFailedEnginesRankAfterSucceeded)
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
     const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-        results, config, activePlanIndex);
+        results, config, 2, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
     ASSERT_EQ(results.size(), 3u);
@@ -15833,7 +15834,7 @@ TEST_F(TestGraph, RankAndSelectWinnerThrowingRankingFnFallsBackToMinTime)
     size_t activePlanIndex = 99;
     Error err{ErrorCode::OK, ""};
     EXPECT_NO_THROW(err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-                        results, config, activePlanIndex));
+                        results, config, 3, activePlanIndex));
     ASSERT_TRUE(err.is_good()) << err.err_msg;
     // Fallback minTimeMs ranking: engine 1 (10ms) wins.
     EXPECT_EQ(activePlanIndex, 1u);
@@ -15866,7 +15867,7 @@ TEST_F(TestGraph, RankAndSelectWinnerCustomRankingFnChangesWinnerThroughProducti
 
     size_t activePlanIndex = 99;
     const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-        results, config, activePlanIndex);
+        results, config, 3, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
     ASSERT_EQ(results.size(), 4u);
@@ -15911,7 +15912,7 @@ TEST_F(TestGraph, RankAndSelectWinnerContiguousRanksSucceededTimeOrderFailedMinu
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
     const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-        results, config, activePlanIndex);
+        results, config, 3, activePlanIndex);
 
     ASSERT_TRUE(err.is_good()) << err.err_msg;
     ASSERT_EQ(results.size(), 5u);
@@ -15944,7 +15945,7 @@ TEST_F(TestGraph, RankAndSelectWinnerAllFailedReturnsBackendErrorWithPinnedMessa
     size_t activePlanIndex = 99;
     const AutotuneConfig config;
     const auto err = hipdnn_frontend::GraphTestUtils::callRankAndSelectWinner(
-        results, config, activePlanIndex);
+        results, config, 0, activePlanIndex);
 
     EXPECT_FALSE(err.is_good());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
