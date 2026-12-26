@@ -583,6 +583,31 @@ namespace
             HIP_R_64F, HIP_R_64F, HIP_R_64F, HIP_R_64F, HIP_R_64F, 4096, 4096, 4096, 1));
     }
 
+    // The cost model uses the precision target of the emulation descriptor: a
+    // lower target needs fewer moduli, so emulation starts at a smaller size.
+    TEST_F(FixedPointEmulationTest, WouldApply_PerformantUsesDescriptorMantissaBits)
+    {
+        int dev = 0;
+        ASSERT_EQ(hipGetDevice(&dev), hipSuccess);
+        if(fixedPointEmulationDeviceSupport(dev).match != FIXED_POINT_EMULATION_DEVICE_CHIP)
+            GTEST_SKIP() << "Device has no chip row: the performance model is not used";
+        set_strategy(HIPBLAS_EMULATION_STRATEGY_PERFORMANT);
+        auto first_emulated_size = [&](hipDataType t, int32_t bits) {
+            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
+                          m_ed,
+                          HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT,
+                          &bits,
+                          sizeof(bits)),
+                      HIPBLAS_STATUS_SUCCESS);
+            int64_t n = 16;
+            while(n < 16384 && !would_apply(t, t, t, t, t, n, n, n, 1))
+                n += 16;
+            return n;
+        };
+        EXPECT_LT(first_emulated_size(HIP_R_64F, 1), first_emulated_size(HIP_R_64F, 52));
+        EXPECT_LT(first_emulated_size(HIP_R_32F, 1), first_emulated_size(HIP_R_32F, 23));
+    }
+
     // On a device with only an architecture row, PERFORMANT emulates FP64
     // exactly at or above the row's intensity threshold and runs FP32
     // natively; EAGER

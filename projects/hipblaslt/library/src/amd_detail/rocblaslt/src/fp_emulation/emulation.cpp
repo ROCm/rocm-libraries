@@ -2274,7 +2274,7 @@ FixedPointEmulationSettings fixedPointEmulationDecision(const _rocblaslt_handle*
         if(policy == FIXED_POINT_EMULATION_POLICY_EMULATE
            || (policy == FIXED_POINT_EMULATION_POLICY_MODEL
                && fixedPointEmulationPerformanceCheck(
-                   h, desc, type_a, opA, opB, m, n, k, workspace_bytes)))
+                   h, result.adp_mantissa_bits, type_a, opA, opB, m, n, k, workspace_bytes)))
         {
             result.apply = true;
         }
@@ -2708,15 +2708,15 @@ int fixedPointEmulationAdpMantissaBits(hipDataType type_a)
 /* Unified performance check — dispatches on type_a.
  * Compares the predicted emulation cost against native SGEMM (HIP_R_32F)
  * or native DGEMM (HIP_R_64F).                                           */
-bool fixedPointEmulationPerformanceCheck(const _rocblaslt_handle*      h,
-                                         const _rocblaslt_matmul_desc* desc,
-                                         hipDataType                   type_a,
-                                         hipblasOperation_t            opA,
-                                         hipblasOperation_t            opB,
-                                         int64_t                       m,
-                                         int64_t                       n,
-                                         int64_t                       k,
-                                         size_t                        workspace_bytes)
+bool fixedPointEmulationPerformanceCheck(const _rocblaslt_handle* h,
+                                         int                      adp_mantissa_bits,
+                                         hipDataType              type_a,
+                                         hipblasOperation_t       opA,
+                                         hipblasOperation_t       opB,
+                                         int64_t                  m,
+                                         int64_t                  n,
+                                         int64_t                  k,
+                                         size_t                   workspace_bytes)
 {
     using namespace FixedPointEmulation;
     const int  device = h->device;
@@ -2724,8 +2724,7 @@ bool fixedPointEmulationPerformanceCheck(const _rocblaslt_handle*      h,
     const bool tB     = (opB != HIPBLAS_OP_N);
     /* ADP mode: no fixed moduli set in desc or env var. */
     /* Always ADP mode. */
-    const int      adp_bits_pc = fixedPointEmulationAdpMantissaBits(type_a);
-    const unsigned pm_num      = adp_expected_num_moduli(adp_bits_pc, max_num_moduli(type_a));
+    const unsigned pm_num = adp_expected_num_moduli(adp_mantissa_bits, max_num_moduli(type_a));
     const double   t_emul
         = effective_time(tA, tB, m, n, k, pm_num, device, workspace_bytes, type_a);
     const double t_native
