@@ -120,7 +120,8 @@ HIPBLASLT_EXPORT hipblasStatus_t hipblasltExtSoftmax(hipDataType datatype,
  *
  *
  *  \retval HIPBLAS_STATUS_SUCCESS If it runs successfully.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE If \p m is greater than 4096.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE If \p m or \p n is zero, a row occupies 4 GiB or more,
+ *          or any of \p input, \p output, \p mean, or \p invvar is nullptr.
  *  \retval HIPBLAS_STATUS_NOT_SUPPORTED If \p datatype is not HIP_R_32F.
  */
 HIPBLASLT_EXPORT hipblasStatus_t hipblasltExtLayerNorm(hipDataType datatype,

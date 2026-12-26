@@ -29,6 +29,7 @@
 #include <Tensile/hip/HipHardware.hpp>
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <Tensile/msgpack/MessagePack.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,7 @@
 #include <fstream>
 #include <hip/hip_ext.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <rocblaslt-auxiliary.h>
@@ -359,14 +361,21 @@ hipblasStatus_t hipblasltLayerNormRun(hipDataType datatype,
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     }
 
+    // The kernel uses 32-bit byte counts for both the row length and the row offset.
+    constexpr uint32_t maxElements = std::numeric_limits<uint32_t>::max() / sizeof(float);
     if(output == nullptr || mean == nullptr || invvar == nullptr || input == nullptr || m == 0
-       || n == 0)
+       || n == 0 || n > maxElements)
         return HIPBLAS_STATUS_INVALID_VALUE;
 
-    int         currentDeviceId{};
-    auto        err       = hipGetDevice(&currentDeviceId);
+    int             currentDeviceId{};
+    hipDeviceProp_t props{};
+    if(hipGetDevice(&currentDeviceId) != hipSuccess
+       || hipGetDeviceProperties(&props, currentDeviceId) != hipSuccess
+       || props.maxGridSize[1] <= 0)
+        return HIPBLAS_STATUS_INTERNAL_ERROR;
+
     auto&       adapter   = extOpLibraries().at(currentDeviceId);
-    auto        gpu       = TensileLite::hip::GetCurrentDevice();
+    auto        gpu       = TensileLite::hip::GetDevice(props, currentDeviceId);
     const auto  archName  = trimArchName(gpu->archName());
     auto&       masterLib = getExtOpMasterLibrary();
     const auto& lib       = masterLib
@@ -376,40 +385,39 @@ hipblasStatus_t hipblasltLayerNormRun(hipDataType datatype,
                           ->as<hipblaslt_ext::LayerNormSolutionLibrary>();
     auto sol = lib.findBestSolution(
         hipblaslt_ext::LayerNormProblem(m, n, hipDataType_to_tensile_type(datatype)), *gpu);
-    const auto kernelName    = sol->name();
-    err                      = adapter->initKernel(kernelName);
-    const auto numWorkgroups = m;
 
     TensileLite::KernelInvocation invocation;
-    invocation.kernelName      = kernelName;
-    invocation.codeObjectFile  = sol->getCodeObjectPath();
-    invocation.workGroupSize.x = sol->getNumWorkitems();
-    invocation.workGroupSize.y = 1;
-    invocation.workGroupSize.z = 1;
-    invocation.numWorkGroups.x = 1;
-    invocation.numWorkGroups.y = numWorkgroups;
-    invocation.numWorkGroups.z = 1;
-    invocation.numWorkItems.x  = sol->getNumWorkitems();
-    invocation.numWorkItems.y  = numWorkgroups;
-    invocation.numWorkItems.z  = 1;
-    invocation.sharedMemBytes  = 32 * sizeof(float);
-    invocation.args            = TensileLite::KernelArguments(false);
-    invocation.args.reserve(60, 9);
-    invocation.args.append("output", output);
-    invocation.args.append("mean", mean);
-    invocation.args.append("invvar", invvar);
-    invocation.args.append("input", input);
-    invocation.args.append("gamma", gamma);
-    invocation.args.append("beta", beta);
-    invocation.args.append("m", m);
-    invocation.args.append("n", n);
-    invocation.args.append("eps", eps);
+    invocation.kernelName     = sol->name();
+    invocation.codeObjectFile = sol->getCodeObjectPath();
+    invocation.workGroupSize  = {sol->getNumWorkitems(), 1, 1};
+    invocation.sharedMemBytes = 32 * sizeof(float);
 
-    err = adapter->launchKernel(invocation, stream, nullptr, nullptr);
-
-    if(err)
+    // Each row uses one Y workgroup (a 16-bit ID on gfx12). Rebase the pointers
+    // before either the workgroup ID or the last row's byte offset would wrap.
+    const uint32_t maxRows = std::min<uint32_t>(props.maxGridSize[1], maxElements / n + 1);
+    for(uint32_t firstRow = 0; firstRow < m;)
     {
-        return HIPBLAS_STATUS_INTERNAL_ERROR;
+        const uint32_t rows   = std::min(maxRows, m - firstRow);
+        const size_t   offset = static_cast<size_t>(firstRow) * n;
+
+        invocation.numWorkGroups = {1, rows, 1};
+        invocation.numWorkItems  = {sol->getNumWorkitems(), rows, 1};
+        invocation.args          = TensileLite::KernelArguments(false);
+        invocation.args.reserve(60, 9);
+        invocation.args.append("output", static_cast<float*>(output) + offset);
+        invocation.args.append("mean", static_cast<float*>(mean) + firstRow);
+        invocation.args.append("invvar", static_cast<float*>(invvar) + firstRow);
+        invocation.args.append("input", static_cast<float*>(input) + offset);
+        invocation.args.append("gamma", gamma);
+        invocation.args.append("beta", beta);
+        invocation.args.append("m", rows);
+        invocation.args.append("n", n);
+        invocation.args.append("eps", eps);
+
+        if(adapter->launchKernel(invocation, stream, nullptr, nullptr) != hipSuccess)
+            return HIPBLAS_STATUS_INTERNAL_ERROR;
+
+        firstRow += rows;
     }
 
     return HIPBLAS_STATUS_SUCCESS;
