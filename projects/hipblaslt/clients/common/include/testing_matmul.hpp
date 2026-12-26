@@ -6861,6 +6861,23 @@ void testing_matmul_with_bias(const Arguments& arg,
         observeSelectionForTest();
 #endif
 
+    // A --skip_faulting_solutions child times only part of the list.
+    if(hipblaslt_bench_options::search_progress_path())
+    {
+        std::vector<int32_t> indices;
+        for(auto& result : heuristicResult)
+            indices.push_back(hipblaslt_ext::getIndexFromAlgo(result.algo));
+        const auto results       = heuristicResult;
+        const auto tuningIndices = heuristicTuningIndex;
+        heuristicResult.clear();
+        heuristicTuningIndex.clear();
+        for(size_t position : hipblaslt_bench_options::begin_search(indices))
+        {
+            heuristicResult.push_back(results[position]);
+            heuristicTuningIndex.push_back(tuningIndices[position]);
+        }
+    }
+
     returnedAlgoCount = heuristicResult.size();
 
     if(arg.expect_no_solution)
@@ -8272,7 +8289,11 @@ void testing_matmul_with_bias(const Arguments& arg,
         };
 
         // Every path prepares a candidate with this first.
-        auto prepareCandidate = [&](size_t) {
+        auto prepareCandidate = [&](size_t sol) {
+            if(hipblaslt_bench_options::search_progress_path())
+                hipblaslt_bench_options::record_search_start(
+                    hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo),
+                    hipblaslt_ext::getKernelNameFromAlgo(handle, heuristicResult[sol].algo));
             fillOutputsWithSentinel();
             if((arg.unit_check || arg.norm_check || arg.allclose_check) && arg.c_equal_d)
             {
@@ -8443,6 +8464,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                 << describeValue(hD_1[c].as<char>() + e * reference_elem_size) << std::endl;
         };
         auto measured = [&](size_t sol, hipblaslt_bench::TimingResult& timing) {
+            hipblaslt_bench_options::record_search_result(
+                hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo), timing.median_us);
             // hipblaslt-bench stops a single GEMM's cotenant before the efficiency
             // monitor and a grouped GEMM's after it; keep both orders.
             if(!do_grouped_gemm)
@@ -9034,6 +9057,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 search.best_timing,
                 best.uniform);
         }
+        hipblaslt_bench_options::record_search_end();
     }
 
     if(arg.skip_launch_solution >= 0 && !skippedSolutionChecked)

@@ -42,6 +42,15 @@
 #include <string>
 #include <type_traits>
 
+#ifdef __linux__
+#include <cerrno>
+#include <csignal>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
 #include "efficiency_monitor.hpp"
 
 #include "testing_matmul.hpp"
@@ -212,6 +221,71 @@ bool tuning_path_compare_git_version(const char* tuningEnv)
     hipblaslt_cout << "The hipBLASLt git version and the tuning file git version are not the same."
                    << std::endl;
     return false;
+}
+
+// --skip_faulting_solutions: runs this command in child processes until one has timed every
+// solution, skipping each solution a child ended on, and returns the exit code of the last child.
+int search_in_child_processes(char* argv[])
+{
+#ifdef __linux__
+    using hipblaslt_bench_options::SearchChildExit;
+
+    const char* tmp = getenv("TMPDIR");
+    std::string dir = std::string(tmp && *tmp ? tmp : "/tmp") + "/hipblaslt-bench-XXXXXX";
+    if(!mkdtemp(dir.data()))
+        throw std::runtime_error("--skip_faulting_solutions: cannot create " + dir + ": "
+                                 + strerror(errno));
+    const std::string progressPath = dir + "/progress";
+
+    // Runs this command with the variables in place of the ones of the same name in the environment.
+    auto runChild = [argv](std::vector<std::string> const& variables) {
+        std::vector<std::string> env = variables;
+        for(char** entry = environ; *entry; entry++)
+        {
+            const std::string inherited(*entry);
+            if(std::none_of(
+                   variables.begin(), variables.end(), [&inherited](std::string const& variable) {
+                       const size_t name = variable.find('=') + 1;
+                       return inherited.compare(0, name, variable, 0, name) == 0;
+                   }))
+                env.push_back(inherited);
+        }
+        std::vector<char*> envp;
+        for(auto& variable : env)
+            envp.push_back(variable.data());
+        envp.push_back(nullptr);
+
+        // Between fork and execve the child may only make async-signal-safe calls.
+        const pid_t parent = getpid();
+        const pid_t child  = fork();
+        if(child < 0)
+            throw std::runtime_error(std::string("--skip_faulting_solutions: fork failed: ")
+                                     + strerror(errno));
+        if(child == 0)
+        {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if(getppid() == parent)
+                execve("/proc/self/exe", argv, envp.data());
+            _exit(127);
+        }
+        int status = 0;
+        while(waitpid(child, &status, 0) < 0)
+            if(errno != EINTR)
+                throw std::runtime_error(std::string("--skip_faulting_solutions: waitpid failed: ")
+                                         + strerror(errno));
+        return WIFSIGNALED(status) ? SearchChildExit{true, WTERMSIG(status)}
+                                   : SearchChildExit{false, WEXITSTATUS(status)};
+    };
+    const int exitCode = hipblaslt_bench_options::search_in_children(
+        progressPath, runChild, [](std::string const& line) {
+            hipblaslt_cout << line << std::endl;
+        });
+    std::remove(progressPath.c_str());
+    rmdir(dir.c_str());
+    return exitCode;
+#else
+    throw std::invalid_argument("--skip_faulting_solutions is supported only on Linux");
+#endif
 }
 
 int main(int argc, char* argv[])
@@ -731,6 +805,12 @@ try
           "Skip condition: (current solution's warm up time * ratio) > best solution's warm up time. "
           "Ratio range: 0 ~ 1. 0 means no skip.")
 
+        ("skip_faulting_solutions",
+         bool_switch(&hipblaslt_bench_options::skip_faulting_solutions())->default_value(false),
+         "Time the solutions in child hipblaslt-bench processes (Linux only). When a solution ends a "
+         "child, for example with a GPU memory access fault, report its index and kernel name, skip "
+         "it, and time the remaining solutions, so the winner is picked from the solutions that ran.")
+
         ("splitk",
          valueVec<uint32_t>(&gsu_vector),
          "[Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)")
@@ -1063,6 +1143,16 @@ try
         hipblaslt_bench_options::uniform_summation_order() = resolved;
     }
 
+    try
+    {
+        hipblaslt_bench_options::apply_search_child_environment();
+    }
+    catch(std::invalid_argument const& error)
+    {
+        hipblaslt_cerr << "--skip_faulting_solutions: " << error.what() << std::endl;
+        return 1;
+    }
+
     // transfer local variable state
     ArgumentModel_set_log_function_name(log_function_name);
 
@@ -1154,6 +1244,8 @@ try
         return 1;
     }
 
+    if(datafile && hipblaslt_bench_options::skip_faulting_solutions())
+        throw std::invalid_argument("--skip_faulting_solutions does not support --yaml or --data");
     if(datafile)
         return verification_exit(hipblaslt_bench_datafile(filter, any_stride, props));
 
@@ -1448,6 +1540,10 @@ try
         throw std::invalid_argument(
             "Valid value for --skip_slow_solution_ratio is in range (0.0 ~ 1.0).");
 
+    if(arg.algo_method == 2 && hipblaslt_bench_options::skip_faulting_solutions())
+        throw std::invalid_argument(
+            "--skip_faulting_solutions needs more than one solution to time, not --algo_method index");
+
     if(hipblaslt_bench_options::post_bench_verify_iters() < 0)
         throw std::invalid_argument("--post_bench_verify_iters must be 0 or more");
     if(hipblaslt_bench_options::post_bench_verify_iters() > 0 && arg.c_equal_d && arg.beta != 0)
@@ -1487,6 +1583,9 @@ try
     }
 
     arg.norm_check_assert = false;
+    if(hipblaslt_bench_options::skip_faulting_solutions()
+       && !hipblaslt_bench_options::search_progress_path())
+        return search_in_child_processes(argv);
     return verification_exit(run_bench_test(arg, filter, any_stride, props));
 }
 catch(const std::invalid_argument& exp)
