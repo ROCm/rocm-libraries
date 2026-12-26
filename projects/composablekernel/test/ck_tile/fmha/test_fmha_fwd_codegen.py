@@ -4717,13 +4717,17 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            sum(k.F_pipeline.tag == "qr_tdm_decode_pagedkv" for k in kernels), 4
+            sum(k.F_pipeline.tag == "qr_tdm_decode_pagedkv" for k in kernels), 8
         )
         for kernel in pingpong:
             self.assertEqual(kernel.F_tile.F_pipeline_tag, kernel.F_pipeline.tag)
-            self.assertEqual(
-                (kernel.F_hdim, kernel.F_mode, kernel.F_tile.F_bm0), (128, "batch", 16)
+            # fp8bf16 also decodes d64 (muse); fp16 / bf16 d128 only
+            self.assertIn(
+                kernel.F_hdim,
+                (64, 128) if kernel.F_dtype == "fp8bf16" else (128,),
+                kernel.filename,
             )
+            self.assertEqual((kernel.F_mode, kernel.F_tile.F_bm0), ("batch", 16))
             self.assertEqual(
                 (
                     kernel.F_pipeline.F_sink,
@@ -4755,7 +4759,12 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             first_b64 = min(i for i, tag, bm0 in d128 if tag == "qr_tdm" and bm0 == 64)
             self.assertLess(last_pingpong, first_b64, dtype)
         self.assertFalse(
-            [k for k in kernels if k.F_hdim != 128 and k.F_tile.F_bm0 == 16]
+            [
+                k
+                for k in kernels
+                if k.F_tile.F_bm0 == 16
+                and k.F_hdim not in ((64, 128) if k.F_dtype == "fp8bf16" else (128,))
+            ]
         )
         for receipt in (2, 100, 200, 600):
             self.assertFalse(

@@ -513,6 +513,21 @@ struct SimplifiedGenericAttentionMask
         return SplitTileRange(origin_start, origin_end, width, num_splits, i_split);
     }
 
+    // GetSplitTileRangeAlongX for the rows [i_y, i_y + num_rows), a count known at run time: from
+    // the start of the first row to the end of the last.
+    template <index_t TileWidth, typename NumSplits>
+    CK_TILE_HOST_DEVICE constexpr auto GetSplitTileRangeAlongXForRows(index_t i_y,
+                                                                      index_t num_rows,
+                                                                      number<TileWidth> width,
+                                                                      const NumSplits& num_splits,
+                                                                      index_t i_split) const
+    {
+        const index_t start = GetTileRangeAlongX(i_y, number<1>{}, width).at(number<0>{});
+        const index_t end =
+            GetTileRangeAlongX(i_y + num_rows - 1, number<1>{}, width).at(number<1>{});
+        return SplitTileRange(start, end, width, num_splits, i_split);
+    }
+
     // GetSplitTileRangeAlongX for GetSinkTileRangeAlongX: the sink tiles go to split 0.
     template <index_t TileHeight, index_t TileWidth>
     CK_TILE_HOST_DEVICE constexpr auto GetSplitSinkTileRangeAlongX(index_t i_y,
@@ -737,22 +752,37 @@ struct SimplifiedGenericAttentionMask
 
 // A SimplifiedGenericAttentionMask seen by one split of the split-KV kernel: the tile range
 // along X is the split's share of the mask range. With kMergedRows, the rows are the q heads of
-// one kv head at query position 0 (seqlen_q == 1), so every row takes the mask of row 0.
+// one kv head. Without kMergedQueries, they are at query position 0 (seqlen_q == 1), so every row
+// takes the mask of row 0. With kMergedQueries, row r = h * seqlen_q + s takes the mask of query
+// position s = r mod seqlen_q, and seqlen_q (the mask's y_total) is at most the tile height.
 // NumSplits_: index_t, or SplitCountMdiv to divide by the host's magic numbers.
-template <typename Mask_, bool kMergedRows_, typename NumSplits_ = index_t>
+template <typename Mask_,
+          bool kMergedRows_,
+          typename NumSplits_  = index_t,
+          bool kMergedQueries_ = false>
 struct SplitKVAttentionMask
 {
     using Mask = remove_cvref_t<Mask_>;
 
-    static constexpr bool IsMasking   = Mask::IsMasking;
-    static constexpr bool kMergedRows = kMergedRows_;
+    static constexpr bool IsMasking      = Mask::IsMasking;
+    static constexpr bool kMergedRows    = kMergedRows_;
+    static constexpr bool kMergedQueries = kMergedQueries_;
+    static_assert(!kMergedQueries || kMergedRows, "merged queries are merged rows");
 
     static constexpr const char* name = Mask::name;
 
+    // seqlen_q_mdiv_: the magic numbers of seqlen_q, read with kMergedQueries only
     CK_TILE_HOST_DEVICE
-    SplitKVAttentionMask(const Mask& mask_, const NumSplits_& num_splits_, index_t i_split_)
+    SplitKVAttentionMask(const Mask& mask_,
+                         const NumSplits_& num_splits_,
+                         index_t i_split_,
+                         const mdiv2& seqlen_q_mdiv_ = {})
         : mask(mask_), num_splits(num_splits_), i_split(i_split_)
     {
+        if constexpr(kMergedQueries)
+            seqlen_q_mdiv = seqlen_q_mdiv_;
+        else
+            static_cast<void>(seqlen_q_mdiv_);
     }
 
     // A non-empty split starts on a multiple of XTile (SplitTileRange), which the vectorized paged
@@ -761,7 +791,10 @@ struct SplitKVAttentionMask
     CK_TILE_HOST_DEVICE constexpr auto
     GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
     {
-        if constexpr(kMergedRows)
+        if constexpr(kMergedQueries && IsMasking)
+            return mask.GetSplitTileRangeAlongXForRows(
+                0, mask.GetYTotal(), number<XTile>{}, num_splits, i_split);
+        else if constexpr(kMergedRows)
             return mask.GetSplitTileRangeAlongX(
                 0, number<1>{}, number<XTile>{}, num_splits, i_split);
         else
@@ -771,14 +804,23 @@ struct SplitKVAttentionMask
 
     CK_TILE_HOST_DEVICE constexpr auto IsOutOfBound(index_t i_y, index_t i_x) const
     {
-        return mask.IsOutOfBound(kMergedRows ? 0 : i_y, i_x);
+        if constexpr(kMergedQueries && IsMasking)
+        {
+            const auto i_head = static_cast<index_t>(seqlen_q_mdiv.div(static_cast<uint32_t>(i_y)));
+            return mask.IsOutOfBound(i_y - i_head * mask.GetYTotal(), i_x);
+        }
+        else
+            return mask.IsOutOfBound(kMergedRows ? 0 : i_y, i_x);
     }
 
     template <index_t TileHeight, index_t TileWidth>
     CK_TILE_HOST_DEVICE constexpr auto
     IsEdgeTile(index_t i_y, index_t i_x, number<TileHeight>, number<TileWidth>) const
     {
-        if constexpr(kMergedRows)
+        // with kMergedQueries, rows 0 to seqlen_q - 1: an edge tile of any query position
+        if constexpr(kMergedQueries && IsMasking)
+            return mask.IsEdgeTileForValidRows(0, i_x, number<TileHeight>{}, number<TileWidth>{});
+        else if constexpr(kMergedRows)
             return mask.IsEdgeTile(0, i_x, number<1>{}, number<TileWidth>{});
         else if constexpr(IsMasking)
             return mask.IsEdgeTileForValidRows(i_y, i_x, number<TileHeight>{}, number<TileWidth>{});
@@ -792,6 +834,7 @@ struct SplitKVAttentionMask
     Mask mask;
     NumSplits_ num_splits;
     index_t i_split;
+    CK_TILE_NO_UNIQUE_ADDRESS std::conditional_t<kMergedQueries, mdiv2, null_type> seqlen_q_mdiv;
 };
 
 // clang-format off
