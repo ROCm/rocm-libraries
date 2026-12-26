@@ -27,11 +27,113 @@
 
 #include "common/auxiliary/testing_larfg.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <limits>
+#include <vector>
+
 using ::testing::Combine;
 using ::testing::TestWithParam;
 using ::testing::Values;
 using ::testing::ValuesIn;
 using namespace std;
+
+template <typename T>
+void check_larfg_scale()
+{
+    using S = decltype(std::real(T{}));
+    constexpr int exponent = sizeof(S) == sizeof(float) ? 100 : 900;
+    const S tol = 10 * std::numeric_limits<S>::epsilon();
+    rocblas_local_handle handle;
+    auto check = [&](T alpha, T tail, S scale, int n = 2, int inc = 1) {
+        SCOPED_TRACE(scale);
+        SCOPED_TRACE(n);
+        const int size = 2 + (n - 1) * inc;
+        host_strided_batch_vector<T> h(size, 1, size, 1);
+        device_strided_batch_vector<T> d(size, 1, size, 1);
+        CHECK_HIP_ERROR(d.memcheck());
+        std::vector<T> x(size - 2, T(0));
+        x[(n - 2) * inc] = tail;
+        if(n > 2)
+            x[0] = -tail;
+
+        h[0][0] = alpha;
+        h[0][1] = 0;
+        std::copy(x.begin(), x.end(), h[0] + 2);
+        CHECK_HIP_ERROR(d.transfer_from(h));
+        CHECK_ROCBLAS_ERROR(rocsolver_larfg(handle, n, d.data(), d.data() + 2, inc, d.data() + 1));
+        CHECK_HIP_ERROR(h.transfer_from(d));
+
+        // Check H^H [alpha; tail] = [beta; 0] independently of LAPACK.
+        // Normalize the inputs first so the check itself is safe at both extremes.
+        if(n == 2)
+        {
+            auto as_complex = [](T z) { return std::complex<S>(std::real(z), std::imag(z)); };
+            const auto a = as_complex(alpha) / scale;
+            const auto b = as_complex(tail) / scale;
+            const auto v = as_complex(h[0][2]);
+            const auto dot = std::conj(as_complex(h[0][1])) * (a + std::conj(v) * b);
+            EXPECT_LE(std::abs(a - dot - as_complex(h[0][0]) / scale), tol);
+            EXPECT_LE(std::abs(b - v * dot), tol);
+        }
+
+        T tau;
+        cpu_larfg(n, &alpha, x.data(), inc, &tau);
+#ifdef ROCSOLVER_ENABLE_LARFG_TAU2
+        if(tau == T(0))
+        {
+            tau = 2;
+            alpha = -alpha;
+        }
+#endif
+        // Check relative errors even when beta or a normalized entry is tiny.
+        EXPECT_LE(std::abs((h[0][0] - alpha) / scale), tol);
+        EXPECT_LE(std::abs(h[0][1] - tau), tol);
+        for(int i = 0; i < size - 2; ++i)
+            EXPECT_LE(std::abs(h[0][i + 2] - x[i]), tol * std::abs(x[i]));
+    };
+
+    // The twelve n=2 cases from #15630, plus strided multi-wave reductions.
+    for(S scale : {std::ldexp(S(1), -exponent), S(1), std::ldexp(S(1), exponent)})
+    {
+        T alpha = 2 * scale;
+        if constexpr(rocblas_is_complex<T>)
+            alpha = T(2 * scale, 2 * scale);
+        check(alpha, scale, scale);
+        check(-alpha, scale, scale, 258, 2);
+    }
+
+    // Nonzero subnormal square as seen in FP64 GESVD.
+    const S tiny = sizeof(S) == sizeof(float) ? 1e-21 : 1e-161;
+    check(0, tiny, tiny);
+    const S subnormal = std::numeric_limits<S>::min() / 2;
+    check(0, subnormal, subnormal);
+
+    // Scaling down can erase a tail whose original square was exact.
+    const S large = std::ldexp(S(1), std::numeric_limits<S>::max_exponent / 2 - 1);
+    check(large, 1, large);
+    check(large, 0, large);
+
+    // The real part's square is normal but the tail's square rounds to zero.
+    const S small = 2 / large;
+    const S tail = sizeof(S) == sizeof(float) ? 0x1p-76 : 0x1p-540;
+    check(small, tail, small);
+    if constexpr(rocblas_is_complex<T>)
+    {
+        check(T(small, tail), 0, small);
+        check(T(large, 0), T(0, 1), large);
+        check(T(0, subnormal), 0, subnormal);
+    }
+}
+
+TEST(checkin_lapack, larfg_extreme_scales)
+{
+    check_larfg_scale<float>();
+    check_larfg_scale<double>();
+    check_larfg_scale<rocblas_float_complex>();
+    check_larfg_scale<rocblas_double_complex>();
+}
 
 template <typename I>
 using larfg_tuple = std::tuple<I, I, int>;

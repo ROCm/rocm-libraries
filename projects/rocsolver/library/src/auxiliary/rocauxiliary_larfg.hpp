@@ -43,6 +43,9 @@ ROCSOLVER_BEGIN_NAMESPACE
 // On entry:
 //      alpha is x[0]
 //      norms is norm( x[1:n-1] )^2
+//      A positive scale denotes a nontrivial reflector evaluated in scaled
+//      units. The caller has checked the original tail and imaginary part,
+//      since their squares can round to zero even after scaling.
 // On exit:
 //      tau   is Householder scalar, tau = (beta - x[0]) / beta.
 //            In real case, this is 2 / (v^T v).
@@ -62,21 +65,24 @@ ROCSOLVER_BEGIN_NAMESPACE
 //        [  0  I ]
 //
 template <typename T, typename S, std::enable_if_t<!rocblas_is_complex<T>, int> = 0>
-__device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
+__device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta, S scale = 0)
 {
     const auto ignore_beta = (beta == nullptr);
-    if(norms[0] > 0)
+    if(scale || norms[0] > 0)
     {
-        T norm = sqrt(norms[0] + alpha[0] * alpha[0]);
+        const T ar = scale ? alpha[0] * scale : alpha[0];
+        T norm = sqrt(norms[0] + ar * ar);
         norm = alpha[0] >= 0 ? -norm : norm;
 
         // scaling factor:
-        norms[0] = 1.0 / (alpha[0] - norm);
+        norms[0] = 1.0 / (ar - norm);
 
         // tau:
-        tau[0] = (norm - alpha[0]) / norm;
+        tau[0] = (norm - ar) / norm;
 
         // beta:
+        if(scale)
+            norm /= scale;
         if(ignore_beta)
         {
             alpha[0] = norm;
@@ -119,19 +125,24 @@ __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
 }
 
 template <typename T, typename S, std::enable_if_t<rocblas_is_complex<T>, int> = 0>
-__device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
+__device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta, S scale = 0)
 {
     S r, rr, ri, ar, ai, ai2;
 
     ar = alpha[0].real();
     ai = alpha[0].imag();
+    if(scale)
+    {
+        ar *= scale;
+        ai *= scale;
+    }
     ai2 = ai * ai;
 
     const auto ignore_beta = (beta == nullptr);
-    if(norms[0].real() > 0 || ai2 > 0)
+    if(scale || norms[0].real() > 0 || ai2 > 0)
     {
         S norm = sqrt(norms[0].real() + ai2 + ar * ar);
-        norm = ar >= 0 ? -norm : norm;
+        norm = alpha[0].real() >= 0 ? -norm : norm;
 
         // scaling factor:
         //    norms[0] = 1.0 / (alpha[0] - norm);
@@ -147,6 +158,8 @@ __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
         tau[0] = rocblas_complex_num<S>(rr, ri);
 
         // beta:
+        if(scale)
+            norm /= scale;
         if(ignore_beta)
         {
             alpha[0] = norm;
