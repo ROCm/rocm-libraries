@@ -81,6 +81,11 @@ const char* HeuristicPluginResourceManager::getPluginTypeName()
     return "heuristic";
 }
 
+const char* HeuristicPluginResourceManager::getLiveObjectExamples()
+{
+    return "an engine heuristic descriptor";
+}
+
 HeuristicPluginResourceManager::HeuristicPluginResourceManager() = default;
 
 HeuristicPluginResourceManager::HeuristicPluginResourceManager(

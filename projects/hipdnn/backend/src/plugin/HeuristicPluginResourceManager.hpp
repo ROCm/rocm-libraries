@@ -76,6 +76,7 @@ private:
     static std::shared_ptr<HeuristicPluginManager>& getPersistentPtr();
     static std::atomic<bool>& getShutdownFlag();
     static const char* getPluginTypeName();
+    static const char* getLiveObjectExamples();
 
 protected:
     // Protected constructor for mock testing

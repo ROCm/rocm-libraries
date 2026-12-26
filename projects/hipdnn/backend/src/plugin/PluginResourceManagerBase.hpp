@@ -184,6 +184,8 @@ struct ExitHookRetiringDelete
  * - static std::shared_ptr<PluginManagerType>& getPersistentPtr()
  * - static std::atomic<bool>& getShutdownFlag() (constant-initialized; set at process exit)
  * - static const char* getPluginTypeName()
+ * - static const char* getLiveObjectExamples() (objects that keep this type's plugins loaded
+ *   after their handle is destroyed, for error messages)
  *
  * MT-safety: Static methods are thread-safe. Instance methods are NOT thread-safe
  * (each hipdnnHandle should have its own resource manager instance).
@@ -248,14 +250,18 @@ public:
         }
 
         // Clear persistent pointer first to allow lazy mode check to work correctly.
-        // If only persistentPtr is keeping plugins alive (no active handles),
-        // then weakPtr will expire after this reset.
+        // If only persistentPtr is keeping plugins alive (no handle and no object that
+        // outlives its handle, such as an execution plan), then weakPtr will expire after
+        // this reset.
         Derived::getPersistentPtr().reset();
 
         THROW_IF_FALSE(Derived::getWeakPtr().expired(),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        std::string("Cannot set ") + Derived::getPluginTypeName()
-                           + " plugin paths with an active handle.");
+                           + " plugin paths while " + Derived::getPluginTypeName()
+                           + " plugins are loaded by an active handle or by a live object "
+                             "created from one, such as "
+                           + Derived::getLiveObjectExamples() + ".");
 
         config.mode = loadingMode;
 
