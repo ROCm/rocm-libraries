@@ -43,7 +43,7 @@ struct TransposeSpecs
     CallbackType            cbtype;
     std::optional<LoadOps>  loadOps;
     std::optional<StoreOps> storeOps;
-    bool                    grid3D;
+    TransposeGridMode       gridMode;
 };
 
 // generate name for RTC transpose kernel
