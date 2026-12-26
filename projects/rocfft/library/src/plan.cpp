@@ -1175,6 +1175,14 @@ rocfft_status
         if(array_type_is_planar(io_array_type) && (!inFields.empty() || !outFields.empty()))
             return rocfft_status_invalid_array_type;
 
+        // A planar access bypasses the callback for that side, so the
+        // transform would silently ignore it.  A callback on the other
+        // side is still honoured.
+        if(array_type_is_planar(io_array_type)
+           && ((io == io_data_label::INPUT && loadOps.has_spirv())
+               || (io == io_data_label::OUTPUT && storeOps.has_spirv())))
+            return rocfft_status_invalid_array_type;
+
         switch(dft_type)
         {
         case rocfft_transform_type_complex_forward:

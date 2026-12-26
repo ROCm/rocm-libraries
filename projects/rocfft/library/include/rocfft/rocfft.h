@@ -409,9 +409,10 @@ ROCFFT_EXPORT rocfft_status rocfft_plan_description_set_comm(rocfft_plan_descrip
  *  used to set the `cbdata` value received by the callback function.
  *  rocFFT will pass nullptr for `cbdata` by default.
  *
- *  Currently, `shared_mem_bytes` must be 0.  Callbacks are not
- *  supported on transforms that use planar formats for either input
- *  or output.
+ *  Currently, `shared_mem_bytes` must be 0.  Load callbacks are not
+ *  supported on transforms that use a planar format for input, and
+ *  ::rocfft_plan_create returns ::rocfft_status_invalid_array_type for
+ *  those.  A planar format on output does not prevent a load callback.
  *
  *  In a multi-process transform, each rank must provide bitcode that
  *  performs the same load operation as the bitcode on other ranks
@@ -461,9 +462,10 @@ ROCFFT_EXPORT rocfft_status
  *  used to set the `cbdata` value received by the callback function.
  *  rocFFT will pass nullptr for `cbdata` by default.
  *
- *  Currently, `shared_mem_bytes` must be 0.  Callbacks are not
- *  supported on transforms that use planar formats for either input
- *  or output.
+ *  Currently, `shared_mem_bytes` must be 0.  Store callbacks are not
+ *  supported on transforms that use a planar format for output, and
+ *  ::rocfft_plan_create returns ::rocfft_status_invalid_array_type for
+ *  those.  A planar format on input does not prevent a store callback.
  *
  *  In a multi-process transform, each rank must provide bitcode that
  *  performs the same store operation as the bitcode on other ranks
@@ -719,9 +721,9 @@ ROCFFT_EXPORT rocfft_status rocfft_execution_info_set_stream(rocfft_execution_in
  *  previously registered load callback.  'cb_data' may be null if
  *  the functions require no additional pointer to be passed to them.
  *
- *  Currently, 'shared_mem_bytes' must be 0.  Callbacks are not
- *  supported on transforms that use planar formats for either input
- *  or output.
+ *  Currently, 'shared_mem_bytes' must be 0.  Function pointer
+ *  callbacks are not supported on transforms that use planar formats
+ *  for either input or output, and ::rocfft_execute fails for those.
  *
  *  @param[in] info execution info handle
  *  @param[in] cb_functions callback function pointers
@@ -791,9 +793,9 @@ ROCFFT_EXPORT rocfft_status rocfft_execution_info_set_load_callback_data(rocfft_
  *  previously registered load callback.  'cb_data' may be null if
  *  the functions require no additional pointer to be passed to them.
  *
- *  Currently, 'shared_mem_bytes' must be 0.  Callbacks are not
- *  supported on transforms that use planar formats for either input
- *  or output.
+ *  Currently, 'shared_mem_bytes' must be 0.  Function pointer
+ *  callbacks are not supported on transforms that use planar formats
+ *  for either input or output, and ::rocfft_execute fails for those.
  *
  *  @param[in] info execution info handle
  *  @param[in] cb_functions callback function pointers

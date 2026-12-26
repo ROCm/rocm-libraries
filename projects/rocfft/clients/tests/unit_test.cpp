@@ -31,6 +31,7 @@
 #include "../../shared/rocfft_enums_vs_fft_enums.h"
 #include "../../shared/rocfft_object_wrapper.h"
 #include "hip/hip_runtime_api.h"
+#include <complex>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +41,7 @@
 #include <iomanip>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <regex>
 #include <sstream>
 #include <thread>
@@ -510,6 +512,350 @@ TEST(rocfft_UnitTest, planar_with_field_on_other_side)
                       rocfft_status_invalid_array_type)
                 << "transform type " << transform_type << ", input type " << itype
                 << ", output type " << otype;
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+// array type combinations to try with a JIT callback, paired with
+// their transform type
+static const std::tuple<rocfft_transform_type, rocfft_array_type, rocfft_array_type>
+    jit_callback_array_type_cases[] = {
+        {rocfft_transform_type_complex_forward,
+         rocfft_array_type_complex_planar,
+         rocfft_array_type_complex_planar},
+        {rocfft_transform_type_complex_forward,
+         rocfft_array_type_complex_interleaved,
+         rocfft_array_type_complex_planar},
+        {rocfft_transform_type_complex_forward,
+         rocfft_array_type_complex_planar,
+         rocfft_array_type_complex_interleaved},
+        {rocfft_transform_type_complex_forward,
+         rocfft_array_type_complex_interleaved,
+         rocfft_array_type_complex_interleaved},
+        {rocfft_transform_type_real_forward,
+         rocfft_array_type_real,
+         rocfft_array_type_hermitian_planar},
+        {rocfft_transform_type_real_inverse,
+         rocfft_array_type_hermitian_planar,
+         rocfft_array_type_real},
+};
+
+static const char* planar_callback_jit = R"(
+extern "C"
+__device__ float2 load_noop(float2* input, size_t offset, void* cbdata, void* sharedMem)
+{
+    return input[offset];
+}
+
+extern "C"
+__device__ void store_noop(float2* output, size_t offset, float2 element, void* cbdata, void* sharedMem)
+{
+    output[offset] = element;
+}
+)";
+
+TEST(rocfft_UnitTest, planar_with_jit_callback)
+{
+    // A planar array type is rejected at plan creation if a JIT
+    // callback is set on the same side, since the planar access would
+    // bypass it.  A callback on the other side is accepted.
+
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    try
+    {
+        const size_t length = 64;
+        const auto   code   = compile_jit_callback(planar_callback_jit);
+
+        const auto expect_plan_status = [&](rocfft_transform_type transform_type,
+                                            rocfft_array_type     itype,
+                                            rocfft_array_type     otype,
+                                            bool                  load_cb,
+                                            rocfft_status         expected) {
+            SCOPED_TRACE(testing::Message() << "transform type " << transform_type
+                                            << ", input type " << itype << ", output type " << otype
+                                            << ", " << (load_cb ? "load" : "store") << " callback");
+
+            rocfft_plan_description_wrapper_t desc;
+            ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+            ASSERT_EQ(rocfft_plan_description_set_data_layout(
+                          desc, itype, otype, nullptr, nullptr, 0, nullptr, 0, 0, nullptr, 0),
+                      rocfft_status_success);
+            if(load_cb)
+                ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                              desc, "load_noop", code.data(), code.size(), 0),
+                          rocfft_status_success);
+            else
+                ASSERT_EQ(rocfft_plan_description_set_store_callback(
+                              desc, "store_noop", code.data(), code.size(), 0),
+                          rocfft_status_success);
+
+            rocfft_plan_wrapper_t plan;
+            EXPECT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                          transform_type,
+                                          rocfft_precision_single,
+                                          1,
+                                          &length,
+                                          1,
+                                          desc.get_raw()),
+                      expected);
+        };
+
+        for(const auto& [transform_type, itype, otype] : jit_callback_array_type_cases)
+        {
+            for(const bool load_cb : {true, false})
+            {
+                // only the callback's own side matters
+                const bool planar_cb_side = array_type_is_planar(load_cb ? itype : otype);
+                expect_plan_status(transform_type,
+                                   itype,
+                                   otype,
+                                   load_cb,
+                                   planar_cb_side ? rocfft_status_invalid_array_type
+                                                  : rocfft_status_success);
+            }
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+// scaling JIT callbacks, so a transform shows whether the callback ran
+static const char* planar_other_side_jit = R"(
+extern "C"
+__device__ float2 load_scale2(float2* input, size_t offset, void* cbdata, void* sharedMem)
+{
+    return float2{input[offset].x * 2.0f, input[offset].y * 2.0f};
+}
+
+extern "C"
+__device__ void store_scale3(float2* output, size_t offset, float2 element, void* cbdata, void* sharedMem)
+{
+    output[offset] = float2{element.x * 3.0f, element.y * 3.0f};
+}
+)";
+
+TEST(rocfft_UnitTest, jit_callback_opposite_planar_side)
+{
+    // A JIT callback on the interleaved side of a transform whose other
+    // side is planar must still run.  Lengths cover a kernel that loads
+    // and stores on its own, and one split across several kernels.
+
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    try
+    {
+        const auto code = compile_jit_callback(planar_other_side_jit);
+
+        for(const bool load_cb : {true, false})
+        {
+            const auto itype = load_cb ? rocfft_array_type_complex_interleaved
+                                       : rocfft_array_type_complex_planar;
+            const auto otype = load_cb ? rocfft_array_type_complex_planar
+                                       : rocfft_array_type_complex_interleaved;
+            // the callbacks scale by these factors
+            const float scale = load_cb ? 2.0f : 3.0f;
+
+            for(const size_t length : {static_cast<size_t>(64), static_cast<size_t>(4096)})
+            {
+                SCOPED_TRACE(testing::Message()
+                             << (load_cb ? "load" : "store") << " callback, length " << length);
+
+                std::vector<std::complex<float>>      host_in(length);
+                std::mt19937                          gen(static_cast<unsigned>(length));
+                std::uniform_real_distribution<float> dis(-1.0f, 1.0f);
+                for(auto& x : host_in)
+                    x = {dis(gen), dis(gen)};
+
+                const size_t complex_bytes = length * sizeof(std::complex<float>);
+                const size_t plane_bytes   = length * sizeof(float);
+
+                // run the same transform with and without the callback
+                std::vector<std::complex<float>> result[2];
+                for(const bool with_cb : {false, true})
+                {
+                    rocfft_plan_description_wrapper_t desc;
+                    ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+                    ASSERT_EQ(
+                        rocfft_plan_description_set_data_layout(
+                            desc, itype, otype, nullptr, nullptr, 0, nullptr, 0, 0, nullptr, 0),
+                        rocfft_status_success);
+                    if(with_cb && load_cb)
+                        ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                                      desc, "load_scale2", code.data(), code.size(), 0),
+                                  rocfft_status_success);
+                    else if(with_cb)
+                        ASSERT_EQ(rocfft_plan_description_set_store_callback(
+                                      desc, "store_scale3", code.data(), code.size(), 0),
+                                  rocfft_status_success);
+
+                    rocfft_plan_wrapper_t plan;
+                    ASSERT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                                  rocfft_transform_type_complex_forward,
+                                                  rocfft_precision_single,
+                                                  1,
+                                                  &length,
+                                                  1,
+                                                  desc.get_raw()),
+                              rocfft_status_success);
+
+                    // planar sides use both buffers, interleaved sides only the first
+                    gpubuf in_buf[2], out_buf[2];
+                    for(size_t i = 0; i < 2; ++i)
+                    {
+                        ASSERT_EQ(in_buf[i].alloc(complex_bytes), hipSuccess);
+                        ASSERT_EQ(out_buf[i].alloc(complex_bytes), hipSuccess);
+                    }
+
+                    if(array_type_is_planar(itype))
+                    {
+                        std::vector<float> real(length), imag(length);
+                        for(size_t i = 0; i < length; ++i)
+                        {
+                            real[i] = host_in[i].real();
+                            imag[i] = host_in[i].imag();
+                        }
+                        ASSERT_EQ(
+                            hipMemcpy(
+                                in_buf[0].data(), real.data(), plane_bytes, hipMemcpyHostToDevice),
+                            hipSuccess);
+                        ASSERT_EQ(
+                            hipMemcpy(
+                                in_buf[1].data(), imag.data(), plane_bytes, hipMemcpyHostToDevice),
+                            hipSuccess);
+                    }
+                    else
+                    {
+                        ASSERT_EQ(hipMemcpy(in_buf[0].data(),
+                                            host_in.data(),
+                                            complex_bytes,
+                                            hipMemcpyHostToDevice),
+                                  hipSuccess);
+                    }
+
+                    void* in_ptrs[]  = {in_buf[0].data(), in_buf[1].data()};
+                    void* out_ptrs[] = {out_buf[0].data(), out_buf[1].data()};
+                    ASSERT_EQ(rocfft_execute(plan, in_ptrs, out_ptrs, nullptr),
+                              rocfft_status_success);
+
+                    auto& host_out = result[with_cb ? 1 : 0];
+                    host_out.resize(length);
+                    if(array_type_is_planar(otype))
+                    {
+                        std::vector<float> real(length), imag(length);
+                        ASSERT_EQ(
+                            hipMemcpy(
+                                real.data(), out_buf[0].data(), plane_bytes, hipMemcpyDeviceToHost),
+                            hipSuccess);
+                        ASSERT_EQ(
+                            hipMemcpy(
+                                imag.data(), out_buf[1].data(), plane_bytes, hipMemcpyDeviceToHost),
+                            hipSuccess);
+                        for(size_t i = 0; i < length; ++i)
+                            host_out[i] = {real[i], imag[i]};
+                    }
+                    else
+                    {
+                        ASSERT_EQ(hipMemcpy(host_out.data(),
+                                            out_buf[0].data(),
+                                            complex_bytes,
+                                            hipMemcpyDeviceToHost),
+                                  hipSuccess);
+                    }
+                }
+
+                double max_scaled = 0.0;
+                double max_diff   = 0.0;
+                for(size_t i = 0; i < length; ++i)
+                {
+                    const auto scaled = result[0][i] * scale;
+                    max_scaled        = std::max(max_scaled, static_cast<double>(std::abs(scaled)));
+                    max_diff
+                        = std::max(max_diff, static_cast<double>(std::abs(result[1][i] - scaled)));
+                }
+                EXPECT_LE(max_diff,
+                          type_epsilon(fft_precision_single) * max_scaled
+                              * std::log2(static_cast<double>(length)));
+            }
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+TEST(rocfft_UnitTest, planar_with_funcptr_callback)
+{
+    // planar array types are rejected at execution if a function
+    // pointer callback is set on either side.  These callbacks live on
+    // the execution info, so the plan itself is created successfully.
+
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    try
+    {
+        const size_t length = 64;
+
+        void* load_cb_fn
+            = get_load_callback_funcptr(fft_array_type_complex_interleaved, fft_precision_single);
+        void* store_cb_fn
+            = get_store_callback_funcptr(fft_array_type_complex_interleaved, fft_precision_single);
+
+        rocfft_plan_description_wrapper_t desc;
+        ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+        ASSERT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_planar,
+                                                          rocfft_array_type_complex_planar,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_success);
+
+        rocfft_plan_wrapper_t plan;
+        ASSERT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                      rocfft_transform_type_complex_forward,
+                                      rocfft_precision_single,
+                                      1,
+                                      &length,
+                                      1,
+                                      desc.get_raw()),
+                  rocfft_status_success);
+
+        const size_t plane_bytes = length * sizeof(float);
+        gpubuf       in_real, in_imag, out_real, out_imag;
+        for(auto* buf : {&in_real, &in_imag, &out_real, &out_imag})
+        {
+            ASSERT_EQ(buf->alloc(plane_bytes), hipSuccess);
+            ASSERT_EQ(hipMemset(buf->data(), 0, plane_bytes), hipSuccess);
+        }
+        void* in_ptrs[]  = {in_real.data(), in_imag.data()};
+        void* out_ptrs[] = {out_real.data(), out_imag.data()};
+
+        // the planar transform itself runs without callbacks
+        ASSERT_EQ(rocfft_execute(plan, in_ptrs, out_ptrs, nullptr), rocfft_status_success);
+
+        for(const bool load_cb : {true, false})
+        {
+            SCOPED_TRACE(testing::Message() << (load_cb ? "load" : "store") << " callback");
+            rocfft_execution_info_wrapper_t info;
+            ASSERT_EQ(info.alloc_with_err(), rocfft_status_success);
+            if(load_cb)
+                ASSERT_EQ(rocfft_execution_info_set_load_callback(info, &load_cb_fn, nullptr, 0),
+                          rocfft_status_success);
+            else
+                ASSERT_EQ(rocfft_execution_info_set_store_callback(info, &store_cb_fn, nullptr, 0),
+                          rocfft_status_success);
+
+            EXPECT_EQ(rocfft_execute(plan, in_ptrs, out_ptrs, info), rocfft_status_failure);
         }
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;
