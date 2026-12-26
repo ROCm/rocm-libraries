@@ -27,6 +27,7 @@
 #include "harness/Benchmark.hpp"
 #include "harness/Capture.hpp"
 #include "harness/CaptureReport.hpp"
+#include "harness/FunctionalCoverageReport.hpp"
 #include "harness/SharedHandle.hpp"
 #include "harness/SupportMatrixCollector.hpp"
 #include "harness/TestConfig.hpp"
@@ -164,6 +165,12 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--capture-bundles")
             .help("Capture C++ graph tests as JSON bundles into the given directory. "
                   "Each test writes a {suite}/{case}/{case}.json + .meta.json pair.");
+        parser.add_argument("--functional-coverage-out")
+            .help("Also write the end-of-run coverage and support-claim summaries as JSON. "
+                  "A directory (existing or trailing separator) receives "
+                  "functional_coverage[-<engine>]-<epoch-ms>-<n>.json; otherwise the given "
+                  "file path is written directly. When omitted, HIPDNN_TEST_OUTPUT_DIR "
+                  "selects an output directory.");
         // On by default so that a lane which forgets to ask for it still gets it: the
         // failure this guards against is a sidecar quietly going stale, and a default
         // of off means every new engine has to remember to opt in before it is
@@ -393,6 +400,14 @@ int main(int argc, char** argv) noexcept
         {
             captureDir = parser.get<std::string>("--capture-bundles");
         }
+
+        // Unset unless --functional-coverage-out or HIPDNN_TEST_OUTPUT_DIR requests output.
+        const auto functionalCoverageDest
+            = hipdnn_integration_tests::resolveFunctionalCoverageDestination(
+                parser.is_used("--functional-coverage-out")
+                    ? std::optional<std::string>(
+                          parser.get<std::string>("--functional-coverage-out"))
+                    : std::nullopt);
 
         // Parse --test-article argument and load explicit plugin if provided
         std::optional<std::filesystem::path> articlePath;
@@ -751,21 +766,21 @@ int main(int argc, char** argv) noexcept
         // Informational only — the tests themselves already carry the verdict, so
         // this does not touch `result`.
         hipdnn_integration_tests::bundle::UnverifiableBundleReport::get().print();
-        if(!hipdnn_integration_tests::TestConfig::get().writeSupportClaims())
+        const auto& config = hipdnn_integration_tests::TestConfig::get();
+
+        // The same arch token and platform the verdicts were recorded under, so an
+        // entry only repeats them when it genuinely differs from the run.
+        hipdnn_integration_tests::bundle::SupportClaimRunContext run;
+        if(config.hasEngineName())
         {
-            const auto& config = hipdnn_integration_tests::TestConfig::get();
+            run.engine = std::string(config.getEngineName());
+        }
+        run.arch = hipdnn_integration_tests::bundle::baseArchToken(config.getCurrentArch());
+        run.platform = hipdnn_integration_tests::currentPlatform();
+        run.bundleRoot = hipdnn_integration_tests::bundle::resolveDataDir();
 
-            // The same arch token and platform the verdicts were recorded under, so an
-            // entry only repeats them when it genuinely differs from the run.
-            hipdnn_integration_tests::bundle::SupportClaimRunContext run;
-            if(config.hasEngineName())
-            {
-                run.engine = std::string(config.getEngineName());
-            }
-            run.arch = hipdnn_integration_tests::bundle::baseArchToken(config.getCurrentArch());
-            run.platform = hipdnn_integration_tests::currentPlatform();
-            run.bundleRoot = hipdnn_integration_tests::bundle::resolveDataDir();
-
+        if(!config.writeSupportClaims())
+        {
             hipdnn_integration_tests::bundle::printSupportClaimSummary(
                 hipdnn_integration_tests::bundle::supportClaimCoverage(),
                 hipdnn_integration_tests::bundle::SupportClaimVerdicts::get(),
@@ -773,6 +788,40 @@ int main(int argc, char** argv) noexcept
                 run,
                 std::cerr);
         }
+
+        // The functional coverage and support-claim summaries printed here and below,
+        // exported as JSON when requested via --functional-coverage-out or HIPDNN_TEST_OUTPUT_DIR.
+        const auto exportReport = [&](int code) {
+            if(!functionalCoverageDest.has_value())
+            {
+                return;
+            }
+            const auto* tests = ::testing::UnitTest::GetInstance();
+            hipdnn_integration_tests::FunctionalCoverageReport report;
+            report.run = run;
+            report.gtestFilter = GTEST_FLAG_GET(filter);
+            report.exitCode = code;
+            report.total = tests->test_to_run_count();
+            report.passed = tests->successful_test_count();
+            report.skipped = tests->skipped_test_count();
+            report.failed = tests->failed_test_count();
+            report.verifiers = hipdnn_integration_tests::bundle::VerifierTally::get().counts();
+            if(graphCapture.settings.has_value())
+            {
+                report.captures = hipdnn_integration_tests::CaptureTally::get().counts();
+            }
+            if(!config.writeSupportClaims())
+            {
+                report.supportClaimSummary
+                    = hipdnn_integration_tests::bundle::buildSupportClaimSummary(
+                        hipdnn_integration_tests::bundle::supportClaimCoverage(),
+                        hipdnn_integration_tests::bundle::SupportClaimVerdicts::get(),
+                        hipdnn_integration_tests::bundle::claimMode(),
+                        run);
+            }
+            hipdnn_integration_tests::exportFunctionalCoverageReport(
+                *functionalCoverageDest, report, std::cerr);
+        };
 
         int exitCode = result;
 
@@ -874,6 +923,7 @@ int main(int argc, char** argv) noexcept
                               << " more suite(s)\n";
                 }
 
+                exportReport(1);
                 return 1;
             }
         }
@@ -941,6 +991,8 @@ int main(int argc, char** argv) noexcept
 
             hipdnn_integration_tests::SupportMatrixCollector::get().writeMarkdown(allEngineNames);
         }
+
+        exportReport(exitCode);
 
         // handleGuard / streamGuard clean up on the way out.
         return exitCode;

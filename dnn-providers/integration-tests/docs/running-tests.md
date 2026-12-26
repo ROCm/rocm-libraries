@@ -478,6 +478,7 @@ Otherwise, you test the old tree.
 | `--fail-on-unsupported` | | off | Fail instead of skip when no engine supports a graph. **C++ graph tests only.** |
 | `--generate-support-matrix[=file]` | | off | Write a markdown matrix. **C++ graph tests only**; on a default build it writes an empty table. |
 | `--capture-bundles <dir>` | | off | Dump compiled-in C++ graph tests as bundle JSON (see [Adding Tests](adding-tests.md#from-an-existing-c-graph-test)). |
+| `--functional-coverage-out <path>` | `HIPDNN_TEST_OUTPUT_DIR` | off | Also write the end-of-run functional coverage and support-claim summaries as JSON. See [Functional coverage JSON](#functional-coverage-json---functional-coverage-out). |
 | `--benchmark` | | off | Time each verified test. See [Time the engine](#4-time-the-engine---benchmark). |
 | `--benchmark-iterations` | | 20 | Timed executions per test. Requires `--benchmark`. |
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
@@ -909,6 +910,40 @@ is green. To tell an expected skip from a regression, read the skip reasons:
 
 The zero-tests guard applies only when bundles are enabled **and** you gave
 `--test-engine` or the bundle root exists.
+
+### Functional coverage JSON (`--functional-coverage-out`)
+
+With `--functional-coverage-out <path>` or `HIPDNN_TEST_OUTPUT_DIR=<dir>` (`--functional-coverage-out`
+takes precedence), the run also writes the functional coverage and support-claim summaries above as JSON
+(distinct from line/branch code coverage):
+
+- **File path** (`--functional-coverage-out my_summary.json`): writes that exact file path directly.
+- **Directory** (`--functional-coverage-out <dir>/`, an existing directory, or `HIPDNN_TEST_OUTPUT_DIR=<dir>`):
+  atomically reserves a flat per-invocation file so multiple engines and retries in one job never overwrite
+  each other:
+
+```text
+<dir>/functional_coverage-<engine>-<epoch-ms>-<n>.json
+```
+
+(or `functional_coverage-<epoch-ms>-<n>.json` when no `--test-engine` is pinned). TheRock's test jobs point
+`HIPDNN_TEST_OUTPUT_DIR` at the directory they collect and upload to S3 after the tests, whether the tests
+passed or failed; the collector job summary links to the uploaded files.
+
+| Key | Content |
+|---|---|
+| `schema_version` | `1`. |
+| `run` | `engine` (empty without `--test-engine`), `arch`, `platform`, `gtest_filter`. |
+| `exit_code` | The binary's exit code. |
+| `test_coverage` | `total`, `passed`, `skipped`, `failed`: the TEST COVERAGE SUMMARY counts. |
+| `verified_by` | `golden`, `gpu_ref`, `cpu_ref`, `rejected`, `none`: the `Verified by` line. |
+| `graph_capture` | `replayed`, `mismatch`, `declined`, `failed`, `allocated`. Only with `--graph-capture` or `--graph-capture-first-execute`. |
+| `support_claim_summary` | The same object as the support-claim summary block. Only when that block printed. |
+
+The run also writes the report when it stops at `Error: zero tests ran.`, with
+`exit_code` 1 and zero counts. It writes none for the other hard stops, which exit
+before any test runs. A report that cannot be written prints
+`WARNING: could not write functional coverage report …` and does not change the exit code.
 
 ## Runs that look green but are not
 
