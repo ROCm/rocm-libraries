@@ -823,14 +823,14 @@ def test_split_routes_set_the_vgpr_form_option_and_keep_the_reservation(arch):
     """vgpr_form / agpr_fence: the reservation attribute stays, and the comgr
     option that selects the VGPR form for every MFMA is added; the attr route
     gets the reservation only."""
-    from rocke.helpers.compile import _comgr_options_for_kernel
+    from rocke.helpers.compile import comgr_options_for_kernel
 
     for route, vf in ((None, False), ("vgpr_form", True), ("agpr_fence", True)):
         spec = AttnBwdSpec(head_size=64, agpr_alloc=(128, 128), agpr_route=route)
         k = _build(spec, arch)
         assert k.attrs["agpr_alloc"] == (128, 128)
         assert bool(k.attrs.get("mfma_vgpr_form")) is vf
-        assert ("-amdgpu-mfma-vgpr-form" in _comgr_options_for_kernel(k)) is vf
+        assert ("-amdgpu-mfma-vgpr-form" in comgr_options_for_kernel(k)) is vf
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

@@ -235,6 +235,9 @@ option(HIPDNN_SKIP_TESTS "Skips building all tests" OFF)
 option(HIPDNN_ENABLE_TOOLING_TESTS
        "Register the DescriptorGenerator/IngestorGenerator pytest suites as ctest tests (needs pytest, PyYAML and Jinja2 importable by Python3_EXECUTABLE)"
        OFF)
+option(HIPDNN_ENABLE_RANKER_RELEASE_CHECK
+       "With HIPDNN_ENABLE_TOOLING_TESTS, register hipdnn_ranker_release_check, which fails while any trained ranker's codegen record is stale; for release builds"
+       OFF)
 
 option(HIPDNN_ENABLE_COVERAGE "Build with code coverage flags" OFF)
 option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)

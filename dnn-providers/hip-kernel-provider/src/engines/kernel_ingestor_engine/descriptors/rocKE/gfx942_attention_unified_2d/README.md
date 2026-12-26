@@ -96,7 +96,7 @@ too and is not shipped: it lost to the native scorer on short-context MHA prefil
   on: the catalog fingerprint (`engine.trained_catalog_sha256`,
   `tools/catalog_fingerprint.py`), which hashes the kernels' descriptor fields, and the
   codegen fingerprint (`engine.trained_codegen`, `tools/codegen_fingerprint.py`), which hashes
-  the LLVM IR the kernels lower to at `llvm24`. `tests/test_trained_rankers.py` in the
+  the code the kernels compile from at `llvm24` (their LLVM IR, COMGR ISA name and options). `tests/test_trained_rankers.py` in the
   IngestorGenerator fails when either no longer matches the shipped KDP: a kernel added,
   removed, renamed or respecified, or an edit to the builder, a helper it calls or rocKE's
   lowering that changes the code a kernel emits. Either needs a retrain (the skill's

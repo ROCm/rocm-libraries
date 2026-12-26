@@ -73,7 +73,7 @@ from rocke.helpers import (
     WarpGrid,
     make_gemm_manifest,
 )
-from rocke.helpers.compile import _comgr_options_for_kernel
+from rocke.helpers.compile import comgr_options_for_kernel
 from rocke.tests.arch_marks import COVERED_ARCHES, arch_specific
 from rocke.tests.engines import (
     available_engines,
@@ -212,7 +212,7 @@ class TestCoreIR(unittest.TestCase):
         b = IRBuilder("agpr_codegen_option_smoke")
         b.kernel.attrs["agpr_alloc"] = (0, 0)
         self.assertEqual(
-            _comgr_options_for_kernel(b.kernel),
+            comgr_options_for_kernel(b.kernel),
             ["-O3", "-mllvm", "-amdgpu-mfma-vgpr-form"],
         )
 

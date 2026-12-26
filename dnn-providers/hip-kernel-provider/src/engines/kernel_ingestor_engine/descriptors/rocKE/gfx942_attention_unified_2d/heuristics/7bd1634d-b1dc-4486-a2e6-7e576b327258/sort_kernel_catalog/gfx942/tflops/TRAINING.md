@@ -11,9 +11,26 @@ and `<root>` the build's gfx942 descriptor root.
 
 - **Catalog:** the 95 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json`, catalog
   fingerprint `9885ca1a…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** codegen fingerprint `59755a76…` at `llvm24` (`engine.trained_codegen`,
-  `tools/codegen_fingerprint.py`): the LLVM IR the 95 kernels lower to. A change to either
-  fingerprint needs a retrain; `tests/test_trained_rankers.py` fails until it is done.
+- **Kernel code:** the codegen fingerprint in `engine.trained_codegen` at `llvm24`
+  (`tools/codegen_fingerprint.py`): the code the 95 kernels compile from. Trained at
+  `44b66c265aab` (`trained_at`; on the SDPA staging branch, kept reachable by
+  `refs/pull/17483/head`) with fingerprint `59755a76…`, then re-recorded three times without a
+  retrain, the kernels' instructions unchanged each time:
+  - `9eda1554…`: the merged tree renamed LLVM IR local values.
+  - `252235b7…`: a K/V page is addressed by a plain `getelementptr` instead of an `inbounds`
+    one, and the module carries LLVM 24's datalayout (all 95 code objects byte-identical before
+    and after, compiled with one COMGR).
+  - `ddccd20d…`: the fingerprint moved from the IR alone to the packer's code-object identity
+    (IR, COMGR ISA name and options); the same catalog gives `252235b7…` under the old formula.
+
+  The re-record rests on the machine code: compiled at `44b66c265aab` and at the recording
+  commit with ROCm 10.3's COMGR (LLVM 24 `d196b6e0be62`), every kernel's instructions are
+  identical. The code objects differ only in
+  one kernel argument's name in the AMDGPU metadata (`qq_bias_stride_0` became
+  `qq_bias_stride0`) and, in 2 of them, the section offsets that the shorter note shifts. Any
+  other change to either fingerprint needs a retrain, or a re-record as the IngestorGenerator
+  README describes; `tests/test_trained_rankers.py` fails until it is done or the
+  record is marked stale.
 - **Device:** one gfx942 device with 304 CUs and 64 KiB of LDS, the only device in the data, so
   the model reads no `$device.*` feature and its calibrated estimates belong to that device.
 - **Toolchain:** ROCm 10.3 nightly wheels, build `10.3.0a20261121` (`rocm[devel]` in the build's

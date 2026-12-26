@@ -76,7 +76,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -401,7 +401,7 @@ def compile_module(
     :func:`rocke.runtime.comgr.build_hsaco_from_llvm_modules`.
 
     COMGR codegen options are module-wide, so every kernel must imply the same
-    options (see ``_comgr_options_for_kernel``); a disagreement raises
+    options (see :func:`comgr_options_for_module`); a disagreement raises
     ``ValueError`` rather than compiling one kernel under another's flags.
     A kernel carrying ``COMGR_FRESH_PROCESS_ATTR`` raises ``ValueError`` too:
     a linked module compiles in this process, which that kernel must not.
@@ -419,15 +419,9 @@ def compile_module(
             f"({COMGR_FRESH_PROCESS_ATTR}); compile them with compile_kernel"
         )
 
-    options = [_comgr_options_for_kernel(k) for k in kernels]
-    if any(o != options[0] for o in options[1:]):
-        detail = ", ".join(f"{k.name}: {o}" for k, o in zip(kernels, options))
-        raise ValueError(
-            f"KernelModule kernels need one set of COMGR codegen options to share "
-            f"a code object; they imply {detail}"
-        )
+    options = comgr_options_for_module(kernels)
     require_options_accepted(
-        options[0], needed_by=f"KernelModule kernels {[k.name for k in kernels]}"
+        options, needed_by=f"KernelModule kernels {[k.name for k in kernels]}"
     )
 
     timings: Dict[str, float] = {}
@@ -443,9 +437,7 @@ def compile_module(
         for k in kernels
     )
     t2 = time.perf_counter()
-    hsaco, comgr_t = build_hsaco_from_llvm_modules(
-        llvm_texts, isa=isa, options=options[0]
-    )
+    hsaco, comgr_t = build_hsaco_from_llvm_modules(llvm_texts, isa=isa, options=options)
     t3 = time.perf_counter()
 
     timings["ir_opt"] = (t_pass - t0) * 1000.0
@@ -465,7 +457,7 @@ def compile_module(
         timings=timings,
         pass_stats=pass_stats,
         isa=isa,
-        options=tuple(options[0]),
+        options=tuple(options),
     )
 
 
@@ -481,6 +473,21 @@ def _comgr_llvm_major() -> int | None:
     return info.llvm_version[0]
 
 
+def comgr_isa_name(arch: str, llvm_major: Optional[int]) -> str:
+    """The COMGR ISA name a compile for target ``arch`` passes to the LLVM
+    ``llvm_major`` compiler.
+
+    The processor is the compiler target for that major
+    (:func:`~rocke.core.arch.compiler_target_for_llvm_major`); ``None`` is a
+    compiler whose version is unknown. A pure function: a host without COMGR
+    can compute the name a compile with a given compiler would use.
+    """
+    lower_arch = base_arch_from_target_id(arch)
+    compiler_target = compiler_target_for_llvm_major(arch, llvm_major)
+    base_isa = ArchTarget.from_gfx(lower_arch).isa_triple
+    return f"{base_isa[: -len(lower_arch)]}{compiler_target}"
+
+
 def _resolve_compile_target(arch: Optional[str], isa: str):
     """``(lowering arch, COMGR ISA name)`` for :func:`compile_kernel` inputs.
 
@@ -490,10 +497,7 @@ def _resolve_compile_target(arch: Optional[str], isa: str):
     """
     llvm_major = _comgr_llvm_major()
     if arch is not None:
-        lower_arch = base_arch_from_target_id(arch)
-        compiler_target = compiler_target_for_llvm_major(arch, llvm_major)
-        base_isa = ArchTarget.from_gfx(lower_arch).isa_triple
-        return lower_arch, f"{base_isa[: -len(lower_arch)]}{compiler_target}"
+        return base_arch_from_target_id(arch), comgr_isa_name(arch, llvm_major)
     # Derive both names from the caller's ISA name. Use the base architecture
     # for lowering and preserve compiler features in the COMGR ISA name.
     target_id = target_id_from_isa(isa)
@@ -602,7 +606,7 @@ def _lower_llvm_via_backend(
     )
 
 
-def _comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
+def comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
     """Return AMDGPU codegen options implied by kernel attrs.
 
     ``-amdgpu-mfma-vgpr-form`` makes the backend select the VGPR form of every
@@ -610,6 +614,10 @@ def _comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
     zero AGPRs, which the backend can only honour with every MFMA in VGPR
     form: without the option a compiler may use AGPRs anyway or fail to
     allocate registers. The option is therefore part of the kernel, not a hint.
+
+    A pure function of the kernel: it loads no compiler and checks nothing
+    against one, so a host without COMGR can compute what a compile would
+    pass. :func:`accepted_comgr_options` adds that check.
     """
 
     options = ["-O3"]
@@ -617,6 +625,25 @@ def _comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
     if kernel.attrs.get("mfma_vgpr_form") or _is_zero_agpr_alloc(agpr_alloc):
         options.extend(["-mllvm", "-amdgpu-mfma-vgpr-form"])
     return options
+
+
+def comgr_options_for_module(kernels: Sequence[KernelDef]) -> List[str]:
+    """Return the AMDGPU codegen options a :class:`KernelModule` of ``kernels``
+    compiles with.
+
+    Its kernels link into one code object, so they must imply one set of
+    options (:func:`comgr_options_for_kernel`); a disagreement raises
+    ``ValueError`` rather than compiling one kernel under another's flags. A
+    pure function, like :func:`comgr_options_for_kernel`.
+    """
+    options = [comgr_options_for_kernel(k) for k in kernels]
+    if any(o != options[0] for o in options[1:]):
+        detail = ", ".join(f"{k.name}: {o}" for k, o in zip(kernels, options))
+        raise ValueError(
+            f"KernelModule kernels need one set of COMGR codegen options to share "
+            f"a code object; they imply {detail}"
+        )
+    return options[0]
 
 
 def accepted_comgr_options(kernel: KernelDef) -> list[str]:
@@ -632,7 +659,7 @@ def accepted_comgr_options(kernel: KernelDef) -> list[str]:
     and no queryable COMGR loads (see
     :func:`~rocke.runtime.comgr.require_options_accepted`).
     """
-    options = _comgr_options_for_kernel(kernel)
+    options = comgr_options_for_kernel(kernel)
     require_options_accepted(options, needed_by=f"kernel '{kernel.name}'")
     return options
 
