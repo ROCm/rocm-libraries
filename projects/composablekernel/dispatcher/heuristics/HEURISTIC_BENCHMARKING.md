@@ -46,7 +46,7 @@ For adaptive-search ablations, `select_kernels.py --ranked_top_k 0` exports all
 ranked candidates without increasing the `--top_k` warm shortlist.
 `--family_cap 1` prefers distinct geometry/pipeline families before ranked
 backfill; CSV predictions/ranks are unchanged. Both are opt-in. See the
-[search comparison workflow](../../tile_engine/ops/gemm/README.md#experimental-tuning-comparison-opt-in)
+[search comparison workflow](../../tile_engine/ops/gemm/README.md#comparing-techniques-compare_searchpy)
 for independent and combined controls, bounded confirmation and the comparison CSV.
 
 ## Prerequisites
