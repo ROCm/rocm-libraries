@@ -2442,6 +2442,84 @@ struct FilterDispatchChar {
     }
 };
 
+// Row-tail loads/stores: n valid elements (8-wide) or pixels (24-wide) left in the row. Full
+// vectors take the vector path; a partial vector is staged through a local buffer so only the
+// valid part of src/dst is touched and the conversion matches the vector path bit-exactly.
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_load8_upto_and_unpack_to_float8(T* srcPtr, int n,
+                                                                        d_float8* srcPtr_f8) {
+    if (n >= 8) {
+        rpp_hip_load8_and_unpack_to_float8(srcPtr, srcPtr_f8);
+        return;
+    }
+    alignas(32) T tmp[8]{};
+    for (int i = 0; i < n; i++) tmp[i] = srcPtr[i];
+    rpp_hip_load8_and_unpack_to_float8(tmp, srcPtr_f8);
+}
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_pack_float8_and_store8_upto(T* dstPtr, int n,
+                                                                    d_float8* dstPtr_f8) {
+    if (n >= 8) {
+        rpp_hip_pack_float8_and_store8(dstPtr, dstPtr_f8);
+        return;
+    }
+    alignas(32) T tmp[8];
+    rpp_hip_pack_float8_and_store8(tmp, dstPtr_f8);
+    for (int i = 0; i < n; i++) dstPtr[i] = tmp[i];
+}
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_load24_pkd3_upto_and_unpack_to_float24_pln3(
+    T* srcPtr, int n, d_float24* srcPtr_f24) {
+    if (n >= 8) {
+        rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr, srcPtr_f24);
+        return;
+    }
+    alignas(32) T tmp[24]{};
+    for (int i = 0; i < n * 3; i++) tmp[i] = srcPtr[i];
+    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(tmp, srcPtr_f24);
+}
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_load24_pln3_upto_and_unpack_to_float24_pkd3(
+    T* srcPtr, uint increment, int n, d_float24* srcPtr_f24) {
+    if (n >= 8) {
+        rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(srcPtr, increment, srcPtr_f24);
+        return;
+    }
+    alignas(32) T tmp[24]{};
+    for (int c = 0; c < 3; c++)
+        for (int i = 0; i < n; i++) tmp[c * 8 + i] = srcPtr[c * increment + i];
+    rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(tmp, 8, srcPtr_f24);
+}
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_pack_float24_pkd3_and_store24_pkd3_upto(
+    T* dstPtr, int n, d_float24* dstPtr_f24) {
+    if (n >= 8) {
+        rpp_hip_pack_float24_pkd3_and_store24_pkd3(dstPtr, dstPtr_f24);
+        return;
+    }
+    alignas(32) T tmp[24];
+    rpp_hip_pack_float24_pkd3_and_store24_pkd3(tmp, dstPtr_f24);
+    for (int i = 0; i < n * 3; i++) dstPtr[i] = tmp[i];
+}
+
+template <typename T>
+__device__ __forceinline__ void rpp_hip_pack_float24_pln3_and_store24_pln3_upto(
+    T* dstPtr, uint increment, int n, d_float24* dstPtr_f24) {
+    if (n >= 8) {
+        rpp_hip_pack_float24_pln3_and_store24_pln3(dstPtr, increment, dstPtr_f24);
+        return;
+    }
+    alignas(32) T tmp[24];
+    rpp_hip_pack_float24_pln3_and_store24_pln3(tmp, 8, dstPtr_f24);
+    for (int c = 0; c < 3; c++)
+        for (int i = 0; i < n; i++) dstPtr[c * increment + i] = tmp[c * 8 + i];
+}
+
 // Type alias to select appropriate dispatch struct based on data type (float/half and uchar/schar)
 template <typename T>
 using FilterDispatch =

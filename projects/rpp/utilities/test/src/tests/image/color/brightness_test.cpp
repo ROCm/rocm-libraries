@@ -83,7 +83,11 @@ void run_brightness(const TestConfig& cfg, const BrightnessParams& op) {
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
-    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH,
+    // Compares the whole logical frame (dst starts as a copy of the input, so the golden is the
+    // input outside the ROI), so a store that runs past the ROI's right edge into pixels still
+    // inside the image is caught, not just the ROI itself.
+    const std::vector<RpptROI> frame = make_roi(dstDesc, Roi::Full);
+    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, frame.data(), XYWH,
                                kRoundingTolerance(cfg.dtype)));
 }
 
@@ -99,14 +103,22 @@ TEST_P(BrightnessTest, Correctness) {
         p.cfg.dtype, [&](auto tag) { run_brightness<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-INSTANTIATE_TEST_SUITE_P(Image_Color, BrightnessTest,
-                         ::testing::ValuesIn(with_params<BrightnessParams>(
-                             concat_configs({
-                                 make_configs(presets::kDefaultDTypes, presets::kLayoutsFullConv,
-                                              {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
-                                 make_configs(presets::kDefaultDTypes, presets::kLayoutsFull,
-                                              {Roi::Full, Roi::Partial},
-                                              {presets::kDefaultSize, presets::kSubVectorSize}),
-                             }),
-                             {BrightnessParams{1.75f, 50.0f}})),
-                         op_config_name<BrightnessParams>);
+INSTANTIATE_TEST_SUITE_P(
+    Image_Color, BrightnessTest,
+    ::testing::ValuesIn(with_params<BrightnessParams>(
+        concat_configs({
+            make_configs(presets::kDefaultDTypes, presets::kLayoutsFullConv,
+                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+            make_configs(presets::kDefaultDTypes, presets::kLayoutsFull, {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kSubVectorSize}),
+            // NHWC with one channel (PKD1), alone and converted to and from
+            // NCHW, takes the planar kernel on HIP.
+            make_configs(presets::kDefaultDTypes,
+                         std::vector<LayoutConv>{{Layout::PKD1, Layout::PKD1},
+                                                 {Layout::PKD1, Layout::PLN1},
+                                                 {Layout::PLN1, Layout::PKD1}},
+                         {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kSubVectorSize, presets::kTailWidthSize}),
+        }),
+        {BrightnessParams{1.75f, 50.0f}})),
+    op_config_name<BrightnessParams>);
