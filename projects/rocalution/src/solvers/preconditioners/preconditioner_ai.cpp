@@ -525,6 +525,35 @@ namespace rocalution
         this->impl_ = imp;
     }
 
+    // Build the identity on the same backend as the explicit TNS factors.
+    template <typename ValueType>
+    static void tns_identity(int64_t n, LocalMatrix<ValueType>* identity)
+    {
+        LocalVector<PtrType>   offsets;
+        LocalVector<int>       columns;
+        LocalVector<ValueType> values;
+        offsets.CloneBackend(*identity);
+        columns.CloneBackend(*identity);
+        values.CloneBackend(*identity);
+
+        offsets.Allocate("Row offsets", n + 1);
+        columns.Allocate("Column indices", n);
+        values.Allocate("Diagonal", n);
+        offsets.Ones();
+        columns.Ones();
+        values.Ones();
+        offsets.ExclusiveSum();
+        columns.ExclusiveSum();
+
+        PtrType*   row_offset = NULL;
+        int*       col        = NULL;
+        ValueType* val        = NULL;
+        offsets.LeaveDataPtr(&row_offset);
+        columns.LeaveDataPtr(&col);
+        values.LeaveDataPtr(&val);
+        identity->SetDataPtrCSR(&row_offset, &col, &val, "Identity", n, n, n);
+    }
+
     template <class OperatorType, class VectorType, typename ValueType>
     void TNS<OperatorType, VectorType, ValueType>::Build(void)
     {
@@ -540,21 +569,35 @@ namespace rocalution
 
         assert(this->op_ != NULL);
 
+        this->L_.CloneBackend(*this->op_);
+        this->Dinv_.CloneBackend(*this->op_);
+
+        if(this->op_->GetNnz() == 0)
+        {
+            // LocalMatrix leaves the outputs of both extractions untouched in this case.
+            const int64_t n = this->op_->GetM();
+            this->L_.AllocateCSR("L", 0, n, n);
+            this->Dinv_.Allocate("Inverse diagonal", n);
+            this->Dinv_.Ones();
+        }
+        else
+        {
+            this->op_->ExtractInverseDiagonal(&this->Dinv_);
+
+            // Clear() preserves the previous factor's format, but ExtractL needs a CSR destination.
+            this->L_.ConvertToCSR();
+            this->op_->ExtractL(&this->L_, false);
+            this->L_.DiagonalMatrixMultR(this->Dinv_);
+        }
+
         if(this->impl_ == true)
         {
             // implicit computation
 
-            this->L_.CloneBackend(*this->op_);
             this->LT_.CloneBackend(*this->op_);
-
             this->tmp1_.CloneBackend(*this->op_);
             this->tmp2_.CloneBackend(*this->op_);
-            this->Dinv_.CloneBackend(*this->op_);
 
-            this->op_->ExtractInverseDiagonal(&this->Dinv_);
-
-            this->op_->ExtractL(&this->L_, false);
-            this->L_.DiagonalMatrixMultR(this->Dinv_);
             this->L_.Transpose(&this->LT_);
 
             this->tmp1_.Allocate("tmp1 vec for TNS", this->op_->GetM());
@@ -566,30 +609,25 @@ namespace rocalution
 
             OperatorType K, KT;
 
-            this->L_.CloneBackend(*this->op_);
-            this->Dinv_.CloneBackend(*this->op_);
             this->TNS_.CloneBackend(*this->op_);
 
             K.CloneBackend(*this->op_);
             KT.CloneBackend(*this->op_);
 
-            this->op_->ExtractInverseDiagonal(&this->Dinv_);
-
-            // get the diagonal but flash them to zero
-            // keep the structure
-            this->op_->ExtractL(&this->L_, true);
-            this->L_.ScaleDiagonal(static_cast<ValueType>(0));
-            this->L_.DiagonalMatrixMultR(this->Dinv_);
-
-            K.MatrixMult(this->L_, this->L_);
-
-            // add -I
-            this->L_.AddScalarDiagonal(static_cast<ValueType>(-1));
-
-            K.MatrixAdd(this->L_,
-                        static_cast<ValueType>(1), // for L^2
-                        static_cast<ValueType>(-1), // for (-I+L)
-                        true);
+            // K = I - L + L^2. AddScalarDiagonal would skip missing diagonal entries.
+            tns_identity(this->op_->GetM(), &K);
+            if(this->L_.GetNnz() > 0)
+            {
+                this->L_.ConvertToCSR();
+                K.MatrixAdd(this->L_, static_cast<ValueType>(1), static_cast<ValueType>(-1), true);
+                OperatorType L2;
+                L2.CloneBackend(*this->op_);
+                L2.MatrixMult(this->L_, this->L_);
+                if(L2.GetNnz() > 0)
+                {
+                    K.MatrixAdd(L2, static_cast<ValueType>(1), static_cast<ValueType>(1), true);
+                }
+            }
 
             K.Transpose(&KT);
 

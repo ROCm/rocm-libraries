@@ -370,6 +370,60 @@ TYPED_TEST(matrix_csr, extract_inverse_diagonal)
     }
 }
 
+TYPED_TEST(matrix_csr, inverse_diagonal_of_a_tall_matrix_with_missing_entries)
+{
+    using T = typename TypeParam::value_type;
+    // Row 1 is empty, row 2 has only an off-diagonal entry, and row 3 is past the diagonal.
+    auto A = this->make(from_dense<T>(4, 3, {2, 0, 0, 0, 0, 0, 0, 3, 0, 1, 0, 0}));
+    ASSERT_NE(A, nullptr);
+
+    auto       inv = make_vector(TypeParam::backend, std::vector<T>(4, -7));
+    const auto log = logged([&] { EXPECT_TRUE(A->ExtractInverseDiagonal(inv.get())); });
+    EXPECT_NE(log.find("replaced with one"), std::string::npos);
+    EXPECT_EQ(values_of(*inv), (std::vector<T>{0.5, 1, 1, -7}));
+}
+
+TYPED_TEST(matrix_csr, inverse_diagonal_without_stored_entries_is_all_ones)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(without_entries<T>(3, 4));
+    ASSERT_NE(A, nullptr);
+
+    auto inv = make_vector(TypeParam::backend, std::vector<T>(3, -7));
+    ASSERT_TRUE(A->ExtractInverseDiagonal(inv.get()));
+    EXPECT_EQ(values_of(*inv), std::vector<T>(3, 1));
+}
+
+#ifdef SUPPORT_COMPLEX
+namespace
+{
+    template <typename P>
+    class complex_matrix_csr : public matrix_csr<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(complex_matrix_csr, WithBackends<ComplexTypes>, TypedName);
+
+TYPED_TEST(complex_matrix_csr, inverse_diagonal_distinguishes_imaginary_missing_and_zero_entries)
+{
+    using T = typename TypeParam::value_type;
+    Csr<T> ref(3);
+    ref.add(0, T(0, 2));
+    ref.end_row();
+    ref.add(0, T(1, 1));
+    ref.end_row();
+    ref.add(2, T(0));
+    ref.end_row();
+
+    auto A = this->make(ref);
+    ASSERT_NE(A, nullptr);
+    auto inv = make_vector(TypeParam::backend, std::vector<T>(3, T(-7)));
+    ASSERT_TRUE(A->ExtractInverseDiagonal(inv.get()));
+    EXPECT_EQ(values_of(*inv), (std::vector<T>{T(0, -0.5), T(1), T(1)}));
+}
+#endif
+
 TYPED_TEST(matrix_csr, extract_triangular_parts)
 {
     using T          = typename TypeParam::value_type;

@@ -340,8 +340,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         void ExtractDiagonal(LocalVector<ValueType>* vec_diag) const;
 
-        /** \brief Extract the inverse (reciprocal) diagonal values of the matrix into a
-      * LocalVector
+        /** \brief Extract the reciprocal diagonal values into a LocalVector.
+      * \details
+      * For missing or explicitly zero diagonal entries, the function writes one
+      * to the output and warns once per call. The matrix is not modified.
+      * If the matrix has no stored entries, the output vector is left unchanged.
       */
         ROCALUTION_EXPORT
         void ExtractInverseDiagonal(LocalVector<ValueType>* vec_inv_diag) const;

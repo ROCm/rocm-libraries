@@ -323,8 +323,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         void ExtractDiagonal(GlobalVector<ValueType>* vec_diag) const;
 
-        /** \brief Extract the inverse (reciprocal) diagonal values of the matrix into a
-        * GlobalVector
+        /** \brief Extract the reciprocal diagonal values into a GlobalVector.
+        * \details
+        * Each rank applies LocalMatrix::ExtractInverseDiagonal() to its interior matrix.
+        * Missing and explicitly zero diagonal entries give one. An interior matrix
+        * with no stored entries leaves the local output unchanged.
         */
         ROCALUTION_EXPORT
         void ExtractInverseDiagonal(GlobalVector<ValueType>* vec_inv_diag) const;

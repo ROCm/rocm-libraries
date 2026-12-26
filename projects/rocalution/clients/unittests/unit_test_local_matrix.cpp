@@ -4900,8 +4900,8 @@ TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_zero_pivot_in_csr)
 TEST(local_matrix_preconditions, ic_factorize_of_a_row_without_a_diagonal_ends_the_program)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
-    KNOWN_BUG("the HIP ICFactorize does not check the zero pivot, so a row without a diagonal "
-              "leaves 0 in the inverse diagonal and the factorization succeeds");
+    KNOWN_BUG("HIP ICFactorize does not check the zero pivot, so it reports success even "
+              "when a row has no diagonal");
     for(double upper : {-1.0, 0.0})
     {
         SCOPED_TRACE(upper != 0.0 ? "an entry above the diagonal" : "only an entry below it");
