@@ -95,6 +95,15 @@ llvm::cl::opt<uint64_t> hiptensorFlushMemorySize(
     llvm::cl::init(0),
     llvm::cl::cat(HiptensorCategory));
 
+llvm::cl::opt<std::string> hiptensorPlanCacheFile(
+    "plan_cache_file",
+    llvm::cl::desc("Specify a plan cache file: each handle reads the kernels selected by earlier "
+                   "runs from it, when it exists, and writes them back with the kernels it "
+                   "selects, so kernel selection runs once per problem across runs"),
+    llvm::cl::value_desc("filename"),
+    llvm::cl::init(""),
+    llvm::cl::cat(HiptensorCategory));
+
 llvm::cl::opt<int32_t>
     hiptensorOmitMask("omit",
                       llvm::cl::desc("Output verbosity omission\n 0x1 - Skipped Result\n 0x2 - "
@@ -108,9 +117,20 @@ namespace hiptensor
     {
         namespace
         {
-            double   sMinBenchMs      = 0.0;
-            uint64_t sFlushBatchCount = 1;
-            uint64_t sFlushMemorySize = 0;
+            double      sMinBenchMs      = 0.0;
+            uint64_t    sFlushBatchCount = 1;
+            uint64_t    sFlushMemorySize = 0;
+            std::string sPlanCacheFile;
+        }
+
+        std::string const& planCacheFile()
+        {
+            return sPlanCacheFile;
+        }
+
+        void setPlanCacheFile(std::string const& fileName)
+        {
+            sPlanCacheFile = fileName;
         }
 
         double minBenchMs()
@@ -176,6 +196,8 @@ namespace hiptensor
         {
             test::setFlush(hiptensorFlushBatchCount, hiptensorFlushMemorySize);
         }
+
+        test::setPlanCacheFile(hiptensorPlanCacheFile);
 
         // Load testing params from YAML file if present
         if(!options->inputFilename().empty())
