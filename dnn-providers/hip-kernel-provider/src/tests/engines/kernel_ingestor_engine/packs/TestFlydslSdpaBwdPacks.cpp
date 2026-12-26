@@ -59,7 +59,8 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 
 constexpr const char* ENGINE_NAME = "hipkernel:flydsl_sdpa_bwd_merged";
 constexpr const char* GRAPH_MATCHER = "hipkernel.flydsl_sdpa_bwd_merged.graph_match";
-constexpr const char* REDUCE_SYMBOL = "fmha_bwd_dbias_reduce_gfx950_kernel_1";
+constexpr const char* REDUCE_SYMBOL_GFX950 = "fmha_bwd_dbias_reduce_gfx950_kernel_1";
+constexpr const char* REDUCE_SYMBOL_MFMA16 = "fmha_bwd_dbias_reduce_gfx11_kernel_0";
 constexpr const char* MERGED_LAUNCH = "merged";
 constexpr const char* REDUCE_LAUNCH = "dbias_reduce";
 constexpr const char* TAILZERO_LAUNCH = "tailzero";
@@ -70,15 +71,24 @@ struct MergedContent
     size_t mergedRows;
     size_t biasRows;
     size_t reduceRows;
+    const char* reduceSymbol;
+    bool embeddedReduce;
     const char* tailzeroSymbol;
     std::set<int64_t> gqaPackValues;
 };
 
 const MergedContent& mergedContentForExpectedArch()
 {
-    static const MergedContent s_gfx950{
-        2U, 334U, 136U, 60U, "fmha_bwd_tailzero_gfx950_kernel_0", {-1, 1}};
-    static const MergedContent s_mfma16{1U, 48U, 0U, 0U, "fmha_bwd_tailzero_gfx11_kernel_0", {0}};
+    static const MergedContent s_gfx950{2U,
+                                        334U,
+                                        136U,
+                                        60U,
+                                        REDUCE_SYMBOL_GFX950,
+                                        true,
+                                        "fmha_bwd_tailzero_gfx950_kernel_0",
+                                        {-1, 1}};
+    static const MergedContent s_mfma16{
+        2U, 52U, 4U, 4U, REDUCE_SYMBOL_MFMA16, false, "fmha_bwd_tailzero_gfx11_kernel_0", {0}};
     const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
     return (arch == "gfx942" || arch == "gfx90a") ? s_mfma16 : s_gfx950;
 }
@@ -133,11 +143,16 @@ TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
                 ASSERT_NE(reduce, kernel.sources.end())
                     << kernel.name << " lacks the reduce launch";
                 EXPECT_EQ(reduce->second.symbol, *reduceSymbol) << kernel.name;
-                // The reduce is a second kernel of the row's own object.
-                const auto merged = kernel.sources.find(MERGED_LAUNCH);
-                ASSERT_NE(merged, kernel.sources.end());
-                EXPECT_EQ(reduce->second.sha256, merged->second.sha256) << kernel.name;
-                EXPECT_EQ(reduce->second.tocKey, merged->second.tocKey) << kernel.name;
+                EXPECT_EQ(reduce->second.kind, KernelSourceKind::KPACK) << kernel.name;
+                EXPECT_FALSE(reduce->second.sha256.empty()) << kernel.name;
+                if(expected.embeddedReduce)
+                {
+                    // On gfx950 the reduce is a second kernel of the row's own object.
+                    const auto merged = kernel.sources.find(MERGED_LAUNCH);
+                    ASSERT_NE(merged, kernel.sources.end());
+                    EXPECT_EQ(reduce->second.sha256, merged->second.sha256) << kernel.name;
+                    EXPECT_EQ(reduce->second.tocKey, merged->second.tocKey) << kernel.name;
+                }
             }
             for(const char* launch : {MERGED_LAUNCH, TAILZERO_LAUNCH})
             {
@@ -196,7 +211,8 @@ TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
             const bool hasBias = integer("has_bias") == 1;
             const bool storesDb = hasBias && storeDb != 0;
             EXPECT_FALSE(hasBias && integer("causal") == 1) << kernel.name;
-            EXPECT_EQ(text("reduce_symbol"), storesDb ? std::string(REDUCE_SYMBOL) : std::string())
+            EXPECT_EQ(text("reduce_symbol"),
+                      storesDb ? std::string(expected.reduceSymbol) : std::string())
                 << kernel.name;
             biasRows += hasBias ? 1 : 0;
             reduceRows += storesDb ? 1 : 0;

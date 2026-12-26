@@ -70,8 +70,15 @@ POLICY = {
     32: (16, 16, 8),
     64: (16, 16, 8),
 }
-# gfx12-generic: the gfx11 rows plus the 512 rung, a copy of the hd 256 row.
-POLICY_GFX12 = {**POLICY, 512: POLICY[256]}
+# gfx12-generic: the gfx11 rows plus spill-free 8-wave schedules for D=160, D=512, and bias D=48..192.
+POLICY_GFX12 = {**POLICY, 160: (16, 16, 8), 512: POLICY[256]}
+POLICY_GFX12_BIAS = {
+    48: (16, 16, 8),
+    64: (16, 16, 8),
+    128: (16, 16, 8),
+    160: (16, 16, 8),
+    192: (16, 16, 8),
+}
 
 FP_MODE = "noninf"  # `fmha.FastMath` mode: keeps the +inf LSE' of empty rows
 
@@ -136,7 +143,14 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
         why.append(f"tile {tile} is not a rung of {ladder}")
     if cls not in ("plain", "causal", "bias"):
         why.append(f"class {cls!r}")
-    base = (POLICY_GFX12 if arch == GFX12_ARCH else POLICY).get(tile, POLICY[64])
+    if arch == GFX12_ARCH:
+        base = (
+            POLICY_GFX12_BIAS.get(tile, POLICY_GFX12.get(tile, POLICY[64]))
+            if cls == "bias"
+            else POLICY_GFX12.get(tile, POLICY[64])
+        )
+    else:
+        base = POLICY.get(tile, POLICY[64])
     bm = int(pins.get("block_m", base[0]))
     bn = int(pins.get("block_n", base[1]))
     nw = int(pins.get("num_waves", base[2]))

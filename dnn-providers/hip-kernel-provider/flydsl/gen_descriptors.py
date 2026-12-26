@@ -103,7 +103,12 @@ from generators._instances import GFX1250_BWD_D64_MQA_MERGES  # noqa: E402
 from generators._instances import GFX1250_BWD_DIRECT_SCHEDULES  # noqa: E402
 from generators._instances import GFX1250_BWD_FP16_D256_MQA_MERGES  # noqa: E402
 from generators._instances import GFX1250_BWD_FP32_HEAD_MERGES  # noqa: E402
-from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
+from generators._sdpa_bwd_spec import (  # noqa: E402
+    U2_SPLIT_Q_SYMBOLS,
+    U2_SYMBOLS,
+    Spec,
+    knobs_of,
+)
 
 # Descriptor schema version, as the loader spells it: UKD_VERSION_MAJOR = 1,
 # UKD_VERSION_MINOR = 0 (DescriptorLoader.hpp:288-289).
@@ -210,7 +215,12 @@ DECODE_SLOT = "decode"
 EXTRA_PACKS = {
     "sdpa_bwd_prep": {"sink": "sink"},
     "sdpa_bwd_dq": {"reduce": "reduce", "u2": "dq_u2", "split_kv": "dq_split_kv"},
-    "sdpa_bwd_dkdv": {"u2": "u2", "c2": "c2", "split_q": "dkdv_split_q"},
+    "sdpa_bwd_dkdv": {
+        "u2": "u2",
+        "c2": "c2",
+        "split_q": "dkdv_split_q",
+        "u2_split_q": "dkdv_u2_split_q",
+    },
     "sdpa_bwd_merged": {"reduce": "reduce"},
 }
 # The companion roles (the first field of a companion's ``spec``): the standalone dBias reduce of a gfx11 dQ row (the reduce of a
@@ -1151,7 +1161,10 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             u2 = knobs.get("u2")
             if u2 in ("dk", "dv", "dq"):
                 kind = "dq" if u2 == "dq" else "dkdv"
-                want = bwd.U2_SYMBOLS[kind] if backward else U2_SYMBOLS[arch, kind]
+                if u2 in ("dk", "dv") and knobs.get("split_q") == 1:
+                    want = U2_SPLIT_Q_SYMBOLS[arch]
+                else:
+                    want = bwd.U2_SYMBOLS[kind] if backward else U2_SYMBOLS[arch, kind]
                 if record["symbol"] != want:
                     raise ValueError(
                         f"{path}: a u2={u2} row of {arch} defines {record['symbol']!r}, not {want!r}"
@@ -1778,6 +1791,8 @@ def extra_pack(entry: KernelEntry) -> str | None:
     if entry.op == "sdpa_bwd_dkdv":
         if "merge" in companions:
             return "c2"
+        if DVONLY_ROLE in companions and SPLIT_REDUCE_ROLE in companions:
+            return "u2_split_q"
         if DVONLY_ROLE in companions:
             return "u2"
         return "split_q" if SPLIT_REDUCE_ROLE in companions else None

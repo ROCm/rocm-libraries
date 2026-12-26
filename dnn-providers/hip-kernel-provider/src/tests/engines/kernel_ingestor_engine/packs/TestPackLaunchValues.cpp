@@ -3779,6 +3779,63 @@ TEST(TestPackLaunchValues, SplitDqSplitKvValuesAndPreconditions)
                       "<= 16 (for split_kv)");
 }
 
+TEST(TestPackLaunchValues, SplitPrepSinkV3AndSplitReduceV2AndU2SplitQContracts)
+{
+    auto prepLaunch = sample::prepInputs();
+    prepLaunch.problem.sinkUid = 510;
+    prepLaunch.problem.dsinkUid = 511;
+    prepLaunch.problem.sinkDtype = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    const MetadataValues prepV3 = flydslSdpaBwdPrepSinkV3LaunchValues(prepLaunch);
+    const auto prepRead = readFlydslSdpaBwdPrepSinkV3LaunchInputs(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3), prepV3});
+    EXPECT_EQ(prepRead.problem.sinkUid, 510);
+    EXPECT_EQ(prepRead.problem.dsinkUid, 511);
+
+    const auto dkdvLaunch = sample::dkdvSplitQV2Inputs();
+    const MetadataValues dkdvV2 = flydslSdpaBwdDkdvSplitQV2LaunchValues(dkdvLaunch);
+    const auto dkdvRead = readFlydslSdpaBwdDkdvSplitQV2LaunchInputs(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2), dkdvV2});
+    EXPECT_EQ(dkdvRead.numSplits, 4);
+    EXPECT_EQ(dkdvRead.problem.elementBytes, 4);
+    EXPECT_TRUE(dkdvRead.problem.paddingMask);
+    EXPECT_EQ(dkdvRead.problem.dbiasUid, 504);
+
+    auto dkdvDropout = dkdvV2;
+    for(const char* dropped : {"seed.data_type",
+                               "seed.user_supplied",
+                               "offset.data_type",
+                               "offset.user_supplied",
+                               "offset.baked"})
+    {
+        dkdvDropout.erase(dropped);
+    }
+    dkdvDropout["dropout_p"] = 0.25;
+    dkdvDropout["seed_form"] = std::string("device");
+    dkdvDropout["seed_width"] = std::string("int64");
+    dkdvDropout["seed.uid"] = int64_t{506};
+    dkdvDropout["offset.uid"] = int64_t{507};
+    expectReadRefusal(
+        &readFlydslSdpaBwdDkdvSplitQV2LaunchInputs,
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2), dkdvDropout},
+        "no dropout for split_q");
+
+    auto u2Launch = sample::dkdvU2Inputs();
+    u2Launch.numSplits = 4;
+    const MetadataValues u2Values = flydslSdpaBwdDkdvU2SplitQLaunchValues(u2Launch);
+    const auto u2Read = readFlydslSdpaBwdDkdvU2SplitQLaunchInputs(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1), u2Values});
+    EXPECT_EQ(u2Read.numSplits, 4);
+    EXPECT_EQ(u2Read.problem.numVHeads, u2Launch.problem.numVHeads);
+
+    const auto dqLaunch = sample::dqSplitKvV2Inputs();
+    const MetadataValues dqV2 = flydslSdpaBwdDqSplitKvV2LaunchValues(dqLaunch);
+    const auto dqRead = readFlydslSdpaBwdDqSplitKvV2LaunchInputs(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2), dqV2});
+    EXPECT_EQ(dqRead.numSplits, 8);
+    EXPECT_EQ(dqRead.problem.elementBytes, 4);
+    EXPECT_TRUE(dqRead.problem.paddingMask);
+}
+
 #endif // HIPDNN_ENGINE_FLYDSL
 
 } // namespace

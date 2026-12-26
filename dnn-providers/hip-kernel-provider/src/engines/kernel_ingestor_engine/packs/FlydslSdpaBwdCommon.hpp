@@ -795,12 +795,14 @@ private:
     // NOLINTNEXTLINE(readability-make-member-function-const)
     Verdict checkHeads()
     {
-        if(std::max(_problem.headDimQk, _problem.headDimV) > MAX_HEAD_DIM)
+        const int64_t maxHeadDim
+            = _context.deviceProperties.gcnArchName.rfind("gfx11", 0) == 0 ? 256 : MAX_HEAD_DIM;
+        if(std::max(_problem.headDimQk, _problem.headDimV) > maxHeadDim)
         {
             return Decline{"head_size",
                            "head dims Qk " + std::to_string(_problem.headDimQk) + ", V "
                                + std::to_string(_problem.headDimV) + " exceed "
-                               + std::to_string(MAX_HEAD_DIM)};
+                               + std::to_string(maxHeadDim)};
         }
         if(_problem.numHeads % _problem.numKvHeads != 0)
         {

@@ -90,12 +90,12 @@ that arch. Inside each directory,
 
 ## What ships
 
-For RDNA, four engines -- RMSNorm forward and backward, and SDPA prefill and decode, 621
-kernel objects on gfx11-generic and 487 on gfx12-generic (gfx11's prefill engine also carries
+For RDNA, four engines -- RMSNorm forward and backward, and SDPA prefill and decode, 633
+kernel objects on gfx11-generic and 499 on gfx12-generic (gfx11's prefill engine also carries
 the 16-bit dropout objects and the pair tiers' bias objects; gfx12 serves those graphs on the
 aiw objects) -- plus, on gfx12-generic only, AOTriton's gfx1201 attention kernel as a fifth
 (278 more), and on both two helper ops, the RNG dump's keep-mask writer and the head-dim padding
-copy (one object each; 623 and 767 in all; SDPA backward adds 587 manifest instances plus 12 companion `.hsaco` files to gfx11-generic and 741 plus 12 companions to gfx12-generic, below: 1,210 and 1,508 manifest instances),
+copy (one object each; 635 and 779 in all; SDPA backward adds 609 manifest instances plus 14 companion `.hsaco` files to gfx11-generic and 765 plus 14 companions to gfx12-generic, below: 1,244 and 1,544 manifest instances),
 built once for each of two LLVM generic targets and shipped to every part each covers:
 
 - **`gfx11-generic`** -- RDNA3 / RDNA3.5: gfx1100, gfx1101, gfx1102, gfx1103,
@@ -129,8 +129,8 @@ bias and dbias, other dtypes, non-packed operands, fusion — are enumerated in
 [COVERAGE.md §3](COVERAGE.md), each with the reason the shipped objects cannot
 compute it.
 
-**SDPA forward on RDNA**: two engines, 334 objects (468 on gfx11-generic). The prefill kernel
-(`hipkernel:flydsl_sdpa_rdna`, 218 objects, 352 on gfx11-generic) and the split-KV decode kernel
+**SDPA forward on RDNA**: two engines, 346 objects (480 on gfx11-generic). The prefill kernel
+(`hipkernel:flydsl_sdpa_rdna`, 230 objects, 364 on gfx11-generic) and the split-KV decode kernel
 (`hipkernel:flydsl_sdpa_rdna_decode`, 116 objects), bf16 and f16 ×
 `head_dim` 64, 96, 128 and 256 × causal on and off × with and without an
 additive bias (`attn_mask`, f32 or the query's dtype, broadcast over any axis), plus a generic tier
@@ -147,7 +147,7 @@ without a bias, with an f32 one or one in the query's dtype), and on both famili
 ones, apply dropout with AOTriton's Philox mask (on gfx12 the aiw objects below serve 16 bits);
 packed (THD) sequences, compact or with per-batch lengths (cuDNN's form), run on the prefill
 objects (a runtime argument they read; the decode objects decline them). Any `head_dim` pair of
-multiples of 8 up to 256 (V narrower or wider than Q/K) runs on twelve prefill pair tiers
+multiples of 8 up to 256 (V narrower or wider than Q/K) runs on twelve 16-bit and twelve f32 prefill pair tiers
 (64, 128, 256; V's width a runtime argument of its own), and up to 512 on the aiw objects below. Status against common SDPA feature
 requirements and every declined feature with its effort are in
 [COVERAGE.md §5](COVERAGE.md).
@@ -185,10 +185,10 @@ attention sinks (FLOAT or the query's dtype) at 64 and 128 (prefill and decode),
 `head_dim` that is a multiple of 8 up to 256 by bucket objects, with or without a bias
 (gfx90a adds 96, 160, 192 and 224 buckets); an f32 bias, or one broadcast along the keys
 or laid out off the 16-byte rows, by bucket objects that read it one key at a time;
-MLA prefill with V 128 and Q/K up to 256, exact 512/512 prefill (the VAE mid-block's
+MLA prefill with V 128 and Q/K up to 256 (plus native 192/128 MLA on gfx950's dual-wave kernel), exact 512/512 prefill (the VAE mid-block's
 attention), every multiple of 8 from 264 to 504 by a 512 bucket that splits O's columns four
 ways, any Q/K and V head dims that differ (each a multiple of 8 up to 512) by pair buckets at 64,
-128, 256 and 512, and absorbed-MLA decode at V 512 (Q/K 576).
+128, 256 and 512, narrow `32x32` (`block_m=32, block_n=32`) decode tiers, and absorbed-MLA decode at V 512 (Q/K 576).
 Padding (per-batch lengths, padded rows O = 0 and LSE = −inf) runs on the generic prefill
 and decode objects, packed THD sequences (ragged offsets, compact) on the generic prefill
 objects, and dropout (AOTriton's Philox mask, bit for bit) on 82 generic prefill objects
@@ -196,8 +196,8 @@ on gfx942, 76 on gfx950 and 72 on gfx90a (the exact dropout objects with and wit
 buckets' 36 dropout builds, and 12 f32); exact f32 on 26 generic prefill objects on gfx942 and
 gfx90a and 24 on gfx950 (every multiple of 8 up to 256, with and without a bias or dropout;
 [COVERAGE.md §7.11](COVERAGE.md)).
-424 objects on gfx950, 394 on gfx942 and 392 on gfx90a, plus the RNG dump's keep-mask writer and
-the head-dim padding copy on each (426, 396 and 394 in all). Each class ships a default
+456 objects on gfx950, 422 on gfx942 and 404 on gfx90a, plus the RNG dump's keep-mask writer and
+the head-dim padding copy on each (458, 424 and 406 in all). Each class ships a default
 object and measured companions -- other tiles for short queries and large problems --
 chosen by timing every candidate on the dnn-benchmarking attention graphs
 ([COVERAGE.md §7.6](COVERAGE.md)). It is the first set that carries
@@ -234,7 +234,7 @@ See [COVERAGE.md §10](COVERAGE.md#10-sdpa-forward-on-gfx1250)
 for the feature boundaries and [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
 for regeneration.
 
-**SDPA backward** (**gfx950**: split and merged, 2,757 object files [2,423 split, 334 merged]; **gfx942**: split and merged, 643 object files [595 split, 48 merged]; **gfx90a**: split and merged, 648 object files [600 split, 48 merged]; **gfx11-generic**: split only, 599 object files; **gfx12-generic**: split only, 753 object files): two engines over one graph
+**SDPA backward** (**gfx950**: split and merged, 2,794 object files [2,460 split, 334 merged]; **gfx942**: split and merged, 673 object files [621 split, 52 merged]; **gfx90a**: split and merged, 678 object files [626 split, 52 merged]; **gfx11-generic**: split only, 623 object files; **gfx12-generic**: split only, 779 object files): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). On **gfx1250**, the split, selective, direct, and two-launch decode packs use
 concrete kernel schedules and the same production packaging path. `hipkernel:flydsl_sdpa_bwd_merged` (`sdpa_bwd_merged` on
 `gfx950`, `gfx942`, and `gfx90a`) is a single launch
@@ -468,11 +468,11 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.6.0,      — byte-reproducible: 8,410 shipped instances across 55 (op, arch) manifests
-   │  in-process LLD 24.0.0;            (1,210/1,210 gfx11-generic, 1,508/1,508 gfx12-generic, 3,329/3,329 gfx950,
-   │  40 manifests @ ROCm 10.2.0,       1,180/1,180 gfx942, 1,183/1,183 gfx90a) + 55 companion .hsaco files
-   │  15 baseline @ ROCm 10.3.0)       (12 each on gfx11-generic, gfx12-generic, gfx942, gfx90a; 7 on gfx950);
-   │                                    all 5,360 backward reference pins 100% deterministic
+   │  gen_<op>.py (flydsl 0.6.0,      — byte-reproducible: 8,644 shipped instances across 55 (op, arch) manifests
+   │  in-process LLD 24.0.0;            (1,244/1,244 gfx11-generic, 1,544/1,544 gfx12-generic, 3,397/3,397 gfx950,
+   │  35 SDPA @ ROCm 10.4.0, 17 @ 10.3.0, 1,236/1,236 gfx942, 1,223/1,223 gfx90a) + 64 companion .hsaco files
+   │  12 @ ROCm 10.2.0)                 (14 each on gfx11-generic, gfx12-generic, gfx942, gfx90a; 8 on gfx950);
+   │                                    all 5,498 backward reference pins 100% deterministic
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
 <content>/<op>/**/*.json (KDPs of inline hsaco UKDs)

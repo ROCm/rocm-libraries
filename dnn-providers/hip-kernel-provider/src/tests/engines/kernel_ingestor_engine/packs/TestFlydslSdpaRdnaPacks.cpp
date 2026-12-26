@@ -308,10 +308,11 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
     });
     const auto pairs = std::count_if(
         classes.begin(), classes.end(), [](const auto& c) { return std::get<8>(c) == 1; });
-    EXPECT_EQ(pairs, gfx11Shard ? 36 : 12);
-    // Exact f32 (kernel modification 34), on both targets: generic tiers up to 64, 128 and
-    // 256, causal or not, without and with an f32 bias, without and with dropout; no sink, no
-    // pair tier, no bias in another dtype.
+    EXPECT_EQ(pairs, gfx11Shard ? 48 : 24);
+    // Exact f32 (kernel modification 34), on both targets: generic tiers up to 32, 64, 128 and
+    // 256, causal or not, without and with an f32 bias, without and with dropout; plus
+    // v_mask=1 pair tiers up to 64, 128 and 256 (without and with an f32 bias on both targets);
+    // no sink, no bias in another dtype.
     for(const int64_t headDimMax : {32, 64, 128, 256})
     {
         for(const int64_t causal : {0, 1})
@@ -329,9 +330,19 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
             }
         }
     }
+    for(const int64_t headDimMax : {64, 128, 256})
+    {
+        for(const int64_t causal : {0, 1})
+        {
+            EXPECT_EQ(classes.count({"f32", 0, causal, 0, 0, headDimMax, 0, 0, 1}), 1U)
+                << "f32 pair tier up to " << headDimMax << " causal=" << causal;
+            EXPECT_EQ(classes.count({"f32", 0, causal, 1, 0, headDimMax, 0, 0, 1}), 1U)
+                << "f32 pair tier with an f32 bias up to " << headDimMax << " causal=" << causal;
+        }
+    }
     const auto f32Classes = std::count_if(
         classes.begin(), classes.end(), [](const auto& c) { return std::get<0>(c) == "f32"; });
-    EXPECT_EQ(f32Classes, 32);
+    EXPECT_EQ(f32Classes, 44);
 }
 
 TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
@@ -422,11 +433,21 @@ TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
                         << tiers[i].headDimMax;
                 }
             }
-            // The f32 objects (kernel modification 34) are generic tiers only.
+            // The f32 objects (kernel modification 34) are generic tiers only, with v_mask=0
+            // equal-D tiers and v_mask=1 pair tiers.
             if(dtype == "f32")
             {
                 EXPECT_EQ(families.count({dtype, causal, false, hasBias, biasQ, 0, hasDropout}),
                           0U);
+                if(vMask == 1)
+                {
+                    const auto equal
+                        = families.find({dtype, causal, true, hasBias, biasQ, 0, hasDropout});
+                    ASSERT_NE(equal, families.end());
+                    EXPECT_GT(lowest(equal->second), highest(ranked))
+                        << dtype << " causal=" << causal
+                        << ": every generic tier must outrank every pair tier";
+                }
                 continue;
             }
             const auto exact = families.find({dtype, causal, false, hasBias, biasQ, 0, hasDropout});

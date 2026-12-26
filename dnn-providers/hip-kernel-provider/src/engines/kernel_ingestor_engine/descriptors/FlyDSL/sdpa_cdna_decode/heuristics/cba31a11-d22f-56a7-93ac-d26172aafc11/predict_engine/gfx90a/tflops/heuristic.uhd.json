@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "4623ecee-06ec-4dec-9124-46073012fec8",
-  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx950, 31 contribution(s))",
+  "id": "82e35e5c-a55a-44a9-8003-acdc7fe5ee8d",
+  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx90a, 53 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.causal",
@@ -430,7 +430,7 @@
   "features_hash": "sha256:411ccb533c935577",
   "trained_against": {
     "ued": {
-      "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
+      "id": "cba31a11-d22f-56a7-93ac-d26172aafc11",
       "revision": "1.0"
     },
     "kmd": {
@@ -443,9 +443,21 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/8be464b9b4a6b4882101f1ea3dd33fb737fc839b293e25410c8db35bf39163a2",
-    "codegen_revision": "generic-codegen-v1/08b897a267747b4e4a9c3724adaafcf2dffb4f3c094332a503d45878c1034ee1",
-    "feature_semantics_revision": 2
+    "selector_revision": "generic-untuned-v1/97954985ab7ddf5f48ccadfe6d6502dce8ae7e139448cb47cd39e0d674755484",
+    "codegen_revision": "generic-codegen-v1/bd7b89e1098549df5428a826039d49772e0353fb0c156e3404df7016a74d5af7",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/fec671afc29fa3f0a8d23d1faf47b069bfc95f0f2dd7b25c040d2dd6596a7e04",
+        "to": "generic-untuned-v1/97954985ab7ddf5f48ccadfe6d6502dce8ae7e139448cb47cd39e0d674755484",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
@@ -455,6 +467,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "43cb3d35f70e6157ae0c43dde88446597aaf685728ce25cfa8f8bcd2986ccee4"
+    "hash": "44e8342f94cb64344256897ced9308b761fbbc69661235307e1b7e38f1d209db"
   }
 }

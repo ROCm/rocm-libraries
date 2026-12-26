@@ -43,6 +43,7 @@ from pathlib import Path
 
 from . import _flydsl_env as env
 from . import _sdpa_bwd_cdna_build as cdna
+from . import _sdpa_bwd_split_ext as _split_ext  # noqa: F401
 from . import _sdpa_bwd_nondet as nondet
 from ._codeobject import (
     GeneratorError,
@@ -306,6 +307,9 @@ _RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
     "973637b759cb": {"amdgpu-use-amdgpu-trackers": False},
     "b5d566b60d80": {"amdgpu-use-amdgpu-trackers": False},
     "e25b7eef2ab1": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx12-generic (2 d160/d192 hashes under POLICY_GFX12 derived schedule)
+    "bbac350d2a32": {"amdgpu-use-amdgpu-trackers": False},
+    "a7d5601c0fe0": {"amdgpu-use-amdgpu-trackers": False},
 }
 
 
@@ -349,6 +353,11 @@ def build(spec: Spec) -> cdna.Built:
             num_waves=spec.num_waves or 2,
             rne=bool(spec.rne) if spec.dtype == "bf16" else False,
             arch=spec.arch,
+            store_db=(
+                (True if spec.store_db is None else bool(spec.store_db))
+                if spec.cls == "bias"
+                else False
+            ),
         )
         return cdna.Built(
             spec, cdna._single_jit(launch), mod, None, None, cdna._hints_of(mod, spec)
@@ -456,7 +465,11 @@ def geometry_of(built: cdna.Built) -> dict:
         "block_n": knobs.block_n,
         "waves_per_eu": waves_per_eu,
         "block_threads": threads,
-        "bias_stage_resolved": "direct" if spec.cls == "bias" else "na",
+        "bias_stage_resolved": (
+            (getattr(knobs, "bias_stage", None) or "direct")
+            if spec.cls == "bias"
+            else "na"
+        ),
     }
 
 
@@ -884,7 +897,17 @@ def rows_of(
         keep = [i for i, spec in enumerate(specs) if spec.hash() in only]
         instances = [instances[i] for i in keep]
         specs = [specs[i] for i in keep]
-    companions = specs_for("dbias_reduce", arch) if kind == "dq" else []
+    if kind == "dq":
+        companions = specs_for("dbias_reduce", arch)
+    elif kind == "merged":
+        bias_dtypes = {
+            spec.dtype for spec in specs if spec.cls == "bias" and spec.store_db != 0
+        }
+        companions = [
+            c for c in specs_for("dbias_reduce", arch) if c.dtype in bias_dtypes
+        ]
+    else:
+        companions = []
     return instances, specs, companions
 
 

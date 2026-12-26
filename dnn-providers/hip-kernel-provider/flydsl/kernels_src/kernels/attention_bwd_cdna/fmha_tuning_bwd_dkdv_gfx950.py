@@ -902,8 +902,8 @@ class BwdDkDvKnobs:
                 raise ValueError(
                     "u2 walks the query heads of a group one at a time and cannot fold them with gqa_pack"
                 )
-        if self.split_q and (self.u2 or self.gqa_pack):
-            raise ValueError("split_q cannot be combined with u2 or gqa_pack")
+        if self.split_q and self.gqa_pack:
+            raise ValueError("split_q cannot be combined with gqa_pack")
 
     def build_traits(self, meta):
         """The traits this configuration implies. **The one knob->traits map.**

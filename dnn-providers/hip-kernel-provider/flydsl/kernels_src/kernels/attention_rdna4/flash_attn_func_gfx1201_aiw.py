@@ -95,6 +95,7 @@ from dataclasses import fields
 
 from kernels.attention_rdna4 import fmha_abi_gfx1201 as abi
 from kernels.attention_rdna4 import fmha_common_gfx1201 as fmha
+from kernels.attention_rdna4 import fmha_reduce_canonical as fmha_red
 from kernels.attention_rdna4.fmha_tuning_gfx1201 import (  # noqa: F401
     FmhaInputMetadata,
     FmhaKnobs,
@@ -1838,18 +1839,16 @@ def build_flash_attn_func_aiw_module_primary(meta, knobs):
             # kernels/microbench/lds_reduce.py.
             if const_expr(QK_SHARDS > 1):
                 for qt in range_constexpr(ROW_SUBTILES):
-                    s_accs_all[qt] = fmha.reduce_s_across_shards(
+                    s_accs_all[qt] = fmha_red.reduce_s_across_shards(
                         s_accs_all[qt],
                         lds_byte_base=_lds_byte_base,
                         byte0=_RED_BYTE0,
                         wave_id=wave_id,
                         lane=lane,
-                        shard_id=shard_id,
                         q_tile_in_block=q_tile_in_block,
                         num_shards=QK_SHARDS,
                         f32_per_wave=RED_F32_PER_WAVE,
                         warp_size=WARP_SIZE,
-                        fastmath=fastmath,
                     )
 
             # ==== Online softmax, per Q row sub-tile ====

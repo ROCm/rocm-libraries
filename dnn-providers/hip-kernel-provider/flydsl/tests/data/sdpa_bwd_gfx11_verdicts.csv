@@ -50,7 +50,7 @@ bnd-bf16-d224,boundary,bf16,224,224,none,-1,-1,0,none,0,none,4,4,2,128,128,224,2
 bnd-bf16-d225,boundary,bf16,225,225,none,-1,-1,0,none,0,none,4,4,2,128,128,232,232,none,served,3b23b37b3290,10a5ea5f31e3,e1026aa810a8,,,selection:bf16/plain/0/-/256;DT-8
 bnd-bf16-d255,boundary,bf16,255,255,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,3b23b37b3290,10a5ea5f31e3,e1026aa810a8,,,selection:bf16/plain/0/-/256;DT-8
 bnd-bf16-d256,boundary,bf16,256,256,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,3b23b37b3290,10a5ea5f31e3,e1026aa810a8,,,selection:bf16/plain/0/-/256
-bnd-bf16-d257,boundary,bf16,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-bf16-d257,boundary,bf16,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-bf16-d32,boundary,bf16,32,32,none,-1,-1,0,none,0,none,4,4,2,128,128,32,32,none,served,851753fdd9ff,b804f44f4cc7,401bcf9f0b12,,,selection:bf16/plain/0/-/32
 bnd-bf16-d33,boundary,bf16,33,33,none,-1,-1,0,none,0,none,4,4,2,128,128,40,40,none,served,91d1c0325509,a855a5674288,01ee1dbd4c0d,,,selection:bf16/plain/0/-/48;DT-8
 bnd-bf16-d48,boundary,bf16,48,48,none,-1,-1,0,none,0,none,4,4,2,128,128,48,48,none,served,91d1c0325509,a855a5674288,01ee1dbd4c0d,,,selection:bf16/plain/0/-/48
@@ -82,7 +82,7 @@ bnd-f16-d224,boundary,f16,224,224,none,-1,-1,0,none,0,none,4,4,2,128,128,224,224
 bnd-f16-d225,boundary,f16,225,225,none,-1,-1,0,none,0,none,4,4,2,128,128,232,232,none,served,a73dc811b918,8f69c95f9889,2632016e4700,,,selection:f16/plain/0/-/256;DT-8
 bnd-f16-d255,boundary,f16,255,255,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,a73dc811b918,8f69c95f9889,2632016e4700,,,selection:f16/plain/0/-/256;DT-8
 bnd-f16-d256,boundary,f16,256,256,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,a73dc811b918,8f69c95f9889,2632016e4700,,,selection:f16/plain/0/-/256
-bnd-f16-d257,boundary,f16,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-f16-d257,boundary,f16,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-f16-d32,boundary,f16,32,32,none,-1,-1,0,none,0,none,4,4,2,128,128,32,32,none,served,36babaef4d4a,db4b7f23d380,875dc7595741,,,selection:f16/plain/0/-/32
 bnd-f16-d33,boundary,f16,33,33,none,-1,-1,0,none,0,none,4,4,2,128,128,40,40,none,served,3a3fe56e3a4e,872471b5f96e,e1a1b08151ab,,,selection:f16/plain/0/-/48;DT-8
 bnd-f16-d48,boundary,f16,48,48,none,-1,-1,0,none,0,none,4,4,2,128,128,48,48,none,served,3a3fe56e3a4e,872471b5f96e,e1a1b08151ab,,,selection:f16/plain/0/-/48
@@ -102,10 +102,10 @@ bnd-f16-qk128-v64,boundary,f16,128,64,none,-1,-1,0,none,0,none,4,4,2,128,128,128
 bnd-f16-qk16-v256,boundary,f16,16,256,none,-1,-1,0,none,0,none,4,4,2,128,128,16,256,none,served,a73dc811b918,8f69c95f9889,2632016e4700,,,selection:f16/plain/0/-/256;DT-5
 bnd-f16-qk192-v224,boundary,f16,192,224,none,-1,-1,0,none,0,none,4,4,2,128,128,192,224,none,served,cc9d09c5a46e,b5dae9d89167,07af96579ea1,,,selection:f16/plain/0/-/224;DT-5
 bnd-f16-qk256-v16,boundary,f16,256,16,none,-1,-1,0,none,0,none,4,4,2,128,128,256,16,none,served,112ee1714865,8f69c95f9889,2632016e4700,,,selection:f16/plain/0/-/256;prep_tile=16(rung>=Dv);DT-5
-bnd-f16-qk300-v64,boundary,f16,300,64,none,-1,-1,0,none,0,none,4,4,2,128,128,304,64,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-f16-qk300-v64,boundary,f16,300,64,none,-1,-1,0,none,0,none,4,4,2,128,128,304,64,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-f16-qk33-v64,boundary,f16,33,64,none,-1,-1,0,none,0,none,4,4,2,128,128,40,64,none,served,6d6dc634980d,bf1c8e9b537d,c52af7b9c7b9,,,selection:f16/plain/0/-/64;DT-5;DT-8
 bnd-f16-qk64-v128,boundary,f16,64,128,none,-1,-1,0,none,0,none,4,4,2,128,128,64,128,none,served,fd4c3987dad3,802b4fb926ca,d66c432175eb,,,selection:f16/plain/0/-/128;DT-5
-bnd-f16-qk64-v257,boundary,f16,64,257,none,-1,-1,0,none,0,none,4,4,2,128,128,64,264,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-f16-qk64-v257,boundary,f16,64,257,none,-1,-1,0,none,0,none,4,4,2,128,128,64,264,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-f16-qk80-v96,boundary,f16,80,96,none,-1,-1,0,none,0,none,4,4,2,128,128,80,96,none,served,8abfbd34c0f7,3bb0e1efd076,d9319ab535ea,,,selection:f16/plain/0/-/96;DT-5
 bnd-f16-qk96-v32-causal,boundary,f16,96,32,causal_tl,-1,-1,0,none,0,none,4,4,2,128,128,96,32,none,served,36babaef4d4a,f238a3436d39,29c25f3dc109,,,selection:f16/causal/0/-/96;prep_tile=32(rung>=Dv);DT-5
 bnd-f16-sq300-sk37-causal-br,boundary,f16,64,64,causal_br,-1,-1,0,none,0,none,4,4,2,300,37,64,64,none,served,6d6dc634980d,fbac8bffd89f,36f7bada92e3,,,selection:f16/causal/0/-/64
@@ -127,7 +127,7 @@ bnd-fp32-d224,boundary,fp32,224,224,none,-1,-1,0,none,0,none,4,4,2,128,128,224,2
 bnd-fp32-d225,boundary,fp32,225,225,none,-1,-1,0,none,0,none,4,4,2,128,128,232,232,none,served,ba9da93a1196,e854288ad352,f16ca847b61b,,,selection:fp32/plain/0/-/256;DT-8
 bnd-fp32-d255,boundary,fp32,255,255,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,ba9da93a1196,e854288ad352,f16ca847b61b,,,selection:fp32/plain/0/-/256;DT-8
 bnd-fp32-d256,boundary,fp32,256,256,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,ba9da93a1196,e854288ad352,f16ca847b61b,,,selection:fp32/plain/0/-/256
-bnd-fp32-d257,boundary,fp32,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-fp32-d257,boundary,fp32,257,257,none,-1,-1,0,none,0,none,4,4,2,128,128,264,264,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-fp32-d32,boundary,fp32,32,32,none,-1,-1,0,none,0,none,4,4,2,128,128,32,32,none,served,b6ce8b0b8b74,a28e74aee0df,43823c546aa6,,,selection:fp32/plain/0/-/32
 bnd-fp32-d33,boundary,fp32,33,33,none,-1,-1,0,none,0,none,4,4,2,128,128,40,40,none,served,7077b78e2736,867ee315247d,1fc8f1a3feb0,,,selection:fp32/plain/0/-/48;DT-8
 bnd-fp32-d48,boundary,fp32,48,48,none,-1,-1,0,none,0,none,4,4,2,128,128,48,48,none,served,7077b78e2736,867ee315247d,1fc8f1a3feb0,,,selection:fp32/plain/0/-/48
@@ -143,10 +143,10 @@ bnd-fp32-qk128-v64,boundary,fp32,128,64,none,-1,-1,0,none,0,none,4,4,2,128,128,1
 bnd-fp32-qk16-v256,boundary,fp32,16,256,none,-1,-1,0,none,0,none,4,4,2,128,128,16,256,none,served,ba9da93a1196,e854288ad352,f16ca847b61b,,,selection:fp32/plain/0/-/256;DT-5
 bnd-fp32-qk192-v224,boundary,fp32,192,224,none,-1,-1,0,none,0,none,4,4,2,128,128,192,224,none,served,bbaeecbe73f0,00e6f1f6c90e,5f0fde8350f9,,,selection:fp32/plain/0/-/224;DT-5
 bnd-fp32-qk256-v16,boundary,fp32,256,16,none,-1,-1,0,none,0,none,4,4,2,128,128,256,16,none,served,ac29d8b9be79,e854288ad352,f16ca847b61b,,,selection:fp32/plain/0/-/256;prep_tile=16(rung>=Dv);DT-5
-bnd-fp32-qk300-v64,boundary,fp32,300,64,none,-1,-1,0,none,0,none,4,4,2,128,128,304,64,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-fp32-qk300-v64,boundary,fp32,300,64,none,-1,-1,0,none,0,none,4,4,2,128,128,304,64,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-fp32-qk33-v64,boundary,fp32,33,64,none,-1,-1,0,none,0,none,4,4,2,128,128,40,64,none,served,2b3047744cbf,5e1b0216f249,4b8ea808e8c9,,,selection:fp32/plain/0/-/64;DT-5;DT-8
 bnd-fp32-qk64-v128,boundary,fp32,64,128,none,-1,-1,0,none,0,none,4,4,2,128,128,64,128,none,served,ef650a20feec,87b36ebd561c,98ef0a125ad5,,,selection:fp32/plain/0/-/128;DT-5
-bnd-fp32-qk64-v257,boundary,fp32,64,257,none,-1,-1,0,none,0,none,4,4,2,128,128,64,264,none,declined,,,,,no_row,check_request:hd_gt_256
+bnd-fp32-qk64-v257,boundary,fp32,64,257,none,-1,-1,0,none,0,none,4,4,2,128,128,64,264,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 bnd-fp32-qk80-v96,boundary,fp32,80,96,none,-1,-1,0,none,0,none,4,4,2,128,128,80,96,none,served,81e4c1524e33,1191c8e6ed4b,6cf3fa1d4352,,,selection:fp32/plain/0/-/96;DT-5
 lay-bf16-d100-pad8,layout,bf16,100,100,none,-1,-1,0,none,0,none,4,4,2,128,128,104,104,none,served,1ae2508b3254,5b8bd2cf267d,d24cc0b72022,,,selection:bf16/plain/0/-/128;DT-8
 lay-f16-d20-narrow,layout,f16,20,20,none,-1,-1,0,none,0,none,4,4,2,128,128,16,24,none,declined,,,,,DT-8,contract:DT-8
@@ -180,11 +180,11 @@ ref-bias-q-dbias-fp32,refusal,fp32,64,64,none,-1,-1,0,q,1,none,4,4,2,128,128,64,
 ref-bias-varlen-bf16,refusal,bf16,64,64,none,-1,-1,0,full,0,padded,4,4,2,128,128,64,64,none,declined,,,,,PV-10,check_request:bias_varlen;contract:PV-10
 ref-bias-varlen-f16,refusal,f16,64,64,none,-1,-1,0,full,0,padded,4,4,2,128,128,64,64,none,declined,,,,,PV-10,check_request:bias_varlen;contract:PV-10
 ref-bias-varlen-fp32,refusal,fp32,64,64,none,-1,-1,0,full,0,padded,4,4,2,128,128,64,64,none,declined,,,,,PV-10,check_request:bias_varlen;contract:PV-10
-ref-hd-gt-256-bf16-384,refusal,bf16,384,384,none,-1,-1,0,none,0,none,4,4,2,128,128,384,384,none,declined,,,,,no_row,check_request:hd_gt_256
+ref-hd-gt-256-bf16-384,refusal,bf16,384,384,none,-1,-1,0,none,0,none,4,4,2,128,128,384,384,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 ref-hd-gt-256-f16-1024,refusal,f16,1024,1024,none,-1,-1,0,none,0,none,4,4,2,128,128,1024,1024,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 ref-hd-gt-256-f16-513,refusal,f16,513,513,none,-1,-1,0,none,0,none,4,4,2,128,128,520,520,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
-ref-hd-gt-256-fp32-512,refusal,fp32,512,512,none,-1,-1,0,none,0,none,4,4,2,128,128,512,512,none,declined,,,,,no_row,check_request:hd_gt_256
-ref-hd-gt-256-v400,refusal,f16,64,400,none,-1,-1,0,none,0,none,4,4,2,128,128,64,400,none,declined,,,,,no_row,check_request:hd_gt_256
+ref-hd-gt-256-fp32-512,refusal,fp32,512,512,none,-1,-1,0,none,0,none,4,4,2,128,128,512,512,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
+ref-hd-gt-256-v400,refusal,f16,64,400,none,-1,-1,0,none,0,none,4,4,2,128,128,64,400,none,declined,,,,,DT-4,check_request:hd_gt_256;contract:DT-4
 ref-hd-lt-1-qk0,refusal,f16,0,64,none,-1,-1,0,none,0,none,4,4,2,128,128,8,64,none,declined,,,,,SH-1,check_request:hd_lt_1;contract:SH-1
 ref-hd-lt-1-v0,refusal,f16,64,0,none,-1,-1,0,none,0,none,4,4,2,128,128,64,8,none,declined,,,,,SH-1,check_request:hd_lt_1;contract:SH-1
 sel-bf16-t128-d0-exact-bias-dbnull,selection,bf16,128,128,none,-1,-1,0,full,0,none,4,4,2,256,256,128,128,none,served,1ae2508b3254,d2f688723b8d,a8266f3ed3f9,,,selection:bf16/bias/0/null/128

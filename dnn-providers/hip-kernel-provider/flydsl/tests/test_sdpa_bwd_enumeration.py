@@ -48,7 +48,11 @@ def launch_names(op: str, row: dict) -> tuple[str, ...]:
     knobs = row["knobs"]
     if op == "sdpa_bwd_dkdv":
         if knobs["u2_role"] == "dk":
-            return (gd.LAUNCH_NAME[op], gd.DVONLY_ROLE)
+            return (
+                gd.LAUNCH_NAME[op],
+                gd.DVONLY_ROLE,
+                *((gd.SPLIT_REDUCE_ROLE,) if knobs.get("split_q") == 1 else ()),
+            )
         if knobs.get("split_q") == 1:
             return (gd.LAUNCH_NAME[op], gd.SPLIT_REDUCE_ROLE)
         return ()

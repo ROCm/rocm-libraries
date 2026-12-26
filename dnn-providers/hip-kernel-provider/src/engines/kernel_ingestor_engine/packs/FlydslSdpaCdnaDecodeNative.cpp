@@ -78,12 +78,13 @@ bool flydslSdpaCdnaDecodeKernelMatches(const MatchContext& context,
     return familyKernelMatches(context, bound, kernel, CdnaFamily::DECODE);
 }
 
-/// Ranks candidates that survived kernelMatches by their descriptor `priority`.
-double flydslSdpaCdnaDecodeScore(const MatchContext& /*context*/,
+/// Ranks candidates that survived kernelMatches by their descriptor `priority` plus the
+/// narrow-tile preference for small packed GQA query counts.
+double flydslSdpaCdnaDecodeScore(const MatchContext& context,
                                  const BoundTokens& /*bound*/,
                                  const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    return decodeScore(context, kernel);
 }
 
 } // namespace

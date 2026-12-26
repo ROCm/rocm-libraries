@@ -358,6 +358,14 @@ def test_merged_rows_are_the_reference_rows(arch: str, reference_csv: Path) -> N
     if arch == "gfx950":
         problems = _pin_problems(manifests, reference, _exception_pins(EXCEPTIONS_CSV))
     else:
+        bias_dtypes = {
+            spec.split(",")[1]
+            for spec in reference
+            if spec.split(",")[3] == "bias" and "store_db=0" not in spec
+        }
+        for spec, sha in _reference_rows(reference_csv, "dbias_reduce,").items():
+            if spec.split(",")[1] in bias_dtypes:
+                reference[spec] = sha
         problems = [
             problem
             for path in manifests

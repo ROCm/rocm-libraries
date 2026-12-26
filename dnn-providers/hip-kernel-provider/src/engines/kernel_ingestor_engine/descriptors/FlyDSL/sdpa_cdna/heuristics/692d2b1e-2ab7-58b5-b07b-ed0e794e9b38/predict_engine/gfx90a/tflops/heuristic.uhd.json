@@ -704,7 +704,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/887c9818d6e7a0e08fdd03cc07dcaa8874be9dd2798cf105bca1b4d27cf7ec94",
+    "selector_revision": "generic-untuned-v1/1c580e52df3513189c3ade0ba4415e066a0142af3c3ff15843454c0cba37ffdd",
     "codegen_revision": "generic-codegen-v1/96e278f59ae3330db928a00ec630606429f9eeb95200d61807a85e59fe1aec43",
     "feature_semantics_revision": 2,
     "x-restamps": [
@@ -724,6 +724,16 @@
         "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
         "unproven": [
           "5 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/887c9818d6e7a0e08fdd03cc07dcaa8874be9dd2798cf105bca1b4d27cf7ec94",
+        "to": "generic-untuned-v1/1c580e52df3513189c3ade0ba4415e066a0142af3c3ff15843454c0cba37ffdd",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
         ]
       }
     ]

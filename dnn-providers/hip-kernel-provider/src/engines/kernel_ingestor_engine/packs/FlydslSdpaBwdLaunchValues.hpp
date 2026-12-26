@@ -84,10 +84,18 @@ inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBO
     = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2
     = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v2";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3
+    = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v3";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v1";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v2";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v1";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2
+    = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v2";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_merged.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_REDUCE_DISPATCH_SYMBOL_V1
@@ -852,7 +860,8 @@ inline void readBwdSplitDsinkUid(const SavedLaunchInputs& inputs, bwd::SdpaBwdPr
 inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& inputs,
                                                        std::string_view contract,
                                                        BwdValueHeads valueHeads,
-                                                       bool splitQ = false)
+                                                       bool splitQ = false,
+                                                       bool legacySplitQ = true)
 {
     requireLaunchContract(inputs, contract);
     auto names = bwdAllowedValueNames(
@@ -873,20 +882,30 @@ inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& 
         inputs, {FLYDSL_SDPA_BWD_GRID_DKDV_HEADS_FIRST, FLYDSL_SDPA_BWD_GRID_DKDV_BLOCKS_FIRST});
     if(splitQ)
     {
-        if(launch.problem.elementBytes != 2)
+        if(legacySplitQ)
         {
-            refuseLaunchValue(inputs,
-                              bwdv::ELEMENT_BYTES,
-                              "2 (16-bit data for split_q)",
-                              std::to_string(launch.problem.elementBytes));
-        }
-        if(launch.problem.paddingMask)
-        {
-            refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_q)", "true");
-        }
-        if(launch.problem.ragged.any())
-        {
-            refuseLaunchValue(inputs, "ragged", "none (for split_q)", "present");
+            if(launch.problem.elementBytes != 2)
+            {
+                refuseLaunchValue(inputs,
+                                  bwdv::ELEMENT_BYTES,
+                                  "2 (16-bit data for split_q)",
+                                  std::to_string(launch.problem.elementBytes));
+            }
+            if(launch.problem.paddingMask)
+            {
+                refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_q)", "true");
+            }
+            if(launch.problem.ragged.any())
+            {
+                refuseLaunchValue(inputs, "ragged", "none (for split_q)", "present");
+            }
+            if(launch.problem.dbiasUid != bwd::NO_UID)
+            {
+                refuseLaunchValue(inputs,
+                                  bwdv::DBIAS_UID,
+                                  "-1 (no dBias for split_q)",
+                                  std::to_string(launch.problem.dbiasUid));
+            }
         }
         if(launch.problem.dropoutP > 0.0F)
         {
@@ -894,13 +913,6 @@ inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& 
                               bwdv::DROPOUT_P,
                               "0 (no dropout for split_q)",
                               std::to_string(launch.problem.dropoutP));
-        }
-        if(launch.problem.dbiasUid != bwd::NO_UID)
-        {
-            refuseLaunchValue(inputs,
-                              bwdv::DBIAS_UID,
-                              "-1 (no dBias for split_q)",
-                              std::to_string(launch.problem.dbiasUid));
         }
         launch.numSplits
             = static_cast<int32_t>(requireLaunchInt(inputs, bwdv::NUM_SPLITS, 2, BWD_INT32_MAX));
@@ -912,7 +924,8 @@ inline FlydslSdpaBwdDkdvLaunchInputs readBwdDkdvInputs(const SavedLaunchInputs& 
 inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inputs,
                                                    std::string_view contract,
                                                    BwdValueHeads valueHeads,
-                                                   bool splitKv = false)
+                                                   bool splitKv = false,
+                                                   bool legacySplitKv = true)
 {
     requireLaunchContract(inputs, contract);
     auto names = bwdAllowedValueNames(
@@ -932,20 +945,23 @@ inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inpu
     launch.grid = requireBwdGrid(inputs, {FLYDSL_SDPA_BWD_GRID_DQ});
     if(splitKv)
     {
-        if(launch.problem.elementBytes != 2)
+        if(legacySplitKv)
         {
-            refuseLaunchValue(inputs,
-                              bwdv::ELEMENT_BYTES,
-                              "2 (16-bit data for split_kv)",
-                              std::to_string(launch.problem.elementBytes));
-        }
-        if(launch.problem.paddingMask)
-        {
-            refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_kv)", "true");
-        }
-        if(launch.problem.ragged.any())
-        {
-            refuseLaunchValue(inputs, "ragged", "none (for split_kv)", "present");
+            if(launch.problem.elementBytes != 2)
+            {
+                refuseLaunchValue(inputs,
+                                  bwdv::ELEMENT_BYTES,
+                                  "2 (16-bit data for split_kv)",
+                                  std::to_string(launch.problem.elementBytes));
+            }
+            if(launch.problem.paddingMask)
+            {
+                refuseLaunchValue(inputs, bwdv::PADDING_MASK, "false (for split_kv)", "true");
+            }
+            if(launch.problem.ragged.any())
+            {
+                refuseLaunchValue(inputs, "ragged", "none (for split_kv)", "present");
+            }
         }
         if(launch.problem.masked)
         {
@@ -1144,6 +1160,21 @@ inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkV2LaunchInputs(
         inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2, true, true);
 }
 
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v3` (256-thread dsink_reduce).
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdPrepSinkV3LaunchValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
+{
+    return flydslSdpaBwdPrepSinkV2LaunchValues(launch);
+}
+
+/// Reads the values of `...prep_sink.dispatch.v3`.
+inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkV3LaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdPrepInputs(
+        inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3, true, true);
+}
+
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch.v1` contract: the shared
 /// values, plus `dsink.uid` (the dSink tensor's uid, -1 when the graph has none) and the row's
 /// `head_dim`, `block_threads`, `block_kv` and `grid`. The `dkdv_u2` contract has the same values.
@@ -1204,7 +1235,44 @@ inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvSplitQLaunchInputs(
     return detail::readBwdDkdvInputs(inputs,
                                      FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1,
                                      detail::BwdValueHeads::EQUAL_TO_KV,
+                                     true,
                                      true);
+}
+
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch.v2`.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdDkdvSplitQV2LaunchValues(const FlydslSdpaBwdDkdvLaunchInputs& launch)
+{
+    return flydslSdpaBwdDkdvSplitQLaunchValues(launch);
+}
+
+/// Reads the values of `...dkdv_split_q.dispatch.v2`.
+inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvSplitQV2LaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdDkdvInputs(inputs,
+                                     FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2,
+                                     detail::BwdValueHeads::EQUAL_TO_KV,
+                                     true,
+                                     false);
+}
+
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch.v1`.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdDkdvU2SplitQLaunchValues(const FlydslSdpaBwdDkdvLaunchInputs& launch)
+{
+    return flydslSdpaBwdDkdvSplitQLaunchValues(launch);
+}
+
+/// Reads the values of `...dkdv_u2_split_q.dispatch.v1`.
+inline FlydslSdpaBwdDkdvLaunchInputs readFlydslSdpaBwdDkdvU2SplitQLaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdDkdvInputs(inputs,
+                                     FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1,
+                                     detail::BwdValueHeads::DIFFERENT_FROM_KV,
+                                     true,
+                                     false);
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dq.dispatch.v1` contract: the shared
@@ -1276,7 +1344,26 @@ inline FlydslSdpaBwdDqLaunchInputs readFlydslSdpaBwdDqSplitKvLaunchInputs(
     return detail::readBwdDqInputs(inputs,
                                    FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1,
                                    detail::BwdValueHeads::EQUAL_TO_KV,
+                                   true,
                                    true);
+}
+
+/// The values of `hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch.v2`.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdDqSplitKvV2LaunchValues(const FlydslSdpaBwdDqLaunchInputs& launch)
+{
+    return flydslSdpaBwdDqSplitKvLaunchValues(launch);
+}
+
+/// Reads the values of `...dq_split_kv.dispatch.v2`.
+inline FlydslSdpaBwdDqLaunchInputs readFlydslSdpaBwdDqSplitKvV2LaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdDqInputs(inputs,
+                                   FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2,
+                                   detail::BwdValueHeads::EQUAL_TO_KV,
+                                   true,
+                                   false);
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_merged.dispatch.v1` contract: the shared
