@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,3 +25,7 @@
 
 // Threshold value of N in gfx942 to get better performance for very large N
 constexpr int sddot_gfx942_lower_threshold = 100000000;
+
+// Threshold value of N on gfx125x above which the persistent grid-stride dot kernel
+// beats the generic NB*WIN-elements-per-workgroup kernel (measured on gfx125x).
+constexpr int sddot_gfx1250_lower_threshold = 1000000;
