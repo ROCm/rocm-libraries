@@ -56,3 +56,4 @@
 #include "ck_tile/host/stream_utils.hpp"
 #include "ck_tile/host/tensor_shuffle_utils.hpp"
 #include "ck_tile/host/timer.hpp"
+#include "ck_tile/host/xgpu_exchange.hpp"
