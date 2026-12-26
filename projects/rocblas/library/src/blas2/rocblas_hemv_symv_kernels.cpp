@@ -782,25 +782,23 @@ ROCBLAS_KERNEL_ILF void rocblas_hemvn_kernel_lower_calc(rocblas_int n,
     {
         if(tx2 >= partial)
         {
-            A = A - tx2
-                + (partial
-                   - 1); // A is A(blk_ind + partial-1, blk_ind + ty2), the bottom-most valid row
-        }
+            // Out-of-bounds row: zero every entry so that symmetrization (j < tx2 path)
+            // does not propagate Inf from a clamped row into valid column slots, which
+            // would later produce Inf*0=NaN when multiplied by zeroed sx_blk elements.
 #pragma unroll
-        for(int j = 0; j < half_NB_X; j += 8)
-        {
-            if(ty2 + j < partial)
-            {
-                sA32(tx2, ty2 + j) = A[j * lda];
-            }
-            else
-            {
+            for(int j = 0; j < half_NB_X; j += 8)
                 sA32(tx2, ty2 + j) = T{0};
-            }
         }
-        if(tx2 >= partial)
+        else
         {
-            A = A + tx2 - (partial - 1); // A is A(blk_ind + tx2, blk_ind + ty2)
+#pragma unroll
+            for(int j = 0; j < half_NB_X; j += 8)
+            {
+                if(ty2 + j < partial)
+                    sA32(tx2, ty2 + j) = A[j * lda];
+                else
+                    sA32(tx2, ty2 + j) = T{0};
+            }
         }
     }
     else
@@ -861,23 +859,21 @@ ROCBLAS_KERNEL_ILF void rocblas_hemvn_kernel_lower_calc(rocblas_int n,
     {
         if(tx2 + half_NB_X >= partial)
         {
-            A = A - (tx2 + half_NB_X) + (partial - 1);
-        }
+            // Out-of-bounds row: zero to prevent Inf*0=NaN after symmetrization.
 #pragma unroll
-        for(int j = 0; j < half_NB_X; j += 8)
-        {
-            if(ty2 + j + half_NB_X < partial)
-            {
-                sA32(tx2, ty2 + j) = A[j * lda];
-            }
-            else
-            {
+            for(int j = 0; j < half_NB_X; j += 8)
                 sA32(tx2, ty2 + j) = T{0};
-            }
         }
-        if(tx2 + half_NB_X >= partial)
+        else
         {
-            A = A + (tx2 + half_NB_X) - (partial - 1);
+#pragma unroll
+            for(int j = 0; j < half_NB_X; j += 8)
+            {
+                if(ty2 + j + half_NB_X < partial)
+                    sA32(tx2, ty2 + j) = A[j * lda];
+                else
+                    sA32(tx2, ty2 + j) = T{0};
+            }
         }
     }
     else
@@ -937,23 +933,22 @@ ROCBLAS_KERNEL_ILF void rocblas_hemvn_kernel_lower_calc(rocblas_int n,
     {
         if(tx2 + half_NB_X >= partial)
         {
-            A = A - (tx2 + half_NB_X) + (partial - 1);
-        }
+            // Out-of-bounds row: zero to prevent Inf*0=NaN in the transposed multiply,
+            // where valid first-half threads read these shared-memory values.
 #pragma unroll
-        for(int j = 0; j < half_NB_X; j += 8)
-        {
-            if(ty2 + j < partial)
-            {
-                sA32(tx2, ty2 + j) = A[j * lda];
-            }
-            else
-            {
+            for(int j = 0; j < half_NB_X; j += 8)
                 sA32(tx2, ty2 + j) = T{0};
-            }
         }
-        if(tx2 + half_NB_X >= partial)
+        else
         {
-            A = A + (tx2 + half_NB_X) - (partial - 1);
+#pragma unroll
+            for(int j = 0; j < half_NB_X; j += 8)
+            {
+                if(ty2 + j < partial)
+                    sA32(tx2, ty2 + j) = A[j * lda];
+                else
+                    sA32(tx2, ty2 + j) = T{0};
+            }
         }
     }
     else
@@ -1050,6 +1045,14 @@ ROCBLAS_KERNEL_ILF void rocblas_hemvn_kernel_lower_calc(rocblas_int n,
             for(int j = 0; j < 4; j++)
             {
                 rA[j] = A[j * lda];
+            }
+            // The pointer was clamped to the last valid row for tx >= partial (safe memory
+            // access). Zero rA here so that sx_blk[tx_oob]=0 multiplies stay 0, not NaN.
+            if(partial && tx >= partial)
+            {
+#pragma unroll
+                for(int j = 0; j < 4; j++)
+                    rA[j] = T{0};
             }
 
 // 1) multiply 64x16 block A_{blk,jj} * x_jj
@@ -2439,6 +2442,8 @@ ROCBLAS_KERNEL_ILF void rocblas_symv_kernel_lower_double_buffered_non_diagonal_g
     {
         res_1_ = T(0);
         res_2_ = T(0);
+        x1     = T(0);
+        x2     = T(0);
 
         A += DIM_X;
         x += DIM_X * incx;

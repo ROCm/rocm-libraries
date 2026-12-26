@@ -127,6 +127,45 @@ Tests:
   batch_count: [ 2 ]
   atomics_mode: [ 1 ]
 
+# Uninitialized x1/x2 in the lower double-buffered irregular tile cause 0*Inf=NaN via atomicAdd.
+- name: symv_inf
+  category: quick
+  function: symv
+  precision: *single_double_precisions
+  uplo: [ L ]
+  matrix_size:
+    - { N: 65, lda: 65 } # N mod 32 != 0, double buffered kernels
+  initialization: pos_inf
+  incx: 1
+  incy: 1
+  alpha: 1
+  beta: 0
+  atomics_mode: 1
+  gpu_arch: ['908','90a']
+
+# rocblas_hemvn_kernel_lower_calc (default lower path on non-gfx908/gfx90a, and on gfx90a when
+# atomics are disabled) clamped out-of-bounds rows to the last valid row of A instead of zeroing
+# them. When A's last row contains Inf, this produces Inf*0=NaN in valid output rows.
+# N % 64 != 0 is required to trigger partial != 0 in the 64-wide tile.
+# - N=65:  partial=1  (diagonal block 1; almost all rows in second half are invalid)
+# - N=95:  partial=31 (< 32; all second-half rows invalid; exercises diag block 1 and off-diag loop)
+# - N=100: partial=36 (> 32; exercises diag block 2 and the off-diagonal 32x32 within the 64x64)
+- name: symv_inf_default_kernel
+  category: quick
+  function: symv
+  precision: *single_double_precisions
+  uplo: [ L ]
+  matrix_size:
+    - { N:  65, lda:  65 }
+    - { N:  95, lda:  95 }
+    - { N: 100, lda: 100 }
+  initialization: pos_inf
+  incx: 1
+  incy: 1
+  alpha: 1
+  beta: 0
+  atomics_mode: 0
+
 - name: symv_medium
   category: pre_checkin
   function: symv
