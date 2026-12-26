@@ -5,7 +5,7 @@
  *
  * See rocke/helper_rocke.instances.common._attention_alibi.h for the mapping.
  */
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_col */
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_32x32_c_col */
 #include "rocke/helper_rocke.instances.common._attention_alibi.h"
 
 #include <stdio.h>
@@ -329,7 +329,7 @@ void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
         else
         {
             rocke_value_t* row
-                = rocke_b_add(b, in->wave_row_base, rocke__mfma_32x32_c_col(b, in->lane, 0));
+                = rocke_b_add(b, in->wave_row_base, rocke_mfma_32x32_c_col(b, in->lane, 0));
             rocke_value_t* query = rocke_b_add(
                 b, in->qb_start_pos, rocke_b_div(b, row, rocke_b_const_i32(b, in->nqk)));
             rocke_value_t* head_base
@@ -411,7 +411,7 @@ void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
         = rocke_attn_alibi_slope_log2(b, in->head, in->num_heads_v, in->num_heads, in->slopes);
     /* The pre_qk modes seed the QK accumulator, so in raw (unscaled) units. */
     out->slope_raw = rocke_b_fdiv(b, out->slope, in->qk_scale);
-    rocke_value_t* col = rocke__mfma_32x32_c_col(b, in->lane, 0);
+    rocke_value_t* col = rocke_mfma_32x32_c_col(b, in->lane, 0);
     out->query = rocke_b_add(b, in->q_tok0, col);
     out->anchor = rocke_attn_alibi_dense_anchor(
         b, out->query, in->causal, in->anchor_off, in->seqlen_kv_v, in->seqlen_kv);
@@ -429,7 +429,7 @@ void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
     {
         out->anchor0 = rocke_attn_alibi_dense_anchor(
             b, in->q_tok0, in->causal, in->anchor_off, in->seqlen_kv_v, in->seqlen_kv);
-        rocke_value_t* seed_col = rocke__mfma_32x32_c_col(b, in->lane, 0);
+        rocke_value_t* seed_col = rocke_mfma_32x32_c_col(b, in->lane, 0);
         seed_key = rocke_b_sub(b, out->lane_key, seed_col);
     }
     rocke_value_t* terms[16];

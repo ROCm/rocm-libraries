@@ -105,8 +105,10 @@ def _run_case(
     v = operand(rng, (batch, skv, hkv, head_size), dtype)
     k_run, v_run, k_ref, v_ref, fp8_kwargs = k, v, values(k), values(v), {}
     if use_fp8_kv:
-        k_run, k_scale, k_ref = fp8_kv(k_ref, dtype)
-        v_run, v_scale, v_ref = fp8_kv(v_ref, dtype)
+        # The target sets how the bytes decode: FNUZ on gfx942, OCP on gfx950.
+        encoding = "fnuz" if arch == "gfx942" else "ocp"
+        k_run, k_scale, k_ref = fp8_kv(k_ref, dtype, encoding=encoding)
+        v_run, v_scale, v_ref = fp8_kv(v_ref, dtype, encoding=encoding)
         fp8_kwargs = {"k_scale": k_scale, "v_scale": v_scale}
     sink_t = operand(rng, (hq,), dtype) if sinks else None
     out = filled(q.shape, dtype)
@@ -346,10 +348,24 @@ def test_sinks(over):
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("causal", [True, False], ids=["causal", "full"])
-def test_fp8_kv(dtype, causal):
+@pytest.mark.parametrize("head_size", [64, 128])
+def test_fp8_kv(dtype, causal, head_size):
     # fp8 K/V dequantizes in the loader; the ALiBi bias still rides the QK MFMA.
-    current_device_arch_in(("gfx950",), subject="fp8 KV dense")
-    _check(_run_case(dtype=dtype, heads=(12, 4), causal=causal, use_fp8_kv=True), dtype)
+    kw = {}
+    if _arch() == "gfx942":
+        # The fp8 loader cannot fill the transposed V tile gfx942 defaults to at D128.
+        kw["use_cfvst"] = False
+    _check(
+        _run_case(
+            dtype=dtype,
+            heads=(12, 4),
+            head_size=head_size,
+            causal=causal,
+            use_fp8_kv=True,
+            **kw,
+        ),
+        dtype,
+    )
 
 
 @pytest.mark.parametrize("mode", ["pre_qk", "post_qk", "pre_qk_invariant"])

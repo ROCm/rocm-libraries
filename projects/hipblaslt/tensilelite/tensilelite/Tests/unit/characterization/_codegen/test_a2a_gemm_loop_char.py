@@ -37,7 +37,7 @@ import struct
 import pytest
 
 from config_harness import assert_assembles, assert_no_sgpr_hazards, emit_kernels_from_config
-from tensilelite.Components.Signature import FUSED_A2A_TAIL_COPY_BYTES, fusedA2AKernArgLayout
+from tensilelite.Components.FusedA2ALayout import FUSED_A2A_TAIL_COPY_BYTES, fusedA2AKernArgLayout
 
 pytestmark = pytest.mark.unit
 

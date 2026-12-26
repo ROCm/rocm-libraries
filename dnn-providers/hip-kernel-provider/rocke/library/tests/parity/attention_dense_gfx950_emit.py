@@ -199,40 +199,55 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # fp8 K/V away from the D128 bf16 point configs 73/77/78 all sit on. D64
+    # changes the loader's chunk count AND brings the K group pad in under fp8
+    # (kpad8 in the symbol); fp16 changes the dtype the dequant packs into.
+    dict(head_size=64, kv_storage_dtype="fp8e4m3"),  # 111: fp8 at D64, K group pad
+    dict(dtype="fp16", kv_storage_dtype="fp8e4m3"),  # 112: fp8 dequantised to fp16
+    # Every fp8 row above takes the default block_m=256, so all of them deal the
+    # tile across 512 threads. The thread count is what sets the loader's
+    # per-thread chunk count, and at 512 the D64 tile is one chunk per thread,
+    # so the multi-chunk loop and its interaction with the packed-K column term
+    # were built by no config in either engine. These two are the 256-thread
+    # deal: D64 is 2 chunks per thread WITH the K group pad on, D128 is 4.
+    dict(
+        head_size=64, block_m=128, kv_storage_dtype="fp8e4m3"
+    ),  # 113: fp8 D64, 256 threads, multi-chunk packed K
+    dict(block_m=128, kv_storage_dtype="fp8e4m3"),  # 114: fp8 D128, 256 threads
     # ---- grid body: ALiBi ("auto" picks pre_qk_invariant on D64 or causal) ----
-    dict(causal=False, **_ALIBI),  # 111: auto pre_qk
-    dict(**_ALIBI),  # 112: auto pre_qk_invariant
-    dict(head_size=64, causal=False, **_ALIBI),  # 113: D64 auto pre_qk_invariant
-    dict(alibi_mode="post_qk", **_ALIBI),  # 114
-    dict(alibi_mode="pre_qk", **_ALIBI),  # 115
-    dict(use_sinks=True, emit_lse=True, **_ALIBI),  # 116: no LSE shift
-    dict(emit_lse=True, causal=False, **_ALIBI),  # 117: LSE shift
-    dict(emit_lse=True, right_bound=64, **_ALIBI),  # 118: LSE shift (lookahead)
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_ALIBI),  # 119: baked heads
+    dict(causal=False, **_ALIBI),  # 115: auto pre_qk
+    dict(**_ALIBI),  # 116: auto pre_qk_invariant
+    dict(head_size=64, causal=False, **_ALIBI),  # 117: D64 auto pre_qk_invariant
+    dict(alibi_mode="post_qk", **_ALIBI),  # 118
+    dict(alibi_mode="pre_qk", **_ALIBI),  # 119
+    dict(use_sinks=True, emit_lse=True, **_ALIBI),  # 120: no LSE shift
+    dict(emit_lse=True, causal=False, **_ALIBI),  # 121: LSE shift
+    dict(emit_lse=True, right_bound=64, **_ALIBI),  # 122: LSE shift (lookahead)
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_ALIBI),  # 123: baked heads
     dict(
         seqlen_q=300, seqlen_kv=500, ragged=True, causal=False, emit_lse=True, **_ALIBI
-    ),  # 120
-    dict(dtype="fp16", causal=False, alibi_mode="post_qk", **_ALIBI),  # 121
-    dict(seqlen_q=256, causal_bottom_right=True, **_ALIBI),  # 122: moving diagonal
-    dict(sliding_window=256, alibi_mode="pre_qk", **_ALIBI),  # 123
-    dict(kv_segments=2, causal=False, **_ALIBI),  # 124
-    dict(block_n=128, **_ALIBI),  # 125: four sub-block offsets
-    dict(kv_storage_dtype="fp8e4m3", **_ALIBI),  # 126
+    ),  # 124
+    dict(dtype="fp16", causal=False, alibi_mode="post_qk", **_ALIBI),  # 125
+    dict(seqlen_q=256, causal_bottom_right=True, **_ALIBI),  # 126: moving diagonal
+    dict(sliding_window=256, alibi_mode="pre_qk", **_ALIBI),  # 127
+    dict(kv_segments=2, causal=False, **_ALIBI),  # 128
+    dict(block_n=128, **_ALIBI),  # 129: four sub-block offsets
+    dict(kv_storage_dtype="fp8e4m3", **_ALIBI),  # 130
     # ---- persistent body: ALiBi ----
-    dict(**_PERSIST, **_ALIBI),  # 127: auto pre_qk_invariant, folded scale
-    dict(causal=False, **_PERSIST, **_ALIBI),  # 128: auto pre_qk
-    dict(alibi_mode="post_qk", **_PERSIST, **_ALIBI),  # 129
-    dict(alibi_mode="pre_qk", **_PERSIST, **_ALIBI),  # 130
+    dict(**_PERSIST, **_ALIBI),  # 131: auto pre_qk_invariant, folded scale
+    dict(causal=False, **_PERSIST, **_ALIBI),  # 132: auto pre_qk
+    dict(alibi_mode="post_qk", **_PERSIST, **_ALIBI),  # 133
+    dict(alibi_mode="pre_qk", **_PERSIST, **_ALIBI),  # 134
     dict(
         sliding_window=256, alibi_mode="pre_qk_invariant", **_PERSIST, **_ALIBI
-    ),  # 131: unfolded scale
-    dict(head_size=64, **_PERSIST, **_ALIBI),  # 132
-    dict(**_WIDE, **_ALIBI),  # 133
-    dict(alibi_mode="post_qk", **_WIDE, **_ALIBI),  # 134
-    dict(emit_lse=True, causal=False, **_PERSIST, **_ALIBI),  # 135: LSE recompute
-    dict(emit_lse=True, right_bound=64, **_PERSIST, **_ALIBI),  # 136
-    dict(use_sinks=True, emit_lse=True, **_PERSIST, **_ALIBI),  # 137: no LSE shift
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST, **_ALIBI),  # 138
+    ),  # 135: unfolded scale
+    dict(head_size=64, **_PERSIST, **_ALIBI),  # 136
+    dict(**_WIDE, **_ALIBI),  # 137
+    dict(alibi_mode="post_qk", **_WIDE, **_ALIBI),  # 138
+    dict(emit_lse=True, causal=False, **_PERSIST, **_ALIBI),  # 139: LSE recompute
+    dict(emit_lse=True, right_bound=64, **_PERSIST, **_ALIBI),  # 140
+    dict(use_sinks=True, emit_lse=True, **_PERSIST, **_ALIBI),  # 141: no LSE shift
+    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST, **_ALIBI),  # 142
     dict(
         seqlen_q=300,
         seqlen_kv=500,
@@ -241,10 +256,10 @@ _CONFIGS = (
         emit_lse=True,
         **_PERSIST,
         **_ALIBI,
-    ),  # 139
+    ),  # 143
     dict(
         sliding_window=256, alibi_mode="post_qk", **_PERSIST, **_ALIBI
-    ),  # 140: unfolded post_qk
+    ),  # 144: unfolded post_qk
 )
 
 

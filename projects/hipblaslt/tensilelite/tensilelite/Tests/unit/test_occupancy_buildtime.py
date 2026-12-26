@@ -327,22 +327,24 @@ class TestComputeOccupancyMultiplierParity:
 
 class TestArchCapsForKernelSafeFallback:
     """Fix #4: _arch_caps_for_kernel must not silently emit garbage caps for
-    unsupported ISAs; it must return None instead."""
+    unsupported ISAs; it must return None instead. The supported set is now gated by
+    the rocisa archCap HasWave64CUOccupancyModel (True on gfx9 + gfx1250) rather than a
+    hand-maintained ISA whitelist."""
 
     def _caps(self, isa):
         k = {"ISA": list(isa)}
         return _arch_caps_for_kernel(k)
 
     def test_gfx1100_returns_none(self):
-        """gfx1100 (wave32, gfx11) is not explicitly supported → None."""
+        """gfx1100 (wave32 gfx11): HasWave64CUOccupancyModel=0 → None."""
         assert self._caps((11, 0, 0)) is None, "gfx1100 must return None"
 
     def test_gfx1201_returns_none(self):
-        """gfx12 non-gfx1250 is not explicitly supported → None."""
+        """gfx12 non-gfx1250 (wave32): HasWave64CUOccupancyModel=0 → None."""
         assert self._caps((12, 0, 1)) is None, "gfx1201 must return None"
 
     def test_gfx1030_returns_none(self):
-        """gfx1030 (wave32, gfx10) is not explicitly supported → None."""
+        """gfx1030 (wave32 gfx10): HasWave64CUOccupancyModel=0 → None."""
         assert self._caps((10, 3, 0)) is None, "gfx1030 must return None"
 
     def test_gfx1250_caps(self):
@@ -379,10 +381,12 @@ class TestArchCapsForKernelSafeFallback:
 # ── Drift guard: extended _arch_caps_for_kernel table vs rocisa values ────────
 
 class TestArchCapsAgreementExtended:
-    """Drift guard for the extended _arch_caps_for_kernel table (includes gfx1250).
+    """Pin the values _arch_caps_for_kernel derives from rocisa (includes gfx1250).
 
-    Must be kept in sync with rocisa/hardware_caps.hpp initArchCaps /
-    initRegisterCaps when new ISAs are added.
+    _arch_caps_for_kernel is now single-sourced from rocisa.archCapsForIsa /
+    rocisa.regCapsForIsa (initArchCaps / initRegisterCaps), so these values track
+    hardware_caps.hpp automatically; this guards against an unintended change to the
+    derivation or the underlying constants.
     """
 
     _EXPECTED = [
@@ -448,6 +452,13 @@ def _make_max_vgpr_writer(arch_acc_unified=True, vgpr_size=256, agpr_size=256, s
             # Mirrors the real cap: gfx11 (the non-unified-AccVgpr case here)
             # allocates LDS in 1024-byte granules, CDNA in 256-byte ones.
             "LdsGranularity": 256 if arch_acc_unified else 1024,
+            # Occupancy-model caps (cat4 ①/④): getOccupancy / getVgprOccupancy read these
+            # instead of the ISA version. The unified case stands in for gfx942, the
+            # non-unified case for gfx11 — gfx11 shares a 2x LDS pool across the WGP, and
+            # neither stand-in uses the legacy / wave64-divisor occupancy model.
+            "SharesLdsPoolAcrossWGP": 0 if arch_acc_unified else 1,
+            "UsesLegacyOccupancyModel": 0,
+            "UsesWave64OccupancyDivisor": 0,
         },
         regCaps={"MaxVgpr": 256, "PhysicalMaxVgpr": 512, "PhysicalMaxSgpr": 800},
         # Same rule as KernelWriter: ArchAccUnifiedRegs or wave32. The gfx11
@@ -495,3 +506,43 @@ class TestUpdateOccupancyFromMaxVgprO1Path:
         assert mkb.set_gprs_called
         assert mkb.set_gprs_kwargs["totalVgprs"] == 10
         assert mkb.set_gprs_kwargs["totalAgprs"] == 256
+
+
+# ── Defensive fallbacks: "cannot compute → None" paths ───────────────────────
+
+class TestOccupancyDefensiveFallbacks:
+    """Cover the two defensive `except Exception: return None` branches so an
+    unsupported platform or a malformed cap can never emit a wrong CUOccupancy.
+
+    These are the only arch-neutral failure exits and are GPU-free: one for when
+    rocisa cannot derive caps for the ISA at all (_arch_caps_for_kernel), and one
+    for when the resource formula itself raises (compute_occupancy_from_asm_source).
+    """
+
+    def test_arch_caps_returns_none_when_rocisa_raises(self, monkeypatch):
+        """rocisa.archCapsForIsa raising (e.g. gfx0) → _arch_caps_for_kernel is None."""
+        import tensilelite.OccupancyMeasure as om
+
+        def _boom(_isa):
+            raise RuntimeError("rocisa cannot compute caps for this platform")
+
+        monkeypatch.setattr(om.rocisa, "archCapsForIsa", _boom)
+        assert om._arch_caps_for_kernel({"ISA": [9, 5, 0]}) is None
+
+    def test_asm_source_returns_none_when_formula_raises(self):
+        """A malformed arch_caps makes compute_occupancy_from_resources raise;
+        compute_occupancy_from_asm_source must swallow it and return None."""
+        asm = (
+            ".amdhsa_kernel dummy\n"
+            "  .amdhsa_next_free_vgpr 256\n"
+            "  .amdhsa_next_free_sgpr 64\n"
+            "  .amdhsa_group_segment_fixed_size 65536\n"
+            ".end_amdhsa_kernel\n"
+        )
+        # physical_vgpr=None forces a TypeError inside the formula (None // int),
+        # exercising the defensive fallback rather than any ISA-specific path.
+        bad_caps = (None, 800, 65536, 8)
+        result = compute_occupancy_from_asm_source(
+            {"ISA": [9, 5, 0], "NumThreads": 256}, asm, arch_caps=bad_caps
+        )
+        assert result is None

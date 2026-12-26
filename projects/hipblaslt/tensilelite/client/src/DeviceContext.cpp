@@ -29,7 +29,7 @@ namespace TensileLite
             //   +256  counter1  W * tokenTiles * u32  counter1[dst_rank*tokenTiles + j]
             //
             // Twinned with FUSED_A2A_CURSOR_BYTES / FUSED_A2A_COUNTER*_OFFSET in
-            // tensilelite/Components/Signature.py.
+            // tensilelite/Components/FusedA2ALayout.py.
             constexpr size_t kCursorsPerQueue = 2;
             constexpr size_t kCursorBytes     = fusedA2AAlignLine(
                 (size_t)FUSED_A2A_MAX_RANKS * kCursorsPerQueue * sizeof(uint64_t));
@@ -46,8 +46,9 @@ namespace TensileLite
             //   ...   tally     (tokenBlocks+1) * u32          block tallies, grid tally
             //   ...   counter   batches * u32                  counter[iB]
             //
-            // Twinned with FUSED_A2A_A2AGEMM_FLAG_OFFSET in tensilelite/Components/Signature.py
-            // and a2aFlagBlockBytes / a2aTallyBytes / a2aBatchSpan in KernelWriterAssembly.py.
+            // Twinned with FUSED_A2A_A2AGEMM_FLAG_OFFSET in
+            // tensilelite/Components/FusedA2ALayout.py and a2aFlagBlockBytes / a2aTallyBytes /
+            // a2aBatchSpan in KernelWriterAssembly.py.
             constexpr size_t kA2AGemmFlagOffset = kCursorBytes;
 
             size_t a2aGemmCounterBytes(ContractionProblemGemm const& gemm,

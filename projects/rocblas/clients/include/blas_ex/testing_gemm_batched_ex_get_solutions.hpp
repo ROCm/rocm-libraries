@@ -55,6 +55,66 @@ void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
     bool invalid_size = M < 0 || N < 0 || K < 0 || lda < A_row || ldb < B_row || ldc < M || ldd < M
                         || batch_count < 0;
 
+    if(!invalid_size && (!M || !N || !batch_count))
+    {
+        EXPECT_ROCBLAS_STATUS(rocblas_gemm_batched_ex_get_solutions(handle,
+                                                                    transA,
+                                                                    transB,
+                                                                    M,
+                                                                    N,
+                                                                    K,
+                                                                    &h_alpha_Tc,
+                                                                    nullptr,
+                                                                    arg.a_type,
+                                                                    lda,
+                                                                    nullptr,
+                                                                    arg.b_type,
+                                                                    ldb,
+                                                                    &h_beta_Tc,
+                                                                    nullptr,
+                                                                    arg.c_type,
+                                                                    ldc,
+                                                                    nullptr,
+                                                                    arg.d_type,
+                                                                    ldd,
+                                                                    batch_count,
+                                                                    arg.compute_type,
+                                                                    algo,
+                                                                    rocblas_gemm_flags_none,
+                                                                    nullptr,
+                                                                    nullptr),
+                              rocblas_status_invalid_pointer);
+        rocblas_int size = -1;
+        CHECK_ROCBLAS_ERROR(rocblas_gemm_batched_ex_get_solutions(handle,
+                                                                  transA,
+                                                                  transB,
+                                                                  M,
+                                                                  N,
+                                                                  K,
+                                                                  &h_alpha_Tc,
+                                                                  nullptr,
+                                                                  arg.a_type,
+                                                                  lda,
+                                                                  nullptr,
+                                                                  arg.b_type,
+                                                                  ldb,
+                                                                  &h_beta_Tc,
+                                                                  nullptr,
+                                                                  arg.c_type,
+                                                                  ldc,
+                                                                  nullptr,
+                                                                  arg.d_type,
+                                                                  ldd,
+                                                                  batch_count,
+                                                                  arg.compute_type,
+                                                                  algo,
+                                                                  rocblas_gemm_flags_none,
+                                                                  nullptr,
+                                                                  &size));
+        EXPECT_EQ(size, 0);
+        return;
+    }
+
     if(invalid_size || !M || !N || !batch_count)
     {
         EXPECT_ROCBLAS_STATUS(rocblas_gemm_batched_ex(handle,

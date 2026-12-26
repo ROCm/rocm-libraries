@@ -123,11 +123,11 @@ def free_position(ctx, t: int) -> int:
     business (`tile_row`); the position itself is not, which is why `wave_region_span`,
     `localReadDo` and this module can all ask for it and get one answer.
 
-    _WaveTileContiguousA gives the wave its own run of instruction rows rather than a share of
-    each wave-group's, which moves only the GROUP JUMP: the within-group step stays 1, so this
+    A contiguous operand gives the wave its own run of instruction rows or columns instead of
+    a share of each wave-group, which moves only the GROUP JUMP: the within-group step stays 1, so this
     is the same expression with `matrixInstT * vw` for the row shape.  That is `localReadDo`'s
     contiguous arm (`vCols = vIdx*matrixInstT*vw`, `offset_val = (eIdx + vCols)*tileStride`) and
-    `localReadMX`'s (`mStep = MatrixInstM*vw`) stated once -- both take that arm BEFORE the
+    `localReadMX`'s (`mStep = matrixDim*vw`) stated once -- both take that arm BEFORE the
     segment-interleave ones, which is why the caller zeroes the seg terms alongside.
     """
     vw = max(1, ctx.vectorWidth)
@@ -241,7 +241,7 @@ def seg_interleave_row_shape(kernel, tc: str, tile01: int, groupShape: int) -> i
     The interleave rides the segment jump on the wave stride, so a wave's tiles land on different
     rows than ``groupShape``, which decides whether its share crosses a TDMSplit region.
     """
-    if kernel.get("LDSSegmentInterleave") != 1:
+    if kernel.get("LDSSegmentInterleave") not in (1, 2):
         return 0
     off = kernel.get("LDSSegInterleaveOffsets") or {}
     vw = int(kernel.get("VectorWidth%s" % tc) or 0)

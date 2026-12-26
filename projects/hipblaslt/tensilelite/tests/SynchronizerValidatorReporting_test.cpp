@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "DeviceContext.hpp"
+#include "DeviceTestUtils.hpp"
 #include "MetaRunListener.hpp"
 #include "ResultReporter.hpp"
 #include "SynchronizerValidator.hpp"
@@ -1115,12 +1116,6 @@ TEST(SynchronizerValidatorSolutionLoop, FfmEmulatorReducesOnTheHost)
 
 namespace
 {
-    bool haveDevice()
-    {
-        int count = 0;
-        return hipGetDeviceCount(&count) == hipSuccess && count > 0;
-    }
-
     // The client's validator with its real device transfers and reduction.
     class DeviceValidator : public SynchronizerValidator
     {
@@ -1164,8 +1159,7 @@ namespace
 // with residue in any word and in any bit.
 TEST(SynchronizerValidatorDevice, ReductionFindsResidueAnywhere)
 {
-    if(!haveDevice())
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     DeviceValidator validator(enabledArgs());
     auto            reduce = [&](DeviceWords const& words) {
@@ -1212,8 +1206,7 @@ TEST(SynchronizerValidatorDevice, ReductionFindsResidueAnywhere)
 // clean afterwards.
 TEST(SynchronizerValidatorDevice, GpuAndHostChecksGiveTheSameDiagnostic)
 {
-    if(!haveDevice())
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     size_t const                        ints = 409600;
     TensileLite::ContractionProblemGemm problem;

@@ -33,7 +33,11 @@ import numpy as np
 from rocke.core.storage import element_bytes
 from rocke.numeric import storage
 from rocke.numeric.compare import Tolerance, assert_within_tolerance
-from rocke.numeric.fp8 import fp8e4m3_decode_table
+from rocke.numeric.fp8 import (
+    fp8e4m3_decode_table,
+    fp8e4m3fnuz_decode_table,
+    fp8e4m3fnuz_round,
+)
 from rocke.numeric.sdpa_reference import sdpa_reference
 from rocke.runtime.device_array import (
     ArrayInfo,
@@ -46,8 +50,13 @@ from rocke.runtime.device_array import (
 from ._dense_paged_stand_ins import pinned
 from ._reference_threads import run_reference_pieces
 
-#: The largest finite OCP e4m3 magnitude.
+#: The largest finite magnitude of each e4m3 encoding: 240 FNUZ, 448 OCP.
+#: FNUZ carries an exponent bias one higher, so code for code its grid is
+#: OCP's halved. The maxima do NOT follow from that (448/2 is 224): FNUZ
+#: reaches 240 because it spends code 0x7f on a number, where OCP spends it
+#: on NaN and so tops out one step lower at 0x7e.
 _FP8E4M3_MAX = float(np.nanmax(fp8e4m3_decode_table()))
+_FP8E4M3FNUZ_MAX = float(np.nanmax(fp8e4m3fnuz_decode_table()))
 
 #: The dispatch spec id of each arch's default-grid dense kernel.
 DENSE_GRID_SPEC_ID = {"gfx942": "gfx942_dense", "gfx950": "gfx950_dense_grid"}
@@ -344,20 +353,34 @@ class Alias:
         return np.asarray(self._values, dtype=storage.host_dtype(self.dtype))
 
 
-def fp8_kv(kv_values, dtype: str):
-    """Per-tensor OCP e4m3 quantization of K or V, as the fp8 dense kernels read it.
+def fp8_kv(kv_values, dtype: str, *, encoding: str = "ocp"):
+    """Per-tensor e4m3 quantization of K or V, as the fp8 dense kernels read it.
 
     Returns ``(codes, scale, dequantized)``: the e4m3 device array, the f32 scale
     the kernel multiplies each code by, and the dequantized values rounded to the
     compute ``dtype`` -- the K/V the kernel attends over, so a reference on them
     isolates kernel error from quantization loss.
+
+    ``encoding`` picks the grid the bytes are quantized on: ``"ocp"`` (e4m3fn,
+    what gfx950 decodes) or ``"fnuz"`` (e4m3fnuz, what the gfx9_mfma family
+    decodes). Quantizing on the wrong grid is not an error any kernel can
+    detect, so it is the caller's job to match the target. Both come back as a
+    ``"fp8e4m3"`` device array either way: rocKE's dtype vocabulary names the
+    8-bit storage, not the exponent bias, and the target supplies the bias.
     """
+    if encoding not in ("ocp", "fnuz"):
+        raise ValueError(f"fp8_kv failed - encoding={encoding!r}, expected ocp or fnuz")
     fp32 = np.asarray(kv_values, dtype=np.float32)
-    scale = np.float32(max(float(np.abs(fp32).max()), 1e-8)) / np.float32(_FP8E4M3_MAX)
-    codes = storage.encode(
-        np.clip(fp32 / scale, -_FP8E4M3_MAX, _FP8E4M3_MAX), "fp8e4m3"
-    )
-    dequantized = storage.round_to(storage.decode(codes, "fp8e4m3") * scale, dtype)
+    fp8_max = _FP8E4M3FNUZ_MAX if encoding == "fnuz" else _FP8E4M3_MAX
+    scale = np.float32(max(float(np.abs(fp32).max()), 1e-8)) / np.float32(fp8_max)
+    clipped = np.clip(fp32 / scale, -fp8_max, fp8_max)
+    if encoding == "fnuz":
+        codes = fp8e4m3fnuz_round(clipped)
+        decoded = fp8e4m3fnuz_decode_table()[codes]
+    else:
+        codes = storage.encode(clipped, "fp8e4m3")
+        decoded = storage.decode(codes, "fp8e4m3")
+    dequantized = storage.round_to(decoded * scale, dtype)
     return DeviceArray(codes, "fp8e4m3"), float(scale), dequantized
 
 

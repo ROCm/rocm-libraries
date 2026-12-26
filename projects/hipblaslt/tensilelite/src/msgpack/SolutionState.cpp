@@ -357,7 +357,6 @@ namespace TensileLite
         {
             char const* name;
             bool        isGradient;
-            int         extraArgs;
             // Half, Single, Double, BFloat16, Int8, Int16, Int32.
             std::array<bool, 7> can;
             bool                tensile;
@@ -365,22 +364,22 @@ namespace TensileLite
         };
 
         constexpr ActivationEntry Activations[] = {
-            {"none", false, 0, {true, true, true, true, true, true, true}, true, true},
-            {"abs", false, 0, {true, true, true, true, false, false, true}, true, false},
-            {"clippedrelu", false, 2, {true, true, true, false, false, false, true}, true, false},
-            {"gelu", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"leakyrelu", false, 1, {true, true, true, false, false, false, true}, true, false},
-            {"relu", false, 0, {true, true, true, false, false, false, true}, true, true},
-            {"sigmoid", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"tanh", false, 2, {true, true, false, false, false, false, false}, true, false},
-            {"dgelu", true, 0, {false, true, false, false, false, false, false}, true, true},
-            {"drelu", true, 0, {false, true, false, false, false, false, false}, true, true},
-            {"geluscaling", false, 1, {true, true, false, false, false, false, false}, true, false},
-            {"silu", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"swish", false, 1, {true, true, false, false, false, false, false}, true, false},
-            {"clamp", false, 2, {true, true, true, false, false, false, true}, true, true},
-            {"hipblaslt_all", false, 0, {}, false, true},
-            {"all", false, 0, {}, true, true},
+            {"none", false, {true, true, true, true, true, true, true}, true, true},
+            {"abs", false, {true, true, true, true, false, false, true}, true, false},
+            {"clippedrelu", false, {true, true, true, false, false, false, true}, true, false},
+            {"gelu", false, {true, true, false, false, false, false, false}, true, true},
+            {"leakyrelu", false, {true, true, true, false, false, false, true}, true, false},
+            {"relu", false, {true, true, true, false, false, false, true}, true, true},
+            {"sigmoid", false, {true, true, false, false, false, false, false}, true, true},
+            {"tanh", false, {true, true, false, false, false, false, false}, true, false},
+            {"dgelu", true, {false, true, false, false, false, false, false}, true, true},
+            {"drelu", true, {false, true, false, false, false, false, false}, true, true},
+            {"geluscaling", false, {true, true, false, false, false, false, false}, true, false},
+            {"silu", false, {true, true, false, false, false, false, false}, true, true},
+            {"swish", false, {true, true, false, false, false, false, false}, true, false},
+            {"clamp", false, {true, true, true, false, false, false, true}, true, true},
+            {"hipblaslt_all", false, {}, false, true},
+            {"all", false, {}, true, true},
         };
 
         // ActivationType.lookupVeri.
@@ -408,21 +407,6 @@ namespace TensileLite
         bool isAllActivations(std::string const& name)
         {
             return name == "all" || name == "hipblaslt_all";
-        }
-
-        // ActivationType.getAdditionalArgNum() for Export.NORMAL.
-        int additionalArgNum(std::string const& name)
-        {
-            if(isAllActivations(name))
-            {
-                int rv = 0;
-                for(auto const& entry : Activations)
-                    if(!entry.isGradient)
-                        rv = std::max(rv, entry.extraArgs);
-                return rv;
-            }
-            auto const* entry = findActivation(name);
-            return entry ? entry->extraArgs : 0;
         }
 
         bool typeAvailable(ActivationEntry const& entry, rocisa::DataType type)
@@ -616,7 +600,7 @@ namespace TensileLite
             ExecutionPolicy policy;
             try
             {
-                policy.strategy = parseTileProcessingStrategy(selectors.strategy);
+                policy.strategy = enumFromString<TileProcessingStrategy>(selectors.strategy);
             }
             catch(std::runtime_error const&)
             {
@@ -1067,7 +1051,7 @@ namespace TensileLite
 
             rv.activation = d.has("ActivationType") ? activationName(d["ActivationType"]) : "none";
             record.activationType            = activationType(rv.activation);
-            record.activationArgLength       = additionalArgNum(rv.activation);
+            record.activationArgLength       = getAdditionalArgNum(record.activationType);
             record.activationComputeDataType = d.dataType("ActivationComputeDataType");
             record.activationNoGuard         = d.truthy("ActivationNoGuard", false);
             record.sparse                    = d.integer("Sparse", 0);
