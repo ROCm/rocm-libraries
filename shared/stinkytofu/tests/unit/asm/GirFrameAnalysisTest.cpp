@@ -691,7 +691,10 @@ TEST(GirFrameAnalysisTest, UnwaitedRawRemovalReclosesWarCut) {
     context.setGemmTileConfig(function.getGemmTileConfig());
     AnalysisManager analyses;
     registerAllAnalyses(analyses);
+    const size_t before = waitcnt::girPlannerWork().spanQueries;
     createGirFencePlacementPass()->run(function, context, analyses);
+    // Placing the fences asks four times how many issues two different spans hold.
+    EXPECT_EQ(waitcnt::girPlannerWork().spanQueries - before, 2u);
     insertGirFrameWaits(function, context, analyses);
 
     const auto stampsIn = [](BasicBlock* block) {

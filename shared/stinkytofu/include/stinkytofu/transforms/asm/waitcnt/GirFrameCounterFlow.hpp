@@ -63,6 +63,7 @@ void removeObservedDsWaitsRedundantWithPlan(Function& function, const WaitInsert
 /// it: tests read it, because work done twice changes compile time and nothing else.
 struct GirPlannerWork {
     size_t simulations = 0;  ///< Whole-function evaluations of a set of wait decisions.
+    size_t spanQueries = 0;  ///< Calls of `girFrameIssuesAcrossSpan`.
 };
 STINKYTOFU_EXPORT GirPlannerWork& girPlannerWork();
 

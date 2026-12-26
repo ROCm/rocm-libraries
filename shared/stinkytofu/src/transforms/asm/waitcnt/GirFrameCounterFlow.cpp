@@ -1025,6 +1025,7 @@ GirPlannerWork& girPlannerWork() {
 int girFrameIssuesAcrossSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                              const GirFrameNode& producerNode, size_t producerIndex, int span,
                              const GirFrameNode& anchorNode, size_t anchorIndex) {
+    ++girPlannerWork().spanQueries;
     StinkyInstruction* anchor = instructionAt(anchorNode.block, anchorIndex);
     if (!anchor) return -1;
     // No planned decisions yet -- a fence is placed before any wait is filled in, so the only
