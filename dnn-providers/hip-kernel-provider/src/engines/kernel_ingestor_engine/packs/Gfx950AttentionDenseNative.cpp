@@ -34,11 +34,12 @@
  * (AttentionDenseNative.cpp); what is gfx950's own is bound here: the block_m {128, 256}
  * tiles with their LDS budget, no sliding window, and the launch contracts: the strided one
  * (22 arguments, 26 for a kernel built with an additive bias) the catalog dispatches through,
- * and the legacy v1 (8-argument), v2 (10-argument) and v3 (14-argument, with a bias) ones
- * older plans restore through. A kernel built with an additive bias (the use_additive_bias
- * KMD field) adds the bias pointer and its strides before the twelve; its body addresses
- * packed Q/K/V/O and ignores the strides. No head count is compared: the kernel reads both
- * as kernargs taken from the graph.
+ * the two dropout contracts beside it (a dropout kernel's form's block before the twelve), and
+ * the legacy v1 (8-argument), v2 (10-argument) and v3 (14-argument, with a bias) ones older
+ * plans restore through. A kernel built with an additive bias (the use_additive_bias KMD
+ * field) adds the bias pointer and its strides before the twelve; its body addresses packed
+ * Q/K/V/O and ignores the strides. No head count is compared: the kernel reads both as
+ * kernargs taken from the graph.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -152,6 +153,13 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // asks for one. Bound anyway, so a variant built with a window is never matched.
     arch.tokens.slidingWindow = "gfx950_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx950_attention_dense.scale_bits";
+    arch.tokens.dropout.form = "gfx950_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx950_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx950_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx950_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx950_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx950_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx950_attention_dense.dropout.dump.uid";
     arch.tokens.bias = "gfx950_attention_dense.bias";
     arch.tokens.biasUid = "gfx950_attention_dense.bias.uid";
     arch.tokens.biasStrideBatch = "gfx950_attention_dense.bias.stride_batch";
@@ -171,6 +179,15 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     // A bias kernel takes the strided arguments and the bias's before the strides, so its
     // plans are saved under their own name; the current handler serves both.
     arch.setContracts(GFX950_ATTENTION_DENSE_CONTRACTS);
+    // A dropout kernel takes the current contract's arguments with its form's block before the
+    // strides, so its plans are saved under a contract of their own; the current handler serves
+    // them too.
+    arch.dropoutContract = {GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                            arch.currentContract.abi,
+                            attention_dropout::DropoutForm::PHILOX};
+    arch.dropoutMaskContract = {GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1,
+                                arch.currentContract.abi,
+                                attention_dropout::DropoutForm::MASK};
     return arch;
 }
 

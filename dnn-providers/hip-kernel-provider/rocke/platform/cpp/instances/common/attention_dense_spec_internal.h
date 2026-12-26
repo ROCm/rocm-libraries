@@ -50,8 +50,17 @@ struct abi_t
     bool varlen_ptrs; /* cu_seqlens_q / cu_seqlens_kv follow the sinks */
     bool emit_lse;
     int kv_segments;
+    bool dropout;
+    bool dropout_mask;
     bool use_additive_bias;
 };
+/* refuse_dropout_with_inference_forms of kernels/common/_attention_dropout.py. */
+bool check_dropout_forms(bool dropout,
+                         bool dropout_mask,
+                         int kv_segments,
+                         const char* kv_storage_dtype,
+                         char* reason,
+                         size_t cap);
 /* The shape scalars only (empty unless runtime_shape). */
 rocke_status_t abi_runtime_param_fields(const abi_t& abi, rocke_attention_dense_fields_t* out);
 /* The shape scalars and fast-division pairs, in signature order. */

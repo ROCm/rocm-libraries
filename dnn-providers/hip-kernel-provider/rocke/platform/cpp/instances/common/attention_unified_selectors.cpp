@@ -231,11 +231,13 @@ static bool d256_gfx950_fast(const rocke_unified_attention_problem_t* p, const c
 
 /* Python: _gfx942_4warp_eligible(problem) -- the clauses shared by the gfx942
  * 4-warp GQA cohorts. Caches > 2 GiB need the i64 path, and an LSE request
- * needs the default builder's LSE store; both fall back to it. */
+ * needs the default builder's LSE store, and dropout follows it; all fall back
+ * to the default builder. */
 static bool gfx942_4warp_eligible(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     return arch_is(arch, "gfx942") && !p->use_fp8 && p->softcap == 0 && !p->use_sinks
-           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_i64_kv_addr(p) && !p->emit_lse;
+           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_i64_kv_addr(p) && !p->emit_lse
+           && !p->dropout && !p->dropout_mask;
 }
 
 /* Python: _d256_gfx942_fast(problem). */
@@ -1238,6 +1240,8 @@ static rocke_attention_tiled_2d_spec_t
     s.use_alibi = p->use_alibi;
     s.use_qq_bias = p->use_qq_bias;
     s.use_additive_bias = p->use_additive_bias; /* gfx950 only, like the Python tail */
+    s.dropout = p->dropout;
+    s.dropout_mask = p->dropout_mask;
     s.num_seqs = p->num_seqs;
     return s;
 }

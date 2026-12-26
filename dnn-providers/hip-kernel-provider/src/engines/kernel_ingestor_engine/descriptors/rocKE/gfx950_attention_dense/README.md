@@ -74,13 +74,15 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   knobs, so the restore cannot ask which body its code object is.
 - Not covered: an `attn_mask` over Q, K, V or O that are not packed BSHD (BHSD, a
   batch slice, a fused QKV buffer), declined as above.
+- Dropout (`dropout`, `dropout_mask`): the 14 kernels live in the satellite bundle
+  `../gfx950_attention_dense_dropout/` (same engine and KMD, KDP of its own).
 
 ## Files
 
 | File | In | Notes |
 |---|---|---|
 | `artifacts/gfx950_attention_dense.kdp.json` | DVC | 92 KB, the 60 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx950_attention_dense.kmd.json` | git | variant fields |
+| `gfx950_attention_dense.kmd.json` | git | variant fields (`dropout`, `dropout_mask`: the satellite's) |
 | `gfx950_attention_dense.udd.json` | git | dispatch symbol |
 | `gfx950_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n` |
 | `gfx950_attention_dense.uhd.json` | git | native selector |

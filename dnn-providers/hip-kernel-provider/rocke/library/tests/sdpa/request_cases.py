@@ -107,6 +107,198 @@ def _scalar(dtype: str = "fp32") -> SdpaTensor:
     return packed((1,), dtype)
 
 
+def seeded_dropout(
+    p: float | None = 0.1,
+    *,
+    by_value: bool = False,
+    seed: str = "int64",
+    offset: str = "int64",
+) -> SdpaDropout:
+    """Dropout in the form the kernels take: probability, seed and offset."""
+    return SdpaDropout(
+        p,
+        seed=replace(_scalar(seed), by_value=by_value),
+        offset=replace(_scalar(offset), by_value=by_value),
+    )
+
+
+def explicit_dropout(
+    dims: tuple[int, ...] = (2, 4, 8, 8), *, by_value: bool = True
+) -> SdpaDropout:
+    """hipDNN's explicit form: a FLOAT mask of ``dims`` (``[B|1, H_q|1, Sq,
+    Skv]``) and a one-element FLOAT scale, by value or in device memory."""
+    return SdpaDropout(
+        None, mask=packed(dims), scale=replace(_scalar(), by_value=by_value)
+    )
+
+
+# Batch and head extents of the explicit mask (1 broadcasts that dim) paired
+# with the scale form: the two are independent launch inputs, so each form
+# meets a different shape instead of the full cross.
+MASK_BH_FORMS = {
+    "full-device": ((2, 4), False),
+    "both_broadcast-by_value": ((1, 1), True),
+    "batch_broadcast-device": ((1, 4), False),
+    "head_broadcast-by_value": ((2, 1), True),
+}
+
+
+def dropout_mask_refusals(req) -> dict:
+    """Explicit-mask dropout groups the SDPA gates decline for ``req``, with
+    the feature their reason starts with and a fragment of it;
+    ``explicit_dropout`` at ``req``'s ``[B, H_q, Sq, Skv]`` is served."""
+    dims = (req.batch, req.h_q, req.s_q, req.s_kv)
+    b, h, s_q, s_kv = dims
+    served = explicit_dropout(dims)
+    seeded = seeded_dropout()
+    return {
+        "scale_without_mask": (
+            replace(seeded, scale=_scalar()),
+            "dropout_scale",
+            "only with a dropout mask",
+        ),
+        "with_probability": (
+            replace(served, probability=0.1),
+            "dropout_mask",
+            "two dropout forms",
+        ),
+        "with_seed_and_offset": (
+            replace(served, seed=seeded.seed, offset=seeded.offset),
+            "dropout_mask",
+            "two dropout forms",
+        ),
+        "with_rng_dump": (
+            replace(served, rng_dump=packed(dims)),
+            "dropout_mask",
+            "no rng_dump to write",
+        ),
+        "uint8": (
+            replace(served, mask=packed(dims, "uint8")),
+            "dropout_mask",
+            "read a fp32 mask, got uint8",
+        ),
+        "short_keys": (
+            replace(served, mask=packed((b, h, s_q, s_kv - 1))),
+            "dropout_mask",
+            "dims [B|1, H_q|1, Sq, Skv]",
+        ),
+        "kv_heads": (
+            replace(served, mask=packed((b, h + 1, s_q, s_kv))),
+            "dropout_mask",
+            "dims [B|1, H_q|1, Sq, Skv]",
+        ),
+        "rank_two": (
+            replace(served, mask=packed((s_q, s_kv))),
+            "dropout_mask",
+            "dims [B|1, H_q|1, Sq, Skv]",
+        ),
+        "key_stride": (
+            replace(
+                served,
+                mask=SdpaTensor("fp32", dims, (h * s_q * s_kv, s_q * s_kv, 1, s_q)),
+            ),
+            "dropout_mask",
+            "key stride 1",
+        ),
+        "unaligned": (
+            replace(served, mask=replace(packed(dims), alignment=2)),
+            "dropout_mask",
+            "4-byte aligned",
+        ),
+        "scale_missing": (
+            replace(served, scale=None),
+            "dropout_scale",
+            "it is missing",
+        ),
+        "scale_fp16": (
+            replace(served, scale=replace(_scalar("fp16"), by_value=True)),
+            "dropout_scale",
+            "one fp32 element",
+        ),
+        "scale_two_elements": (
+            replace(served, scale=packed((2,))),
+            "dropout_scale",
+            "one fp32 element",
+        ),
+        "scale_unaligned": (
+            replace(served, scale=replace(_scalar(), alignment=2)),
+            "dropout_scale",
+            "4-byte aligned",
+        ),
+    }
+
+
+# Dropout groups in the served form's shape that the SDPA gates decline on a
+# value, with a fragment of the "dropout: ..." reason.
+DROPOUT_VALUE_REFUSALS = {
+    "probability_one": (seeded_dropout(1.0), "probability in [0, 1)"),
+    "probability_negative": (seeded_dropout(-0.1), "probability in [0, 1)"),
+    "probability_nan": (seeded_dropout(float("nan")), "probability in [0, 1)"),
+    "probability_unset": (seeded_dropout(None), "without a dropout probability"),
+    "seed_missing": (
+        SdpaDropout(0.1, offset=_scalar("int64")),
+        "the seed is missing",
+    ),
+    "offset_missing": (
+        SdpaDropout(0.1, seed=_scalar("int64")),
+        "the offset is missing",
+    ),
+    "seed_float": (
+        SdpaDropout(0.1, seed=_scalar(), offset=_scalar("int64")),
+        "seed must be one INT64 or INT32 element",
+    ),
+    "offset_two_elements": (
+        SdpaDropout(0.1, seed=_scalar("int64"), offset=packed((2,), "int64")),
+        "offset must be one INT64 or INT32 element",
+    ),
+    "seed_device_misaligned": (
+        SdpaDropout(
+            0.1,
+            seed=replace(_scalar("int64"), alignment=4),
+            offset=_scalar("int64"),
+        ),
+        "the device seed is 4-byte aligned",
+    ),
+    "seed_device_int32": (
+        seeded_dropout(seed="int32"),
+        "a device INT32 seed is not supported",
+    ),
+}
+
+
+def dropout_dump_refusals(req) -> dict:
+    """Seeded dropout groups with an rng_dump the SDPA gates decline for
+    ``req``, with a fragment of the "dropout: ..." reason; ``rng_dump`` of
+    ``seeded_dropout`` at ``req``'s ``[B, H_q, Sq, Skv]`` is served."""
+    dims = (req.batch, req.h_q, req.s_q, req.s_kv)
+    b, h, s_q, s_kv = dims
+    padded_rows = SdpaTensor(
+        "fp32", dims, (h * s_q * (s_kv + 1), s_q * (s_kv + 1), s_kv + 1, 1)
+    )
+    return {
+        "probability_zero": (
+            replace(seeded_dropout(0.0), rng_dump=packed(dims)),
+            "dumps no mask at probability 0",
+        ),
+        "fp16": (
+            replace(seeded_dropout(), rng_dump=packed(dims, "fp16")),
+            "rng_dump must be FLOAT",
+        ),
+        "short_keys": (
+            replace(seeded_dropout(), rng_dump=packed((b, h, s_q, s_kv - 1))),
+            "rng_dump must be FLOAT",
+        ),
+        "padded_rows": (
+            replace(seeded_dropout(), rng_dump=padded_rows),
+            "writes a contiguous rng_dump",
+        ),
+        "unaligned": (
+            replace(seeded_dropout(), rng_dump=replace(packed(dims), alignment=2)),
+            "4-byte aligned",
+        ),
+    }
+
+
 def _lse(b: int = 2, h: int = 4, s: int = 8) -> SdpaTensor:
     return packed((b, h, s, 1), "fp32")
 
@@ -175,9 +367,42 @@ def _cases() -> dict[str, SdpaRequest]:
             v=_ragged(base.v),
             o=_ragged(base.o),
         ),
+        # The served form: probability plus device int64 seed and offset.
         "dropout": replace(
             base,
             dropout=SdpaDropout(0.1, seed=_scalar("int64"), offset=_scalar("int64")),
+        ),
+        "dropout_by_value": replace(
+            base,
+            dropout=SdpaDropout(
+                0.25,
+                seed=replace(_scalar("int64"), by_value=True),
+                offset=replace(_scalar("int32"), by_value=True),
+            ),
+        ),
+        "dropout_ragged": replace(
+            base,
+            q=_ragged(base.q),
+            k=_ragged(base.k),
+            v=_ragged(base.v),
+            o=_ragged(base.o),
+            dropout=SdpaDropout(0.5, seed=_scalar("int64"), offset=_scalar("int64")),
+        ),
+        # hipDNN's explicit form: a FLOAT mask and its scale, by value with a
+        # full mask, from device memory with a broadcast one.
+        "dropout_mask": replace(base, dropout=explicit_dropout()),
+        "dropout_scale": replace(
+            base, dropout=explicit_dropout((1, 4, 8, 8), by_value=False)
+        ),
+        # The Philox mask written out for the caller.
+        "rng_dump": replace(
+            base,
+            dropout=SdpaDropout(
+                0.1,
+                seed=_scalar("int64"),
+                offset=_scalar("int64"),
+                rng_dump=packed((2, 4, 8, 8)),
+            ),
         ),
         # K/V are [num_blocks, H, block_size, D] containers: 6 blocks of 4 keys,
         # each batch's 8 keys addressed through 2 page-table entries.
@@ -268,6 +493,20 @@ def make_tensors(req: SdpaRequest, seed: int = 0) -> dict[str, np.ndarray]:
         tensors["scale"] = np.full(req.scale_tensor.dims, 0.25, np.float32)
     if req.bias is not None:
         tensors["bias"] = rng.standard_normal(req.bias.tensor.dims).astype(np.float32)
+    if req.dropout is not None and req.dropout.mask is not None:
+        # Mostly 0/1 with some other weights: the mask multiplies P, whatever
+        # its values.
+        mask = (rng.random(req.dropout.mask.dims) < 0.7).astype(np.float32)
+        mask[rng.random(mask.shape) < 0.1] = 0.5
+        tensors["dropout_mask"] = mask
+        scale = 1.25
+        by_value = req.dropout.scale is not None and req.dropout.scale.by_value
+        tensors["dropout_scale"] = scale if by_value else np.full(1, scale, np.float32)
+    elif req.dropout is not None:
+        # Host ints: the reference reads them; a binder wants the request's
+        # form (an int by value, else a device array).
+        for name in ("dropout_seed", "dropout_offset"):
+            tensors[name] = int(rng.integers(0, 2**31))
     if req.fp8 is not None:
         for name in ("descale_q", "descale_k", "descale_v"):
             t = getattr(req.fp8, name)

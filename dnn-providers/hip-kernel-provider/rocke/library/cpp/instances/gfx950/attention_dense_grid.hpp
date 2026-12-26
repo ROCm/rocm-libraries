@@ -6,6 +6,7 @@
 #include "attention_dense_internal.hpp"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
+#include "rocke/instance_attention_dropout_internal.h"
 
 namespace rocke_dense_gfx950::grid
 {
@@ -45,6 +46,9 @@ struct Grid
     V qb, hq, bt, hkv, seg, q_tok0, q_base, k_base;
     V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b;
     std::array<V, 3> workspace;
+    rocke_dropout_state_t drop{};
+    rocke_dropout_mask_state_t dmask{};
+    V drop_row[2]{}, dmask_row = nullptr;
     rocke_additive_bias_params_t additive_bias{};
     rocke_dense_stride_params_t stride_args{};
 
@@ -84,6 +88,7 @@ struct Grid
     V p_exp(V s, V neg_m);
     std::tuple<V, V, V> softmax_max(const Scores&, V m);
     Packs relayout_p(const Scores&);
+    void with_dropout(Scores&, V tile_idx);
     void do_pv(Acc&, const Packs&, V vbuf);
     void rescale_o(Acc&, V alpha);
     std::pair<Scores, V> pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, V m);

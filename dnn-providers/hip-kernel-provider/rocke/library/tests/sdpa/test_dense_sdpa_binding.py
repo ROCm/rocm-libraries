@@ -27,6 +27,7 @@ from dispatch.sdpa.bind_dense import _DensePlan, sdpa_dense_admits, sdpa_dense_b
 from tests.sdpa import cases as C
 from tests.sdpa import helpers as H
 from tests.sdpa.binding_harness import (
+    AliasArray,
     bind_tensors,
     created_stream,
     host_float64,
@@ -35,7 +36,13 @@ from tests.sdpa.binding_harness import (
     write_values,
 )
 from tests.sdpa.request_bridge import request_from_case
-from tests.sdpa.request_cases import bhsd, make_request, packed
+from tests.sdpa.request_cases import (
+    bhsd,
+    explicit_dropout,
+    make_request,
+    packed,
+    seeded_dropout,
+)
 
 # The arch the requests are admitted for; the copies run on any GPU.
 ARCH = "gfx950"
@@ -229,3 +236,116 @@ def test_stats_of_another_dtype_are_refused():
     tensors["stats"] = DeviceArray.zeros(req.stats.dims, "fp16")
     with pytest.raises(ValueError, match="stats must be fp32"):
         _DensePlan(req, tensors)
+
+
+# --- dropout: what reaches the dense binding ------------------------------------
+
+
+def _bind_dropout(monkeypatch, current, req, tensors):
+    """``sdpa_dense_bind`` with the current stream faked as ``current`` and the
+    inner dense binding replaced by a recorder of the probe it was bound with and each launch's keywords.
+    """
+    from rocke.dispatch.core import TorchBinding
+
+    from dispatch.attention import bindings
+    from dispatch.sdpa import bind_shared
+
+    probes, calls = [], []
+
+    def bind(probe, spec, kernel_tensors, **kw):
+        probes.append((probe, spec, kernel_tensors))
+        return TorchBinding(
+            launch=lambda **kw: calls.append(kw), grid=(1, 1, 1), block=(1, 1, 1)
+        )
+
+    monkeypatch.setattr(bindings, "bind_dense_attention_torch", bind)
+    monkeypatch.setattr(bind_shared, "resolve_stream", lambda s, device=None: current)
+    return sdpa_dense_bind(req, tensors), probes, calls
+
+
+def _dropout_tensors(req, **rng):
+    return {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")} | rng
+
+
+def test_dropout_probability_reaches_the_spec_and_seed_each_launch(
+    monkeypatch, current_stream
+):
+    req = make_request(d=64, dropout=seeded_dropout(0.3, by_value=True))
+    tensors = _dropout_tensors(req, dropout_seed=5, dropout_offset=6)
+    binding, probes, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    probe, spec, kernel_tensors = probes[0]
+    assert probe.dropout_p == 0.3 and spec.kernel_spec.dropout
+    # Read per launch, so they are not bound into the kernel tensors.
+    assert not {"dropout_seed", "dropout_offset"} & set(kernel_tensors)
+    binding.launch()
+    tensors["dropout_seed"] = 9
+    binding.launch()
+    assert [(c["dropout_seed"], c["dropout_offset"]) for c in calls] == [(5, 6), (9, 6)]
+
+
+def test_device_dropout_offset_of_another_dtype_is_refused_at_bind(
+    monkeypatch, current_stream
+):
+    req = make_request(d=64, dropout=seeded_dropout())
+    tensors = _dropout_tensors(
+        req,
+        dropout_seed=DeviceArray(np.array([1], np.int64)),
+        dropout_offset=DeviceArray(np.array([2], np.int32)),
+    )
+    with pytest.raises(ValueError, match="dropout_offset must be i64"):
+        _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
+@pytest.mark.parametrize(
+    "name", ["q", "k", "v", "o", "stats", "dropout_seed", "dropout_offset"]
+)
+def test_rng_dump_overlapping_a_callers_array_is_refused_at_bind(
+    monkeypatch, current_stream, name
+):
+    """The inner binding sees the kernel's arrays, which may be workspaces in
+    place of the caller's: the caller's are checked at bind."""
+    req = make_request(
+        d=64, dropout=seeded_dropout(0.3), stats=packed((2, 4, 8, 1), "fp32")
+    )
+    req = replace(req, dropout=replace(req.dropout, rng_dump=packed((2, 4, 8, 8))))
+    tensors = _dropout_tensors(
+        req,
+        stats=DeviceArray(np.zeros((2, 4, 8, 1), np.float32)),
+        dropout_seed=DeviceArray(np.array([5], np.int64)),
+        dropout_offset=DeviceArray(np.array([6], np.int64)),
+    )
+    tensors["rng_dump"] = AliasArray(tensors[name], (2, 4, 8, 8))
+    with pytest.raises(ValueError, match=f"rng_dump overlaps {name}"):
+        _bind_dropout(monkeypatch, current_stream, req, tensors)
+
+
+@pytest.mark.parametrize("name", ["dropout_mask", "dropout_scale"])
+def test_rng_dump_overlapping_a_mask_form_array_is_refused(name):
+    """No request has both an rng_dump and the explicit mask form; the arrays a
+    caller passes anyway are still checked."""
+    from kernels.common.attention_dropout_dump import check_dropout_dump
+
+    from dispatch.sdpa.bind_shared import dropout_dump_others
+
+    array = DeviceArray(np.ones((2, 1, 8, 8), np.float32))
+    with pytest.raises(ValueError, match=f"rng_dump overlaps {name}"):
+        check_dropout_dump(
+            AliasArray(array, (2, 4, 8, 8)), others=dropout_dump_others({name: array})
+        )
+
+
+def test_explicit_mask_reaches_the_spec_and_each_launch(monkeypatch, current_stream):
+    req = make_request(d=64, dropout=explicit_dropout((2, 1, 8, 8), by_value=False))
+    mask = DeviceArray(np.ones((2, 1, 8, 8), np.float32))
+    scale = DeviceArray(np.array([1.25], np.float32))
+    tensors = _dropout_tensors(req, dropout_mask=mask, dropout_scale=scale)
+    binding, probes, calls = _bind_dropout(monkeypatch, current_stream, req, tensors)
+    probe, spec, kernel_tensors = probes[0]
+    assert probe.dropout_mask and probe.dropout_p == 0.0
+    assert spec.kernel_spec.dropout_mask and not spec.kernel_spec.dropout
+    # Read per launch, so they are not bound into the kernel tensors.
+    assert not {"dropout_mask", "dropout_scale"} & set(kernel_tensors)
+    binding.launch()
+    (call,) = calls
+    assert call["dropout_mask"] is mask and call["dropout_scale"] is scale
+    assert not {"dropout_seed", "dropout_offset"} & set(call)

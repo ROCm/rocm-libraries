@@ -27,6 +27,8 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -57,6 +59,13 @@ inline constexpr int64_t EXTRA_UID = 99;
 inline constexpr int64_t STATS_UID = 66;
 /// The RFC-0014 offsets tensor a ragged operand names.
 inline constexpr int64_t RAGGED_OFFSET_UID = 55;
+/// The tensors BasicGraphSpec::dropout adds.
+inline constexpr int64_t DROPOUT_SEED_UID = 71;
+inline constexpr int64_t DROPOUT_OFFSET_UID = 72;
+inline constexpr int64_t DROPOUT_MASK_UID = 73;
+inline constexpr int64_t DROPOUT_SCALE_UID = 74;
+/// The rng_dump BasicGraphSpec::dropoutDump adds.
+inline constexpr int64_t DROPOUT_DUMP_UID = 75;
 
 /// The mask kinds in the catalog's `mask_type` numbering.
 inline constexpr int64_t NO_MASK = 0;
@@ -109,17 +118,31 @@ struct BasicGraphSpec
     std::function<void(data_objects::SdpaAttributesBuilder&)> extra;
 
     /// A stats output (generate_stats with a stats tensor, uid STATS_UID): FP32
-    /// [B, Hq, Sq, 1], head-major unless statsTokenMajor. statsDataType and statsHeads
-    /// perturb it.
+    /// [B, Hq, Sq, 1], head-major unless statsTokenMajor. statsDataType, statsHeads,
+    /// statsVirtual and statsPassByValue perturb it.
     bool stats = false;
     bool statsTokenMajor = false;
     data_objects::DataType statsDataType = data_objects::DataType::FLOAT;
     std::optional<int64_t> statsHeads;
+    bool statsVirtual = false;
+    bool statsPassByValue = false;
+
+    /// PHILOX: dropoutProbability with an INT64 seed and offset, on the device or given by
+    /// value (dropoutByValue). MASK: a FLOAT [B, 1, Sq, Skv] mask with its scale given by
+    /// value.
+    attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE;
+    float dropoutProbability = 0.2F;
+    bool dropoutByValue = false;
+    /// An rng_dump (the keep mask the dump op writes): FLOAT [B, Hq, Sq, Skv], packed.
+    bool dropoutDump = false;
 
     /// Operand uid (Q/K/V/O) that carries a ragged offsets tensor, if any.
     std::optional<int64_t> raggedOperand;
+    /// Operand uid (Q/K/V/O) that is a runtime pass-by-value scalar, if any.
+    std::optional<int64_t> passByValueOperand;
 
     bool twoNodes = false;
+    bool overrideShape = false;
     /// One RELU node from Q to O in place of the SDPA node.
     bool pointwiseOnly = false;
 };
@@ -176,16 +199,18 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
         const ::flatbuffers::Optional<int64_t> ragged
             = spec.raggedOperand == uid ? ::flatbuffers::Optional<int64_t>(RAGGED_OFFSET_UID)
                                         : ::flatbuffers::nullopt;
+        const bool isStats = spec.stats && uid == STATS_UID;
         return data_objects::CreateTensorAttributesDirect(builder,
                                                           uid,
                                                           nullptr,
                                                           dataType,
                                                           &strides,
                                                           &dims,
-                                                          false,
+                                                          isStats && spec.statsVirtual,
                                                           data_objects::TensorValue::NONE,
                                                           0,
-                                                          false,
+                                                          (isStats && spec.statsPassByValue)
+                                                              || spec.passByValueOperand == uid,
                                                           ragged);
     };
 
@@ -204,6 +229,46 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
     tensors.push_back(tensorFor(K_UID, spec.kDataType.value_or(spec.dataType), kStrides, kDims));
     tensors.push_back(tensorFor(V_UID, spec.dataType, vStrides, vDims));
     tensors.push_back(tensorFor(O_UID, spec.dataType, oStrides, oDims));
+    const auto scalarTensor = [&](int64_t uid, data_objects::DataType dataType, bool byValue) {
+        const std::vector<int64_t> one{1, 1, 1, 1};
+        return data_objects::CreateTensorAttributesDirect(builder,
+                                                          uid,
+                                                          nullptr,
+                                                          dataType,
+                                                          &one,
+                                                          &one,
+                                                          false,
+                                                          data_objects::TensorValue::NONE,
+                                                          0,
+                                                          byValue);
+    };
+    if(spec.dropout == attention_dropout::DropoutForm::PHILOX)
+    {
+        tensors.push_back(
+            scalarTensor(DROPOUT_SEED_UID, data_objects::DataType::INT64, spec.dropoutByValue));
+        tensors.push_back(
+            scalarTensor(DROPOUT_OFFSET_UID, data_objects::DataType::INT64, spec.dropoutByValue));
+    }
+    else if(spec.dropout == attention_dropout::DropoutForm::MASK)
+    {
+        const std::vector<int64_t> maskDims{spec.batch, 1, spec.seqLenQ, spec.seqLenKv};
+        const std::vector<int64_t> maskStrides{
+            spec.seqLenQ * spec.seqLenKv, spec.seqLenQ * spec.seqLenKv, spec.seqLenKv, 1};
+        tensors.push_back(
+            tensorFor(DROPOUT_MASK_UID, data_objects::DataType::FLOAT, maskStrides, maskDims));
+        tensors.push_back(scalarTensor(DROPOUT_SCALE_UID, data_objects::DataType::FLOAT, true));
+    }
+    if(spec.dropoutDump)
+    {
+        const std::vector<int64_t> dumpDims{
+            spec.batch, spec.numQueryHeads, spec.seqLenQ, spec.seqLenKv};
+        const std::vector<int64_t> dumpStrides{spec.numQueryHeads * spec.seqLenQ * spec.seqLenKv,
+                                               spec.seqLenQ * spec.seqLenKv,
+                                               spec.seqLenKv,
+                                               1};
+        tensors.push_back(
+            tensorFor(DROPOUT_DUMP_UID, data_objects::DataType::FLOAT, dumpStrides, dumpDims));
+    }
     if(spec.raggedOperand.has_value())
     {
         const std::vector<int64_t> offsetDims{spec.batch + 1, 1, 1, 1};
@@ -241,6 +306,21 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
         {
             attributesBuilder.add_generate_stats(true);
             attributesBuilder.add_stats_tensor_uid(STATS_UID);
+        }
+        if(spec.dropout == attention_dropout::DropoutForm::PHILOX)
+        {
+            attributesBuilder.add_dropout_probability(spec.dropoutProbability);
+            attributesBuilder.add_seed_tensor_uid(DROPOUT_SEED_UID);
+            attributesBuilder.add_offset_tensor_uid(DROPOUT_OFFSET_UID);
+        }
+        else if(spec.dropout == attention_dropout::DropoutForm::MASK)
+        {
+            attributesBuilder.add_dropout_mask_tensor_uid(DROPOUT_MASK_UID);
+            attributesBuilder.add_dropout_scale_tensor_uid(DROPOUT_SCALE_UID);
+        }
+        if(spec.dropoutDump)
+        {
+            attributesBuilder.add_rng_dump_tensor_uid(DROPOUT_DUMP_UID);
         }
         if(spec.extra)
         {
@@ -295,6 +375,7 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);
     graphBuilder.add_nodes(nodesVector);
+    graphBuilder.add_is_override_shape_enabled(spec.overrideShape);
     builder.Finish(graphBuilder.Finish());
     return builder;
 }
@@ -327,6 +408,8 @@ private:
     hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper _graph;
     DeviceProperties _properties;
 };
+
+using hip_kernel_provider::kernel_ingestor_engine::testing::withDropoutForm;
 
 /// A descriptor id ending in @p lastByte, ordered by the byte.
 inline hipdnn_plugin_sdk::ingestor::DescriptorId idEndingIn(unsigned lastByte)

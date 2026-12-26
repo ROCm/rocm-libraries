@@ -181,6 +181,25 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
          * with the K group pad on, D128 is 4. */
         ROW(113, b->head_size = 64; b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
         ROW(114, b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
+        ROW(115, s->dropout = true);
+        ROW(116, s->dropout_mask = true);
+        ROW(117, s->dropout = true; s->emit_lse = true);
+        ROW(118, s->dropout_mask = true; s->emit_lse = true; LENGTHS(500, 500); b->ragged = true);
+        ROW(119, s->dropout = true; PAGED; b->sliding_window = 256);
+        ROW(120, s->dropout = true; b->varlen = true; b->batch = 2);
+        ROW(121, s->dropout = true; b->head_size = 64; b->dtype = "fp16"; b->causal = false);
+        ROW(122, s->dropout = true; b->head_size = 64; b->block_m = 256; b->block_n = 256);
+        ROW(123, s->dropout = true; OPT(exp_per_pv_step, 2); s->pv_loop_order = "k_major");
+        ROW(124, s->dropout = true; PERSIST(256));
+        ROW(125, s->dropout_mask = true; s->emit_lse = true; PERSIST(256));
+        ROW(126, s->dropout = true; PERSIST(256); LENGTHS(500, 500); b->ragged = true);
+        ROW(127, s->dropout = true; WIDE);
+        ROW(128, s->dropout_mask = true; b->varlen = true; b->batch = 2);
+        ROW(129, s->dropout_mask = true; PAGED; b->sliding_window = 256);
+        ROW(130, s->dropout_mask = true; WIDE);
+        ROW(131, s->dropout_mask = true; OPT(exp_per_pv_step, 2); s->pv_loop_order = "k_major");
+        ROW(132, BIAS; s->dropout = true; s->emit_lse = true);
+        ROW(133, BIAS; s->dropout_mask = true; LENGTHS(500, 500); b->ragged = true);
     default:
         return -1;
     }

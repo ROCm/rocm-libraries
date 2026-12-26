@@ -25,7 +25,7 @@ namespace hip_kernel_provider::kernel_ingestor_engine::testing
 /**
  * @brief The values a save stores for a plan under @p symbol, one of @p arch's contracts: the
  *        call the dispatch handler's save makes (attention_dense::launchValues) with that
- *        contract.
+ *        contract (and, for a binding with dropout, @p dropout).
  *
  * @throws std::invalid_argument when @p symbol names none of @p arch's contracts.
  */
@@ -35,7 +35,8 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues
                       const AttentionDenseBinding& binding,
                       const AttentionDenseProblem& problem,
                       int64_t blockM,
-                      const attention_dense::AttentionDenseGrid& grid = {})
+                      const attention_dense::AttentionDenseGrid& grid = {},
+                      const AttentionDenseDropoutLaunch& dropout = {})
 {
     const auto* contract = arch.contractNamed(symbol);
     if(contract == nullptr)
@@ -43,7 +44,7 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues
         throw std::invalid_argument(std::string(symbol) + " names no contract of "
                                     + std::string(arch.label));
     }
-    return attention_dense::launchValues(binding, problem, blockM, arch, *contract, grid);
+    return attention_dense::launchValues(binding, problem, blockM, arch, *contract, grid, dropout);
 }
 
 /// What a gfx942 or gfx950 dense attention test needs to know about its engine. The pack

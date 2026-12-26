@@ -1385,13 +1385,15 @@ class _Lowerer:
         self._emit(f"int64_t {_name(op.result)} = {_name(base)} + {_name(off)};")
 
     def _op_tile_global_ptr_add(self, op: Op) -> None:
-        # ptr + byte_off as a new global pointer (byte arithmetic). The
-        # result feeds make_buffer_rsrc (which casts to void*), so a char*
-        # is the right C++ type. byte_off is i64 -> no 2 GiB overflow.
+        # ptr + byte_off: the step is in bytes, but the result keeps the
+        # pointer's element type, as in the IR and the LLVM lowering, so loads
+        # and stores that index it count elements. byte_off is i64 -> no
+        # 2 GiB overflow.
         ptr, off = op.operands
+        hip_type = _type_to_hip(op.result.type)
         self._emit(
-            f"const char* {_name(op.result)} = "
-            f"(const char*){_name(ptr)} + (int64_t){_name(off)};"
+            f"{hip_type} {_name(op.result)} = "
+            f"({hip_type})((const char*){_name(ptr)} + (int64_t){_name(off)});"
         )
 
     def _op_tile_global_ptr_offset(self, op: Op) -> None:
@@ -2312,6 +2314,14 @@ class _Lowerer:
 
     def _op_arith_xor(self, op: Op) -> None:
         self._binary(op, "^")
+
+    def _op_arith_bitop3_b32(self, op: Op) -> None:
+        """``v_bitop3_b32`` via ``__builtin_amdgcn_bitop3_b32``."""
+        a, b, c = op.operands
+        self._emit(
+            f"int {_name(op.result)} = __builtin_amdgcn_bitop3_b32("
+            f"{_name(a)}, {_name(b)}, {_name(c)}, {int(op.attrs['table'])});"
+        )
 
     def _op_arith_shl(self, op: Op) -> None:
         self._binary(op, "<<")

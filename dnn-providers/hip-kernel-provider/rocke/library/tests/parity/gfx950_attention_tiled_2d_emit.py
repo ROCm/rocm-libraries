@@ -1995,6 +1995,38 @@ _CONFIGS[123] = {
     "use_v_double_buffer": True,
 }
 
+# --- idx124-131: dropout on P, each an existing config plus dropout.
+#   idx124: transposed32, one 32-key sub-tile (idx68).
+#   idx125: transposed32 + LSE, two sub-tiles (idx64).
+#   idx126: transposed32 invariant hoist, D128 (idx44).
+#   idx127: 16x16 register-PV bf16 (idx29).
+#   idx128: 16x16 P_lds fp16, four PV K steps (idx23).
+#   idx129: 16x16 PV_K_STEP=16 (idx3); idx130: idx129 + LSE (idx66).
+#   idx131: 16x16 with two M atoms per warp (idx5 + block_m_per_warp=32).
+_CONFIGS[124] = {**_CONFIGS[68], "dropout": True}
+_CONFIGS[125] = {**_CONFIGS[64], "dropout": True}
+_CONFIGS[126] = {**_CONFIGS[44], "dropout": True}
+_CONFIGS[127] = {**_CONFIGS[29], "dropout": True}
+_CONFIGS[128] = {**_CONFIGS[23], "dropout": True}
+_CONFIGS[129] = {**_CONFIGS[3], "dropout": True}
+_CONFIGS[130] = {**_CONFIGS[66], "dropout": True}
+_CONFIGS[131] = {**_CONFIGS[5], "block_m_per_warp": 32, "dropout": True}
+
+# --- idx132-139: explicit dropout mask, each an existing config plus dropout_mask.
+_CONFIGS[132] = {**_CONFIGS[68], "dropout_mask": True}
+_CONFIGS[133] = {**_CONFIGS[64], "dropout_mask": True}
+_CONFIGS[134] = {**_CONFIGS[29], "dropout_mask": True}
+_CONFIGS[135] = {**_CONFIGS[23], "dropout_mask": True}
+_CONFIGS[136] = {**_CONFIGS[3], "dropout_mask": True}
+_CONFIGS[137] = {**_CONFIGS[5], "block_m_per_warp": 32, "dropout_mask": True}
+_CONFIGS[138] = {**_CONFIGS[62], "dropout_mask": True}
+_CONFIGS[139] = {**_CONFIGS[6], "dropout_mask": True}
+
+# --- idx140-141: dropout with the additive bias (Philox on the transposed 32x32
+# bias combo, the explicit mask on P_lds with LSE).
+_CONFIGS[140] = {**_CONFIGS[109], "dropout": True}
+_CONFIGS[141] = {**_CONFIGS[117], "dropout_mask": True}
+
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:
     if idx not in _CONFIGS:

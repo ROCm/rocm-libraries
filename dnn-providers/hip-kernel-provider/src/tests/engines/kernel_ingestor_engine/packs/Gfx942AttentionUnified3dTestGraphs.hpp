@@ -51,6 +51,8 @@ inline constexpr int64_t K_UID = 2;
 inline constexpr int64_t V_UID = 3;
 inline constexpr int64_t O_UID = 4;
 inline constexpr int64_t EXTRA_UID = 99;
+inline constexpr int64_t DROPOUT_SEED_UID = 71;
+inline constexpr int64_t DROPOUT_OFFSET_UID = 72;
 
 /// A gfx942 device as the CPU-only tests see it: the arch, the wave width, and MI300X's
 /// 304 CUs (the scorer reads the CU count).
@@ -109,6 +111,9 @@ struct GraphSpec
     /// field twice.
     std::function<void(data_objects::SdpaAttributesBuilder&)> extra;
     bool twoNodes = false;
+    /// Adds by-value INT64 seed and offset tensors and names them in the SDPA attributes, so a
+    /// dropout probability set through @ref extra gets past the Philox admission.
+    bool philoxTensors = false;
 };
 
 inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
@@ -142,6 +147,24 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     add(K_UID, spec.dataType, kStrides, kDims);
     add(V_UID, spec.dataType, vStrides, vDims);
     add(O_UID, spec.oDataType.value_or(spec.dataType), oStrides, oDims);
+    if(spec.philoxTensors)
+    {
+        const std::vector<int64_t> one{1, 1, 1, 1};
+        for(const int64_t uid : {DROPOUT_SEED_UID, DROPOUT_OFFSET_UID})
+        {
+            tensors.push_back(
+                data_objects::CreateTensorAttributesDirect(builder,
+                                                           uid,
+                                                           nullptr,
+                                                           data_objects::DataType::INT64,
+                                                           &one,
+                                                           &one,
+                                                           false,
+                                                           data_objects::TensorValue::NONE,
+                                                           0,
+                                                           true));
+        }
+    }
 
     const auto attributesFor = [&]() {
         data_objects::SdpaAttributesBuilder attributes(builder);
@@ -192,6 +215,11 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         attributes.add_padding_mask(spec.paddingMask);
         attributes.add_mma_core_mode(spec.mmaCoreMode);
         attributes.add_implementation(data_objects::AttentionImplementation::AUTO);
+        if(spec.philoxTensors)
+        {
+            attributes.add_seed_tensor_uid(DROPOUT_SEED_UID);
+            attributes.add_offset_tensor_uid(DROPOUT_OFFSET_UID);
+        }
         if(spec.extra)
         {
             spec.extra(attributes);

@@ -1164,6 +1164,41 @@ _CONFIGS[50] = dict(
     use_q_major_grid=True,
 )
 
+# --- idx61-66: dropout on P, each an existing config plus dropout.
+#   idx61: transposed 32x32x8 (idx5).
+#   idx62: transposed 32x32x8 + cfvst (idx18).
+#   idx63: transposed 32x32x8 + LSE (idx13).
+#   idx64: 16x16 register-PV (idx7); idx65: idx64 with block_m_per_warp=32.
+#   idx66: 16x16 P_lds fp16 (idx1).
+_CONFIGS[61] = {**_CONFIGS[5], "dropout": True}
+_CONFIGS[62] = {**_CONFIGS[18], "dropout": True}
+_CONFIGS[63] = {**_CONFIGS[13], "dropout": True}
+_CONFIGS[64] = {**_CONFIGS[7], "dropout": True}
+_CONFIGS[65] = {**_CONFIGS[7], "block_m_per_warp": 32, "dropout": True}
+_CONFIGS[66] = {**_CONFIGS[1], "dropout": True}
+#   idx67: 16x16 register-PV D256, GQA 8, tile 32, LSE (idx7 geometry).
+_CONFIGS[67] = {
+    **_CONFIGS[7],
+    "head_size": 256,
+    "num_query_heads": 16,
+    "num_kv_heads": 2,
+    "num_seqs": 1,
+    "tile_size": 32,
+    "use_i64_kv_addr": False,
+    "emit_lse": True,
+    "dropout": True,
+}
+
+# --- idx68-75: explicit dropout mask, each an existing config plus dropout_mask.
+_CONFIGS[68] = {**_CONFIGS[5], "dropout_mask": True}
+_CONFIGS[69] = {**_CONFIGS[18], "dropout_mask": True}
+_CONFIGS[70] = {**_CONFIGS[7], "dropout_mask": True}
+_CONFIGS[71] = {**_CONFIGS[7], "block_m_per_warp": 32, "dropout_mask": True}
+_CONFIGS[72] = {**_CONFIGS[67], "dropout": False, "dropout_mask": True}
+_CONFIGS[73] = {**_CONFIGS[1], "dropout_mask": True}
+_CONFIGS[74] = {**_CONFIGS[3], "dropout_mask": True}
+_CONFIGS[75] = {**_CONFIGS[5], "sliding_window": 1024, "dropout_mask": True}
+
 
 def _kernel(idx: int):
     if idx not in _CONFIGS:

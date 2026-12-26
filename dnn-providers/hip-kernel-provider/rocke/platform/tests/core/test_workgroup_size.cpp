@@ -163,12 +163,78 @@ static void check_verifier(void)
     rocke_ir_builder_free(&b);
 }
 
+/* One bitop3_b32 op over parameters of the given types, its table attr then
+ * overwritten: the builder refuses what serialized or pass-rewritten IR can
+ * still carry. */
+static bool bitop3_reports(const rocke_type_t* third, int64_t table, const char* message)
+{
+    rocke_ir_builder_t b;
+    if(rocke_ir_builder_init(&b, "bitop3_verify") != ROCKE_OK)
+        return false;
+    rocke_value_t* x = rocke_b_param(&b, "x", rocke_i32(), NULL);
+    rocke_value_t* z = rocke_b_param(&b, "z", third, NULL);
+    rocke_value_t* r = rocke_b_bitop3_b32(&b, x, x, x, 0x96);
+    rocke_b_ret(&b);
+    rocke_kernel_def_t* k = rocke_ir_builder_ok(&b) ? rocke_ir_builder_kernel(&b) : NULL;
+    bool found = false;
+    if(k && r)
+    {
+        auto* body = k->body;
+        rocke_op_t* op = NULL;
+        for(int i = 0; i < body->num_ops; ++i)
+            if(body->ops[i]->opcode == ROCKE_OP_ARITH_BITOP3_B32)
+                op = body->ops[i];
+        if(op)
+        {
+            op->operands[2] = z;
+            rocke_attr_set_int(&b, &op->attrs, "table", table);
+            found = verifier_reports(k, message);
+        }
+    }
+    rocke_ir_builder_free(&b);
+    return found;
+}
+
+static bool bitop3_clean(void)
+{
+    rocke_ir_builder_t b;
+    if(rocke_ir_builder_init(&b, "bitop3_verify") != ROCKE_OK)
+        return false;
+    rocke_value_t* x = rocke_b_param(&b, "x", rocke_i32(), NULL);
+    rocke_b_bitop3_b32(&b, x, x, x, 0x96);
+    rocke_b_ret(&b);
+    rocke_kernel_def_t* k = rocke_ir_builder_ok(&b) ? rocke_ir_builder_kernel(&b) : NULL;
+    rocke_diag_t* diags = NULL;
+    size_t n = 0;
+    bool clean = false;
+    if(k)
+    {
+        rocke_verify(k, &diags, &n);
+        clean = n == 0;
+        rocke_diags_free(diags, n);
+    }
+    rocke_ir_builder_free(&b);
+    return clean;
+}
+
+static void check_bitop3_verifier(void)
+{
+    check(bitop3_clean(), "the verifier accepts a valid bitop3_b32");
+    check(bitop3_reports(rocke_i32(), 406, "bitop3_b32 table must be 0..255, got 406"),
+          "the verifier refuses a bitop3_b32 table above 255");
+    check(bitop3_reports(rocke_i32(), -1, "bitop3_b32 table must be 0..255, got -1"),
+          "the verifier refuses a negative bitop3_b32 table");
+    check(bitop3_reports(rocke_i64(), 0x96, "bitop3_b32 requires i32 operands"),
+          "the verifier refuses an i64 bitop3_b32 operand");
+}
+
 int main(void)
 {
     check_accessor();
     check_llvm();
     check_hip();
     check_verifier();
+    check_bitop3_verifier();
     if(failures)
     {
         fprintf(stderr, "test_workgroup_size: %d failure(s)\n", failures);

@@ -34,6 +34,7 @@ from rocke.dispatch.core import (
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_FEATURES,
+    DROPOUT_FEATURES,
     UNIFIED_BLOCK_SIZES,
     UNIFIED_DTYPES,
     UNIFIED_HEAD_SIZES,
@@ -79,6 +80,15 @@ _UNIFIED_LSE_CAPABILITY = dataclasses.replace(
     _UNIFIED_CAPABILITY,
     supports_features=_UNIFIED_CAPABILITY.supports_features | {"lse"},
 )
+# Dropout (Philox or mask) exists on the tiled 2D path only; its gate refuses
+# the arches without it.
+_UNIFIED_PATH_CAPABILITY = {
+    "2d": dataclasses.replace(
+        _UNIFIED_CAPABILITY,
+        supports_features=_UNIFIED_LSE_CAPABILITY.supports_features | DROPOUT_FEATURES,
+    ),
+    "3d": _UNIFIED_LSE_CAPABILITY,
+}
 
 # The two generic unified-path algorithms this module registers, named so a
 # caller outside this package (the SDPA gate) does not have to reconstruct
@@ -107,15 +117,12 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
         ok, why = _unified_path_coverage(req, problem, path, req.arch)
         if not ok:
             return False, why
-        # Split-KV also takes the LSE requests that ``select_path(arch)`` sends
-        # to tiled 2D but whose tiled 2D gate declines, as auto does
-        # (``select_auto_path``); the tiled 2D candidate keeps its gate's reason.
-        if problem.select_path(req.arch) != path and not (
-            path == "3d" and select_auto_path(problem, req.arch) == "3d"
-        ):
-            return False, (
-                f"problem routes to {problem.select_path(req.arch)!r} path, not {path!r}"
-            )
+        # A path also takes the rows auto moves onto it (``select_auto_path``):
+        # split-KV the LSE requests whose tiled 2D gate declines, tiled 2D every
+        # dropout row.
+        routed = problem.select_path(req.arch)
+        if path != routed and path != select_auto_path(problem, req.arch):
+            return False, f"problem routes to {routed!r} path, not {path!r}"
         return True, "ok"
 
     def select(req: OperatorRequest) -> AttentionSpec:
@@ -137,6 +144,8 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
             right_bound=problem.right_bound,
             sliding_window=problem.sliding_window,
             emit_lse=problem.emit_lse,
+            dropout=problem.dropout,
+            dropout_mask=problem.dropout_mask,
             use_additive_bias=problem.use_additive_bias,
         )
 
@@ -147,7 +156,7 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
         spec_id=spec_id,
         abi_version=ATTENTION_ABI_VERSION,
         priority=priority,
-        capability=_UNIFIED_LSE_CAPABILITY,
+        capability=_UNIFIED_PATH_CAPABILITY[path],
         _supports=support,
         select_spec=select,
         signature=lambda _spec: (),

@@ -998,6 +998,8 @@ _TILED_2D_NATIVE_FLAGS = frozenset(
         "use_mask_phase_split",
         "use_causal_mask_phase_split",
         "causal_top_left",
+        "dropout",
+        "dropout_mask",
     )
 )
 _TILED_3D_NATIVE_FLAGS = frozenset(
@@ -1029,6 +1031,8 @@ _SELECTOR_PROBLEM_NATIVE_FLAGS = frozenset(
         "use_alibi",
         "use_qq_bias",
         "use_fp8",
+        "dropout",
+        "dropout_mask",
     )
 )
 _WMMA_FMHA_FWD_V2_NATIVE_FLAGS = frozenset(
@@ -1132,7 +1136,7 @@ _FLAG_ENTRY_TABLE = (
         "attention_unified",
         ("gfx942", "gfx950"),
         _UNIFIED_SCALAR_NATIVE_FLAGS,
-        frozenset(("emit_lse", "fp8_fnuz", "use_fp8")),
+        frozenset(("dropout", "dropout_mask", "emit_lse", "fp8_fnuz", "use_fp8")),
     ),
     (
         WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),

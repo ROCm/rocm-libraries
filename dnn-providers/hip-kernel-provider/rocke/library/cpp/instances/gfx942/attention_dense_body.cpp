@@ -8,6 +8,7 @@
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
+#include "rocke/instance_attention_dropout_internal.h"
 #include "rocke/instance_lse_store_internal.h"
 
 #include <algorithm>
@@ -111,6 +112,8 @@ struct Body
     V block_tables = nullptr, kv_lens = nullptr, bt_stride = nullptr;
     V lse = nullptr;
     std::array<V, 3> segment_ws{};
+    rocke_dropout_state_t drop{};
+    rocke_dropout_mask_state_t dmask{};
     rocke_additive_bias_params_t additive_bias{};
     rocke_dense_stride_params_t stride_args{};
     V qk_scale = nullptr;
@@ -227,6 +230,12 @@ struct Body
     V diag_off_expr()
     {
         return runtime_shape ? DENSE_OP(sub, rt.seqlen_kv, rt.seqlen_q) : c(Skv - Sq);
+    }
+    // The key a P slot holds within its 32-key sub-tile (S^T's C-layout row).
+    static V c_row_key(void* user, int slot)
+    {
+        auto* self = static_cast<Body*>(user);
+        return rocke_mfma_32x32_c_row(self->b, self->lane, slot);
     }
     V exp2(V x)
     {
@@ -492,6 +501,10 @@ struct Body
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
         if(KVS > 1)
             segment_ws = segment_params(b);
+        if(spec.dropout)
+            rocke_declare_dropout_params(b, "gfx942", false, &drop);
+        if(spec.dropout_mask)
+            rocke_declare_dropout_mask_params(b, &dmask);
         if(USE_BIAS)
             additive_bias = rocke_declare_additive_bias_params(b);
         stride_args = rocke_declare_dense_stride_params(b);
@@ -573,6 +586,24 @@ struct Body
             hkv = DENSE_OP(div, hq, runtime_shape ? rt.gqa : c(gqa));
         V diag_off = BR ? diag_off_expr() : nullptr;
         V q_tok0 = DENSE_OP(add, DENSE_OP(mul, qb, c(BLOCK_M)), DENSE_OP(mul, wave, c(32)));
+
+        const rocke_dropout_slot_key_t drop_slot_key = {c_row_key, this};
+        V drop_row[2]{}, dmask_row = nullptr;
+        if(spec.dropout)
+        {
+            V query = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
+            V heads = runtime_shape ? rt.num_query_heads : c(Hq);
+            V seqlen_q = runtime_shape ? rt.seqlen_q : c(Sq);
+            V seqlen_kv = runtime_shape ? rt.seqlen_kv : c(Skv);
+            rocke_dropout_query_counter(
+                b, &drop, bt, hq, query, heads, seqlen_q, seqlen_kv, drop_row);
+        }
+        if(spec.dropout_mask)
+        {
+            V query = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
+            V seqlen_q = runtime_shape ? rt.seqlen_q : c(Sq);
+            dmask_row = rocke_dropout_mask_row(b, &dmask, bt, hq, query, seqlen_q);
+        }
 
         V kr = nullptr, vr = nullptr;
         V q_slab = nullptr, s_q = nullptr;
@@ -1049,16 +1080,39 @@ struct Body
             V l_local = f(0.0);
             std::vector<V> p_packs;
             p_packs.reserve(KK_STEPS);
+            V drop_tile[2]{};
+            if(spec.dropout)
+            {
+                V tile_key0 = DENSE_OP(mul, j, c(BN));
+                rocke_dropout_tile_counter(b, drop_row, tile_key0, drop_slot_key, drop_tile);
+            }
+            V dmask_tile[ROCKE_DROPOUT_MASK_MAX_VALS];
+            if(spec.dropout_mask)
+            {
+                V tile_key0 = DENSE_OP(mul, j, c(BN));
+                V seqlen_kv = runtime_shape ? rt.seqlen_kv : c(Skv);
+                rocke_load_dropout_mask_tile(
+                    b, dmask_row, N_SUB, 16, tile_key0, drop_slot_key, 32, seqlen_kv, dmask_tile);
+            }
             size_t n_pv = 0;
             for(int kk = 0; kk < KK_STEPS; ++kk)
             {
                 const int nsub = kk / 4;
                 const int base_i = (kk % 4) * 4;
+                // Pack kk holds slots base_i .. base_i + 3: one Philox call.
+                V keep[4]{};
+                if(spec.dropout)
+                    rocke_dropout_keep_run(
+                        b, &drop, drop_tile, nsub, kk % 4, drop_slot_key, 32, keep);
                 V elems[4];
                 for(int j2 = 0; j2 < 4; ++j2)
                 {
                     V pv = exp2(rocke_b_fsub(b, s[nsub][base_i + j2], m_new));
                     l_local = rocke_b_fadd(b, l_local, pv);
+                    if(spec.dropout)
+                        pv = DENSE_OP(select, keep[j2], pv, f(0.0));
+                    if(spec.dropout_mask)
+                        pv = rocke_dropout_mask_mul(b, pv, dmask_tile[nsub * 16 + base_i + j2]);
                     elems[j2] = PACK_P_BF16 ? pv : rocke_b_cast_f32_to(b, pv, dtype);
                 }
                 p_packs.push_back(PACK_P_BF16 ? pack_p_bf16(elems)
@@ -1453,6 +1507,8 @@ struct Body
         {
             rcp_l = rocke_b_rcp(b, l_i);
         }
+        rcp_l = rocke_fold_dropout_scale(
+            b, rcp_l, spec.dropout ? &drop : nullptr, spec.dropout_mask ? &dmask : nullptr);
 
         V bias_row_live = nullptr;
         if(USE_BIAS)

@@ -424,6 +424,20 @@ class _Verifier:
                     f"{name}: branch types differ ({lhs.type.name} vs {rhs.type.name})",
                     op,
                 )
+        elif name == "arith.bitop3_b32":
+            # IRBuilder.bitop3_b32 checks the same rules; deserialized or
+            # pass-rewritten IR skips it and the lowerer would emit the table
+            # modulo 256 or at the wrong width.
+            if len(op.operands) != 3 or len(op.results) != 1:
+                self.err(f"{name}: expected 3 operands / 1 result", op)
+                return
+            if any(v.type.name != "i32" for v in (*op.operands, op.results[0])):
+                self.err("bitop3_b32 requires i32 operands", op)
+            table = op.attrs.get("table")
+            if isinstance(table, bool) or not isinstance(table, int):
+                self.err("bitop3_b32 table must be an int in 0..255", op)
+            elif not 0 <= table <= 0xFF:
+                self.err(f"bitop3_b32 table must be 0..255, got {table}", op)
         elif name == "vector.cmp":
             a, b = op.operands
             cmp_refusal = _vector_cmp_error(op.attrs, a.type, b.type)

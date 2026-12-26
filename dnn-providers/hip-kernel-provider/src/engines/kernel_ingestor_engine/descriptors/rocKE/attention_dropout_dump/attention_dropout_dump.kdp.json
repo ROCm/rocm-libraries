@@ -1,0 +1,54 @@
+{
+  "version": "1.0",
+  "id": "c93d6eb9-45f7-41ec-aac0-5131ce8e661e",
+  "name": "hipkernel:attention_dropout_dump",
+  "matchers": [
+    "e7f5980c-282d-41bd-beac-301d273e4385"
+  ],
+  "engine": "466efed2-dca5-4bca-bcfb-d4d020498abb",
+  "dispatch": "b85ffe4d-8feb-44a0-9892-f2890a080d8f",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "466efed2-dca5-4bca-bcfb-d4d020498abb",
+          "kmd_id": "37df9297-1be9-4b48-8fda-7a217f8bc0dd",
+          "metadata_fields": [
+            "block_threads"
+          ],
+          "matcher_only_fields": [],
+          "bindings": {
+            "block_threads": {
+              "field": "block_threads"
+            }
+          },
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "6882fa4e-4fd0-4cfe-82c9-b777cc17c893",
+      "name": "rocke_attention_dropout_dump",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/common/attention_dropout_dump.py",
+        "builder": "build_attention_dropout_dump",
+        "spec": {
+          "block_threads": 256
+        }
+      },
+      "metadata": {
+        "block_threads": 256
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx942",
+    "gfx950"
+  ]
+}

@@ -276,6 +276,9 @@ rocke_unified_attention_problem_t au_build(const py::dict& d, Store& st)
     }
     p.use_additive_bias
         = dict_spec_flag(d, PROBLEM_OWNER, "use_additive_bias", p.use_additive_bias);
+    /* Read so the builder refuses them, as Python's does. */
+    p.dropout = dict_spec_flag(d, PROBLEM_OWNER, "dropout", p.dropout);
+    p.dropout_mask = dict_spec_flag(d, PROBLEM_OWNER, "dropout_mask", p.dropout_mask);
     std::string v;
     if(a_str(d, "dtype", v))
         p.dtype = st.keep(v);
@@ -950,6 +953,8 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
     s.use_additive_bias
         = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_additive_bias", s.use_additive_bias);
     s.lse_head_major = t2d_lse_head_major(d, s.lse_head_major);
+    s.dropout = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout", s.dropout);
+    s.dropout_mask = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "dropout_mask", s.dropout_mask);
     s.use_conflict_free_v_store = dict_spec_flag(
         d, TILED_2D_SPEC_OWNER, "use_conflict_free_v_store", s.use_conflict_free_v_store);
     s.use_conflict_free_v_store_split = dict_spec_flag(d,
@@ -1609,6 +1614,8 @@ static rocke_unified_attention_problem_t problem_fields_from_dict(const py::dict
     /* emit_lse, then use_additive_bias: the order UnifiedAttentionProblem checks them. */
     p.emit_lse = dict_spec_flag(d, PROBLEM_OWNER, "emit_lse", false);
     p.use_additive_bias = dict_spec_flag(d, PROBLEM_OWNER, "use_additive_bias", false);
+    p.dropout = dict_spec_flag(d, PROBLEM_OWNER, "dropout", false);
+    p.dropout_mask = dict_spec_flag(d, PROBLEM_OWNER, "dropout_mask", false);
     std::string v;
     if(a_str(d, "dtype", v))
         p.dtype = st.keep(v);
@@ -1710,6 +1717,8 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     d["use_qblock_reverse"] = s.use_qblock_reverse;
     d["emit_lse"] = s.emit_lse;
     d["lse_layout"] = s.lse_head_major ? "head_major" : "token_major";
+    d["dropout"] = s.dropout;
+    d["dropout_mask"] = s.dropout_mask;
     return d;
 }
 
@@ -1878,6 +1887,10 @@ static py::dict attn_tiled_3d_spec_from_problem(const py::dict& d,
             + " spec (got " + arch + ")");
     Store st;
     rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
+    /* The 3D spec has no dropout field (Python's _raise_dropout_refusal). */
+    if(p.dropout || p.dropout_mask)
+        rocke_bind::refuse_not_implemented(std::string(p.dropout ? "dropout" : "dropout_mask")
+                                           + " is not implemented on the split-KV attention path");
     if(p.num_kv_heads <= 0 || p.num_query_heads % p.num_kv_heads != 0)
         throw py::value_error("num_query_heads must be divisible by num_kv_heads");
     rocke_unified_attention_3d_tiled_spec_t spec

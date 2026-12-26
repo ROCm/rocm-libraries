@@ -170,6 +170,60 @@ IngestorPlanPayload gfx950AttentionDensePayload(std::string_view dispatchSymbol,
     return payload;
 }
 
+// The gfx950 Philox dropout payload: the strided contract's values and arguments, with a
+// device seed, a baked offset and the dropout block after num_kv_heads, before the twelve
+// strides, under the dropout contract.
+IngestorPlanPayload gfx950AttentionDenseDropoutPayload()
+{
+    using hipdnn_plugin_sdk::ScalarOperand;
+    using hipdnn_plugin_sdk::ScalarValue;
+    AttentionDenseProblem problem;
+    problem.batch = 2;
+    problem.seqLenQ = 512;
+    problem.seqLenKv = 512;
+    problem.numQueryHeads = 8;
+    problem.numKvHeads = 4;
+    problem.headSize = 128;
+    problem.dataType = data_objects::DataType::BFLOAT16;
+    AttentionDenseBinding binding{1, 2, 3, 4, 1, 0, 0.125F};
+    binding.strides = attention_dense::packedI32LaunchStrides(problem).value();
+    binding.blockN = 64;
+    binding.readsStrides = true;
+    binding.dropout.form = attention_dropout::DropoutForm::PHILOX;
+    binding.dropout.probability = 0.25F;
+    binding.dropout.seed = 5;
+    binding.dropout.offset = 6;
+    AttentionDenseDropoutLaunch dropout;
+    dropout.seed = {ScalarOperand{5, data_objects::DataType::INT64, false, 0.0}, true};
+    dropout.offset
+        = {ScalarOperand{6, data_objects::DataType::INT64, false, ScalarValue{int64_t{3}}}, false};
+
+    auto payload = gfx950AttentionDensePayload(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                                               /*withHeads=*/true);
+    payload.launchValues = launchValuesUnder(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                                             gfx950AttentionDenseArch(),
+                                             binding,
+                                             problem,
+                                             int64_t{256},
+                                             {},
+                                             dropout);
+    payload.recordedSignature.insert(payload.recordedSignature.end(),
+                                     {KernelArgument{"global_buffer", 8, 56, "dropout_seed_ptr"},
+                                      KernelArgument{"global_buffer", 8, 64, "dropout_offset_ptr"},
+                                      KernelArgument{"by_value", 8, 72, "dropout_seed"},
+                                      KernelArgument{"by_value", 8, 80, "dropout_offset"},
+                                      KernelArgument{"by_value", 4, 88, "dropout_threshold"},
+                                      KernelArgument{"by_value", 4, 92, "dropout_scale"}});
+    uint32_t offset = 96;
+    for(const auto name : attention_dense::DENSE_STRIDE_NAMES)
+    {
+        payload.recordedSignature.push_back(
+            KernelArgument{"by_value", 4, offset, std::string(name)});
+        offset += 4;
+    }
+    return payload;
+}
+
 // A gfx950 dense-attention bias plan under v3, the contract of a bias kernel: the v2 values
 // plus a [B, 1, Sq, Skv] bias. Its recorded signature is v2's ten arguments, then the bias
 // pointer and its three strides when `withBiasTail`.
@@ -514,6 +568,29 @@ TEST_F(TestIngestorPlanRestoreChecks, Gfx950AttentionDenseContractsAcceptTheirOw
     auto bias = gfx950AttentionDenseBiasPayload(/*withBiasTail=*/true);
     bias.launchValues["block_m"] = int64_t{64};
     expectRefusal(bias, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+}
+
+// The dropout contract restores the code object with the dropout block, reaching the
+// launch-value check, which a broken block_m then refuses; a plain kernel saved under it,
+// or a dropout kernel saved under the plain contract, is refused by the signature check.
+TEST_F(TestIngestorPlanRestoreChecks, Gfx950AttentionDenseDropoutContractRestoresOnlyItsSignature)
+{
+    auto own = gfx950AttentionDenseDropoutPayload();
+    own.launchValues["block_m"] = int64_t{64};
+    expectRefusal(own, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'block_m'");
+
+    auto plainKernel = gfx950AttentionDenseDropoutPayload();
+    plainKernel.recordedSignature = gfx950AttentionDenseSignature(/*withHeads=*/true);
+    expectRefusal(plainKernel,
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "the saved kernel's arguments do not match what this provider launches");
+
+    auto plainPlan = gfx950AttentionDensePayload(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V2,
+                                                 /*withHeads=*/true);
+    plainPlan.recordedSignature = gfx950AttentionDenseDropoutPayload().recordedSignature;
+    expectRefusal(plainPlan,
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "the saved kernel's arguments do not match what this provider launches");
 }
 
 // gfx942's v1 contract restores only the 10-argument code object it launches.

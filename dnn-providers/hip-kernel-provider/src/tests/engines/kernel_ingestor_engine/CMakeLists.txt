@@ -76,6 +76,9 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorDispatchAliases.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorScalarBindings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPackLaunchValues.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDropout.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDropoutDump.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttention2DDropout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanMultiKernelCodec.cpp
@@ -182,23 +185,24 @@ endforeach()
 # for one flip of each body class, for the census to hold the engine's rule to (the census suites
 # TestGfx9[45]0AttentionDenseCatalogTiles). Same mechanism as the tables above: generated into the
 # build tree from the rocKE source tree, never committed. The input is each arch's shipped kernel
-# descriptor pack (`*_attention_dense.kdp.json`, which records the rocKE spec each kernel is built
+# descriptor packs (`*_attention_dense.kdp.json`, which records the rocKE spec each kernel is built
 # from), found under the production source root the pack step compiles from; with none the table is
 # empty and the census says so. The driver and the `_rocke_table_*` paths are the ones above; the
 # kernel descriptor packs reach the generator as its arguments.
 set(_dense_served_args)
 set(_dense_served_inputs)
 foreach(_arch gfx950 gfx942)
-    set(_kdp)
+    set(_kdps)
     if(HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
-        file(GLOB_RECURSE _kdp
+        # The home catalog and its satellites (the dropout kernels), which the engine loads too.
+        file(GLOB_RECURSE _kdps
              "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}/*${_arch}_attention_dense.kdp.json")
+        list(SORT _kdps)
     endif()
-    if(_kdp)
-        list(GET _kdp 0 _kdp)
+    foreach(_kdp IN LISTS _kdps)
         list(APPEND _dense_served_args "--generator-arg=${_arch}=${_kdp}")
         list(APPEND _dense_served_inputs "${_kdp}")
-    endif()
+    endforeach()
 endforeach()
 set(_dense_served_inc "${_rocke_table_generated}/AttentionDenseServedSetTable.inc")
 add_custom_command(
@@ -276,6 +280,7 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionDensePacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionDenseCatalogTiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionDenseModelBinding.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDropoutDumpPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionCatalog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionDecodePacks.cpp

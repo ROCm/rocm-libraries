@@ -8,7 +8,9 @@ delegates to: a scalar fp64 loop that transliterates hipDNN's
 ``CpuFpReferenceSdpa::forward`` (bias indexed the way its ``computeMaskIndex``
 does, band from its ``isMasked``, transliterated below as :func:`hipdnn_keep`
 rather than shared with the oracle's ``keep``), extended per batch the way
-hipDNN's golden generator runs GROUP mode.
+hipDNN's golden generator runs GROUP mode. Its dropout keep bit is a scalar
+Philox4x32-10 written from the SdpaSemanticsRegister SEM-015 text, not
+``rocke.numeric.philox_dropout``.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import zlib
 from dataclasses import replace
 
 import numpy as np
+from rocke.numeric.philox_dropout import philox_keep_mask
 import pytest
 
 from dispatch.sdpa import SdpaBias, SdpaFp8, SdpaTensor
@@ -33,7 +36,6 @@ from tests.sdpa.request_cases import (
 
 NOT_IMPLEMENTED = {
     "alibi": "alibi",
-    "dropout": "dropout",
     "paged": "paged",
     "block_mask": "block_mask",
     "sinks": "sinks",
@@ -55,6 +57,30 @@ def hipdnn_keep(q, k, s_q, s_kv, diagonal, left_bound, right_bound):
     if left_bound >= 0 and k <= q + off - left_bound:
         return False
     return True
+
+
+def philox_words(counter, seed):
+    """Philox4x32-10 of a 64-bit counter (words lo, hi, 0, 0) under a 64-bit
+    seed, as four uint32 Python ints."""
+    m = 0xFFFFFFFF
+    c = [counter & m, (counter >> 32) & m, 0, 0]
+    k0, k1 = seed & m, (seed >> 32) & m
+    for _ in range(10):
+        p0, p1 = c[0] * 0xD2511F53, c[2] * 0xCD9E8D57
+        c = [(p1 >> 32) ^ c[1] ^ k0, p1 & m, (p0 >> 32) ^ c[3] ^ k1, p0 & m]
+        k0, k1 = (k0 + 0x9E3779B9) & m, (k1 + 0xBB67AE85) & m
+    return c
+
+
+def philox_keep(b, h, i, j, *, h_q, s_q, s_kv, p, seed, offset):
+    """SEM-015's keep bit of element (b, h, i, j): word ``j mod 4`` at counter
+    ``offset + ((b Hq + h) Sq + i) ceil(Skv / 4) + floor(j / 4)``, kept iff it
+    exceeds ``int32(f32(p - 0.5) 2^32)`` read as int32."""
+    counter = offset + ((b * h_q + h) * s_q + i) * -(-s_kv // 4) + j // 4
+    word = philox_words(counter & (2**64 - 1), seed & (2**64 - 1))[j % 4]
+    signed = word - (1 << 32) if word >= 1 << 31 else word
+    threshold = int(np.float32(np.float32(p) - np.float32(0.5)) * np.float32(2**32))
+    return signed > threshold
 
 
 def _lengths(req, tensors, name, ragged_key, extent):
@@ -97,6 +123,20 @@ def loop_reference(req, tensors):
         else req.scale
     )
     bias = None if req.bias is None else np.asarray(tensors["bias"], np.float64)
+    drop = req.dropout
+    explicit = drop is not None and drop.mask is not None
+    if explicit:
+        mask = np.asarray(tensors["dropout_mask"], np.float64)
+        drop_scale = float(np.asarray(tensors["dropout_scale"]).reshape(-1)[0])
+    elif drop is not None:
+        rng = {
+            "h_q": h_q,
+            "s_q": s_q,
+            "s_kv": s_kv,
+            "p": drop.probability,
+            "seed": int(tensors["dropout_seed"]),
+            "offset": int(tensors["dropout_offset"]),
+        }
 
     def descale(name, b, kv_head, heads):
         if req.fp8 is None or getattr(req.fp8, name) is None:
@@ -132,8 +172,19 @@ def loop_reference(req, tensors):
                     continue
                 p = [math.exp(s - m) for s in scores]
                 total = sum(p)
-                o[b, h, i] = sum(p[j] / total * v[b, vh, j] for j in range(skv)) * dv
                 lse[b, h, i, 0] = m + math.log(total)
+                if explicit:
+                    # hipDNN's dropoutKeep: a batch or head dim of 1 broadcasts.
+                    mb, mh = (0 if n == 1 else x for n, x in zip(mask.shape, (b, h)))
+                    p = [x * mask[mb, mh, i, j] * drop_scale for j, x in enumerate(p)]
+                elif drop is not None:
+                    # Declared extents and in-sequence positions, also for a
+                    # padded or ragged batch.
+                    p = [
+                        x / (1 - rng["p"]) if philox_keep(b, h, i, j, **rng) else 0.0
+                        for j, x in enumerate(p)
+                    ]
+                o[b, h, i] = sum(p[j] / total * v[b, vh, j] for j in range(skv)) * dv
     return o, lse
 
 
@@ -500,3 +551,143 @@ def test_negative_strides_are_rejected():
     so a duck-typed request reaches this check."""
     with pytest.raises(ValueError, match="negative strides \\(-1,\\)"):
         strided_view("q", np.zeros(8, np.float32), 0, (2,), (-1,))
+
+
+# --- seeded dropout --------------------------------------------------------------
+
+
+def test_philox_matches_the_random123_known_answer():
+    """Anchors the loop oracle's Philox to the published Philox4x32-10 vector."""
+    assert philox_words(0, 0) == [0x6627E8D5, 0xE169C58D, 0xBC57AC4C, 0x9B00DBD8]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["dropout", "dropout_by_value", "dropout_ragged", "dropout_mask", "dropout_scale"],
+)
+def test_dropout_keeps_lse_and_drops_some_probabilities(name):
+    """Seeded or explicit mask: O moves, LSE stays the pre-dropout one, and the
+    case drops something (a keep-all mask would pass the oracle comparison too)."""
+    req = CASES[name]
+    tensors = make_tensors(req, seed=5)
+    got = _check(req, tensors)
+    off = sdpa_reference_from_request(replace(req, dropout=None), tensors)
+    np.testing.assert_array_equal(got["stats"], off["stats"])
+    assert not np.allclose(got["o"], off["o"])
+
+
+def test_rng_dump_is_the_keep_mask_and_changes_nothing_else():
+    """hipDNN reads the dump as the mask its reference applies, so the dump is
+    the oracle's keep mask, and asking for it leaves O and LSE as they were."""
+    req = CASES["rng_dump"]
+    tensors = make_tensors(req, seed=5)
+    got = sdpa_reference_from_request(req, tensors)
+    plain = sdpa_reference_from_request(
+        replace(req, dropout=replace(req.dropout, rng_dump=None)), tensors
+    )
+    batch, h_q, s_q, _ = req.q.dims
+    expected = philox_keep_mask(
+        batch,
+        h_q,
+        s_q,
+        req.s_kv,
+        req.dropout.probability,
+        int(tensors["dropout_seed"]),
+        int(tensors["dropout_offset"]),
+    )
+    np.testing.assert_array_equal(got["rng_dump"], expected.astype(np.float32))
+    for name in ("o", "stats"):
+        np.testing.assert_array_equal(got[name], plain[name])
+
+
+def test_ragged_dropout_draws_the_padded_problems_mask():
+    """A ragged batch and its padded rewrite draw the same mask: SEM-015 counts
+    in-sequence positions over the declared extents, not packed tokens."""
+    ragged = CASES["dropout_ragged"]
+    tensors = make_tensors(ragged, seed=3)
+    seq = packed((2, 1, 1, 1), "int32")
+    dense = make_request(seq_len_q=seq, seq_len_kv=seq, dropout=ragged.dropout)
+    lq = np.diff(tensors["ragged_offset_q"])
+    lk = np.diff(tensors["ragged_offset_k"])
+    padded = {
+        n: _unpack(ragged, tensors, n, lq if n == "q" else lk).astype(np.float32)
+        for n in ("q", "k", "v")
+    }
+    padded.update(
+        seq_len_q=lq,
+        seq_len_kv=lk,
+        dropout_seed=tensors["dropout_seed"],
+        dropout_offset=tensors["dropout_offset"],
+    )
+    np.testing.assert_allclose(
+        sdpa_reference_from_request(dense, padded)["o"],
+        sdpa_reference_from_request(ragged, tensors)["o"],
+        atol=1e-6,
+    )
+
+
+def test_device_seed_and_offset_arrays_are_read_like_ints():
+    req = CASES["dropout"]
+    tensors = make_tensors(req, seed=2)
+    arrays = dict(
+        tensors,
+        dropout_seed=np.array([tensors["dropout_seed"]], np.int64),
+        dropout_offset=np.array([tensors["dropout_offset"]], np.int64),
+    )
+    np.testing.assert_array_equal(
+        sdpa_reference_from_request(req, arrays)["o"],
+        sdpa_reference_from_request(req, tensors)["o"],
+    )
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        replace(CASES["dropout"].dropout, probability=1.0),
+        replace(CASES["dropout"].dropout, seed=None),
+    ],
+    ids=["probability_one", "seed_missing"],
+)
+def test_dropout_without_a_drawable_mask_is_rejected(group):
+    req = replace(CASES["dense_bshd"], dropout=group)
+    with pytest.raises(ValueError, match="dropout needs"):
+        sdpa_reference_from_request(req, make_tensors(req))
+
+
+# --- explicit mask ---------------------------------------------------------------
+
+
+def test_explicit_mask_is_scaled_p_times_the_mask():
+    """A mask of ones times scale s is O * s; a broadcast mask equals its
+    expanded form."""
+    req = CASES["dropout_scale"]
+    tensors = make_tensors(req, seed=4)
+    off = sdpa_reference_from_request(replace(req, dropout=None), tensors)
+    ones = dict(tensors, dropout_mask=np.ones(req.dropout.mask.dims, np.float32))
+    np.testing.assert_allclose(
+        sdpa_reference_from_request(req, ones)["o"], off["o"] * 1.25, rtol=1e-6
+    )
+    full = replace(req, dropout=replace(req.dropout, mask=packed((2, 4, 8, 8))))
+    expanded = dict(
+        tensors, dropout_mask=np.broadcast_to(tensors["dropout_mask"], (2, 4, 8, 8))
+    )
+    np.testing.assert_array_equal(
+        sdpa_reference_from_request(full, expanded)["o"],
+        sdpa_reference_from_request(req, tensors)["o"],
+    )
+
+
+def test_explicit_mask_on_a_padded_batch_is_indexed_in_sequence():
+    """Rows and keys past a batch's lengths do not read the mask; the rest
+    read it at in-sequence positions of the declared extents."""
+    seq = packed((2, 1, 1, 1), "int32")
+    req = replace(CASES["dropout_mask"], seq_len_q=seq, seq_len_kv=seq)
+    _check(req, make_tensors(req, seed=7))
+
+
+def test_scale_without_a_mask_is_rejected():
+    req = replace(
+        CASES["dropout"], dropout=replace(CASES["dropout"].dropout, scale=packed((1,)))
+    )
+    with pytest.raises(ValueError, match="goes with an explicit mask"):
+        sdpa_reference_from_request(req, make_tensors(req))

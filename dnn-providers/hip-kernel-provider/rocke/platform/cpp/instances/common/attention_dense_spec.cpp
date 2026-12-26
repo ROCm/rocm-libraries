@@ -29,6 +29,7 @@
 #include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.helpers.transforms.h" /* host magic division */
+#include "rocke/instance_attention_dropout_internal.h" /* rocke_dropout_mask_type */
 #include "rocke/ir.h" /* rocke_py_str_repr */
 
 const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_GEOMETRY_COUNT] = {
@@ -1210,6 +1211,7 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                                              int segments,
                                              bool emit_lse,
                                              bool additive_bias,
+                                             bool dropout,
                                              char* reason,
                                              size_t cap)
 {
@@ -1223,11 +1225,11 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                         segments);
     if(segments > 1
        && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || additive_bias
-           || s->ragged || s->varlen || s->paged))
+           || dropout || s->ragged || s->varlen || s->paged))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "kv_segments > 1 runs on the default grid only, without sliding window, "
-                        "sinks, LSE output, additive bias, ragged, varlen or paged");
+                        "sinks, LSE output, additive bias, dropout, ragged, varlen or paged");
     if(segments > 1)
     {
         const ExactProduct extent(
@@ -1586,6 +1588,25 @@ rocke_status_t abi_kernarg_fields(const abi_t& abi, rocke_attention_dense_fields
     return ROCKE_OK;
 }
 
+bool check_dropout_forms(bool dropout,
+                         bool dropout_mask,
+                         int kv_segments,
+                         const char* kv_storage_dtype,
+                         char* reason,
+                         size_t cap)
+{
+    if(dropout && dropout_mask)
+        ROCKE_SPEC_FAIL(reason, cap, "dropout and dropout_mask are exclusive");
+    if(!dropout && !dropout_mask)
+        return true;
+    const char* form = dropout ? "dropout" : "dropout_mask";
+    if(kv_segments > 1)
+        ROCKE_SPEC_FAIL(reason, cap, "%s is not supported with kv_segments > 1", form);
+    if(kv_storage_dtype != NULL)
+        ROCKE_SPEC_FAIL(reason, cap, "%s is not supported with fp8 KV storage", form);
+    return true;
+}
+
 rocke_status_t abi_signature(rocke_arena_t* arena,
                              const abi_t& abi,
                              const rocke_sig_entry_t** items,
@@ -1631,6 +1652,25 @@ rocke_status_t abi_signature(rocke_arena_t* arena,
     if(abi.kv_segments > 1)
         for(const char* name : ROCKE_DENSE_SEGMENT_PARAMS)
             rocke_signature_builder_ptr(&sig, name, "f32", "global");
+    if(abi.dropout)
+    {
+        rocke_signature_builder_ptr(&sig, "dropout_seed_ptr", "i64", "global");
+        rocke_signature_builder_ptr(&sig, "dropout_offset_ptr", "i64", "global");
+        rocke_signature_builder_scalar(&sig, "dropout_seed", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_offset", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_threshold", "i32");
+        rocke_signature_builder_scalar(&sig, "dropout_scale", "f32");
+    }
+    if(abi.dropout_mask)
+    {
+        rocke_signature_builder_ptr(
+            &sig, "dropout_mask", rocke_dropout_mask_type()->name, "global");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_b", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_h", "i64");
+        rocke_signature_builder_scalar(&sig, "dropout_mask_stride_q", "i64");
+        rocke_signature_builder_ptr(&sig, "dropout_scale_ptr", "f32", "global");
+        rocke_signature_builder_scalar(&sig, "dropout_scale", "f32");
+    }
     if(abi.use_additive_bias)
     {
         rocke_signature_builder_ptr(&sig, "additive_bias_ptr", "f32", "global");
