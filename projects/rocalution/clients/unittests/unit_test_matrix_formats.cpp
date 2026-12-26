@@ -28,6 +28,9 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <limits>
+#include <locale>
+#include <string>
 #include <tuple>
 
 #include "unit_test_common.hpp"
@@ -596,6 +599,114 @@ TEST(host_matrix_coo, write_and_read_matrix_market_files)
 
         EXPECT_FALSE(B.ReadFileMTX(file));
     });
+}
+
+TEST(host_matrix_coo, empty_conversion_to_csr_requires_room_for_the_final_offset)
+{
+    rocalution::HostMatrixCOO<double> coo(descriptor());
+    HostMatrixCSR<double>             csr(descriptor());
+    coo.AllocateCOO(0, std::numeric_limits<int>::max(), 1);
+    ASSERT_EQ(coo.GetM(), std::numeric_limits<int>::max());
+    EXPECT_FALSE(csr.ConvertFrom(coo));
+    EXPECT_EQ(csr.GetM(), 0);
+}
+
+namespace
+{
+    bool read_real_mtx(rocalution::HostMatrixCOO<double>& matrix, const std::string& body)
+    {
+        const std::string file = temp_file("mtx");
+        std::ofstream     out(file);
+        out << "%%MatrixMarket matrix coordinate real general\n" << body;
+        out.close();
+        EXPECT_TRUE(out.good()) << file;
+
+        const bool ok = matrix.ReadFileMTX(file);
+        std::remove(file.c_str());
+        return ok;
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_row_count_must_leave_room_for_the_csr_sentinel)
+{
+    // Empty COO matrices let us check the boundary without allocating a large CSR array.
+    const int64_t limit = std::numeric_limits<int>::max();
+    for(const int64_t rows : {limit - 1, limit, limit + 1})
+    {
+        SCOPED_TRACE(rows);
+        rocalution::HostMatrixCOO<double> matrix(descriptor());
+        EXPECT_EQ(read_real_mtx(matrix, std::to_string(rows) + " 1 0\n"), rows < limit);
+        EXPECT_EQ(matrix.GetM(), rows < limit ? rows : 0);
+    }
+}
+
+TEST(host_matrix_coo, invalid_matrix_market_dimensions_leave_the_matrix_unchanged)
+{
+    const Csr<double>                 ref = banded_with_gaps<double>(12);
+    rocalution::HostMatrixCOO<double> matrix(descriptor());
+    ASSERT_TRUE(matrix.ConvertFrom(*ref.host_csr()));
+
+    for(const char* body : {"-1 1 0\n",
+                            "1 -1 0\n",
+                            "1 1 -1\n",
+                            "1 2147483648 0\n",
+                            "1 1 9223372036854775808\n",
+                            "0 1 1\n1 1 2\n",
+                            "1 0 1\n1 1 2\n",
+                            "1 1\n2 2 0\n"}) // Do not retry with the next line as dimensions.
+    {
+        SCOPED_TRACE(body);
+        ASSERT_FALSE(read_real_mtx(matrix, body));
+        expect_csr_eq(*host_csr_of(matrix), ref, false);
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_skips_entire_comments_before_empty_dimensions)
+{
+    rocalution::HostMatrixCOO<double> matrix(descriptor());
+    const std::string                 comment = "  %" + std::string(2200, 'x') + "\n";
+    ASSERT_TRUE(read_real_mtx(matrix, comment + "\n0 5 0\n"));
+    EXPECT_EQ(matrix.GetM(), 0);
+    EXPECT_EQ(matrix.GetN(), 5);
+    EXPECT_EQ(matrix.GetNnz(), 0);
+}
+
+TEST(host_matrix_coo, matrix_market_skips_whitespace_before_a_zero_column_matrix)
+{
+    rocalution::HostMatrixCOO<double> matrix(descriptor());
+    ASSERT_TRUE(read_real_mtx(matrix, "\v\f\n5 0 0\n"));
+    EXPECT_EQ(matrix.GetM(), 5);
+    EXPECT_EQ(matrix.GetN(), 0);
+    EXPECT_EQ(matrix.GetNnz(), 0);
+}
+
+TEST(host_matrix_coo, matrix_market_dimensions_ignore_locale_digit_grouping)
+{
+    struct SpaceGrouping : std::numpunct<char>
+    {
+        char do_thousands_sep() const override
+        {
+            return ' ';
+        }
+        std::string do_grouping() const override
+        {
+            return "\3";
+        }
+    };
+    struct RestoreLocale
+    {
+        std::locale previous;
+        ~RestoreLocale()
+        {
+            std::locale::global(previous);
+        }
+    } restore;
+
+    std::locale::global(std::locale(std::locale::classic(), new SpaceGrouping));
+    rocalution::HostMatrixCOO<double> matrix(descriptor());
+    ASSERT_TRUE(read_real_mtx(matrix, "12 10 0\n"));
+    EXPECT_EQ(matrix.GetM(), 12);
+    EXPECT_EQ(matrix.GetN(), 10);
 }
 
 TEST(host_matrix_coo, writing_a_matrix_market_file_into_a_missing_directory_fails)

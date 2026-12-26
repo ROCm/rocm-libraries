@@ -35,6 +35,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <locale>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -142,25 +145,36 @@ namespace rocalution
                             ValueType** val)
     {
         char line[1025];
+        bool in_comment = false;
 
-        // Skip banner and comments
-        do
+        // Skip comments and blank lines before the dimensions.
+        while(true)
         {
-            // Check for EOF
-            if(!fgets(line, 1025, fin))
+            if(!fgets(line, sizeof(line), fin))
             {
                 return false;
             }
-        } while(line[0] == '%');
 
-        // Read m, n, nnz
-        while(sscanf(line, "%d %d %" SCNd64, &nrow, &ncol, &nnz) != 3)
-        {
-            // Check for EOF and loop until line with 3 integer entries found
-            if(!fgets(line, 1025, fin))
+            const char* first = line + strspn(line, " \t\r\n\v\f");
+            if(in_comment || *first == '%')
             {
-                return false;
+                // A comment may span several reads. Only its first chunk starts with '%'.
+                in_comment = strchr(line, '\n') == nullptr;
             }
+            else if(*first != '\0')
+            {
+                break;
+            }
+        }
+
+        // Range-check the dimensions before allocation. CSR needs one extra row offset.
+        std::istringstream dimensions(line);
+        dimensions.imbue(std::locale::classic());
+        if(!(dimensions >> nrow >> ncol >> nnz) || nrow < 0
+           || nrow == std::numeric_limits<int>::max() || ncol < 0 || nnz < 0
+           || (nnz > 0 && (nrow == 0 || ncol == 0)))
+        {
+            return false;
         }
 
         // Allocate arrays
@@ -285,7 +299,7 @@ namespace rocalution
                          ValueType** val,
                          const char* filename)
     {
-        FILE* file = fopen(filename, "r");
+        std::unique_ptr<FILE, int (*)(FILE*)> file(fopen(filename, "r"), fclose);
 
         if(!file)
         {
@@ -295,7 +309,7 @@ namespace rocalution
 
         // read banner
         mm_banner banner;
-        if(mm_read_banner(file, banner) != true)
+        if(mm_read_banner(file.get(), banner) != true)
         {
             LOG_INFO("ReadFileMTX: invalid matrix market banner");
             return false;
@@ -305,16 +319,12 @@ namespace rocalution
         {
             return false;
         }
-        else
-        {
-            if(mm_read_coordinate(file, banner, nrow, ncol, nnz, row, col, val) != true)
-            {
-                LOG_INFO("ReadFileMTX: invalid matrix data");
-                return false;
-            }
-        }
 
-        fclose(file);
+        if(!mm_read_coordinate(file.get(), banner, nrow, ncol, nnz, row, col, val))
+        {
+            LOG_INFO("ReadFileMTX: invalid matrix data");
+            return false;
+        }
 
         return true;
     }

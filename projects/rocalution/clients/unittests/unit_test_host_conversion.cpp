@@ -21,6 +21,8 @@
  *
  * ************************************************************************ */
 
+#include <limits>
+
 #include "unit_test_common.hpp"
 #include "unit_test_types.hpp"
 
@@ -340,6 +342,22 @@ TEST(host_conversion, dia_rejects_non_square_matrices_by_the_larger_dimension)
         EXPECT_FALSE(
             try_make_matrix(Backend::Host, Format{rocalution::DIA, 1}, *A.host_csr(), &out));
     }
+}
+
+TEST(host_conversion, coo_to_csr_rejects_unrepresentable_row_offset_count)
+{
+    int    row = 0;
+    int    col = 0;
+    double val = 1.0;
+
+    const rocalution::MatrixCOO<double, int> src{&row, &col, &val};
+    OwnedCsr<double>                         dst;
+
+    EXPECT_FALSE(rocalution::coo_to_csr(
+        descriptor().OpenMP_threads, 1, std::numeric_limits<int>::max(), 1, src, &dst.mat));
+    EXPECT_EQ(dst.mat.row_offset, nullptr);
+    EXPECT_EQ(dst.mat.col, nullptr);
+    EXPECT_EQ(dst.mat.val, nullptr);
 }
 
 TYPED_TEST(host_conversion, coo_to_csr_sorts_the_columns_of_each_row)
