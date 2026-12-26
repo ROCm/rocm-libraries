@@ -25,6 +25,7 @@ add_executable(
     IntegrationBlockScaleQuantize.cpp
     IntegrationBlockScaleQuantizeDescriptorLifting.cpp
     IntegrationBlockScaleQuantizeDescriptorLowering.cpp
+    IntegrationCacheControlApi.cpp
     IntegrationConvForward.cpp
     IntegrationConvFpropDescriptorLifting.cpp
     IntegrationConvFpropDescriptorLowering.cpp
@@ -180,6 +181,8 @@ function(configure_hipdnn_public_frontend_test_target TARGET_NAME)
         ${TEST_GOOD_HEURISTIC_PLUGIN_NAME}
         ${TEST_CUDNN_COMPATIBILITY_V8_PLUGIN_NAME}
         test_autotune_plugin
+        ${TEST_CACHE_STORE_PLUGIN_NAME}
+        ${TEST_CACHE_STORE_DUPLICATE_PLUGIN_NAME}
     )
 endfunction()
 
@@ -192,6 +195,7 @@ add_executable(
     hipdnn_public_frontend_dynamic_load_tests
     main_dynamic.cpp
     IntegrationHipdnnDynamicBackendWrapper.cpp
+    IntegrationCacheControlApi.cpp
 )
 
 target_compile_options(

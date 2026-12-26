@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,7 +20,9 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
@@ -261,6 +265,24 @@ void rediscoverSharedStatesForTesting()
     found.slots = std::move(rescan.slots);
 }
 
+namespace
+{
+
+/// The packs of an unslotted engine, and the packs of every slot of a slotted one.
+std::vector<const std::vector<hipdnn_plugin_sdk::ingestor::KernelDescriptorPack>*>
+    packGroups(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    std::vector<const std::vector<hipdnn_plugin_sdk::ingestor::KernelDescriptorPack>*> groups;
+    groups.push_back(&set.packs);
+    for(const auto& slot : set.slots)
+    {
+        groups.push_back(&slot.packs);
+    }
+    return groups;
+}
+
+} // namespace
+
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
     namespace sdk = hipdnn_plugin_sdk::ingestor;
@@ -413,6 +435,102 @@ hipdnn_plugin_sdk::ingestor::DescriptorSet
 {
     set.engine = engineWithComputedBehaviorNotes(set);
     return set;
+}
+
+std::optional<EngineRevisions>
+    engineRevisions(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    namespace ingestor = hipdnn_plugin_sdk::ingestor;
+
+    if(!ingestor::engineContentIdentified(set))
+    {
+        return std::nullopt;
+    }
+
+    // engineCodegenRevision digests each launch's sha256, which only a kpack entry records.
+    const auto isRecordedCodeObject = [](const ingestor::KernelSource& source) {
+        return source.kind == ingestor::KernelSourceKind::KPACK && !source.sha256.empty();
+    };
+    for(const auto* packs : packGroups(set))
+    {
+        for(const auto& pack : *packs)
+        {
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!ingestor::allLaunchSources(kernel, isRecordedCodeObject))
+                {
+                    return std::nullopt;
+                }
+            }
+        }
+    }
+
+    bool usesPublishedFeatures = false;
+    std::vector<std::string> awaitingIds;
+    const auto inspectRanker = [&](const ingestor::HeuristicDescriptor& descriptor) {
+        if(!descriptor.featuresSignature.empty())
+        {
+            usesPublishedFeatures = true;
+        }
+        if(!descriptor.modelArtifactPath.empty())
+        {
+            const auto resolved = std::filesystem::path(descriptor.modelArtifactPath).is_absolute()
+                                      ? std::filesystem::path(descriptor.modelArtifactPath)
+                                      : descriptor.baseDir / descriptor.modelArtifactPath;
+            std::error_code error;
+            if(!std::filesystem::exists(resolved, error) || error)
+            {
+                awaitingIds.push_back(ingestor::toString(descriptor.id));
+            }
+        }
+    };
+    const auto inspectScope = [&](const auto& byMetric, const auto& fallback) {
+        for(const auto& [metric, byArch] : byMetric)
+        {
+            for(const auto& [arch, descriptor] : byArch)
+            {
+                inspectRanker(descriptor);
+            }
+        }
+        if(fallback)
+        {
+            inspectRanker(*fallback);
+        }
+    };
+    inspectScope(set.heuristicsByMetric, set.heuristic);
+    for(const auto& slot : set.slots)
+    {
+        inspectScope(slot.heuristicsByMetric, slot.heuristic);
+    }
+    std::sort(awaitingIds.begin(), awaitingIds.end());
+    awaitingIds.erase(std::unique(awaitingIds.begin(), awaitingIds.end()), awaitingIds.end());
+
+    try
+    {
+        auto selector = ingestor::engineSelectorRevision(set);
+        if(usesPublishedFeatures)
+        {
+            selector += ";fsr="
+                        + std::to_string(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
+        }
+        if(!awaitingIds.empty())
+        {
+            std::string joined;
+            for(const auto& id : awaitingIds)
+            {
+                joined.append(id).push_back(',');
+            }
+            selector += ";awaiting=" + hipdnn_data_sdk::utilities::sha256Hex(joined);
+        }
+        return EngineRevisions{std::move(selector), ingestor::engineCodegenRevision(set)};
+    }
+    catch(const std::exception& error)
+    {
+        // A descriptor value with no selector code; makeEngine refuses the same set.
+        HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '" << set.engine.name
+                                                     << "' reports no revisions: " << error.what());
+        return std::nullopt;
+    }
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

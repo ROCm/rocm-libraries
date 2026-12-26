@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -16,9 +17,10 @@ namespace hip_kernel_provider::compilation
 /// Provides getOrLoad(), contains(), and size() backed by a mutex-protected
 /// unordered_map.  The Derived class must supply two static methods:
 ///
-///   static std::string makeKey(Args... args);
+///   static std::string or std::optional<std::string> makeKey(Args... args);
 ///   static Value       load(Args... args);
 ///
+/// A nullopt key bypasses both lookup and insertion for an uncacheable load.
 /// A load() that returns a falsy value (nullptr, nullopt, etc.) is treated
 /// as a failure and is NOT cached.
 ///
@@ -35,10 +37,14 @@ public:
     /// Derived::load(args...) and caches the result only if it is truthy.
     Value getOrLoad(Args... args)
     {
-        const std::string key = Derived::makeKey(args...);
+        const std::optional<std::string> key = Derived::makeKey(args...);
 
         const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _entries.find(key);
+        if(!key)
+        {
+            return Derived::load(args...);
+        }
+        const auto it = _entries.find(*key);
         if(it != _entries.end())
         {
             return it->second;
@@ -49,16 +55,16 @@ public:
         {
             return loaded;
         }
-        _entries.emplace(key, loaded);
+        _entries.emplace(*key, loaded);
         return loaded;
     }
 
     /// Check whether a key is present in the cache.
     bool contains(Args... args) const
     {
-        const std::string key = Derived::makeKey(args...);
+        const std::optional<std::string> key = Derived::makeKey(args...);
         const std::lock_guard<std::mutex> lock(_mutex);
-        return _entries.find(key) != _entries.end();
+        return key && _entries.find(*key) != _entries.end();
     }
 
     /// Return the number of cached entries.

@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "EnginePlugin.hpp"
+#include "cache/PluginCacheBridge.hpp"
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 
 namespace hipdnn_backend
@@ -26,6 +27,27 @@ EnginePlugin::EnginePlugin()
 #ifndef NDEBUG
     _initialized = true;
 #endif
+}
+
+bool EnginePlugin::hasCacheCallbacks() const
+{
+    assert(_initialized);
+    return _funcSetCacheCallbacks != nullptr;
+}
+
+hipdnnPluginStatus_t EnginePlugin::setCacheCallbacks(const cache::PluginCacheContext& context) const
+{
+    assert(_initialized);
+    if(_funcSetCacheCallbacks == nullptr)
+    {
+        return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+    }
+    return _funcSetCacheCallbacks(&context.callbacks());
+}
+
+const std::filesystem::path& EnginePlugin::libraryPath() const
+{
+    return _lib.libraryPath();
 }
 
 std::optional<hipdnn_data_sdk::utilities::Version> EnginePlugin::parsedApiVersion() const
@@ -129,6 +151,19 @@ void EnginePlugin::resolveSymbols()
         HIPDNN_BACKEND_LOG_INFO("Plugin does not supply engine names "
                                 "(hipdnnEnginePluginGetEngineName not exported)");
     }
+
+    if(!tryAssignSymbol(_funcGetEngineRevisions, "hipdnnEnginePluginGetEngineRevisions"))
+    {
+        HIPDNN_BACKEND_LOG_INFO("Plugin does not report engine revisions; cached results are "
+                                "keyed on its library (hipdnnEnginePluginGetEngineRevisions not "
+                                "exported)");
+    }
+
+    if(!tryAssignSymbol(_funcSetCacheCallbacks, "hipdnnPluginSetCacheCallbacks"))
+    {
+        HIPDNN_BACKEND_LOG_INFO("Plugin does not use the backend cache "
+                                "(hipdnnPluginSetCacheCallbacks not exported)");
+    }
     tryAssignSymbol(_funcEnumerateCandidates, "hipdnnEnginePluginEnumerateCandidates");
     tryAssignSymbol(_funcGetPrediction, "hipdnnEnginePluginGetPrediction");
 
@@ -218,6 +253,54 @@ std::optional<std::string> EnginePlugin::getEngineName(int64_t engineId) const
     }
 
     return std::string(name);
+}
+
+bool EnginePlugin::hasEngineRevisions() const
+{
+    assert(_initialized);
+    return _funcGetEngineRevisions != nullptr;
+}
+
+std::optional<EngineRevisions> EnginePlugin::getEngineRevisions(int64_t engineId) const
+{
+    assert(_initialized);
+
+    if(_funcGetEngineRevisions == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    const char* selector = nullptr;
+    const char* codegen = nullptr;
+    const auto status = _funcGetEngineRevisions(engineId, &selector, &codegen);
+
+    // NOT_APPLICABLE is how a plugin declines, and the SDK's answer for a container without
+    // getEngineRevisions. Anything else is a defect, but the fallback is always safe, so it
+    // costs the engine nothing beyond one log line per plugin.
+    if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
+    {
+        if(status != HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE
+           && !_engineRevisionsFailureLogged.exchange(true, std::memory_order_relaxed))
+        {
+            HIPDNN_BACKEND_LOG_WARN("Plugin '{}' failed to report revisions for engine {} "
+                                    "(status {}): {}. Its cached results are keyed on the plugin "
+                                    "library instead; later failures from this plugin are not "
+                                    "logged.",
+                                    cachedName(),
+                                    hipdnn_data_sdk::utilities::formatEngineIdHex(engineId),
+                                    toString(status),
+                                    getLastErrorString());
+        }
+        return std::nullopt;
+    }
+
+    // Treated as NOT_APPLICABLE, as the API documents.
+    if(selector == nullptr || *selector == '\0' || codegen == nullptr || *codegen == '\0')
+    {
+        return std::nullopt;
+    }
+
+    return EngineRevisions{selector, codegen, true};
 }
 
 hipdnnEnginePluginHandle_t EnginePlugin::createHandle() const

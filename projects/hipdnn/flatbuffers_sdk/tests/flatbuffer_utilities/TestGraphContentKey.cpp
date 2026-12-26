@@ -881,5 +881,162 @@ TEST(TestGraphContentKey, AnUnusableKeyRoundTripsToAnUnusableKeyThatMatchesNothi
 }
 #endif // HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 
+/// RFC 0026 §7.1: cache keys hold the canonical bytes, compared in full. They must agree with
+/// `operator==` on every pair, or a cache would either miss graphs it should share or serve
+/// a record across graphs that differ.
+TEST(TestGraphContentKey, CanonicalBytesAreEqualExactlyWhenTheKeysAre)
+{
+    struct Case
+    {
+        const char* what;
+        Spec first;
+        Spec second;
+        bool equal;
+    };
+    std::vector<Case> cases;
+    cases.push_back({"identical", Spec{}, Spec{}, true});
+    {
+        Spec first;
+        first.graphId = makeGraphId(0xA1);
+        Spec second;
+        second.graphId = makeGraphId(0xB2);
+        cases.push_back({"per-finalize graph id", first, second, true});
+    }
+    {
+        Spec low;
+        low.tensors
+            = {ContentCarryingTestGraph::TensorSpec{1}, ContentCarryingTestGraph::TensorSpec{2}};
+        low.nodes[0].in0TensorUid = 1;
+        low.nodes[0].out0TensorUid = 2;
+        Spec high;
+        high.tensors = {ContentCarryingTestGraph::TensorSpec{1000},
+                        ContentCarryingTestGraph::TensorSpec{2000}};
+        high.nodes[0].in0TensorUid = 1000;
+        high.nodes[0].out0TensorUid = 2000;
+        cases.push_back({"renumbered tensors", low, high, true});
+    }
+    {
+        Spec narrow;
+        narrow.tensors[0].dims = {4, 8};
+        Spec wide;
+        wide.tensors[0].dims = {4, 16};
+        cases.push_back({"tensor shape", narrow, wide, false});
+    }
+    {
+        Spec packed;
+        packed.tensors[0].strides = {8, 1};
+        Spec strided;
+        strided.tensors[0].strides = {16, 1};
+        cases.push_back({"tensor stride", packed, strided, false});
+    }
+    {
+        Spec asSecondInput;
+        asSecondInput.nodes[0].in1TensorUid = 2;
+        Spec asOutput;
+        asOutput.nodes[0].out0TensorUid = 2;
+        cases.push_back({"operand slot", asSecondInput, asOutput, false});
+    }
+    {
+        Spec distinct;
+        distinct.nodes[0].in0TensorUid = 1;
+        distinct.nodes[0].in1TensorUid = 2;
+        Spec aliased;
+        aliased.nodes[0].in0TensorUid = 1;
+        aliased.nodes[0].in1TensorUid = 1;
+        cases.push_back({"aliased operands", distinct, aliased, false});
+    }
+    {
+        Spec quiet;
+        quiet.nodes[0].reluLowerClip = std::numeric_limits<float>::quiet_NaN();
+        Spec signaling;
+        signaling.nodes[0].reluLowerClip = std::numeric_limits<float>::signaling_NaN();
+        cases.push_back({"same NaN", quiet, quiet, true});
+        cases.push_back({"different NaN payloads", quiet, signaling, false});
+    }
+    {
+        const Spec absent;
+        Spec present;
+        present.nodes[0].reluLowerClip = 0.0F;
+        cases.push_back({"absent and present optional", absent, present, false});
+    }
+
+    for(const auto& testCase : cases)
+    {
+        const auto first = keyFor(ContentCarryingTestGraph{testCase.first});
+        const auto second = keyFor(ContentCarryingTestGraph{testCase.second});
+        const auto firstBytes = first.canonicalBytes();
+        const auto secondBytes = second.canonicalBytes();
+        ASSERT_FALSE(firstBytes.empty()) << testCase.what;
+        EXPECT_EQ(first == second, testCase.equal) << testCase.what;
+        EXPECT_EQ(firstBytes == secondBytes, testCase.equal) << testCase.what;
+    }
+}
+
+TEST(TestGraphContentKey, AnUnusableKeyHasNoCanonicalBytes)
+{
+    const UnkeyableGraph graph;
+    EXPECT_TRUE(GraphContentKey{graph}.canonicalBytes().empty());
+}
+
+TEST(TestGraphContentKey, NullAndEmptyStringFieldsProduceDistinctCanonicalBytes)
+{
+    const auto buildCustomOpGraph = [](bool includeEmptyId) {
+        flatbuffers::FlatBufferBuilder builder;
+        const auto customOpId = includeEmptyId ? builder.CreateString("")
+                                               : flatbuffers::Offset<flatbuffers::String>{};
+        const auto inputs = builder.CreateVector(std::vector<int64_t>{1});
+        const auto outputs = builder.CreateVector(std::vector<int64_t>{2});
+        hipdnn_flatbuffers_sdk::data_objects::CustomOpAttributesBuilder attrBuilder(builder);
+        if(includeEmptyId)
+        {
+            attrBuilder.add_custom_op_id(customOpId);
+        }
+        attrBuilder.add_input_tensor_uids(inputs);
+        attrBuilder.add_output_tensor_uids(outputs);
+        const auto attrs = attrBuilder.Finish();
+
+        const auto node = hipdnn_flatbuffers_sdk::data_objects::CreateNode(
+            builder,
+            0,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::CustomOpAttributes,
+            attrs.Union());
+        const auto nodes = builder.CreateVector(
+            std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>>{node});
+
+        const auto dims = builder.CreateVector(std::vector<int64_t>{4});
+        const auto strides = builder.CreateVector(std::vector<int64_t>{1});
+        const auto t1 = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributes(
+            builder, 1, 0, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, strides, dims);
+        const auto t2 = hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributes(
+            builder, 2, 0, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, strides, dims);
+        const auto tensors = builder.CreateVector(
+            std::vector<
+                flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>{t1,
+                                                                                             t2});
+
+        const auto graph = hipdnn_flatbuffers_sdk::data_objects::CreateGraph(
+            builder,
+            0,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+            tensors,
+            nodes);
+        builder.Finish(graph);
+        return std::vector<uint8_t>(builder.GetBufferPointer(),
+                                    builder.GetBufferPointer() + builder.GetSize());
+    };
+
+    const auto withoutIdBuf = buildCustomOpGraph(false);
+    const auto emptyIdBuf = buildCustomOpGraph(true);
+    const GraphWrapper withoutIdGraph(withoutIdBuf.data(), withoutIdBuf.size());
+    const GraphWrapper emptyIdGraph(emptyIdBuf.data(), emptyIdBuf.size());
+    const GraphContentKey withoutId{withoutIdGraph};
+    const GraphContentKey emptyId{emptyIdGraph};
+    EXPECT_NE(withoutId, emptyId);
+    EXPECT_NE(withoutId.canonicalBytes(), emptyId.canonicalBytes());
+}
+
 } // namespace
 } // namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities::testing

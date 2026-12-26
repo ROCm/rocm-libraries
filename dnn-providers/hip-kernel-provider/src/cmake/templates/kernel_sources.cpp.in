@@ -35,4 +35,18 @@
         return it->second;
     }
 
+    void getKernelSrcList(std::vector<std::string_view> & sourceTexts,
+                          std::vector<const char*> & sourceNames)
+    {
+        static const std::vector<const char*> s_allSources = { @KERNEL_SOURCE_KEYS@ };
+
+        sourceTexts.reserve(sourceTexts.size() + s_allSources.size());
+        sourceNames.reserve(sourceNames.size() + s_allSources.size());
+        for(const char* sourceName : s_allSources)
+        {
+            sourceTexts.push_back(getKernelSrc(sourceName));
+            sourceNames.push_back(sourceName);
+        }
+    }
+
 } // namespace hip_plugin

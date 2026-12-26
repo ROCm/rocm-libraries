@@ -81,8 +81,9 @@ endfunction()
 #   so a lookup would return another file's source. A repeat is fatal here instead.
 #
 #   Reads and returns the caller's KERNEL_DECLARATIONS, KERNEL_DEFINITIONS,
-#   KERNEL_MAP_ENTRIES, SEEN_KERNEL_KEYS and SEEN_KERNEL_KEY_FILES. Pass the content as a
-#   variable name, so a source that holds CMake syntax reaches the output unevaluated.
+#   KERNEL_MAP_ENTRIES, KERNEL_SOURCE_KEYS, SEEN_KERNEL_KEYS and SEEN_KERNEL_KEY_FILES.
+#   Pass the content as a variable name, so a source that holds CMake syntax reaches the
+#   output unevaluated.
 function(_embed_one_kernel_source EMBED_ONE_TARGET EMBED_ONE_FILE EMBED_ONE_KEY
          EMBED_ONE_CONTENT_VAR)
     list(FIND SEEN_KERNEL_KEYS "${EMBED_ONE_KEY}" _key_seen_at)
@@ -106,12 +107,14 @@ function(_embed_one_kernel_source EMBED_ONE_TARGET EMBED_ONE_FILE EMBED_ONE_KEY
     string(APPEND KERNEL_DEFINITIONS "${${EMBED_ONE_CONTENT_VAR}}")
     string(APPEND KERNEL_DEFINITIONS "\n)KERNEL_SOURCE\";\n\n")
     string(APPEND KERNEL_MAP_ENTRIES "        {\"${EMBED_ONE_KEY}\", ${_source_var}_SOURCE},\n")
+    string(APPEND KERNEL_SOURCE_KEYS "        \"${EMBED_ONE_KEY}\",\n")
 
     set(SEEN_KERNEL_KEYS "${SEEN_KERNEL_KEYS}" PARENT_SCOPE)
     set(SEEN_KERNEL_KEY_FILES "${SEEN_KERNEL_KEY_FILES}" PARENT_SCOPE)
     set(KERNEL_DECLARATIONS "${KERNEL_DECLARATIONS}" PARENT_SCOPE)
     set(KERNEL_DEFINITIONS "${KERNEL_DEFINITIONS}" PARENT_SCOPE)
     set(KERNEL_MAP_ENTRIES "${KERNEL_MAP_ENTRIES}" PARENT_SCOPE)
+    set(KERNEL_SOURCE_KEYS "${KERNEL_SOURCE_KEYS}" PARENT_SCOPE)
 endfunction()
 
 # _embed_one_kernel_header(<target> <file> <key> <object_name> <content_variable>)
@@ -258,6 +261,7 @@ function(embed_kernel_sources)
     set(KERNEL_DECLARATIONS "")
     set(KERNEL_DEFINITIONS "")
     set(KERNEL_MAP_ENTRIES "")
+    set(KERNEL_SOURCE_KEYS "")
     set(HEADER_DECLARATIONS "")
     set(HEADER_DEFINITIONS "")
     set(HEADER_MAP_ENTRIES "")

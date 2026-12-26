@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,8 +14,15 @@
 
 #include <hip/hip_runtime.h>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
+#include <hipdnn_plugin_sdk/PluginCacheApi.h>
 
+#include "EngineRevisions.hpp"
 #include "PluginCore.hpp"
+
+namespace hipdnn_backend::cache
+{
+class PluginCacheContext;
+} // namespace hipdnn_backend::cache
 
 namespace hipdnn_backend::plugin
 {
@@ -52,6 +62,24 @@ public:
     virtual bool hasEngineName() const;
 
     /**
+     * @brief Reports whether this plugin exports the optional cache-callback symbol
+     *        (`hipdnnPluginSetCacheCallbacks`, engine plugin API 1.8.0).
+     */
+    virtual bool hasCacheCallbacks() const;
+
+    /**
+     * @brief Hands @p context's callback table to the plugin.
+     *
+     * The table points into @p context, which must outlive the plugin's use of it;
+     * PluginCacheContext::create() contexts are never freed. Returns the plugin's status, or
+     * `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE` when the symbol is absent. Never throws.
+     */
+    virtual hipdnnPluginStatus_t setCacheCallbacks(const cache::PluginCacheContext& context) const;
+
+    /// The path the plugin library was loaded from; empty for mock construction.
+    const std::filesystem::path& libraryPath() const;
+
+    /**
      * @brief Queries the plugin for the canonical name of an engine.
      *
      * Returns `std::nullopt` when the symbol is absent, when the plugin answers
@@ -62,6 +90,24 @@ public:
      * @param engineId Engine ID as reported by `getAllEngineIds()`.
      */
     [[nodiscard]] virtual std::optional<std::string> getEngineName(int64_t engineId) const;
+
+    /**
+     * @brief Reports whether this plugin exports the optional engine-revisions
+     *        symbol (`hipdnnEnginePluginGetEngineRevisions`, engine plugin API 1.8.0).
+     */
+    virtual bool hasEngineRevisions() const;
+
+    /**
+     * @brief Queries the plugin for an engine's code revisions (RFC 0026 §7.1, §7.4).
+     *
+     * Returns `std::nullopt` when the symbol is absent, when the plugin answers anything but
+     * `HIPDNN_PLUGIN_STATUS_SUCCESS`, or when either string is null or empty; the caller then
+     * falls back to the library's identity. A status other than `NOT_APPLICABLE` is logged,
+     * once per plugin. Never throws: revisions only decide what the cache may reuse.
+     *
+     * @param engineId Engine ID as reported by `getAllEngineIds()`.
+     */
+    [[nodiscard]] virtual std::optional<EngineRevisions> getEngineRevisions(int64_t engineId) const;
 
     // Handle lifecycle functions
     virtual hipdnnEnginePluginHandle_t createHandle() const;
@@ -256,6 +302,18 @@ private:
     // Optional engine-name symbol, engine plugin API 1.4.0 and newer.
     hipdnnPluginStatus_t (*_funcGetEngineName)(int64_t, const char**)
         = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
+
+    // Optional cache-callback symbol, engine plugin API 1.8.0 and newer.
+    hipdnnPluginStatus_t (*_funcSetCacheCallbacks)(const hipdnnPluginCacheCallbacks_t*)
+        = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
+
+    // Optional engine-revisions symbol, engine plugin API 1.8.0 and newer.
+    hipdnnPluginStatus_t (*_funcGetEngineRevisions)(int64_t, const char**, const char**)
+        = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
+
+    // Whether a failing getEngineRevisions answer has been logged. Atomic because
+    // EnginePluginManager queries getEngineRevisions lazily on first cache lookup.
+    mutable std::atomic<bool> _engineRevisionsFailureLogged{false};
 
     friend class PluginManagerBase<EnginePlugin>;
 };

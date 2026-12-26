@@ -170,6 +170,33 @@ inline Error setHeuristicPluginPaths(const Container& pluginPaths, PluginLoading
 }
 
 /**
+ * @brief Configure the cache-store plugin search paths (container overload)
+ *
+ * Sets the list of directories or file paths that hipDNN will search when loading
+ * `HIPDNN_PLUGIN_TYPE_CACHE` plugins. Cannot modify configured paths while a `hipdnnHandle_t` is
+ * active.
+ *
+ * @tparam Container An iterable container with `size()` and range-for support
+ * @param pluginPaths Container of paths to plugin directories or files
+ * @param mode Loading mode for user-specified paths
+ * @return `Error` indicating success or failure
+ *
+ * Introduced in hipdnn_frontend 0.8.0.
+ * @since 0.8.0
+ */
+template <typename Container>
+inline Error setCachePluginPaths(const Container& pluginPaths, PluginLoadingMode mode)
+{
+    return detail::setPluginPaths(
+        pluginPaths,
+        mode,
+        [](size_t numPaths, const char* const* paths, hipdnnPluginLoadingMode_ext_t backendMode) {
+            return detail::hipdnnBackend()->setCachePluginPathsExt(numPaths, paths, backendMode);
+        },
+        "Failed to set cache plugin paths");
+}
+
+/**
  * @brief Retrieve the list of engine plugin paths loaded by a hipDNN handle
  *
  * Queries the backend for all engine plugin paths that were loaded when
@@ -211,6 +238,50 @@ inline Error getLoadedEnginePluginPaths(hipdnnHandle_t handle,
     HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to retrieve loaded engine plugin paths");
 
     // Convert C strings to std::filesystem::path
+    paths.reserve(numPlugins);
+    for(size_t i = 0; i < numPlugins; ++i)
+    {
+        paths.emplace_back(pluginPathsC[i]);
+    }
+    return {};
+}
+
+/**
+ * @brief Retrieve the list of loaded cache-store plugin file paths
+ *
+ * @param[out] paths Populated with loaded cache-store plugin paths on success; cleared when none
+ *                   are loaded
+ * @return `Error` indicating success or failure
+ *
+ * Introduced in hipdnn_frontend 0.8.0.
+ * @since 0.8.0
+ */
+inline Error getLoadedCachePluginPaths(std::vector<std::filesystem::path>& paths)
+{
+    size_t numPlugins = 0;
+    size_t maxPathLength = 0;
+    auto status = detail::hipdnnBackend()->getLoadedCachePluginPathsExt(
+        &numPlugins, nullptr, &maxPathLength);
+    HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to query loaded cache plugin count");
+
+    if(numPlugins == 0)
+    {
+        paths.clear();
+        return {};
+    }
+
+    std::vector<std::vector<char>> pathBuffers(numPlugins, std::vector<char>(maxPathLength));
+    std::vector<char*> pluginPathsC(numPlugins);
+    for(size_t i = 0; i < numPlugins; ++i)
+    {
+        pluginPathsC[i] = pathBuffers[i].data();
+    }
+
+    status = detail::hipdnnBackend()->getLoadedCachePluginPathsExt(
+        &numPlugins, pluginPathsC.data(), &maxPathLength);
+    HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to retrieve loaded cache plugin paths");
+
+    paths.clear();
     paths.reserve(numPlugins);
     for(size_t i = 0; i < numPlugins; ++i)
     {

@@ -3,7 +3,11 @@
 
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
+#include <hipdnn_plugin_sdk/cache_api_version.h>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
+#endif
 #include <hipdnn_plugin_sdk/version.h>
 
 #include <gtest/gtest.h>
@@ -171,3 +175,48 @@ TEST(TestVersion, RaggedTensorMinApiVersionLessThanRaggedOffsetMultiplierMinApiV
     const Version multiplierMin{hipdnn_plugin_sdk::K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION};
     EXPECT_TRUE(raggedMin < multiplierMin);
 }
+
+// EnginePluginImpl.inl exports hipdnnPluginSetCacheCallbacks, introduced in engine API 1.8.0.
+TEST(TestVersion, SdkEngineApiVersionIncludesPluginCacheCallbacks)
+{
+    const Version sdkVersion{std::string_view{HIPDNN_ENGINE_API_VERSION}};
+    const Version cacheCallbacksVersion{1, 8, 0};
+    EXPECT_GE(sdkVersion, cacheCallbacksVersion);
+}
+
+TEST(TestVersion, CachePluginApiVersionParsesAndMatchesMajorConstant)
+{
+    const Version cacheApiVersion{std::string_view{HIPDNN_CACHE_API_VERSION}};
+    EXPECT_EQ(cacheApiVersion.major, HIPDNN_CACHE_API_VERSION_MAJOR);
+    EXPECT_EQ(cacheApiVersion.minor, HIPDNN_CACHE_API_VERSION_MINOR);
+    EXPECT_EQ(cacheApiVersion.patch, HIPDNN_CACHE_API_VERSION_PATCH);
+}
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+TEST(TestVersion, DeprecatedUhdSha256ForwardsToDataSdkSha256Hex)
+{
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+    const std::string input = "abc";
+    const std::string expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    EXPECT_EQ(hipdnn_plugin_sdk::uhd::sha256(input), expected);
+    EXPECT_EQ(hipdnn_plugin_sdk::uhd::sha256(reinterpret_cast<const uint8_t*>(input.data()),
+                                             input.size()),
+              expected);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+}
+#endif

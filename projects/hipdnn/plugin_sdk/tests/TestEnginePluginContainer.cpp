@@ -8,6 +8,7 @@
 
 #include <hipdnn_plugin_sdk/EngineManager.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginTypeTraits.hpp>
+#include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/SharedContainerManager.hpp>
 
 using namespace hipdnn_plugin_sdk;
@@ -199,4 +200,43 @@ TEST(TestEnginePluginContainer, HandleTypeTraitsDetectGetEngineManager)
 TEST(TestEnginePluginContainer, HandleTypeTraitsDetectRemoveEngineDetailsDetachedBuffer)
 {
     EXPECT_TRUE((HasRemoveEngineDetailsDetachedBuffer<TestValidHandle>::value));
+}
+
+namespace
+{
+
+// The traits inspect declarations only, so the hooks below are never defined.
+
+// The optional revisions hook, as hipdnnEnginePluginGetEngineRevisions dispatches to it.
+class TestRevisionsContainer : public TestContainer
+{
+public:
+    static hipdnnPluginStatus_t getEngineRevisions(int64_t engineId,
+                                                   const char** selectorRevision,
+                                                   const char** codegenRevision);
+};
+
+// Close but not callable as the entry point calls it: one output only.
+class TestOneOutputRevisionsContainer : public TestContainer
+{
+public:
+    static hipdnnPluginStatus_t getEngineRevisions(int64_t engineId, const char** revision);
+};
+
+} // namespace
+
+TEST(TestEnginePluginContainer, ContainerTypeTraitsDetectGetEngineRevisions)
+{
+    EXPECT_TRUE(HasGetEngineRevisions<TestRevisionsContainer>::value);
+
+    // Without the hook the generated entry point reports NOT_APPLICABLE instead.
+    EXPECT_FALSE(HasGetEngineRevisions<TestContainer>::value);
+    EXPECT_FALSE(HasGetEngineRevisions<TestOneOutputRevisionsContainer>::value);
+}
+
+TEST(TestEnginePluginContainer, ContainerWithGetEngineRevisionsPassesCompileTimeValidation)
+{
+    // The hook is optional, so adding it changes nothing about the required members.
+    constexpr bool K_VALID = (validateContainerType<TestRevisionsContainer>(), true);
+    EXPECT_TRUE(K_VALID);
 }
