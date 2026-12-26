@@ -41,6 +41,23 @@ _STATIC_HEADER_FILES = [
     "memory_gfx.h",
 ]
 
+# Subdirectory of the helper source directory holding the helper kernels
+# generated in assembly: <HELPER_ASM_DIR>/<gfx>/<kernel>.s.
+HELPER_ASM_DIR = "helper_asm"
+
+
+def helperAsmSources(includeDir):
+    """{gfx: sorted [.s Path]} of the assembly helper kernels next to Kernels.cpp."""
+    root = Path(includeDir) / HELPER_ASM_DIR
+    if not root.is_dir():
+        return {}
+    sources = {}
+    for archDir in sorted(p for p in root.iterdir() if p.is_dir()):
+        files = sorted(archDir.glob("*.s"))
+        if files:
+            sources[archDir.name] = files
+    return sources
+
 
 def _computeCacheKey(kernelPath, includeDir, cmdlineArchs, compiler, *, chunked=False):
     """Compute SHA256 cache key from source contents + build metadata."""
@@ -50,6 +67,10 @@ def _computeCacheKey(kernelPath, includeDir, cmdlineArchs, compiler, *, chunked=
     h.update(Path(includeDir, "Kernels.h").read_bytes())
     for name in _STATIC_HEADER_FILES:
         h.update(Path(includeDir, name).read_bytes())
+    for gfx, files in helperAsmSources(includeDir).items():
+        for f in files:
+            h.update(f"{gfx}/{f.name}".encode())
+            h.update(f.read_bytes())
     h.update(",".join(sorted(cmdlineArchs)).encode())
     v = compiler.version
     h.update(f"{v.major}.{v.minor}.{v.patch}".encode())

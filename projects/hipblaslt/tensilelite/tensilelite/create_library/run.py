@@ -98,6 +98,7 @@ from ..verify_stinky_comment_vs_elf_text import verify_stinky_paths
 from ..Toolchain.Assembly import makeAssemblyToolchain, buildAssemblyCodeObjectFiles, planAssemblyLinks, linkAndBundle
 from ..Toolchain.HelperKernelChunks import chunkOf, supportsChunkedCompile
 from ..Toolchain.Source import makeSourceToolchain, buildSourceCodeObjectFiles
+from ..Toolchain.HelperKernelCache import HELPER_ASM_DIR
 from ..Toolchain.Validators import (
     ToolchainDefaults,
     validateToolchain,
@@ -838,6 +839,17 @@ def writeHelpers(
             if chunkCount > 1:
                 helpers.append(_HelperText(kernelName, ko.sharedHeader, header, src))
         kernelHeaderFile.write(HeaderText)
+
+    # Helper kernels generated in assembly, which Kernels.cpp leaves out on their
+    # ISAs: <outputPath>/<HELPER_ASM_DIR>/<gfx>/<kernel>.s. buildSourceCodeObjectFiles
+    # links them into the helper code object of that ISA.
+    asmRoot = Path(outputPath) / HELPER_ASM_DIR
+    shutil.rmtree(asmRoot, ignore_errors=True)
+    for ko in kernelHelperObjs:
+        for isa, name, src in getattr(ko, "getAsmSourceFiles", list)():
+            asmDir = Path(ensurePath(asmRoot / isaToGfx(isa)))
+            with open(asmDir / (name + ".s"), "w", encoding="utf-8") as f:
+                f.write(src)
 
     if chunkCount < 2:
         return []

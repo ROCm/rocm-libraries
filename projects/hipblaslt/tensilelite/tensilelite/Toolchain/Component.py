@@ -30,7 +30,7 @@ from re import IGNORECASE, MULTILINE, match, search, sub
 from shlex import split
 from struct import calcsize
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, check_output, run
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Union
 
 from ..Common import SemanticVersion, print2
 from ..Common.Architectures import codeObjectVersionFor, compilerTargetOf
@@ -465,16 +465,17 @@ class Compiler(Component):
             )
 
     def compileArgs(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
-                    pch_path: Optional[str]=None) -> List[str]:
+                    pch_path: Optional[str]=None, deviceLinkInputs: Sequence[str]=()) -> List[str]:
         """The command that compiles a source file into an object file (see __call__)."""
         pchFlags = [] if pch_path is None else ["-include-pch", str(pch_path)]
+        linkFlags = [flag for obj in deviceLinkInputs for flag in ("-Xoffload-linker", obj)]
         return [
             *(self.default_args), "-I", include_path, *self._targetArgs(target_list), *pchFlags,
-            srcPath, "-c", "-o", destPath
+            *linkFlags, srcPath, "-c", "-o", destPath
         ]
 
     def __call__(self, include_path: str, target_list: List[str], srcPath: str, destPath: str,
-                 pch_path: Optional[str]=None):
+                 pch_path: Optional[str]=None, deviceLinkInputs: Sequence[str]=()):
         """Compiles a source file into an object file.
 
         Args:
@@ -485,11 +486,23 @@ class Compiler(Component):
             pch_path: A precompiled header from buildPch for the same target_list to compile
                 with, or None. Clang does not check the modification times of the system
                 headers in it: HelperKernelPch keys the PCH on their preprocessed contents.
+            deviceLinkInputs: Device objects linked into the code object of every
+                target in target_list; pass one target when they are target specific.
         Raises:
             RuntimeError: If the compilation command fails.
         """
-        args = self.compileArgs(include_path, target_list, srcPath, destPath, pch_path)
+        args = self.compileArgs(include_path, target_list, srcPath, destPath, pch_path,
+                                deviceLinkInputs)
         return _invoke(args, f"Compiling HIP source kernels into objects (.cpp -> .o)")
+
+    def assemble(self, target: str, srcPath: str, destPath: str):
+        """Assembles an AMDGPU assembly file into a device object for target (gfxXYZ)."""
+        args = [
+            *split(environ.get("Tensile_CXX_COMPILER_LAUNCHER", "")), self.path,
+            "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+            f"-mcpu={compilerTargetOf(target, self.path)}", "-c", srcPath, "-o", destPath,
+        ]
+        return _invoke(args, "Assembling helper kernels (.s -> .o)")
 
 
 class Bundler(Component):

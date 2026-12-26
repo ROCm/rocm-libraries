@@ -1003,7 +1003,8 @@ namespace TensileLite
                                       PersistentLaunchSettings const&   launch,
                                       uint32_t                 autoGsuVal,
                                       size_t                   resolvedGlobalAccumulation,
-                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0) const;
+                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0,
+                                      uint32_t                 workGroupSize=0) const;
 
         template <typename KA>
         inline void calculateConversionCallWorkGroupItems(
@@ -1015,11 +1016,16 @@ namespace TensileLite
             KA&                                              args) const;
 
         template <bool T_Debug>
-        KernelInvocation generateOutputConversionCall(Problem const&           problem,
-                                                      ContractionInputs const& inputs,
-                                                      PersistentLaunchSettings const&   launch,
-                                                      uint32_t                 autoGsuVal,
-                                                      size_t resolvedGlobalAccumulation) const;
+        KernelInvocation generateOutputConversionCall(Problem const&                  problem,
+                                                      ContractionInputs const&        inputs,
+                                                      PersistentLaunchSettings const& launch,
+                                                      uint32_t                        autoGsuVal,
+                                                      size_t          resolvedGlobalAccumulation,
+                                                      Hardware const* hardware = nullptr) const;
+
+        // Workgroup size of a grouped gemm PostGSU launch (and its user-argument update).
+        uint32_t outputConversionWorkGroupSize(std::vector<Problem> const& problems,
+                                               Hardware const&             hardware) const;
 
         template <bool T_Debug, typename KA>
         KernelInvocation
@@ -1032,7 +1038,8 @@ namespace TensileLite
         KernelInvocation updateUserArgsOutputConversionCallGroupedGemm(
             std::vector<ContractionSolution::Problem> const& problems,
             const void*                                      userArgs,
-            const void*                                      workspace) const;
+            const void*                                      workspace,
+            Hardware const&                                  hardware) const;
 
         std::string outputConversionKernelName(Problem const&           problem,
                                                ContractionInputs const& inputs,
