@@ -52,9 +52,10 @@ if(CMAKE_PROJECT_NAME STREQUAL "hiptensor")
         # Sample must propagate the build interface includes to make sure
         # hiptensor includes are captured at runtime.
         if(WIN32)
-            target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::hiptensor "-L${HIPTENSOR_CLANG_ROOT}/lib")
+            target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::hiptensor "${hiptensor_clang_link_flag}")
         else()
-            target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::hiptensor "-L${HIPTENSOR_CLANG_ROOT}/lib" "-Wl,-rpath=$ORIGIN/../${CMAKE_INSTALL_LIBDIR}" "-fno-rtlib-add-rpath")
+            target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::hiptensor "${hiptensor_clang_link_flag}"
+                                  "-Wl,-rpath=$ORIGIN/../${CMAKE_INSTALL_LIBDIR}" "-fno-rtlib-add-rpath")
         endif()
         target_include_directories(${BINARY_NAME} PRIVATE
                                 ${CMAKE_CURRENT_SOURCE_DIR}
