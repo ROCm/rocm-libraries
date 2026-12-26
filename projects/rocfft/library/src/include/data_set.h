@@ -293,6 +293,20 @@ struct data_set_t
     bool is_continuous_in(const data_set_t& other) const;
 
     /**
+     * @param[in] other data set which must be dimensionally consistent with this one,
+     * and have the same embedding, precision and array type.
+     *
+     * @return `true` iff every element in the logical intersection of this data set and
+     * `other` has the same in-buffer position, in every plane, in both data sets. Empty
+     * intersections return `true`.
+     *
+     * @throw An `std::invalid_argument` is thrown if `other` is not dimensionally consistent
+     * with this object or has a different embedding, precision or array type.
+     * @throw An `std::logic_error` is thrown if the array type is unset.
+     */
+    bool colocates_common_elements_with(const data_set_t& other) const;
+
+    /**
      * @return A string reporting this object's state, including its precision
      * ("unset" if not provided), array type (as `PrintArrayType` prints it), and the
      * offsets of its plane(s).

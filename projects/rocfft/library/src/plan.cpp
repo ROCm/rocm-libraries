@@ -1342,22 +1342,117 @@ rocfft_status
             // Note: the comparison above also rejects a non-zero offset on one side when the
             // other side's layout is dictated by a lone-brick field (whose brick offsets are 0).
         }
-        //else
-        //{
-        //    // TBD
-        //    // "in-place" operations with non-trivial fields used on both inputs and outputs, so
-        //    // offsets are ignored since brick layouts take precedence in that case.
-        //    // TODO: parse input and output fields' bricks: for any brick that covers a non-partial
-        //    // (i.e., full) length dimension that may be processed in-place, the corresponding
-        //    // layout's requirements must be satisfied.
-        //    // More developments required in data_set_t for those purposes, e.g., sthg like
-        //    // -----------------------------------------------------------------------------------------------
-        //    // data_set_t data_set_t::extract_full_length_axes_for(rocfft_transform_type dft_type);
-        //    // -----------------------------------------------------------------------------------------------
-        //    // then continue if empty or query the returned object's get_other_inplace_data_set and throw if
-        //    // the returned optional has no value...
-        //    //
-        //}
+        else
+        {
+            // "in-place" operations with non-trivial fields used on input and/or output, so
+            // user-given offsets are ignored since brick layouts take precedence in that case.
+
+            // Parse the fields' bricks: for any brick that covers a full (i.e., undistributed)
+            // length axis that may be processed in-place, the corresponding layout's requirements
+            // must be satisfied.
+            for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
+            {
+                const bool innermost_other_length_is_odd = innermost_length_is_odd(other(io));
+                for(size_t f_idx = 0; f_idx < get_num_fields(io); f_idx++)
+                {
+                    const auto& field        = get_field_for(io, f_idx);
+                    const auto& global_range = field.get_global_data_range();
+                    for(size_t brick_idx = 0; brick_idx < field.num_bricks(); brick_idx++)
+                    {
+                        const auto&      brick_data_set = field.get_brick(brick_idx).layout;
+                        std::set<size_t> full_len_axes;
+                        for(size_t axis = 0; axis < brick_data_set.get_len_rank(); axis++)
+                        {
+                            if(brick_data_set[axis].has_same_logical_range_as(global_range[axis]))
+                                full_len_axes.insert(axis);
+                        }
+                        if(brick_data_set.is_empty() || full_len_axes.empty()
+                           || (is_real_domain(dft_type, io) && !full_len_axes.contains(0)))
+                            continue;
+                        // nullopt for get_other_inplace_data_set indicates that the brick does
+                        // not satisfy the in-place requirements along the innermost length axis
+                        // NOTE: Hermitian bricks not covering all length axes only allow local
+                        // C2C work (correctly captured by the under-the-hood reinterpretation
+                        // as complex done by get_data_set_for_len_axes)
+                        if(!brick_data_set.get_data_set_for_len_axes(full_len_axes)
+                                .get_other_inplace_data_set(innermost_other_length_is_odd))
+                        {
+                            // This would warrant a dedicated error code. For now, throw an
+                            // std::runtime_error so that ROCFFT_LAYER reports something insightful
+                            throw std::runtime_error(
+                                "Data layout requirements not met for multi-device in-place "
+                                "transforms. Problem found in brick "
+                                + std::to_string(brick_idx)
+                                + (comm_type != rocfft_comm_none ? " of all ranks' bricks" : "")
+                                + " in " + to_str(io) + " field " + std::to_string(f_idx) + ": "
+                                + brick_data_set.str());
+                        }
+                    }
+                }
+            }
+
+            // A user buffer is shared by the input and output bricks of same rank and same
+            // position among that rank's bricks. If either one covers all length dimensions,
+            // a single-device in-place transform in that buffer is all that its batch indices
+            // require: the data common to both bricks must not have to move in that buffer.
+            // Fields are paired by position, as for the location checks above.
+            const size_t num_field_pairs = inFields.empty() || outFields.empty()
+                                               ? 1
+                                               : std::min(inFields.size(), outFields.size());
+            for(size_t field_idx = 0; field_idx < num_field_pairs; field_idx++)
+            {
+                const auto& ifield  = get_field_for(io_data_label::INPUT, field_idx);
+                const auto& ofield  = get_field_for(io_data_label::OUTPUT, field_idx);
+                const auto& ibricks = ifield.get_bricks();
+                const auto& obricks = ofield.get_bricks();
+                for(auto ibrick = ibricks.begin(); ibrick != ibricks.end();)
+                {
+                    const auto rank = ibrick->location.comm_rank;
+                    auto       obrick
+                        = std::lower_bound(obricks.begin(), obricks.end(), rank, match_comm_rank());
+                    for(; ibrick != ibricks.end() && ibrick->location.comm_rank == rank; ++ibrick)
+                    {
+                        if(obrick == obricks.end() || obrick->location.comm_rank != rank)
+                            continue;
+                        const auto& paired_obrick = *obrick++;
+                        const auto& in            = ibrick->layout;
+                        const auto& out           = paired_obrick.layout;
+                        if(in.is_empty() || out.is_empty())
+                            continue;
+                        const bool in_is_full
+                            = in.has_same_length_range_as(ifield.get_global_data_range());
+                        const bool out_is_full
+                            = out.has_same_length_range_as(ofield.get_global_data_range());
+                        if(!in_is_full && !out_is_full)
+                            continue;
+
+                        const auto& full_brick  = in_is_full ? in : out;
+                        const auto& other_brick = in_is_full ? out : in;
+                        // layout of the full brick's data on the other side of its transform
+                        const auto counterpart
+                            = full_brick.get_other_inplace_data_set(innermost_length_is_odd(
+                                in_is_full ? io_data_label::OUTPUT : io_data_label::INPUT));
+                        // the per-brick check above rejects any (non-empty) full brick with no
+                        // in-place counterpart
+                        if(!counterpart)
+                            throw std::logic_error(ROCFFT_CURRENT_FUNCTION
+                                                   + ": unexpected brick with no in-place "
+                                                     "counterpart");
+                        if(!counterpart->colocates_common_elements_with(other_brick))
+                        {
+                            // This would warrant a dedicated error code. For now, throw an
+                            // std::runtime_error so that ROCFFT_LAYER reports something insightful
+                            throw std::runtime_error(
+                                "In-place operations require the data common to input brick "
+                                + ibrick->str() + " and output brick " + paired_obrick.str()
+                                + " (which share a buffer) to stay where a single-device in-place "
+                                  "transform leaves it, as one of them covers all length "
+                                  "dimensions");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     return rocfft_status_success;
@@ -1571,6 +1666,14 @@ const rocfft_field_t& rocfft_plan_description_t::get_field_for(io_data_label io,
         throw std::logic_error("Incomplete/unfinalized plan description encountered by "
                                + ROCFFT_CURRENT_FUNCTION);
     return *single_dev_io_field;
+}
+
+size_t rocfft_plan_description_t::get_num_fields(io_data_label io) const
+{
+    if(io != io_data_label::INPUT && io != io_data_label::OUTPUT)
+        throw std::invalid_argument("Invalid io value given to " + ROCFFT_CURRENT_FUNCTION);
+    const auto& io_fields = io == io_data_label::INPUT ? inFields : outFields;
+    return std::max(io_fields.size(), static_cast<size_t>(1));
 }
 
 std::vector<size_t>

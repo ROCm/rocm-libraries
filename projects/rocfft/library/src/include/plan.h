@@ -485,6 +485,17 @@ struct rocfft_plan_description_t
     const rocfft_field_t& get_field_for(io_data_label io, size_t field_idx = 0) const;
 
     /**
+     * @brief Returns the number of fields for the specified input (resp. output) data set.
+     * 
+     * @param[in] io input (resp. output) data sets are considered for argument value
+     * `io_data_label::INPUT` (resp. `io_data_label::OUTPUT`)
+     * @return The number of fields for the specified input (resp. output) data set.
+     * 
+     * @throw An `std::invalid_argument` exception is thrown if `io` is not an expected value.
+     */
+    size_t get_num_fields(io_data_label io) const;
+
+    /**
      * @return `true` if the description is consistent with single-device
      * operations on the current location.
      */

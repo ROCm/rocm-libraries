@@ -2506,8 +2506,9 @@ public:
 
     // allocate a device buffer (owned by this object) for each local brick of the input and
     // output fields, freeing those of a previous call, and set ibrick_ptrs (resp. obrick_ptrs)
-    // to one raw data pointer per input (resp. output) brick in field order (the same pointers
-    // if the transform is in-place); a vector is emptied if there is no such field
+    // to one raw data pointer per input (resp. output) brick in field order (in-place, ibrick_ptrs
+    // has one per brick position among the process's bricks of each field, shared by the input
+    // and output bricks at that position); a vector is emptied if there is no such field
     virtual void alloc_brick_buffers(std::vector<void*>& ibrick_ptrs,
                                      std::vector<void*>& obrick_ptrs)
     {
@@ -4408,9 +4409,28 @@ inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& inp
         throw std::logic_error(
             "fft_params::init_input_brick_buffers: planar data is not supported");
     const auto bricks = local_bricks(fft_io::fft_io_in);
-    if(bricks.size() != ibrick_ptrs.size())
+    // pointers of the input bricks, which take the first brick positions of each field
+    const int rank      = get_process_rank();
+    auto      num_local = [rank](const fft_field& f) {
+        return static_cast<size_t>(
+            std::count_if(f.bricks.begin(), f.bricks.end(), [rank](const fft_brick& b) {
+                return b.rank == rank;
+            }));
+    };
+    std::vector<void*> ptrs;
+    size_t             num_ptrs = 0;
+    for(size_t f_idx = 0; f_idx < ifields.size(); ++f_idx)
+    {
+        const size_t num_ibricks = num_local(ifields[f_idx]);
+        for(size_t i = 0; i < num_ibricks && num_ptrs + i < ibrick_ptrs.size(); ++i)
+            ptrs.push_back(ibrick_ptrs[num_ptrs + i]);
+        num_ptrs += placement == fft_placement_inplace && f_idx < ofields.size()
+                        ? std::max(num_ibricks, num_local(ofields[f_idx]))
+                        : num_ibricks;
+    }
+    if(ptrs.size() != bricks.size() || num_ptrs != ibrick_ptrs.size())
         throw std::invalid_argument("fft_params::init_input_brick_buffers: expected one pointer "
-                                    "per input brick");
+                                    "per input brick (per brick position if in-place)");
     if(input_host.empty())
         throw std::invalid_argument("fft_params::init_input_brick_buffers: no host input");
 
@@ -4444,7 +4464,7 @@ inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& inp
                      {0});
 
         rocfft_scoped_device dev(b.device);
-        const auto           ret = hipMemcpyAsync(ibrick_ptrs[i],
+        const auto           ret = hipMemcpyAsync(ptrs[i],
                                         staging[i].front().data(),
                                         staging[i].front().size(),
                                         hipMemcpyHostToDevice,
