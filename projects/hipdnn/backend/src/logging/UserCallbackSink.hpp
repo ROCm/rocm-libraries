@@ -112,6 +112,12 @@ public:
         _formatter = std::move(sinkFormatter);
     }
 
+    // True while a user callback, of any registration and mode, runs on the calling thread.
+    static bool isCallbackRunningOnThisThread()
+    {
+        return InvocationScope::anyOnThisThread();
+    }
+
     // Wait until any in-progress callback invocation completes. Call this after setting the
     // callback to nullptr; no invocation that starts afterwards calls the user callback.
     // Invocations on the calling thread are not waited for: a callback that unregisters
@@ -153,6 +159,11 @@ private:
         InvocationScope& operator=(const InvocationScope&) = delete;
         InvocationScope(InvocationScope&&) = delete;
         InvocationScope& operator=(InvocationScope&&) = delete;
+
+        static bool anyOnThisThread()
+        {
+            return innermost() != nullptr;
+        }
 
         // Number of invocations of sink running on the calling thread.
         static std::ptrdiff_t countOnThisThread(const UserCallbackSink* sink)

@@ -653,17 +653,24 @@ void backendLoggingCallback(hipdnnSeverity_t severity, const char* msg)
         return;
     }
 
-    // Detect and prevent reentrant logging to avoid stack overflow. This can occur when
-    // a user's synchronous log callback triggers another log message (e.g., by calling a
-    // hipDNN API that logs, or by directly invoking the logger from within the callback).
+    // Detect and prevent reentrant logging. This can occur when a user's log callback triggers
+    // another log message (e.g., by calling a hipDNN API that logs, or by directly invoking the
+    // logger from within the callback).
+    // - Synchronous callbacks run inside this function, so the depth counter detects them
+    //   (without the check they recurse until the stack overflows). The depth counter also
+    //   covers messages that initialize() logs when the first message of the process arrives here.
+    // - Asynchronous callbacks run on the worker thread, outside this function. Without the check
+    //   each message queues another one, and the worker blocks forever if the queue is full,
+    //   because it is the only thread that drains the queue.
     static thread_local int s_recursionDepth = 0;
 
-    if(s_recursionDepth > 0)
+    if(s_recursionDepth > 0 || UserCallbackSink::isCallbackRunningOnThisThread())
     {
-        // Recursion detected - print to stderr instead of recursing further
+        // Recursion detected - print to stderr instead of logging further
         std::cerr << "[hipDNN] WARNING: Recursive logging detected. Message dropped to prevent "
-                     "stack overflow: "
-                  << msg << '\n';
+                     "an endless loop ["
+                  << spdlog::level::to_string_view(toSpdlogLevel(severity)).data() << "]: " << msg
+                  << '\n';
         return;
     }
 

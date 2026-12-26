@@ -778,6 +778,24 @@ typedef enum
  * - Any pending async logs for this callback will be abandoned
  * - After this function returns, user can safely destroy data referenced by userHandle
  *
+ * Calling hipDNN from a callback:
+ * - A callback, in either mode, may call only hipdnnGetErrorString(),
+ *   hipdnnPeekLastErrorString_ext(), hipdnnVersionString_ext(),
+ *   hipdnnBackendGetGlobalLogLevel_ext() and hipdnnSetUserLogCallback_ext(). Any other hipDNN
+ *   function can wait for a lock that is held while a message is logged, and then neither thread
+ *   can continue.
+ * - Messages logged by these calls are not delivered to any callback and are not written to the
+ *   log file. Each one is printed to stderr with a warning instead, so that a callback cannot
+ *   trigger itself.
+ * - This applies only to calls on the callback's own thread. A callback must not pass hipDNN
+ *   calls to another thread: messages logged there are delivered as usual, so the callback can
+ *   trigger itself without end.
+ * - A callback must not wait for another thread that uses hipDNN. That thread can be waiting for
+ *   the callback to return: always possible with a SYNC callback, and with an ASYNC callback when
+ *   the message queue is full.
+ * - Two callbacks must not remove each other at the same time. Each removal waits until the other
+ *   callback returns.
+ *
  * @param[in] callback   The callback function to invoke
  * @param[in] minLevel   Minimum severity level (SEV_OFF removes the callback). Note that
  *                        the logs produced on this callback will be limited by the global log
