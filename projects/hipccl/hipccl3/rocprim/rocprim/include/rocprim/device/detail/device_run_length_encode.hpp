@@ -36,6 +36,7 @@
 #include "../../thread/thread_scan.hpp"
 #include "../../type_traits.hpp"
 #include "../../warp/warp_scan.hpp"
+#include "../../type_traits_functions.hpp"
 
 BEGIN_ROCPRIM_NAMESPACE
 
@@ -90,6 +91,22 @@ ROCPRIM_KERNEL ROCPRIM_LAUNCH_BOUNDS(ROCPRIM_DEFAULT_MAX_BLOCK_SIZE) void
 
 template<typename OffsetType, typename CountType>
 using offset_count_pair_type_t = ::rocprim::tuple<OffsetType, CountType>;
+
+// Derives the offset and count types:
+// * small integral types are promoted to int, larger ones kept as is;
+// * all other types are mapped to size_t.
+template<typename Iterator, typename StoredType = ::rocprim::detail::value_type_or_reference_t<Iterator>, bool IsIntegral = ::rocprim::is_integral<StoredType>::value>
+struct derive_counter_type {
+    using type = size_t;
+};
+
+template<typename Iterator, typename StoredType>
+struct derive_counter_type<Iterator, StoredType, true> {
+    using type = std::conditional_t<sizeof(StoredType) < sizeof(int), int, StoredType>;
+};
+
+template<typename OffsetCountOutputIterator>
+using derive_counter_type_t = typename derive_counter_type<OffsetCountOutputIterator>::type;
 
 template<typename InputType,
          unsigned int            BlockSize,
@@ -334,14 +351,17 @@ struct scatter_helper
         }
         else // Two-phase scatter
         {
-            using offset_type = size_t;
-            using count_type  = size_t;
+            // The local arrays must use the same types as the warp exchanges
+            // (which are instantiated with the pair's element types), otherwise
+            // scatter_to_striped cannot bind them to its array references.
+            using offset_storage_type = typename ::rocprim::tuple_element<0, OffsetCountPairType>::type;
+            using count_storage_type  = typename ::rocprim::tuple_element<1, OffsetCountPairType>::type;
 
             unsigned int lane_id = ::rocprim::detail::logical_lane_id<WarpSize>();
 
             // Unzip
-            offset_type run_offsets[ItemsPerThread];
-            count_type  run_counts[ItemsPerThread];
+            offset_storage_type run_offsets[ItemsPerThread];
+            count_storage_type  run_counts[ItemsPerThread];
 
             for(unsigned int i = 0; i < ItemsPerThread; ++i)
             {
@@ -944,8 +964,8 @@ auto non_trivial_kernel_impl(InputIterator                 input,
     static constexpr unsigned int         items_per_block   = block_size * items_per_thread;
 
     using input_type  = ::rocprim::detail::value_type_t<InputIterator>;
-    using offset_type = size_t;
-    using count_type  = size_t;
+    using offset_type = derive_counter_type_t<OffsetsOutputIterator>;
+    using count_type  = derive_counter_type_t<CountsOutputIterator>;
 
     using block_processor = block_helper<input_type,
                                          offset_type,

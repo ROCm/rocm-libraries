@@ -696,3 +696,58 @@ TEST(RocprimDeviceRunLengthEncodeNTR, LargeSizesNonTrivialRuns)
 #endif // HAS_VALGRIND_H
     large_sizes_rle_test<true /*non_trivial_runs*/>();
 }
+
+// The internal offset type is derived from the offsets output type and also counts runs and
+// indexes the outputs, so inputs with positions that do not fit in it must be rejected.
+TEST(RocprimDeviceRunLengthEncodeNTR, NonTrivialRunsSizeExceedsOffsetType)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = int;
+    const size_t max_offset = static_cast<size_t>(std::numeric_limits<output_type>::max());
+
+    // All items are distinct, so there are no non-trivial runs and nothing is scattered.
+    const auto d_input = rocprim::make_counting_iterator(size_t(0));
+
+    common::device_ptr<output_type> d_offsets_output(1);
+    common::device_ptr<output_type> d_counts_output(1);
+    common::device_ptr<output_type> d_runs_count_output(1);
+
+    // {size, expected status}: the last position is max_offset + 1, then exactly max_offset.
+    const std::pair<size_t, hipError_t> cases[]
+        = {{max_offset + 2, hipErrorInvalidValue}, {max_offset + 1, hipSuccess}};
+
+    for(const auto& [size, expected] : cases)
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+        size_t temporary_storage_bytes = 0;
+        HIP_CHECK(rocprim::run_length_encode_non_trivial_runs(nullptr,
+                                                              temporary_storage_bytes,
+                                                              d_input,
+                                                              size,
+                                                              d_offsets_output.get(),
+                                                              d_counts_output.get(),
+                                                              d_runs_count_output.get()));
+
+        common::device_ptr<void> d_temporary_storage(temporary_storage_bytes);
+
+        const hipError_t status
+            = rocprim::run_length_encode_non_trivial_runs(d_temporary_storage.get(),
+                                                          temporary_storage_bytes,
+                                                          d_input,
+                                                          size,
+                                                          d_offsets_output.get(),
+                                                          d_counts_output.get(),
+                                                          d_runs_count_output.get());
+        ASSERT_EQ(status, expected);
+
+        if(expected == hipSuccess)
+        {
+            HIP_CHECK(hipDeviceSynchronize());
+            ASSERT_EQ(d_runs_count_output.load()[0], 0);
+        }
+    }
+}

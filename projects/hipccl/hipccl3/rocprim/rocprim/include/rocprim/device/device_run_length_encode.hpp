@@ -41,6 +41,7 @@
 #include <ios>
 #include <iostream>
 #include <iterator>
+#include <limits>
 
 /// \addtogroup devicemodule
 /// @{
@@ -114,8 +115,8 @@ hipError_t run_length_encode_non_trivial_runs_impl(void*                   tempo
                                                    const bool              debug_synchronous)
 {
     using input_type  = ::rocprim::detail::value_type_t<InputIterator>;
-    using offset_type = size_t;
-    using count_type  = size_t;
+    using offset_type = derive_counter_type_t<OffsetsOutputIterator>;
+    using count_type  = derive_counter_type_t<CountsOutputIterator>;
 
     using offset_count_pair_type
         = run_length_encode::offset_count_pair_type_t<offset_type, count_type>; // accumulator_type
@@ -204,6 +205,13 @@ hipError_t run_length_encode_non_trivial_runs_impl(void*                   tempo
                                           rocprim::identity<std::size_t>{},
                                           stream,
                                           debug_synchronous);
+            }
+
+            // offset_type also counts runs and indexes the outputs, so every input
+            // position must fit in it; otherwise the scatter writes out of bounds.
+            if(size - 1 > static_cast<size_t>(std::numeric_limits<offset_type>::max()))
+            {
+                return hipErrorInvalidValue;
             }
 
             // Total number of blocks in all launches
@@ -395,13 +403,14 @@ inline hipError_t run_length_encode(void*                   temporary_storage,
                                     bool                    debug_synchronous = false)
 {
     using input_type = ::rocprim::detail::value_type_t<InputIterator>;
-    using count_type = size_t;
+    using count_type
+        = ::rocprim::detail::run_length_encode::derive_counter_type_t<CountsOutputIterator>;
 
     return detail::run_length_encode::run_length_encode_impl<Config>(
         temporary_storage,
         storage_size,
         input,
-        make_constant_iterator<count_type>(1),
+        make_constant_iterator<count_type>(count_type(1)),
         size,
         unique_output,
         counts_output,
