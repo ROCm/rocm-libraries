@@ -80,6 +80,11 @@ add_subdirectory(atomic_add_op)
 if(BUILD_CK_TILE_FMHA_TESTS)
     add_subdirectory(fmha)
 endif()
+# Sparse attention tests link the example's kernel instance libraries, so they require
+# BUILD_CK_EXAMPLES (which defines those targets, added before this test subdirectory).
+if(BUILD_CK_TILE_SPARSE_ATTN_TESTS AND BUILD_CK_EXAMPLES)
+    add_subdirectory(sparse_attn)
+endif()
 if(BUILD_CK_TILE_ENGINE_TESTS)
     add_subdirectory(pooling_tile_engine)
 endif()
