@@ -22,8 +22,23 @@ test_categories:
       - "--test_prob"
       - "0.02"
     labels:
-    # standard/comprehensive/full run the same single-GPU test set
       - "standard"
+
+  # comprehensive and full share this set. TheRock budgets the comprehensive
+  # level at under 2 hours of total test time on one shard; test_prob is sized
+  # to fit that on every platform TheRock CI tests rocFFT on.
+  comprehensive:
+    description: "Nightly and full - rocfft-test --test_prob 0.03 --nrand 10"
+    test_patterns:
+      - "*"
+    exclude:
+      - "*multi_gpu*"
+    extra_args:
+      - "--test_prob"
+      - "0.03"
+      - "--nrand"
+      - "10"
+    labels:
       - "comprehensive"
       - "full"
 
@@ -57,8 +72,11 @@ test_categories:
 
 execution_settings:
   timeout_multiplier: 1
+  # CTest per-test limits. TheRock CI also enforces its own, shorter step
+  # timeout per shard.
   category_timeouts:
     quick: 600           # 10 min
-    standard: 10800      # 3 hours (covers standard/comprehensive/full labels), keep it conservative until oversubscription concerns in CI are addressed
+    standard: 10800      # 3 hours
+    comprehensive: 7200  # 2 hours, TheRock's budget for this level
     ffm-quick: 7200      # 2 hours
     multigpu_tests: 3600 # 1 hour
