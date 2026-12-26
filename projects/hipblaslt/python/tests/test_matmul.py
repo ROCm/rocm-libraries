@@ -903,11 +903,34 @@ def test_a_result_for_another_problem_type_is_refused(handle):
     _refused(handle, p, r, "TRANSB has changed since")
 
 
-def test_a_result_for_another_size_is_refused(handle):
+def test_a_result_at_another_size_runs_only_where_hipblaslt_checked_it(handle):
     # A solution can depend on the sizes it was chosen for: on gfx1201, the top fp16 result for
-    # 256x256x256 reads out of bounds when run with m = 4.
-    r = Problem(np.float32, 16, 16, 16).heuristic(handle)[0]
-    _refused(handle, Problem(np.float32, 8, 16, 16), r, "A's rows has changed since")
+    # 256x256x256 reads out of bounds when run with m = 4. matmul() checks every solution with
+    # matmulIsAlgoSupported, which covers the sizes, so an approved one runs. Where the bindings
+    # trust the heuristic instead (TF32 falling back to FP32, on GPUs without TF32 kernels),
+    # the sizes must match.
+    for compute in (c.ComputeType.COMPUTE_32F, c.ComputeType.COMPUTE_32F_FAST_TF32):
+        r = Problem(np.float32, 16, 16, 16, compute=compute).heuristic(handle)[0]
+        p = Problem(np.float32, 8, 16, 16, compute=compute, seed=20)
+        approved = c.ext.matmul_is_algo_supported(
+            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )  # fmt: skip
+        if approved is not None:
+            out = p.run(
+                handle,
+                r,
+                workspace=(
+                    c.DeviceArray.empty([approved], c.DataType.R_8I)
+                    if approved
+                    else None
+                ),
+            )
+            if compute == c.ComputeType.COMPUTE_32F:
+                p.check(out)
+        elif compute == c.ComputeType.COMPUTE_32F_FAST_TF32:
+            _refused(handle, p, r, "A's rows has changed since")
+        else:
+            _refused(handle, p, r, "doesn't support this problem")
 
 
 def test_c_and_d_sharing_a_buffer_need_one_layout(handle):
