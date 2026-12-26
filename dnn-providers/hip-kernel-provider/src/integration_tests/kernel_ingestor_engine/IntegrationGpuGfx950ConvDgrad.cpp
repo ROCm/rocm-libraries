@@ -168,7 +168,54 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCapture
 
 TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
 {
-    aCapturedPlanRestoresItsTablesOnEveryReplay();
+    for(const auto mode :
+        {hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed})
+    {
+        SCOPED_TRACE(mode);
+        ASSERT_NO_FATAL_FAILURE(aCapturedPlanRestoresItsTablesOnEveryReplay(mode));
+    }
+}
+
+TEST_F(IntegrationGpuGfx950ConvDgradAot, CapturedDirectPlansMatchTheReferenceOnReplay)
+{
+    const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
+    const auto& catalog = shippedCatalog();
+    const auto& variants = Gfx950Traits::variants();
+    const auto& mfma = Gfx950Traits::mfmaVariants();
+
+    // Index 0 is implicit GEMM, which ACapturedPlanRestoresItsTablesOnEveryReplay captures.
+    // Every direct pipeline is pinned on the first graph the catalog serves it on.
+    for(size_t i = 1; i < variants.size(); ++i)
+    {
+        SCOPED_TRACE(variants[i]);
+        const auto ordinal = catalog.ordinal(DIRECT_VARIANT_KNOB, variants[i]);
+        ASSERT_TRUE(ordinal);
+        const DgradGraph* served = nullptr;
+        for(const auto& graphCase : Gfx950Traits::graphs())
+        {
+            if(count(graphCase, variant.dtype, variants[i]) > 0)
+            {
+                served = &graphCase;
+                break;
+            }
+        }
+        ASSERT_NE(served, nullptr);
+        // The MFMA pipelines transform the weights into the caller's workspace.
+        const int64_t minimumWorkspaceSize = among(mfma, variants[i]) ? 1 : 0;
+        for(const auto mode : {hipStreamCaptureModeGlobal,
+                               hipStreamCaptureModeThreadLocal,
+                               hipStreamCaptureModeRelaxed})
+        {
+            SCOPED_TRACE(mode);
+            ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
+                variant,
+                served->problem,
+                {KnobSetting(DIRECT_VARIANT_KNOB, *ordinal), benchmarkingKnob(false)},
+                mode,
+                minimumWorkspaceSize,
+                47 + static_cast<unsigned int>(i)));
+        }
+    }
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----

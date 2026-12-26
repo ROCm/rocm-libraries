@@ -465,7 +465,9 @@ def build_config(
         "knobs": list(ENGINE_KNOBS),
         "heuristic": "native",
     }
-    if engine_name != PRODUCT_ENGINE:
+    if engine_name == PRODUCT_ENGINE:
+        engine["behavior_notes"] = ["supports_graph_capture"]
+    else:
         engine["native_symbols_from"] = PRODUCT_NATIVE_NAMESPACE
     return {
         "dialect": "packaged",

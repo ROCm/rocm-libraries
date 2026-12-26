@@ -1103,6 +1103,15 @@ TEST_F(TestGfx942AttentionUnified3dPacks, CarriesExactlyOneSharedKernelScopedMat
     EXPECT_EQ(kernelScoped, 1);
 }
 
+TEST_F(TestGfx942AttentionUnified3dPacks, DeclaresItsConfiguredBehaviorNotes)
+{
+    const auto& notes = _set->engine.behaviorNotes;
+    EXPECT_NE(std::find(notes.begin(),
+                        notes.end(),
+                        static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE)),
+              notes.end());
+}
+
 TEST_F(TestGfx942AttentionUnified3dPacks, DeclaresItsNumericalNotes)
 {
     ASSERT_TRUE(_set->engine.numericalNotes.has_value());

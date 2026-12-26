@@ -138,7 +138,7 @@ TEST_F(IntegrationGpuGfx1250ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptur
 
 TEST_F(IntegrationGpuGfx1250ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
 {
-    aCapturedPlanRestoresItsTablesOnEveryReplay();
+    aCapturedPlanRestoresItsTablesOnEveryReplay(hipStreamCaptureModeThreadLocal);
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----

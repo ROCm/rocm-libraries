@@ -21,5 +21,8 @@
     "use_mfma_32x32",
     "use_transposed_qk_32x32"
   ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
   "numerical_notes": []
 }

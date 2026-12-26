@@ -1119,29 +1119,43 @@ protected:
     /// replay, and each replay's dX is checked against the reference. Stride 6 with a 6x6
     /// filter makes 36 tilde sub-GEMMs, whose 1080 table words take more than one
     /// table-upload launch; padding 1 keeps the width from folding into the channels.
-    void aCapturedPlanRestoresItsTablesOnEveryReplay()
+    void aCapturedPlanRestoresItsTablesOnEveryReplay(hipStreamCaptureMode mode)
     {
         const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
         const DgradProblem problem{2, 32, 32, 36, 36, 6, 6, 6, 6, 1, 1, 1, 1, 1};
         const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
                                              benchmarkingKnob(false)};
-        auto reference = makeReference(variant, problem, 43);
+        ASSERT_NO_FATAL_FAILURE(
+            capturedPlanMatchesOnEveryReplay(variant, problem, knobs, mode, 36 * (22 + 8) * 4, 43));
+    }
+
+    void capturedPlanMatchesOnEveryReplay(const DgradVariant& variant,
+                                          const DgradProblem& problem,
+                                          const std::vector<KnobSetting>& knobs,
+                                          hipStreamCaptureMode mode,
+                                          int64_t minimumWorkspaceSize,
+                                          unsigned int seed)
+    {
+        auto reference = makeReference(variant, problem, seed);
         const auto graph = buildGraph(variant.dtype, problem);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
 
         int64_t workspaceSize = -1;
         const auto sized = graph->get_workspace_size(workspaceSize);
         ASSERT_EQ(sized.code, ErrorCode::OK) << sized.err_msg;
-        ASSERT_GE(workspaceSize, int64_t{36 * (22 + 8) * 4}) << "the plan has no record tables";
+        ASSERT_GE(workspaceSize, minimumWorkspaceSize);
         void* workspace = nullptr;
-        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        if(workspaceSize > 0)
+        {
+            ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        }
         const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
         auto& dx = reference.gpu->getTensor(DX_UID);
         const auto dxBytes = dx.elementSpace() * dx.elementSize();
         auto buffers = reference.gpu->toDeviceVariantPack();
 
         hipGraph_t captured = nullptr;
-        ASSERT_EQ(hipStreamBeginCapture(_stream, hipStreamCaptureModeThreadLocal), hipSuccess);
+        ASSERT_EQ(hipStreamBeginCapture(_stream, mode), hipSuccess);
         const auto executed = graph->execute(_handle, buffers, workspace);
         const auto ended = hipStreamEndCapture(_stream, &captured);
         const std::unique_ptr<std::remove_pointer_t<hipGraph_t>, hipError_t (*)(hipGraph_t)>
@@ -1156,8 +1170,12 @@ protected:
         for(int replay = 0; replay < 2; ++replay)
         {
             SCOPED_TRACE("replay " + std::to_string(replay));
-            ASSERT_EQ(hipMemsetAsync(workspace, 0xFF, static_cast<size_t>(workspaceSize), _stream),
-                      hipSuccess);
+            if(workspace != nullptr)
+            {
+                ASSERT_EQ(
+                    hipMemsetAsync(workspace, 0xFF, static_cast<size_t>(workspaceSize), _stream),
+                    hipSuccess);
+            }
             ASSERT_EQ(hipMemsetAsync(buffers.at(DX_UID), 0xFF, dxBytes, _stream), hipSuccess);
             ASSERT_EQ(hipGraphLaunch(instance, _stream), hipSuccess);
             ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
