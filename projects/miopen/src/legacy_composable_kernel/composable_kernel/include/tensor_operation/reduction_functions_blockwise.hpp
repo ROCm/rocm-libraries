@@ -208,6 +208,10 @@ struct BlockwiseReduction_2d_block_buffer
                 binop::calculate(accuData, tmpVal, accuIndex, tmpIndex);
             }
         }
+
+        // Thread 0 reads the reduced heads above while the callers' other threads may already
+        // load their next tile into the buffers, which overwrites them. Wait for thread 0 first.
+        __syncthreads();
     };
 
     template <typename BufferType>
