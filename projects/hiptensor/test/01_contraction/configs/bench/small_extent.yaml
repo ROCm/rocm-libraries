@@ -1,0 +1,54 @@
+---
+# Contractions of many small modes (extents 2 to 12, up to 6 modes per M, N and K), as in quantum
+# chemistry. Every type.
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+  - [ HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F ]
+  - [ HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # 4-4-2 modes of 8: abcdefgh-abcdij-efghij
+  - [[8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8, 8, 8]]
+  # 6-6-3 modes of 4: abcdefghijkl-abcdefmno-ghijklmno
+  - [[4, 4, 4, 4, 4, 4, 4, 4, 4], [4, 4, 4, 4, 4, 4, 4, 4, 4], [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]]
+  # 6-4-4 modes of 2 and 8: abcdefghij-abcdefklmn-ghijklmn
+  - [[2, 2, 2, 2, 2, 2, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8, 8, 8], [2, 2, 2, 2, 2, 2, 8, 8, 8, 8]]
+  # 4-4-4 modes of 6: abcdefgh-abcdijkl-efghijkl
+  - [[6, 6, 6, 6, 6, 6, 6, 6], [6, 6, 6, 6, 6, 6, 6, 6], [6, 6, 6, 6, 6, 6, 6, 6]]
+  # mixed extents: abcdefgh-abcdijkl-efghijkl
+  - [[3, 5, 7, 8, 4, 6, 8, 8], [8, 7, 5, 3, 4, 6, 8, 8], [3, 5, 7, 8, 8, 7, 5, 3]]
+  # 6-2-2 modes: abcdefgh-abcdefij-ghij
+  - [[8, 8, 8, 8, 8, 8, 8, 8], [2, 2, 8, 8], [8, 8, 8, 8, 8, 8, 2, 2]]
+  # interleaved modes of 12: adbecf-gahbic-dgehfi
+  - [[12, 12, 12, 12, 12, 12], [12, 12, 12, 12, 12, 12], [12, 12, 12, 12, 12, 12]]
+  # C interleaves M and N: adbecf-abcghij-ghijdef
+  - [[8, 8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8]]
+Strides:
+  - []
+Modes:
+  - [[0, 1, 2, 3, 8, 9], [4, 5, 6, 7, 8, 9], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 1, 2, 3, 4, 5, 12, 13, 14], [6, 7, 8, 9, 10, 11, 12, 13, 14], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]
+  - [[0, 1, 2, 3, 4, 5, 10, 11, 12, 13], [6, 7, 8, 9, 10, 11, 12, 13], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 1, 2, 3, 4, 5, 8, 9], [6, 7, 8, 9], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[6, 0, 7, 2, 8, 4], [1, 6, 3, 7, 5, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 2, 4, 6, 7, 8, 9], [6, 7, 8, 9, 1, 3, 5], [0, 1, 2, 3, 4, 5]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

@@ -1,0 +1,80 @@
+---
+# Canonical contractions, A[M, K] B[N, K] D[M, N] with M, N and K made of 1 to 4 modes: a GEMM size
+# sweep across the caches, skinny shapes (mn >> k, k >> mn), more modes per group, and odd
+# extents. f16/bf16 also with f32 compute, and scale contractions (no C) for f32 and f16.
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, NONE_TYPE, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, NONE_TYPE, HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # GEMM size sweep: ab-ac-bc
+  - [[256, 256], [256, 256], [256, 256]]
+  # GEMM size sweep: ab-ac-bc
+  - [[512, 512], [512, 512], [512, 512]]
+  # GEMM size sweep: ab-ac-bc
+  - [[1024, 1024], [1024, 1024], [1024, 1024]]
+  # GEMM size sweep: ab-ac-bc
+  - [[2048, 2048], [2048, 2048], [2048, 2048]]
+  # GEMM size sweep: ab-ac-bc
+  - [[4096, 4096], [4096, 4096], [4096, 4096]]
+  # mn >> k: ab-ac-bc
+  - [[4096, 64], [4096, 64], [4096, 4096]]
+  # mn >> k: ab-ac-bc
+  - [[8192, 128], [2048, 128], [8192, 2048]]
+  # k >> mn: ab-ac-bc
+  - [[128, 524288], [128, 524288], [128, 128]]
+  # k >> mn: ab-ac-bc
+  - [[256, 65536], [256, 65536], [256, 256]]
+  # 2 modes each: abcd-abef-cdef
+  - [[64, 32, 64, 32], [64, 32, 64, 32], [64, 32, 64, 32]]
+  # 2 modes each: abcd-abef-cdef
+  - [[64, 64, 64, 64], [64, 64, 64, 64], [64, 64, 64, 64]]
+  # 3 modes each: abcdef-abcghi-defghi
+  - [[16, 16, 8, 16, 16, 8], [16, 16, 8, 16, 16, 8], [16, 16, 8, 16, 16, 8]]
+  # 3 modes each: abcdef-abcghi-defghi
+  - [[16, 16, 16, 16, 16, 16], [16, 16, 16, 16, 16, 16], [16, 16, 16, 16, 16, 16]]
+  # 4 modes each: abcdefgh-abcdijkl-efghijkl
+  - [[8, 8, 8, 4, 8, 8, 8, 4], [8, 8, 8, 4, 8, 8, 8, 4], [8, 8, 8, 4, 8, 8, 8, 4]]
+  # 4 modes each: abcdefgh-abcdijkl-efghijkl
+  - [[8, 8, 8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8, 8, 8], [8, 8, 8, 8, 8, 8, 8, 8]]
+  # odd extents: ab-ac-bc
+  - [[1000, 1000], [1000, 1000], [1000, 1000]]
+Strides:
+  - []
+Modes:
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[0, 1, 2, 6, 7, 8], [3, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 1, 2, 6, 7, 8], [3, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 2], [1, 2], [0, 1]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...
