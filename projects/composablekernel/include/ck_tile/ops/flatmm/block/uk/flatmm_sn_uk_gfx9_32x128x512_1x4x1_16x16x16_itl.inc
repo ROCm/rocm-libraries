@@ -159,6 +159,7 @@
     " v_mov_b32 v86, 0 \n"
     " v_mov_b32 v71, 0 \n"
     " v_mov_b32 v87, 0 \n"
+    " s_barrier \n"
     " ds_write_b64 %[v_sfl_sst], [%[c0],%[c1]] offset:16640  \n"
     " ds_write_b64 %[v_sfl_sst], [%[c2],%[c3]] offset:20992  \n"
     " ds_write_b64 %[v_sfl_sst], [%[c4],%[c5]] offset:18816  \n"
