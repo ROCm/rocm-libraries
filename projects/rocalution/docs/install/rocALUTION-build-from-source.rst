@@ -32,7 +32,7 @@ You need the following to build rocALUTION:
 If you build with HIP support enabled, which is the default when HIP is
 available, you also need:
 
-* :doc:`rocBLAS <rocblas:index>`
+* :doc:`rocBLAS <rocblas:index>` (version 4.1.0 or later)
 * :doc:`rocSPARSE <rocsparse:index>`
 * :doc:`rocPRIM <rocprim:index>`
 * :doc:`rocRAND <rocrand:index>`

@@ -1649,6 +1649,26 @@ TYPED_TEST(local_matrix, copy_from_async_between_matrices_of_the_same_backend)
 
 // Apply
 
+TYPED_TEST(local_matrix, coo_only_hyb_apply_overwrites_every_output_row)
+{
+    using T = typename TypeParam::value_type;
+    // Only A(0,0) is stored. ApplyAdd must preserve the empty row's
+    // previous value, while Apply must clear it.
+    auto A = make_coo_only_hyb(this->backend(), 2, T(2));
+    ASSERT_NE(A, nullptr);
+    auto x = make_local_vector(*A, std::vector<T>{1, 2});
+    auto y = make_local_vector(*A, std::vector<T>{3, 4});
+    A->ApplyAdd(*x, 2, y.get());
+    EXPECT_EQ(values_of(*y), (std::vector<T>{7, 4}));
+    A->Apply(*x, y.get());
+    EXPECT_EQ(values_of(*y), (std::vector<T>{2, 0}));
+
+    // Multiplying the previous output by zero is not an overwrite.
+    y->SetValues(std::numeric_limits<T>::quiet_NaN());
+    A->Apply(*x, y.get());
+    EXPECT_EQ(values_of(*y), (std::vector<T>{2, 0}));
+}
+
 TEST_P(local_matrix_formats, apply_and_apply_add_match_the_reference)
 {
     for_each_type<RealTypes>([&](auto type) {

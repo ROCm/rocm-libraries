@@ -531,16 +531,16 @@ namespace rocalution
     // rocblas_asum
     template <>
     rocblas_status
-        rocblasTasum(rocblas_handle handle, int n, const float* x, int incx, float* result)
+        rocblasTasum(rocblas_handle handle, int64_t n, const float* x, int64_t incx, float* result)
     {
-        return rocblas_sasum(handle, n, x, incx, result);
+        return rocblas_sasum_64(handle, n, x, incx, result);
     }
 
     template <>
-    rocblas_status
-        rocblasTasum(rocblas_handle handle, int n, const double* x, int incx, double* result)
+    rocblas_status rocblasTasum(
+        rocblas_handle handle, int64_t n, const double* x, int64_t incx, double* result)
     {
-        return rocblas_dasum(handle, n, x, incx, result);
+        return rocblas_dasum_64(handle, n, x, incx, result);
     }
 
     // rocblas_gemv

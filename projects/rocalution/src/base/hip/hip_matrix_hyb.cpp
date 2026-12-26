@@ -737,8 +737,8 @@ namespace rocalution
             // COO
             if(this->coo_nnz_ > 0)
             {
-                // Add to y from ELL part
-                ValueType beta = 1.0;
+                // Accumulate only if the ELL product initialized the output.
+                ValueType beta = this->ell_nnz_ > 0 ? 1.0 : 0.0;
 
                 rocsparse_status status;
                 status = rocsparseTcoomv(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),

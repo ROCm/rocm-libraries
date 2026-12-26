@@ -85,6 +85,13 @@ namespace rocalution
         // Finish with a norm that cannot be compared to the initial residual.
         bool FinalizeAbsoluteResidual(double res);
 
+        // Replace the last counted estimate with the measured residual at breakdown.
+        void ConfirmResidual(double res, int64_t index);
+
+        // Test a pending iteration (or the current one for pending = 0) without
+        // changing the count, status or history.
+        bool WouldStop(double res, int pending) const;
+
         // Clear (reset)
         ROCALUTION_EXPORT
         void Clear(void);
@@ -147,6 +154,8 @@ namespace rocalution
 
     private:
         void UpdateResidual(double res, int64_t index);
+        int  ConvergenceStatus(double res) const;
+        int  ResidualStatus(double res, int iteration) const;
 
         // Verbose flag
         // verb == 0 no output
