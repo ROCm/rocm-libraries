@@ -2967,6 +2967,68 @@ TEST_F(TestGraph, ResampleReturnsIndexWhenRequested)
     EXPECT_EQ(index->get_stride(), y->get_stride());
 }
 
+TEST_F(TestGraph, ValidateRejectsResampleYOfHigherRankThanX)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1}).set_data_type(DataType::FLOAT);
+
+    ResampleFwdAttributes attributes;
+    attributes.set_name("ResampleNode");
+    attributes.set_resample_mode(ResampleMode::MAXPOOL);
+    attributes.set_padding_mode(PaddingMode::ZERO_PAD);
+    attributes.set_pre_padding({0, 0});
+    attributes.set_post_padding({0, 0});
+    attributes.set_stride({2, 2});
+    attributes.set_window({2, 2});
+
+    auto [y, index] = graph.resample(x, attributes);
+    y->set_dim({1, 3, 2, 2, 1});
+
+    Error validationResult;
+    EXPECT_NO_THROW(validationResult = graph.validate());
+    EXPECT_EQ(validationResult.code, ErrorCode::INVALID_VALUE) << validationResult.get_message();
+}
+
+TEST_F(TestGraph, ValidateRejectsBatchnormMeanOfHigherRankThanX)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+
+    const std::vector<int64_t> dims = {1, 2, 3, 4};
+    const std::vector<int64_t> derivedDims = hipdnn_data_sdk::utilities::getDerivedShape(dims);
+    const auto derivedStrides = hipdnn_data_sdk::utilities::generateStrides(derivedDims);
+
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_dim(dims)
+        .set_stride(hipdnn_data_sdk::utilities::generateStrides(dims))
+        .set_data_type(DataType::FLOAT);
+    const auto scale = std::make_shared<TensorAttributes>();
+    scale->set_dim(derivedDims).set_stride(derivedStrides);
+    const auto bias = std::make_shared<TensorAttributes>();
+    bias->set_dim(derivedDims).set_stride(derivedStrides);
+    const auto epsilon = std::make_shared<TensorAttributes>();
+    epsilon->set_value(0.001f);
+
+    BatchnormAttributes attributes;
+    attributes.set_name("BatchnormNode");
+    attributes.set_epsilon(epsilon);
+
+    auto [y, mean, invVariance, nextRunningMean, nextRunningVariance]
+        = graph.batchnorm(x, scale, bias, attributes);
+    mean->set_dim({1, 2, 1, 1, 1});
+
+    Error validationResult;
+    EXPECT_NO_THROW(validationResult = graph.validate());
+    EXPECT_EQ(validationResult.code, ErrorCode::INVALID_VALUE) << validationResult.get_message();
+}
+
 TEST_F(TestGraph, ResampleFwdPreservesLegacyNoIndexApi)
 {
     GraphTestUtils graph;

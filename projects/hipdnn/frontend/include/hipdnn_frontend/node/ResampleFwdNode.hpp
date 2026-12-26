@@ -12,6 +12,7 @@
 #include <hipdnn_frontend/detail/ResampleFwdUnpacker.hpp>
 #include <hipdnn_frontend/node/detail/CheckedShapeMath.hpp>
 #include <hipdnn_frontend/node/detail/ResampleParamsValidation.hpp>
+#include <hipdnn_frontend/node/detail/Utilities.hpp>
 
 #include <string>
 
@@ -79,6 +80,15 @@ public:
         {
             return {ErrorCode::INVALID_VALUE,
                     "ResampleFwdNode output Y must have at least rank 3 (N, C, spatial...)"};
+        }
+        if(!x->get_dim().empty() && !y->get_dim().empty())
+        {
+            HIPDNN_RETURN_IF_NE(y->get_dim().size(),
+                                x->get_dim().size(),
+                                ErrorCode::INVALID_VALUE,
+                                "ResampleFwdNode output Y must have the rank of input X ("
+                                    + std::to_string(x->get_dim().size()) + "), got "
+                                    + std::to_string(y->get_dim().size()));
         }
 
         auto& xDims = x->get_dim();
@@ -194,6 +204,8 @@ public:
             auto& xStrides = x->get_stride();
             if(!xStrides.empty())
             {
+                HIPDNN_CHECK_ERROR(
+                    detail::validateRankNotAboveInput(y, x, "ResampleFwdNode", "Output Y"));
                 const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(xStrides);
                 y->set_stride(hipdnn_data_sdk::utilities::generateStrides(yDims, strideOrder));
             }
