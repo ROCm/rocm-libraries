@@ -1277,6 +1277,23 @@ struct FmhaFwdSplitKVKernel
         if constexpr(kQAhead)
             __builtin_amdgcn_sched_barrier(0);
 
+        // A launch behind other kernels finds none of this kernel's code in the instruction
+        // cache. The requests follow the first loads: the write of MODE delays what is behind it.
+        // Bounded by script/patch_prefetch_offset.py --normalize (see INST_PREFETCH_AHEAD).
+        if constexpr(kClusterCombine && kIsVectorizedLayout && CK_TILE_HAS_INST_PREFETCH_AHEAD)
+        {
+            enable_scalar_prefetch();
+            INST_PREFETCH_AHEAD(0, 32);
+            INST_PREFETCH_AHEAD(32, 32);
+            INST_PREFETCH_AHEAD(64, 32);
+            INST_PREFETCH_AHEAD(96, 32);
+            INST_PREFETCH_AHEAD(128, 32);
+            INST_PREFETCH_AHEAD(160, 32);
+            INST_PREFETCH_AHEAD(192, 32);
+            INST_PREFETCH_AHEAD(224, 32);
+            INST_PREFETCH_AHEAD_TARGET();
+        }
+
         if constexpr(kPreloaded)
             fold_descales();
 
