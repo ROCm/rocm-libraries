@@ -145,14 +145,6 @@ def test_cpu_threads_still_caps_below_the_memory_cap(host):
     assert P.CPUThreadCount() == 8
 
 
-def test_create_library_groups_share_the_capped_budget(host):
-    """TensileCreateLibrary splits the same budget across its architecture groups."""
-    from tensilelite.create_library import run as Run
-
-    host(256, workers=4, memory=110 * GIB)
-    assert Run._cpuCount() == 75
-
-
 @pytest.mark.parametrize(
     "value, expected", [("", 300), ("512", 512), ("0", 300), ("-5", 300), ("big", 300)]
 )

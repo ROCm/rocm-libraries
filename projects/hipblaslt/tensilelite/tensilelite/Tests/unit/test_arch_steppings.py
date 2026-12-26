@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1629,8 +1630,8 @@ def _run_createlibrary(monkeypatch, tmp_path, arch, logicFiles=()):
     (arch name, schedule name) into the logic dir; the real glob and filter run,
     so the selection observed is the production wiring's.
 
-    A request covering two architectures that share an ISA takes the fan-out
-    instead, which ``run()`` returns straight after: the groups are recorded and
+    A request covering two architectures that share an ISA takes the group-build
+    path instead, which ``run()`` returns straight after: the groups are recorded and
     the spawning stubbed out, since the real one would hand a child pytest's own
     argv. Stubbed unconditionally so no test can spawn a build by accident.
     """
@@ -1828,7 +1829,7 @@ def test_gfx1250_build_selects_only_the_architectures_logic(
     assert captured["logicFiles"] == [_logicFileName(*_ARCH_LOGIC)]
 
 
-def test_all_build_fans_out_to_cover_the_stepping(
+def test_all_build_splits_groups_to_cover_the_stepping(
     monkeypatch, tmp_path, restore_global_parameters
 ):
     """``all`` is the default distribution build -- ``install.sh`` passes it --
@@ -2334,10 +2335,8 @@ def test_a_solo_run_reclaims_the_whole_scratch_tree(tmp_path):
     assert not buildTmpRoot(tmp_path / "Tensile").exists()
 
 
-def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_path):
-    """The whole reason the children are marked: a sibling group is assembling
-    into the same parent right now, and kernel basenames come from the ISA, so
-    taking the parent would delete files a live build is still writing."""
+def test_a_group_build_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_path):
+    """A group child's cleanup preserves scratch belonging to other groups."""
     from tensilelite.create_library import run as Run
 
     mine, sibling = _scratch_tree(tmp_path, [GFX1250_STRICT])
@@ -2346,13 +2345,13 @@ def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_p
     assert Run.removeScratch(tmp_path / "Tensile", mine) is True
     assert not mine.exists()
     assert (sibling / "kernel.s").is_file()
-    # The parent stays for whichever of the two finishes last.
+    # The parent still contains another group's scratch.
     assert Run.buildTmpRoot(tmp_path / "Tensile").is_dir()
 
 
 def test_the_last_child_out_takes_the_shared_parent(monkeypatch, tmp_path):
     """Left behind by every child that is not last, the parent would otherwise
-    survive every fan-out as an empty directory in the output tree."""
+    survive every group build as an empty directory in the output tree."""
     from tensilelite.create_library import run as Run
 
     mine, sibling = _scratch_tree(tmp_path, [GFX1250_STRICT])
@@ -2726,7 +2725,7 @@ def test_all_is_expanded_before_partitioning():
 
 
 # =========================================================================== #
-# Fan-out. Each group is handed to its own process, because a run settles
+# Group builds. Each group is handed to its own process, because a run settles
 # arch-dependent state process-wide. The children are this same entry point
 # re-invoked, so what they are handed has to be a faithful narrowing of what
 # this process was handed.
@@ -2766,9 +2765,7 @@ def _spawnedCommands(monkeypatch, groups, argv=PARENT_ARGV, requestedJobs=-1):
     # The dispatcher's command line, so a child built from sys.argv instead of
     # the argv handed in would carry the command name.
     monkeypatch.setattr(Run.sys, "argv", ["tensilelite", "create-library"] + argv)
-    monkeypatch.setattr(Run.subprocess, "Popen", _popen)
-    # Pinned so the job split is the machine-independent part of the arithmetic.
-    monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
     Run._buildGroupsSeparately(groups, requestedJobs, argv)
     return spawned
 
@@ -2831,67 +2828,54 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
         spawned.append(cmd)
         return MagicMock(wait=lambda: 0, poll=lambda: 0)
 
-    monkeypatch.setattr(Run.subprocess, "Popen", popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
     monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
     monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
-    monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
 
     Run.main(explicit)
 
     assert spawned == [
         [sys.executable, "-m", "tensilelite.create_library", "--disable-asm-comments",
          str(tmp_path / "logic"), str(tmp_path / "out"), "HIP",
-         f"--architecture={arch}", "--jobs=4"]
+         f"--architecture={arch}", "--jobs=8"]
         for arch in (GFX1250, GFX1250_STRICT)
     ]
     assert argv == original
 
 
-def test_the_requested_parallelism_is_split_across_the_groups(monkeypatch):
-    """Each group is a whole build, so passing the count through unchanged would
-    spend it per group and oversubscribe the machine by the number of groups.
-
-    The count comes from the parsed argument, not from re-reading argv: argparse
-    accepts ``-j=8`` and any unambiguous abbreviation of ``--jobs``, and a
-    scanner that misses one hands the group an invented number instead.
-    """
-    spawned = _spawnedCommands(
-        monkeypatch, [[GFX1250], [GFX1250_STRICT]], requestedJobs=64
-    )
-
-    for cmd, _ in spawned:
-        assert "--jobs=32" in cmd
-        assert "--jobs=64" not in cmd
-
-
-def test_the_larger_group_gets_the_larger_share(monkeypatch):
-    """The split that actually happens is lopsided: a stepping collides with the
-    one architecture it steps from, so it builds alone while every other
-    architecture goes in the other group. Splitting evenly would run that group at
-    half speed and leave half the machine idle as soon as the single-architecture
-    group finishes."""
+@pytest.mark.parametrize("requested, expected", [(64, 64), (0, 0), (-1, -1), (-2, -1)])
+def test_each_group_gets_the_full_job_budget(monkeypatch, requested, expected):
     spawned = _spawnedCommands(
         monkeypatch,
-        [["gfx942", "gfx950", "gfx1200"], [GFX1250_STRICT]],
-        requestedJobs=64,
+        [[GFX1250, "gfx942"], [GFX1250_STRICT]],
+        requestedJobs=requested,
     )
 
     jobs = [t for cmd, _ in spawned for t in cmd if t.startswith("--jobs=")]
-    assert jobs == ["--jobs=48", "--jobs=16"]
-    # Still bounded by what the caller asked for, so the machine is not
-    # oversubscribed the way one count per group would do.
-    assert sum(int(j.split("=")[1]) for j in jobs) <= 64
+    assert jobs == [f"--jobs={expected}"] * 2
 
 
-def test_disabled_threading_survives_the_split(monkeypatch):
-    """0 means "no threading", not "a number to divide" -- 0 // n is 0 either way,
-    but rounding it up to 1 would start a worker the caller switched off."""
-    spawned = _spawnedCommands(
-        monkeypatch, [[GFX1250], [GFX1250_STRICT]], requestedJobs=0
-    )
+def test_each_group_finishes_before_the_next_starts(monkeypatch):
+    from tensilelite.create_library import run as Run
 
-    for cmd, _ in spawned:
-        assert "--jobs=0" in cmd
+    events = []
+
+    class _Proc:
+        def wait(self):
+            events.append("wait")
+            return 0
+
+        def poll(self):
+            return 0
+
+    def popen(cmd, env=None):
+        events.append("start")
+        return _Proc()
+
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
+    Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
+
+    assert events == ["start", "wait", "start", "wait"]
 
 
 def test_children_can_import_tensile(monkeypatch):
@@ -2907,10 +2891,7 @@ def test_children_can_import_tensile(monkeypatch):
 
 
 def test_children_are_told_they_share_a_scratch_parent(monkeypatch):
-    """Scratch cleanup is the one place a group build must behave differently: a
-    child may take only its own subdirectory, because a sibling is writing into
-    the same parent. Every other run reclaims the whole tree, so the children
-    have to be marked or a fan-out would delete a live sibling's scratch."""
+    """Group children are marked so they keep sibling scratch and MatchTable files intact."""
     from tensilelite.create_library import run as Run
 
     spawned = _spawnedCommands(monkeypatch, [[GFX1250], [GFX1250_STRICT]])
@@ -2919,9 +2900,8 @@ def test_children_are_told_they_share_a_scratch_parent(monkeypatch):
         assert env[Run._GROUP_BUILD_ENV] == "1"
 
 
-def test_a_failed_group_is_not_swallowed(monkeypatch):
-    """A group that fails while the other succeeds has to fail the run: a zero
-    exit here lets the build be stamped with one stepping's library missing."""
+@pytest.mark.parametrize("returnCodes", [(1,), (0, 1)])
+def test_a_failed_group_stops_the_build(monkeypatch, returnCodes):
     from tensilelite.create_library import run as Run
 
     class _Proc:
@@ -2934,19 +2914,20 @@ def test_a_failed_group_is_not_swallowed(monkeypatch):
         def poll(self):
             return self._rc
 
-    returnCodes = iter([0, 1])
-    monkeypatch.setattr(
-        Run.subprocess, "Popen", lambda cmd, env=None: _Proc(next(returnCodes))
-    )
+    results = iter(returnCodes)
+
+    def popen(cmd, env=None):
+        return _Proc(next(results))
+
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=popen))
 
     with pytest.raises(SystemExit):
         Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
+    assert next(results, None) is None
 
 
 def test_the_attached_form_of_the_jobs_flag_is_replaced_too(monkeypatch):
-    """``-j8`` is one token, so the scan that drops ``-j 8`` does not see it.
-    Left in, it would be the count the child actually ran with -- the whole
-    request, per group, on a machine already running both."""
+    """Forward one canonical jobs option to each child."""
     argv = ["--architecture=gfx1250;gfx1250-strict", "-j8", "/src", "/out", "HIP"]
     spawned = _spawnedCommands(
         monkeypatch, [[GFX1250], [GFX1250_STRICT]], argv=argv, requestedJobs=8
@@ -2954,7 +2935,7 @@ def test_the_attached_form_of_the_jobs_flag_is_replaced_too(monkeypatch):
 
     for cmd, _ in spawned:
         assert "-j8" not in cmd
-        assert "--jobs=4" in cmd
+        assert "--jobs=8" in cmd
 
 
 def test_a_number_is_not_mistaken_for_the_jobs_flag(monkeypatch):
@@ -2967,85 +2948,34 @@ def test_a_number_is_not_mistaken_for_the_jobs_flag(monkeypatch):
     assert "-jit" in spawned[0][0]
 
 
-def test_windows_caps_the_thread_count_it_shares_out(monkeypatch):
-    """The count is split among the groups, so it has to start from what this
-    process could actually wait on. The Windows scheduler bounds that at 61
-    handles, which CPUThreadCount already respects."""
+def test_the_active_child_is_terminated_and_reaped_on_interrupt(monkeypatch):
     from tensilelite.create_library import run as Run
 
-    # Standalone: no pytest-xdist workers or pod request shrinking the budget.
-    monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
-    monkeypatch.delenv("KUBE_CPU_REQUEST", raising=False)
-    monkeypatch.setattr(Run.os, "name", "nt")
-    monkeypatch.setattr(Run.os, "cpu_count", lambda: 128)
-
-    assert Run._cpuCount() == 61
-
-
-@pytest.mark.parametrize(
-    "affinity, workers, kube, budget",
-    [
-        (64, None, None, 64),  # standalone: every CPU, as before
-        (25, "4", None, 12),  # one of 4 pytest-xdist workers on 25 CPUs
-        (192, None, "25", 25),  # a pod that sees the whole node but requested 25
-    ],
-)
-def test_the_groups_share_the_pool_budget_of_one_process(
-    monkeypatch, affinity, workers, kube, budget
-):
-    """The groups build in place of this one process, so together they get what
-    CPUThreadCount would give it: under pytest-xdist or a pod's CPU request that
-    is less than the machine, and counting the machine would oversubscribe it."""
-    from tensilelite.create_library import run as Run
-
-    Parallel = importlib.import_module("tensilelite.Common.Parallel")
-    monkeypatch.setattr(Parallel.os, "sched_getaffinity", lambda pid: set(range(affinity)))
-    monkeypatch.setattr(Parallel, "lokyCpuCount", lambda: affinity)
-    monkeypatch.setattr(Parallel, "_cgroupMemoryLimit", lambda: None)
-    for name, value in (("PYTEST_XDIST_WORKER_COUNT", workers), ("KUBE_CPU_REQUEST", kube)):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-
-    assert Run._cpuCount() == budget
-    groups = [[GFX1250], [GFX1250_STRICT]]
-    assert Run._jobsPerGroup(-1, groups) == [budget // 2] * 2
-    assert Run._jobsPerGroup(100, groups) == [budget // 2] * 2
-
-
-def test_a_child_still_running_is_stopped_when_a_spawn_fails(monkeypatch):
-    """A spawn can fail for reasons that have nothing to do with the build (fork
-    under memory pressure). The groups already started would otherwise keep
-    writing into the output directory after the parent has given up."""
-    from tensilelite.create_library import run as Run
-
-    terminated = []
+    events = []
 
     class _Running:
         def poll(self):
             return None
 
         def terminate(self):
-            terminated.append(self)
+            events.append("terminate")
 
         def wait(self):
+            events.append("wait")
+            if events == ["wait"]:
+                raise KeyboardInterrupt
             return 0
 
-    started = iter([_Running(), OSError("cannot fork")])
-
     def _popen(cmd, env=None):
-        nxt = next(started)
-        if isinstance(nxt, OSError):
-            raise nxt
-        return nxt
+        assert not events
+        return _Running()
 
-    monkeypatch.setattr(Run.subprocess, "Popen", _popen)
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
 
-    with pytest.raises(OSError):
+    with pytest.raises(KeyboardInterrupt):
         Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
 
-    assert len(terminated) == 1
+    assert events == ["wait", "terminate", "wait"]
 
 
 def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
@@ -3056,8 +2986,6 @@ def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
     an ISA (gfx1250 and gfx1250-strict) splits into one child per group, and a
     child handed that name would take it for its LogicPath and shift every
     positional after it."""
-    from types import SimpleNamespace
-
     from tensilelite import cli
 
     Run = importlib.import_module("tensilelite.create_library.run")
@@ -3379,12 +3307,10 @@ def test_a_build_asked_to_keep_its_scratch_keeps_it(
     assert (captured["scratch"] / "kernel.s").is_file()
 
 
-def test_a_fanned_out_build_clears_only_its_own_scratch(
+def test_a_group_build_clears_only_its_own_scratch(
     monkeypatch, tmp_path, restore_global_parameters
 ):
-    """End to end, through run() rather than the cleanup alone: this is the case
-    where a sibling process is writing into the same parent, and a build that
-    reclaimed the parent would delete the other stepping's kernels mid-build."""
+    """The full build path preserves another group's scratch directory."""
     from tensilelite.create_library import run as Run
 
     sibling = Run.buildTmpRoot(tmp_path / "out") / "OUT"
