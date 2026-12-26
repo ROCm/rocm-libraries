@@ -55,8 +55,14 @@ public:
     _rocsparse_csrmv_nnzsplit_info(const _rocsparse_csrmv_nnzsplit_info&) = delete;
     _rocsparse_csrmv_nnzsplit_info& operator=(const _rocsparse_csrmv_nnzsplit_info&) = delete;
 
-    // Does not free the id buffer: clear() must be called before end of life.
+    // The destructor does not free the ID buffer; the owner calls clear() or free_memory().
+    // clear() waits for the device before it frees the id buffer, since no stream orders the free after
+    // the kernels that read it. Does nothing when the id buffer is not allocated. Never throws.
     void clear();
+
+    // Frees the id buffer on stream, after the work already queued on it. On failure the id
+    // buffer stays set and the error is returned.
+    hipError_t free_memory(hipStream_t stream);
 
     rocsparse_status allocate(size_t              size,
                               bool                use_starting_block_ids,

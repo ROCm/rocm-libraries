@@ -26,6 +26,9 @@
 #include "rocsparse_control.hpp"
 #include "rocsparse_utility.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 _rocsparse_csrmv_info::_rocsparse_csrmv_info() = default;
 
 _rocsparse_csrmv_info::~_rocsparse_csrmv_info()
@@ -49,7 +52,34 @@ void _rocsparse_csrmv_info::clear()
     this->index_type_I    = deprecated_rocsparse_indextype_u16;
     this->index_type_J    = deprecated_rocsparse_indextype_u16;
     this->alg             = rocsparse::csrmv_alg_default;
+    this->analysed_alg    = rocsparse::csrmv_alg_default;
     this->max_nnz_per_row = -1;
+}
+
+hipError_t _rocsparse_csrmv_info::free_memory(hipStream_t stream)
+{
+    const hipError_t adaptive_status = this->adaptive.free_memory(stream);
+    const hipError_t lrb_status      = this->lrb.free_memory(stream);
+    const hipError_t nnzsplit_status = this->nnzsplit.free_memory(stream);
+
+    if(adaptive_status != hipSuccess)
+    {
+        return adaptive_status;
+    }
+    if(lrb_status != hipSuccess)
+    {
+        return lrb_status;
+    }
+    return nnzsplit_status;
+}
+
+void rocsparse::csrmv_info_stream_deleter::operator()(rocsparse_csrmv_info csrmv_info) const
+{
+    if(csrmv_info != nullptr)
+    {
+        WARNING_IF_HIP_ERROR(csrmv_info->free_memory(this->stream));
+        delete csrmv_info;
+    }
 }
 
 rocsparse::csrmv_alg _rocsparse_csrmv_info::alg_for(rocsparse_operation operation) const
@@ -115,6 +145,7 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
     previously_created |= (dest->index_type_I != deprecated_rocsparse_indextype_u16);
     previously_created |= (dest->index_type_J != deprecated_rocsparse_indextype_u16);
     previously_created |= (dest->alg != rocsparse::csrmv_alg_default);
+    previously_created |= (dest->analysed_alg != rocsparse::csrmv_alg_default);
     previously_created |= (dest->max_nnz_per_row >= 0);
 
     if(previously_created)
@@ -141,6 +172,7 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
         invalid |= (dest->index_type_I != src->index_type_I);
         invalid |= (dest->index_type_J != src->index_type_J);
         invalid |= (dest->alg != src->alg);
+        invalid |= (dest->analysed_alg != src->analysed_alg);
         invalid |= (dest->max_nnz_per_row != src->max_nnz_per_row);
 
         if(invalid)
@@ -268,10 +300,13 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
     {
         if(dest->lrb.n_rows_bins == nullptr)
         {
-            RETURN_IF_HIP_ERROR(rocsparse_hipMalloc(&dest->lrb.n_rows_bins, J_size * 32));
+            RETURN_IF_HIP_ERROR(rocsparse_hipMalloc(&dest->lrb.n_rows_bins,
+                                                    J_size * rocsparse::lrb_num_bin_counters));
         }
-        RETURN_IF_HIP_ERROR(rocsparse_hipMemcpy(
-            dest->lrb.n_rows_bins, src->lrb.n_rows_bins, J_size * 32, hipMemcpyDeviceToDevice));
+        RETURN_IF_HIP_ERROR(rocsparse_hipMemcpy(dest->lrb.n_rows_bins,
+                                                src->lrb.n_rows_bins,
+                                                J_size * rocsparse::lrb_num_bin_counters,
+                                                hipMemcpyDeviceToDevice));
     }
 
     RETURN_IF_ROCSPARSE_ERROR(dest->nnzsplit.copy_from(src->nnzsplit));
@@ -288,7 +323,10 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
     dest->index_type_I       = src->index_type_I;
     dest->index_type_J       = src->index_type_J;
     dest->alg                = src->alg;
+    dest->analysed_alg       = src->analysed_alg;
     dest->max_nnz_per_row    = src->max_nnz_per_row;
+
+    std::copy(std::begin(src->lrb.nRowsBins), std::end(src->lrb.nRowsBins), dest->lrb.nRowsBins);
 
     // Not owned by the info struct. Just pointers to externally allocated memory
     dest->descr       = src->descr;

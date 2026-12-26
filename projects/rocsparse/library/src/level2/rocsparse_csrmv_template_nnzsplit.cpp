@@ -36,18 +36,19 @@
 #include "csrmv_device_nnzsplit.h"
 #include "rocsparse_primitives.hpp"
 
-#define LAUNCH_CSRMV_ANALYSIS(BLOCKSIZE, NNZ_PER_THREAD)            \
-    csrmv_analysis_nnzsplit<BLOCKSIZE, NNZ_PER_THREAD>(handle,      \
-                                                       trans,       \
-                                                       m,           \
-                                                       n,           \
-                                                       nnz,         \
-                                                       descr,       \
-                                                       csr_val,     \
-                                                       csr_row_ptr, \
-                                                       csr_col_ind, \
-                                                       csrmv_info,  \
-                                                       use_starting_block_ids);
+#define LAUNCH_CSRMV_ANALYSIS(BLOCKSIZE, NNZ_PER_THREAD)                 \
+    RETURN_IF_ROCSPARSE_ERROR(                                           \
+        (csrmv_analysis_nnzsplit<BLOCKSIZE, NNZ_PER_THREAD>(handle,      \
+                                                            trans,       \
+                                                            m,           \
+                                                            n,           \
+                                                            nnz,         \
+                                                            descr,       \
+                                                            csr_val,     \
+                                                            csr_row_ptr, \
+                                                            csr_col_ind, \
+                                                            csrmv_info,  \
+                                                            use_starting_block_ids)))
 
 #define LAUNCH_CSRMV(BLOCKSIZE, NNZ_PER_THREAD)                               \
     uint32_t NNZ_PER_BLOCK  = NNZ_PER_THREAD * BLOCKSIZE;                     \
@@ -431,17 +432,19 @@ rocsparse_status csrmv_analysis_nnzsplit(rocsparse_handle          handle,
             RETURN_IF_HIP_ERROR(rocsparse_hipMallocAsync(&temp_storage_ptr, buffer_size, stream));
             temp_alloc = true;
         }
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::primitives::exclusive_scan(handle,
-                                                                        starting_block_ids,
-                                                                        starting_block_ids,
-                                                                        static_cast<J>(0),
-                                                                        requiredBlocks + 1,
-                                                                        buffer_size,
-                                                                        temp_storage_ptr));
+        const rocsparse_status scan_status
+            = rocsparse::primitives::exclusive_scan(handle,
+                                                    starting_block_ids,
+                                                    starting_block_ids,
+                                                    static_cast<J>(0),
+                                                    requiredBlocks + 1,
+                                                    buffer_size,
+                                                    temp_storage_ptr);
         if(temp_alloc)
         {
             RETURN_IF_HIP_ERROR(rocsparse_hipFreeAsync(temp_storage_ptr, stream));
         }
+        RETURN_IF_ROCSPARSE_ERROR(scan_status);
     }
 
     return rocsparse_status_success;
@@ -463,11 +466,16 @@ rocsparse_status
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    if(p_csrmv_info[0] == nullptr)
-    {
-        p_csrmv_info[0] = new _rocsparse_csrmv_info();
-    }
+    // The caller gets a new info only from a successful analysis. An info the caller passes in
+    // stays owned by the caller.
+    rocsparse::csrmv_info_ptr owned_csrmv_info(
+        nullptr, rocsparse::csrmv_info_stream_deleter{handle->stream});
     rocsparse_csrmv_info csrmv_info = p_csrmv_info[0];
+    if(csrmv_info == nullptr)
+    {
+        owned_csrmv_info.reset(new _rocsparse_csrmv_info());
+        csrmv_info = owned_csrmv_info.get();
+    }
 
     // Choose the launch tuning once, here, and record it so the compute phase
     // replays the exact same (block, npt) - the block layout of the arrays
@@ -509,6 +517,9 @@ rocsparse_status
     // Preprocess blocks the host, so the analysis must be complete before the
     // caller can change the handle stream.
     RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle->stream));
+
+    owned_csrmv_info.release();
+    p_csrmv_info[0] = csrmv_info;
 
     return rocsparse_status_success;
 }

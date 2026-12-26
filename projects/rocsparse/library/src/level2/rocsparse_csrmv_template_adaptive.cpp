@@ -432,14 +432,15 @@ rocsparse_status
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    p_csrmv_info[0]                 = new _rocsparse_csrmv_info();
-    rocsparse_csrmv_info csrmv_info = p_csrmv_info[0];
+    // Stream
+    hipStream_t stream = handle->stream;
+
+    // The caller gets an info only from a successful analysis.
+    rocsparse::csrmv_info_ptr csrmv_info(new _rocsparse_csrmv_info(),
+                                         rocsparse::csrmv_info_stream_deleter{stream});
 
     if(trans == rocsparse_operation_none)
     {
-        // Stream
-        hipStream_t stream = handle->stream;
-
         std::unique_ptr<csrmv_partition<I, J>> owned_partition;
         if(partition == nullptr)
         {
@@ -509,6 +510,8 @@ rocsparse_status
 
     csrmv_info->index_type_I = rocsparse::get_indextype<I>();
     csrmv_info->index_type_J = rocsparse::get_indextype<J>();
+
+    p_csrmv_info[0] = csrmv_info.release();
 
     return rocsparse_status_success;
 }

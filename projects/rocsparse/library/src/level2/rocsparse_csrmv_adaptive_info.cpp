@@ -28,16 +28,24 @@
 
 _rocsparse_adaptive_info::~_rocsparse_adaptive_info()
 {
-    // Due to the changes in the hipFree introduced in HIP 7.0
-    // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
-    // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
-    // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
-    // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
-    WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
+    this->clear();
+}
 
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->row_blocks));
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_ids));
+void _rocsparse_adaptive_info::clear()
+{
+    if(this->row_blocks != nullptr || this->wg_flags != nullptr || this->wg_ids != nullptr)
+    {
+        // Due to the changes in the hipFree introduced in HIP 7.0
+        // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
+        // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
+        // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
+        // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
+        WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
+
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->row_blocks));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_ids));
+    }
 
     this->row_blocks = nullptr;
     this->wg_flags   = nullptr;
@@ -47,23 +55,16 @@ _rocsparse_adaptive_info::~_rocsparse_adaptive_info()
     this->last_row   = 0;
 }
 
-void _rocsparse_adaptive_info::clear()
+hipError_t _rocsparse_adaptive_info::free_memory(hipStream_t stream)
 {
-    // Due to the changes in the hipFree introduced in HIP 7.0
-    // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
-    // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
-    // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
-    // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
-    WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
+    hipError_t status = hipSuccess;
+    rocsparse::free_async_if_set(this->row_blocks, stream, status);
+    rocsparse::free_async_if_set(this->wg_flags, stream, status);
+    rocsparse::free_async_if_set(this->wg_ids, stream, status);
 
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->row_blocks));
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->wg_ids));
-
-    this->row_blocks = nullptr;
-    this->wg_flags   = nullptr;
-    this->wg_ids     = nullptr;
-    this->size       = 0;
-    this->first_row  = 0;
-    this->last_row   = 0;
+    if(status == hipSuccess)
+    {
+        this->clear();
+    }
+    return status;
 }

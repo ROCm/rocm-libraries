@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <hip/hip_runtime_api.h>
+
 typedef struct _rocsparse_adaptive_info
 {
 
@@ -36,5 +39,12 @@ typedef struct _rocsparse_adaptive_info
 
 public:
     ~_rocsparse_adaptive_info();
+
+    // Waits for the device before it frees the buffers, since no stream orders the free after
+    // the kernels that read them. Does nothing when no buffer is allocated. Never throws.
     void clear();
+
+    // Frees the buffers on stream, after the work already queued on it. A buffer whose free
+    // fails stays set, and the first error is returned.
+    hipError_t free_memory(hipStream_t stream);
 } * rocsparse_adaptive_info;
