@@ -730,6 +730,23 @@ ORIGAMI_EXPORT double compute_parallel_reduction_latency(const problem_t& proble
                                           const context_t& context);
 
 /**
+ * @brief Least latency of the tile rounds of a gemm: the bytes of A and B, each read once, over
+ * the bandwidth the device streams operand bytes at with the kernel's active CUs
+ * (hardware_t::operand_stream_bw scaled by context_t::mem_bw_limited).
+ *
+ * compute_total_latency raises the tile rounds to this value.  No tiling or cache can go below
+ * it, because every operand byte comes from DRAM the first time it is read.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @param context Execution context with derived parameters.
+ * @return double Latency in cycles; 0 when the hardware has no measured operand stream bandwidth.
+ */
+ORIGAMI_EXPORT double compute_operand_stream_floor(const problem_t& problem,
+                                                   const hardware_t& hardware,
+                                                   const context_t& context);
+
+/**
  * @brief Compute the total latency of a gemm based on the latency of one timestep multiplied by the
  * number of timesteps. (@see compute_timestep_latency)
  *
