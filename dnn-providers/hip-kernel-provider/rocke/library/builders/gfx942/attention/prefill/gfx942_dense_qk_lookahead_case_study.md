@@ -796,8 +796,10 @@ files per seed) against the git blobs of
 harness, `--combine` refuses dirty non-frozen checkouts, requires
 `--accept-frozen-provenance` for frozen-workspace runs, and supports
 `--verify-against-git <repo>` to verify every `source_sha256` entry against
-`git show <head_sha>:<path>`. The current-head Step-0 re-timing
-(`dense_step0_lever_sweep.py compare`) ran in a frozen `rocke-gpu` workspace
+`git show <head_sha>:<path>`. `--combine` also refuses runs whose method
+(everything but the seed) differs and runs that repeat a seed, so the runs it
+merges are independent and measured the same way. The current-head Step-0
+re-timing (`dense_step0_lever_sweep.py compare`) ran in a frozen `rocke-gpu` workspace
 snapped from commit `bca00273ca26efc41dbe22525be757448cadc336` (the subsequent
 gate/dispatch change between `fa3a4e42` and `bca00273` does not alter emitted
 IR, goldens unchanged). For the earlier AITER comparison table, the recorded

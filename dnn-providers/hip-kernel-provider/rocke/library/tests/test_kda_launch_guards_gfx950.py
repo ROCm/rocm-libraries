@@ -15,6 +15,7 @@ from rocke.core.dtypes import dtype_info
 from rocke.numeric import storage
 
 from builders.gfx950.kda import kda_chunk_fused, kda_chunk_prep, kda_chunk_split
+from builders.common.kda_host import check_device_numel
 from kernels.gfx950.kda_chunkwise import (
     KdaChunkFusedSpec,
     KdaChunkPrepSpec,
@@ -466,3 +467,23 @@ def test_direct_launches_admit_a_workspace_that_is_right_or_larger(no_launcher, 
     for tiles in (nt, nt + 3):
         with pytest.raises(_Reached):
             launch(right_workspace(tiles, c, dk))
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_check_device_numel_refuses_a_non_dense_tensor(dense):
+    """Not only tiles: any device array the kernel addresses densely is refused
+    when its shape and byte count look right but its memory is not dense."""
+    q = SimpleNamespace(
+        shape=(2, 4),
+        dtype="bf16",
+        nbytes=16,
+        is_contiguous=lambda: dense,
+    )
+    if dense:
+        check_device_numel(q=(q, 8, "bf16"))
+        return
+    with pytest.raises(
+        ValueError,
+        match=refusal_pattern("q must be contiguous; the kernel addresses it densely"),
+    ):
+        check_device_numel(q=(q, 8, "bf16"))
