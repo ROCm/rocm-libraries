@@ -150,7 +150,11 @@ STINKYTOFU_EXPORT void legalizeImplicitSpecialRegisters(StinkyInstruction* inst,
 // Example (high half of an FP8 pack, which keeps the low half of v10):
 //      v10 = v_cvt_pk_fp8_f32(v1, v2)  →  v10 = v_cvt_pk_fp8_f32(v1, v2, v10)
 //      Both print as: v_cvt_pk_fp8_f32 v10, v1, v2 op_sel:[0,0,1]
-STINKYTOFU_EXPORT void legalizeReadWriteSources(StinkyInstruction* inst);
+//
+// Returns false when a destination the descriptor declares as read never
+// reached the instruction's destRegs, so nothing could be listed for it; a
+// lowering asserts it does not.
+STINKYTOFU_EXPORT bool legalizeReadWriteSources(StinkyInstruction* inst);
 
 }  // namespace stinkytofu
 

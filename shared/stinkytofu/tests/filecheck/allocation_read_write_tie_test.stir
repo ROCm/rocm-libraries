@@ -2,26 +2,31 @@
 #
 # s_cmov_b32 reads its destination on the path where it does not write it:
 # `s_cmov_b32 d, s` is `if (SCC) d = s`, so on the untaken path d keeps what it
-# already held. HwInstDesc marks that field isReadWrite, and the destination and
-# the source naming the same register must therefore end up in one register --
-# otherwise the untaken path yields whatever was in d rather than the value the
-# IR says it should.
+# already held. HwInstDesc marks that field isReadWrite, so the value d held and
+# the value the cmov makes must end up in one register -- otherwise the untaken
+# path yields whatever was in that register rather than the value the IR says.
 #
-# The input is written deliberately untied, dest s41 against old-value s40, so
-# the colouring has to bring them together rather than merely preserve them.
+# The cmov is written as raw asm reads, without its destination among its
+# sources, and the lift lists it there (legalizeReadWriteSources). s is made
+# first and the old d second, and both die at the cmov, so compaction alone would
+# put the cmov in s's register, and its untaken path would keep 2 instead of 1.
 #
 # CHECK-LABEL: @allocation_read_write_tie
 # CHECK: ^entry:
-# CHECK-NEXT: s0, SCC0 = "st.s_sub_u32"(s24, s25)
+# CHECK-NEXT: s1 = "st.s_mov_b32"(2)
+# CHECK-NEXT: s0 = "st.s_mov_b32"(1)
+# CHECK-NEXT: SCC0 = "st.s_cmp_eq_u32"(s24, s25)
 #
-# Destination and old-value operand are the same register.
-# CHECK-NEXT: s0 = "st.s_cmov_b32"(0, s0, SCC0)
+# The destination and the value it keeps are one register.
+# CHECK-NEXT: s0 = "st.s_cmov_b32"(s1, SCC0, s0)
 #
 # CHECK-NOT: %
 
 st.func @allocation_read_write_tie() {
 ^entry:
-  s40, SCC0 = "st.s_sub_u32"(s24, s25) { issueCycles = 1, latencyCycles = 2 }
-  s41 = "st.s_cmov_b32"(0, s40, SCC0) { issueCycles = 1, latencyCycles = 2 }
-  s42 = "st.s_mov_b32"(s41) { issueCycles = 1, latencyCycles = 2 }
+  s41 = "st.s_mov_b32"(2)
+  s40 = "st.s_mov_b32"(1)
+  SCC0 = "st.s_cmp_eq_u32"(s24, s25)
+  s40 = "st.s_cmov_b32"(s41, SCC0)
+  s42 = "st.s_mov_b32"(s40)
 }

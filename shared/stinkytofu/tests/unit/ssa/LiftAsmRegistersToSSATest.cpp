@@ -329,6 +329,22 @@ TEST_F(LiftAsmRegistersToSSATest, RejectsUnreachableBlocks) {
     EXPECT_TRUE(contains(error, "^orphan is unreachable from the entry")) << error;
 }
 
+TEST_F(LiftAsmRegistersToSSATest, AFunctionRefusedForAnUnreachableBlockIsLeftAsItCame) {
+    // The read of a v_swmmac's read-write destination is added as a source
+    // only once the CFG check has passed.
+    AsmIRBuilder builder(*entry, kArch);
+    StinkyInstruction* swmmac = builder.create(getMCIDByUOp(GFX::v_swmmac_f32_16x16x64_f16, kArch));
+    swmmac->addDestReg(StinkyRegister("v", 0, 8));
+    swmmac->addSrcReg(StinkyRegister("v", 8, 8));
+    swmmac->addSrcReg(StinkyRegister("v", 16, 16));
+    swmmac->addSrcReg(StinkyRegister("v", 32, 1));
+    func->createBasicBlock("orphan");
+
+    const std::string error = liftError();
+    EXPECT_TRUE(contains(error, "^orphan is unreachable from the entry")) << error;
+    EXPECT_EQ(swmmac->getSrcRegs().size(), 3u);
+}
+
 TEST_F(LiftAsmRegistersToSSATest, RejectsEntryBlockThatIsALoopHeader) {
     // A live-in arriving at a loop header has no predecessor edge to merge on.
     func->addEdge(entry, entry);
