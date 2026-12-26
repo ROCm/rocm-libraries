@@ -446,6 +446,22 @@ bool data_set_t::has_representable_buffer_size() const
     return true;
 }
 
+size_t data_set_t::max_offset() const
+{
+    if(is_empty())
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
+                               + " is undefined for an empty logical index range.");
+    return *std::max_element(offsets.begin(), offsets.begin() + num_planes()) + inbuffer_span() - 1;
+}
+
+size_t data_set_t::max_stride() const
+{
+    size_t ret = 0;
+    for(size_t dim = 0; dim < get_full_rank(); dim++)
+        ret = std::max(ret, (*this)[dim].inbuffer_stride);
+    return ret;
+}
+
 data_set_t data_set_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
     if(array_type == rocfft_array_type_unset || new_array_type == rocfft_array_type_unset)
