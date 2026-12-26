@@ -24,11 +24,17 @@
 
 """
 GPU architecture detection for TensileLite unit and common tests.
+
+``get_available_archs``: every arch on the machine, for common-config ``skip-gfxNNNN``.
+``detect_gpu_target``: the device HIP gives this process, for the unit-test ``gpu`` mark.
 """
 
 import contextlib
+import functools
 import os
 import re
+import subprocess
+import sys
 
 from tensilelite.GpuArch import (
     _ROCMINFO_RELPATHS,
@@ -101,6 +107,187 @@ def get_available_archs() -> list[str]:
 def has_arch(target: str) -> bool:
     """Check if a specific GPU architecture is available."""
     return any(target in arch for arch in get_available_archs())
+
+
+# ---- Unit-test device (HIP; lazy, so `-m "not gpu"` never initialises it) ----
+
+@functools.cache
+def _hip():
+    try:
+        from hip import hip
+    except ImportError:
+        return None
+    return hip
+
+
+def hip_available() -> bool:
+    """True when hip-python is importable."""
+    return _hip() is not None
+
+
+# Runs in a child process, so that a driver that hangs or crashes while answering fails the probe
+# (with a timeout) instead of the pytest process, and HIP is never initialised in the process
+# that collects. Prints device 0's arch, or nothing when HIP reports no device; any other HIP
+# error exits non-zero with its name.
+_PROBE = """
+import sys
+
+from hip import hip
+
+
+def check(result):
+    error, *rest = result if isinstance(result, tuple) else (result,)
+    if int(error) == int(hip.hipError_t.hipErrorNoDevice):
+        raise SystemExit(0)  # no device: print nothing, so the tests skip
+    if int(error) != 0:
+        sys.exit(f"HIP error {int(error)} ({getattr(error, 'name', error)})")
+    return rest[0] if len(rest) == 1 else rest
+
+
+if int(check(hip.hipGetDeviceCount())) > 0:
+    try:
+        # hip-python 10 (a wrapper over rocm-bindings) returns the struct.
+        props = check(hip.hipGetDeviceProperties(0))
+    except TypeError:
+        # Earlier releases fill a caller-owned struct instead.
+        props = hip.hipDeviceProp_t()
+        check(hip.hipGetDeviceProperties(props, 0))
+    name = props.gcnArchName
+    print("GPU_ARCH=" + (name.decode() if isinstance(name, bytes) else name))
+"""
+
+# An arch as the gate compares it: "gfx" and 3 or 4 hex digits (gfx90a, gfx942, gfx1250),
+# optionally the one stepping in use, -strict (gfx1250-strict), and without gcnArchName's
+# target features (the ":sramecc+:xnack-" in gfx942:sramecc+:xnack-). The form only: a
+# well-formed name of no real GPU, such as gfx9999, still passes.
+_ARCH = r"gfx[0-9a-f]{3,4}(?:-strict)?"
+
+# The probe's answer line. Anything else the child prints (a sitecustomize banner, an
+# exit-time sanitizer report) is ignored, and the value must look like an arch.
+_PROBE_LINE = re.compile(rf"^GPU_ARCH=({_ARCH})(?::\S*)?$")
+
+
+def pinned_gpu(worker_id):
+    """The device token Tests/conftest.py's ``pytest_sessionstart`` sets as this pytest-xdist
+    worker's ``HIP_VISIBLE_DEVICES``, or None outside a worker, under the FFM emulator, and
+    when the caller hid every GPU.
+
+    Modulo over the devices already allowed: ``HIP_VISIBLE_DEVICES`` ids are kept as ids,
+    ``ROCR_VISIBLE_DEVICES`` survivors are re-indexed from 0 by HIP, and with neither set
+    every GPU amd-smi lists is used (amd-smi ignores both variables). A variable that is set
+    but lists no device, such as ``HIP_VISIBLE_DEVICES=""``, hides every GPU from HIP
+    (``hipGetDeviceCount`` returns ``hipErrorNoDevice`` on ROCm 7.2.1), so the worker gets no
+    pin and keeps seeing none, instead of one picked from amd-smi's count.
+    """
+    if not worker_id or worker_id == "master" or os.environ.get("HSA_MODEL_MEMFILE"):
+        return None
+    match = re.search(r"\d+", worker_id)
+    if not match:
+        return None
+    worker = int(match.group())
+
+    def listed(var):
+        """The devices ``var`` lists, or None when it is unset."""
+        value = os.environ.get(var)
+        if value is None:
+            return None
+        return [d.strip() for d in value.split(",") if d.strip()]
+
+    hip_devices = listed("HIP_VISIBLE_DEVICES")
+    if hip_devices is not None:
+        return hip_devices[worker % len(hip_devices)] if hip_devices else None
+    rocr_devices = listed("ROCR_VISIBLE_DEVICES")
+    if rocr_devices is not None:
+        return str(worker % len(rocr_devices)) if rocr_devices else None
+    from tensilelite.ParallelExecution import detectAvailableGpus
+
+    # detectAvailableGpus() is 0 when amd-smi fails and hipInfo prints "Number of devices: 0".
+    # Pin device 0 then, instead of collection dying on a modulo by 0; the probe reports
+    # whatever HIP sees there.
+    return str(worker % max(1, detectAvailableGpus()))
+
+
+@functools.cache
+def detect_gpu_target() -> str | None:
+    """Arch of HIP device 0 (e.g. ``gfx1250-strict``), or None without hip-python or a device.
+
+    ``TENSILE_GPU_TARGET`` overrides, without asking HIP: its target features are dropped
+    (``gfx942:sramecc+:xnack-`` is ``gfx942``), and RuntimeError if what is left is not an
+    arch. Blank counts as unset. HIP, unlike rocm_agent_enumerator, honours
+    ROCR_VISIBLE_DEVICES, sees only devices this process can open, and keeps
+    the stepping. HIP is queried in a child process (see ``_PROBE``). RuntimeError for any
+    other HIP error, or if that process crashes or hangs: a machine whose GPU is broken
+    fails its ``gpu`` tests rather than skipping them. HIP also reports ``hipErrorNoDevice``
+    when the driver cannot open the GPU, so only ``--require-gpu`` catches that case.
+    """
+    override = os.environ.get("TENSILE_GPU_TARGET", "").strip()
+    if override:
+        # Same spelling the probe returns: gfx942:sramecc+:xnack- (amdgpu-arch, rocminfo) is
+        # gfx942, so gpu("gfx942") tests still run. A malformed value (gfx95) fails, not skips.
+        arch = cmake_gpu_target(override)
+        if not re.fullmatch(_ARCH, arch):
+            raise RuntimeError(
+                f"TENSILE_GPU_TARGET={override!r} is not an arch like gfx950 or gfx1250-strict")
+        return arch
+    if _hip() is None:
+        return None
+    # A pytest-xdist worker is already pinned (Tests/conftest.py's pytest_sessionstart runs before
+    # collection), so the child inherits the worker's GPU: on a node with mixed GPUs the gate
+    # sees that GPU, not GPU 0.
+    # The probe takes under a second on a multi-GPU gfx942 node; the timeout only stops a hung
+    # driver from stalling collection.
+    try:
+        probe = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, text=True,
+                               timeout=120, check=False)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"GPU probe ({sys.executable}) did not finish in 120 s") from None
+    answers = [m.group(1) for m in map(_PROBE_LINE.match, probe.stdout.splitlines()) if m]
+    if answers:
+        # A non-zero exit after a valid answer (e.g. a sanitizer's exit report) is not a HIP
+        # error. gcnArchName's target features (gfx942:sramecc+:xnack-) are dropped.
+        return answers[-1]
+    if probe.returncode != 0:
+        raise RuntimeError(
+            f"GPU probe ({sys.executable}) exited with {probe.returncode}: {probe.stderr.strip()[-500:]}")
+    if any(line.startswith("GPU_ARCH=") for line in probe.stdout.splitlines()):
+        raise RuntimeError(f"GPU probe printed an arch that is not gfxNNN: {probe.stdout.strip()[-200:]}")
+    return None  # no device
+
+
+def arch_matches(found: str, wanted: str) -> bool:
+    """``gfx1250`` matches ``gfx1250`` and ``gfx1250-strict``; ``gfx1250-strict`` only itself."""
+    return found == wanted or found.startswith(wanted + "-")
+
+
+def check_gpu_marks(item) -> None:
+    """One ``gpu`` mark per test, positional arch strings only; raise a usage error otherwise.
+
+    Counted over the whole chain (param, function, class, module). With several,
+    the one ``get_closest_marker`` returns depends on the test's shape and the
+    pytest version, so the gate could run the test on the wrong arch.
+    """
+    import pytest
+
+    marks = list(item.iter_markers("gpu"))
+    if len(marks) > 1:
+        raise pytest.UsageError(
+            f"{item.nodeid}: {len(marks)} gpu marks across its param, function, class and module; use one")
+    for m in marks:
+        if m.kwargs or not all(isinstance(a, str) for a in m.args):
+            raise pytest.UsageError(
+                f"{item.nodeid}: gpu() takes arch strings only, e.g. gpu(\"gfx950\"); got {m.args} {m.kwargs}")
+        # A malformed arch (gpu("GFX942"), gpu("gfx95"), gpu("gfx1250-stict"),
+        # gpu("gfx942:sramecc+")) matches no device, so the test would skip everywhere.
+        bad = [a for a in m.args if not re.fullmatch(_ARCH, a)]
+        if bad:
+            raise pytest.UsageError(
+                f"{item.nodeid}: gpu() arch {bad} is not like gfx950 or gfx1250-strict")
+
+
+def gpu_is(*archs: str) -> bool:
+    """True if the GPU matches any of *archs*. For non-gate code; tests use ``gpu(...)``."""
+    found = detect_gpu_target()
+    return found is not None and any(arch_matches(found, a) for a in archs)
 
 
 # Device tags name a product that shares its gfx architecture with others, which

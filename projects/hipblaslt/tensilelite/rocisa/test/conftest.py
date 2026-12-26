@@ -212,21 +212,23 @@ def use_isa():
 
 @pytest.fixture
 def assemble(tmp_path):
-    """Return ``assemble(text, arch)``: run the ROCm assembler on ``text`` for ``-mcpu=arch``.
+    """Run the ROCm assembler via ``assemble(text, arch, wave=None)``.
 
     Trailing ``//`` comments are stripped first. The test is skipped when ROCm's clang is
-    not installed. The result is the finished ``subprocess.CompletedProcess``.
+    not installed. By default the target selects the wave size. The result is the finished
+    ``subprocess.CompletedProcess``.
     """
     clang = _rocm_tool("clang")
     if clang is None:
         pytest.skip("ROCm clang not found")
 
-    def run(text, arch):
+    def run(text, arch, *, wave=None):
         src = tmp_path / "generated.s"
         src.write_text("\n".join(line.split("//")[0].rstrip() for line in text.splitlines()) + "\n")
+        wave_args = {None: [], 32: ["-mno-wavefrontsize64"], 64: ["-mwavefrontsize64"]}[wave]
         return subprocess.run(
             [clang, "-x", "assembler", "-target", "amdgcn-amd-amdhsa", f"-mcpu={arch}", "-c",
-             str(src), "-o", str(tmp_path / "generated.o")],
+             *wave_args, str(src), "-o", str(tmp_path / "generated.o")],
             capture_output=True, text=True)
 
     return run

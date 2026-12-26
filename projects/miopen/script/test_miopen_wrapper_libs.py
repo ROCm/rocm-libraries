@@ -24,11 +24,14 @@ from pathlib import Path
 
 from miopen_wrapper_libs import (
     PRIVATE,
+    SKIP_RETURN_CODE,
     WRAPPER,
     default_lib_dirs,
     find_ck_plugins,
     find_library,
     loader_path_variable,
+    parse_gtest_list,
+    parse_shard_env,
     resolve_pair,
 )
 
@@ -209,6 +212,61 @@ class WindowsLayoutTest(unittest.TestCase):
     def test_the_loader_searches_path(self):
         """Windows ignores LD_LIBRARY_PATH."""
         self.assertEqual(loader_path_variable(windows=True), "PATH")
+
+
+class ShardAndGtestListTest(unittest.TestCase):
+    def test_skip_return_code_is_77(self):
+        self.assertEqual(SKIP_RETURN_CODE, 77)
+
+    def test_unset_shard_env_defaults_to_single_shard(self):
+        self.assertEqual(parse_shard_env({}), (0, 1))
+        self.assertEqual(
+            parse_shard_env({"GTEST_TOTAL_SHARDS": "", "GTEST_SHARD_INDEX": ""}),
+            (0, 1),
+        )
+
+    def test_valid_shard_env_parses(self):
+        self.assertEqual(
+            parse_shard_env({"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "2"}),
+            (2, 4),
+        )
+
+    def test_invalid_or_out_of_range_shard_env_raises(self):
+        for bad in (
+            {"GTEST_TOTAL_SHARDS": "2"},
+            {"GTEST_TOTAL_SHARDS": "2", "GTEST_SHARD_INDEX": ""},
+            {"GTEST_SHARD_INDEX": "0"},
+            {"GTEST_TOTAL_SHARDS": "", "GTEST_SHARD_INDEX": "0"},
+            {"GTEST_TOTAL_SHARDS": "0", "GTEST_SHARD_INDEX": "0"},
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "4"},
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "-1"},
+            {"GTEST_TOTAL_SHARDS": "abc", "GTEST_SHARD_INDEX": "0"},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parse_shard_env(bad)
+
+    def test_parse_gtest_list_skips_disabled_and_comments(self):
+        listing = """\
+Running main() from gtest_main.cc
+Quick/GPU_HipdnnShimConvTranslation_FP32.
+  MatchesCpuReference/nchw  # GetParam() = nchw
+  MatchesCpuReference/DISABLED_nhwc  # GetParam() = nhwc
+  DISABLED_Broken
+Quick/DISABLED_GPU_HipdnnShimConv_FP32.
+  Case1
+DISABLED_Suite.
+  Case2
+GPU_HipdnnShimConvFwdApi_FP32.
+  FindAndForwardMatchCpuReference
+"""
+        self.assertEqual(
+            parse_gtest_list(listing),
+            [
+                "Quick/GPU_HipdnnShimConvTranslation_FP32.MatchesCpuReference/nchw",
+                "GPU_HipdnnShimConvFwdApi_FP32.FindAndForwardMatchCpuReference",
+            ],
+        )
 
 
 if __name__ == "__main__":

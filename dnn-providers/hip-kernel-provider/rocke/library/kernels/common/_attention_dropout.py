@@ -158,6 +158,16 @@ def dropout_form(spec):
     return "dropout_mask" if spec.dropout_mask else None
 
 
+def refuse_dropout_with_inference_forms(spec):
+    """Refuse a dense dropout ``spec`` in the forms only inference uses: the KV
+    split serves chunked prefill, and no dropout case covers the fp8 K/V bodies."""
+    name = dropout_form(spec)
+    if name and spec.kv_segments > 1:
+        raise ValueError(f"{name} is not supported with kv_segments > 1")
+    if name and spec.kv_storage_dtype is not None:
+        raise ValueError(f"{name} is not supported with fp8 KV storage")
+
+
 def fold_dropout_scale(b, x, drop, dmask):
     """``x`` times the scale of the active form (``drop`` or ``dmask``, at most
     one not None): the epilogue folds it into ``1 / l``, so the LSE keeps the

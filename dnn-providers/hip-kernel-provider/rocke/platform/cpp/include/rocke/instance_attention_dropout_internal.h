@@ -32,7 +32,7 @@
  *   dropout_select_vec      -> rocke_dropout_select_vec
  * The tiled 2D twins keep pv_a_operand_row / pv_a_operand_key and the keep
  * flags (pv_a_keep_flags) inline: their arrays differ per arch.
- * dense_dropout_hook is not ported (the gfx950 dense builders inline it).
+ * dense_dropout_hook is not ported (the dense builders inline it).
  * A Python slot_key callable is a rocke_dropout_slot_key_t (function + user
  * pointer); it emits IR on every call, as the Python closures do.
  * Not ported: _seed_or_offset, dropout_launch_args and its mask form

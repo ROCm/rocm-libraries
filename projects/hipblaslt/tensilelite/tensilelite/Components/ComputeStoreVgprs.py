@@ -204,11 +204,14 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
 
             # coord 1 : wave part
             module.add(vectorStaticDivide(wave_id, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res))
-            module.add(vectorStaticDivide(tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticRemainder(dummy, tmpVgpr0, wave_id, kernel["MIWaveGroup"][1], tmpVgpr1Res, tmpSgprInfo))
+            else:
+                module.add(vectorStaticDivide(tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res))
             if kernel["LocalSplitU"] > 1:
                 module.add(vectorStaticRemainder(dummy, tmpVgpr0, tmpVgpr0, kernel["MIWaveGroup"][1], tmpVgpr1Res, tmpSgprInfo))
             # Subtile kernels: each wave owns a contiguous block of MIWaveTile[1]*MIBShape1 cols.
-            waveBlockCols = MIBShape1 * kernel["MIWaveTile"][1] if kernel.get("UseSubtileImpl") else MIBShape1
+            waveBlockCols = MIBShape1 * kernel["MIWaveTile"][1] if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousB") else MIBShape1
             if modTileDim(writer, 1) is not None:
                 # "modtile" ownership: a wave's pair part starts at tile wave*(n-1);
                 # the SrdC/SrdD cursor steps onto its mod tile (incrementToNextRow).
@@ -229,7 +232,11 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
 
             # coord 1 : thread part
             module.add(vectorStaticRemainder(dummy, tmpVgpr0, "Serial", matrixInstN, tmpVgpr1Res, tmpSgprInfo))
-            module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticMultiply(vgpr(tmpVgpr0), vgpr(tmpVgpr0), kernel["VectorWidthB"], tmpSgprInfo))
+                module.add(VAddU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), comment="wave column base + lane columns"))
+            else:
+                module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
 
             # coord 1 : offset part
             if kernel["BufferStore"]:
@@ -248,7 +255,10 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
                     module.add(VMulLOU32(dst=vgpr(writer.vgprs.coutRowPtrBias), src0=vgpr(lsuTid1), src1=sgpr(strideW1), comment=" offset 1"))
 
             # coord 0 : wave part
-            module.add(vectorStaticRemainder(dummy, tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res, tmpSgprInfo))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticDivide(tmpVgpr0, wave_id, kernel["MIWaveGroup"][1], tmpVgpr1Res))
+            else:
+                module.add(vectorStaticRemainder(dummy, tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res, tmpSgprInfo))
             # Contiguous wave tiles own a block of MIWaveTile[0]*MIBShape0 rows.
             # wave_id0 * MIWaveTile[0] * MIBShape0 gives the start row of wave's block.
             waveBlockRows = (MIBShape0 * kernel["MIWaveTile"][0]
@@ -384,16 +394,24 @@ class ComputeStoreVgprsMFMASwap(ComputeStoreVgprs):
 
             # coord 1 : wave part
             module.add(vectorStaticDivide(wave_id, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res))
-            module.add(vectorStaticDivide(tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticRemainder(dummy, tmpVgpr0, wave_id, kernel["MIWaveGroup"][1], tmpVgpr1Res, tmpSgprInfo))
+            else:
+                module.add(vectorStaticDivide(tmpVgpr0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res))
             if kernel["LocalSplitU"] > 1:
                 module.add(vectorStaticRemainder(dummy, tmpVgpr0, tmpVgpr0, kernel["MIWaveGroup"][1], tmpVgpr1Res, tmpSgprInfo))
-            module.add(VMulLOU32(dst=vgpr(tmpVgpr0), src0=hex(MIBShape1), src1=vgpr(tmpVgpr0), comment="wave coordination offset 1"))
+            waveCols = MIBShape1 * kernel["MIWaveTile"][1] if kernel.get("_WaveTileContiguousB") else MIBShape1
+            module.add(VMulLOU32(dst=vgpr(tmpVgpr0), src0=hex(waveCols), src1=vgpr(tmpVgpr0), comment="wave coordination offset 1"))
 
             # coord 1 : thread part
             module.add(vectorStaticRemainder(dummy, tid1, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res, tmpSgprInfo))
             module.add(vectorStaticDivide(tid1, tid1, matrixInstM, tmpVgpr1Res))
             module.add(vectorStaticMultiply(vgpr(tid1), vgpr(tid1), kernel["MIOutputVectorWidth"], tmpSgprInfo, "thread0 * continuous_output"))
-            module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticMultiply(vgpr(tid1), vgpr(tid1), kernel["VectorWidthB"], tmpSgprInfo))
+                module.add(VAddU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), comment="wave column base + lane columns"))
+            else:
+                module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
 
             # coord 1 : offset part
             if kernel["BufferStore"]:
@@ -412,7 +430,10 @@ class ComputeStoreVgprsMFMASwap(ComputeStoreVgprs):
                     module.add(VMulLOU32(dst=vgpr(writer.vgprs.coutRowPtrBias), src0=vgpr(lsuTid1), src1=sgpr(strideW1), comment=" offset 1"))
 
             # coord 0 : wave part
-            module.add(vectorStaticRemainder(dummy, tid0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res, tmpSgprInfo))
+            if kernel.get("_WaveTileContiguousB"):
+                module.add(vectorStaticDivide(tid0, wave_id, kernel["MIWaveGroup"][1], tmpVgpr1Res))
+            else:
+                module.add(vectorStaticRemainder(dummy, tid0, wave_id, kernel["MIWaveGroup"][0], tmpVgpr1Res, tmpSgprInfo))
             waveRows = MIBShape0 * kernel["MIWaveTile"][0] if kernel.get("_WaveTileContiguousA") else MIBShape0
             module.add(VMulLOU32(dst=vgpr(tid0), src0=hex(waveRows), src1=vgpr(tid0), comment="wave coordination offset 0"))
 

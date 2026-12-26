@@ -4,6 +4,7 @@
 """Dispatcher contract for dense attention dropout: the request field, the dense
 candidates and their specs, and the dense binding's dropout inputs (host only)."""
 
+import copy
 import dataclasses
 import math
 
@@ -203,8 +204,13 @@ def test_dense_sweep_keeps_the_requested_dropout(arch, form, on):
 
 
 @pytest.mark.parametrize("form", _FORMS)
-def test_fp8_dropout_is_refused_on_the_gfx950_grid(form):
-    req = _pinned(_request("gfx950", use_fp8=True, **_FORMS[form]), "gfx950_dense_grid")
+@pytest.mark.parametrize(
+    "arch,spec_id", [("gfx942", "gfx942_dense"), ("gfx950", "gfx950_dense_grid")]
+)
+def test_fp8_dropout_is_refused_on_the_fp8_candidates(arch, spec_id, form):
+    # Each arch decodes one fp8 encoding: FNUZ on gfx942, OCP on gfx950.
+    fp8 = dict(use_fp8=True, fp8_fnuz=arch == "gfx942")
+    req = _pinned(_request(arch, **fp8, **_FORMS[form]), spec_id)
     with pytest.raises(ValueError, match=f"{form} is not supported with fp8 KV"):
         dispatch_attention(req)
 
@@ -394,8 +400,11 @@ def test_rng_dump_is_checked_against_the_launch_arrays(arch, runner, monkeypatch
     binding.launch(dropout_seed=3, dropout_offset=8)
     assert len(runner) == 1
     assert [d["rng_dump"] for d in dumps] == [dump]
+    # The same memory under the output's dtype: the launch checks refuse an fp32 out.
+    aliased = copy.copy(dump)
+    aliased.dtype = "bf16"
     binding = _bound(
-        arch, {"dropout_p": 0.25}, arrays | {"out": dump, "rng_dump": dump}
+        arch, {"dropout_p": 0.25}, arrays | {"out": aliased, "rng_dump": dump}
     )
     with pytest.raises(ValueError, match="rng_dump overlaps out"):
         binding.launch(dropout_seed=3, dropout_offset=8)

@@ -173,11 +173,11 @@ class DropoutSpecTest(unittest.TestCase):
                         ValueError, rf"^{flag} is not supported with kv_segments > 1$"
                     ):
                         _spec(arch, causal=True, kv_segments=2, **{flag: True})
-            with self.subTest(flag=flag, case="fp8"):
-                with self.assertRaisesRegex(
-                    ValueError, rf"^{flag} is not supported with fp8 KV storage$"
-                ):
-                    _spec("gfx950", kv_storage_dtype="fp8e4m3", **{flag: True})
+                with self.subTest(flag=flag, arch=arch, case="fp8"):
+                    with self.assertRaisesRegex(
+                        ValueError, rf"^{flag} is not supported with fp8 KV storage$"
+                    ):
+                        _spec(arch, kv_storage_dtype="fp8e4m3", **{flag: True})
 
     def test_qk_lookahead_refuses_dropout(self):
         from dispatch.attention import AttentionRequest, tuning_spec_with_knobs

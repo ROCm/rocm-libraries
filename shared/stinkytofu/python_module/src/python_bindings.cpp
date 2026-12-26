@@ -239,10 +239,8 @@ NB_MODULE(_stinkytofu, m) {
     // Left-path entry point for KernelWriter-style Python code: build a
     // LogicalModule, then call lower_logical_module(...) to get back a
     // StinkyAsmModule ready for .emitAssembly() / .runOptimizationPipeline().
-    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). The
-    // returned StinkyAsmModule borrows the LogicalInstructions from @p module
-    // for IR-list membership but does NOT own them: keep @p module alive for
-    // as long as the returned asm module is in use.
+    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). Lowering
+    // works on copies of the input LogicalInstructions.
     m.def(
         "lower_logical_module",
         [](PyLogicalModule& module, std::array<int, 3> arch, const nb::object& options_obj) {
@@ -281,9 +279,8 @@ NB_MODULE(_stinkytofu, m) {
         "Run the standard logical-IR lowering pipeline on @p module and "
         "return the resulting StinkyAsmModule. @p arch is "
         "[major, minor, stepping] (e.g. [12, 5, 0] for gfx1250) and is used "
-        "to look up the per-arch logical-to-asm mnemonic map. Keep @p module "
-        "alive while using the returned StinkyAsmModule (it borrows "
-        "LogicalInstruction nodes from it for IR-list membership). "
+        "to look up the per-arch logical-to-asm mnemonic map. "
+        "The source module is not modified and need not outlive the result. "
         "Optional @p options dict sets ModuleOptions fields (same keys as "
         "toStinkyTofuModule: CloneList, OptLevel, wavefrontSize, etc.).");
 

@@ -26,7 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* _mfma_32x32_c_col */
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_32x32_c_col */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 
 #define B (ctx->b)
@@ -173,7 +173,7 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
         int n_rows;
         if(ctx->USE_MFMA_32X32)
         {
-            in_warp_rows[0] = rocke__mfma_32x32_c_col(B, ctx->lane, 0);
+            in_warp_rows[0] = rocke_mfma_32x32_c_col(B, ctx->lane, 0);
             n_rows = 1;
         }
         else
@@ -206,7 +206,7 @@ void rocke_gfx942_attn2d_emit_loop_bounds_and_inits(rocke_gfx942_attn2d_build_ct
         int n_rows;
         if(ctx->USE_MFMA_32X32)
         {
-            in_warp_rows[0] = rocke__mfma_32x32_c_col(B, ctx->lane, 0);
+            in_warp_rows[0] = rocke_mfma_32x32_c_col(B, ctx->lane, 0);
             n_rows = 1;
         }
         else

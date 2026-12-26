@@ -641,6 +641,37 @@ namespace TensileLite
             }
             return tiles > 0 ? launch.grid / tiles : 0;
         }
+
+        template <typename KA>
+        void appendActivationArgs(KA&                                 args,
+                                  std::vector<ConstantVariant> const& values,
+                                  rocisa::DataType                    type,
+                                  int                                 count,
+                                  bool                                packHalf)
+        {
+            const bool hasArgs = values.size() >= static_cast<size_t>(count);
+            for(int i = 0; i < count; ++i)
+            {
+                const std::string name = "activation_" + std::to_string(i);
+                if(type == rocisa::DataType::BFloat16)
+                {
+                    args.template append<float>(
+                        name, hasArgs ? static_cast<float>(std::get<BFloat16>(values[i])) : 0.0f);
+                    continue;
+                }
+
+                auto append = [&](std::string const& slot) {
+                    if(hasArgs)
+                        args.append(slot, values[i], type);
+                    else
+                        args.append(slot, 0.0f, type);
+                };
+                append(name);
+                // Assembly expects pkf16; the HIP conversion kernel has scalar Half fields.
+                if(packHalf && type == rocisa::DataType::Half)
+                    append(name + "_hi");
+            }
+        }
     }
 
     template <bool T_Debug, bool insertKernelArgs, typename KA>
@@ -1374,36 +1405,11 @@ namespace TensileLite
 
         if(runActivation)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/true);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {
@@ -2878,7 +2884,6 @@ namespace TensileLite
         calculateInternalArgs<T_Debug>(internalArg0, internalArg1, &hardware, problem.getParams(), autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab);
 
         uint32_t debugPattern = 0xDB000001;
-        bool appendedInternalArgs = false;
 
         // For multi-buffer GSU and Stream-K parallel reduction, the kernel
         // writes to the GSU/SK workspace and expects strides derived from
@@ -3432,24 +3437,11 @@ namespace TensileLite
                     rv.args.appendCustomType("GemmCount", 1, arg.type);
                     break;
                 case CustomArgSemantic::InternalArgs:
-                {
-                    auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-                        = calculateAutoWGM(problem, &hardware, launch.grid);
-                    auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-                        = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-                    kernelArgs<T_Debug, true>(1, 0, rv.args, getNumWorkGroups(rv),
-                                             &hardware, problem.getParams(),
-                                             autoWGM, autoWGMXCC, autoWGMXCCCHUNK,
-                                             autoWGMXCCSPLITK,
-                                             autoStaggerUMapping, autoStaggerU,
-                                             autoStaggerUStrideShift, autoGsuVal, ntab);
-                    appendedInternalArgs = true;
+                    rv.args.appendCustomType("InternalArgs", internalArg0, arg.type);
                     break;
-                }
                 case CustomArgSemantic::InternalArgs1:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
+                    break;
                 case CustomArgSemantic::TensileInternalArg0:
                     rv.args.appendCustomType("TensileInternalArg0", internalArg0, arg.type);
                     break;
@@ -3457,9 +3449,8 @@ namespace TensileLite
                     rv.args.appendCustomType("TensileInternalArg1", internalArg1, arg.type);
                     break;
                 case CustomArgSemantic::NumWorkGroups:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
+                    break;
 
                 // ---- DataParallel scheduling args ----
                 case CustomArgSemantic::ItersPerTile:
@@ -4324,36 +4315,11 @@ namespace TensileLite
 
         if((problemType.activationType != ActivationType::None) && sizeMapping.activationFused)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/false);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {
@@ -4972,6 +4938,45 @@ namespace TensileLite
         rv.args.append<uint32_t>("strideDJ", d.sizes()[0]);
 
         //@TODO determine if this is needed, may not end up in the same code object file
+        rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
+
+        return rv;
+    }
+
+    KernelInvocation ContractionSolution::generateCommWaitCall(Problem const&           problem,
+                                                               ContractionInputs const& inputs) const
+    {
+        if(problemType.fusedA2A != FusedA2A::GemmA2A || problem.fusedA2A() != FusedA2A::GemmA2A)
+            throw std::runtime_error("[fused-a2a] CommWait requires a GemmA2A solution and problem");
+
+        const uint32_t world = problem.world();
+        if(!fusedA2AWorldSizeValid(static_cast<int>(world)) || inputs.fusedA2AMyRank >= world)
+            throw std::runtime_error("[fused-a2a] CommWait: invalid world "
+                                     + std::to_string(world) + " or rank "
+                                     + std::to_string(inputs.fusedA2AMyRank));
+
+        void* flagBlock = inputs.fusedA2APeers[inputs.fusedA2AMyRank][FUSED_A2A_SLOT_FLAG_PTR];
+        if(flagBlock == nullptr)
+            throw std::runtime_error("[fused-a2a] CommWait: null local flag pointer");
+
+        const uint32_t amTiles = fusedA2AAmTiles(static_cast<uint32_t>(problem.fusedA2AExtent()),
+                                                 sizeMapping.macroTile.x);
+        const uint32_t skip    = (amTiles == 0 || problem.freeSizeB(0) == 0) ? 1u : 0u;
+
+        KernelInvocation rv;
+        rv.args = KernelArguments(false);
+        rv.args.reserve(32, 4);
+
+        rv.kernelName    = FUSED_A2A_COMM_WAIT_KERNEL;
+        rv.workGroupSize = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+        rv.numWorkGroups = dim3(1, 1, 1);
+        rv.numWorkItems  = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+
+        rv.args.append<void*>("flagBlock", flagBlock);
+        rv.args.append<uint32_t>("world", world);
+        rv.args.append<uint32_t>("skip", skip);
+
         rv.codeObjectFile = codeObjectFilename.load();
         rv.isHelperKernel = true;
 

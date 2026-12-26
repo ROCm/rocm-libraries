@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/instance_lse_store_internal.h"
 #include <algorithm>
 #include <cassert>
@@ -171,14 +171,14 @@ void Grid::decode()
                       DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)));
     if(spec.dropout)
     {
-        V query = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V query = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         V heads = hq_count();
         rocke_dropout_query_counter(
             b, &drop, bt, hq, query, heads, seqlen_q_p, seqlen_kv_p, drop_row);
     }
     if(spec.dropout_mask)
     {
-        V query = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V query = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         dmask_row = rocke_dropout_mask_row(b, &dmask, bt, hq, query, seqlen_q_p);
     }
     if(STRIDED)
@@ -226,7 +226,7 @@ void Grid::decode()
     {
         // The lane's bias row base: key 0 of its query, which is the lane's column of
         // the transposed QK output. Varlen indexes by the in-sequence position.
-        V bias_q_row = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V bias_q_row = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         bias_row = rocke_additive_bias_row(b, &additive_bias, bt, hq, bias_q_row);
         bias_log2e = DENSE_OP(const_f32, log2e);
         bias_floor = rocke_make_bias_floor(b, ROCKE_ADDITIVE_BIAS_FLOOR, log2e);
@@ -336,7 +336,7 @@ namespace
 V c_row_key(void* user, int slot)
 {
     auto* g = static_cast<Grid*>(user);
-    return rocke__mfma_32x32_c_row(g->b, g->lane, slot);
+    return rocke_mfma_32x32_c_row(g->b, g->lane, slot);
 }
 } // namespace
 
@@ -379,7 +379,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     std::span<const V> output(o_acc.data(), D_TILES);
     if(KVS > 1)
     {
-        V qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V qtok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         V token = DENSE_OP(add, DENSE_OP(mul, bt, seqlen_q_p), qtok);
         V heads = hq_count();
         V max_out = DENSE_OP(select, seg_nonempty, m, neg_inf);
@@ -420,7 +420,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     {
         // O from its own slab with its own token stride; qtok still names the row
         // for the LSE and key predicates.
-        V o_row = rocke__mfma_32x32_c_col(b, lane, 0);
+        V o_row = rocke_mfma_32x32_c_col(b, lane, 0);
         qtok = DENSE_OP(add, q_tok0, o_row);
         row = dense_row_offset(b, s_o, o_row, qb, BLOCK_M, wave);
         o_ptr = o_slab;
@@ -431,7 +431,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
             = DENSE_OP(add,
                        DENSE_OP(mul, varlen ? q_seq0 : DENSE_OP(mul, bt, seqlen_q_p), stride_q()),
                        DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
-        qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        qtok = DENSE_OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         row = DENSE_OP(add, base, DENSE_OP(mul, qtok, stride_q()));
     }
     V d_half = DENSE_OP(mul, lane_h, DENSE_OP(const_i32, 4));

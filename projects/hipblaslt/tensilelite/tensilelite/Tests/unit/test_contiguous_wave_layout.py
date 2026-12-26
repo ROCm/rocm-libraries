@@ -56,17 +56,19 @@ def _execute(module, registers):
     return registers
 
 
-def _component(wave_tile_a, width_a, source_swap, contiguous, store_width=None, width_b=8, matrix=(16, 16)):
+def _component(wave_tile_a, width_a, source_swap, contiguous, store_width=None, width_b=8,
+               matrix=(16, 16), *, contiguous_b=False, wave_tile_b=8):
     rocIsa.getInstance().setKernel((12, 5, 0), 32)
     kernel = dict(
-        WavefrontSize=32, MIWaveGroup=[2, 2], MIWaveTile=[wave_tile_a, 8],
+        WavefrontSize=32, MIWaveGroup=[2, 2], MIWaveTile=[wave_tile_a, wave_tile_b],
         MatrixInstM=matrix[0], MatrixInstN=matrix[1], MatrixInstBM=1, MatrixInstBN=1,
         MIOutputVectorWidth=8, VectorWidthA=width_a, VectorWidthB=width_b,
-        MacroTile0=2 * matrix[0] * wave_tile_a, MacroTile1=16 * matrix[1],
+        MacroTile0=2 * matrix[0] * wave_tile_a, MacroTile1=2 * wave_tile_b * matrix[1],
         BufferStore=False, StoreRemapVectorWidth=0, LocalSplitU=1,
         EnableMatrixInstruction=True, SourceSwap=source_swap, _VectorStore=True,
         StoreVectorWidth=width_a if source_swap else 8 * width_a, GlobalSplitU=1, GlobalSplitUAlgorithm="MultipleBuffer",
         _WaveTileContiguousA=contiguous,
+        _WaveTileContiguousB=contiguous_b,
     )
     if store_width is not None:
         kernel["StoreVectorWidth"] = store_width
@@ -165,3 +167,46 @@ def test_native_wmma_results_store_without_lane_exchange(wave_tile, width, sourc
                 for v in range(store_width):
                     reg = arch2acc[index * store_width + v]
                     assert state[f"C{reg}"] == (base_m + dm + v, base_n + dn)
+
+
+@pytest.mark.parametrize("source_swap", [False, True])
+@pytest.mark.parametrize("store_width", [None, 1])
+@pytest.mark.parametrize("wave_tile_b,width_b", [(7, 1), (6, 2), (8, 2), (8, 4), (16, 8)])
+def test_b_priority_native_results_and_output_coverage(source_swap, store_width, wave_tile_b, width_b):
+    from tensilelite.KernelWriterModules import accToArchMapper
+
+    wave_tile_a, width_a = 8, 2
+    writer, kernel, coordinates = _component(
+        wave_tile_a, width_a, source_swap, False, store_width, width_b,
+        contiguous_b=True, wave_tile_b=wave_tile_b)
+    _, arch2acc = accToArchMapper(kernel)
+    widths, element_lists = NotLocalFullTileElementsMFMA().getElements(writer, kernel)
+    store = SimpleNamespace(kernelWriter=writer, kernel=kernel, firstBatch=True, lastCoordOffset1=0)
+    for gwvw, elements in zip(widths, element_lists):
+        offsets_m, offsets_n = StoreState.getStoreElementsInfoForBatch(store, kernel, elements)
+        points = set()
+        for serial in range(128):
+            wave, lane = divmod(serial, 32)
+            wave_m, wave_n = divmod(wave, 2)
+            # Native WMMA accumulator order, using the input rows assigned to
+            # this physical wave. A stays strided; B owns one contiguous half.
+            native = []
+            for j in range(wave_tile_b):
+                for i in range(wave_tile_a):
+                    for t in range(8):
+                        m, n = ((lane % 16, 8 * (lane // 16) + t) if source_swap
+                                else (8 * (lane // 16) + t, lane % 16))
+                        native.append((16 * width_a * (wave_m + 2 * (i // width_a))
+                                       + width_a * m + i % width_a,
+                                       wave_n * 16 * wave_tile_b + 16 * width_b * (j // width_b)
+                                       + width_b * n + j % width_b))
+            values = _execute(coordinates, {"v[vgprSerial]": serial,
+                              "s[sgprWorkGroup0]": 0, "s[sgprWorkGroup1]": 0})
+            for index, (dm, dn) in enumerate(zip(offsets_m, offsets_n)):
+                for v in range(gwvw):
+                    point = (values[f"v{writer.vgprs.coord0}"] + dm + v,
+                             values[f"v{writer.vgprs.coord1}"] + dn)
+                    assert native[arch2acc[index * gwvw + v]] == point
+                    assert point not in points, (wave, lane, point)
+                    points.add(point)
+        assert points == {(m, n) for m in range(32 * wave_tile_a) for n in range(32 * wave_tile_b)}

@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -970,9 +971,9 @@ static Lines dump_access()
 
 static const char* keep(const std::string& s)
 {
-    static std::vector<std::string*> store;
-    store.push_back(new std::string(s));
-    return store.back()->c_str();
+    static std::deque<std::string> store;
+    store.push_back(s);
+    return store.back().c_str();
 }
 
 static rocke_attn_bwd_lds_request_t parse_request(const std::string& text)

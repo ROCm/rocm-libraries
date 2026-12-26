@@ -124,6 +124,16 @@ namespace rocwmma
                                    row_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   row_major,                           \
+                                   row_major,                           \
+                                   row_major,                           \
+                                   row_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -244,6 +254,16 @@ namespace rocwmma
                                    row_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   row_major,                           \
+                                   col_major,                           \
+                                   row_major,                           \
+                                   row_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -364,6 +384,16 @@ namespace rocwmma
                                    col_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   row_major,                           \
+                                   row_major,                           \
+                                   col_major,                           \
+                                   col_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -484,6 +514,16 @@ namespace rocwmma
                                    col_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   row_major,                           \
+                                   col_major,                           \
+                                   col_major,                           \
+                                   col_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -595,6 +635,16 @@ namespace rocwmma
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
                                    2u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   col_major,                           \
+                                   row_major,                           \
+                                   row_major,                           \
+                                   row_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
+                                   4u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
                                    ComputeT,                            \
@@ -724,6 +774,16 @@ namespace rocwmma
                                    row_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   col_major,                           \
+                                   col_major,                           \
+                                   row_major,                           \
+                                   row_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -844,6 +904,16 @@ namespace rocwmma
                                    col_major>;                          \
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
+                                   4u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   col_major,                           \
+                                   row_major,                           \
+                                   col_major,                           \
+                                   col_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
                                    8u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
@@ -955,6 +1025,16 @@ namespace rocwmma
     template struct GemmKernelBase<32u,                                 \
                                    32u,                                 \
                                    2u,                                  \
+                                   InputT,                              \
+                                   OutputT,                             \
+                                   ComputeT,                            \
+                                   col_major,                           \
+                                   col_major,                           \
+                                   col_major,                           \
+                                   col_major>;                          \
+    template struct GemmKernelBase<32u,                                 \
+                                   32u,                                 \
+                                   4u,                                  \
                                    InputT,                              \
                                    OutputT,                             \
                                    ComputeT,                            \
