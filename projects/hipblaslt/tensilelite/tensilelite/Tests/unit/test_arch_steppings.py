@@ -2374,6 +2374,149 @@ def test_a_run_that_wrote_no_scratch_says_so_rather_than_removing_something(tmp_
 
 
 # =========================================================================== #
+# MatchTable naming. Multi-group builds share a working directory and each
+# child restarts solution re-indexing from 0, so a stepping child writing plain
+# MatchTable.yaml would overwrite the base group's lookup table. Solo runs keep
+# MatchTable.yaml so single-arch tuning tools work unchanged.
+# =========================================================================== #
+
+
+def test_match_table_name_suffixes_only_stepping_group_builds(monkeypatch):
+    """Solo runs always write MatchTable; group builds suffix only stepping groups."""
+    from tensilelite.Common.Architectures import isaCollisionFreeGroups
+    from tensilelite.create_library import run as Run
+
+    monkeypatch.delenv(Run._GROUP_BUILD_ENV, raising=False)
+    for archs in ([], ["gfx942"], [GFX1250], [GFX1250_STRICT], [f"{GFX1250_STRICT}:xnack-"]):
+        assert Run.matchTableName(archs) == "MatchTable"
+
+    monkeypatch.setenv(Run._GROUP_BUILD_ENV, "1")
+    for base_archs in ([], ["gfx942"], [GFX1250], SUPPORTED_GFX):
+        assert Run.matchTableName(base_archs) == "MatchTable"
+
+    for stepping_archs in (
+        [GFX1250_STRICT],
+        [f"{GFX1250_STRICT}:xnack-"],
+        [f"{GFX1250_STRICT}[cu=64]"],
+    ):
+        assert Run.matchTableName(stepping_archs) == f"MatchTable_{GFX1250_STRICT}"
+
+    all_names = [Run.matchTableName(g) for g in isaCollisionFreeGroups(["all"])]
+    assert set(all_names) == {"MatchTable", f"MatchTable_{GFX1250_STRICT}"}
+
+    for hostile in ("gfx1250/..", "gfx1250-../..", "../gfx1250-x"):
+        assert Run.matchTableName([hostile]) == "MatchTable"
+
+
+def test_generate_logic_data_writes_the_group_scoped_match_table(monkeypatch, tmp_path):
+    """Group children write distinct tables; solo runs clean stale suffixed tables."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from tensilelite.create_library import run as Run
+
+    monkeypatch.chdir(tmp_path)
+    written = {}
+    monkeypatch.setattr(
+        Run.LibraryIO,
+        "write",
+        lambda name, data, *a, **kw: written.__setitem__(name, dict(data)),
+    )
+
+    def _fake_parsed(arch_name, src_name, local_idx):
+        orig = MagicMock()
+        orig.get.return_value = None
+        sol = SimpleNamespace(
+            index=99, srcName=src_name, libraryLogicIndex=local_idx, originalSolution=orig
+        )
+        lib = SimpleNamespace(solutions={0: sol}, lazyLibraries={}, version=None)
+        return (None, arch_name, None, None, None, lib, {})
+
+    def _run_group(arch_spec, parsed_entries, *, group_build=True, gen_sol_table=True):
+        if group_build:
+            monkeypatch.setenv(Run._GROUP_BUILD_ENV, "1")
+        else:
+            monkeypatch.delenv(Run._GROUP_BUILD_ENV, raising=False)
+        monkeypatch.setattr(
+            Run, "ParallelMap2", lambda _fn, _it, _msg, return_as=None: iter(parsed_entries)
+        )
+        args = {
+            "Architecture": arch_spec,
+            "LazyLibraryLoading": True,
+            "CodeObjectVersion": "4",
+            "GenSolTable": gen_sol_table,
+        }
+        Run.generateLogicDataAndSolutions(["dummy.yaml"] * len(parsed_entries), args, None, {})
+
+    sibling_table = tmp_path / f"MatchTable_{GFX1250_STRICT}.yaml"
+    sibling_table.write_text("{}\n")
+    _run_group(GFX1250, [_fake_parsed(GFX1250, "gfx1250_logic.yaml", 7)])
+    assert sibling_table.is_file()
+    _run_group(GFX1250_STRICT, [_fake_parsed(GFX1250_STRICT, "gfx1250_strict_logic.yaml", 3)])
+    assert written == {
+        "MatchTable": {0: ["gfx1250_logic.yaml", 7]},
+        f"MatchTable_{GFX1250_STRICT}": {0: ["gfx1250_strict_logic.yaml", 3]},
+    }
+
+    written.clear()
+    _run_group(GFX1250_STRICT, [])
+    assert written == {f"MatchTable_{GFX1250_STRICT}": {}}
+
+    written.clear()
+    _run_group(
+        GFX1250_STRICT,
+        [_fake_parsed(GFX1250_STRICT, "solo_strict.yaml", 1)],
+        group_build=False,
+    )
+    assert written == {"MatchTable": {0: ["solo_strict.yaml", 1]}}
+    assert not sibling_table.exists()
+
+    written.clear()
+    _run_group(GFX1250_STRICT, [], gen_sol_table=False)
+    assert written == {}
+
+
+def test_multi_group_parent_cleans_stale_match_tables_only_when_gen_sol_table(
+    monkeypatch, tmp_path
+):
+    """main() removes stale MatchTable_*.yaml before multi-group dispatch only
+    when GenSolTable=True."""
+    from tensilelite.create_library import run as Run
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Run, "validateToolchain", lambda *a: ("/c++", "/cc", "/b", "/as"))
+    dispatched = []
+    monkeypatch.setattr(
+        Run, "_buildGroupsSeparately", lambda groups, _jobs, _argv: dispatched.append(groups)
+    )
+
+    def _run_parent(gen_sol_table):
+        monkeypatch.setattr(
+            Run,
+            "parseArguments",
+            lambda _argv=None: {
+                "PrintLevel": 1,
+                "OutputPath": str(tmp_path / "out"),
+                "CxxCompiler": "/c++",
+                "CCompiler": "/cc",
+                "OffloadBundler": "/b",
+                "Assembler": "/as",
+                "Architecture": f"{GFX1250};{GFX1250_STRICT}",
+                "GenSolTable": gen_sol_table,
+                "CpuThreads": 1,
+            },
+        )
+        Run.main(["--architecture", f"{GFX1250};{GFX1250_STRICT}"])
+
+    stale = tmp_path / f"MatchTable_{GFX1250_STRICT}.yaml"
+    stale.write_text("{}\n")
+    _run_parent(gen_sol_table=False)
+    assert stale.is_file()
+    _run_parent(gen_sol_table=True)
+    assert not stale.exists()
+    assert len(dispatched) == 2
+
+
+# =========================================================================== #
 # Assembly target id. rocisa writes the .amdgcn_target directive from the ISA
 # alone, which for a stepping spells the architecture it steps from -- while the
 # build assembles it with -mcpu=<stepping>. The assembler rejects that pairing,
