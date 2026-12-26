@@ -177,8 +177,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
         static_assert(
             asm_ns::kBrKG0 == 0u && asm_ns::kBrKG1 == asm_ns::kBrKG0 + 16u &&
                 asm_ns::kBrVG1 == asm_ns::kBrVG0 + 16u && asm_ns::kBrQG1 == asm_ns::kBrQG0 + 16u &&
-                (asm_ns::kBrKStepLo & 3u) == 0u &&
-                asm_ns::kBrKStepHi == asm_ns::kBrKStepLo + 4u &&
+                (asm_ns::kBrKStepLo & 3u) == 0u && asm_ns::kBrKStepHi == asm_ns::kBrKStepLo + 4u &&
                 (asm_ns::kBrVStepLo & 3u) == 0u && (asm_ns::kBrVStepHi & 3u) == 0u &&
                 (asm_ns::kBrKStart & 3u) == 0u && (asm_ns::kBrNumTiles & 3u) == 0u &&
                 (asm_ns::kBrNumLeftMask & 3u) == 0u && (asm_ns::kBrNumSteady & 3u) == 0u &&

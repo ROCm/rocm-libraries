@@ -8,11 +8,16 @@
 // producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
 // with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/scalar-wait
 // and FIFO s_wait_dscnt N granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
-//   RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->WMMA>=8c, VALU->DS>=8c
-//   RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
-//   WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=16c, WMMA->WMMA>=16c, VALU->VALU>=1c, VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c, TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
-//   WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c, VALU->WMMA>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->DS>=8c, DS->DS>=1c
-//   DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance (requires FIFO s_wait_dscnt)
+// - RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c,
+//   VALU->WMMA>=8c, VALU->DS>=8c
+// - RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
+// - WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=16c, WMMA->WMMA>=16c, VALU->VALU>=1c,
+//   VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c,
+//   TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
+// - WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c,
+//   VALU->WMMA>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->DS>=8c, DS->DS>=1c
+// - DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance
+//   (requires FIFO s_wait_dscnt)
 
 #pragma once
 
@@ -24,43 +29,43 @@ namespace ck_tile {
 namespace detail {
 namespace qr_tdm_m128n128_asm {
 
-inline constexpr std::uint32_t kKStrideElems   = 136u;
-inline constexpr std::uint32_t kKStrideBytes   = 272u;
-inline constexpr std::uint32_t kVStrideBytes   = 288u;
-inline constexpr std::uint32_t kKPadInterval   = 5u;
-inline constexpr std::uint32_t kKPadAmount     = 3u;
-inline constexpr std::uint32_t kVPadInterval   = 5u;
-inline constexpr std::uint32_t kVPadAmount     = 7u;
-inline constexpr std::uint32_t kKSlotBytes     = 34816u;
-inline constexpr std::uint32_t kVSlotBytes     = 36864u;
-inline constexpr std::uint32_t kLdsK0          = 0u;
-inline constexpr std::uint32_t kLdsK1          = 34816u;
-inline constexpr std::uint32_t kLdsV0          = 69632u;
-inline constexpr std::uint32_t kLdsV1          = 106496u;
-inline constexpr std::uint32_t kLdsBridge      = 143360u;
-inline constexpr std::uint32_t kLdsBridgeBytes = 2048u;
-inline constexpr std::uint32_t kLdsTotalBytes  = 145408u;
-inline constexpr std::uint32_t kBrKTdmG0       = 0u;
-inline constexpr std::uint32_t kBrKTdmG1       = 16u;
-inline constexpr std::uint32_t kBrVTdmG0       = 64u;
-inline constexpr std::uint32_t kBrVTdmG1       = 80u;
-inline constexpr std::uint32_t kBrKStepLo      = 128u;
-inline constexpr std::uint32_t kBrKStepHi      = 132u;
-inline constexpr std::uint32_t kBrVStepLo      = 136u;
-inline constexpr std::uint32_t kBrVStepHi      = 140u;
-inline constexpr std::uint32_t kBrKStart       = 144u;
-inline constexpr std::uint32_t kBrNumTiles     = 148u;
-inline constexpr std::uint32_t kBrNumLeft      = 152u;
-inline constexpr std::uint32_t kBrNumSteady    = 156u;
-inline constexpr std::uint32_t kBrSeqlenK      = 160u;
-inline constexpr std::uint32_t kBrQOrigin      = 164u;
-inline constexpr std::uint32_t kBrLeftMaskOff  = 168u;
-inline constexpr std::uint32_t kBrRightMaskOff = 172u;
-inline constexpr std::uint32_t kBrScaleLog2e   = 176u;
-inline constexpr std::uint32_t kBrSmemBase     = 180u;
-inline constexpr std::uint32_t kBrCsyncMask    = 184u;
-inline constexpr std::uint32_t kBrFlushScratch = 188u;
-inline constexpr std::uint32_t kBridgeOTdm     = 192u;
+inline constexpr std::uint32_t kKStrideElems    = 136u;
+inline constexpr std::uint32_t kKStrideBytes    = 272u;
+inline constexpr std::uint32_t kVStrideBytes    = 288u;
+inline constexpr std::uint32_t kKPadInterval    = 5u;
+inline constexpr std::uint32_t kKPadAmount      = 3u;
+inline constexpr std::uint32_t kVPadInterval    = 5u;
+inline constexpr std::uint32_t kVPadAmount      = 7u;
+inline constexpr std::uint32_t kKSlotBytes      = 34816u;
+inline constexpr std::uint32_t kVSlotBytes      = 36864u;
+inline constexpr std::uint32_t kLdsK0           = 0u;
+inline constexpr std::uint32_t kLdsK1           = 34816u;
+inline constexpr std::uint32_t kLdsV0           = 69632u;
+inline constexpr std::uint32_t kLdsV1           = 106496u;
+inline constexpr std::uint32_t kLdsBridge       = 143360u;
+inline constexpr std::uint32_t kLdsBridgeBytes  = 2048u;
+inline constexpr std::uint32_t kLdsTotalBytes   = 145408u;
+inline constexpr std::uint32_t kBrKTdmG0        = 0u;
+inline constexpr std::uint32_t kBrKTdmG1        = 16u;
+inline constexpr std::uint32_t kBrVTdmG0        = 64u;
+inline constexpr std::uint32_t kBrVTdmG1        = 80u;
+inline constexpr std::uint32_t kBrKStepLo       = 128u;
+inline constexpr std::uint32_t kBrKStepHi       = 132u;
+inline constexpr std::uint32_t kBrVStepLo       = 136u;
+inline constexpr std::uint32_t kBrVStepHi       = 140u;
+inline constexpr std::uint32_t kBrKStart        = 144u;
+inline constexpr std::uint32_t kBrNumTiles      = 148u;
+inline constexpr std::uint32_t kBrNumLeft       = 152u;
+inline constexpr std::uint32_t kBrNumSteady     = 156u;
+inline constexpr std::uint32_t kBrSeqlenK       = 160u;
+inline constexpr std::uint32_t kBrQOrigin       = 164u;
+inline constexpr std::uint32_t kBrLeftMaskOff   = 168u;
+inline constexpr std::uint32_t kBrRightMaskOff  = 172u;
+inline constexpr std::uint32_t kBrScaleLog2e    = 176u;
+inline constexpr std::uint32_t kBrSmemBase      = 180u;
+inline constexpr std::uint32_t kBrCsyncMask     = 184u;
+inline constexpr std::uint32_t kBrFlushScratch  = 188u;
+inline constexpr std::uint32_t kBridgeOTdm      = 192u;
 inline constexpr std::uint32_t kBridgeMlOut     = 256u;
 inline constexpr std::uint32_t kBridgeMlLOffset = 512u;
 

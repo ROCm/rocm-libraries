@@ -160,7 +160,12 @@ _CK_TOPLEVEL_INLINE_MLLVM_FLAGS = (
 def _query_fmha_source_flags(ck_root: Path, blob_name: str) -> Tuple[str, ...]:
     """Query exact per-source flags from fmha_fwd_source_flags.cmake via CMake."""
     source_flags_cmake = (
-        ck_root / "example" / "ck_tile" / "01_fmha" / "cmake" / "fmha_fwd_source_flags.cmake"
+        ck_root
+        / "example"
+        / "ck_tile"
+        / "01_fmha"
+        / "cmake"
+        / "fmha_fwd_source_flags.cmake"
     )
     with tempfile.TemporaryDirectory() as tmpdir:
         script = Path(tmpdir) / "query_flags.cmake"

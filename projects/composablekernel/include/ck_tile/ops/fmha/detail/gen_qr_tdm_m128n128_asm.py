@@ -26,49 +26,50 @@ import argparse
 from pathlib import Path
 import re
 import sys
+import textwrap
 from typing import Dict, Tuple
 
 K_STRIDE_BYTES = 272
 V_STRIDE_BYTES = 288
-LDS_K0         = 0
-LDS_K1         = 34816
-LDS_V0         = 69632
-LDS_V1         = 106496
-LDS_BRIDGE     = 143360
-LDS_TOTAL      = 145408
-LDS_K          = (LDS_K0, LDS_K1)
-LDS_V          = (LDS_V0, LDS_V1)
+LDS_K0 = 0
+LDS_K1 = 34816
+LDS_V0 = 69632
+LDS_V1 = 106496
+LDS_BRIDGE = 143360
+LDS_TOTAL = 145408
+LDS_K = (LDS_K0, LDS_K1)
+LDS_V = (LDS_V0, LDS_V1)
 
-BR_K_TDM_G0       = 0
-BR_K_TDM_G1       = 16
-BR_V_TDM_G0       = 64
-BR_V_TDM_G1       = 80
-BR_K_STEP_LO      = 128
-BR_K_STEP_HI      = 132
-BR_V_STEP_LO      = 136
-BR_V_STEP_HI      = 140
-BR_K_START        = 144
-BR_NUM_TILES      = 148
-BR_NUM_LEFT       = 152
-BR_NUM_STEADY     = 156
-BR_SEQLEN_K       = 160
-BR_Q_ORIGIN       = 164
-BR_LEFT_MASK_OFF  = 168
+BR_K_TDM_G0 = 0
+BR_K_TDM_G1 = 16
+BR_V_TDM_G0 = 64
+BR_V_TDM_G1 = 80
+BR_K_STEP_LO = 128
+BR_K_STEP_HI = 132
+BR_V_STEP_LO = 136
+BR_V_STEP_HI = 140
+BR_K_START = 144
+BR_NUM_TILES = 148
+BR_NUM_LEFT = 152
+BR_NUM_STEADY = 156
+BR_SEQLEN_K = 160
+BR_Q_ORIGIN = 164
+BR_LEFT_MASK_OFF = 168
 BR_RIGHT_MASK_OFF = 172
-BR_SCALE_LOG2E    = 176
-BR_SMEM_BASE      = 180
-BR_CSYNC_MASK     = 184
+BR_SCALE_LOG2E = 176
+BR_SMEM_BASE = 180
+BR_CSYNC_MASK = 184
 # Bytes 188..191: dedicated non-TDM scratch dword for ds_or_b32 LDS write-queue flush
 # (also keeps BR_O_TDM_G0 16-byte aligned at 192).
-BR_FLUSH_SCRATCH  = 188
-BR_O_TDM_G0       = 192
+BR_FLUSH_SCRATCH = 188
+BR_O_TDM_G0 = 192
 assert BR_CSYNC_MASK + 4 <= BR_FLUSH_SCRATCH and BR_FLUSH_SCRATCH + 4 <= BR_O_TDM_G0
-BR_O_TDM_G1       = 208
-BR_ML_OUT         = 256
-BR_ML_M0_OFF      = 0
-BR_ML_M1_OFF      = 64
-BR_ML_L0_OFF      = 512
-BR_ML_L1_OFF      = 576
+BR_O_TDM_G1 = 208
+BR_ML_OUT = 256
+BR_ML_M0_OFF = 0
+BR_ML_M1_OFF = 64
+BR_ML_L0_OFF = 512
+BR_ML_L1_OFF = 576
 
 _BR_LOAD_BLOCKS = (
     BR_K_TDM_G0,
@@ -83,56 +84,70 @@ _BR_LOAD_BLOCKS = (
     BR_SCALE_LOG2E & ~15,
 )
 
+
 def _br_vslot(br_base: int, byte_off: int) -> int:
     """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
     assert (byte_off & 3) == 0
     blk = byte_off & ~15
-    assert blk in _BR_LOAD_BLOCKS, f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
+    assert blk in _BR_LOAD_BLOCKS, (
+        f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
+    )
     return br_base + _BR_LOAD_BLOCKS.index(blk) * 4 + ((byte_off & 15) >> 2)
+
 
 def _bank_base(b: int) -> int:
     assert b in (0, 1)
     return b * 256
 
+
 # Bank 1 local 0..2 (v256..v258) are unused by the ASM body; callers must still keep
 # compiler-allocated VGPRs out of Bank 1 (v256..v511, enforced by check_qr_tdm_sched_resources.cmake).
-V_LANE     = 256 + 3
-V_WAVE_ID  = 256 + 4
+V_LANE = 256 + 3
+V_WAVE_ID = 256 + 4
 V_HALF_BIT = 256 + 5
-V_Q_ROW0   = 256 + 6
-V_Q_ROW1   = 256 + 7
-V_K_LO0    = 256 + 8
-V_K_LO1    = 256 + 9
-V_K_HI0    = 256 + 10
-V_K_HI1    = 256 + 11
+V_Q_ROW0 = 256 + 6
+V_Q_ROW1 = 256 + 7
+V_K_LO0 = 256 + 8
+V_K_LO1 = 256 + 9
+V_K_HI0 = 256 + 10
+V_K_HI1 = 256 + 11
+
 
 def V_RTMP(b: int, i: int) -> int:
     assert 0 <= i < 5
     return _bank_base(b) + (12 + i if i < 4 else 127)
 
+
 def V_RSC_X(b: int) -> int:
     """2-aligned cross-bank mirror of the OTHER bank's [rescale, rescale] at local 14..15 (free in steady!)."""
     return _bank_base(b) + 14
+
 
 def V_K_ADDR(b: int, slot: int) -> int:
     assert slot in (0, 1)
     return _bank_base(b) + 16 + slot
 
+
 def V_V_ADDR(b: int, slot: int) -> int:
     assert slot in (0, 1)
     return _bank_base(b) + 18 + slot
 
+
 def V_MSCL(b: int) -> int:
     return _bank_base(b) + 20
+
 
 def V_RSC(b: int) -> int:
     return _bank_base(b) + 22
 
+
 def V_LSUM_A(b: int) -> int:
     return _bank_base(b) + 24
 
+
 def V_LSUM_B(b: int) -> int:
     return _bank_base(b) + 26
+
 
 def V_S(m: int, n: int) -> int:
     assert m in (0, 1) and 0 <= n < 8
@@ -140,20 +155,25 @@ def V_S(m: int, n: int) -> int:
     assert (r % 8) == 4
     return r
 
+
 def V_P(m: int, pk: int) -> int:
     assert m in (0, 1) and 0 <= pk < 4
     r = _bank_base(m) + 92 + pk * 8
     assert (r % 8) == 4
     return r
 
+
 def V_RM(b: int) -> int:
     return _bank_base(b) + 124
+
 
 def V_M_STATE(b: int) -> int:
     return _bank_base(b) + 125
 
+
 def V_L_STATE(b: int) -> int:
     return _bank_base(b) + 126
+
 
 def V_O(m: int, d: int) -> int:
     assert m in (0, 1) and 0 <= d < 8
@@ -161,11 +181,13 @@ def V_O(m: int, d: int) -> int:
     assert (r % 8) == 0
     return r
 
+
 def V_Q(m: int, kc: int) -> int:
     assert m in (0, 1) and 0 <= kc < 4
     r = _bank_base(m) + 192 + kc * 8
     assert (r % 8) == 0
     return r
+
 
 def V_KVBUF(buf: int, slot4: int) -> int:
     assert buf in (0, 1) and 0 <= slot4 < 4
@@ -173,45 +195,47 @@ def V_KVBUF(buf: int, slot4: int) -> int:
     assert (r % 8) == 0
     return r
 
+
 # Pack ASM SGPRs into s44..s100 (57 SGPRs), leaving s0..s43 (44 SGPRs!) + s101..s105 free for LLVM -> 0 SGPR spills!
-S_K_G0       = 44
-S_K_G1       = 48
-S_V_G0       = 56
-S_V_G1       = 60
-S_K_STEP_LO  = 68
-S_K_STEP_HI  = 69
-S_V_STEP_LO  = 70
-S_V_STEP_HI  = 71
-S_TILE_IDX   = 72
-S_K_TILE     = 73
-S_NUM_TILES  = 74
-S_NUM_LEFT   = 75
+S_K_G0 = 44
+S_K_G1 = 48
+S_V_G0 = 56
+S_V_G1 = 60
+S_K_STEP_LO = 68
+S_K_STEP_HI = 69
+S_V_STEP_LO = 70
+S_V_STEP_HI = 71
+S_TILE_IDX = 72
+S_K_TILE = 73
+S_NUM_TILES = 74
+S_NUM_LEFT = 75
 S_STEADY_END = 76
-S_K_ISSUED   = 77
-S_V_ISSUED   = 78
-S_NEG_SCALE  = 79
-S_SCALE      = 80
-S_SCALE_HI   = 81
-S_PERM_LO    = 82
-S_PERM_HI    = 83
-S_SMEM_BASE  = 84
-S_WAVE_ID    = 85
-S_BR_ADDR    = 86
-S_SUB_STAGE  = 87
-S_SUB_RET    = 88
-S_SUB_FLAG   = 89
+S_K_ISSUED = 77
+S_V_ISSUED = 78
+S_NEG_SCALE = 79
+S_SCALE = 80
+S_SCALE_HI = 81
+S_PERM_LO = 82
+S_PERM_HI = 83
+S_SMEM_BASE = 84
+S_WAVE_ID = 85
+S_BR_ADDR = 86
+S_SUB_STAGE = 87
+S_SUB_RET = 88
+S_SUB_FLAG = 89
 S_STEADY_LIM = 90
-S_NEG_INF    = 91
-S_ONE_F32    = 92
-S_SEQLEN_K   = 93
+S_NEG_INF = 91
+S_ONE_F32 = 92
+S_SEQLEN_K = 93
 S_CSYNC_MASK = 94
-S_TMP0       = 95
-S_TMP1       = 96
-S_TMP2       = 97
-S_TMP3       = 98
-S_TMP4       = 99
-S_TMP5       = 100
+S_TMP0 = 95
+S_TMP1 = 96
+S_TMP2 = 97
+S_TMP3 = 98
+S_TMP4 = 99
+S_TMP5 = 100
 ALL_CLOBBERED_SGPRS = list(range(44, 101))
+
 
 class AsmEmitter:
     def __init__(self) -> None:
@@ -251,7 +275,9 @@ class AsmEmitter:
             self.msb = cur
             return
         need = False
-        prev_val = (self.msb[0] << 6) | (self.msb[1] << 4) | (self.msb[2] << 2) | self.msb[3]
+        prev_val = (
+            (self.msb[0] << 6) | (self.msb[1] << 4) | (self.msb[2] << 2) | self.msb[3]
+        )
         nxt = list(self.msb)
         for i, x in enumerate(req):
             if x is not None and nxt[i] != x:
@@ -274,7 +300,9 @@ class AsmEmitter:
 
     @staticmethod
     def _vrange(v: int, count: int) -> str:
-        assert (v >> 8) == ((v + count - 1) >> 8), f"VGPR range crosses bank: v[{v}:{v+count-1}]"
+        assert (v >> 8) == ((v + count - 1) >> 8), (
+            f"VGPR range crosses bank: v[{v}:{v + count - 1}]"
+        )
         lo = v & 255
         return f"v[{lo}:{lo + count - 1}]"
 
@@ -284,12 +312,14 @@ class AsmEmitter:
                 f"WMMA %8 parity collision: dst=v{dst}, src0=v{a}, src1=v{b}, src2=v{c}"
             )
         b_dst = self._bank(dst)
-        b_a   = self._bank(a)
-        b_b   = self._bank(b)
-        b_c   = b_dst if c is None else self._bank(c)
+        b_a = self._bank(a)
+        b_b = self._bank(b)
+        b_c = b_dst if c is None else self._bank(c)
         self.set_msb(dst=b_dst, src2=b_c, src1=b_b, src0=b_a)
         c_str = "0" if c is None else self._vrange(c, 8)
-        self.raw(f"v_wmma_f32_16x16x32_bf16 {self._vrange(dst, 8)}, {self._vrange(a, 8)}, {self._vrange(b, 8)}, {c_str}")
+        self.raw(
+            f"v_wmma_f32_16x16x32_bf16 {self._vrange(dst, 8)}, {self._vrange(a, 8)}, {self._vrange(b, 8)}, {c_str}"
+        )
 
     def ds_load_b128(self, dst: int, addr: int, offset: int = 0) -> None:
         assert 0 <= offset <= 65535
@@ -324,8 +354,15 @@ class AsmEmitter:
         self.raw(f"v_mov_b32 {self._vr(dst)}, {self._vr(src)}")
 
     def v_max3_num(self, dst: int, s0: int, s1: int, s2: int) -> None:
-        self.set_msb(dst=self._bank(dst), src2=self._bank(s2), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(f"v_max3_num_f32 {self._vr(dst)}, {self._vr(s0)}, {self._vr(s1)}, {self._vr(s2)}")
+        self.set_msb(
+            dst=self._bank(dst),
+            src2=self._bank(s2),
+            src1=self._bank(s1),
+            src0=self._bank(s0),
+        )
+        self.raw(
+            f"v_max3_num_f32 {self._vr(dst)}, {self._vr(s0)}, {self._vr(s1)}, {self._vr(s2)}"
+        )
 
     def v_max_num(self, dst: int, s0: int, s1: int) -> None:
         self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
@@ -348,12 +385,16 @@ class AsmEmitter:
         """Supports s0 in opposite bank (V_RSC_X) for ZERO-MSB O_rescale in Sub-phase 2 (0x54/0x01)!"""
         assert (dst & 1) == 0 and (s0 & 1) == 0 and (s1 & 1) == 0
         self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(f"v_pk_mul_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}")
+        self.raw(
+            f"v_pk_mul_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}"
+        )
 
     def v_pk_add(self, dst: int, s0: int, s1: int) -> None:
         assert (dst & 1) == 0 and (s0 & 1) == 0 and (s1 & 1) == 0
         self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
-        self.raw(f"v_pk_add_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}")
+        self.raw(
+            f"v_pk_add_f32 {self._vrange(dst, 2)}, {self._vrange(s0, 2)}, {self._vrange(s1, 2)}"
+        )
 
     def v_cvt_pk_bf16(self, dst: int, s0: int, s1: int) -> None:
         self.set_msb(dst=self._bank(dst), src1=self._bank(s1), src0=self._bank(s0))
@@ -392,7 +433,9 @@ def emit_tdm_issue_single(e: AsmEmitter, is_k: bool, slot: int, lbl: str) -> Non
     e.raw(f"{lbl}_done:")
 
 
-def emit_tdm_issue_single_dyn(e: AsmEmitter, is_k: bool, slot_sgpr: int, lbl: str) -> None:
+def emit_tdm_issue_single_dyn(
+    e: AsmEmitter, is_k: bool, slot_sgpr: int, lbl: str
+) -> None:
     g0 = S_K_G0 if is_k else S_V_G0
     g1 = S_K_G1 if is_k else S_V_G1
     step_lo = S_K_STEP_LO if is_k else S_V_STEP_LO
@@ -463,13 +506,13 @@ def emit_cluster_sync_full_if_enabled(e: AsmEmitter, lbl: str) -> None:
 def emit_softmax_update_state_cold(e: AsmEmitter, is_first_tile: bool) -> None:
     for b in (0, 1):
         e.set_msb_bank(b)
-        rm   = V_RM(b) & 255
-        vm   = V_M_STATE(b) & 255
-        vl   = V_L_STATE(b) & 255
+        rm = V_RM(b) & 255
+        vm = V_M_STATE(b) & 255
+        vl = V_L_STATE(b) & 255
         mscl = V_MSCL(b) & 255
-        rsc  = V_RSC(b) & 255
-        t0   = V_RTMP(b, 0) & 255
-        t1   = V_RTMP(b, 1) & 255
+        rsc = V_RSC(b) & 255
+        t0 = V_RTMP(b, 0) & 255
+        t1 = V_RTMP(b, 1) & 255
         e.raw(f"v_permlanex16_b32 v{t0}, v{rm}, s{S_PERM_LO}, s{S_PERM_HI}")
         e.raw(f"v_max_num_f32 v{rm}, v{rm}, v{t0}")
         if is_first_tile:
@@ -514,11 +557,11 @@ def emit_apply_mask_and_rowmax(e: AsmEmitter) -> None:
     e.label(".L_msk_body")
     e.msb = [0, 0, 0, 0]
     start_idx = len(e.lines)
-    r_klo  = V_RTMP(0, 0) & 255
-    r_khi  = V_RTMP(0, 1) & 255
+    r_klo = V_RTMP(0, 0) & 255
+    r_khi = V_RTMP(0, 1) & 255
     r_hbit = V_RTMP(0, 2) & 255
-    r_wid  = V_RTMP(0, 3) & 255
-    r_cur  = V_RTMP(0, 4) & 255
+    r_wid = V_RTMP(0, 3) & 255
+    r_cur = V_RTMP(0, 4) & 255
     kbuf_loc = V_KVBUF(0, 0) & 255
     r_rel = kbuf_loc + 24
 
@@ -562,7 +605,9 @@ def emit_apply_mask_and_rowmax(e: AsmEmitter) -> None:
             if i > 0:
                 e.raw(f"v_add_nc_u32 v{r_cur}, 1, v{r_cur}")
             e.raw(f"v_cmp_gt_u32_e32 vcc_lo, v{r_wid}, v{r_cur}")
-            e.raw(f"v_cndmask_b32_e32 v{s_base + i}, s{S_NEG_INF}, v{s_base + i}, vcc_lo")
+            e.raw(
+                f"v_cndmask_b32_e32 v{s_base + i}, s{S_NEG_INF}, v{s_base + i}, vcc_lo"
+            )
         e.raw(f".L_msk_n{n_loc}_done:")
 
     e.raw(".L_msk_bank_valid:")
@@ -577,7 +622,9 @@ def emit_apply_mask_and_rowmax(e: AsmEmitter) -> None:
         s = V_S(0, n_loc) & 255
         e.raw(f"v_max_num_f32 v{kbuf_loc + 16 + n_loc}, v{s + 6}, v{s + 7}")
     for n_loc in range(8):
-        e.raw(f"v_max3_num_f32 v{kbuf_loc + n_loc}, v{kbuf_loc + n_loc}, v{kbuf_loc + 8 + n_loc}, v{kbuf_loc + 16 + n_loc}")
+        e.raw(
+            f"v_max3_num_f32 v{kbuf_loc + n_loc}, v{kbuf_loc + n_loc}, v{kbuf_loc + 8 + n_loc}, v{kbuf_loc + 16 + n_loc}"
+        )
     t0, t1, t2 = V_RTMP(0, 0) & 255, V_RTMP(0, 1) & 255, V_RTMP(0, 2) & 255
     e.raw(f"v_max3_num_f32 v{t0}, v{kbuf_loc + 0}, v{kbuf_loc + 1}, v{kbuf_loc + 2}")
     e.raw(f"v_max3_num_f32 v{t1}, v{kbuf_loc + 3}, v{kbuf_loc + 4}, v{kbuf_loc + 5}")
@@ -790,10 +837,16 @@ def _emit_grouped_slot_ops(
 
     # Order cross-friendly VALU (mul_x, fma, mov_x) BEFORE pure-bank VALU (add, cvt, max3)
     # so cross-bank slots stay in cross MSB for ds_load + mul_x/fma and flip to pure bank AT MOST ONCE!
-    va_cross = [o for o in ops if o[1] in ("lval", "hval") and o[2] in ("mul_x", "fma", "mov_x")]
-    va_pure  = [o for o in ops if o[1] in ("lval", "hval") and o[2] not in ("mul_x", "fma", "mov_x")]
-    va_l  = va_cross + va_pure
-    ex_l  = [o for o in ops if o[1] == "exp"]
+    va_cross = [
+        o for o in ops if o[1] in ("lval", "hval") and o[2] in ("mul_x", "fma", "mov_x")
+    ]
+    va_pure = [
+        o
+        for o in ops
+        if o[1] in ("lval", "hval") and o[2] not in ("mul_x", "fma", "mov_x")
+    ]
+    va_l = va_cross + va_pure
+    ex_l = [o for o in ops if o[1] == "exp"]
     raw_l = [o for o in ops if o[1] == "raw"]
 
     had_sep = bool(ds_ops and not ds_at_end)
@@ -808,10 +861,12 @@ def _emit_grouped_slot_ops(
         rem_v = len(va_l) - vi
         rem_e = len(ex_l) - ei
         if had_sep and not last_was_exp and rem_e > rem_v and rem_e > 0:
-            _emit_one(ex_l[ei]); ei += 1
+            _emit_one(ex_l[ei])
+            ei += 1
             last_was_exp = True
             if vi < len(va_l):
-                _emit_one(va_l[vi]); vi += 1
+                _emit_one(va_l[vi])
+                vi += 1
                 last_was_exp = False
             elif ei < len(ex_l) and raw_l:
                 _emit_one(raw_l.pop(0))
@@ -820,15 +875,22 @@ def _emit_grouped_slot_ops(
                 raise AssertionError(f"EXP->EXP violation: ops={ops}")
             continue
         if vi < len(va_l):
-            _emit_one(va_l[vi]); vi += 1; had_sep = True; last_was_exp = False
+            _emit_one(va_l[vi])
+            vi += 1
+            had_sep = True
+            last_was_exp = False
         if ei < len(ex_l):
             if not allow_b2b_exp:
-                assert had_sep and not last_was_exp, f"WMMA/EXP->EXP violation: ops={ops}"
-            _emit_one(ex_l[ei]); ei += 1
+                assert had_sep and not last_was_exp, (
+                    f"WMMA/EXP->EXP violation: ops={ops}"
+                )
+            _emit_one(ex_l[ei])
+            ei += 1
             last_was_exp = True
             if ei < len(ex_l):
                 if vi < len(va_l):
-                    _emit_one(va_l[vi]); vi += 1
+                    _emit_one(va_l[vi])
+                    vi += 1
                     last_was_exp = False
                 elif raw_l:
                     _emit_one(raw_l.pop(0))
@@ -855,23 +917,28 @@ class BankGroupedPlanner:
                     self.has_ds.append(ds_mode == "1ds8")
                 elif i < 7:
                     self.mode.append(("cross", nxt))
-                    self.has_ds.append(True if ds_mode in ("1ds8", "2ds4") else (i in (4, 5)))
+                    self.has_ds.append(
+                        True if ds_mode in ("1ds8", "2ds4") else (i in (4, 5))
+                    )
                 else:
                     self.mode.append(("pure", nxt))
                     self.has_ds.append(ds_mode in ("1ds8", "2ds4"))
         self.ops: list[list[tuple]] = [[] for _ in range(self.n_slots)]
         self.valu_cnt = [0] * self.n_slots
-        self.exp_cnt  = [0] * self.n_slots
+        self.exp_cnt = [0] * self.n_slots
         self.nonexp_v = [0] * self.n_slots
         self.lsum_slots: dict[tuple[int, int], set[int]] = {}
 
-    def matching_slots(self, bank: int, lo: int, hi: int, allow_cross: bool) -> list[int]:
+    def matching_slots(
+        self, bank: int, lo: int, hi: int, allow_cross: bool
+    ) -> list[int]:
         if lo > hi:
             return []
         lo = max(0, lo)
         hi = min(self.n_slots - 1, hi)
         return [
-            s for s in range(lo, hi + 1)
+            s
+            for s in range(lo, hi + 1)
             if self.mode[s][1] == bank and (allow_cross or self.mode[s][0] != "cross")
         ]
 
@@ -881,7 +948,9 @@ class BankGroupedPlanner:
                 return s
         return None
 
-    def add(self, slot: int, op: tuple, valu_cost: int = 1, is_exp: bool = False) -> None:
+    def add(
+        self, slot: int, op: tuple, valu_cost: int = 1, is_exp: bool = False
+    ) -> None:
         self.ops[slot].append(op)
         self.valu_cnt[slot] += valu_cost
         if is_exp:
@@ -912,11 +981,17 @@ class BankGroupedPlanner:
                 cands = base_cands
         else:
             cands = base_cands
-        assert cands, f"No matching slots for bank={bank}, allow_cross={allow_cross} in [{lo},{hi}]"
+        assert cands, (
+            f"No matching slots for bank={bank}, allow_cross={allow_cross} in [{lo},{hi}]"
+        )
 
         def _key(s: int) -> tuple:
             mk, _ = self.mode[s]
-            cross_pen = (0 if mk == "cross" else 1) if prefer_cross else (0 if mk == "pure" else 1)
+            cross_pen = (
+                (0 if mk == "cross" else 1)
+                if prefer_cross
+                else (0 if mk == "pure" else 1)
+            )
             pos_tie = -s if prefer_late else s
             if is_exp:
                 # A ds_load before VALU counts as separator for the first exp!
@@ -926,11 +1001,21 @@ class BankGroupedPlanner:
                 over_e = 0 if self.exp_cnt[s] < max_exp else 1
                 over_e2 = 0 if self.exp_cnt[s] < max(2, max_exp) else 1
                 over_v = 0 if self.valu_cnt[s] < 4 else 1
-                return (sep_def, over_e2, over_e, self.exp_cnt[s], over_v, self.valu_cnt[s], cross_pen, pos_tie)
+                return (
+                    sep_def,
+                    over_e2,
+                    over_e,
+                    self.exp_cnt[s],
+                    over_v,
+                    self.valu_cnt[s],
+                    cross_pen,
+                    pos_tie,
+                )
             else:
                 over_v4 = 0 if self.valu_cnt[s] < 4 else 1
                 over_v5 = 0 if self.valu_cnt[s] < 5 else 1
                 return (over_v5, over_v4, self.valu_cnt[s], cross_pen, pos_tie)
+
         return min(cands, key=_key)
 
 
@@ -950,7 +1035,7 @@ def emit_cold_qk_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
     for slot4, (n, kc) in enumerate(_qk_stage_coords(0)):
         off = n * 16 * K_STRIDE_BYTES + kc * 64
         dst = V_KVBUF(0, slot4)
-        e.ds_load_b128(dst,     V_RTMP(0, 3), off)
+        e.ds_load_b128(dst, V_RTMP(0, 3), off)
         e.ds_load_b128(dst + 4, V_RTMP(0, 3), off + 32)
 
     emit_wsm_set(e, 2)
@@ -966,16 +1051,26 @@ def emit_cold_qk_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
             elif i == 2:
                 e.raw("s_wait_dscnt 0x00")
             n, kc = coords[i]
-            e.wmma(V_S(cur, n), V_KVBUF(cur, i), V_Q(cur, kc), None if kc == 0 else V_S(cur, n))
+            e.wmma(
+                V_S(cur, n),
+                V_KVBUF(cur, i),
+                V_Q(cur, kc),
+                None if kc == 0 else V_S(cur, n),
+            )
         for i in range(4):
             n, kc = coords[i]
-            e.wmma(V_S(nxt, n), V_KVBUF(cur, i), V_Q(nxt, kc), None if kc == 0 else V_S(nxt, n))
+            e.wmma(
+                V_S(nxt, n),
+                V_KVBUF(cur, i),
+                V_Q(nxt, kc),
+                None if kc == 0 else V_S(nxt, n),
+            )
             if nxt_coords is not None and i in (0, 1):
                 for sub_s in (2 * i, 2 * i + 1):
                     nn, nkc = nxt_coords[sub_s]
                     off = nn * 16 * K_STRIDE_BYTES + nkc * 64
                     dst = V_KVBUF(nxt, sub_s)
-                    e.ds_load_b128(dst,     V_RTMP(cur, 3), off)
+                    e.ds_load_b128(dst, V_RTMP(cur, 3), off)
                     e.ds_load_b128(dst + 4, V_RTMP(cur, 3), off + 32)
     emit_wsm_set(e, 0)
 
@@ -992,26 +1087,33 @@ def _make_stage_ds_ops(
     out = []
     for slot4, hi in sub_indices:
         dst_base, off_lo, off_hi = k_or_v_items[slot4]
-        out.append((nxt, "ds", kind, (dst_base + hi * 4, addr_reg, off_hi if hi else off_lo)))
+        out.append(
+            (nxt, "ds", kind, (dst_base + hi * 4, addr_reg, off_hi if hi else off_lo))
+        )
     return out
 
 
-def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> None:
+def emit_entry_qk1_overlapped_soft0(
+    e: AsmEmitter, ds_mode: str = "1ds8", allow_cross_exp: bool = True
+) -> None:
     """64-WMMA Bank-Grouped QK(1) || Soft(0)[n=2..7] + RowSumFinalize(0) + RowMax(1)[0..5] + Preload V(0)."""
     e.comment("=== Entry QK(1) || Soft(0)[n=2..7] + RowMax(1)[0..5] + Preload V(0) ===")
     pl = BankGroupedPlanner(n_stages=8, ds_mode=ds_mode)
     rm_windows = [
-        (0, 16, 23), (1, 18, 25),
-        (2, 32, 39), (3, 34, 41),
-        (4, 48, 55), (5, 50, 57),
+        (0, 16, 23),
+        (1, 18, 25),
+        (2, 32, 39),
+        (3, 34, 41),
+        (4, 48, 55),
+        (5, 50, 57),
     ]
     for rm_n, b0_s, b1_s in rm_windows:
         for m, s1 in ((0, b0_s), (1, b1_s)):
             s = V_S(m, rm_n)
             rm = V_RM(m)
             t0, t1 = V_RTMP(m, 0), V_RTMP(m, 1)
-            pl.add(s1,     (m, "lval", "max3", (t0, s + 0, s + 1, s + 2)))
-            pl.add(s1,     (m, "lval", "max3", (t1, s + 3, s + 4, s + 5)))
+            pl.add(s1, (m, "lval", "max3", (t0, s + 0, s + 1, s + 2)))
+            pl.add(s1, (m, "lval", "max3", (t1, s + 3, s + 4, s + 5)))
             if rm_n == 0:
                 pl.add(s1, (m, "lval", "max2", (rm, s + 6, s + 7)))
             else:
@@ -1023,12 +1125,34 @@ def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_
         lb = V_LSUM_B(m) & 255
         vl = V_L_STATE(m) & 255
         pl.add(s_base + 0, (m, "hval", "add", (V_LSUM_A(m), V_LSUM_B(m))))
-        pl.add(s_base + 1, (m, "raw", "raw_b", (m, [f"v_add_f32 v{la}, v{la}, v{la + 1}"])))
-        pl.add(s_base + 2, (m, "raw", "raw_b", (m, [f"v_permlanex16_b32 v{lb}, v{la}, s{S_PERM_LO}, s{S_PERM_HI}"])))
-        pl.add(s_base + 3, (m, "raw", "raw_b", (m, [
-            f"v_add_f32 v{la}, v{la}, v{lb}",
-            f"v_add_f32 v{vl}, v{vl}, v{la}",
-        ])), valu_cost=2)
+        pl.add(
+            s_base + 1, (m, "raw", "raw_b", (m, [f"v_add_f32 v{la}, v{la}, v{la + 1}"]))
+        )
+        pl.add(
+            s_base + 2,
+            (
+                m,
+                "raw",
+                "raw_b",
+                (m, [f"v_permlanex16_b32 v{lb}, v{la}, s{S_PERM_LO}, s{S_PERM_HI}"]),
+            ),
+        )
+        pl.add(
+            s_base + 3,
+            (
+                m,
+                "raw",
+                "raw_b",
+                (
+                    m,
+                    [
+                        f"v_add_f32 v{la}, v{la}, v{lb}",
+                        f"v_add_f32 v{vl}, v{vl}, v{la}",
+                    ],
+                ),
+            ),
+            valu_cost=2,
+        )
 
     e_fma: dict[tuple[int, int, int], int] = {}
     e_ac: dict[tuple[int, int, int], int] = {}
@@ -1053,25 +1177,46 @@ def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_
                     assert exp_max_cands
                     max_fma_hi = exp_max_cands[-1] - 2
                     # Seed early slots (0..3 for m=0, 4..7 for m=1) with FMAs so n=2,3 EXPs have 4 VALU separators!
-                    fma_hi_use = min(max_fma_hi, 3 if m == 0 else 11) if n in (4, 5, 6, 7) else max_fma_hi
+                    fma_hi_use = (
+                        min(max_fma_hi, 3 if m == 0 else 11)
+                        if n in (4, 5, 6, 7)
+                        else max_fma_hi
+                    )
                     if not pl.matching_slots(m, 0, fma_hi_use, True):
                         fma_hi_use = max_fma_hi
-                    fs = pl.pick_slot(m, 0, fma_hi_use, allow_cross=allow_cross_exp, prefer_cross=False)
+                    fs = pl.pick_slot(
+                        m,
+                        0,
+                        fma_hi_use,
+                        allow_cross=allow_cross_exp,
+                        prefer_cross=False,
+                    )
                     pl.add(fs, (m, "hval", "fma", (s + 2 * j, V_MSCL(m))))
                 e_fma[(m, n, j)] = fs
                 exp_first = pl.next_slot(m, max(0, fs + 2), allow_cross_exp)
-                assert exp_first is not None, f"Entry no EXP slot after fs={fs} for m={m}"
+                assert exp_first is not None, (
+                    f"Entry no EXP slot after fs={fs} for m={m}"
+                )
                 ac_min = max(2, fs + 4, exp_first + 2)
                 if n in (2, 3):
                     # Keep n=2,3 ADD/CVT out of slots 0..3 (m=0) and 4..7 (m=1) so EXPs spread cleanly!
                     ac_min = max(ac_min, 12 if m == 0 else 8)
                 if not pl.matching_slots(m, ac_min, hard_hi, allow_cross_exp):
                     ac_min = max(2, fs + 4, exp_first + 1)
-                as_ = pl.pick_slot(m, ac_min, hard_hi, allow_cross=allow_cross_exp, lsum_key=(m, j & 1), prefer_late=True)
+                as_ = pl.pick_slot(
+                    m,
+                    ac_min,
+                    hard_hi,
+                    allow_cross=allow_cross_exp,
+                    lsum_key=(m, j & 1),
+                    prefer_late=True,
+                )
                 acc = V_LSUM_A(m) if (j & 1) == 0 else V_LSUM_B(m)
                 pl.add(as_, (m, "hval", "add", (acc, s + 2 * j)))
                 pl.lsum_slots.setdefault((m, j & 1), set()).add(as_)
-                cs = pl.pick_slot(m, ac_min, hard_hi, allow_cross=allow_cross_exp, prefer_late=True)
+                cs = pl.pick_slot(
+                    m, ac_min, hard_hi, allow_cross=allow_cross_exp, prefer_late=True
+                )
                 pl.add(cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1)))
                 e_ac[(m, n, j)] = min(as_, cs)
     for m in (0, 1):
@@ -1086,15 +1231,22 @@ def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_
                     f"Entry empty EXP window m={m} n={n} j={j}: [{elo},{ehi}]"
                 )
                 for sub_k in (0, 1):
-                    es = pl.pick_slot(m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=2)
-                    pl.add(es, (m, "exp", "exp", (s + 2 * j + sub_k,)), valu_cost=1, is_exp=True)
+                    es = pl.pick_slot(
+                        m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=2
+                    )
+                    pl.add(
+                        es,
+                        (m, "exp", "exp", (s + 2 * j + sub_k,)),
+                        valu_cost=1,
+                        is_exp=True,
+                    )
 
     # Prime K(1)[qst=0] from LDS_K[0] into KVBUF[0], hiding FMA(n=2,3) underneath!
     e.set_msb_bank(0)
     for slot4, (n, kc) in enumerate(_qk_stage_coords(0)):
         off = n * 16 * K_STRIDE_BYTES + kc * 64
         dst = V_KVBUF(0, slot4)
-        e.ds_load_b128(dst,     V_K_ADDR(0, 0), off)
+        e.ds_load_b128(dst, V_K_ADDR(0, 0), off)
         e.ds_load_b128(dst + 4, V_K_ADDR(0, 0), off + 32)
     emit_wsm_set(e, 2)
     for b in (0, 1):
@@ -1114,15 +1266,18 @@ def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_
             ds_kind = "ds_k"
             ds_addr = V_K_ADDR(cur, 0)
             ds_items = [
-                (V_KVBUF(nxt, s4), nn * 16 * K_STRIDE_BYTES + nkc * 64, nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32)
+                (
+                    V_KVBUF(nxt, s4),
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64,
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32,
+                )
                 for s4, (nn, nkc) in enumerate(nxt_coords)
             ]
         else:
             ds_kind = "ds_v"
             ds_addr = V_V_ADDR(1, 0)
             ds_items = [
-                (V_KVBUF(0, s4), s4 * 32, half16_off + s4 * 32)
-                for s4 in range(4)
+                (V_KVBUF(0, s4), s4 * 32, half16_off + s4 * 32) for s4 in range(4)
             ]
         e.set_msb_bank(cur)
         for i in range(4):
@@ -1132,29 +1287,62 @@ def emit_entry_qk1_overlapped_soft0(e: AsmEmitter, ds_mode: str = "1ds8", allow_
             elif i == 2:
                 e.raw("s_wait_dscnt 0x02" if ds_mode == "1ds8" else "s_wait_dscnt 0x00")
             n, kc = coords[i]
-            e.wmma(V_S(cur, n), V_KVBUF(cur, i), V_Q(cur, kc), None if kc == 0 else V_S(cur, n))
-            ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]) if ds_mode == "1ds8" else []
-            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8"))
+            e.wmma(
+                V_S(cur, n),
+                V_KVBUF(cur, i),
+                V_Q(cur, kc),
+                None if kc == 0 else V_S(cur, n),
+            )
+            ds_l = (
+                _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
+                )
+                if ds_mode == "1ds8"
+                else []
+            )
+            _emit_grouped_slot_ops(
+                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
+            )
         for i in range(4):
             slot = qst * 8 + 4 + i
             n, kc = coords[i]
-            e.wmma(V_S(nxt, n), V_KVBUF(cur, i), V_Q(nxt, kc), None if kc == 0 else V_S(nxt, n))
+            e.wmma(
+                V_S(nxt, n),
+                V_KVBUF(cur, i),
+                V_Q(nxt, kc),
+                None if kc == 0 else V_S(nxt, n),
+            )
             ds_l = []
             if ds_mode == "1ds8":
                 k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
+                )
             elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
+                )
             elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind,
+                    nxt,
+                    cur,
+                    ds_addr,
+                    ds_items,
+                    [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
+                )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
-                _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt)
+                _emit_grouped_slot_ops(
+                    e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt
+                )
 
 
 def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
-    e.comment(f"=== Bank-Grouped Cold WSM=2 Final PV No-Softmax + Hidden Epilogue ({lbl}) ===")
+    e.comment(
+        f"=== Bank-Grouped Cold WSM=2 Final PV No-Softmax + Hidden Epilogue ({lbl}) ==="
+    )
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw(f"s_cbranch_scc1 {lbl}_v0")
     for b in (0, 1):
@@ -1169,11 +1357,11 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
     e.set_msb_bank(0)
     for d_loc in range(4):
         dst = V_KVBUF(0, d_loc)
-        e.ds_load_tr16_b128(dst,     V_RTMP(0, 3), d_loc * 32)
+        e.ds_load_tr16_b128(dst, V_RTMP(0, 3), d_loc * 32)
         e.ds_load_tr16_b128(dst + 4, V_RTMP(0, 3), half16_off + d_loc * 32)
 
     # Mirror V_RSC(1) into V_MSCL(0) (dead in Cold PV NoSoft; disjoint from V_RTMP!) for ZERO-MSB O(1, 4..7) rescale!
-    e.v_mov_v(V_MSCL(0),     V_RSC(1))
+    e.v_mov_v(V_MSCL(0), V_RSC(1))
     e.v_mov_v(V_MSCL(0) + 1, V_RSC(1) + 1)
 
     emit_wsm_set(e, 2)
@@ -1189,9 +1377,18 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
                 e.v_pk_mul(base + p, base + p, rsc)
     e.label(f"{lbl}_no_orsc")
 
-    vl0, t0_0, t1_0, rsc0 = V_L_STATE(0) & 255, V_RTMP(0, 0) & 255, V_RTMP(0, 1) & 255, V_RSC(0) & 255
+    vl0, t0_0, t1_0, rsc0 = (
+        V_L_STATE(0) & 255,
+        V_RTMP(0, 0) & 255,
+        V_RTMP(0, 1) & 255,
+        V_RSC(0) & 255,
+    )
     vl1, t0_1, t1_1, t2_1, rsc1 = (
-        V_L_STATE(1) & 255, V_RTMP(1, 0) & 255, V_RTMP(1, 1) & 255, V_RTMP(1, 2) & 255, V_RSC(1) & 255
+        V_L_STATE(1) & 255,
+        V_RTMP(1, 0) & 255,
+        V_RTMP(1, 1) & 255,
+        V_RTMP(1, 2) & 255,
+        V_RSC(1) & 255,
     )
 
     for st in range(8):
@@ -1259,7 +1456,9 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
                     e.raw(f"v_mov_b32 v{rsc0 + 1}, v{rsc0}")
             elif st == 5:
                 if i == 0:
-                    e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, {LDS_BRIDGE + BR_ML_OUT}")
+                    e.raw(
+                        f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, {LDS_BRIDGE + BR_ML_OUT}"
+                    )
                     e.raw(f"v_add_nc_u32 v{t1_1}, s{S_SMEM_BASE}, v{t0_1}")
                     e.raw(f"v_add_nc_u32 v{t2_1}, s{S_TMP0}, v{t2_1}")
                 elif i == 1:
@@ -1273,7 +1472,9 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
                     ob_prev = V_O(1, i - 1)
                     sp_prev = V_S(1, i - 1)
                     for j in range(4):
-                        e.v_cvt_pk_bf16(sp_prev + j, ob_prev + 2 * j, ob_prev + 2 * j + 1)
+                        e.v_cvt_pk_bf16(
+                            sp_prev + j, ob_prev + 2 * j, ob_prev + 2 * j + 1
+                        )
         for i in range(4):
             d = dh * 4 + i
             e.wmma(V_O(nxt, d), V_KVBUF(cur, i), V_P(nxt, pk), V_O(nxt, d))
@@ -1288,7 +1489,7 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
                 e.v_mov_v(V_RTMP(0, 2), V_RTMP(1, 2))
             elif st == 6 and i == 2:
                 # Cross 0x54: mirror inv_l(0) into V_MSCL(1) (disjoint from V_RTMP!) -> ZERO MSB switch!
-                e.v_mov_v(V_MSCL(1),     V_RSC(0))
+                e.v_mov_v(V_MSCL(1), V_RSC(0))
                 e.v_mov_v(V_MSCL(1) + 1, V_RSC(0) + 1)
             elif st == 7:
                 # Cross 0x01: O(0, 0..3) finished at st=6 i=0..3 -> normalize via V_MSCL(1) with ZERO MSB switch!
@@ -1299,13 +1500,19 @@ def emit_cold_pv_nosoft_grouped_dyn(e: AsmEmitter, lbl: str) -> None:
                 for sub_s in (2 * i, 2 * i + 1):
                     nd = nxt_dh * 4 + sub_s
                     dst = V_KVBUF(nxt, sub_s)
-                    e.ds_load_tr16_b128(dst,     V_RTMP(cur, 3), nxt_base_off + nd * 32)
-                    e.ds_load_tr16_b128(dst + 4, V_RTMP(cur, 3), nxt_base_off + half16_off + nd * 32)
+                    e.ds_load_tr16_b128(dst, V_RTMP(cur, 3), nxt_base_off + nd * 32)
+                    e.ds_load_tr16_b128(
+                        dst + 4, V_RTMP(cur, 3), nxt_base_off + half16_off + nd * 32
+                    )
     # Keep WSM=2 into streamlined .L_epilogue_norm (switched back to 0 right before final ds_wait/O TDM)!
 
 
-def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str = "2ds4", allow_cross_exp: bool = True) -> None:
-    e.comment(f"=== Bank-Grouped Cold WSM=2 PV(t-1) || Softmax(t) ({lbl}, {ds_mode}) ===")
+def emit_cold_pv_with_softmax_grouped_dyn(
+    e: AsmEmitter, lbl: str, ds_mode: str = "2ds4", allow_cross_exp: bool = True
+) -> None:
+    e.comment(
+        f"=== Bank-Grouped Cold WSM=2 PV(t-1) || Softmax(t) ({lbl}, {ds_mode}) ==="
+    )
     e.raw(f"s_cmp_eq_u32 s{S_SUB_STAGE}, 0")
     e.raw(f"s_cbranch_scc1 {lbl}_v0")
     for b in (0, 1):
@@ -1320,7 +1527,7 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
     e.set_msb_bank(0)
     for d_loc in range(4):
         dst = V_KVBUF(0, d_loc)
-        e.ds_load_tr16_b128(dst,     V_RTMP(0, 3), d_loc * 32)
+        e.ds_load_tr16_b128(dst, V_RTMP(0, 3), d_loc * 32)
         e.ds_load_tr16_b128(dst + 4, V_RTMP(0, 3), half16_off + d_loc * 32)
 
     for b in (0, 1):
@@ -1340,7 +1547,7 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
     # Only CVT(n=6, 7) (waiting on P(m, 3) dead after st=7) + RowSumFinalize remain after PV.
     pl = BankGroupedPlanner(n_stages=8, ds_mode=ds_mode)
     c_fma: dict[tuple[int, int, int], int] = {}
-    c_ac:  dict[tuple[int, int, int], int] = {}
+    c_ac: dict[tuple[int, int, int], int] = {}
     for m in (0, 1):
         hard_hi = 63
         ac_max_cands = pl.matching_slots(m, 0, hard_hi, allow_cross_exp)
@@ -1359,21 +1566,38 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
                 else:
                     f_lo = 20 if n >= 6 else 0
                     f_hi = min(max_fma_hi, 39 if n >= 6 else (19 if m == 0 else 23))
-                    fs = pl.pick_slot(m, f_lo, f_hi, allow_cross=True, prefer_cross=False)
+                    fs = pl.pick_slot(
+                        m, f_lo, f_hi, allow_cross=True, prefer_cross=False
+                    )
                     pl.add(fs, (m, "hval", "fma", (s + 2 * j, V_MSCL(m))))
                 c_fma[(m, n, j)] = fs
                 exp_first = pl.next_slot(m, max(0, fs + 2), allow_cross_exp)
                 assert exp_first is not None
                 add_floor = (16, 24, 36, 48)[pk]
                 add_min = max(2, fs + 4, exp_first + 2, add_floor)
-                as_ = pl.pick_slot(m, add_min, hard_hi, allow_cross=allow_cross_exp, lsum_key=(m, j & 1), prefer_late=True)
+                as_ = pl.pick_slot(
+                    m,
+                    add_min,
+                    hard_hi,
+                    allow_cross=allow_cross_exp,
+                    lsum_key=(m, j & 1),
+                    prefer_late=True,
+                )
                 acc = V_LSUM_A(m) if (j & 1) == 0 else V_LSUM_B(m)
                 pl.add(as_, (m, "hval", "add", (acc, s + 2 * j)))
                 pl.lsum_slots.setdefault((m, j & 1), set()).add(as_)
                 if pk < 3:
                     cvt_min = max(add_min, p_dead)
-                    cs = pl.pick_slot(m, cvt_min, hard_hi, allow_cross=allow_cross_exp, prefer_late=True)
-                    pl.add(cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1)))
+                    cs = pl.pick_slot(
+                        m,
+                        cvt_min,
+                        hard_hi,
+                        allow_cross=allow_cross_exp,
+                        prefer_late=True,
+                    )
+                    pl.add(
+                        cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1))
+                    )
                     c_ac[(m, n, j)] = min(as_, cs)
                 else:
                     c_ac[(m, n, j)] = as_
@@ -1387,8 +1611,15 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
                     f"ColdPV empty EXP window m={m} n={n} j={j}: [{elo},{ehi}]"
                 )
                 for sub_k in (0, 1):
-                    es = pl.pick_slot(m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=3)
-                    pl.add(es, (m, "exp", "exp", (s + 2 * j + sub_k,)), valu_cost=1, is_exp=True)
+                    es = pl.pick_slot(
+                        m, elo, ehi, allow_cross=allow_cross_exp, is_exp=True, max_exp=3
+                    )
+                    pl.add(
+                        es,
+                        (m, "exp", "exp", (s + 2 * j + sub_k,)),
+                        valu_cost=1,
+                        is_exp=True,
+                    )
 
     emit_wsm_set(e, 2)
     for st in range(8):
@@ -1401,7 +1632,11 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
         nxt_base_off = nxt_pk * 32 * V_STRIDE_BYTES
         ds_items = (
             [
-                (V_KVBUF(nxt, s4), nxt_base_off + (nxt_dh * 4 + s4) * 32, nxt_base_off + half16_off + (nxt_dh * 4 + s4) * 32)
+                (
+                    V_KVBUF(nxt, s4),
+                    nxt_base_off + (nxt_dh * 4 + s4) * 32,
+                    nxt_base_off + half16_off + (nxt_dh * 4 + s4) * 32,
+                )
                 for s4 in range(4)
             ]
             if st < 7
@@ -1413,11 +1648,27 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
             if i == 0:
                 e.raw("s_wait_dscnt 0x04")
             elif i == 2:
-                e.raw("s_wait_dscnt 0x02" if (ds_mode == "1ds8" and st < 7) else "s_wait_dscnt 0x00")
+                e.raw(
+                    "s_wait_dscnt 0x02"
+                    if (ds_mode == "1ds8" and st < 7)
+                    else "s_wait_dscnt 0x00"
+                )
             d = dh * 4 + i
             e.wmma(V_O(cur, d), V_KVBUF(cur, i), V_P(cur, pk), V_O(cur, d))
-            ds_l = _make_stage_ds_ops("ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i // 2, i & 1)]) if (ds_mode == "1ds8" and st < 7) else []
-            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8" and st < 7), allow_b2b_exp=True)
+            ds_l = (
+                _make_stage_ds_ops(
+                    "ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i // 2, i & 1)]
+                )
+                if (ds_mode == "1ds8" and st < 7)
+                else []
+            )
+            _emit_grouped_slot_ops(
+                e,
+                pl.ops[slot],
+                ds_ops=ds_l,
+                ds_at_end=(ds_mode == "1ds8" and st < 7),
+                allow_b2b_exp=True,
+            )
         for i in range(4):
             slot = st * 8 + 4 + i
             d = dh * 4 + i
@@ -1426,15 +1677,37 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
             if st < 7:
                 if ds_mode == "1ds8":
                     k_idx = 4 + i
-                    ds_l = _make_stage_ds_ops("ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(k_idx // 2, k_idx & 1)])
+                    ds_l = _make_stage_ds_ops(
+                        "ds_v",
+                        nxt,
+                        cur,
+                        V_RTMP(cur, 3),
+                        ds_items,
+                        [(k_idx // 2, k_idx & 1)],
+                    )
                 elif ds_mode == "2ds4":
-                    ds_l = _make_stage_ds_ops("ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i, 0), (i, 1)])
+                    ds_l = _make_stage_ds_ops(
+                        "ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(i, 0), (i, 1)]
+                    )
                 elif i in (0, 1):
-                    ds_l = _make_stage_ds_ops("ds_v", nxt, cur, V_RTMP(cur, 3), ds_items, [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)])
+                    ds_l = _make_stage_ds_ops(
+                        "ds_v",
+                        nxt,
+                        cur,
+                        V_RTMP(cur, 3),
+                        ds_items,
+                        [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
+                    )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, allow_b2b_exp=True)
             else:
-                _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt, allow_b2b_exp=True)
+                _emit_grouped_slot_ops(
+                    e,
+                    pl.ops[slot],
+                    ds_ops=ds_l,
+                    flip_bank_after_wmma=nxt,
+                    allow_b2b_exp=True,
+                )
     emit_wsm_set(e, 0)
 
     # Only CVT(n=6, 7) + RowSumFinalize remain! All 128 EXPs and ADDs already finished during PV!
@@ -1458,7 +1731,9 @@ def emit_cold_pv_with_softmax_grouped_dyn(e: AsmEmitter, lbl: str, ds_mode: str 
         e.raw(f"v_add_f32 v{vl}, v{vl}, v{t0}")
 
 
-def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> BankGroupedPlanner:
+def plan_steady_128_grouped(
+    ds_mode: str = "1ds8", allow_cross_exp: bool = True
+) -> BankGroupedPlanner:
     pl = BankGroupedPlanner(n_stages=16, ds_mode=ds_mode)
 
     # 1. RowMax(6, 7) + SoftStateUpdate(t) + Cross-Bank V_RSC_X mirror!
@@ -1469,36 +1744,91 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
     s6_0, s7_0 = V_S(0, 6), V_S(0, 7)
     pl.add(0, (0, "lval", "max3", (V_RTMP(0, 0), s6_0 + 0, s6_0 + 1, s6_0 + 2)))
     pl.add(0, (0, "lval", "max3", (V_RTMP(0, 1), s6_0 + 3, s6_0 + 4, s6_0 + 5)))
-    pl.add(0, (0, "lval", "max3", (V_RM(0),      s6_0 + 6, s6_0 + 7, V_RM(0))))
-    pl.add(1, (0, "lval", "max3", (V_RM(0),      V_RM(0),  V_RTMP(0, 0), V_RTMP(0, 1))))
+    pl.add(0, (0, "lval", "max3", (V_RM(0), s6_0 + 6, s6_0 + 7, V_RM(0))))
+    pl.add(1, (0, "lval", "max3", (V_RM(0), V_RM(0), V_RTMP(0, 0), V_RTMP(0, 1))))
     pl.add(1, (0, "lval", "max3", (V_RTMP(0, 0), s7_0 + 0, s7_0 + 1, s7_0 + 2)))
     pl.add(1, (0, "lval", "max3", (V_RTMP(0, 1), s7_0 + 3, s7_0 + 4, s7_0 + 5)))
-    pl.add(1, (0, "lval", "max3", (V_RM(0),      s7_0 + 6, s7_0 + 7, V_RM(0))))
-    pl.add(2, (0, "lval", "max3", (V_RM(0),      V_RM(0),  V_RTMP(0, 0), V_RTMP(0, 1))))
-    pl.add(2, (0, "raw", "raw_b", (0, [
-        f"v_permlanex16_b32 v{t0_0}, v{rm0}, s{S_PERM_LO}, s{S_PERM_HI}",
-        f"v_mov_b32 v{la0}, 0",
-        f"v_mov_b32 v{la0 + 1}, 0",
-    ])), valu_cost=3)
-    pl.add(3, (0, "raw", "raw_b", (0, [
-        f"v_max_num_f32 v{rm0}, v{rm0}, v{t0_0}",
-        f"v_max_num_f32 v{t0_0}, v{vm0}, v{rm0}",
-        f"v_sub_f32 v{t1_0}, v{vm0}, v{t0_0}",
-        f"v_mov_b32 v{vm0}, v{t0_0}",
-    ])), valu_cost=4)
-    pl.add(12, (0, "raw", "raw_b", (0, [
-        f"v_mul_f32_e32 v{mscl0}, s{S_NEG_SCALE}, v{t0_0}",
-        f"v_mul_f32_e32 v{t1_0}, s{S_SCALE}, v{t1_0}",
-        f"v_mov_b32 v{lb0}, 0",
-        f"v_mov_b32 v{lb0 + 1}, 0",
-    ])), valu_cost=4)
-    pl.add(13, (0, "raw", "raw_b", (0, [
-        f"v_mov_b32 v{mscl0 + 1}, v{mscl0}",
-        f"v_exp_f32 v{rsc0}, v{t1_0}",
-    ])), valu_cost=2, is_exp=True)
-    pl.add(15, (0, "raw", "raw_b", (0, [f"v_mul_f32 v{vl0}, v{vl0}, v{rsc0}"])), valu_cost=1)
-    pl.add(15, (0, "raw", "raw_b", (0, [f"v_mov_b32 v{rsc0 + 1}, v{rsc0}"])), valu_cost=1)
-    pl.add(22, (1, "lval", "mov_x", (V_RSC_X(1),     V_RSC(0))))
+    pl.add(1, (0, "lval", "max3", (V_RM(0), s7_0 + 6, s7_0 + 7, V_RM(0))))
+    pl.add(2, (0, "lval", "max3", (V_RM(0), V_RM(0), V_RTMP(0, 0), V_RTMP(0, 1))))
+    pl.add(
+        2,
+        (
+            0,
+            "raw",
+            "raw_b",
+            (
+                0,
+                [
+                    f"v_permlanex16_b32 v{t0_0}, v{rm0}, s{S_PERM_LO}, s{S_PERM_HI}",
+                    f"v_mov_b32 v{la0}, 0",
+                    f"v_mov_b32 v{la0 + 1}, 0",
+                ],
+            ),
+        ),
+        valu_cost=3,
+    )
+    pl.add(
+        3,
+        (
+            0,
+            "raw",
+            "raw_b",
+            (
+                0,
+                [
+                    f"v_max_num_f32 v{rm0}, v{rm0}, v{t0_0}",
+                    f"v_max_num_f32 v{t0_0}, v{vm0}, v{rm0}",
+                    f"v_sub_f32 v{t1_0}, v{vm0}, v{t0_0}",
+                    f"v_mov_b32 v{vm0}, v{t0_0}",
+                ],
+            ),
+        ),
+        valu_cost=4,
+    )
+    pl.add(
+        12,
+        (
+            0,
+            "raw",
+            "raw_b",
+            (
+                0,
+                [
+                    f"v_mul_f32_e32 v{mscl0}, s{S_NEG_SCALE}, v{t0_0}",
+                    f"v_mul_f32_e32 v{t1_0}, s{S_SCALE}, v{t1_0}",
+                    f"v_mov_b32 v{lb0}, 0",
+                    f"v_mov_b32 v{lb0 + 1}, 0",
+                ],
+            ),
+        ),
+        valu_cost=4,
+    )
+    pl.add(
+        13,
+        (
+            0,
+            "raw",
+            "raw_b",
+            (
+                0,
+                [
+                    f"v_mov_b32 v{mscl0 + 1}, v{mscl0}",
+                    f"v_exp_f32 v{rsc0}, v{t1_0}",
+                ],
+            ),
+        ),
+        valu_cost=2,
+        is_exp=True,
+    )
+    pl.add(
+        15,
+        (0, "raw", "raw_b", (0, [f"v_mul_f32 v{vl0}, v{vl0}, v{rsc0}"])),
+        valu_cost=1,
+    )
+    pl.add(
+        15, (0, "raw", "raw_b", (0, [f"v_mov_b32 v{rsc0 + 1}, v{rsc0}"])), valu_cost=1
+    )
+    pl.add(22, (1, "lval", "mov_x", (V_RSC_X(1), V_RSC(0))))
     pl.add(22, (1, "lval", "mov_x", (V_RSC_X(1) + 1, V_RSC(0) + 1)))
 
     rm1, vm1, vl1 = V_RM(1) & 255, V_M_STATE(1) & 255, V_L_STATE(1) & 255
@@ -1506,52 +1836,110 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
     mscl1, rsc1 = V_MSCL(1) & 255, V_RSC(1) & 255
     la1, lb1 = V_LSUM_A(1) & 255, V_LSUM_B(1) & 255
     s6_1, s7_1 = V_S(1, 6), V_S(1, 7)
-    pl.add(7,  (1, "lval", "max3", (V_RTMP(1, 0), s6_1 + 0, s6_1 + 1, s6_1 + 2)))
-    pl.add(7,  (1, "lval", "max3", (V_RTMP(1, 1), s6_1 + 3, s6_1 + 4, s6_1 + 5)))
-    pl.add(7,  (1, "lval", "max3", (V_RM(1),      s6_1 + 6, s6_1 + 7, V_RM(1))))
-    pl.add(8,  (1, "lval", "max3", (V_RM(1),      V_RM(1),  V_RTMP(1, 0), V_RTMP(1, 1))))
-    pl.add(8,  (1, "lval", "max3", (V_RTMP(1, 0), s7_1 + 0, s7_1 + 1, s7_1 + 2)))
-    pl.add(8,  (1, "lval", "max3", (V_RTMP(1, 1), s7_1 + 3, s7_1 + 4, s7_1 + 5)))
-    pl.add(8,  (1, "lval", "max3", (V_RM(1),      s7_1 + 6, s7_1 + 7, V_RM(1))))
-    pl.add(9,  (1, "lval", "max3", (V_RM(1),      V_RM(1),  V_RTMP(1, 0), V_RTMP(1, 1))))
-    pl.add(9,  (1, "raw", "raw_b", (1, [
-        f"v_permlanex16_b32 v{t0_1}, v{rm1}, s{S_PERM_LO}, s{S_PERM_HI}",
-        f"v_mov_b32 v{la1}, 0",
-        f"v_mov_b32 v{la1 + 1}, 0",
-    ])), valu_cost=3)
-    pl.add(10, (1, "raw", "raw_b", (1, [
-        f"v_max_num_f32 v{rm1}, v{rm1}, v{t0_1}",
-        f"v_max_num_f32 v{t0_1}, v{vm1}, v{rm1}",
-        f"v_sub_f32 v{t1_1}, v{vm1}, v{t0_1}",
-        f"v_mov_b32 v{vm1}, v{t0_1}",
-    ])), valu_cost=4)
-    pl.add(11, (1, "raw", "raw_b", (1, [
-        f"v_mul_f32_e32 v{mscl1}, s{S_NEG_SCALE}, v{t0_1}",
-        f"v_mul_f32_e32 v{t1_1}, s{S_SCALE}, v{t1_1}",
-        f"v_mov_b32 v{lb1}, 0",
-        f"v_mov_b32 v{lb1 + 1}, 0",
-    ])), valu_cost=4)
-    pl.add(20, (1, "raw", "raw_b", (1, [
-        f"v_mov_b32 v{mscl1 + 1}, v{mscl1}",
-        f"v_exp_f32 v{rsc1}, v{t1_1}",
-    ])), valu_cost=2, is_exp=True)
-    pl.add(23, (1, "raw", "raw_b", (1, [f"v_mul_f32 v{vl1}, v{vl1}, v{rsc1}"])), valu_cost=1)
-    pl.add(23, (1, "raw", "raw_b", (1, [f"v_mov_b32 v{rsc1 + 1}, v{rsc1}"])), valu_cost=1)
-    pl.add(30, (0, "lval", "mov_x", (V_RSC_X(0),     V_RSC(1))))
+    pl.add(7, (1, "lval", "max3", (V_RTMP(1, 0), s6_1 + 0, s6_1 + 1, s6_1 + 2)))
+    pl.add(7, (1, "lval", "max3", (V_RTMP(1, 1), s6_1 + 3, s6_1 + 4, s6_1 + 5)))
+    pl.add(7, (1, "lval", "max3", (V_RM(1), s6_1 + 6, s6_1 + 7, V_RM(1))))
+    pl.add(8, (1, "lval", "max3", (V_RM(1), V_RM(1), V_RTMP(1, 0), V_RTMP(1, 1))))
+    pl.add(8, (1, "lval", "max3", (V_RTMP(1, 0), s7_1 + 0, s7_1 + 1, s7_1 + 2)))
+    pl.add(8, (1, "lval", "max3", (V_RTMP(1, 1), s7_1 + 3, s7_1 + 4, s7_1 + 5)))
+    pl.add(8, (1, "lval", "max3", (V_RM(1), s7_1 + 6, s7_1 + 7, V_RM(1))))
+    pl.add(9, (1, "lval", "max3", (V_RM(1), V_RM(1), V_RTMP(1, 0), V_RTMP(1, 1))))
+    pl.add(
+        9,
+        (
+            1,
+            "raw",
+            "raw_b",
+            (
+                1,
+                [
+                    f"v_permlanex16_b32 v{t0_1}, v{rm1}, s{S_PERM_LO}, s{S_PERM_HI}",
+                    f"v_mov_b32 v{la1}, 0",
+                    f"v_mov_b32 v{la1 + 1}, 0",
+                ],
+            ),
+        ),
+        valu_cost=3,
+    )
+    pl.add(
+        10,
+        (
+            1,
+            "raw",
+            "raw_b",
+            (
+                1,
+                [
+                    f"v_max_num_f32 v{rm1}, v{rm1}, v{t0_1}",
+                    f"v_max_num_f32 v{t0_1}, v{vm1}, v{rm1}",
+                    f"v_sub_f32 v{t1_1}, v{vm1}, v{t0_1}",
+                    f"v_mov_b32 v{vm1}, v{t0_1}",
+                ],
+            ),
+        ),
+        valu_cost=4,
+    )
+    pl.add(
+        11,
+        (
+            1,
+            "raw",
+            "raw_b",
+            (
+                1,
+                [
+                    f"v_mul_f32_e32 v{mscl1}, s{S_NEG_SCALE}, v{t0_1}",
+                    f"v_mul_f32_e32 v{t1_1}, s{S_SCALE}, v{t1_1}",
+                    f"v_mov_b32 v{lb1}, 0",
+                    f"v_mov_b32 v{lb1 + 1}, 0",
+                ],
+            ),
+        ),
+        valu_cost=4,
+    )
+    pl.add(
+        20,
+        (
+            1,
+            "raw",
+            "raw_b",
+            (
+                1,
+                [
+                    f"v_mov_b32 v{mscl1 + 1}, v{mscl1}",
+                    f"v_exp_f32 v{rsc1}, v{t1_1}",
+                ],
+            ),
+        ),
+        valu_cost=2,
+        is_exp=True,
+    )
+    pl.add(
+        23,
+        (1, "raw", "raw_b", (1, [f"v_mul_f32 v{vl1}, v{vl1}, v{rsc1}"])),
+        valu_cost=1,
+    )
+    pl.add(
+        23, (1, "raw", "raw_b", (1, [f"v_mov_b32 v{rsc1 + 1}, v{rsc1}"])), valu_cost=1
+    )
+    pl.add(30, (0, "lval", "mov_x", (V_RSC_X(0), V_RSC(1))))
     pl.add(30, (0, "lval", "mov_x", (V_RSC_X(0) + 1, V_RSC(1) + 1)))
 
     # 2. Inline RowMax(0..5) of QK(t+1)
     for rm_n, b0_s, b1_s in (
-        (0, 80, 87), (1, 82, 89),
-        (2, 96, 103), (3, 98, 105),
-        (4, 112, 119), (5, 114, 121),
+        (0, 80, 87),
+        (1, 82, 89),
+        (2, 96, 103),
+        (3, 98, 105),
+        (4, 112, 119),
+        (5, 114, 121),
     ):
         for m, s1 in ((0, b0_s), (1, b1_s)):
             s = V_S(m, rm_n)
             rm = V_RM(m)
             t0, t1 = V_RTMP(m, 0), V_RTMP(m, 1)
-            pl.add(s1,     (m, "lval", "max3", (t0, s + 0, s + 1, s + 2)))
-            pl.add(s1,     (m, "lval", "max3", (t1, s + 3, s + 4, s + 5)))
+            pl.add(s1, (m, "lval", "max3", (t0, s + 0, s + 1, s + 2)))
+            pl.add(s1, (m, "lval", "max3", (t1, s + 3, s + 4, s + 5)))
             if rm_n == 0:
                 pl.add(s1, (m, "lval", "max2", (rm, s + 6, s + 7)))
             else:
@@ -1564,12 +1952,34 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
         lb = V_LSUM_B(m) & 255
         vl = V_L_STATE(m) & 255
         pl.add(s_base + 0, (m, "hval", "add", (V_LSUM_A(m), V_LSUM_B(m))))
-        pl.add(s_base + 1, (m, "raw", "raw_b", (m, [f"v_add_f32 v{la}, v{la}, v{la + 1}"])))
-        pl.add(s_base + 2, (m, "raw", "raw_b", (m, [f"v_permlanex16_b32 v{lb}, v{la}, s{S_PERM_LO}, s{S_PERM_HI}"])))
-        pl.add(s_base + 3, (m, "raw", "raw_b", (m, [
-            f"v_add_f32 v{la}, v{la}, v{lb}",
-            f"v_add_f32 v{vl}, v{vl}, v{la}",
-        ])), valu_cost=2)
+        pl.add(
+            s_base + 1, (m, "raw", "raw_b", (m, [f"v_add_f32 v{la}, v{la}, v{la + 1}"]))
+        )
+        pl.add(
+            s_base + 2,
+            (
+                m,
+                "raw",
+                "raw_b",
+                (m, [f"v_permlanex16_b32 v{lb}, v{la}, s{S_PERM_LO}, s{S_PERM_HI}"]),
+            ),
+        )
+        pl.add(
+            s_base + 3,
+            (
+                m,
+                "raw",
+                "raw_b",
+                (
+                    m,
+                    [
+                        f"v_add_f32 v{la}, v{la}, v{lb}",
+                        f"v_add_f32 v{vl}, v{vl}, v{la}",
+                    ],
+                ),
+            ),
+            valu_cost=2,
+        )
 
     b1_orsc_slots = [68, 69, 70, 84, 85, 86, 100, 101, 102, 116, 117, 118]
     b0_orsc_slots = [76, 77, 78, 92, 93, 94, 108, 109, 110, 124, 125, 126]
@@ -1584,7 +1994,7 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
 
     # 5. Smooth 128-slot Softmax(t) FMA -> EXP -> ADD + CVT!
     fma_s: dict[tuple[int, int, int], int] = {}
-    ac_s:  dict[tuple[int, int, int], int] = {}
+    ac_s: dict[tuple[int, int, int], int] = {}
     for m in (0, 1):
         lo_base = 14 if m == 0 else 21
         rowsum_lim = 110 if m == 0 else 117
@@ -1597,11 +2007,19 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
             s = V_S(m, n)
             mscl = V_MSCL(m)
             p_base = V_P(m, pk) + sub * 4
-            ac_cands_max = pl.matching_slots(m, max(lo_base + 4, p_dead), hard_hi, allow_cross_exp)
-            assert ac_cands_max, f"No AC slots for m={m} n={n} in [{max(lo_base+4,p_dead)},{hard_hi}]"
+            ac_cands_max = pl.matching_slots(
+                m, max(lo_base + 4, p_dead), hard_hi, allow_cross_exp
+            )
+            assert ac_cands_max, (
+                f"No AC slots for m={m} n={n} in [{max(lo_base + 4, p_dead)},{hard_hi}]"
+            )
             max_ac = ac_cands_max[-1]
-            exp_cands_max = pl.matching_slots(m, lo_base + 2, max_ac - 2, allow_cross_exp)
-            assert exp_cands_max, f"No EXP slots for m={m} n={n} in [{lo_base+2},{max_ac-2}]"
+            exp_cands_max = pl.matching_slots(
+                m, lo_base + 2, max_ac - 2, allow_cross_exp
+            )
+            assert exp_cands_max, (
+                f"No EXP slots for m={m} n={n} in [{lo_base + 2},{max_ac - 2}]"
+            )
             # Keep FMAs early (first ~24 slots) and ADD/CVT late (trailing ~22 slots before hard_hi)
             # so EXP has wide 25-50 slot windows spanning [16..107] -> <= 2 EXP/slot everywhere!
             fma_cap = min(exp_cands_max[-1] - 2, lo_base + 16 * pk + 12)
@@ -1609,11 +2027,15 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
             if not pl.matching_slots(m, lo_base, fma_hi, True):
                 fma_hi = exp_cands_max[-1] - 2
             for j in range(4):
-                fs = pl.pick_slot(m, lo_base, fma_hi, allow_cross=True, prefer_cross=(n < 2))
+                fs = pl.pick_slot(
+                    m, lo_base, fma_hi, allow_cross=True, prefer_cross=(n < 2)
+                )
                 pl.add(fs, (m, "hval", "fma", (s + 2 * j, mscl)))
                 fma_s[(m, n, j)] = fs
                 exp_first = pl.next_slot(m, fs + 2, allow_cross_exp)
-                assert exp_first is not None, f"No EXP slot after fs={fs} for m={m} n={n}"
+                assert exp_first is not None, (
+                    f"No EXP slot after fs={fs} for m={m} n={n}"
+                )
                 late_floor = max(lo_base + 4, hard_hi - 22)
                 add_lo = max(fs + 4, exp_first + 2, late_floor)
                 if not pl.matching_slots(m, add_lo, hard_hi, allow_cross_exp):
@@ -1621,11 +2043,20 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
                 cvt_lo = max(add_lo, p_dead)
                 if not pl.matching_slots(m, cvt_lo, hard_hi, allow_cross_exp):
                     cvt_lo = max(fs + 4, p_dead, exp_first + 2)
-                as_ = pl.pick_slot(m, add_lo, hard_hi, allow_cross=allow_cross_exp, lsum_key=(m, j & 1), prefer_late=True)
+                as_ = pl.pick_slot(
+                    m,
+                    add_lo,
+                    hard_hi,
+                    allow_cross=allow_cross_exp,
+                    lsum_key=(m, j & 1),
+                    prefer_late=True,
+                )
                 acc = V_LSUM_A(m) if (j & 1) == 0 else V_LSUM_B(m)
                 pl.add(as_, (m, "hval", "add", (acc, s + 2 * j)))
                 pl.lsum_slots.setdefault((m, j & 1), set()).add(as_)
-                cs = pl.pick_slot(m, cvt_lo, hard_hi, allow_cross=allow_cross_exp, prefer_late=True)
+                cs = pl.pick_slot(
+                    m, cvt_lo, hard_hi, allow_cross=allow_cross_exp, prefer_late=True
+                )
                 pl.add(cs, (m, "lval", "cvt", (p_base + j, s + 2 * j, s + 2 * j + 1)))
                 ac_s[(m, n, j)] = min(as_, cs)
 
@@ -1636,22 +2067,38 @@ def plan_steady_128_grouped(ds_mode: str = "1ds8", allow_cross_exp: bool = True)
                 e_lo = fma_s[(m, n, j)] + 2
                 e_hi = ac_s[(m, n, j)] - 2
                 assert pl.matching_slots(m, e_lo, e_hi, allow_cross_exp), (
-                    f"Empty EXP window m={m} n={n} j={j}: [{e_lo},{e_hi}] (fs={fma_s[(m,n,j)]}, ac={ac_s[(m,n,j)]})"
+                    f"Empty EXP window m={m} n={n} j={j}: [{e_lo},{e_hi}] (fs={fma_s[(m, n, j)]}, ac={ac_s[(m, n, j)]})"
                 )
                 for sub_k in (0, 1):
-                    es = pl.pick_slot(m, e_lo, e_hi, allow_cross=allow_cross_exp, is_exp=True, max_exp=1)
-                    pl.add(es, (m, "exp", "exp", (s + 2 * j + sub_k,)), valu_cost=1, is_exp=True)
+                    es = pl.pick_slot(
+                        m,
+                        e_lo,
+                        e_hi,
+                        allow_cross=allow_cross_exp,
+                        is_exp=True,
+                        max_exp=1,
+                    )
+                    pl.add(
+                        es,
+                        (m, "exp", "exp", (s + 2 * j + sub_k,)),
+                        valu_cost=1,
+                        is_exp=True,
+                    )
 
     return pl
 
 
-def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool, lbl: str, ds_mode: str = "1ds8") -> None:
-    v_slot   = 0 if is_u1 else 1
-    v_nxt    = 1 - v_slot
-    k_slot   = 1 if is_u1 else 0
+def emit_steady_step_grouped(
+    e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool, lbl: str, ds_mode: str = "1ds8"
+) -> None:
+    v_slot = 0 if is_u1 else 1
+    v_nxt = 1 - v_slot
+    k_slot = 1 if is_u1 else 0
     k_refill = 1 - k_slot
     half16_off = 16 * V_STRIDE_BYTES
-    e.comment(f"=== Bank-Grouped Steady {'u1 (odd t)' if is_u1 else 'u0 (even t)'} ({ds_mode}): v={v_slot}->vn={v_nxt}, k={k_slot}->kr={k_refill} ===")
+    e.comment(
+        f"=== Bank-Grouped Steady {'u1 (odd t)' if is_u1 else 'u0 (even t)'} ({ds_mode}): v={v_slot}->vn={v_nxt}, k={k_slot}->kr={k_refill} ==="
+    )
 
     # --- Phase A: PV(t-1) (st = 0..7, slots 0..63) ---
     for st in range(8):
@@ -1666,7 +2113,11 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
             ds_kind = "ds_v"
             ds_addr = V_V_ADDR(cur, v_slot)
             ds_items = [
-                (V_KVBUF(nxt, s4), nxt_base_off + (nxt_dh * 4 + s4) * 32, nxt_base_off + half16_off + (nxt_dh * 4 + s4) * 32)
+                (
+                    V_KVBUF(nxt, s4),
+                    nxt_base_off + (nxt_dh * 4 + s4) * 32,
+                    nxt_base_off + half16_off + (nxt_dh * 4 + s4) * 32,
+                )
                 for s4 in range(4)
             ]
         else:
@@ -1674,7 +2125,11 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
             ds_addr = V_K_ADDR(1, k_slot)
             k0_coords = _qk_stage_coords(0)
             ds_items = [
-                (V_KVBUF(0, s4), nn * 16 * K_STRIDE_BYTES + nkc * 64, nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32)
+                (
+                    V_KVBUF(0, s4),
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64,
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32,
+                )
                 for s4, (nn, nkc) in enumerate(k0_coords)
             ]
 
@@ -1693,8 +2148,16 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
                 emit_tdm_issue_single(e, True, k_refill, f"{lbl}_kref")
             d = dh * 4 + i
             e.wmma(V_O(cur, d), V_KVBUF(cur, i), V_P(cur, pk), V_O(cur, d))
-            ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]) if ds_mode == "1ds8" else []
-            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8"))
+            ds_l = (
+                _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
+                )
+                if ds_mode == "1ds8"
+                else []
+            )
+            _emit_grouped_slot_ops(
+                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
+            )
 
         for i in range(4):
             slot = st * 8 + 4 + i
@@ -1703,15 +2166,28 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
             ds_l = []
             if ds_mode == "1ds8":
                 k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
+                )
             elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
+                )
             elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind,
+                    nxt,
+                    cur,
+                    ds_addr,
+                    ds_items,
+                    [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
+                )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
-                _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt)
+                _emit_grouped_slot_ops(
+                    e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt
+                )
 
     # --- Phase B: QK(t+1) (qst = 0..7, slots 64..127) ---
     for qst in range(8):
@@ -1724,15 +2200,18 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
             ds_kind = "ds_k"
             ds_addr = V_K_ADDR(cur, k_slot)
             ds_items = [
-                (V_KVBUF(nxt, s4), nn * 16 * K_STRIDE_BYTES + nkc * 64, nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32)
+                (
+                    V_KVBUF(nxt, s4),
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64,
+                    nn * 16 * K_STRIDE_BYTES + nkc * 64 + 32,
+                )
                 for s4, (nn, nkc) in enumerate(nxt_coords)
             ]
         else:
             ds_kind = "ds_v"
             ds_addr = V_V_ADDR(1, v_nxt)
             ds_items = [
-                (V_KVBUF(0, s4), s4 * 32, half16_off + s4 * 32)
-                for s4 in range(4)
+                (V_KVBUF(0, s4), s4 * 32, half16_off + s4 * 32) for s4 in range(4)
             ]
 
         e.set_msb_bank(cur)
@@ -1749,26 +2228,57 @@ def emit_steady_step_grouped(e: AsmEmitter, pl: BankGroupedPlanner, is_u1: bool,
                 e.raw("s_barrier_wait -1")
                 emit_tdm_issue_single(e, False, v_slot, f"{lbl}_vref")
             n, kc = coords[i]
-            e.wmma(V_S(cur, n), V_KVBUF(cur, i), V_Q(cur, kc), None if kc == 0 else V_S(cur, n))
-            ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]) if ds_mode == "1ds8" else []
-            _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8"))
+            e.wmma(
+                V_S(cur, n),
+                V_KVBUF(cur, i),
+                V_Q(cur, kc),
+                None if kc == 0 else V_S(cur, n),
+            )
+            ds_l = (
+                _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i // 2, i & 1)]
+                )
+                if ds_mode == "1ds8"
+                else []
+            )
+            _emit_grouped_slot_ops(
+                e, pl.ops[slot], ds_ops=ds_l, ds_at_end=(ds_mode == "1ds8")
+            )
 
         for i in range(4):
             slot = st * 8 + 4 + i
             n, kc = coords[i]
-            e.wmma(V_S(nxt, n), V_KVBUF(cur, i), V_Q(nxt, kc), None if kc == 0 else V_S(nxt, n))
+            e.wmma(
+                V_S(nxt, n),
+                V_KVBUF(cur, i),
+                V_Q(nxt, kc),
+                None if kc == 0 else V_S(nxt, n),
+            )
             ds_l = []
             if ds_mode == "1ds8":
                 k_idx = 4 + i
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(k_idx // 2, k_idx & 1)]
+                )
             elif ds_mode == "2ds4":
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind, nxt, cur, ds_addr, ds_items, [(i, 0), (i, 1)]
+                )
             elif i in (0, 1):
-                ds_l = _make_stage_ds_ops(ds_kind, nxt, cur, ds_addr, ds_items, [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)])
+                ds_l = _make_stage_ds_ops(
+                    ds_kind,
+                    nxt,
+                    cur,
+                    ds_addr,
+                    ds_items,
+                    [(2 * i, 0), (2 * i, 1), (2 * i + 1, 0), (2 * i + 1, 1)],
+                )
             if i < 3:
                 _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l)
             else:
-                _emit_grouped_slot_ops(e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt)
+                _emit_grouped_slot_ops(
+                    e, pl.ops[slot], ds_ops=ds_l, flip_bank_after_wmma=nxt
+                )
 
     e.raw(f"s_add_co_i32 s{S_TILE_IDX}, s{S_TILE_IDX}, 1")
     e.raw(f"s_add_co_i32 s{S_K_TILE}, s{S_K_TILE}, 128")
@@ -1839,7 +2349,12 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw(f"s_mov_b32 s{S_TILE_IDX}, 0")
 
     e.set_msb_bank(1)
-    t0, t1, t2, t3 = V_RTMP(1, 0) & 255, V_RTMP(1, 1) & 255, V_RTMP(1, 2) & 255, V_RTMP(1, 3) & 255
+    t0, t1, t2, t3 = (
+        V_RTMP(1, 0) & 255,
+        V_RTMP(1, 1) & 255,
+        V_RTMP(1, 2) & 255,
+        V_RTMP(1, 3) & 255,
+    )
     e.raw(f"v_and_b32 v{t0}, 15, v{V_LANE & 255}")
     e.raw(f"v_lshlrev_b32 v{t2}, 5, v{V_WAVE_ID & 255}")
     e.raw(f"v_add_nc_u32 v{t2}, v{t2}, v{t0}")
@@ -1877,7 +2392,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.v_mov_v(V_K_ADDR(0, 1), V_K_ADDR(1, 1))
     e.v_mov_v(V_V_ADDR(0, 0), V_V_ADDR(1, 0))
     e.v_mov_v(V_V_ADDR(0, 1), V_V_ADDR(1, 1))
-    e.v_mov_v(V_RTMP(0, 0),   V_RTMP(1, 0))
+    e.v_mov_v(V_RTMP(0, 0), V_RTMP(1, 0))
 
     for b in (0, 1):
         e.reset_msb(b * 0x55)
@@ -1916,13 +2431,13 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.set_msb_bank(0)
     for kc in range(4):
         dst = V_Q(0, kc)
-        e.ds_load_b128(dst,     V_RTMP(0, 0), kc * 64)
+        e.ds_load_b128(dst, V_RTMP(0, 0), kc * 64)
         e.ds_load_b128(dst + 4, V_RTMP(0, 0), kc * 64 + 32)
     e.set_msb_bank(1)
     m1_off = 16 * K_STRIDE_BYTES
     for kc in range(4):
         dst = V_Q(1, kc)
-        e.ds_load_b128(dst,     V_RTMP(1, 0), m1_off + kc * 64)
+        e.ds_load_b128(dst, V_RTMP(1, 0), m1_off + kc * 64)
         e.ds_load_b128(dst + 4, V_RTMP(1, 0), m1_off + kc * 64 + 32)
     e.raw("s_wait_dscnt 0x0")
     e.raw("s_barrier_signal -1")
@@ -1963,7 +2478,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_barrier_wait -1")
     emit_cluster_sync_full_if_enabled(e, ".L_fp_csync")
     emit_tdm_issue_single(e, False, 1, ".L_fp_v1")
-    emit_tdm_issue_single(e, True,  1, ".L_fp_k2")
+    emit_tdm_issue_single(e, True, 1, ".L_fp_k2")
     e.raw(f"s_mov_b32 s{S_TILE_IDX}, 1")
     e.raw(f"s_add_co_i32 s{S_K_TILE}, s{S_K_TILE}, 128")
 
@@ -2038,7 +2553,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_barrier_wait -1")
     emit_cluster_sync_full_if_enabled(e, ".L_t1_csync")
     emit_tdm_issue_single(e, False, 1, ".L_prime_v1")
-    emit_tdm_issue_single(e, True,  1, ".L_prime_k2")
+    emit_tdm_issue_single(e, True, 1, ".L_prime_k2")
     e.raw(f"s_mov_b32 s{S_TILE_IDX}, 1")
     e.raw(f"s_add_co_i32 s{S_K_TILE}, s{S_K_TILE}, 128")
     e.raw("s_branch .L_cold_loop")
@@ -2093,7 +2608,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     emit_cluster_sync_full_if_enabled(e, ".L_cold_csync")
     e.raw(f"s_add_co_i32 s{S_TMP5}, s{S_TILE_IDX}, 1")
     e.raw(f"s_and_b32 s{S_TMP5}, s{S_TMP5}, 1")
-    emit_tdm_issue_single_dyn(e, True,  S_TMP5, ".L_cold_kref")
+    emit_tdm_issue_single_dyn(e, True, S_TMP5, ".L_cold_kref")
     e.raw(f"s_sub_co_i32 s{S_TMP5}, s{S_TILE_IDX}, 1")
     e.raw(f"s_and_b32 s{S_TMP5}, s{S_TMP5}, 1")
     emit_tdm_issue_single_dyn(e, False, S_TMP5, ".L_cold_vref")
@@ -2187,7 +2702,9 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw(f"ds_or_b32 v{V_RTMP(0, 0)}, v{V_RTMP(0, 1)}")
     e.raw(f"s_mov_b32 exec_lo, s{S_TMP0}")
     e.raw("s_wait_dscnt 0x0")
-    e.raw(f"tensor_store_from_lds s[{S_K_G0}:{S_K_G0 + 3}], s[{S_K_G1}:{S_K_G1 + 7}] th:TH_STORE_NT")
+    e.raw(
+        f"tensor_store_from_lds s[{S_K_G0}:{S_K_G0 + 3}], s[{S_K_G1}:{S_K_G1 + 7}] th:TH_STORE_NT"
+    )
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_branch .L_asm_exit")
 
@@ -2233,7 +2750,9 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_branch .L_cqk_ret_1")
 
     e.label(".L_sub_cold_pv_soft")
-    emit_cold_pv_with_softmax_grouped_dyn(e, ".L_cpvs", ds_mode=ds_mode, allow_cross_exp=True)
+    emit_cold_pv_with_softmax_grouped_dyn(
+        e, ".L_cpvs", ds_mode=ds_mode, allow_cross_exp=True
+    )
     e.raw(f"s_cmp_eq_u32 s{S_SUB_RET}, 0")
     e.raw("s_cbranch_scc1 .L_cpvs_ret_0")
     e.raw("s_branch .L_cpvs_ret_1")
@@ -2248,24 +2767,35 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
 
 def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
     lines = asm_body.splitlines()
-    u1_i = next(i for i, l in enumerate(lines) if l.strip() == ".L_steady_u1:")
-    u0_i = next(i for i, l in enumerate(lines) if l.strip() == ".L_steady_u0:")
-    u1 = [l.strip() for l in lines[u1_i:u0_i] if l.strip() and not l.strip().startswith("//") and not l.strip().endswith(":")]
-    n_wmma = sum(1 for l in u1 if l.startswith("v_wmma_"))
-    n_msb  = sum(1 for l in u1 if l.startswith("s_set_vgpr_msb"))
-    n_ds   = sum(1 for l in u1 if l.startswith("ds_load"))
-    n_exp  = sum(1 for l in u1 if l.startswith("v_exp_f32"))
-    n_wds  = sum(1 for l in u1 if l.startswith("s_wait_dscnt"))
-    n_walu = sum(1 for l in u1 if l.startswith("s_wait_alu"))
+    u1_i = next(i for i, ln in enumerate(lines) if ln.strip() == ".L_steady_u1:")
+    u0_i = next(i for i, ln in enumerate(lines) if ln.strip() == ".L_steady_u0:")
+    u1 = [
+        ln.strip()
+        for ln in lines[u1_i:u0_i]
+        if ln.strip()
+        and not ln.strip().startswith("//")
+        and not ln.strip().endswith(":")
+    ]
+    n_wmma = sum(1 for ln in u1 if ln.startswith("v_wmma_"))
+    n_msb = sum(1 for ln in u1 if ln.startswith("s_set_vgpr_msb"))
+    n_ds = sum(1 for ln in u1 if ln.startswith("ds_load"))
+    n_exp = sum(1 for ln in u1 if ln.startswith("v_exp_f32"))
+    n_wds = sum(1 for ln in u1 if ln.startswith("s_wait_dscnt"))
+    n_walu = sum(1 for ln in u1 if ln.startswith("s_wait_alu"))
     slots, cur = [], []
     for ln in u1:
         if ln.startswith("v_wmma_"):
-            if cur: slots.append(cur)
+            if cur:
+                slots.append(cur)
             cur = [ln]
         elif cur:
             cur.append(ln)
-    if cur: slots.append(cur)
-    vs = [sum(1 for x in s if x.startswith("v_") and not x.startswith("v_wmma_")) for s in slots]
+    if cur:
+        slots.append(cur)
+    vs = [
+        sum(1 for x in s if x.startswith("v_") and not x.startswith("v_wmma_"))
+        for s in slots
+    ]
     es = [sum(1 for x in s if x.startswith("v_exp_f32")) for s in slots]
     wmma_to_exp = exp_to_exp = 0
     prev_v = ""
@@ -2273,18 +2803,24 @@ def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
         if ln.startswith("s_") or ln.startswith("tensor_"):
             continue
         if ln.startswith("v_exp_f32"):
-            if prev_v.startswith("v_wmma_"): wmma_to_exp += 1
-            if prev_v.startswith("v_exp_f32"): exp_to_exp += 1
+            if prev_v.startswith("v_wmma_"):
+                wmma_to_exp += 1
+            if prev_v.startswith("v_exp_f32"):
+                exp_to_exp += 1
         if ln.startswith("v_") or ln.startswith("ds_"):
             prev_v = ln
     if not quiet:
         print(
-            f"M128xN128 occ=2 ({ds_mode}) Steady u1 audit: total={len(u1)} inst ({len(u1)/n_wmma:.2f}/WMMA) | "
-            f"wmma={n_wmma} msb={n_msb} ({n_msb/n_wmma:.2f}/WMMA) w_ds={n_wds} ds={n_ds} "
+            f"M128xN128 occ=2 ({ds_mode}) Steady u1 audit: total={len(u1)} inst ({len(u1) / n_wmma:.2f}/WMMA) | "
+            f"wmma={n_wmma} msb={n_msb} ({n_msb / n_wmma:.2f}/WMMA) w_ds={n_wds} ds={n_ds} "
             f"exp={n_exp} w_alu={n_walu}"
         )
-        print(f"  valu/slot hist ({len(slots)} slots): { {k: vs.count(k) for k in sorted(set(vs))} }")
-        print(f"  exp/slot  hist ({len(slots)} slots): { {k: es.count(k) for k in sorted(set(es))} }")
+        print(
+            f"  valu/slot hist ({len(slots)} slots): { {k: vs.count(k) for k in sorted(set(vs))} }"
+        )
+        print(
+            f"  exp/slot  hist ({len(slots)} slots): { {k: es.count(k) for k in sorted(set(es))} }"
+        )
         print(f"  EXP ordering audit: wmma->exp={wmma_to_exp}, exp->exp={exp_to_exp}")
     assert n_wmma == 128
     assert n_wds == 32, f"Expected 32 s_wait_dscnt, got {n_wds}"
@@ -2310,7 +2846,7 @@ def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
             changed = True
         for fn in ("abs(", "neg("):
             if base.startswith(fn) and base.endswith(")"):
-                base = base[len(fn):-1]
+                base = base[len(fn) : -1]
                 changed = True
     m = re.match(r"^v\[(\d+):(\d+)\]$", base)
     if m:
@@ -2380,11 +2916,32 @@ def format_wsm2_hazard_contract(rules: dict[str, int] = WSM2_MIN_RULES) -> str:
     groups = ("RAW", "RAW_ACC", "WAR", "WAW")
     lines: list[str] = []
     for grp in groups:
-        items = [f"{k.split(':', 1)[1]}>={v}c" for k, v in rules.items() if k.startswith(grp + ":")]
+        items = [
+            f"{k.split(':', 1)[1]}>={v}c"
+            for k, v in rules.items()
+            if k.startswith(grp + ":")
+        ]
         if items:
-            lines.append(f"//   {grp}: " + ", ".join(items))
+            lines.append(
+                textwrap.fill(
+                    ", ".join(items),
+                    width=100,
+                    initial_indent=f"// - {grp}: ",
+                    subsequent_indent="//   ",
+                    break_long_words=False,
+                    break_on_hyphens=False,
+                )
+            )
     lines.append(
-        "//   DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance (requires FIFO s_wait_dscnt)"
+        textwrap.fill(
+            "any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance "
+            "(requires FIFO s_wait_dscnt)",
+            width=100,
+            initial_indent="// - DS_LOAD_RAW: ",
+            subsequent_indent="//   ",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
     )
     return "\n".join(lines)
 
@@ -2416,13 +2973,13 @@ def _audit_wsm2_hazards(
     """
     raw_items: list[tuple[str, str]] = []
     for raw in asm_body.splitlines():
-        l = raw.strip()
-        if not l or l.startswith("//") or l.startswith("@"):
+        ln = raw.strip()
+        if not ln or ln.startswith("//") or ln.startswith("@"):
             continue
-        if l.endswith(":"):
-            raw_items.append(("LBL", l[:-1]))
+        if ln.endswith(":"):
+            raw_items.append(("LBL", ln[:-1]))
         else:
-            raw_items.append(("INS", l))
+            raw_items.append(("INS", ln))
 
     # Build basic blocks split at EVERY label AND immediately after EVERY branch instruction.
     blocks: dict[str, list[str]] = {}
@@ -2471,25 +3028,44 @@ def _audit_wsm2_hazards(
             outs.append(block_order[bi + 1])
         succs[lbl] = outs
 
-    def decode_inst(l: str, msb: int):
-        parts = l.split(None, 1)
+    def decode_inst(ln: str, msb: int):
+        parts = ln.split(None, 1)
         op = parts[0]
         if len(parts) > 1:
             # Strip trailing modifiers (e.g. op_sel_hi:[0,1,1], offset:9408, clamp) before splitting operands on commas.
-            op_str = re.sub(r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b", "", parts[1])
+            op_str = re.sub(
+                r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b",
+                "",
+                parts[1],
+            )
             ops = [x.strip() for x in op_str.split(",")]
         else:
             ops = []
-        b_s0, b_s1, b_s2, b_d = (msb >> 0) & 3, (msb >> 2) & 3, (msb >> 4) & 3, (msb >> 6) & 3
+        b_s0, b_s1, b_s2, b_d = (
+            (msb >> 0) & 3,
+            (msb >> 2) & 3,
+            (msb >> 4) & 3,
+            (msb >> 6) & 3,
+        )
         if op.startswith("v_wmma_"):
             return (
-                "WMMA", 8, 0,
+                "WMMA",
+                8,
+                0,
                 _parse_vregs_for_audit(ops[0], b_d),
-                _parse_vregs_for_audit(ops[1], b_s0) + _parse_vregs_for_audit(ops[2], b_s1),
+                _parse_vregs_for_audit(ops[1], b_s0)
+                + _parse_vregs_for_audit(ops[2], b_s1),
                 _parse_vregs_for_audit(ops[3], b_s2),
             )
         if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32", "v_log_f32_e32"):
-            return ("TRANS", 0, 4, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+            return (
+                "TRANS",
+                0,
+                4,
+                _parse_vregs_for_audit(ops[0], b_d),
+                _parse_vregs_for_audit(ops[1], b_s0),
+                [],
+            )
         if op.startswith("v_"):
             if op == "v_nop":
                 return ("VALU", 0, 1, [], [], [])
@@ -2498,18 +3074,49 @@ def _audit_wsm2_hazards(
             if op.startswith("v_cmp"):
                 r: list[int] = []
                 for idx, tok in enumerate(ops[1:]):
-                    r.extend(_parse_vregs_for_audit(tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0))
+                    r.extend(
+                        _parse_vregs_for_audit(
+                            tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
+                        )
+                    )
                 return ("VALU", 0, 1, [], r, [])
             r: list[int] = []
             for idx, tok in enumerate(ops[1:]):
-                r.extend(_parse_vregs_for_audit(tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0))
+                r.extend(
+                    _parse_vregs_for_audit(
+                        tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
+                    )
+                )
             return ("VALU", 0, 1, _parse_vregs_for_audit(ops[0], b_d), r, [])
         if op.startswith("ds_load"):
-            return ("DS", 0, 1, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+            return (
+                "DS",
+                0,
+                1,
+                _parse_vregs_for_audit(ops[0], b_d),
+                _parse_vregs_for_audit(ops[1], b_s0),
+                [],
+            )
         if op.startswith("ds_store") or op.startswith("ds_or"):
-            return ("DS", 0, 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
+            return (
+                "DS",
+                0,
+                1,
+                [],
+                _parse_vregs_for_audit(ops[0], b_s0)
+                + _parse_vregs_for_audit(ops[1], b_s1),
+                [],
+            )
         if op.startswith("global_store"):
-            return ("VMEM", 0, 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
+            return (
+                "VMEM",
+                0,
+                1,
+                [],
+                _parse_vregs_for_audit(ops[0], b_s0)
+                + _parse_vregs_for_audit(ops[1], b_s1),
+                [],
+            )
         return None
 
     # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
@@ -2572,26 +3179,28 @@ def _audit_wsm2_hazards(
         r_ages = clone_map(r_in)
         ds_w_pos = dict(dsw_in)
         ds_r_pos = dict(dsr_in)
-        for l in blocks[b]:
-            m = re.match(r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", l)
+        for ln in blocks[b]:
+            m = re.match(
+                r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", ln
+            )
             if m:
                 wsm = int(m.group(1))
                 continue
-            m = re.match(r"^s_set_vgpr_msb\s+(0x[0-9a-fA-F]+|\d+)", l)
+            m = re.match(r"^s_set_vgpr_msb\s+(0x[0-9a-fA-F]+|\d+)", ln)
             if m:
                 msb = int(m.group(1), 0)
                 continue
-            if l.startswith("s_wait_alu"):
+            if ln.startswith("s_wait_alu"):
                 handled = False
-                if "depctr_va_vdst(0)" in l:
+                if "depctr_va_vdst(0)" in ln:
                     w_ages = filter_kinds(w_ages, ("WMMA", "VALU", "TRANS"))
                     handled = True
-                if "depctr_vm_vsrc(0)" in l:
+                if "depctr_vm_vsrc(0)" in ln:
                     r_ages = filter_kinds(r_ages, ("DS", "VMEM"))
                     ds_r_pos.clear()
                     handled = True
                 if any(
-                    tok in l
+                    tok in ln
                     for tok in (
                         "depctr_va_sdst(0)",
                         "depctr_sa_sdst(0)",
@@ -2602,12 +3211,16 @@ def _audit_wsm2_hazards(
                 ):
                     handled = True
                 if not handled:
-                    raise AssertionError(f"{name} WSM=2 audit unrecognized s_wait_alu: {l!r}")
+                    raise AssertionError(
+                        f"{name} WSM=2 audit unrecognized s_wait_alu: {ln!r}"
+                    )
                 continue
-            if l.startswith("s_wait_dscnt"):
-                m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", l)
+            if ln.startswith("s_wait_dscnt"):
+                m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", ln)
                 if not m:
-                    raise AssertionError(f"{name} WSM=2 audit unparseable s_wait_dscnt: {l!r}")
+                    raise AssertionError(
+                        f"{name} WSM=2 audit unparseable s_wait_dscnt: {ln!r}"
+                    )
                 wait_n = int(m.group(1), 0)
                 for vr in [v for v, pos in ds_w_pos.items() if pos >= wait_n]:
                     del ds_w_pos[vr]
@@ -2624,7 +3237,7 @@ def _audit_wsm2_hazards(
                         if not km:
                             del r_ages[vr]
                 continue
-            info = decode_inst(l, msb)
+            info = decode_inst(ln, msb)
             if info is None:
                 continue
             kind, wcost, ocost, w, r, r_acc = info
@@ -2637,9 +3250,9 @@ def _audit_wsm2_hazards(
                             if wk == "DS":
                                 raise AssertionError(
                                     f"{name} WSM=2 unwaited DS load RAW:DS->{kind} on v{vr} "
-                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {l}"
+                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {ln}"
                                 )
-                            record_min(f"RAW:{wk}->{kind}", dist, b, vr, l)
+                            record_min(f"RAW:{wk}->{kind}", dist, b, vr, ln)
                 for vr in r_acc:
                     km = w_ages.get(vr)
                     if km:
@@ -2648,18 +3261,22 @@ def _audit_wsm2_hazards(
                             if wk == "DS":
                                 raise AssertionError(
                                     f"{name} WSM=2 unwaited DS load RAW_ACC:DS->{kind} on v{vr} "
-                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {l}"
+                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {ln}"
                                 )
-                            record_min(f"RAW_ACC:{wk}->{kind}", dist, b, vr, l)
+                            record_min(f"RAW_ACC:{wk}->{kind}", dist, b, vr, ln)
                 for vr in w:
                     rkm = r_ages.get(vr)
                     if rkm:
                         for rk, (wc, oc) in rkm.items():
-                            record_min(f"WAR:{rk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                            record_min(
+                                f"WAR:{rk}->{kind}", wc if wc >= oc else oc, b, vr, ln
+                            )
                     wkm = w_ages.get(vr)
                     if wkm:
                         for wk, (wc, oc) in wkm.items():
-                            record_min(f"WAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                            record_min(
+                                f"WAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, ln
+                            )
             # Advance all ages (pruning non-DS beyond HORIZON; DS writes persist until retired by
             # FIFO s_wait_dscnt) and record current op in BOTH WSM=0 and WSM=2.
             w_ages = advance_map(w_ages, wcost, ocost, keep_kinds=("DS",))
@@ -2740,14 +3357,22 @@ def _audit_wsm2_hazards(
         key_summary = ", ".join(
             f"{k}={mins[k]}c"
             for k in (
-                "RAW:WMMA->VALU", "RAW:TRANS->VALU", "RAW:VALU->WMMA",
-                "RAW_ACC:VALU->WMMA", "RAW_ACC:WMMA->WMMA",
-                "WAR:WMMA->VALU", "WAR:WMMA->DS", "WAR:WMMA->WMMA",
+                "RAW:WMMA->VALU",
+                "RAW:TRANS->VALU",
+                "RAW:VALU->WMMA",
+                "RAW_ACC:VALU->WMMA",
+                "RAW_ACC:WMMA->WMMA",
+                "WAR:WMMA->VALU",
+                "WAR:WMMA->DS",
+                "WAR:WMMA->WMMA",
             )
             if k in mins
         )
-        print(f"  {name} WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}")
+        print(
+            f"  {name} WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}"
+        )
     return mins
+
 
 def _audit_lds_flush_safety(
     asm_body: str,
@@ -2767,9 +3392,13 @@ def _audit_lds_flush_safety(
     lines = [
         raw.strip()
         for raw in asm_body.splitlines()
-        if raw.strip() and not raw.strip().startswith("//") and not raw.strip().startswith("@")
+        if raw.strip()
+        and not raw.strip().startswith("//")
+        and not raw.strip().startswith("@")
     ]
-    store_indices = [i for i, l in enumerate(lines) if l.startswith("tensor_store_from_lds")]
+    store_indices = [
+        i for i, ln in enumerate(lines) if ln.startswith("tensor_store_from_lds")
+    ]
     if not store_indices:
         raise AssertionError(f"{name} LDS flush audit found no tensor_store_from_lds")
 
@@ -2793,14 +3422,16 @@ def _audit_lds_flush_safety(
         saw_flush = False
         saw_wait = False
 
-        for l in lines[start_idx + 1 : st_idx]:
-            if l.endswith(":"):
+        for ln in lines[start_idx + 1 : st_idx]:
+            if ln.endswith(":"):
                 if saw_flush:
                     raise AssertionError(
-                        f"{name} LDS flush audit: label {l!r} between ds_or_b32 and tensor_store_from_lds"
+                        f"{name} LDS flush audit: label {ln!r} between ds_or_b32 and tensor_store_from_lds"
                     )
                 continue
-            m = re.match(r"^s_add(?:_co)?_u32\s+(s\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", l)
+            m = re.match(
+                r"^s_add(?:_co)?_u32\s+(s\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", ln
+            )
             if m:
                 dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
                 if src in s_off:
@@ -2808,7 +3439,7 @@ def _audit_lds_flush_safety(
                 else:
                     s_off.pop(dst, None)
                 continue
-            m = re.match(r"^s_mov_b32\s+(s\d+),\s*(s\d+)$", l)
+            m = re.match(r"^s_mov_b32\s+(s\d+),\s*(s\d+)$", ln)
             if m:
                 dst, src = m.group(1), m.group(2)
                 if src in s_off:
@@ -2816,7 +3447,7 @@ def _audit_lds_flush_safety(
                 else:
                     s_off.pop(dst, None)
                 continue
-            m = re.match(r"^v_mov_b32\s+(v\d+),\s*(s\d+|0x[0-9a-fA-F]+|\d+)$", l)
+            m = re.match(r"^v_mov_b32\s+(v\d+),\s*(s\d+|0x[0-9a-fA-F]+|\d+)$", ln)
             if m:
                 dst, src = m.group(1), m.group(2)
                 if src in s_off:
@@ -2829,7 +3460,9 @@ def _audit_lds_flush_safety(
                     v_imm[dst] = int(src, 0)
                     v_off.pop(dst, None)
                 continue
-            m = re.match(r"^v_add_nc_u32\s+(v\d+),\s*(0x[0-9a-fA-F]+|\d+),\s*(s\d+)$", l)
+            m = re.match(
+                r"^v_add_nc_u32\s+(v\d+),\s*(0x[0-9a-fA-F]+|\d+),\s*(s\d+)$", ln
+            )
             if m:
                 dst, imm, src = m.group(1), int(m.group(2), 0), m.group(3)
                 if src in s_off:
@@ -2838,7 +3471,9 @@ def _audit_lds_flush_safety(
                     v_off.pop(dst, None)
                 v_imm.pop(dst, None)
                 continue
-            m = re.match(r"^v_add_nc_u32\s+(v\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", l)
+            m = re.match(
+                r"^v_add_nc_u32\s+(v\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", ln
+            )
             if m:
                 dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
                 if src in s_off:
@@ -2847,17 +3482,19 @@ def _audit_lds_flush_safety(
                     v_off.pop(dst, None)
                 v_imm.pop(dst, None)
                 continue
-            m = re.match(r"^ds_or_b32\s+(v\d+),\s*(v\d+)(?:\s+offset:(0x[0-9a-fA-F]+|\d+))?$", l)
+            m = re.match(
+                r"^ds_or_b32\s+(v\d+),\s*(v\d+)(?:\s+offset:(0x[0-9a-fA-F]+|\d+))?$", ln
+            )
             if m:
                 vaddr, vzero = m.group(1), m.group(2)
                 imm_off = int(m.group(3), 0) if m.group(3) else 0
                 if v_imm.get(vzero) != 0:
                     raise AssertionError(
-                        f"{name} LDS flush audit: ds_or_b32 zero operand {vzero} not proven 0 in {l!r}"
+                        f"{name} LDS flush audit: ds_or_b32 zero operand {vzero} not proven 0 in {ln!r}"
                     )
                 if vaddr not in v_off:
                     raise AssertionError(
-                        f"{name} LDS flush audit: ds_or_b32 address {vaddr} not statically resolved in {l!r}"
+                        f"{name} LDS flush audit: ds_or_b32 address {vaddr} not statically resolved in {ln!r}"
                     )
                 flush_off = v_off[vaddr] + imm_off
                 if (flush_off & 3) != 0:
@@ -2870,7 +3507,10 @@ def _audit_lds_flush_safety(
                             f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
                             f"overlaps TDM region {rname} [{rlo}, {rhi})"
                         )
-                if not (lds_bridge <= flush_off and flush_off + 4 <= lds_bridge + bridge_size):
+                if not (
+                    lds_bridge <= flush_off
+                    and flush_off + 4 <= lds_bridge + bridge_size
+                ):
                     raise AssertionError(
                         f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
                         f"outside non-TDM bridge [{lds_bridge}, {lds_bridge + bridge_size})"
@@ -2879,19 +3519,19 @@ def _audit_lds_flush_safety(
                 saw_flush = True
                 saw_wait = False
                 continue
-            if l.startswith("ds_store"):
+            if ln.startswith("ds_store"):
                 # Any LDS store emitted after ds_or_b32/s_wait_dscnt invalidates the prior flush.
                 saw_flush = False
                 saw_wait = False
                 continue
-            m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", l)
+            m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", ln)
             if m and saw_flush and int(m.group(1), 0) == 0:
                 saw_wait = True
                 continue
-            m = re.match(r"^(?:s_|v_readfirstlane)\S+\s+(s\d+),", l)
+            m = re.match(r"^(?:s_|v_readfirstlane)\S+\s+(s\d+),", ln)
             if m:
                 s_off.pop(m.group(1), None)
-            m = re.match(r"^(?:v_|ds_load)\S+\s+(v\d+),", l)
+            m = re.match(r"^(?:v_|ds_load)\S+\s+(v\d+),", ln)
             if m:
                 v_off.pop(m.group(1), None)
                 v_imm.pop(m.group(1), None)
@@ -2910,11 +3550,7 @@ def _uniquify_labels(asm_body: str) -> str:
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             continue
-        cleaned = (
-            stripped.replace("%[br]", "")
-            .replace("%[tid]", "")
-            .replace("%=", "")
-        )
+        cleaned = stripped.replace("%[br]", "").replace("%[tid]", "").replace("%=", "")
         assert "%" not in cleaned, f"Unexpected '%' token at ASM line {idx}: {stripped}"
     return out
 
@@ -2955,9 +3591,9 @@ def _format_macro_body(asm_body: str) -> list[str]:
     for is_csync, lines in blocks:
         for st in lines:
             if not is_csync:
-                assert "s_barrier_signal -3" not in st and "s_barrier_wait -3" not in st, (
-                    f"Cluster barrier -3 escaped @CSYNC block: {st}"
-                )
+                assert (
+                    "s_barrier_signal -3" not in st and "s_barrier_wait -3" not in st
+                ), f"Cluster barrier -3 escaped @CSYNC block: {st}"
                 if not st.endswith(":"):
                     non_csync_refs.update(lbl_re.findall(st))
             else:
@@ -2973,7 +3609,10 @@ def _format_macro_body(asm_body: str) -> list[str]:
         for bj, (other_csync, other_lines) in enumerate(blocks):
             if bj != bi and other_csync:
                 other_refs = {
-                    m for s in other_lines if not s.endswith(":") for m in lbl_re.findall(s)
+                    m
+                    for s in other_lines
+                    if not s.endswith(":")
+                    for m in lbl_re.findall(s)
                 }
                 assert not (csync_defs & other_refs), (
                     f"Cross-@CSYNC label reference between blocks {bi} and {bj}"
@@ -2981,9 +3620,9 @@ def _format_macro_body(asm_body: str) -> list[str]:
 
     def _fmt_inst(st: str) -> str:
         if st.startswith("v_wmma_f32_16x16x32_bf16 "):
-            return f'WMMA_OP " {st[len("v_wmma_f32_16x16x32_bf16 "):]}\\n\\t"'
+            return f'WMMA_OP " {st[len("v_wmma_f32_16x16x32_bf16 ") :]}\\n\\t"'
         if st.startswith("v_cvt_pk_bf16_f32 "):
-            return f'CVT_OP " {st[len("v_cvt_pk_bf16_f32 "):]}\\n\\t"'
+            return f'CVT_OP " {st[len("v_cvt_pk_bf16_f32 ") :]}\\n\\t"'
         assert not st.startswith("v_wmma_") and not st.startswith("v_cvt_pk_"), (
             f"Unparameterized dtype op: {st}"
         )
@@ -3029,7 +3668,10 @@ def render_header(
     vgpr_clob = [f'"v{i}"' for i in range(12, 256)]
     sgpr_clob = [f'"s{i}"' for i in ALL_CLOBBERED_SGPRS]
     all_clob = vgpr_clob + sgpr_clob + ['"vcc"', '"scc"', '"memory"']
-    rows = ["            " + ", ".join(all_clob[i:i+12]) for i in range(0, len(all_clob), 12)]
+    rows = [
+        "            " + ", ".join(all_clob[i : i + 12])
+        for i in range(0, len(all_clob), 12)
+    ]
     clobber_str = ",\n".join(rows)
     return f"""// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
@@ -3053,43 +3695,43 @@ namespace ck_tile {{
 namespace detail {{
 namespace qr_tdm_m128n128_asm {{
 
-inline constexpr std::uint32_t kKStrideElems   = {K_STRIDE_BYTES // 2}u;
-inline constexpr std::uint32_t kKStrideBytes   = {K_STRIDE_BYTES}u;
-inline constexpr std::uint32_t kVStrideBytes   = {V_STRIDE_BYTES}u;
-inline constexpr std::uint32_t kKPadInterval   = {int(256).bit_length() - 1 - 3}u;
-inline constexpr std::uint32_t kKPadAmount     = {(K_STRIDE_BYTES - 256) // 4 - 1}u;
-inline constexpr std::uint32_t kVPadInterval   = {int(256).bit_length() - 1 - 3}u;
-inline constexpr std::uint32_t kVPadAmount     = {(V_STRIDE_BYTES - 256) // 4 - 1}u;
-inline constexpr std::uint32_t kKSlotBytes     = {LDS_K1 - LDS_K0}u;
-inline constexpr std::uint32_t kVSlotBytes     = {LDS_V1 - LDS_V0}u;
-inline constexpr std::uint32_t kLdsK0          = {LDS_K0}u;
-inline constexpr std::uint32_t kLdsK1          = {LDS_K1}u;
-inline constexpr std::uint32_t kLdsV0          = {LDS_V0}u;
-inline constexpr std::uint32_t kLdsV1          = {LDS_V1}u;
-inline constexpr std::uint32_t kLdsBridge      = {LDS_BRIDGE}u;
-inline constexpr std::uint32_t kLdsBridgeBytes = {LDS_TOTAL - LDS_BRIDGE}u;
-inline constexpr std::uint32_t kLdsTotalBytes  = {LDS_TOTAL}u;
-inline constexpr std::uint32_t kBrKTdmG0       = {BR_K_TDM_G0}u;
-inline constexpr std::uint32_t kBrKTdmG1       = {BR_K_TDM_G1}u;
-inline constexpr std::uint32_t kBrVTdmG0       = {BR_V_TDM_G0}u;
-inline constexpr std::uint32_t kBrVTdmG1       = {BR_V_TDM_G1}u;
-inline constexpr std::uint32_t kBrKStepLo      = {BR_K_STEP_LO}u;
-inline constexpr std::uint32_t kBrKStepHi      = {BR_K_STEP_HI}u;
-inline constexpr std::uint32_t kBrVStepLo      = {BR_V_STEP_LO}u;
-inline constexpr std::uint32_t kBrVStepHi      = {BR_V_STEP_HI}u;
-inline constexpr std::uint32_t kBrKStart       = {BR_K_START}u;
-inline constexpr std::uint32_t kBrNumTiles     = {BR_NUM_TILES}u;
-inline constexpr std::uint32_t kBrNumLeft      = {BR_NUM_LEFT}u;
-inline constexpr std::uint32_t kBrNumSteady    = {BR_NUM_STEADY}u;
-inline constexpr std::uint32_t kBrSeqlenK      = {BR_SEQLEN_K}u;
-inline constexpr std::uint32_t kBrQOrigin      = {BR_Q_ORIGIN}u;
-inline constexpr std::uint32_t kBrLeftMaskOff  = {BR_LEFT_MASK_OFF}u;
-inline constexpr std::uint32_t kBrRightMaskOff = {BR_RIGHT_MASK_OFF}u;
-inline constexpr std::uint32_t kBrScaleLog2e   = {BR_SCALE_LOG2E}u;
-inline constexpr std::uint32_t kBrSmemBase     = {BR_SMEM_BASE}u;
-inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
-inline constexpr std::uint32_t kBrFlushScratch = {BR_FLUSH_SCRATCH}u;
-inline constexpr std::uint32_t kBridgeOTdm     = {BR_O_TDM_G0}u;
+inline constexpr std::uint32_t kKStrideElems    = {K_STRIDE_BYTES // 2}u;
+inline constexpr std::uint32_t kKStrideBytes    = {K_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kVStrideBytes    = {V_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kKPadInterval    = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kKPadAmount      = {(K_STRIDE_BYTES - 256) // 4 - 1}u;
+inline constexpr std::uint32_t kVPadInterval    = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kVPadAmount      = {(V_STRIDE_BYTES - 256) // 4 - 1}u;
+inline constexpr std::uint32_t kKSlotBytes      = {LDS_K1 - LDS_K0}u;
+inline constexpr std::uint32_t kVSlotBytes      = {LDS_V1 - LDS_V0}u;
+inline constexpr std::uint32_t kLdsK0           = {LDS_K0}u;
+inline constexpr std::uint32_t kLdsK1           = {LDS_K1}u;
+inline constexpr std::uint32_t kLdsV0           = {LDS_V0}u;
+inline constexpr std::uint32_t kLdsV1           = {LDS_V1}u;
+inline constexpr std::uint32_t kLdsBridge       = {LDS_BRIDGE}u;
+inline constexpr std::uint32_t kLdsBridgeBytes  = {LDS_TOTAL - LDS_BRIDGE}u;
+inline constexpr std::uint32_t kLdsTotalBytes   = {LDS_TOTAL}u;
+inline constexpr std::uint32_t kBrKTdmG0        = {BR_K_TDM_G0}u;
+inline constexpr std::uint32_t kBrKTdmG1        = {BR_K_TDM_G1}u;
+inline constexpr std::uint32_t kBrVTdmG0        = {BR_V_TDM_G0}u;
+inline constexpr std::uint32_t kBrVTdmG1        = {BR_V_TDM_G1}u;
+inline constexpr std::uint32_t kBrKStepLo       = {BR_K_STEP_LO}u;
+inline constexpr std::uint32_t kBrKStepHi       = {BR_K_STEP_HI}u;
+inline constexpr std::uint32_t kBrVStepLo       = {BR_V_STEP_LO}u;
+inline constexpr std::uint32_t kBrVStepHi       = {BR_V_STEP_HI}u;
+inline constexpr std::uint32_t kBrKStart        = {BR_K_START}u;
+inline constexpr std::uint32_t kBrNumTiles      = {BR_NUM_TILES}u;
+inline constexpr std::uint32_t kBrNumLeft       = {BR_NUM_LEFT}u;
+inline constexpr std::uint32_t kBrNumSteady     = {BR_NUM_STEADY}u;
+inline constexpr std::uint32_t kBrSeqlenK       = {BR_SEQLEN_K}u;
+inline constexpr std::uint32_t kBrQOrigin       = {BR_Q_ORIGIN}u;
+inline constexpr std::uint32_t kBrLeftMaskOff   = {BR_LEFT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrRightMaskOff  = {BR_RIGHT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrScaleLog2e    = {BR_SCALE_LOG2E}u;
+inline constexpr std::uint32_t kBrSmemBase      = {BR_SMEM_BASE}u;
+inline constexpr std::uint32_t kBrCsyncMask     = {BR_CSYNC_MASK}u;
+inline constexpr std::uint32_t kBrFlushScratch  = {BR_FLUSH_SCRATCH}u;
+inline constexpr std::uint32_t kBridgeOTdm      = {BR_O_TDM_G0}u;
 inline constexpr std::uint32_t kBridgeMlOut     = {BR_ML_OUT}u;
 inline constexpr std::uint32_t kBridgeMlLOffset = {BR_ML_L0_OFF}u;
 
@@ -3238,7 +3880,9 @@ def generate_header(
     check: bool = False,
     quiet: bool = False,
 ) -> int:
-    header = render_header(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp, quiet=quiet)
+    header = render_header(
+        ds_mode=ds_mode, allow_cross_exp=allow_cross_exp, quiet=quiet
+    )
     if check:
         if not out_path.exists() or out_path.read_text() != header:
             print(
@@ -3261,7 +3905,9 @@ if __name__ == "__main__":
         "-o",
         "--output",
         default=str(
-            Path(__file__).with_name("block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp")
+            Path(__file__).with_name(
+                "block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp"
+            )
         ),
     )
     ap.add_argument("--ds-mode", choices=["1ds8", "2ds4", "4ds2"], default="4ds2")
