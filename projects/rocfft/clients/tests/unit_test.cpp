@@ -1550,6 +1550,87 @@ TEST(rocfft_UnitTest, DISABLED_plan_capacity_1m)
 
 #endif
 
+TEST(rocfft_UnitTest, set_data_layout_mismatched_strides_size)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        rocfft_plan_description desc = nullptr;
+        ASSERT_EQ(rocfft_plan_description_create(&desc), rocfft_status_success);
+        LocalCleanup desc_cleanup([&desc]() { rocfft_plan_description_destroy(desc); });
+
+        const size_t stride = 2;
+
+        // Non-null strides with size 0 must be rejected (not silently ignored)
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          &stride,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_invalid_strides);
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          &stride,
+                                                          0),
+                  rocfft_status_invalid_strides);
+
+        // Null strides with non-zero size must also be rejected
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          1,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_invalid_strides);
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          1,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_invalid_strides);
+
+        // Unset strides (nullptr with size 0) remain valid
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_success);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 // Test calling rocfft_destroy after any library singletons are torn down
 TEST(rocfft_DeathTest, plan_destroyed_at_exit)
 {

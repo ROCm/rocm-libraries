@@ -47,6 +47,9 @@ Documentation for rocFFT is available at
   `rocfft_status_invalid_arg_value`.
 * Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
   and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
+* Fixed `rocfft_plan_description_set_data_layout` accepting mismatched stride pointer and size
+  arguments (such as non-null strides with size 0) and silently dropping user strides; it now
+  returns `rocfft_status_invalid_strides`.
 
 ### Known issues
 
