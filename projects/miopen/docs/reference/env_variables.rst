@@ -728,6 +728,11 @@ following table. For more information, see :doc:`Logging and debugging <../how-t
       - | 0: Disable
         | 1: Enable
 
+    * - | ``MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_HIP_FMA_WRW_3D``
+        | Controls ConvHipImplicitGemmFmaWrW3d solution.
+      - | 0: Disable
+        | 1: Enable
+
     * - | ``MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_HIP_WRW_V4R1``
         | Controls ConvHipImplicitGemmV4R1WrW solution.
       - | 0: Disable
