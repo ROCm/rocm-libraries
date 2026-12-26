@@ -16,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleBwdPlan.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdPlan.hpp>
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -338,4 +339,90 @@ TEST(TestResampleBwdPlanBuilder, BuildNodePlan)
                                       reductionBuilder.GetSize());
     EXPECT_THROW(planBuilder.buildNodePlan(reductionGraph, reductionGraph.getNode(0)),
                  std::runtime_error);
+}
+
+namespace
+{
+
+// A max-pool backward graph whose window covers the whole h x w input: dy and the index hold one
+// value, dx is h x w. Stride 1, no padding.
+flatbuffers::FlatBufferBuilder wholeImageBwdGraph(int64_t h, int64_t w, DataType indexType)
+{
+    const auto source = createValidResampleBwdGraph(true);
+    const std::unique_ptr<GraphT> graph(GetGraph(source.GetBufferPointer())->UnPack());
+    for(const auto& tensor : graph->tensors)
+    {
+        const bool isDx = tensor->uid == 2;
+        tensor->dims = isDx ? std::vector<int64_t>{1, 1, h, w} : std::vector<int64_t>{1, 1, 1, 1};
+        tensor->strides
+            = isDx ? std::vector<int64_t>{h * w, h * w, w, 1} : std::vector<int64_t>{1, 1, 1, 1};
+        if(tensor->uid == 3)
+        {
+            tensor->data_type = indexType;
+        }
+    }
+    auto* attributes = graph->nodes.at(0)->attributes.AsResampleBwdAttributes();
+    attributes->window = {h, w};
+    attributes->stride = {1, 1};
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graph.get()));
+    return builder;
+}
+
+} // namespace
+
+// MIOpen's 1-byte index is unsigned and travels as DataType::INT8. A position above 127 must
+// survive forward then backward: read as int8_t it would turn negative and route no gradient.
+TEST(TestResampleIndexRoundTrip, Int8IndexAbove127RoutesTheGradientToTheMaxPosition)
+{
+    constexpr int64_t H = 15;
+    constexpr int64_t W = 17; // 255 positions: the most a byte index holds
+    constexpr int64_t MAX_POSITION = 200;
+
+    const auto fwdBuilder
+        = createResampleFwdGraph(ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                              {1, 1, H, W},
+                                                              {H, W},
+                                                              {1, 1},
+                                                              {0, 0},
+                                                              DataType::FLOAT,
+                                                              DataType::INT8));
+    const GraphWrapper fwdGraph(fwdBuilder.GetBufferPointer(), fwdBuilder.GetSize());
+    const ResampleFwdPlanBuilder fwdPlanBuilder;
+    ASSERT_TRUE(fwdPlanBuilder.isApplicable(fwdGraph.getNode(0), fwdGraph.getTensorMap()));
+    const auto fwdPlan = fwdPlanBuilder.buildNodePlan(fwdGraph, fwdGraph.getNode(0));
+
+    Tensor<float> x({1, 1, H, W});
+    Tensor<float> y({1, 1, 1, 1});
+    Tensor<uint8_t> index({1, 1, 1, 1});
+    for(size_t i = 0; i < x.elementCount(); ++i)
+    {
+        x.memory().hostData()[i] = 0.0f;
+    }
+    x.memory().hostData()[MAX_POSITION] = 1.0f;
+    x.memory().markHostModified();
+
+    fwdPlan->execute({{ResampleFwdGraphSpec::X_UID, x.memory().hostData()},
+                      {ResampleFwdGraphSpec::Y_UID, y.memory().hostData()},
+                      {ResampleFwdGraphSpec::INDEX_UID, index.memory().hostData()}});
+    EXPECT_EQ(index.memory().hostData()[0], MAX_POSITION);
+
+    const auto bwdBuilder = wholeImageBwdGraph(H, W, DataType::INT8);
+    const GraphWrapper bwdGraph(bwdBuilder.GetBufferPointer(), bwdBuilder.GetSize());
+    const ResampleBwdPlanBuilder bwdPlanBuilder;
+    ASSERT_TRUE(bwdPlanBuilder.isApplicable(bwdGraph.getNode(0), bwdGraph.getTensorMap()));
+    const auto bwdPlan = bwdPlanBuilder.buildNodePlan(bwdGraph, bwdGraph.getNode(0));
+
+    Tensor<float> dy({1, 1, 1, 1});
+    Tensor<float> dx({1, 1, H, W});
+    dy.memory().hostData()[0] = 5.0f;
+    dy.memory().markHostModified();
+
+    bwdPlan->execute(
+        {{1, dy.memory().hostData()}, {2, dx.memory().hostData()}, {3, index.memory().hostData()}});
+
+    for(int64_t i = 0; i < H * W; ++i)
+    {
+        EXPECT_EQ(dx.memory().hostData()[i], i == MAX_POSITION ? 5.0f : 0.0f) << "position " << i;
+    }
 }

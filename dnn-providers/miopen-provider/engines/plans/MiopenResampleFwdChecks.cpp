@@ -169,8 +169,9 @@ miopenPoolingMode_t toMiopenPoolingMode(ResampleMode mode)
 
 PoolingIndexType toMiopenIndexType(DataType dataType)
 {
-    // hipDNN's index is signed, MIOpen's unsigned; the range check in resolve() keeps every
-    // index MIOpen can write representable in the signed type.
+    // MIOpen's index is unsigned; hipDNN carries its 1-byte form as INT8 (the bits are the same,
+    // and the other providers read the byte as uint8_t). The range check in resolve() keeps every
+    // index MIOpen can write representable in a byte.
     switch(dataType)
     {
     case DataType::INT8:
@@ -482,14 +483,15 @@ ResampleFwdConfig resolve(const IGraph& opGraph)
 
         // Image-mode indices are flattened spatial offsets into X, from 0 to the X spatial size
         // minus one. X's element count is already known to fit in INT32, so only an INT8 index
-        // can overflow.
+        // can overflow. The INT8 index is MIOpen's unsigned byte: 0..254 are positions and 255 is
+        // kept for "no element", so X may hold at most 255 spatial positions.
         int64_t spatialSize = 1;
         for(size_t i = 2; i < rank; ++i)
         {
             spatialSize *= x.dims[i];
         }
         if(index.attr->data_type() == DataType::INT8
-           && spatialSize - 1 > std::numeric_limits<int8_t>::max())
+           && spatialSize > std::numeric_limits<uint8_t>::max())
         {
             decline("X spatial size " + std::to_string(spatialSize)
                     + " exceeds the range of an INT8 index");

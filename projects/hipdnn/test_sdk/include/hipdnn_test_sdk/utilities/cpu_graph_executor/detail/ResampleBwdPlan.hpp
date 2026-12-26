@@ -60,8 +60,8 @@ struct ResampleBwdParams
 };
 
 // The tensor data types are read at run time: dy is loaded into a compute-type copy, the gradient
-// runs on it, and dx is stored back in its own type. The index tensor, when present, is INT32
-// and is read directly.
+// runs on it, and dx is stored back in its own type. The index tensor, when present, is INT32 or
+// MIOpen's unsigned byte (carried as INT8, see visitResampleIndexType) and is read directly.
 class ResampleBwdPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -85,22 +85,32 @@ public:
             auto dx = ComputeTypeTensor<ComputeType>::output(_params.dxTensor,
                                                              variantPack.at(_params.dxTensor.uid));
 
-            std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowIndexTensor;
-            if(_params.indexTensor.has_value())
-            {
-                shallowIndexTensor = createShallowTensor<int32_t>(
-                    *_params.indexTensor, variantPack.at(_params.indexTensor->uid));
-            }
+            visitResampleIndexType(
+                _params.indexTensor.has_value()
+                    ? _params.indexTensor->data_type
+                    : hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                [&](auto indexTag) {
+                    using IndexType = decltype(indexTag);
 
-            utilities::CpuFpReferenceResampleBwd::
-                backward<ComputeType, ComputeType, ComputeType, int32_t>(dy.tensor(),
-                                                                         dx.tensor(),
-                                                                         _params.prePadding,
-                                                                         _params.stride,
-                                                                         _params.window,
-                                                                         _params.mode,
-                                                                         _params.paddingMode,
-                                                                         shallowIndexTensor.get());
+                    std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<IndexType>>
+                        shallowIndexTensor;
+                    if(_params.indexTensor.has_value())
+                    {
+                        shallowIndexTensor = createShallowTensor<IndexType>(
+                            *_params.indexTensor, variantPack.at(_params.indexTensor->uid));
+                    }
+
+                    utilities::CpuFpReferenceResampleBwd::
+                        backward<ComputeType, ComputeType, ComputeType, IndexType>(
+                            dy.tensor(),
+                            dx.tensor(),
+                            _params.prePadding,
+                            _params.stride,
+                            _params.window,
+                            _params.mode,
+                            _params.paddingMode,
+                            shallowIndexTensor.get());
+                });
 
             dx.store(_params.dxTensor, variantPack.at(_params.dxTensor.uid));
         });
@@ -147,8 +157,14 @@ public:
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->index_tensor_uid().value());
         }
 
-        if(!utilities::reference_rules::acceptsResampleBwd(
-               utilities::reference_rules::resampleBwdDataTypes(node, tensorMap)))
+        // The shared rule is INT32-only because the GPU reference reads the index as INT32. This
+        // plan also reads MIOpen's unsigned byte (INT8), so it asks the rule as the INT32 role.
+        auto types = utilities::reference_rules::resampleBwdDataTypes(node, tensorMap);
+        if(types.index == hipdnn_flatbuffers_sdk::data_objects::DataType::INT8)
+        {
+            types.index = hipdnn_flatbuffers_sdk::data_objects::DataType::INT32;
+        }
+        if(!utilities::reference_rules::acceptsResampleBwd(types))
         {
             return false;
         }

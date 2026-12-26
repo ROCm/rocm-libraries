@@ -347,3 +347,23 @@ TEST(TestResampleBwdKernel, BuildRejectsUnsupportedIndexDataType)
 
     EXPECT_THROW(buildOptions(params), hipdnn_plugin_sdk::HipdnnPluginException);
 }
+
+// MIOpen's 1-byte index is unsigned and reaches the provider as DataType::INT8. The kernel's
+// "no element" value is static_cast<IndexType>(-1), which is 255 only for an unsigned type.
+TEST(TestResampleBwdKernel, BuildMapsAnInt8IndexToUnsignedByte)
+{
+    auto [fbb, params] = createParamsFromCustomGraph(
+        createCustomResampleBwdGraph({1, 1, 2, 2},
+                                     {4, 4, 2, 1},
+                                     {1, 1, 4, 4},
+                                     {16, 16, 4, 1},
+                                     {0, 0},
+                                     {0, 0},
+                                     {2, 2},
+                                     {2, 2},
+                                     hipdnn_flatbuffers_sdk::data_objects::DataType::INT8));
+
+    const auto options = buildOptions(params);
+
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RESAMPLE_INDEX_TYPE=uint8_t"));
+}
