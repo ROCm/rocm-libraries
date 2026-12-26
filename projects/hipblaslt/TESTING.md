@@ -347,8 +347,13 @@ grouped case can reach the support check even when the catalog has no grouped ca
 The API tests cover mode validation, descriptor inheritance, preference precedence,
 and mode propagation before both initialization overloads reject an unknown index.
 On gfx950, `ClientSchedulingHybrid` requires a supported BF16 Hybrid kernel and checks
-the packed scheduling-mode bit after successful calls to both overloads. Their `smoke_`
-names include them in the quick shared CI lane.
+the packed scheduling-mode bit after successful initialization with both overloads. On devices
+whose XCD count does not match the compiled work-stealing queue count, it checks that support,
+initialization and direct launch reject incompatible requests, and that heuristic backfill can still
+find a supported algorithm. It also checks `AUTO` with a CU budget that selects work stealing.
+On Linux shared builds with symbol interposition, the four-XCD test exercises this rejection in a
+fresh process even on an eight-XCD device. Other builds report a skip if they cannot supply that
+topology. These checks do not launch a kernel. The `smoke_` names include them in the quick shared CI lane.
 
 Each YAML case validates against a CPU reference computation with tolerance checks, so a failure means a
 real numerical disagreement rather than a crash only.

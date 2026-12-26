@@ -24,6 +24,7 @@
  *
  *******************************************************************************/
 #include "../../../library/src/amd_detail/rocblaslt/src/include/gemm_scheduling_for_test.hpp"
+#include "../../../library/src/amd_detail/rocblaslt/src/include/solution_lookup_miss_for_test.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt/hipblaslt-ext.hpp"
 #include "hipblaslt_arguments.hpp"
@@ -37,6 +38,8 @@
 #include "testing_matmul_batch_offset.hpp"
 #include "utility.hpp"
 #include <Tensile/Debug.hpp>
+#include <Tensile/StreamK.hpp>
+#include <Tensile/hip/HipHardware.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -2152,14 +2155,101 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(SingleAndGrouped, ClientScheduling, ::testing::Bool());
 
-    TEST(ClientSchedulingHybrid, smoke_InitializePacksRequestedMode)
+    void checkHybridHeuristicBackfill(hipblasLtHandle_t       handle,
+                                      hipblasLtMatmulDesc_t   desc,
+                                      hipblasLtMatrixLayout_t a,
+                                      hipblasLtMatrixLayout_t b,
+                                      hipblasLtMatrixLayout_t cd,
+                                      uint64_t                workspaceBytes,
+                                      int                     requested)
     {
-        int device = 0;
-        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
-        hipDeviceProp_t properties{};
-        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
-        if(std::string(properties.gcnArchName).find("gfx950") != 0)
-            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        const auto destroy = std::unique_ptr<std::remove_pointer_t<hipblasLtMatmulPreference_t>,
+                                             decltype(&hipblasLtMatmulPreferenceDestroy)>(
+            pref, hipblasLtMatmulPreferenceDestroy);
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspaceBytes,
+                                                        sizeof(workspaceBytes)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        // Force only the ranked lookup to miss. The real size-independent
+        // catalog and the production top-up path still handle every result.
+        struct RankedMiss
+        {
+            RankedMiss()
+            {
+                rocblaslt_testing_set_solution_lookup_miss_for_test(
+                    rocblaslt_testing_solution_lookup_miss_ranked);
+            }
+            ~RankedMiss()
+            {
+                rocblaslt_testing_set_solution_lookup_miss_for_test(
+                    rocblaslt_testing_solution_lookup_miss_none);
+            }
+        } rankedMiss;
+        const float alpha = 1, beta = 0;
+        for(const int32_t mode :
+            {HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF, HIPBLASLT_STREAMK_TILE_SCHEDULING_ON})
+        {
+            SCOPED_TRACE(mode);
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(
+                    desc, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT, &mode, sizeof(mode)),
+                HIPBLAS_STATUS_SUCCESS);
+            std::vector<hipblasLtMatmulHeuristicResult_t> results(requested);
+            int                                           count = 0;
+            ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, a, b, cd, cd, pref, requested, results.data(), &count),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_GT(count, 0) << "backfill must still return a supported algorithm";
+            ASSERT_LT(count, requested) << "check the entire size-independent result list";
+            bool        foundHybrid = false;
+            bool        foundStatic = false;
+            std::string firstUnexpected;
+            for(int i = 0; i < count; ++i)
+            {
+                auto&      algo = results[i].algo;
+                const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, algo);
+                const bool hybrid = name.find("_WAH_") != std::string::npos;
+                foundHybrid |= hybrid;
+                if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON)
+                {
+                    size_t workspace = 0;
+                    const bool supported
+                        = hipblaslt_ext::matmulIsAlgoSupported(
+                              handle, desc, &alpha, a, b, &beta, cd, cd, algo, workspace)
+                          == HIPBLAS_STATUS_SUCCESS;
+                    if(firstUnexpected.empty()
+                       && (hybrid || name.find("_WADWQ_") != std::string::npos || !supported))
+                        firstUnexpected = name;
+                    foundStatic |= supported && name.find("_WASG_") != std::string::npos;
+                }
+            }
+            if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF)
+                EXPECT_TRUE(foundHybrid) << "backfill must see a Hybrid candidate in static mode";
+            else
+            {
+                EXPECT_TRUE(foundStatic)
+                    << "backfill must keep a supported static StreamK candidate";
+                EXPECT_TRUE(firstUnexpected.empty())
+                    << "backfill returned an unsupported candidate: " << firstUnexpected;
+            }
+        }
+    }
+
+    void checkHybridScheduling(hipDeviceProp_t const& properties,
+                               int                    device,
+                               bool                   mockMismatch,
+                               bool                   autoMode = false)
+    {
+        const auto hardware = TensileLite::hip::GetDevice(properties, device);
+        ASSERT_NE(hardware, nullptr);
+        const bool queueUnsupported = TensileLite::StreamK::Dynamic::queueUnsupported(*hardware);
+        ::testing::Test::RecordProperty("work_stealing_available", !queueUnsupported);
+        if(mockMismatch)
+            ASSERT_TRUE(queueUnsupported);
 
         // Reload after the environment guards restore their saved values.
         struct ReloadDebugOnExit
@@ -2183,22 +2273,26 @@ namespace
                                  HIP_R_16BF,
                                  HIP_R_16BF,
                                  HIPBLAS_COMPUTE_32F);
-        // TN 32x128x256 admits the shipped BF16 Hybrid kernels with a small workspace.
-        device_vector<uint16_t> storage(32 * 256 + 128 * 256 + 2 * 32 * 128);
+        // The small TN problem admits the shipped Hybrid kernels. The AUTO
+        // problem has at least 400 tiles for macrotiles up to 256x256.
+        const int64_t           m = autoMode ? 5120 : 32;
+        const int64_t           n = autoMode ? 5120 : 128;
+        constexpr int64_t       k = 256;
+        device_vector<uint16_t> storage(m * k + n * k + 2 * m * n);
         ASSERT_EQ(storage.memcheck(), hipSuccess);
         auto*                     data  = static_cast<uint16_t*>(storage);
         float                     alpha = 1, beta = 0;
         hipblaslt_ext::GemmInputs inputs;
         inputs.setA(data);
-        inputs.setB(data + 32 * 256);
-        inputs.setC(data + 32 * 256 + 128 * 256);
-        inputs.setD(data + 32 * 256 + 128 * 256 + 32 * 128);
+        inputs.setB(data + m * k);
+        inputs.setC(data + m * k + n * k);
+        inputs.setD(data + m * k + n * k + m * n);
         inputs.setAlpha(&alpha);
         inputs.setBeta(&beta);
         hipblaslt_ext::GemmEpilogue epilogue;
         epilogue.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
         epilogue.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
-        ASSERT_EQ(gemm.setProblem(32, 128, 256, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(gemm.setProblem(m, n, k, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
         constexpr size_t workspaceBytes = 32 * 1024 * 1024;
         gemm.setMaxWorkspaceBytes(workspaceBytes);
         std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
@@ -2217,9 +2311,13 @@ namespace
             const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, result.algo);
             if(name.find("_TPSSK_") == std::string::npos || name.find("_WAH_") == std::string::npos)
                 return false;
+            // Use a runnable static candidate even when the work-stealing path
+            // is unavailable. Check the ON rejection below, outside selection.
             for(auto mode :
-                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+                {HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF, HIPBLASLT_STREAMK_TILE_SCHEDULING_ON})
             {
+                if(queueUnsupported && mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON)
+                    continue;
                 gemm.setStreamKTileSchedulingMode(mode);
                 size_t required = 0;
                 if(gemm.isAlgoSupported(result.algo, required) != HIPBLAS_STATUS_SUCCESS
@@ -2228,37 +2326,147 @@ namespace
             }
             return true;
         });
-        ASSERT_NE(candidate, algorithms.end()) << "no BF16 Hybrid kernel supports both modes";
-        RecordProperty("kernel_name",
-                       hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
+        ASSERT_NE(candidate, algorithms.end()) << "no runnable BF16 Hybrid kernel";
+        ::testing::Test::RecordProperty(
+            "kernel_name", hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         device_vector<unsigned char> workspace(workspaceBytes);
         ASSERT_EQ(workspace.memcheck(), hipSuccess);
+        if(queueUnsupported && !autoMode)
+        {
+            hipblaslt_local_matmul_descr desc{
+                HIPBLAS_OP_T, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F};
+            hipblaslt_local_matrix_layout a{256, 32, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout b{256, 128, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout cd{32, 128, 32, HIP_R_16BF};
+            const int32_t                 mode = HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(
+                    desc, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT, &mode, sizeof(mode)),
+                HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      data,
+                                      a,
+                                      data + 32 * 256,
+                                      b,
+                                      &beta,
+                                      data + 32 * 256 + 128 * 256,
+                                      cd,
+                                      data + 32 * 256 + 128 * 256 + 32 * 128,
+                                      cd,
+                                      &candidate->algo,
+                                      workspace,
+                                      workspaceBytes,
+                                      nullptr),
+                      HIPBLAS_STATUS_INVALID_VALUE);
+            // The skinny launch fixture can have only Hybrid solutions in
+            // backfill. Use a square problem to cover static candidates too.
+            hipblaslt_local_matrix_layout abBackfill{256, 1024, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout cdBackfill{1024, 1024, 1024, HIP_R_16BF};
+            checkHybridHeuristicBackfill(handle,
+                                         desc,
+                                         abBackfill,
+                                         abBackfill,
+                                         cdBackfill,
+                                         workspaceBytes,
+                                         static_cast<int>(algorithms.size()) + 1);
+        }
+        if(autoMode)
+        {
+            // A CU budget makes AUTO use the work-stealing heuristic without
+            // relying on other jobs contending for the GPU.
+            ASSERT_EQ(hipblasLtSetSmCountTarget(handle, 16), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(gemm.setProblem(m, n, k, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+        }
+        const auto modes = autoMode ? std::vector{HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO}
+                                    : std::vector{HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
+                                                  HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF};
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
             SCOPED_TRACE(tuned ? "tuned initialize" : "initialize");
-            for(auto mode :
-                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+            for(auto mode : modes)
             {
                 SCOPED_TRACE(mode);
                 gemm.setStreamKTileSchedulingMode(mode);
+                const bool dynamic = mode != HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF;
+                const bool reject  = queueUnsupported && dynamic;
+                const auto expected
+                    = reject ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS;
+                size_t required = 0;
+                EXPECT_EQ(tuned ? gemm.isAlgoSupported(candidate->algo, tuning, required)
+                                : gemm.isAlgoSupported(candidate->algo, required),
+                          expected);
                 ASSERT_EQ(tuned ? gemm.initialize(candidate->algo, tuning, workspace, false)
                                 : gemm.initialize(candidate->algo, workspace, false),
-                          HIPBLAS_STATUS_SUCCESS);
+                          expected);
+                if(reject)
+                    continue;
+
                 uint32_t   packed = 0;
-                const auto name   = mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON
-                                        ? "SKTiles|ModeBit"
-                                        : "MagicShiftItersPerTile";
+                const auto name   = dynamic ? "SKTiles|ModeBit" : "MagicShiftItersPerTile";
                 ASSERT_TRUE(
                     hipblaslt_gemm_argument_for_test(GemmDataAccess::data(gemm), name, &packed));
                 // Hybrid kernels read bit 30 of their third scheduling word to choose the queue.
-                EXPECT_EQ((packed >> 30) & 1u,
-                          mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON ? 1u : 0u);
+                EXPECT_EQ((packed >> 30) & 1u, dynamic ? 1u : 0u);
             }
         }
     }
 
+    TEST(ClientSchedulingHybrid, smoke_InitializePacksRequestedMode)
+    {
+        int             device = 0;
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        if(std::string(properties.gcnArchName).find("gfx950") != 0)
+            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+        checkHybridScheduling(properties, device, false);
+        if(!HasFatalFailure())
+            checkHybridScheduling(properties, device, false, true);
+    }
+
+    TEST(ClientSchedulingHybrid, smoke_RejectsWorkStealingWithFourXcds)
+    {
+        int             device = 0;
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        if(std::string(properties.gcnArchName).find("gfx950") != 0)
+            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+
+        constexpr char mockFourXcds[] = "HIPBLASLT_TEST_MOCK_FOUR_XCDS";
+        {
+            test_env::ScopedEnv xcdOverride(mockFourXcds, "1");
+            int                 xcds = 0;
+            // Probe the executable's HIP lookup, not the library's. If the
+            // override is available but the library misses it, the child fails.
+            if(hipDeviceGetAttribute(&xcds, hipDeviceAttributeNumberOfXccs, device) != hipSuccess
+               || xcds != 4)
+                GTEST_SKIP() << "this build cannot report four XCDs to hipBLASLt";
+        }
+
+        // Start a fresh process so the mocked topology does not affect a cached
+        // device or any other test. The regression never launches a kernel.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ASSERT_EXIT(
+            {
+                test_env::ScopedEnv xcdOverride(mockFourXcds, "1");
+                checkHybridScheduling(properties, device, true);
+                if(!HasFatalFailure())
+                    checkHybridScheduling(properties, device, true, true);
+                const auto* result
+                    = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+                for(int i = 0; i < result->total_part_count(); ++i)
+                    if(result->GetTestPartResult(i).failed())
+                        hipblaslt_cerr << result->GetTestPartResult(i).message() << std::endl;
+                std::_Exit(result->Failed() ? EXIT_FAILURE : EXIT_SUCCESS);
+            },
+            ::testing::ExitedWithCode(EXIT_SUCCESS),
+            "");
+    }
     using BenchCase = std::tuple<bool, bool, int, hipblasLtStreamKTileSchedulingMode_t>;
     class BenchScheduling : public ::testing::TestWithParam<BenchCase>
     {
