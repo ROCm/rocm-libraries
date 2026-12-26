@@ -383,15 +383,15 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             endforeach()
         endfunction()
 
-        # All 80 masked (mc/mg) M128 scheduled kernels across D64 (128x128 npad/pssk mc, 128x64
-        # npad/pssk mc/mg, o3), D128 (128x128 mc/mg, o1), and D192 (128x128 mc o1, 128x96 mc o2,
-        # 128x64 mc/mg o2) plus all 16 masked (mc) and unmasked (nmask) D128 M256xN128 (256x128
-        # r8x1x1, o1) scheduled kernels, x BF16/FP16 x LSE off/on, plus the generated API
-        # (97 blobs total).
+        # All 112 masked (mc/mg) M128 scheduled kernels across D64 (128x128 npad/pssk mc, 128x64
+        # npad/pssk mc/mg, o3), D128 (128x128 mc/mg o1 + BF16/FP16 128x128 o2/o2_hc4 mc +
+        # BF16/FP16 128x256 o1/o1_hc4 mc), and D192 (128x128 mc o1, 128x96 mc o2, 128x64 mc/mg o2)
+        # plus all 16 unmasked (nmask) D128 M128xN256 (o1/o1_hc4) scheduled kernels, x BF16/FP16
+        # x LSE off/on, plus the generated API (129 blobs total).
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_fwd
-            "generic M128/M256" "64,128,192"
-            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_mc_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b256x128x32x128x32x128_r8x1x1_r8x1x1_w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
-            97)
+            "generic M128" "64,128,192"
+            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_asm_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x256x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1*_qr_tdm_asm_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
+            129)
         # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
         # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
         # qr_tdm mc fallback x BF16/FP16 x LSE off/on (4 kernels) and the generated API.
@@ -404,17 +404,29 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     set(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
     set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS)
     set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS)
+    set(FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS)
     list(LENGTH FMHA_QR_TDM_SCHED_GPU_TARGETS _num_sched_gpu_targets)
     set(_prod_sched_kernel_count 1)
     set(_prod_sched_d128_512_count 0)
+    set(_prod_sched_m128n256_asm_count 0)
+    set(_prod_sched_m128n128_asm_count 0)
     if(DEFINED production_fwd_blobs)
         set(_prod_sched_blobs ${production_fwd_blobs})
-        list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_sched_.*_gfx125\\.cpp$")
+        list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_(sched|asm)_.*_gfx125\\.cpp$")
         list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
         set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
-            "_d128_.*_b(256|128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
+            "_d128_.*_b(128|64)x128x32x128x32x128_.*_o1_qr_tdm_sched_")
         list(LENGTH _prod_sched_d128_512_blobs _prod_sched_d128_512_count)
+        set(_prod_sched_m128n256_asm_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_m128n256_asm_blobs INCLUDE REGEX
+            "_d128_.*_b128x256x32x128x32x128_.*_o1(_hc4)?_qr_tdm_asm_")
+        list(LENGTH _prod_sched_m128n256_asm_blobs _prod_sched_m128n256_asm_count)
+        set(_prod_sched_m128n128_asm_blobs ${_prod_sched_blobs})
+        list(FILTER _prod_sched_m128n128_asm_blobs INCLUDE REGEX
+            "_d128_.*_b128x128x32x128x32x128_.*_o2(_hc4)?_qr_tdm_asm_")
+        list(LENGTH _prod_sched_m128n128_asm_blobs _prod_sched_m128n128_asm_count)
     endif()
     foreach(dtype IN ITEMS bf16 fp16)
         set(window_target test_ck_tile_fmha_qr_tdm_bhsd_window_${dtype})
@@ -430,6 +442,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${window_target})
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 2)
             list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 2)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+            list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
         endif()
         if(TARGET ${FMHA_FWD_INSTANCES})
             if(production_fwd_blobs MATCHES "_${dtype}_" AND _prod_sched_kernel_count GREATER 0)
@@ -447,6 +461,10 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS ${_prod_sched_kernel_count})
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS
                         ${_prod_sched_d128_512_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS
+                        ${_prod_sched_m128n256_asm_count})
+                    list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS
+                        ${_prod_sched_m128n128_asm_count})
                 endif()
             endif()
 
@@ -464,11 +482,15 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     set_tests_properties(${target} PROPERTIES TIMEOUT 300)
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_TARGETS ${target})
                     if(suite STREQUAL "generic")
-                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 96)
-                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 32)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 128)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 16)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 32)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 16)
                     else()
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS 28)
                         list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 8)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+                        list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
                     endif()
                 endif()
             endforeach()
@@ -548,6 +570,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 else()
                     list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS 0)
                 endif()
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS 0)
+                list(APPEND FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS 0)
             endif()
         endforeach()
     endforeach()
@@ -574,14 +598,21 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         if(NOT CK_LLVM_READELF)
             find_program(CK_LLVM_READELF llvm-readelf REQUIRED)
         endif()
-        foreach(_sched_target _sched_min_per_arch _sched_min_d128_512_per_arch IN ZIP_LISTS
+        foreach(_sched_target _sched_min_per_arch _sched_min_d128_512_per_arch
+                _sched_min_m128n256_asm_per_arch _sched_min_m128n128_asm_per_arch IN ZIP_LISTS
                 FMHA_QR_TDM_SCHED_RESOURCE_TARGETS
                 FMHA_QR_TDM_SCHED_RESOURCE_MIN_KERNELS
-                FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS)
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_D128_512_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N256_ASM_KERNELS
+                FMHA_QR_TDM_SCHED_RESOURCE_MIN_M128N128_ASM_KERNELS)
             math(EXPR _sched_expected_min
                  "${_sched_min_per_arch} * ${_num_sched_gpu_targets}")
             math(EXPR _sched_expected_min_d128_512
                  "${_sched_min_d128_512_per_arch} * ${_num_sched_gpu_targets}")
+            math(EXPR _sched_expected_min_m128n256_asm
+                 "${_sched_min_m128n256_asm_per_arch} * ${_num_sched_gpu_targets}")
+            math(EXPR _sched_expected_min_m128n128_asm
+                 "${_sched_min_m128n128_asm_per_arch} * ${_num_sched_gpu_targets}")
             # Enforce zero scratch/spills and occupancy VGPR budgets at link time so selective PR
             # builds (including header-only include/ck_tile/ops/fmha/** changes) fail immediately.
             add_custom_command(TARGET ${_sched_target} POST_BUILD
@@ -591,6 +622,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     -DLLVM_READELF=${CK_LLVM_READELF}
                     -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
                     -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
+                    -DEXPECTED_MIN_M128N256_ASM_KERNELS=${_sched_expected_min_m128n256_asm}
+                    -DEXPECTED_MIN_M128N128_ASM_KERNELS=${_sched_expected_min_m128n128_asm}
                     -DDELETE_ON_FAILURE=ON
                     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_postbuild_resources
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake
@@ -609,6 +642,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                     -DLLVM_READELF=${CK_LLVM_READELF}
                     -DEXPECTED_MIN_KERNELS=${_sched_expected_min}
                     -DEXPECTED_MIN_D128_512_KERNELS=${_sched_expected_min_d128_512}
+                    -DEXPECTED_MIN_M128N256_ASM_KERNELS=${_sched_expected_min_m128n256_asm}
+                    -DEXPECTED_MIN_M128N128_ASM_KERNELS=${_sched_expected_min_m128n128_asm}
                     -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_sched_target}_resources
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake)
             set_tests_properties(${_sched_check} PROPERTIES
