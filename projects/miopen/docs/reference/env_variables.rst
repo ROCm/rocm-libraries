@@ -799,6 +799,14 @@ following table. For more information, see :doc:`Logging and debugging <../how-t
       - | 0: Disable
         | 1: Enable
 
+    * - | ``MIOPEN_DEBUG_CK_LAZY_LOAD``
+        | Controls when the Composable Kernel convolution library
+          (``libMIOpenCKGroupedConv_<arch>.so``) is loaded. By default it is loaded when a handle
+          is created. When enabled, it is loaded on the first Composable Kernel solver query
+          instead, so processes that run no Composable Kernel convolution do not load it.
+      - | 0: Disable (default)
+        | 1: Enable
+
     * - | ``MIOPEN_DEBUG_CK_PROBLEM_CACHE``
         | Controls the per-problem caches of the Composable Kernel grouped solvers: whether a
           kernel supports a 2D backward-data or backward-weights problem, the untuned
