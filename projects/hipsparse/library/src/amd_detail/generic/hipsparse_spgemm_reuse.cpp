@@ -29,6 +29,7 @@
 #include <rocsparse/rocsparse.h>
 
 #include "../utility.h"
+#include "hipsparse_spgemm_axpby_scalars.hpp"
 
 struct hipsparseSpGEMMDescr
 {
@@ -639,57 +640,9 @@ hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle
                          &bufferSize,
                          static_cast<char*>(spgemmDescr->externalBuffer4) + byteOffset4));
 
-    // Get pointer mode
-    hipsparsePointerMode_t pointer_mode;
-    RETURN_IF_HIPSPARSE_ERROR(hipsparseGetPointerMode(handle, &pointer_mode));
-
-    hipStream_t stream;
-    RETURN_IF_HIPSPARSE_ERROR(hipsparseGetStream(handle, &stream));
-
-    float            host_sone = 1.0f;
-    double           host_done = 1.0f;
-    hipComplex       host_cone = make_hipComplex(1.0f, 0.0f);
-    hipDoubleComplex host_zone = make_hipDoubleComplex(1.0, 0.0);
-
-    void* one = nullptr;
-    if(pointer_mode == HIPSPARSE_POINTER_MODE_HOST)
-    {
-        if(computeType == HIP_R_32F)
-            one = &host_sone;
-        if(computeType == HIP_R_64F)
-            one = &host_done;
-        if(computeType == HIP_C_32F)
-            one = &host_cone;
-        if(computeType == HIP_C_64F)
-            one = &host_zone;
-    }
-    else
-    {
-        if(computeType == HIP_R_32F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_sone, sizeof(float), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_R_64F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_done, sizeof(double), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_C_32F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_cone, sizeof(hipComplex), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_C_64F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_zone, sizeof(hipDoubleComplex), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-    }
+    hipsparse::spgemm_axpby_scalars_t scalars;
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::prepareSpGEMMAxpbyScalars(handle, computeType, beta, device_one, scalars));
 
     if(csrColIndTypeC == HIPSPARSE_INDEX_32I)
     {
@@ -727,7 +680,7 @@ hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle
 
     // Axpby computes: Y = alpha * X + beta * Y
     // What we want to compute: csrValuesC = 1.0 * csrValuesCFromBuffer5 + beta * csrValuesC
-    RETURN_IF_HIPSPARSE_ERROR(hipsparseAxpby(handle, one, vecX, beta, vecY));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparseAxpby(handle, scalars.one, vecX, scalars.beta, vecY));
 
     RETURN_IF_HIPSPARSE_ERROR(hipsparseDestroySpVec(vecX));
     RETURN_IF_HIPSPARSE_ERROR(hipsparseDestroyDnVec(vecY));

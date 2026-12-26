@@ -289,7 +289,13 @@ hipsparseStatus_t hipsparseSpGEMM_compute(hipsparseHandle_t      handle,
 *  <tr><td>HIP_R_64F
 *  <tr><td>HIP_C_32F
 *  <tr><td>HIP_C_64F
+*  <tr><td>HIP_R_16F
+*  <tr><td>HIP_R_16BF
 *  </table>
+*
+*  HIP_R_16F and HIP_R_16BF are supported on AMD GPUs. In device pointer mode,
+*  \p hipsparseSpGEMM_copy with these types copies \p beta to the host to convert it to
+*  float and synchronizes the stream of the handle, so it can't be captured in a HIP graph.
 *
 *  \p hipsparseSpGEMM_copy supports \ref HIPSPARSE_INDEX_32I and \ref HIPSPARSE_INDEX_64I index precisions
 *  for storing the row pointer and row/column indices arrays of the sparse matrices.
