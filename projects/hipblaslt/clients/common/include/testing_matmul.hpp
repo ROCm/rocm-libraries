@@ -6138,6 +6138,8 @@ void testing_matmul_with_bias(const Arguments& arg,
         // Searched keys that getAlgosFrom* did not resolve, such as a UID whose map
         // entry names a solution with another UID.
         size_t unresolvedKeys = 0;
+        // Candidates that support the problem but not the forced GSU/WGM, or not within the budget.
+        size_t rejectedOnlyByTuning = 0, rejectedForWorkspace = 0;
 
         auto searchForSupportedAlgoViaIndexAPI = [&]() -> hipblasStatus_t {
             constexpr size_t batchSize        = 100;
@@ -6212,10 +6214,16 @@ void testing_matmul_with_bias(const Arguments& arg,
                                      candidates[j].algo, tuningVec[t], tmpWorkspaceSize)
                                  != HIPBLAS_STATUS_SUCCESS)
                               {
+                                  if((tuningVec[t].getSplitK() != 0 || tuningVec[t].getWgm() != 0)
+                                     && gemmObject.isAlgoSupported(candidates[j].algo,
+                                                                   tmpWorkspaceSize)
+                                            == HIPBLAS_STATUS_SUCCESS)
+                                      rejectedOnlyByTuning++;
                                   continue;
                               }
                               if(tmpWorkspaceSize > max_workspace_size)
                               {
+                                  rejectedForWorkspace++;
                                   continue;
                               }
                               heuristicResult.push_back(candidates[j]);
@@ -6478,6 +6486,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                                << searchKeys.size() << " discovered "
                                << (byUid ? "UIDs" : "indices") << "; the search tried the rest"
                                << std::endl;
+            if(heuristicResult.empty() && rejectedOnlyByTuning > 0 && rejectedForWorkspace == 0)
+                HIPBLASLT_SKIP("no solution with user-tunable GSU/WGM supports this problem here");
             if(heuristicResult.empty())
             {
                 hipblaslt_cerr << "MatmulAlgo" << selectorName << ": " << validIndices.size()
