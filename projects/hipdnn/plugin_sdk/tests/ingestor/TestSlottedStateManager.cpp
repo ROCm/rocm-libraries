@@ -1174,6 +1174,62 @@ TEST(TestSlottedStateManager, ASlotKernelsSourcesChangeTheEngineIdentity)
     EXPECT_NE(engineSelectorRevision(launchRenamed), revision);
 }
 
+TEST(TestSlottedStateManager, SelectorRevisionScopesSlotRankersToSlotPackArchitecture)
+{
+    auto base = makeRankedSlottedSet();
+    for(auto& slot : base.slots)
+    {
+        for(auto& pack : slot.packs)
+        {
+            pack.arch = {"gfx942"};
+        }
+    }
+    base.slots[1].heuristicsByMetric[""]["default"] = *base.slots[1].heuristic;
+    base.slots[1].heuristicsByMetric[""]["gfx942"] = slotRanker(0xD1, std::string(64, '4'));
+
+    const auto baseRevision = engineSelectorRevision(base);
+
+    // Sibling-arch slot L2 updates and unavailable entries do not change gfx942's revision.
+    auto withSibling = base;
+    withSibling.slots[1].heuristicsByMetric[""]["gfx950"] = slotRanker(0xD2, std::string(64, '5'));
+    withSibling.slots[1].unavailableHeuristicArches[""].insert("gfx90a");
+    EXPECT_EQ(engineSelectorRevision(withSibling), baseRevision);
+
+    auto updatedSibling = withSibling;
+    updatedSibling.slots[1].heuristicsByMetric[""]["gfx950"]
+        = slotRanker(0xD2, std::string(64, '6'));
+    EXPECT_EQ(engineSelectorRevision(updatedSibling), baseRevision);
+
+    // Same-arch or default slot L2 updates still invalidate.
+    auto updatedOwn = base;
+    updatedOwn.slots[1].heuristicsByMetric[""]["gfx942"] = slotRanker(0xD1, std::string(64, '7'));
+    EXPECT_NE(engineSelectorRevision(updatedOwn), baseRevision);
+
+    // In-scope unavailable arch on a slot must remain hashed and distinct from mere erasure.
+    auto erasedOwn = base;
+    erasedOwn.slots[1].heuristicsByMetric[""].erase("gfx942");
+    auto unavailableOwn = erasedOwn;
+    unavailableOwn.slots[1].unavailableHeuristicArches[""].insert("gfx942");
+    EXPECT_NE(engineSelectorRevision(unavailableOwn), engineSelectorRevision(erasedOwn));
+    EXPECT_EQ(
+        engineSelectorDocument(unavailableOwn).at("slots")[1].at("rankers").at("").at("gfx942"),
+        "unavailable");
+
+    // "default" in heuristicsByMetric must stay in scope even when slot.heuristic is unset.
+    auto defaultUnmirrored = base;
+    defaultUnmirrored.slots[1].heuristic.reset();
+    const auto defaultBase = engineSelectorRevision(defaultUnmirrored);
+    auto updatedDefault = defaultUnmirrored;
+    updatedDefault.slots[1].heuristicsByMetric[""]["default"]
+        = slotRanker(0xC2, std::string(64, '8'));
+    EXPECT_NE(engineSelectorRevision(updatedDefault), defaultBase);
+    EXPECT_TRUE(engineSelectorDocument(updatedDefault)
+                    .at("slots")[1]
+                    .at("rankers")
+                    .at("")
+                    .contains("default"));
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

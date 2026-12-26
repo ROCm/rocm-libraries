@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <hipdnn_plugin_sdk/GpuGenericTargets.hpp>
 #include <hipdnn_plugin_sdk/ingestor/CompiledGraphPattern.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericEngine.hpp>
@@ -143,20 +144,77 @@ inline nlohmann::json enginePredictionProvenance(const DescriptorSet& set)
 namespace detail
 {
 
+/// The architecture scope of @p packs: the union of every pack's `arch` list, or nullopt when
+/// there are no packs or any pack is unrestricted (empty `arch` list), meaning every device
+/// architecture may run this selection scope.
+inline std::optional<std::set<std::string>>
+    packArchScope(const std::vector<KernelDescriptorPack>& packs)
+{
+    if(packs.empty())
+    {
+        return std::nullopt;
+    }
+    std::set<std::string> arches;
+    for(const auto& pack : packs)
+    {
+        if(pack.arch.empty())
+        {
+            return std::nullopt;
+        }
+        arches.insert(pack.arch.begin(), pack.arch.end());
+    }
+    return arches;
+}
+
+/// Whether a ranker keyed by @p rankerArch can be selected by a device that @p packArches admits.
+/// Always true when @p packArches is unscoped (nullopt) or @p rankerArch is `"default"`.
+/// Otherwise true when @p rankerArch shares a matching device with any pack arch (either
+/// prefix-matches the other, or @p rankerArch's base id is a member of a generic target in
+/// @p packArches).
+inline bool rankerArchInScope(const std::string& rankerArch,
+                              const std::optional<std::set<std::string>>& packArches)
+{
+    if(!packArches.has_value() || rankerArch == "default")
+    {
+        return true;
+    }
+    for(const auto& packArch : *packArches)
+    {
+        if(archMatches(packArch, rankerArch, ArchMatchMode::PREFIX)
+           || archMatches(rankerArch, packArch, ArchMatchMode::PREFIX))
+        {
+            return true;
+        }
+        if(isGenericShapedArchName(packArch)
+           && genericTargetContains(packArch, stripArchFeatures(rankerArch)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Writes the rankers of one selection scope (an unslotted engine, or one slot) under
 /// @p rankers: per metric, then arch, since which model ranks depends on the request's metric as
-/// well as the device (RFC 0019 §11.4), so either changing is a different selector.
+/// well as the device (RFC 0019 §11.4), so either changing is a different selector. When
+/// @p archScope is present (e.g. a single-architecture packed shard), only rankers applicable to
+/// that scope (plus `"default"`) are included so sibling-architecture L2 updates do not move
+/// this shard's selector revision.
 inline void describeRankers(
     nlohmann::json& rankers,
     const std::map<std::string, std::map<std::string, HeuristicDescriptor>>& heuristicsByMetric,
     const std::optional<HeuristicDescriptor>& heuristic,
-    const std::map<std::string, std::set<std::string>>& unavailableHeuristicArches)
+    const std::map<std::string, std::set<std::string>>& unavailableHeuristicArches,
+    const std::optional<std::set<std::string>>& archScope = std::nullopt)
 {
     for(const auto& [metric, byArch] : heuristicsByMetric)
     {
         for(const auto& [arch, descriptor] : byArch)
         {
-            rankers[metric][arch] = rankerIdentity(descriptor);
+            if(rankerArchInScope(arch, archScope))
+            {
+                rankers[metric][arch] = rankerIdentity(descriptor);
+            }
         }
     }
     // A set built in memory may carry only its default ranker.
@@ -168,7 +226,10 @@ inline void describeRankers(
     {
         for(const auto& arch : arches)
         {
-            rankers[metric][arch] = "unavailable";
+            if(rankerArchInScope(arch, archScope))
+            {
+                rankers[metric][arch] = "unavailable";
+            }
         }
     }
 }
@@ -259,8 +320,11 @@ inline nlohmann::json engineSelectorDocument(const DescriptorSet& set)
     selector["graph_match"] = detail::graphMatchIdentity(set.engine);
     selector["knobs"] = set.engine.knobs;
     selector["rankers"] = nlohmann::json::object();
-    detail::describeRankers(
-        selector["rankers"], set.heuristicsByMetric, set.heuristic, set.unavailableHeuristicArches);
+    detail::describeRankers(selector["rankers"],
+                            set.heuristicsByMetric,
+                            set.heuristic,
+                            set.unavailableHeuristicArches,
+                            detail::packArchScope(set.packs));
     for(const auto& matcher : set.matchers)
     {
         selector["matchers"][toString(matcher.id)] = matcher.matchSymbol;
@@ -284,7 +348,8 @@ inline nlohmann::json engineSelectorDocument(const DescriptorSet& set)
             detail::describeRankers(described["rankers"],
                                     slot.heuristicsByMetric,
                                     slot.heuristic,
-                                    slot.unavailableHeuristicArches);
+                                    slot.unavailableHeuristicArches,
+                                    detail::packArchScope(slot.packs));
             detail::describePacks(described, slot.packs);
             selector["slots"].push_back(std::move(described));
         }

@@ -117,6 +117,46 @@ TEST_F(TestModelBindingSupport, ARestampIsOfferedOnlyWhenTheCodeObjectsAreUnchan
         std::string::npos);
 }
 
+TEST_F(TestModelBindingSupport, SiblingArchL2UpdatesDoNotInvalidateTargetArchL1)
+{
+    ingestor::KernelDescriptorPack pack;
+    pack.arch = {ARCH};
+    _set.packs.push_back(std::move(pack));
+
+    ingestor::HeuristicDescriptor ownL2;
+    ownL2.id = hipdnn_flatbuffers_sdk::utilities::parseUuid("11111111-1111-4111-8111-111111111111");
+    ownL2.adapter = ingestor::UhdAdapter::TREE_DATA;
+    ownL2.modelHash = std::string(64, 'a');
+    _set.heuristicsByMetric[""][ARCH] = ownL2;
+
+    ingestor::HeuristicDescriptor defaultL2 = ownL2;
+    defaultL2.id
+        = hipdnn_flatbuffers_sdk::utilities::parseUuid("22222222-2222-4222-8222-222222222222");
+    defaultL2.modelHash = std::string(64, 'b');
+    _set.heuristicsByMetric[""]["default"] = defaultL2;
+    _set.heuristic = defaultL2;
+
+    model().trainedAgainstSelectorRevision = ingestor::engineSelectorRevision(_set);
+    EXPECT_EQ(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH), PredictorCheck::COMPARED);
+
+    // Adding, updating, or marking unavailable a sibling-arch L2 keeps ARCH's L1 valid.
+    ingestor::HeuristicDescriptor siblingL2 = ownL2;
+    siblingL2.id
+        = hipdnn_flatbuffers_sdk::utilities::parseUuid("33333333-3333-4333-8333-333333333333");
+    siblingL2.modelHash = std::string(64, 'c');
+    _set.heuristicsByMetric[""]["gfx950"] = siblingL2;
+    _set.unavailableHeuristicArches[""].insert("gfx90a");
+    EXPECT_EQ(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH), PredictorCheck::COMPARED);
+
+    _set.heuristicsByMetric[""]["gfx950"].modelHash = std::string(64, 'd');
+    EXPECT_EQ(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH), PredictorCheck::COMPARED);
+
+    // Updating ARCH's own L2 invalidates ARCH's L1.
+    _set.heuristicsByMetric[""][ARCH].modelHash = std::string(64, 'e');
+    EXPECT_NONFATAL_FAILURE(expectBoundPredictorMatchesThisBuild(_set, METRIC, ARCH),
+                            "records another selector revision");
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

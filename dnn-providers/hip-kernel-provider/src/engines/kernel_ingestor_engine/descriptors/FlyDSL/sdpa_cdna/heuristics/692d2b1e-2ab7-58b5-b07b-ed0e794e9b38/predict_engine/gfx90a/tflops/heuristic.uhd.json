@@ -704,7 +704,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/887c9818d6e7a0e08fdd03cc07dcaa8874be9dd2798cf105bca1b4d27cf7ec94",
+    "selector_revision": "generic-untuned-v1/7651ca27ac979c4f8f798d3d936ea1f1dbecbbc48dc91fc551214f3aba10182c",
     "codegen_revision": "generic-codegen-v1/96e278f59ae3330db928a00ec630606429f9eeb95200d61807a85e59fe1aec43",
     "feature_semantics_revision": 2,
     "x-restamps": [
@@ -724,6 +724,24 @@
         "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
         "unproven": [
           "5 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/887c9818d6e7a0e08fdd03cc07dcaa8874be9dd2798cf105bca1b4d27cf7ec94",
+        "to": "generic-untuned-v1/7651ca27ac979c4f8f798d3d936ea1f1dbecbbc48dc91fc551214f3aba10182c",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "`rankers` changed",
+            "rule": null,
+            "count": 1
+          }
+        ],
+        "reason": "ALMIOPEN-3861: engineSelectorDocument now scopes rankers to pack architecture so sibling-arch L2 updates do not invalidate L1 models; target-arch ranker, default ranker, and code objects are unchanged",
+        "unproven": [
+          "1 change(s) in 1 group(s) are not covered by a rule of this tool"
         ]
       }
     ]
