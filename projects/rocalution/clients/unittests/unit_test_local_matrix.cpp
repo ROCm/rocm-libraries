@@ -2566,6 +2566,84 @@ TYPED_TEST(local_matrix, iterative_solves_of_other_formats_fall_back_to_csr)
 
 // Dense operations
 
+template <typename P>
+class local_matrix_qr : public TypedBackendTest<P>
+{
+protected:
+    using T = typename P::value_type;
+
+    static constexpr T small_subdiagonal = std::is_same_v<real_t<T>, float> ? T(1e-4) : T(1e-9);
+
+    void check_solve_and_inverse(const Csr<T>& ref, const std::vector<T>& expected)
+    {
+        const int n = ref.n;
+        auto      A = make_local_matrix(P::backend, ref, {DENSE, 1});
+        auto      b = make_local_vector(P::backend, ref.apply(expected));
+        auto      x = make_local_vector(P::backend, std::vector<T>(n));
+        A->QRDecompose();
+        A->QRSolve(*b, x.get());
+        expect_near(values_of(*x), expected);
+
+        auto inverse = make_local_matrix(P::backend, ref, {DENSE, 1});
+        inverse->Invert();
+        std::vector<T> identity(n * n, T(0));
+        for(int i = 0; i < n; ++i)
+        {
+            identity[i * n + i] = T(1);
+        }
+        expect_near(dense_product(dense(csr_of(*inverse)), dense(ref), n, n, n), identity);
+    }
+};
+
+TYPED_TEST_SUITE(local_matrix_qr, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(local_matrix_qr, distinguishes_a_small_subdiagonal_from_zero)
+{
+    using T = typename TypeParam::value_type;
+    using R = real_t<T>;
+    // The small nonzero entry gives a reflector whose coefficient rounds to 2.
+    // With a zero entry or one whose square underflows, no reflection is applied.
+    for(T entry : {T(0), T(std::numeric_limits<R>::min()), this->small_subdiagonal})
+    {
+        SCOPED_TRACE(entry);
+        this->check_solve_and_inverse(from_dense<T>(2, 2, {1, 0, entry, 1}), {1, T(1) - entry});
+    }
+
+    // Here only the square of the normalized tail underflows. The factorization
+    // did reflect the column, so the solve must reflect the right-hand side too.
+    const R scale = std::ldexp(R(1), std::numeric_limits<R>::max_exponent / 3);
+    this->check_solve_and_inverse(from_dense<T>(2, 2, {scale, 0, 1 / scale, scale}), {1, 1});
+
+    // Each squared tail entry rounds the running norm up by one ulp. Adding
+    // the leading 1 last instead rounds beta up enough to overflow beta * b[0].
+    const R eps   = std::numeric_limits<R>::epsilon();
+    const R t     = R(1.5) * std::sqrt(eps);
+    const R large = std::ldexp(R(1) + eps, std::numeric_limits<R>::max_exponent - 1);
+    this->check_solve_and_inverse(from_dense<T>(3, 3, {1, 0, 0, t, 1, 0, t, -1, 1}),
+                                  {large, -t * large, -2 * t * large});
+}
+
+TYPED_TEST(local_matrix_qr, applies_the_adjoint_of_q_to_the_right_hand_side)
+{
+    using T = typename TypeParam::value_type;
+    // For complex T the entries have different phases, including below the diagonal.
+    const auto ref = from_dense(3, 3, from_ints<T>({6, 1, -2, -2, 7, 1, 1, 2, 8}));
+    this->check_solve_and_inverse(ref, from_ints<T>({1, -2, 3}));
+}
+
+TYPED_TEST(local_matrix_qr, spai_recovers_the_inverse_on_a_lower_triangular_pattern)
+{
+    using T = typename TypeParam::value_type;
+    // The exact inverse fits the pattern. SPAI solves the first column by QR.
+    for(T entry : {this->small_subdiagonal, from_int<T>(1)})
+    {
+        SCOPED_TRACE(entry);
+        auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 0, entry, 1}));
+        A->SPAI();
+        expect_near(dense(csr_of(*A)), std::vector<T>{1, 0, -entry, 1});
+    }
+}
+
 TEST_P(local_matrix_formats, qr_decomposition_solves_and_inverts)
 {
     for_each_type<RealTypes>([&](auto type) {

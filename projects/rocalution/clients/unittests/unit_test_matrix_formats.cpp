@@ -884,6 +884,32 @@ TYPED_TEST(matrix_dense, qr_solves_tall_and_wide_systems)
     }
 }
 
+#ifdef SUPPORT_COMPLEX
+template <typename P>
+class matrix_dense_complex : public matrix_dense<P>
+{
+};
+
+TYPED_TEST_SUITE(matrix_dense_complex, HostOnly<ComplexTypes>, TypedName);
+
+TYPED_TEST(matrix_dense_complex, qr_solves_a_tall_least_squares_problem)
+{
+    using T = typename TypeParam::value_type;
+    REQUIRE_NATIVE(TypeParam::backend, rocalution::DENSE, "QRDecompose");
+    REQUIRE_NATIVE(TypeParam::backend, rocalution::DENSE, "QRSolve");
+
+    // At x = (1, 2), b - A x = (i, 0, 1) is orthogonal to both columns
+    // only with the conjugate inner product. The last row lies below R.
+    auto A = this->make(from_dense<T>(3, 2, {1, 0, 0, 2, T(0, 1), 0}));
+    auto b = host_vector<T>({T(1, 1), 4, T(1, 1)});
+    auto x = host_vector<T>({0, 0});
+    ASSERT_NE(A, nullptr);
+    ASSERT_TRUE(A->QRDecompose());
+    ASSERT_TRUE(A->QRSolve(*b, x.get()));
+    expect_near(values_of(*x), std::vector<T>{1, 2});
+}
+#endif
+
 // Row operations on a 5 x 0 matrix and column operations on a 0 x 5 matrix
 TYPED_TEST(matrix_dense, rows_and_columns_of_matrices_without_entries)
 {
