@@ -25,6 +25,8 @@
  *******************************************************************************/
 
 #include <algorithm>
+#include <cstdint>
+#include <iostream>
 
 #include <hiptensor/hiptensor.h>
 #include <llvm/Support/CommandLine.h>
@@ -75,6 +77,24 @@ llvm::cl::opt<double> hiptensorMinBenchMs(
     llvm::cl::init(0.0),
     llvm::cl::cat(HiptensorCategory));
 
+llvm::cl::opt<uint64_t> hiptensorFlushBatchCount(
+    "flush_batch_count",
+    llvm::cl::desc("Specify the number of copies of the operands the timing loop cycles through, "
+                   "using another copy on each call, so each copy is evicted from the caches "
+                   "before it is used again (cannot be combined with flush_memory_size)"),
+    llvm::cl::value_desc("integer number"),
+    llvm::cl::init(1),
+    llvm::cl::cat(HiptensorCategory));
+
+llvm::cl::opt<uint64_t> hiptensorFlushMemorySize(
+    "flush_memory_size",
+    llvm::cl::desc("Specify the bytes of operand copies the timing loop cycles through: the "
+                   "number of copies is this size over the bytes of one call's operands, rounded "
+                   "up (cannot be combined with flush_batch_count)"),
+    llvm::cl::value_desc("bytes"),
+    llvm::cl::init(0),
+    llvm::cl::cat(HiptensorCategory));
+
 llvm::cl::opt<int32_t>
     hiptensorOmitMask("omit",
                       llvm::cl::desc("Output verbosity omission\n 0x1 - Skipped Result\n 0x2 - "
@@ -88,7 +108,9 @@ namespace hiptensor
     {
         namespace
         {
-            double sMinBenchMs = 0.0;
+            double   sMinBenchMs      = 0.0;
+            uint64_t sFlushBatchCount = 1;
+            uint64_t sFlushMemorySize = 0;
         }
 
         double minBenchMs()
@@ -99,6 +121,22 @@ namespace hiptensor
         void setMinBenchMs(double ms)
         {
             sMinBenchMs = std::max(0.0, ms);
+        }
+
+        uint64_t flushBatchCount()
+        {
+            return sFlushBatchCount;
+        }
+
+        uint64_t flushMemorySize()
+        {
+            return sFlushMemorySize;
+        }
+
+        void setFlush(uint64_t batchCount, uint64_t memorySize)
+        {
+            sFlushBatchCount = std::max<uint64_t>(1, batchCount);
+            sFlushMemorySize = memorySize;
         }
     } // namespace test
 
@@ -127,6 +165,17 @@ namespace hiptensor
         options->setHotRuns(hiptensorHotRuns);
         options->setColdRuns(hiptensorColdRuns);
         test::setMinBenchMs(hiptensorMinBenchMs);
+        if(hiptensorFlushBatchCount > 1 && hiptensorFlushMemorySize > 0)
+        {
+            std::cerr << "hipTensor test: --flush_batch_count and --flush_memory_size cannot "
+                         "both be set; using --flush_batch_count "
+                      << hiptensorFlushBatchCount << std::endl;
+            test::setFlush(hiptensorFlushBatchCount, 0);
+        }
+        else
+        {
+            test::setFlush(hiptensorFlushBatchCount, hiptensorFlushMemorySize);
+        }
 
         // Load testing params from YAML file if present
         if(!options->inputFilename().empty())
