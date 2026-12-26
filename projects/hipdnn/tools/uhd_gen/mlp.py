@@ -72,8 +72,9 @@ class MlpEnsemble:
     def network_input(self, matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The float32 network input of each row, and which rows are encodable.
 
-        A row is not when a standardized input is not finite (an infinity in the feature
-        row); its input is zeroed so it flows through harmlessly.
+        A row is not when a standardized input is not representable as a finite float32
+        (an infinity in the feature row, or a value whose standardization overflows
+        float32); its input is zeroed so it flows through harmlessly.
         """
         matrix = np.asarray(matrix, dtype=np.float64)
         if matrix.ndim != 2 or matrix.shape[1] != self.num_features:
@@ -82,10 +83,11 @@ class MlpEnsemble:
                 f"{matrix.shape}"
             )
         x = matrix[:, self.input_slots]
-        with np.errstate(invalid="ignore"):
+        float_max = float(np.finfo(np.float32).max)
+        with np.errstate(over="ignore", invalid="ignore"):
             t = np.where(np.isnan(x), 0.0, np.copysign(np.log1p(np.abs(x)), x))
             z = (t - self.input_mean) / self.input_scale
-        finite = np.isfinite(z).all(axis=1)
+            finite = (np.abs(z) <= float_max).all(axis=1)
         z[~finite] = 0.0
         flags = np.isnan(matrix[:, self.missing_slots])
         return np.concatenate([z, flags], axis=1).astype(np.float32), finite
@@ -98,7 +100,7 @@ class MlpEnsemble:
             for layers in self.networks:
                 total += _forward(layers, inputs).astype(np.float64)
         scores = self.target_mean + self.target_scale * (total / len(self.networks))
-        scores[~finite] = np.nan
+        scores[~finite | ~np.isfinite(scores)] = np.nan
         return scores
 
 

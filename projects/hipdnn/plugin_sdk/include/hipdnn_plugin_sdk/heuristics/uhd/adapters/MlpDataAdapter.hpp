@@ -92,7 +92,7 @@ public:
     MlpDataAdapter& operator=(const MlpDataAdapter&) = delete;
 
     /// @returns The predicted log of the model's metric, or NaN (declined) if @p features does
-    /// not have the model's width or holds an infinity, which no network input can encode.
+    /// not have the model's width, cannot be encoded as finite float32 inputs, or overflows.
     double score(const std::vector<double>& features) const override;
 
     BatchScores scoreBatch(const FeatureRows& rows) const override;
@@ -551,8 +551,10 @@ inline void MlpDataAdapter::silu(float* x, size_t n)
         for(size_t j = 0; j < count; ++j)
         {
             float e = -v[j];
-            e = e < -87.0F ? -87.0F : e;
-            e = e > 88.0F ? 88.0F : e;
+            // Keep NaN from reaching static_cast<int32_t>: both clamps map NaN into range, and
+            // v[j] / (1 + p * scale[j]) still propagates NaN.
+            e = e >= -87.0F ? e : -87.0F;
+            e = e <= 88.0F ? e : 88.0F;
             const float t = e * 1.44269504088896341F;
             const auto k = static_cast<int32_t>(t + (t >= 0.0F ? 0.5F : -0.5F));
             const auto kf = static_cast<float>(k);
@@ -569,7 +571,10 @@ inline void MlpDataAdapter::silu(float* x, size_t n)
             p = p * r + 0.5F;
             p = p * r + 1.0F;
             p = p * r + 1.0F;
-            v[j] = v[j] / (1.0F + p * scale[j]);
+            const float out = v[j] / (1.0F + p * scale[j]);
+            // For finite v < -88, exp(-v) overflows float32 so true silu(v) is 0 (matching
+            // Python); keep -inf non-finite so hidden-layer overflow is not swallowed.
+            v[j] = (v[j] < -88.0F && v[j] >= -std::numeric_limits<float>::max()) ? 0.0F : out;
         }
     }
 }
@@ -642,8 +647,10 @@ inline double MlpDataAdapter::scoreRow(const double* row, size_t width) const
         const double x = row[_inputColumns[k]];
         const double z = std::isnan(x) ? 0.0 : std::copysign(std::log1p(std::fabs(x)), x);
         const double standardized = (z - _mean[k]) / _scale[k];
-        finite = finite && std::isfinite(standardized);
-        input[n++] = static_cast<float>(standardized);
+        const bool ok
+            = std::fabs(standardized) <= static_cast<double>(std::numeric_limits<float>::max());
+        finite = finite && ok;
+        input[n++] = ok ? static_cast<float>(standardized) : 0.0F;
     }
     for(const uint32_t column : _missingColumns)
     {
@@ -671,7 +678,9 @@ inline double MlpDataAdapter::scoreRow(const double* row, size_t width) const
         sum += static_cast<double>(dot(x, _layers[layer], parameters));
         ++layer;
     }
-    return _targetMean + _targetScale * (sum / static_cast<double>(_memberEnd.size()));
+    const double score
+        = _targetMean + _targetScale * (sum / static_cast<double>(_memberEnd.size()));
+    return std::isfinite(score) ? score : std::numeric_limits<double>::quiet_NaN();
 }
 
 inline double MlpDataAdapter::score(const std::vector<double>& features) const
