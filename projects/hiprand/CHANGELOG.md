@@ -9,6 +9,7 @@ Documentation for hipRAND is available at
 
 * gfx1251 support.
 * Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+* Added `hiprand_Philox4x32_10(uint4 counter, uint2 key)`, the hipRAND equivalent of cuRAND's `curand_Philox4x32_10`, which computes one Philox4x32-10 block without a generator state. On the AMD backend it requires rocRAND 5.4.0 or later.
 
 ### Changed
 * Renamed the CMake option `CODE_COVERAGE` to `HIPRAND_ENABLE_COVERAGE`.
