@@ -202,7 +202,9 @@ namespace TensileLite
 
                 virtual bool operator()(AMDGPU const& gpu) const override
                 {
-                    return gpu.computeUnitCount == value;
+                    // Tables tuned for the whole MI300A (228 CUs) also serve its partitions.
+                    return gpu.computeUnitCount == value
+                           || (value == AMDGPU::MI300ACuCount && gpu.isMI300A());
                 }
 
                 virtual bool debugEval(AMDGPU const& gpu,

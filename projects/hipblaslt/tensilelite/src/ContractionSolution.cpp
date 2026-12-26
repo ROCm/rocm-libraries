@@ -483,18 +483,23 @@ namespace TensileLite
     // check if this solution is a CU-Fallback solution for current hardware
     bool ContractionSolution::isFallbackForHW(Hardware const& hardware) const
     {
-        using std::static_pointer_cast;
-
         // return the result if we already tested it.
         if(isFallbackCUSol != -1)
             return (isFallbackCUSol == 1);
 
         auto hw_pred
-            = static_pointer_cast<Predicates::IsSubclass<Hardware, AMDGPU>>(hardwarePredicate);
-        auto amdGPU = static_cast<AMDGPU const*>(&hardware);
+            = std::dynamic_pointer_cast<Predicates::IsSubclass<Hardware, AMDGPU>>(hardwarePredicate);
+        auto amdGPU = dynamic_cast<AMDGPU const*>(&hardware);
+        if(!hw_pred || !amdGPU)
+            return false;
         // if solution is from a standard cu lib, but current HW is not, then this is a Fallback sol.
-        isFallbackCUSol
-            = (hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU())) ? 1 : 0;
+        // An MI300A partition runs every solution at XCC=1, including those from the MI300A tables.
+        const bool isMI300APartition
+            = amdGPU->isMI300A() && amdGPU->computeUnitCount != AMDGPU::MI300ACuCount;
+        isFallbackCUSol = ((hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU()))
+                           || isMI300APartition)
+                              ? 1
+                              : 0;
 
         return (isFallbackCUSol == 1);
     }
@@ -1914,7 +1919,18 @@ namespace TensileLite
         bool           gsuc                = false; // initialized false
         bool           gsuwgmrr            = false; // initialized false
         int32_t        wgm                 = param.wgm() != 0 ? param.wgm() : autoWGM;
-        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc() : autoWGMXCC;
+        // On MI300A the XCC check also accepts kernels whose XCC does not divide the CU count or the
+        // XCC group, because they launch at XCC=1. Make that true for every caller: hipSPARSELt does
+        // not set it itself. Legal values are left alone.
+        auto const*    gpu                 = dynamic_cast<AMDGPU const*>(hardware);
+        const int      builtXCC            = sizeMapping.workGroupMappingXCC;
+        const int      builtXCCG           = sizeMapping.workGroupMappingXCCGroup;
+        const bool     launchAtXCC1        = gpu && gpu->isMI300A() && builtXCC > 1
+                                      && (gpu->computeUnitCount % builtXCC != 0
+                                          || (builtXCCG > 0 && builtXCCG % builtXCC != 0));
+        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc()
+                                             : launchAtXCC1     ? 1
+                                                                : autoWGMXCC;
         size_t         wgmxccchunk         = autoWGMXCCCHUNK;
         size_t         wgmxccsplitk        = autoWGMXCCSPLITK;
         int32_t        wgmxccg             = -1; // initialized -1

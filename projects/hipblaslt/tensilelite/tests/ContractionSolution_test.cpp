@@ -1530,6 +1530,37 @@ TEST(SolutionHeuristics, AdaptiveNonTemporalHints)
 
 }
 
+TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
+{
+    auto problem     = makeProblem();
+    auto launchedXCC = [&](int cuCount, std::optional<int> chipId, int builtXCC, int builtXCCG = -1) {
+        AMDGPU              device(AMDGPU::Processor::gfx942, cuCount, "test", chipId);
+        ContractionSolution s;
+        configure(s, problem);
+        s.internalArgsSupport.version          = 2;
+        s.sizeMapping.workGroupMappingXCC      = builtXCC;
+        s.sizeMapping.workGroupMappingXCCGroup = builtXCCG;
+        uint32_t arg0 = 0, arg1 = 0;
+        s.calculateInternalArgs<false>(
+            arg0, arg1, &device, problem.getParams(), 5, builtXCC, 0, 0, 0, 0, 0, 1, {});
+        return (arg1 >> 16) & 0x3Fu;
+    };
+
+    // 228 % 8 != 0. The XCC check accepts these kernels on MI300A, so they must launch at XCC=1.
+    EXPECT_EQ(launchedXCC(228, 0x74a0, 8), 1u);
+    EXPECT_EQ(launchedXCC(228, std::nullopt, 8), 1u);
+    EXPECT_EQ(launchedXCC(76, 0x74a0, 8), 1u);
+    EXPECT_EQ(launchedXCC(38, 0x74a0, 4), 1u);
+    // 38 % 4 != 0: the baked XCC group makes this one illegal, not the CU count.
+    EXPECT_EQ(launchedXCC(228, 0x74a0, 4, 38), 1u);
+    // Legal values are kept.
+    EXPECT_EQ(launchedXCC(228, 0x74a0, 4), 4u);
+    EXPECT_EQ(launchedXCC(228, 0x74a0, 4, 80), 4u);
+    EXPECT_EQ(launchedXCC(76, 0x74a0, 4), 4u);
+    // MI300X is unchanged.
+    EXPECT_EQ(launchedXCC(304, 0x74a1, 8), 8u);
+}
+
 TEST(SolutionHeuristics, InternalArgumentLayouts)
 {
     auto                hw      = gpu();

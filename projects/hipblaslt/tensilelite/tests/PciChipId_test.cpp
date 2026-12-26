@@ -60,8 +60,15 @@ TEST(PciChipIdTest, HipHardwarePopulatesPciChipId)
 
     if(!ChipIdRegistry::supportsChipIdPredicate(amdgpu->processor))
     {
-        EXPECT_FALSE(amdgpu->pciChipId().has_value())
-            << "pciChipId should be unset for non-gfx950 processors";
+        // MI300A is the exception: its partitions are recognised by chip ID.
+        int        chipId = 0;
+        const bool mi300a
+            = hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, 0) == hipSuccess
+              && chipId == AMDGPU::MI300AChipId;
+        if(mi300a)
+            EXPECT_TRUE(amdgpu->isMI300A());
+        EXPECT_EQ(amdgpu->pciChipId().has_value(), mi300a)
+            << "pciChipId should be unset for non-gfx950 processors other than MI300A";
         return;
     }
 
@@ -129,6 +136,70 @@ TEST(PciChipIdTest, PciChipIdEqualIgnoredOnNonGfx950)
         << "PciChipIdEqual must ignore chip IDs for non-gfx950 processors";
     EXPECT_FALSE(pred->isFallbackMatch(gpuWithChipId))
         << "Fallback matching must also be disabled for non-gfx950 processors";
+}
+
+TEST(PciChipIdTest, MI300ATablesServeEveryMI300APartition)
+{
+    Predicates::GPU::CUCountEqual tables228(228);
+    for(int cuCount : {228, 76, 38})
+        EXPECT_TRUE(tables228(AMDGPU(AMDGPU::Processor::gfx942, cuCount, "MI300A", 0x74a0)))
+            << cuCount;
+    // MI300X partitions have the same CU counts but another chip ID, or none.
+    for(int cuCount : {76, 38})
+    {
+        EXPECT_FALSE(tables228(AMDGPU(AMDGPU::Processor::gfx942, cuCount, "MI300X", 0x74a1)));
+        EXPECT_FALSE(tables228(AMDGPU(AMDGPU::Processor::gfx942, cuCount, "MI300X")));
+    }
+    // Only the MI300A tables are widened.
+    Predicates::GPU::CUCountEqual tables38(38);
+    EXPECT_FALSE(tables38(AMDGPU(AMDGPU::Processor::gfx942, 76, "MI300A", 0x74a0)));
+}
+
+// The XCC check reads the device itself, so this covers the query that the tests with an
+// injected CU count skip.
+TEST(PciChipIdTest, XCCCheckRecognizesMI300ADevice)
+{
+    SKIP_IF_NO_DEVICE();
+
+    auto  hardware = hip::GetCurrentDevice();
+    auto* amdgpu   = dynamic_cast<AMDGPU*>(hardware.get());
+    ASSERT_NE(amdgpu, nullptr);
+    if(!amdgpu->isMI300A())
+        GTEST_SKIP() << "needs an MI300A";
+
+    auto problem = ContractionProblemGemm::GEMM(
+        false, false, 1024, 1024, 1024, 1024, 1024, 1024, 1.0, false, 1);
+    // 8 divides none of 228, 76 and 38.
+    Predicates::Contraction::WorkgroupMappingXCCCheck check(std::array<int, 2>{8, -1});
+    EXPECT_TRUE(check(problem)) << amdgpu->computeUnitCount << " CUs";
+}
+
+TEST(PciChipIdTest, MI300APartitionsLaunchEverySolutionAtXCC1)
+{
+    using DevicePredicate = std::shared_ptr<Predicates::Predicate<AMDGPU>>;
+    // isFallbackForHW() decides whether a solution launches at XCC=1. It is cached per solution.
+    auto launchesAtXCC1 = [](bool mi300aTable, AMDGPU const& gpu) {
+        DevicePredicate device
+            = std::make_shared<Predicates::GPU::ProcessorEqual>(AMDGPU::Processor::gfx942);
+        if(mi300aTable)
+            device = std::make_shared<Predicates::And<AMDGPU>>(std::initializer_list<DevicePredicate>{
+                device, std::make_shared<Predicates::GPU::CUCountEqual>(228)});
+        ContractionSolution solution;
+        solution.hardwarePredicate
+            = std::make_shared<Predicates::IsSubclass<Hardware, AMDGPU>>(device);
+        return solution.isFallbackForHW(gpu);
+    };
+
+    AMDGPU spx(AMDGPU::Processor::gfx942, 228, "MI300A SPX", 0x74a0);
+    EXPECT_TRUE(launchesAtXCC1(false, spx));
+    EXPECT_FALSE(launchesAtXCC1(true, spx)) << "SPX keeps the XCC its own tables were tuned with";
+    for(int cuCount : {76, 38})
+    {
+        AMDGPU partition(AMDGPU::Processor::gfx942, cuCount, "MI300A partition", 0x74a0);
+        EXPECT_TRUE(launchesAtXCC1(false, partition)) << cuCount;
+        EXPECT_TRUE(launchesAtXCC1(true, partition)) << cuCount;
+    }
+    EXPECT_FALSE(launchesAtXCC1(false, AMDGPU(AMDGPU::Processor::gfx942, 304, "MI300X", 0x74a1)));
 }
 
 TEST(PciChipIdTest, OrPciChipIdPredicateExactForAllTargets)

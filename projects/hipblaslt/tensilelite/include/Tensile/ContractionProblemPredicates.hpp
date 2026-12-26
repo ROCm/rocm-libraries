@@ -3766,7 +3766,7 @@ namespace TensileLite
                 };
                 // value = [XCC, XCCG]. This is the only serialized field.
                 //
-                // cuCount and processor are the device the predicate is evaluated
+                // cuCount and mi300A describe the device the predicate is evaluated
                 // against. They are not written. They are captured on the first
                 // evaluation that reads them, not when the predicate is constructed.
                 // Loading or writing a library parses predicates and does not
@@ -3777,12 +3777,12 @@ namespace TensileLite
                 // The library object is shared by every handle. CachingLibrary
                 // evaluates predicates outside its lock, so two threads can enter
                 // here together. call_once runs the query on one thread and
-                // publishes cuCount and processor to the others. A plain flag
+                // publishes cuCount and mi300A to the others. A plain flag
                 // let a second thread observe the flag before cuCount was stored
                 // and then accept the kernel, because 0 % XCC == 0.
                 std::array<int, 2>        value{};
                 mutable size_t            cuCount = 0;
-                mutable AMDGPU::Processor processor{};
+                mutable bool              mi300A = false; // in any partition mode
                 mutable std::once_flag    deviceQueryOnce;
 
                 /// Generic gfx942 solutions are CU-fallbacks on MI300A (228 CUs, vs 304 for
@@ -3790,14 +3790,13 @@ namespace TensileLite
                 /// setFallbackStatus() marks them, so fallbackStatus() alone misses them.
                 bool isMI300A() const
                 {
-                    static constexpr size_t MI300ACuCount = 228;
-                    return processor == AMDGPU::Processor::gfx942 && cuCount == MI300ACuCount;
+                    return mi300A;
                 }
 
-                /// True when this solution will be launched at WGMXCC=1 regardless of the
-                /// XCC baked into it, so the predicate must be evaluated with XCC=1.
-                /// On MI300A this is unconditionally true: every solution there takes the
-                /// WGMXCC=1 launch path, so isMI300A() short-circuits the whole check.
+                /// True when the XCC baked into this solution need not be legal on this
+                /// device, so the predicate must be evaluated with XCC=1. On MI300A that is
+                /// every solution: calculateInternalArgs() launches at XCC=1 whenever the
+                /// baked XCC is illegal there. Legal ones may still launch as built.
                 bool fallbackXCC(ContractionProblemGemm const& problem) const
                 {
                     return problem.getParams().fallbackStatus() || isMI300A();
@@ -3811,13 +3810,16 @@ namespace TensileLite
 
                 /// Constructor for testing: inject cuCount so selection logic can be
                 /// unit-tested without a GPU (e.g. ROCM-2963: 38-CU partition alignment).
-                /// Assumes gfx942, so injecting MI300ACuCount exercises isMI300A().
+                /// Assumes gfx942, so injecting MI300ACuCount exercises isMI300A();
+                /// mi300AForTest does the same for the CU count of a partition.
                 /// Completes deviceQueryOnce so a later evaluation does not replace
                 /// the injected count with the machine's GPU.
-                WorkgroupMappingXCCCheck(std::array<int, 2> value, size_t cuCountForTest)
+                WorkgroupMappingXCCCheck(std::array<int, 2> value,
+                                         size_t             cuCountForTest,
+                                         bool               mi300AForTest = false)
                     : value(value)
                     , cuCount(cuCountForTest)
-                    , processor(AMDGPU::Processor::gfx942)
+                    , mi300A(mi300AForTest || cuCountForTest == AMDGPU::MI300ACuCount)
                 {
                     std::call_once(deviceQueryOnce, [] {});
                 }
@@ -3836,8 +3838,8 @@ namespace TensileLite
                     assert(pHardware != nullptr);
                     Hardware const& hardware = *pHardware;
                     AMDGPU const*   pAMDGPU  = dynamic_cast<AMDGPU const*>(&hardware);
-                    cuCount   = pAMDGPU->computeUnitCount;
-                    processor = pAMDGPU->processor;
+                    cuCount = pAMDGPU->computeUnitCount;
+                    mi300A  = pAMDGPU->isMI300A();
                 }
 
                 void ensureDeviceState() const
