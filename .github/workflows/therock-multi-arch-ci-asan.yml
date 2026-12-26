@@ -3,10 +3,10 @@
 
 # Multi-Arch CI ASAN for rocm-libraries
 #
-# Opt-in host-asan presubmit and on-demand ASAN builds, run through TheRock's
-# multi_arch_ci_asan.yml. A pull request runs only with the `ci:host-asan`
-# label. It builds host-asan for gfx90a and tests it, with no `ci:gfx90a`
-# label needed (linux_test_amdgpu_families, ROCm/TheRock#10683). A
+# Presubmit and on-demand ASAN builds, run through TheRock's
+# multi_arch_ci_asan.yml. A pull request runs host-asan unless it carries the
+# `ci:no-host-asan` label. It builds host-asan for gfx90a and tests it, with no
+# `ci:gfx90a` label needed (linux_test_amdgpu_families, ROCm/TheRock#10683). A
 # `ci:gfx<family>` label builds that family without testing it.
 # workflow_dispatch defaults to host-asan; pick `build_variant: asan` for full
 # ASAN.
@@ -74,8 +74,10 @@ jobs:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # Must be a quoted string.
       run_rocm_tests: "true"
-      # Without this label the run is skipped.
-      pull_request_opt_in_label: "ci:host-asan"
+      # Pull requests run unless they carry ci:no-host-asan. Keep the explicit
+      # empty opt-in: omitting the input would require ci:asan.
+      pull_request_opt_in_label: ""
+      pull_request_opt_out_label: "ci:no-host-asan"
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
       # Pull requests test gfx90a, so it needs no ci:gfx90a label. Every other
       # family builds without tests. Empty otherwise, so a dispatch keeps the
