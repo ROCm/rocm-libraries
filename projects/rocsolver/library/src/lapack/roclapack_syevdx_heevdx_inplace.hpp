@@ -38,6 +38,7 @@
 #include "roclapack_syevx_heevx.hpp"
 #include "roclapack_sytrd_hetrd.hpp"
 #include "rocsolver/rocsolver.h"
+#include "rocsolver_workspace_helper.hpp"
 
 ROCSOLVER_BEGIN_NAMESPACE
 
@@ -91,109 +92,173 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_argCheck(rocblas_handle handle,
     return rocblas_status_continue;
 }
 
-/** Helper to calculate workspace sizes **/
-template <bool BATCHED, typename T, typename S>
-void rocsolver_syevdx_heevdx_inplace_getMemorySize(const rocblas_evect evect,
+/** Helper to calculate workspace sizes
+    If external_nev is true, the caller provides the device array that receives the number of
+    eigenvalues (argument d_nev of the template), and no workspace is reserved for it. **/
+template <bool BATCHED, bool STRIDED, typename T, typename S, typename U>
+void rocsolver_syevdx_heevdx_inplace_getMemorySize(rocblas_handle handle,
+                                                   const rocblas_evect evect,
+                                                   const rocblas_erange erange,
                                                    const rocblas_fill uplo,
                                                    const rocblas_int n,
+                                                   U A,
+                                                   const rocblas_int shiftA,
+                                                   const rocblas_int lda,
+                                                   const rocblas_stride strideA,
+                                                   const S vl,
+                                                   const S vu,
+                                                   const rocblas_int il,
+                                                   const rocblas_int iu,
+                                                   const S abstol,
+                                                   rocblas_int* h_nev,
+                                                   S* W,
+                                                   const rocblas_stride strideW,
+                                                   rocblas_int* info,
                                                    const rocblas_int batch_count,
-                                                   size_t* size_scalars,
-                                                   size_t* size_tmpT,
-                                                   size_t* size_work1,
-                                                   size_t* size_work2,
-                                                   size_t* size_work3,
-                                                   size_t* size_work4,
-                                                   size_t* size_work5,
-                                                   size_t* size_work6_ifail,
-                                                   size_t* size_D,
-                                                   size_t* size_E,
-                                                   size_t* size_iblock,
-                                                   size_t* size_isplit_map,
-                                                   size_t* size_tau,
-                                                   size_t* size_nev,
-                                                   size_t* size_nsplit_workArr)
+                                                   rocsolver_workspace_helper* work_helper,
+                                                   const bool external_nev = false)
 {
-    // if quick return, set workspace to zero
-    *size_scalars = 0;
-    *size_tmpT = 0;
-    *size_work1 = 0;
-    *size_work2 = 0;
-    *size_work3 = 0;
-    *size_work4 = 0;
-    *size_work5 = 0;
-    *size_work6_ifail = 0;
-    *size_D = 0;
-    *size_E = 0;
-    *size_iblock = 0;
-    *size_isplit_map = 0;
-    *size_tau = 0;
-    *size_nev = 0;
-    *size_nsplit_workArr = 0;
+    // quick return
     if(n == 0 || batch_count == 0)
         return;
 
-    size_t unused;
-    size_t a1 = 0, a2 = 0, a3 = 0, a4 = 0;
-    size_t b1 = 0, b2 = 0, b3 = 0, b4 = 0;
-    size_t c1 = 0, c2 = 0, c3 = 0;
+    size_t size_scalars, size_work1, size_work2, size_work3, size_work4, size_work5, size_work6,
+        size_workArr;
 
-    // requirements for tridiagonalization (sytrd/hetrd)
-    rocsolver_sytrd_hetrd_getMemorySize<BATCHED, T>(n, batch_count, size_scalars, &a1, &b1, &c1,
-                                                    size_nsplit_workArr, false);
-    // requirements for ormtr/unmtr
-    rocsolver_ormtr_unmtr_getMemorySize<BATCHED, T>(rocblas_side_left, uplo, n, n, batch_count,
-                                                    &unused, &a2, &b2, &c2, &unused);
+    const rocblas_stride stride = n;
 
-    // size of array for temporary householder scalars
-    *size_tau = sizeof(T) * n * batch_count;
+    work_helper->set_nested_capacity(2);
 
-    // size of arrays for temporary tridiagonal elements
-    *size_D = sizeof(S) * n * batch_count;
-    *size_E = sizeof(S) * n * batch_count;
+    // PHASE 1: tridiagonalization (sytrd/hetrd)
+    // NOTE: sytrd/hetrd has not been converted to rocsolver_workspace_helper yet. This nested
+    // node is a bridge that holds the workspace arrays of the original sytrd/hetrd; replace it
+    // with a direct call once sytrd/hetrd is converted.
+    rocsolver_workspace_helper* sytrd_work = work_helper->add_nested("sytrd");
+    rocsolver_sytrd_hetrd_getMemorySize<BATCHED, T>(n, batch_count, &size_scalars, &size_work1,
+                                                    &size_work2, &size_work3, &size_workArr, false);
+    if(size_scalars > 0)
+        sytrd_work->add_scalars<T>();
+    sytrd_work->assign_sizes({{"work", size_work1},
+                              {"norms", size_work2},
+                              {"tmptau_W", size_work3},
+                              {"workArr", size_workArr}});
 
     if(n < SYEVDX_MIN_DC_SIZE)
     {
-        // extra requirements for computing the eigenvalues (stebz)
-        rocsolver_stebz_getMemorySize<T>(n, batch_count, &a3, &b3, &c3, size_work4, size_work5,
-                                         size_work6_ifail);
+        // PHASE 2: bisection and inverse iteration (stebz, stein, ormtr/unmtr)
+        // The outputs of stebz (iblock, isplit_map, nsplit) and stein (ifail) are kept in this
+        // phase's exclusive arrays so that the nested functions cannot overwrite them.
+        rocsolver_workspace_helper* bisect_work = work_helper->add_nested("bisection");
+        bisect_work->set_nested_capacity(2);
 
-        if(evect == rocblas_evect_original)
+        // requirements for computing the eigenvalues (stebz)
+        // NOTE: bridge to the unconverted stebz
+        rocsolver_workspace_helper* stebz_work = bisect_work->add_nested("stebz");
+        rocsolver_stebz_getMemorySize<T>(n, batch_count, &size_work1, &size_work2, &size_work3,
+                                         &size_work4, &size_work5, &size_work6);
+        stebz_work->assign_sizes({{"work", size_work1},
+                                  {"pivmin", size_work2},
+                                  {"Esqr", size_work3},
+                                  {"bounds", size_work4},
+                                  {"inter", size_work5},
+                                  {"ninter", size_work6}});
+
+        size_t size_ifail = 0;
+        if(evect != rocblas_evect_none)
         {
-            // extra requirements for computing the eigenvectors (stein)
-            rocsolver_stein_getMemorySize<T, S>(n, batch_count, &a4, &b4);
-            *size_work6_ifail = std::max(*size_work6_ifail, sizeof(rocblas_int) * n * batch_count);
+            // PHASE 2b: eigenvectors. The copy of A is written after stebz and read by
+            // ormtr/unmtr, so it is exclusive within this phase.
+            rocsolver_workspace_helper* vect_work = bisect_work->add_nested("vectors");
+            vect_work->set_nested_capacity(2);
+
+            // requirements for computing the eigenvectors (stein)
+            // NOTE: bridge to the unconverted stein
+            rocsolver_workspace_helper* stein_work = vect_work->add_nested("stein");
+            rocsolver_stein_getMemorySize<T, S>(n, batch_count, &size_work1, &size_work2);
+            stein_work->assign_sizes({{"work", size_work1}, {"iwork", size_work2}});
+
+            // requirements for applying the unitary matrix to the eigenvectors (ormtr/unmtr)
+            // NOTE: bridge to the unconverted ormtr/unmtr
+            rocsolver_workspace_helper* ormtr_work = vect_work->add_nested("ormtr");
+            rocsolver_ormtr_unmtr_getMemorySize<BATCHED, T>(rocblas_side_left, uplo, n, n,
+                                                            batch_count, &size_scalars, &size_work1,
+                                                            &size_work2, &size_work3, &size_workArr);
+            if(size_scalars > 0)
+                ormtr_work->add_scalars<T>();
+            ormtr_work->assign_sizes({{"AbyxORwork", size_work1},
+                                      {"diagORtmptr", size_work2},
+                                      {"trfact", size_work3},
+                                      {"workArr", size_workArr}});
 
             // extra space to store A
-            *size_work4 = std::max(*size_work4, sizeof(T) * n * n * batch_count);
+            size_t size_Acpy = sizeof(T) * n * n * batch_count;
+            vect_work->assign_sizes({{"Acpy", size_Acpy}});
+
+            // size of array for the indices of the eigenvectors that failed to converge
+            size_ifail = sizeof(rocblas_int) * n * batch_count;
         }
 
         // size of arrays for temporary submatrix indices
-        *size_iblock = sizeof(rocblas_int) * n * batch_count;
-        *size_isplit_map = sizeof(rocblas_int) * n * batch_count;
+        size_t size_iblock = sizeof(rocblas_int) * n * batch_count;
+        size_t size_isplit_map = sizeof(rocblas_int) * n * batch_count;
 
         // size of array for temporary split off block sizes
-        *size_nsplit_workArr = std::max(*size_nsplit_workArr, sizeof(rocblas_int) * batch_count);
+        size_t size_nsplit = sizeof(rocblas_int) * batch_count;
+
+        bisect_work->assign_sizes({{"iblock", size_iblock},
+                                   {"isplit_map", size_isplit_map},
+                                   {"nsplit", size_nsplit},
+                                   {"ifail", size_ifail}});
     }
     else
     {
-        // extra requirements for computing eigenvalues and vectors (stedcx)
-        rocsolver_stedcx_getMemorySize<BATCHED, T, S>(evect, n, batch_count, size_tmpT, &b3, &c3,
-                                                      size_work4, size_work5, size_work6_ifail,
-                                                      &unused);
+        // PHASE 2: divide and conquer (stedcx, ormtr/unmtr). The copy of A is written before
+        // stedcx and read by ormtr/unmtr, so it is exclusive within this phase.
+        rocsolver_workspace_helper* dc_work = work_helper->add_nested("dc");
+        dc_work->set_nested_capacity(2);
+
+        rocsolver_workspace_helper* stedcx_work = dc_work->add_nested("stedcx");
+        rocsolver_stedcx_getMemorySize<BATCHED, STRIDED, T>(
+            handle, evect, erange, n, vl, vu, il, iu, (S*)nullptr, stride, (S*)nullptr, stride,
+            (rocblas_int*)nullptr, W, strideW, A, shiftA, lda, strideA, info, batch_count,
+            stedcx_work);
+
+        if(evect == rocblas_evect_original)
+        {
+            // NOTE: bridge to the unconverted ormtr/unmtr
+            rocsolver_workspace_helper* ormtr_work = dc_work->add_nested("ormtr");
+            rocsolver_ormtr_unmtr_getMemorySize<BATCHED, T>(rocblas_side_left, uplo, n, n,
+                                                            batch_count, &size_scalars, &size_work1,
+                                                            &size_work2, &size_work3, &size_workArr);
+            if(size_scalars > 0)
+                ormtr_work->add_scalars<T>();
+            ormtr_work->assign_sizes({{"AbyxORwork", size_work1},
+                                      {"diagORtmptr", size_work2},
+                                      {"trfact", size_work3},
+                                      {"workArr", size_workArr}});
+        }
 
         // extra space to store A
-        *size_iblock = sizeof(T) * n * n * batch_count;
+        size_t size_Acpy = sizeof(T) * n * n * batch_count;
+        dc_work->assign_sizes({{"Acpy", size_Acpy}});
     }
 
-    // get max values
-    *size_work1 = std::max({a1, a2, a3, a4});
-    *size_work2 = std::max({b1, b2, b3, b4});
-    *size_work3 = std::max({c1, c2, c3});
+    // size of array for temporary householder scalars
+    size_t size_tau = sizeof(T) * n * batch_count;
+
+    // size of arrays for temporary tridiagonal elements
+    size_t size_D = sizeof(S) * n * batch_count;
+    size_t size_E = sizeof(S) * n * batch_count;
 
     // size of array for number of eigenvalues on the device
-    *size_nev = sizeof(rocblas_int) * batch_count;
+    size_t size_nev = external_nev ? 0 : sizeof(rocblas_int) * batch_count;
+
+    // D, E, tau and nev are used through the whole computation
+    work_helper->assign_sizes({{"D", size_D}, {"E", size_E}, {"tau", size_tau}, {"nev", size_nev}});
 }
 
+/** If d_nev is not null, it receives the number of eigenvalues on the device (the workspace must
+    then have been sized with external_nev = true); otherwise a workspace array is used. **/
 template <bool BATCHED, bool STRIDED, typename T, typename S, typename U>
 rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
                                                         const rocblas_evect evect,
@@ -214,21 +279,8 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
                                                         const rocblas_stride strideW,
                                                         rocblas_int* info,
                                                         const rocblas_int batch_count,
-                                                        T* scalars,
-                                                        T* tmpT,
-                                                        void* work1,
-                                                        void* work2,
-                                                        void* work3,
-                                                        void* work4,
-                                                        void* work5,
-                                                        rocblas_int* work6_ifail,
-                                                        S* D,
-                                                        S* E,
-                                                        rocblas_int* iblock,
-                                                        rocblas_int* isplit_map,
-                                                        T* tau,
-                                                        rocblas_int* d_nev,
-                                                        void* nsplit_workArr)
+                                                        rocsolver_workspace_helper* work_helper,
+                                                        rocblas_int* d_nev = nullptr)
 {
     ROCSOLVER_ENTER("syevdx_heevdx_inplace", "evect:", evect, "erange:", erange, "uplo:", uplo,
                     "n:", n, "shiftA:", shiftA, "lda:", lda, "vl:", vl, "vu:", vu, "il:", il,
@@ -253,6 +305,14 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
         return rocblas_status_success;
     }
 
+    // prepare workspace
+    S* D = work_helper->at<S>("D");
+    S* E = work_helper->at<S>("E");
+    T* tau = work_helper->at<T>("tau");
+    if(!d_nev)
+        d_nev = work_helper->at<rocblas_int>("nev");
+    rocsolver_workspace_helper* sytrd_work = work_helper->get_nested("sytrd");
+
     // TODO: Scale the matrix
 
     const rocblas_stride stride = n;
@@ -262,50 +322,68 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
     dim3 threadsA(BS2, BS2, 1);
 
     // reduce A to tridiagonal form
-    rocsolver_sytrd_hetrd_template<BATCHED, T>(handle, uplo, n, A, shiftA, lda, strideA, D, stride, E,
-                                               stride, tau, stride, batch_count, scalars, (T*)work1,
-                                               (T*)work2, (T*)work3, (T**)nsplit_workArr, false);
+    // (sytrd/hetrd is called through a bridge node, as it is not converted yet)
+    rocsolver_sytrd_hetrd_template<BATCHED, T>(
+        handle, uplo, n, A, shiftA, lda, strideA, D, stride, E, stride, tau, stride, batch_count,
+        sytrd_work->get_scalars<T>(), sytrd_work->at<T>("work"), sytrd_work->at<T>("norms"),
+        sytrd_work->at<T>("tmptau_W"), sytrd_work->at<T*>("workArr"), false);
 
     if(n < SYEVDX_MIN_DC_SIZE)
     {
         // **** do not use D&C approach ****
 
-        const rocblas_stride strideF = n;
+        rocsolver_workspace_helper* bisect_work = work_helper->get_nested("bisection");
+        rocsolver_workspace_helper* stebz_work = bisect_work->get_nested("stebz");
+        rocblas_int* iblock = bisect_work->at<rocblas_int>("iblock");
+        rocblas_int* isplit_map = bisect_work->at<rocblas_int>("isplit_map");
+        rocblas_int* nsplit = bisect_work->at<rocblas_int>("nsplit");
+        rocblas_int* ifail = bisect_work->at<rocblas_int>("ifail");
 
         // compute eigenvalues
         rocblas_eorder eorder
             = (evect == rocblas_evect_none ? rocblas_eorder_entire : rocblas_eorder_blocks);
+        // (stebz is called through a bridge node, as it is not converted yet)
         S abstol = 0;
-        rocsolver_stebz_template<S>(handle, erange, eorder, n, vl, vu, il, iu, abstol, D, 0, stride,
-                                    E, 0, stride, d_nev, (rocblas_int*)nsplit_workArr, W, strideW,
-                                    iblock, stride, isplit_map, stride, info, batch_count,
-                                    (rocblas_int*)work1, (S*)work2, (S*)work3, (S*)work4, (S*)work5,
-                                    work6_ifail);
+        rocsolver_stebz_template<S>(
+            handle, erange, eorder, n, vl, vu, il, iu, abstol, D, 0, stride, E, 0, stride, d_nev,
+            nsplit, W, strideW, iblock, stride, isplit_map, stride, info, batch_count,
+            stebz_work->at<rocblas_int>("work"), stebz_work->at<S>("pivmin"),
+            stebz_work->at<S>("Esqr"), stebz_work->at<S>("bounds"), stebz_work->at<S>("inter"),
+            stebz_work->at<rocblas_int>("ninter"));
 
         if(evect != rocblas_evect_none)
         {
-            // copy A to work4
+            rocsolver_workspace_helper* vect_work = bisect_work->get_nested("vectors");
+            rocsolver_workspace_helper* stein_work = vect_work->get_nested("stein");
+            rocsolver_workspace_helper* ormtr_work = vect_work->get_nested("ormtr");
+            T* Acpy = vect_work->at<T>("Acpy");
+
+            // copy A to Acpy
             ROCSOLVER_LAUNCH_KERNEL(copy_mat<T>, gridA, threadsA, 0, stream, copymat_to_buffer, n,
-                                    n, A, shiftA, lda, strideA, (T*)work4);
+                                    n, A, shiftA, lda, strideA, Acpy);
 
             // compute eigenvectors
+            // (stein is called through a bridge node, as it is not converted yet)
             rocsolver_stein_template<T>(handle, n, D, 0, stride, E, 0, stride, d_nev, W, 0, strideW,
                                         iblock, stride, isplit_map, stride, A, shiftA, lda, strideA,
-                                        work6_ifail, strideF, info, batch_count, (S*)work1,
-                                        (rocblas_int*)work2);
+                                        ifail, stride, info, batch_count, stein_work->at<S>("work"),
+                                        stein_work->at<rocblas_int>("iwork"));
 
             // apply unitary matrix to eigenvectors
+            // (ormtr/unmtr is called through a bridge node, as it is not converted yet)
             rocblas_int temp_nev = (erange == rocblas_erange_index ? iu - il + 1 : n);
             rocsolver_ormtr_unmtr_template<BATCHED, STRIDED>(
-                handle, rocblas_side_left, uplo, rocblas_operation_none, n, temp_nev, (T*)work4, 0,
-                n, n * n, tau, stride, A, shiftA, lda, strideA, batch_count, scalars, (T*)work1,
-                (T*)work2, (T*)work3, (T**)nsplit_workArr);
+                handle, rocblas_side_left, uplo, rocblas_operation_none, n, temp_nev, Acpy, 0, n,
+                n * n, tau, stride, A, shiftA, lda, strideA, batch_count,
+                ormtr_work->get_scalars<T>(), ormtr_work->at<T>("AbyxORwork"),
+                ormtr_work->at<T>("diagORtmptr"), ormtr_work->at<T>("trfact"),
+                ormtr_work->at<T*>("workArr"));
 
             // sort eigenvalues and eigenvectors
             dim3 grid(1, batch_count, 1);
             dim3 threads(BS1, 1, 1);
             ROCSOLVER_LAUNCH_KERNEL(syevx_sort_eigs<T>, grid, threads, 0, stream, n, d_nev, W,
-                                    strideW, A, shiftA, lda, strideA, work6_ifail, strideF, info,
+                                    strideW, A, shiftA, lda, strideA, ifail, stride, info,
                                     isplit_map);
         }
     }
@@ -313,22 +391,27 @@ rocblas_status rocsolver_syevdx_heevdx_inplace_template(rocblas_handle handle,
     {
         // **** Use D&C approach ****
 
-        // copy A to iblock
+        rocsolver_workspace_helper* dc_work = work_helper->get_nested("dc");
+        T* Acpy = dc_work->at<T>("Acpy");
+
+        // copy A to Acpy
         ROCSOLVER_LAUNCH_KERNEL(copy_mat<T>, gridA, threadsA, 0, stream, copymat_to_buffer, n, n, A,
-                                shiftA, lda, strideA, (T*)iblock);
+                                shiftA, lda, strideA, Acpy);
 
         rocsolver_stedcx_template<BATCHED, STRIDED, T>(
             handle, evect, erange, n, vl, vu, il, iu, D, stride, E, stride, d_nev, W, strideW, A,
-            shiftA, lda, strideA, info, batch_count, tmpT, (S*)work2, (S*)work3, (S*)work4,
-            (S*)work5, work6_ifail, (S**)nsplit_workArr);
+            shiftA, lda, strideA, info, batch_count, dc_work->get_nested("stedcx"));
 
         if(evect == rocblas_evect_original)
         {
+            // (ormtr/unmtr is called through a bridge node, as it is not converted yet)
+            rocsolver_workspace_helper* ormtr_work = dc_work->get_nested("ormtr");
             rocblas_int h_nev = (erange == rocblas_erange_index ? iu - il + 1 : n);
             rocsolver_ormtr_unmtr_template<BATCHED, STRIDED>(
-                handle, rocblas_side_left, uplo, rocblas_operation_none, n, h_nev, (T*)iblock, 0, n,
-                n * n, tau, n, A, shiftA, lda, strideA, batch_count, scalars, (T*)work1, (T*)work2,
-                (T*)work3, (T**)nsplit_workArr);
+                handle, rocblas_side_left, uplo, rocblas_operation_none, n, h_nev, Acpy, 0, n,
+                n * n, tau, n, A, shiftA, lda, strideA, batch_count, ormtr_work->get_scalars<T>(),
+                ormtr_work->at<T>("AbyxORwork"), ormtr_work->at<T>("diagORtmptr"),
+                ormtr_work->at<T>("trfact"), ormtr_work->at<T*>("workArr"));
         }
     }
 
