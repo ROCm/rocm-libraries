@@ -76,6 +76,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
@@ -161,6 +162,12 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     auto debugStreams = createDebugOutputStreams(moduleOptions);
 
     configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
+
+    // First, so that the passes below see the virtual registers of a VRegTable replaced by
+    // physical ones (entry only: the producer attaches the VRegTable to the entry function). A
+    // function without a VRegTable is left unchanged. A virtual operand in a callable function
+    // of a module whose entry function has a VRegTable is refused.
+    mpm.addPass(createVRegOutsideEntryCheck(createMainOnlyAdaptor(createVRegPlacementPass())));
 
     if (runScheduler || moduleOptions.EnableESM2) {
         // strip delay_alu before scheduling (whole-kernel: entry + callable
@@ -476,11 +483,43 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     return true;
 }
 
+/// Build the OptimizationPipeline "fmha-minimal" pipeline (Module.hpp) into \p mpm: the
+/// passes of buildGfx1250Pipeline a producer of finished code still needs, in the same
+/// order and scopes. StinkyAsmModule::pipelineRefusal has ruled out every option a
+/// dropped pass would honour, and a callable function and an extension-point pass.
+/// InsertInitialUnclausedVmemPass is dropped too: whether the kernel starts with its
+/// entry prologue is the producer's choice.
+bool buildGfx1250FmhaMinimalPipeline(ModulePassManager& mpm, StinkyAsmModule& module) {
+    const auto& moduleOptions = module.getModuleOptions();
+    auto debugStreams = createDebugOutputStreams(moduleOptions);
+    configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
+    mpm.addPass(createMainOnlyAdaptor(createVRegPlacementPass()));
+    mpm.addPass(createFunctionToModuleAdaptor(createInsertVgprMsbPass()));
+    return true;
+}
+
+/// The registered gfx1250 and gfx1251 builder: the pipeline OptimizationPipeline names
+/// (pipelineRefusal refuses fmha-minimal on gfx1251). A module that pipeline refuses is
+/// misconfigured, like an unset tile config, so it stops the build here for every
+/// caller of a gfx1250 or gfx1251 module; the Python runOptimizationPipeline raises the
+/// same message as ValueError before reaching this point.
+bool buildSelectedGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module,
+                                  const PassBuilder& PB) {
+    // PB is the module's own PassBuilder (Backend::runOptimization), whose callbacks
+    // pipelineRefusal checks.
+    if (const std::string refusal = module.pipelineRefusal(); !refusal.empty())
+        report_fatal_error(refusal);
+    if (*module.getModuleOptions().pipeline() ==
+        StinkyAsmModule::ModuleOptions::PipelineKind::FmhaMinimal)
+        return buildGfx1250FmhaMinimalPipeline(mpm, module);
+    return buildGfx1250Pipeline(mpm, module, PB);
+}
+
 struct Gfx1250Registrar {
     Gfx1250Registrar() {
         BackendRegistry::setArchPipeline(
-            GFX1250_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+            GFX1250_ARCH, {buildSelectedGfx1250Pipeline,
+                           {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
@@ -488,8 +527,8 @@ static Gfx1250Registrar s_gfx1250Registrar;
 struct Gfx1251Registrar {
     Gfx1251Registrar() {
         BackendRegistry::setArchPipeline(
-            GFX1251_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+            GFX1251_ARCH, {buildSelectedGfx1250Pipeline,
+                           {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
     }
 };
 static Gfx1251Registrar s_gfx1251Registrar;

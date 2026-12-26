@@ -24,12 +24,20 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
 
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/Function.hpp"
+#include "stinkytofu/core/ModulePassManager.hpp"
 #include "stinkytofu/core/Types.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/pipeline/Backend.hpp"
+#include "stinkytofu/pipeline/BackendRegistry.hpp"
+#include "stinkytofu/pipeline/PassBuilder.hpp"
 #include "stinkytofu/support/Casting.hpp"
 
 using namespace stinkytofu;
@@ -240,4 +248,311 @@ TEST(BackendTest, UnusedBankSlotsAreDontCareByDefault) {
 
     opts.VgprMsbUnusedSlotsDontCare = false;
     EXPECT_EQ(settersAfterPipeline(opts), 2u);
+}
+
+// ---------------------------------------------------------------------------
+// OptimizationPipeline (Module.hpp): "" builds the full gfx1250 pipeline,
+// "fmha-minimal" two of its passes. A module that would need a pass
+// fmha-minimal drops is refused with every reason in one message
+// (StinkyAsmModule::pipelineRefusal), and the backend stops on it.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Exposes the module passes a pipeline builder added; nothing is run.
+class PassListMPM : public ModulePassManager {
+   public:
+    std::vector<std::string> passNames() const {
+        std::vector<std::string> names;
+        names.reserve(passes.size());
+        for (const auto& pass : passes) names.emplace_back(pass->getName());
+        return names;
+    }
+};
+
+std::vector<std::string> builtPassNames(StinkyAsmModule& module) {
+    const auto* pipeline = BackendRegistry::getArchPipeline(module.getArch());
+    if (pipeline == nullptr || !pipeline->builder) return {"no pipeline registered"};
+    PassListMPM mpm;
+    EXPECT_TRUE(pipeline->builder(mpm, module, module.getPassBuilder()));
+    return mpm.passNames();
+}
+
+/// The options fmha-minimal takes: OptLevel 0.
+StinkyAsmModule::ModuleOptions minimalOptions(const std::string& pipeline = "fmha-minimal") {
+    StinkyAsmModule::ModuleOptions opts{};
+    opts.OptLevel = 0;
+    opts.OptimizationPipeline = pipeline;
+    return opts;
+}
+
+std::string refusedFor(const std::string& reasons, bool onGfx1250 = true) {
+    return "OptimizationPipeline 'fmha-minimal' refused: " + reasons +
+           (onGfx1250 ? ". Unset OptimizationPipeline to run the full gfx1250 pipeline." : ".");
+}
+
+void addCallableFunction(StinkyAsmModule& module) {
+    module.createFunction("callee");
+}
+
+void addExtensionCallback(StinkyAsmModule& module) {
+    module.getPassBuilder().registerAtExtensionPoint(PipelineExtensionPoint::EndOfPipeline,
+                                                     [](PassManager&, StinkyAsmModule&) {});
+}
+
+/// One refusal rule of the note on OptimizationPipeline: what to change in a
+/// module fmha-minimal takes, and the reason the refusal then gives.
+struct RefusalCase {
+    const char* name;
+    std::string reason;
+    std::function<void(StinkyAsmModule::ModuleOptions&)> setOptions =
+        [](StinkyAsmModule::ModuleOptions&) {};
+    std::function<void(StinkyAsmModule&)> setModule = [](StinkyAsmModule&) {};
+    std::array<int, 3> arch = kArch;
+};
+
+std::vector<RefusalCase> refusalCases() {
+    using Options = StinkyAsmModule::ModuleOptions;
+    return {
+        {.name = "OptLevel",
+         .reason = "OptLevel is 1, must be 0",
+         .setOptions = [](Options& o) { o.OptLevel = 1; }},
+        {.name = "EnableESM2",
+         .reason = "EnableESM2 is set",
+         .setOptions = [](Options& o) { o.EnableESM2 = true; }},
+        {.name = "RegisterAllocation",
+         .reason = "RegisterAllocation is 2, must be 0",
+         .setOptions = [](Options& o) { o.RegisterAllocation = 2; }},
+        {.name = "EnableWaitCntInsertion",
+         .reason = "EnableWaitCntInsertion is set",
+         .setOptions = [](Options& o) { o.EnableWaitCntInsertion = true; }},
+        {.name = "RegisterAllocationConfig",
+         .reason = "RegisterAllocationConfig is 'classes=v', must be empty",
+         .setOptions = [](Options& o) { o.RegisterAllocationConfig = "classes=v"; }},
+        {.name = "CloneList",
+         .reason = "CloneList is not empty",
+         .setOptions = [](Options& o) { o.CloneList = {CloneSpec{"InitCIterWmma", "label_x"}}; }},
+        {.name = "ClusterBarrier",
+         .reason = "ClusterBarrier is set",
+         .setOptions = [](Options& o) { o.ClusterBarrier = true; }},
+        {.name = "TDMLoadWaveSync",
+         .reason = "TDMLoadWaveSync is set",
+         .setOptions = [](Options& o) { o.TDMLoadWaveSync = true; }},
+        {.name = "EnableSwInstructionPrefetchAbs",
+         .reason = "EnableSwInstructionPrefetchAbs is set",
+         .setOptions = [](Options& o) { o.EnableSwInstructionPrefetchAbs = true; }},
+        {.name = "EnableSwInstructionPrefetchRelStatic",
+         .reason = "EnableSwInstructionPrefetchRelStatic is set",
+         .setOptions = [](Options& o) { o.EnableSwInstructionPrefetchRelStatic = true; }},
+        {.name = "RemoveInstructions",
+         .reason = "RemoveInstructions is 's_nop', must be empty",
+         .setOptions = [](Options& o) { o.RemoveInstructions = "s_nop"; }},
+        {.name = "RequiresXCntForVolatileVMEM",
+         .reason = "RequiresXCntForVolatileVMEM is set",
+         .setOptions = [](Options& o) { o.RequiresXCntForVolatileVMEM = true; }},
+        {.name = "EnableXnackReplay",
+         .reason = "EnableXnackReplay is set",
+         .setOptions = [](Options& o) { o.EnableXnackReplay = true; }},
+        {.name = "RequiresVNopAfterTensorOp",
+         .reason = "RequiresVNopAfterTensorOp is set",
+         .setOptions = [](Options& o) { o.RequiresVNopAfterTensorOp = true; }},
+        {.name = "VerifyEach",
+         .reason = "VerifyEach is set",
+         .setOptions = [](Options& o) { o.VerifyEach = true; }},
+        {.name = "callable function",
+         .reason = "the module has 1 callable function(s) (FlattenCalleesPass does not run)",
+         .setModule = addCallableFunction},
+        {.name = "extension callback",
+         .reason = "a pass is registered at an extension point (this pipeline has none)",
+         .setModule = addExtensionCallback},
+        {.name = "architecture",
+         .reason = "the architecture is gfx950, not gfx1250",
+         .arch = {9, 5, 0}},
+    };
+}
+
+std::unique_ptr<StinkyAsmModule> moduleFor(const RefusalCase& refusal,
+                                           const std::string& pipeline = "fmha-minimal") {
+    StinkyAsmModule::ModuleOptions opts = minimalOptions(pipeline);
+    refusal.setOptions(opts);
+    auto module = std::make_unique<StinkyAsmModule>("test", refusal.arch, opts);
+    refusal.setModule(*module);
+    return module;
+}
+
+}  // namespace
+
+TEST(OptimizationPipelineOptionTest, ParsesTheTwoValuesAndRejectsAnyOther) {
+    EXPECT_EQ(*minimalOptions("").pipeline(), StinkyAsmModule::ModuleOptions::PipelineKind::Full);
+    EXPECT_EQ(*minimalOptions().pipeline(),
+              StinkyAsmModule::ModuleOptions::PipelineKind::FmhaMinimal);
+    for (const char* value : {"minimal", "FMHA-minimal", " fmha-minimal", "full"}) {
+        const auto kind = minimalOptions(value).pipeline();
+        ASSERT_TRUE(kind.hasError()) << value;
+        const std::string error = std::string("OptimizationPipeline: unknown value '") + value +
+                                  "' (known: '', 'fmha-minimal')";
+        EXPECT_EQ(kind.getError(), error);
+        // An unknown value is refused under every other setting, with its parse error alone.
+        EXPECT_EQ(StinkyAsmModule("test", kArch, minimalOptions(value)).pipelineRefusal(), error);
+    }
+}
+
+TEST(OptimizationPipelineOptionTest, FmhaMinimalBuildsExactlyTwoPasses) {
+    // Names only: a one-pass adaptor reports the name of the pass it wraps, so the
+    // scopes (entry only, every function) are not pinned here.
+    StinkyAsmModule module("test", kArch, minimalOptions());
+    EXPECT_EQ(builtPassNames(module),
+              (std::vector<std::string>{"VRegPlacementPass", "Insert VGPR MSB"}));
+}
+
+TEST(OptimizationPipelineOptionTest, DefaultBuildsTheFullPipelinesModuleLevelPasses) {
+    // Module level only: the MainOnlyAdaptor entries each wrap a PassManager, whose
+    // passes this does not pin.
+    StinkyAsmModule module("test", kArch, minimalOptions(""));
+    EXPECT_EQ(
+        builtPassNames(module),
+        (std::vector<std::string>{"VRegPlacementPass", "MainOnlyAdaptor", "AsmMovePropagationPass",
+                                  "Insert VGPR MSB", "CFG Builder", "Insert Tensor Op VNop",
+                                  "InsertCoexecHazardPass", "MainOnlyAdaptor", "SetMatrixReusePass",
+                                  "Gfx1250XnackHazardModulePass", "MainOnlyAdaptor"}));
+}
+
+#ifdef STINKYTOFU_ARCH_GFX1251
+TEST(OptimizationPipelineOptionTest, Gfx1251DefaultBuildsTheFullPipeline) {
+    // gfx1251 is registered with the gfx1250 builder.
+    StinkyAsmModule gfx1250("test", kArch, minimalOptions(""));
+    StinkyAsmModule gfx1251("test", std::array<int, 3>{12, 5, 1}, minimalOptions(""));
+    EXPECT_EQ(builtPassNames(gfx1251), builtPassNames(gfx1250));
+}
+#endif
+
+TEST(OptimizationPipelineOptionTest, FmhaMinimalAcceptsTheModuleItRunsOn) {
+    StinkyAsmModule module("test", kArch, minimalOptions());
+    EXPECT_EQ(module.pipelineRefusal(), "");
+}
+
+TEST(OptimizationPipelineOptionTest, EachRuleRefusesFmhaMinimalButNeverTheDefault) {
+    for (const RefusalCase& refusal : refusalCases()) {
+        EXPECT_EQ(moduleFor(refusal)->pipelineRefusal(),
+                  refusedFor(refusal.reason, refusal.arch == kArch))
+            << refusal.name;
+        EXPECT_EQ(moduleFor(refusal, "")->pipelineRefusal(), "") << refusal.name;
+    }
+}
+
+TEST(OptimizationPipelineOptionTest, FmhaMinimalAcceptsOptionsThatAreInertAtO0) {
+    StinkyAsmModule::ModuleOptions opts = minimalOptions();
+    opts.TileA0 = 128;
+    opts.TileB0 = 128;
+    opts.TileM0 = 32;
+    opts.NumGRA = 2;
+    opts.NumGRB = 2;
+    opts.NumGRM = 1;
+    opts.WaveGroup0 = 2;
+    opts.WaveGroup1 = 2;
+    opts.DsReadQueueDepth = 4;
+    opts.WmmaRefillMode = 1;
+    opts.LockDsReadOrder = false;
+    opts.PrefetchLeadWmmas = 0;
+    opts.EnableGirFramePipeline = true;
+    opts.EnableGirFrameWaitCntInsertion = true;
+    opts.DisableWaitCntRemoval = true;
+    opts.DisableTensorcntInsertion = true;
+    opts.EnableLoopCarriedTokenDeps = true;
+    opts.EnableESM2TrackValuVsrc = true;
+    opts.WaitAluHoldStrictCount = 0;
+    opts.PassOrderSnapshotJson = "order.json";
+    opts.VgprMsbMode = static_cast<int>(VgprMsbMode::Msb16);
+    opts.VgprMsbUnusedSlotsDontCare = false;
+    opts.EnableRemarks = true;
+    opts.TimePasses = true;
+    StinkyAsmModule module("test", kArch, opts);
+    EXPECT_EQ(module.pipelineRefusal(), "");
+}
+
+TEST(OptimizationPipelineOptionTest, OneMessageGivesEveryReasonInRuleOrder) {
+    StinkyAsmModule::ModuleOptions opts = minimalOptions();
+    opts.OptLevel = 3;
+    opts.EnableESM2 = true;
+    opts.VerifyEach = true;
+    StinkyAsmModule module("test", kArch, opts);
+    addCallableFunction(module);
+    addExtensionCallback(module);
+    EXPECT_EQ(module.pipelineRefusal(),
+              refusedFor("OptLevel is 3, must be 0; EnableESM2 is set; VerifyEach is set; the "
+                         "module has 1 callable function(s) (FlattenCalleesPass does not run); a "
+                         "pass is registered at an extension point (this pipeline has none)"));
+}
+
+TEST(OptimizationPipelineOptionTest, DefaultIsNeverRefused) {
+    // Every rule broken at once, at O3: the default pipeline checks none of them.
+    StinkyAsmModule::ModuleOptions opts = minimalOptions("");
+    for (const RefusalCase& refusal : refusalCases()) refusal.setOptions(opts);
+    opts.OptLevel = 3;
+    StinkyAsmModule module("test", std::array<int, 3>{9, 5, 0}, opts);
+    addCallableFunction(module);
+    addExtensionCallback(module);
+    EXPECT_EQ(module.pipelineRefusal(), "");
+}
+
+TEST(OptimizationPipelineOptionDeathTest, RefusedModuleStopsTheBackend) {
+    EXPECT_DEATH(
+        {
+            StinkyAsmModule::ModuleOptions opts = minimalOptions();
+            opts.OptLevel = 1;
+            StinkyAsmModule module("test", kArch, opts);
+            Backend backend(module);
+            backend.runOptimization();
+        },
+        "FATAL ERROR: OptimizationPipeline 'fmha-minimal' refused: OptLevel is 1, must be 0");
+}
+
+#ifdef STINKYTOFU_ARCH_GFX1251
+TEST(OptimizationPipelineOptionDeathTest, FmhaMinimalStopsTheBackendOnGfx1251) {
+    EXPECT_DEATH(
+        {
+            StinkyAsmModule module("test", std::array<int, 3>{12, 5, 1}, minimalOptions());
+            Backend backend(module);
+            backend.runOptimization();
+        },
+        "FATAL ERROR: OptimizationPipeline 'fmha-minimal' refused: the architecture is "
+        "gfx1251, not gfx1250");
+}
+#endif
+
+TEST(OptimizationPipelineOptionDeathTest, UnknownValueStopsTheBackend) {
+    EXPECT_DEATH(
+        {
+            StinkyAsmModule module("test", kArch, minimalOptions("bogus"));
+            Backend backend(module);
+            backend.runOptimization();
+        },
+        "FATAL ERROR: OptimizationPipeline: unknown value 'bogus'");
+}
+
+TEST(OptimizationPipelineOptionDeathTest, OptionsSetAfterConstructionStopTheBackend) {
+    // Only C++ can switch a module's options after construction; the backend entry is
+    // then the only check.
+    EXPECT_DEATH(
+        {
+            auto module = makeModule();
+            StinkyAsmModule::ModuleOptions opts = module->getModuleOptions();
+            opts.OptimizationPipeline = "fmha-minimal";
+            opts.EnableESM2 = true;
+            module->setModuleOptions(opts);
+            Backend backend(*module);
+            backend.runOptimization();
+        },
+        "FATAL ERROR: OptimizationPipeline 'fmha-minimal' refused: EnableESM2 is set");
+}
+
+TEST(OptimizationPipelineOptionTest, MsbSettersAreTheSameUnderBothPipelines) {
+    for (const char* pipeline : {"", "fmha-minimal"}) {
+        StinkyAsmModule::ModuleOptions opts = minimalOptions(pipeline);
+        // Pinned, so the host's comgr does not decide whether there are setters.
+        opts.VgprMsbMode = static_cast<int>(VgprMsbMode::Msb8);
+        EXPECT_EQ(settersAfterPipeline(opts), 1u) << "'" << pipeline << "'";
+        opts.VgprMsbUnusedSlotsDontCare = false;
+        EXPECT_EQ(settersAfterPipeline(opts), 2u) << "'" << pipeline << "'";
+    }
 }
