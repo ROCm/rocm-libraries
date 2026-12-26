@@ -203,9 +203,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
@@ -288,8 +288,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LSCA: 256
   LSCB: 256
@@ -463,8 +463,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 256
@@ -641,8 +641,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 256
@@ -730,9 +730,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: true
   StoreSyncOpt: 1
@@ -819,8 +819,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LSCA: 256
   LSCB: 256
@@ -994,8 +994,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 224
@@ -1083,9 +1083,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreSyncOpt: 4
@@ -1172,8 +1172,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 256
@@ -1263,9 +1263,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreSyncOpt: 4
   StoreVectorWidth: 1
@@ -1351,8 +1351,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 288
@@ -1440,9 +1440,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 1
@@ -1529,8 +1529,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 288
@@ -1705,8 +1705,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 224
@@ -1793,9 +1793,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 1
@@ -1882,8 +1882,8 @@ Solutions:
   GuaranteeNoPartialB: false
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 160
@@ -1971,9 +1971,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreSyncOpt: 4
   StoreVectorWidth: 1
@@ -2068,8 +2068,8 @@ Solutions:
   HalfPLRB: false
   ISA: [9, 5, 0]
   InitCIterWmma: 0
-  InternalSupportParams: {SupportCustomStaggerU: false, SupportCustomWGM: true,
-    SupportUserGSU: false, UseSFC: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: false, SupportCustomWGM: true, SupportUserGSU: false,
+    UseSFC: false, UseUniversalArgs: true}
   Kernel: true
   LDSTrInst: true
   LSCA: 256
@@ -2175,8 +2175,8 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: true
   StoreSyncOpt: 1
@@ -2229,7 +2229,7 @@ Solutions:
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: true
   _inputVWB_was_auto: true
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 1
