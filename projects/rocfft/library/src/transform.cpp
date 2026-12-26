@@ -36,6 +36,8 @@
 rocfft_status rocfft_execution_info_create(rocfft_execution_info* info)
 try
 {
+    if(!info)
+        return rocfft_status_invalid_arg_value;
     rocfft_execution_info einfo = new rocfft_execution_info_t;
     *info                       = einfo;
     log_trace(__func__, "info", *info);
@@ -502,6 +504,35 @@ try
     try
     {
         rocfft_execution_info_internal info_internal(info, *plan);
+
+        const auto local_comm_rank = plan->desc.get_local_comm_rank();
+        const auto inPtrCount      = plan->desc.count_pointers(
+            plan->desc.inFields, plan->desc.input_layout.get_array_type(), local_comm_rank);
+        if(inPtrCount > 0)
+        {
+            if(!in_buffer)
+                return rocfft_status_invalid_arg_value;
+            for(size_t i = 0; i < inPtrCount; ++i)
+            {
+                if(!in_buffer[i])
+                    return rocfft_status_invalid_arg_value;
+            }
+        }
+        if(plan->placement == rocfft_placement_notinplace)
+        {
+            const auto outPtrCount = plan->desc.count_pointers(
+                plan->desc.outFields, plan->desc.output_layout.get_array_type(), local_comm_rank);
+            if(outPtrCount > 0)
+            {
+                if(!out_buffer)
+                    return rocfft_status_invalid_arg_value;
+                for(size_t i = 0; i < outPtrCount; ++i)
+                {
+                    if(!out_buffer[i])
+                        return rocfft_status_invalid_arg_value;
+                }
+            }
+        }
 
         // disallow combining legacy function pointer callbacks with:
         // - JIT callbacks
