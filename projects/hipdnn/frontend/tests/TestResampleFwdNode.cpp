@@ -125,6 +125,8 @@ TEST(TestResampleFwdNode, ResampleFwdProperties)
     const auto indexTensor = attr.get_index();
     indexTensor->set_uid(3).set_name("IndexTensor");
 
+    attr.set_window({1, 1}).set_stride({1, 1}).set_pre_padding({0, 0}).set_post_padding({0, 0});
+
     const GraphAttributes graphAttributes;
     ResampleFwdNode node(std::move(attr), graphAttributes);
     const auto error = node.infer_properties_node();
@@ -648,6 +650,8 @@ TEST(TestResampleFwdNode, InferStride)
     const auto indexTensor = std::make_shared<TensorAttributes>();
     attr.set_index(indexTensor);
 
+    attr.set_window({2, 2}).set_stride({2, 2}).set_pre_padding({0, 0}).set_post_padding({0, 0});
+
     const GraphAttributes graphAttributes;
     ResampleFwdNode node(std::move(attr), graphAttributes);
     const auto error = node.infer_properties_node();
@@ -672,6 +676,8 @@ TEST(TestResampleFwdNode, InferStrideFromX)
 
     const auto indexTensor = std::make_shared<TensorAttributes>();
     attr.set_index(indexTensor);
+
+    attr.set_window({2, 2}).set_stride({2, 2}).set_pre_padding({0, 0}).set_post_padding({0, 0});
 
     const GraphAttributes graphAttributes;
     ResampleFwdNode node(std::move(attr), graphAttributes);

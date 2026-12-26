@@ -117,6 +117,26 @@ public:
                             "SdpaBwdNode: Value tensor V must be rank-4, got rank="
                                 + std::to_string(vDims.size()));
 
+        const auto& statsDims = stats->get_dim();
+        if(!statsDims.empty())
+        {
+            const bool batchedStats = (statsDims.size() == 3 || statsDims.size() == reqRank)
+                                      && statsDims[0] == qDims[0] && statsDims[1] == qDims[1]
+                                      && statsDims[2] == qDims[2]
+                                      && (statsDims.size() != reqRank || statsDims[3] == 1);
+            const bool packedStats = statsDims.size() == 3 && statsDims[0] >= 0
+                                     && statsDims[1] == qDims[1] && statsDims[2] == 1
+                                     && (q->has_ragged_offset() || k->has_ragged_offset()
+                                         || v->has_ragged_offset() || o->has_ragged_offset()
+                                         || dOut->has_ragged_offset() || dq->has_ragged_offset()
+                                         || dk->has_ragged_offset() || dv->has_ragged_offset());
+            HIPDNN_RETURN_IF_FALSE(
+                batchedStats || packedStats,
+                ErrorCode::INVALID_VALUE,
+                "SdpaBwdNode: Stats dimensions must match Q as [B, H, S_q, 1] or [B, H, S_q], "
+                "or use [T_q, H, 1] with ragged data");
+        }
+
         // Rule 2: batch size consistency
         HIPDNN_RETURN_IF_NE(qDims[0],
                             kDims[0],
@@ -352,7 +372,7 @@ public:
         {
             HIPDNN_CHECK_ERROR(validateLastStrideIsOne(attnMask, "Bias"));
         }
-        if(stats->get_dim().size() == reqRank)
+        if(statsDims.size() == reqRank)
         {
             HIPDNN_CHECK_ERROR(validateLastStrideIsOne(stats, "Stats"));
         }

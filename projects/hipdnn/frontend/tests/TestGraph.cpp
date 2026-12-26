@@ -2426,6 +2426,85 @@ TEST_F(TestGraph, BatchnormBackwardNodeCreation)
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }
 
+TEST(TestGraphShapeValidation, BatchnormRejectsOversizedStatisticRanks)
+{
+    for(const auto output : {1U, 2U, 3U, 4U})
+    {
+        for(const bool explicitStrides : {false, true})
+        {
+            SCOPED_TRACE(output);
+            SCOPED_TRACE(explicitStrides);
+            Graph graph;
+            graph.set_io_data_type(DataType::FLOAT)
+                .set_intermediate_data_type(DataType::FLOAT)
+                .set_compute_data_type(DataType::FLOAT);
+
+            const auto x = Graph::tensor(
+                TensorAttributes{}.set_dim({2, 8, 4, 4}).set_stride({128, 16, 4, 1}));
+            const TensorAttributes channel
+                = TensorAttributes{}.set_dim({1, 8, 1, 1}).set_stride({8, 1, 1, 1});
+            BatchnormAttributes attrs;
+            attrs.set_epsilon(Graph::tensor(TensorAttributes{}.set_value(1e-5f)))
+                .set_prev_running_mean(Graph::tensor(channel))
+                .set_prev_running_variance(Graph::tensor(channel))
+                .set_momentum(Graph::tensor(TensorAttributes{}.set_value(0.1f)));
+            const auto outputs
+                = graph.batchnorm(x, Graph::tensor(channel), Graph::tensor(channel), attrs);
+            ASSERT_NE(outputs[output], nullptr);
+            outputs[output]->set_dim({1, 8, 1, 1, 1});
+            if(explicitStrides)
+            {
+                outputs[output]->set_stride({8, 1, 1, 1, 1});
+            }
+
+            const auto error = graph.validate();
+            EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << error.get_message();
+        }
+    }
+}
+
+TEST(TestGraphShapeValidation, BatchnormBackwardChecksRankAndPreservesValidStrides)
+{
+    for(const auto output : {1U, 2U})
+    {
+        for(const bool validRank : {false, true})
+        {
+            SCOPED_TRACE(output);
+            SCOPED_TRACE(validRank);
+            Graph graph;
+            graph.set_io_data_type(DataType::FLOAT)
+                .set_intermediate_data_type(DataType::FLOAT)
+                .set_compute_data_type(DataType::FLOAT);
+            const TensorAttributes data
+                = TensorAttributes{}.set_dim({2, 8, 4, 4}).set_stride({128, 16, 4, 1});
+            const auto scale
+                = Graph::tensor(TensorAttributes{}.set_dim({1, 8, 1, 1}).set_stride({8, 1, 1, 1}));
+            const auto outputs = graph.batchnorm_backward(
+                Graph::tensor(data), Graph::tensor(data), scale, BatchnormBackwardAttributes{});
+            if(validRank)
+            {
+                outputs[output]->set_dim({1, 8, 1, 1}).set_stride({16, 2, 2, 2});
+            }
+            else
+            {
+                outputs[output]->set_dim({1, 8, 1, 1, 1});
+            }
+
+            const auto error = graph.validate();
+            if(validRank)
+            {
+                ASSERT_TRUE(error.is_good()) << error.get_message();
+                EXPECT_EQ(outputs[output]->get_stride(), (std::vector<int64_t>{16, 2, 2, 2}));
+                EXPECT_EQ(outputs[3U - output]->get_dim(), (std::vector<int64_t>{1, 8, 1, 1}));
+            }
+            else
+            {
+                EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << error.get_message();
+            }
+        }
+    }
+}
+
 TEST_F(TestGraph, BatchnormInferenceNodeCreation)
 {
     Graph graph;
@@ -2996,6 +3075,70 @@ TEST_F(TestGraph, ResampleFwdPreservesLegacyNoIndexApi)
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
     ASSERT_EQ(graph.getPrivateGraphSubnodes().size(), 1);
     EXPECT_EQ(graph.getPrivateGraphSubnodes().front()->getNodeOutputTensorAttributes().size(), 1);
+}
+
+TEST(TestGraphShapeValidation, ResampleForwardChecksExplicitOutput)
+{
+    const std::vector<std::vector<int64_t>> shapes{
+        {1, 3, 4, 4}, {1, 3, 4, 4, 1}, {1, 3, 4}, {2, 3, 4, 4}, {1, 5, 4, 4}, {1, 3, 4, 100}};
+    for(const auto& dims : shapes)
+    {
+        for(const bool explicitStrides : {false, true})
+        {
+            SCOPED_TRACE(::testing::PrintToString(dims));
+            SCOPED_TRACE(explicitStrides);
+            Graph graph;
+            graph.set_io_data_type(DataType::FLOAT)
+                .set_intermediate_data_type(DataType::FLOAT)
+                .set_compute_data_type(DataType::FLOAT);
+            const auto x = Graph::tensor(
+                TensorAttributes{}.set_dim({1, 3, 8, 8}).set_stride({192, 64, 8, 1}));
+            ResampleFwdAttributes attrs;
+            attrs.set_resample_mode(ResampleMode::MAXPOOL)
+                .set_padding_mode(PaddingMode::ZERO_PAD)
+                .set_window({2, 2})
+                .set_stride({2, 2})
+                .set_pre_padding({0, 0})
+                .set_post_padding({0, 0});
+            const auto y = graph.resample_fwd(x, attrs);
+            y->set_dim(dims);
+            if(explicitStrides)
+            {
+                y->set_stride(hipdnn_data_sdk::utilities::generateStrides(
+                    dims, hipdnn_data_sdk::utilities::strideOrderNhwc(dims.size())));
+            }
+
+            const auto error = graph.validate();
+            if(dims == shapes.front())
+            {
+                ASSERT_TRUE(error.is_good()) << error.get_message();
+                EXPECT_EQ(y->get_stride(),
+                          (explicitStrides ? std::vector<int64_t>{48, 1, 12, 3}
+                                           : std::vector<int64_t>{48, 16, 4, 1}));
+            }
+            else
+            {
+                EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << error.get_message();
+            }
+        }
+    }
+}
+
+TEST(TestGraphShapeValidation, ResampleForwardRequiresParamsWithExplicitOutput)
+{
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT);
+    const auto x
+        = Graph::tensor(TensorAttributes{}.set_dim({1, 3, 8, 8}).set_stride({192, 64, 8, 1}));
+    ResampleFwdAttributes attrs;
+    attrs.set_resample_mode(ResampleMode::MAXPOOL).set_padding_mode(PaddingMode::ZERO_PAD);
+    const auto y = graph.resample_fwd(x, attrs);
+    y->set_dim({1, 3, 4, 4}).set_stride({48, 16, 4, 1});
+
+    const auto error = graph.validate();
+    EXPECT_EQ(error.code, ErrorCode::ATTRIBUTE_NOT_SET) << error.get_message();
 }
 
 TEST_F(TestGraph, RMSNormBackwardNodeCreationWithDbias)

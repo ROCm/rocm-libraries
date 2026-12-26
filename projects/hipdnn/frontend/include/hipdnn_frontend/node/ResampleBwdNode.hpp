@@ -102,11 +102,13 @@ public:
                                                           attributes.get_pre_padding(),
                                                           attributes.get_post_padding()));
 
-        const auto dx = attributes.get_dx();
-        if(!dx->get_dim().empty() && dx->get_dim().size() < 3)
+        const auto& dxDims = attributes.get_dx()->get_dim();
+        if(!dxDims.empty())
         {
-            return {ErrorCode::INVALID_VALUE,
-                    "ResampleBwdNode output DX must have at least rank 3 (N, C, spatial...)"};
+            HIPDNN_RETURN_IF_NE(dxDims.size(),
+                                dy->get_dim().size(),
+                                ErrorCode::INVALID_VALUE,
+                                "ResampleBwdNode output DX rank must match input DY rank");
         }
 
         if(const auto index = attributes.get_index())
