@@ -24,6 +24,9 @@
 // Tests of the HIP backend functions behind the backend manager, in the
 // initialized process of rocalution-unit-test
 
+#include <fstream>
+#include <sstream>
+
 #include "unit_test_common.hpp"
 #include "unit_test_types.hpp"
 
@@ -101,6 +104,25 @@ protected:
 private:
     DescriptorGuard guard_;
 };
+
+TEST_F(backend_hip, freeing_a_byte_buffer_traces_the_address)
+{
+    std::stringbuf trace;
+    std::ofstream  log;
+    static_cast<std::ostream&>(log).rdbuf(&trace);
+    DescriptorGuard guard;
+    _get_backend_descriptor()->log_file = &log;
+
+    char* buffer = nullptr;
+    rocalution::free_hip(&buffer);
+    ASSERT_TRUE(log.good());
+
+    rocalution::allocate_hip(32, &buffer);
+    std::ostringstream expected;
+    expected << "free_hip(), " << static_cast<const void*>(buffer);
+    rocalution::free_hip(&buffer);
+    EXPECT_NE(trace.str().find(expected.str()), std::string::npos) << trace.str();
+}
 
 TEST_F(backend_hip, info_of_selected_device)
 {

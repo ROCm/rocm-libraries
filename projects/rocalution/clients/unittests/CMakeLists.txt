@@ -77,6 +77,14 @@ target_link_libraries(rocalution-unit-test PRIVATE rocalution_objects GTest::gte
 # against the host objects in this executable.
 if(SUPPORT_HIP)
   target_link_libraries(rocalution-unit-test PRIVATE rocalution_hip roc::rocblas roc::rocsparse)
+
+  # Interpose the float ILU analysis only where the real function is in a shared library.
+  get_target_property(rocsparse_type roc::rocsparse TYPE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND rocsparse_type STREQUAL "SHARED_LIBRARY")
+    set_property(SOURCE unit_test_hip_matrix_csr.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+      ROCALUTION_UNIT_TEST_ILU0_WORKSPACE)
+    target_link_libraries(rocalution-unit-test PRIVATE ${CMAKE_DL_LIBS})
+  endif()
 endif()
 
 set_target_properties(rocalution-unit-test PROPERTIES

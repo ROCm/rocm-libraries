@@ -138,41 +138,6 @@ namespace
         return transformed(A, [&](int i, int j, T) { return D[i * A.n + j]; });
     }
 
-    // ilu0 with the host's rule for zero pivots, on the non-zero pattern
-    template <typename T>
-    Csr<T> ilu0_skipping_zero_pivots(const Csr<T>& A)
-    {
-        const int         n = A.n;
-        std::vector<T>    D = dense(A);
-        std::vector<bool> P(D.size());
-        for(size_t k = 0; k < D.size(); ++k)
-        {
-            P[k] = D[k] != T(0);
-        }
-
-        for(int i = 0; i < n; ++i)
-        {
-            for(int k = 0; k < i; ++k)
-            {
-                // A zero pivot leaves the entry and the rest of the row as they are
-                if(!P[i * n + k] || D[k * n + k] == T(0))
-                {
-                    continue;
-                }
-                D[i * n + k] /= D[k * n + k];
-                for(int j = k + 1; j < n; ++j)
-                {
-                    if(P[i * n + j] && P[k * n + j])
-                    {
-                        D[i * n + j] -= D[i * n + k] * D[k * n + j];
-                    }
-                }
-            }
-        }
-
-        return transformed(A, [&](int i, int j, T) { return D[i * n + j]; });
-    }
-
     // IC(0): the lower triangle L of L L^T, on the pattern of A
     template <typename T>
     Csr<T> ic0(const Csr<T>& A)
@@ -1140,6 +1105,30 @@ TYPED_TEST(matrix_csr, ilu0_factorize)
 
     ASSERT_TRUE(A->ILU0Factorize());
     expect_near(csr_of(*A), ilu0(ref), tol<T>());
+}
+
+// A stored zero is not a breakdown if elimination makes the pivot nonzero.
+TYPED_TEST(matrix_csr, ilu0_factorize_updates_a_stored_zero_diagonal)
+{
+    using T        = typename TypeParam::value_type;
+    auto ref       = from_dense<T>(2, 2, {1, 1, 1, 1});
+    ref.val.back() = T(0);
+    auto A         = this->make(ref);
+    ASSERT_NE(A, nullptr);
+
+    ASSERT_TRUE(A->ILU0Factorize());
+    expect_near(csr_of(*A), ilu0(ref), tol<T>());
+}
+
+TYPED_TEST(matrix_csr, ilu0_factorize_keeps_a_small_nonzero_pivot)
+{
+    using T          = typename TypeParam::value_type;
+    const Csr<T> ref = from_dense<T>(1, 1, {std::ldexp(T(1), -60)});
+    auto         A   = this->make(ref);
+    ASSERT_NE(A, nullptr);
+
+    ASSERT_TRUE(A->ILU0Factorize());
+    expect_same(csr_of(*A), ref);
 }
 
 // The lower triangle becomes L of L L^T
@@ -2200,22 +2189,6 @@ TYPED_TEST(host_matrix_csr, iterative_analyses_in_any_order_keep_their_solves)
         expect_near(values_of(*out), ll, iterative_tol<T>());
         M->ItLLAnalyseClear();
     }
-}
-
-// A zero pivot leaves the entries below it, and a last row without an upper part
-// is only eliminated
-TYPED_TEST(host_matrix_csr, ilu0_factorize_skips_zero_pivots)
-{
-    using T          = typename TypeParam::value_type;
-    const int    n   = 8;
-    const Csr<T> ref = filtered(
-        transformed(dominant<T>(n), [](int i, int j, T v) { return i == 0 && j == 0 ? T(0) : v; }),
-        [&](int i, int j, T) { return i != n - 1 || j < i; });
-    ASSERT_EQ(ref.row_offset[n] - ref.row_offset[n - 1], 1);
-
-    auto A = ref.host_csr();
-    ASSERT_TRUE(A->ILU0Factorize());
-    expect_near(csr_of(*A), ilu0_skipping_zero_pivots(ref), tol<T>());
 }
 
 // Row i of the prolongation holds a one in column aggregates[i], none for a negative

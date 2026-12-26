@@ -107,7 +107,9 @@ namespace rocalution
     template <typename DataType>
     void free_hip(DataType** ptr)
     {
-        log_debug(0, "free_hip()", *ptr);
+        // A char* workspace is a device address, not a host C string.
+        const void* address = *ptr;
+        log_debug(0, "free_hip()", address);
 
         if(*ptr != NULL)
         {

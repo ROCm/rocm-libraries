@@ -69,6 +69,18 @@ ILU
 
 The Incomplete LU Factorization based on levels computes a sparse lower and sparse upper triangular matrix such that :math:`A = LU - R`.
 
+ILU(0) preserves the sparsity pattern. When factorization runs in CSR, each row
+must have a stored diagonal entry. A stored zero can become a nonzero pivot during
+elimination. A missing diagonal or an exact zero pivot after elimination stops
+factorization with a fatal error identifying the rank and the zero-based local
+row of the matrix being factored.
+
+These checks also apply when another format falls back to CSR, including host BCSR.
+Conversion from DIA or DENSE to CSR drops zero entries, so a zero on the main
+diagonal in either format counts as a missing diagonal. Native HIP BCSR and host
+MCSR do not perform these checks. If the input has no stored entries,
+``ILU0Factorize()`` returns without converting or factoring it.
+
 :cpp:class:`rocalution::ILU`
 
 ILUT
@@ -143,6 +155,9 @@ MultiColored power(q)-pattern method ILU(p,q)
 ---------------------------------------------
 
 Multi-Colored Incomplete LU Factorization based on the ILU(p) factorization with a power(q)-pattern method. This method provides a higher degree of parallelism of forward and backward substitution compared to the standard ILU(p) preconditioner.
+
+``MultiColoredILU`` reorders the matrix before factorization. If ILU(0) reports
+a breakdown, the row index refers to the reordered matrix, not the original input.
 
 .. note::
 
