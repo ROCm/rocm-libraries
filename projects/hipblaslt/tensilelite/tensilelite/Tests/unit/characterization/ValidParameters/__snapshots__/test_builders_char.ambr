@@ -1396,6 +1396,7 @@
     'PostLoopStoreInNll',
     'PrefetchAcrossPersistent',
     'PrefetchGL2',
+    'PrefetchGL2Entry',
     'PrefetchGL2Inc64Bit',
     'PrefetchGL2SAddr',
     'PrefetchGlobalRead',
@@ -2559,6 +2560,15 @@
         2,
       ]),
       'len': 5,
+      'type': 'list',
+    }),
+    'PrefetchGL2Entry': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'PrefetchGL2Inc64Bit': dict({

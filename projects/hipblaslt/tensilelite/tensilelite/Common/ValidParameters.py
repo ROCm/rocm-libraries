@@ -355,6 +355,21 @@ validParameters = { # we need to make sure this matches develop
     # from the base (within one prefetch tile) must fit in 32 bits.
     # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
+    # GL2 prefetch of the work-group's first one or two DepthU K-tiles of A and B and of their MX scales, issued
+    # with global_prefetch_b8 (TH_LOAD_NT, SCOPE_SE) ahead of the first tensor load (gfx1250, tensor loads of
+    # A and B; layouts Alik / Ailk and Bljk / Bjlk).
+    # -1: auto (the default), an input: resolved into 1 for the measured types only (TN BF16, not fused all-to-all or
+    #     subtile; others once measured) in the kernels that support it, into 0 for every other kernel
+    # 0: off
+    # 1: on, rejected where unsupported, which includes kernels without clusters, persistent kernels and a
+    #    compile-time GlobalSplitU > 1: the block has no benefit there now (a later optimization may take them). A
+    #    work-group prefetches A only in the first 8 clusters along N and B only in the first 8 along M (8 consecutive
+    #    clusters reach each XCC and GL2). The second K-tile for PrefetchGlobalRead >= 2, MacroTile0 <= 128,
+    #    MacroTile0 * MacroTile1 * DepthU <= 2^22 and DepthU * bpe >= 256, at run time for K > DepthU. Each address
+    #    is clamped to A, B or the scales. Skipped at runtime when ArgType != 0, K is 0, alpha is 0 or the GSU is not
+    #    1. Placement, limits and guards: Components/GL2EntryPrefetch.py.
+    # A gfx1250 kernel name carries PGLE1 when the block is on; a kernel without it keeps its name.
+    "PrefetchGL2Entry": [-1, 0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop

@@ -4,6 +4,9 @@ TestParameters:
 # Functional test for the gfx1250 LDS segment-conflict interleave. Each problem runs baseline
 # (LDSSegmentInterleave=0) and interleaved (=1) vs the CPU reference; both oracle branches are
 # covered (tight fA+fB>=64KiB, aligned <64KiB). bf16=[2,2] no-scale; mxf8=asym+MX scales; mxf4=fp4 + VWA=WaveTileA/2.
+# The bf16 problem runs PrefetchGL2Entry at its default, auto, which turns it on there (clusters 2x4, after the tile
+# setup): the second K-tile in the MacroTile0 128 kernels of PrefetchGlobalRead 2, the first only in the others; K below
+# DepthU, between DepthU and 4 * DepthU and past it, with padded work-groups (M, N 1032).
 
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -96,6 +99,7 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [1032, 1032, 1, 576]
           - Exact: [1024, 1024, 1, 512]
+          - Exact: [1032, 1032, 1, 100]
         - ActivationArgs:
           - [Enum: none]
   # mxf8 (block-32 e8): [4,1]/[1,4] + [2,2] with MX-scale relocation; B unrestricted (VWB = WaveTileB and WaveTileB/2).

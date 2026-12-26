@@ -80,6 +80,7 @@ from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsK
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
+from .Components import GL2EntryPrefetch
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
@@ -93,7 +94,7 @@ from .Components.SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COP
 from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, \
     PEER_GROUP_BYTES, SdmaRingEmitter, peerLoad
 from .KernelWriterModules import *
-from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
+from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset, isTensorLoadNoopAtomic
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
@@ -4102,6 +4103,39 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(SSetRegIMM32B32(HWRegContainer(reg="26", value=[bitPos, 1]), src=1, comment="Disable WMMA arb stall"))
     return mod
 
+  def gl2EntryPrefetchAtEntry(self, kernel, sgprArgType, sgprTmp) -> Module:
+    """PrefetchGL2Entry right after the cluster_id s_getreg, ahead of the cluster remap, on the raw ArgType,
+    the work-group ids from ttmp, the C VGPRs, GL2EntryPrefetch.NUM_ENTRY_SGPRS SGPRs from sgprTmp, which hold nothing
+    yet, and the even-aligned SADDR SGPRs of the variant (GL2EntryPrefetch.entryVariants: two pairs, or one). Defers the
+    block (GL2EntryPrefetch.deferredPlacement) when an operand it reads is not preloaded or no variant fits the C VGPRs
+    and the SGPRs."""
+    batched = kernel["ProblemType"]["NumIndicesC"] > 2
+    window = self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum
+    start = self.sgprs["SizesFree"]
+    operands = (("SizesFree", 2), ("SizesSum", 1), ("AddressA", 2), ("AddressB", 2), ("StridesA", 1 + batched),
+                ("StridesB", 1 + batched), ("Alpha", self.states.numSgprAlpha)) \
+        + tuple(x for tc in GL2EntryPrefetch.scaleTensors(kernel) for x in (("Address%s" % tc, 2), ("Strides%s" % tc, 1 + batched)))
+    preloaded = self.states.numSgprPreload > 0 and all(
+      start <= self.sgprs[name] + i < start + window for name, num in operands for i in range(num))
+    # The first variant that fits the C VGPRs and the SGPRs (GL2EntryPrefetch.entryVariants).
+    variant = next((v for v in GL2EntryPrefetch.entryVariants(kernel, self.states.regCaps["GlobalPrefetchSize"])
+                    if self.states.c.numVgprValu >= v[2] and self.tmpSgprFits(v[3], 2)), None) if preloaded else None
+    if variant is None:
+      self.states.pglePlacement = GL2EntryPrefetch.deferredPlacement(isTensorLoadNoopAtomic(kernel))
+      return Module("PrefetchGL2Entry deferred")
+    inPlaceK1, sequential, _, pairSgprs = variant
+    with self.allocTmpSgpr(pairSgprs, alignment=2, tag="PrefetchGL2Entry SADDR") as pair:
+      return GL2EntryPrefetch.gl2EntryPrefetch(
+        self, kernel, GL2EntryPrefetch.ENTRY, vgprBase=self.states.c.startVgprValu, argTypeRawSgpr=sgprArgType,
+        sgprTmpBase=sgprTmp, sgprPairBase=pair.idx, inPlaceK1=inPlaceK1, sequential=sequential)
+
+  def gl2EntryPrefetch(self, kernel, where) -> Module:
+    """PrefetchGL2Entry after the LDS no-op atomic or the tile setup (Components/GL2EntryPrefetch.py); left out when its
+    SGPRs (GL2EntryPrefetch.NUM_SGPRS) do not fit under MaxSgpr."""
+    if not self.tmpSgprFits(GL2EntryPrefetch.NUM_SGPRS, 2):
+      return Module("PrefetchGL2Entry left out: too few SGPRs")
+    return GL2EntryPrefetch.gl2EntryPrefetch(self, kernel, where)
+
   def groupedGemmWaveSearchSupported(self, kernel) -> bool:
     """
     The wave search computes tile counts with shifts and replaces the linear
@@ -4870,12 +4904,20 @@ class KernelWriterAssembly(KernelWriter):
           moduleRegInit.add(SLShiftRightB32(dst=sgpr("WorkGroup2"), shiftHex=hex(0x10), src="ttmp7"))
         else:
           module.addComment1("Init workgroup id from ttmp with cluster remap")
-          with self.allocTmpSgpr(5, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
+          # PrefetchGL2Entry at ENTRY borrows the remap's temporaries after cluster_id (one more when they are fewer).
+          numRemapTmp = max(5, 1 + GL2EntryPrefetch.NUM_ENTRY_SGPRS) \
+              if self.states.pglePlacement == GL2EntryPrefetch.ENTRY else 5
+          with self.allocTmpSgpr(numRemapTmp, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
             sTmp = tmpSgprInfo.idx
             label_enable_cluster = Label(label="EnableCluster", comment="")
             label_calculate_workgroup_done = Label(label="RemapWorkGroupDone", comment="")
             moduleRegInit.add(SGetRegB32(dst=sgpr(sTmp+0), src=HWRegContainer(reg="HW_REG_IB_STS2", \
                        value=[6, 4]), comment="cluster_id"))
+            # The last XCNT-waiting instruction ahead of the first tensor load: the block derives the remap's
+            # ids and borrows its temporaries, which the remap only writes below.
+            if self.states.pglePlacement == GL2EntryPrefetch.ENTRY:
+              assert 1 + GL2EntryPrefetch.NUM_ENTRY_SGPRS <= numRemapTmp
+              moduleRegInit.add(self.gl2EntryPrefetchAtEntry(kernel, sgprArgType, sTmp+1))
             moduleRegInit.add(SCmpEQU32(src0=sgpr(sTmp+0), src1=0, comment="cluster_id == 0x0 ?"))
             moduleRegInit.add(SCBranchSCC0(label_enable_cluster.getLabelName()))
             moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0"), src="ttmp9", comment=""))
