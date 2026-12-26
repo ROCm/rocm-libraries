@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_spmv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -855,6 +856,12 @@ try
     ROCSPARSE_CHECKARG(4, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(6, y, (y->init == false), rocsparse_status_not_initialized);
     // LCOV_EXCL_STOP
+
+    // y = alpha * op(A) * x + beta * y
+    ROCSPARSE_CHECKARG(
+        4, x, (x->size != rocsparse::op_num_cols(trans, mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(
+        6, y, (y->size != rocsparse::op_num_rows(trans, mat)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmv(handle,
                                               trans,

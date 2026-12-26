@@ -59,8 +59,10 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or
 *               \p buffer_size_in_bytes pointer is invalid.
 *  \retval      rocsparse_status_invalid_size \p source has a batch count greater than one,
-*               or the block grid of a BSR \p target does not match a BSR \p source with
-*               another block dimension or direction, see the BSR note of \ref rocsparse_sparse_to_sparse.
+*               \p source and \p target have different shapes (the shape of a BSR \p target is
+*               rounded up to whole blocks), or the block grid of a BSR \p target does not match
+*               a BSR \p source with another block dimension or direction, see the BSR note of
+*               \ref rocsparse_sparse_to_sparse.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,
 *               fill mode, diagonal type, index base, or storage mode, or the intermediate
 *               CSR matrix of a BSR to BSR conversion does not fit the 32-bit index types of
@@ -350,8 +352,8 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or \p buffer
 *               is invalid.
 *  \retval      rocsparse_status_invalid_value \p stage is not a valid enumeration.
-*  \retval      rocsparse_status_invalid_size a conversion to the same format has a
-*               \p source and a \p target with different numbers of rows or columns.
+*  \retval      rocsparse_status_invalid_size \p source and \p target have different numbers
+*               of rows or columns. Those of a BSR \p target are rounded up to whole blocks.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,
 *               fill mode, diagonal type, index base, or storage mode, or an index value
 *               does not fit in the target index type.

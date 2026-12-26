@@ -229,6 +229,9 @@ try
     ROCSPARSE_CHECKARG(2, x, (x->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(4, y, (y->batch_count != 1), rocsparse_status_not_implemented);
 
+    // The sparse and the dense vector have the same size.
+    ROCSPARSE_CHECKARG(4, y, (y->size != x->size), rocsparse_status_invalid_size);
+
     rocsparse::axpby_t f;
     if(x->data_type == rocsparse_datatype_f16_r || x->data_type == rocsparse_datatype_bf16_r)
     {

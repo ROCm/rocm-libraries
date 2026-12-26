@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_sptrsv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
@@ -1035,6 +1036,12 @@ try
     ROCSPARSE_CHECKARG_POINTER(4, y);
     ROCSPARSE_CHECKARG_ENUM(5, sptrsv_stage);
     ROCSPARSE_CHECKARG_POINTER(6, buffer_size_in_bytes);
+
+    // op(A) * y = alpha * x with a square A
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(3, x, (x->size != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, y, (y->size != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsv_buffer_size(
         handle, sptrsv_descr, A, x, y, sptrsv_stage, buffer_size_in_bytes));
 
@@ -1098,6 +1105,11 @@ try
                        y,
                        (y->data_type != sptrsv_descr->get_compute_datatype()),
                        rocsparse_status_not_implemented);
+
+    // op(A) * y = alpha * x with a square A
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(3, x, (x->size != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, y, (y->size != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsv(
         handle, sptrsv_descr, A, x, y, sptrsv_stage, buffer_size_in_bytes, buffer));

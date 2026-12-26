@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "internal/generic/rocsparse_sptrsm.h"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_utility.hpp"
 
 #include "rocsparse_coosm.hpp"
@@ -264,6 +265,21 @@ try
     ROCSPARSE_CHECKARG_POINTER(4, Y);
     ROCSPARSE_CHECKARG_ENUM(5, sptrsm_stage);
     ROCSPARSE_CHECKARG_POINTER(6, buffer_size_in_bytes);
+
+    // op(A) * Y = alpha * op(X) with a square A. The operation on X may not be set yet, which is
+    // reported later.
+    const rocsparse_operation X_op        = sptrsm_descr->get_operation_X();
+    const bool                X_op_is_set = !rocsparse::enum_utils::is_invalid(X_op);
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(3,
+                       X,
+                       (X_op_is_set && rocsparse::op_num_rows(X_op, X) != rocsparse::num_rows(A)),
+                       rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, Y, (Y->rows != rocsparse::num_rows(A)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4,
+                       Y,
+                       (X_op_is_set && Y->cols != rocsparse::op_num_cols(X_op, X)),
+                       rocsparse_status_invalid_size);
 
     switch(sptrsm_stage)
     {
