@@ -260,16 +260,17 @@ rocblas_status rocsolver_geqr2_template(rocblas_handle handle,
         const size_t lmemsize = ((256 / props->warpSize) + mm + nn + 1 + mm * nn) * sizeof(T);
         if(lmemsize <= props->sharedMemPerBlock && nn == mm)
         {
-            ROCSOLVER_LAUNCH_KERNEL((geqr2_kernel_small<256, T, TAU2>), dim3(1, 1, batch_count), dim3(256),
-                                    lmemsize, stream, mm, nn, A, shiftA + idx2D(j, j, lda), lda,
-                                    strideA, (S*)diag + j, dim, ipiv + j, strideP);
+            ROCSOLVER_LAUNCH_KERNEL((geqr2_kernel_small<256, T, TAU2>), dim3(1, 1, batch_count),
+                                    dim3(256), lmemsize, stream, mm, nn, A, shiftA + idx2D(j, j, lda),
+                                    lda, strideA, (S*)diag + j, dim, ipiv + j, strideP);
             break;
         }
 
         // generate Householder reflector to work on column j
-        rocsolver_larfg_template<T, TAU2>(handle, m - j, A, shiftA + idx2D(j, j, lda), (S*)diag, j, dim,
-                                    A, shiftA + idx2D(std::min(j + 1, m - 1), j, lda), (I)1, strideA,
-                                    (ipiv + j), strideP, batch_count, (T*)work_workArr, Abyx_norms);
+        rocsolver_larfg_template<T, TAU2>(handle, m - j, A, shiftA + idx2D(j, j, lda), (S*)diag, j,
+                                          dim, A, shiftA + idx2D(std::min(j + 1, m - 1), j, lda),
+                                          (I)1, strideA, (ipiv + j), strideP, batch_count,
+                                          (T*)work_workArr, Abyx_norms);
 
         // Apply Householder reflector to the rest of matrix from the left
         if(j < n - 1)

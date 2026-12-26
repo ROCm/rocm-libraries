@@ -474,9 +474,8 @@ void testing_geqr2_geqrf(Arguments& argus)
             rocsolver_set_alg_mode(handle, rocsolver_function_geqrf, rocsolver_alg_mode_qr_trsm),
             rocblas_status_success);
         rocsolver_alg_mode alg_mode;
-        EXPECT_ROCBLAS_STATUS(
-            rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &alg_mode),
-            rocblas_status_success);
+        EXPECT_ROCBLAS_STATUS(rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &alg_mode),
+                              rocblas_status_success);
         EXPECT_EQ(alg_mode, rocsolver_alg_mode_qr_trsm);
     }
 
@@ -568,7 +567,8 @@ void testing_geqr2_geqrf(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
             geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
-                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv, max_errors);
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)
@@ -604,7 +604,8 @@ void testing_geqr2_geqrf(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
             geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
-                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv, max_errors);
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)
@@ -640,7 +641,8 @@ void testing_geqr2_geqrf(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
             geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
-                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv, max_errors);
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)

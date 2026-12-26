@@ -133,21 +133,21 @@ rocblas_status larfg_run_small(rocblas_handle handle,
 
     if(n <= 64)
     {
-        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<64, T, TAU2>), dim3(1, 1, batch_count), dim3(64), 0,
-                                stream, n, alpha, shiftA, strideA, beta, shiftB, strideB, x, shiftX,
-                                incX, strideX, tau, strideP);
+        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<64, T, TAU2>), dim3(1, 1, batch_count),
+                                dim3(64), 0, stream, n, alpha, shiftA, strideA, beta, shiftB,
+                                strideB, x, shiftX, incX, strideX, tau, strideP);
     }
     else if(n <= 128)
     {
-        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<128, T, TAU2>), dim3(1, 1, batch_count), dim3(128), 0,
-                                stream, n, alpha, shiftA, strideA, beta, shiftB, strideB, x, shiftX,
-                                incX, strideX, tau, strideP);
+        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<128, T, TAU2>), dim3(1, 1, batch_count),
+                                dim3(128), 0, stream, n, alpha, shiftA, strideA, beta, shiftB,
+                                strideB, x, shiftX, incX, strideX, tau, strideP);
     }
     else if(n <= 256)
     {
-        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<256, T, TAU2>), dim3(1, 1, batch_count), dim3(256), 0,
-                                stream, n, alpha, shiftA, strideA, beta, shiftB, strideB, x, shiftX,
-                                incX, strideX, tau, strideP);
+        ROCSOLVER_LAUNCH_KERNEL((larfg_kernel_small<256, T, TAU2>), dim3(1, 1, batch_count),
+                                dim3(256), 0, stream, n, alpha, shiftA, strideA, beta, shiftB,
+                                strideB, x, shiftX, incX, strideX, tau, strideP);
     }
     else
     {
@@ -172,17 +172,16 @@ rocblas_status larfg_run_small(rocblas_handle handle,
     Instantiation macros
 *************************************************************/
 
-#define INSTANTIATE_LARFG_SMALL(T, I, S, U)                                                \
-    template rocblas_status larfg_run_small<T, false, I, S, U>(                            \
-        rocblas_handle handle, const I n, U alpha, const rocblas_stride shiftA,            \
-        const rocblas_stride strideA, S* beta, const rocblas_stride shiftB,                \
-        const rocblas_stride strideB, U x, const rocblas_stride shiftX, const I incX,      \
-        const rocblas_stride strideX, T* tau, const rocblas_stride strideP,                \
-        const I batch_count);                                                               \
-    template rocblas_status larfg_run_small<T, true, I, S, U>(                             \
-        rocblas_handle handle, const I n, U alpha, const rocblas_stride shiftA,            \
-        const rocblas_stride strideA, S* beta, const rocblas_stride shiftB,                \
-        const rocblas_stride strideB, U x, const rocblas_stride shiftX, const I incX,      \
+#define INSTANTIATE_LARFG_SMALL(T, I, S, U)                                                       \
+    template rocblas_status larfg_run_small<T, false, I, S, U>(                                   \
+        rocblas_handle handle, const I n, U alpha, const rocblas_stride shiftA,                   \
+        const rocblas_stride strideA, S* beta, const rocblas_stride shiftB,                       \
+        const rocblas_stride strideB, U x, const rocblas_stride shiftX, const I incX,             \
+        const rocblas_stride strideX, T* tau, const rocblas_stride strideP, const I batch_count); \
+    template rocblas_status larfg_run_small<T, true, I, S, U>(                                    \
+        rocblas_handle handle, const I n, U alpha, const rocblas_stride shiftA,                   \
+        const rocblas_stride strideA, S* beta, const rocblas_stride shiftB,                       \
+        const rocblas_stride strideB, U x, const rocblas_stride shiftX, const I incX,             \
         const rocblas_stride strideX, T* tau, const rocblas_stride strideP, const I batch_count)
 
 ROCSOLVER_END_NAMESPACE

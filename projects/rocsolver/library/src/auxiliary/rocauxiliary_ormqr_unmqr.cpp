@@ -82,17 +82,17 @@ try
         // size of arrays of pointers (for batched cases)
         size_t size_workArr;
         rocsolver_ormqr_unmqr_getMemorySize<false, T>(side, m, n, k, batch_count, &size_scalars,
-                                                      &size_AbyxORwork, &size_diagORtmptr, &size_trfact,
-                                                      &size_workArr);
+                                                      &size_AbyxORwork, &size_diagORtmptr,
+                                                      &size_trfact, &size_workArr);
 
         if(rocblas_is_device_memory_size_query(handle))
-            return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_AbyxORwork,
-                                                          size_diagORtmptr, size_trfact, size_workArr);
+            return rocblas_set_optimal_device_memory_size(
+                handle, size_scalars, size_AbyxORwork, size_diagORtmptr, size_trfact, size_workArr);
 
         // memory workspace allocation
         void *scalars, *AbyxORwork, *diagORtmptr, *trfact, *workArr;
-        rocblas_device_malloc mem(handle, size_scalars, size_AbyxORwork, size_diagORtmptr, size_trfact,
-                                  size_workArr);
+        rocblas_device_malloc mem(handle, size_scalars, size_AbyxORwork, size_diagORtmptr,
+                                  size_trfact, size_workArr);
         if(!mem)
             return rocblas_status_memory_error;
 
@@ -107,7 +107,8 @@ try
         // execution
         return rocsolver_ormqr_unmqr_template<false, false, T>(
             handle, side, trans, m, n, k, A, shiftA, lda, strideA, ipiv, strideP, C, shiftC, ldc,
-            strideC, batch_count, (T*)scalars, (T*)AbyxORwork, (T*)diagORtmptr, (T*)trfact, (T**)workArr);
+            strideC, batch_count, (T*)scalars, (T*)AbyxORwork, (T*)diagORtmptr, (T*)trfact,
+            (T**)workArr);
     }
     else
     {

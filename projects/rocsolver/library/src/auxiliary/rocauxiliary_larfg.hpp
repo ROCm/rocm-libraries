@@ -428,8 +428,8 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
 {
     using S = decltype(std::real(T{}));
     return rocsolver_larfg_template<T, TAU2, I, S>(handle, n, alpha, shifta, (S*)nullptr, 0, 0, x,
-                                                    shiftx, incx, stridex, tau, strideP, batch_count,
-                                                    work, norms);
+                                                   shiftx, incx, stridex, tau, strideP, batch_count,
+                                                   work, norms);
 }
 
 ROCSOLVER_END_NAMESPACE

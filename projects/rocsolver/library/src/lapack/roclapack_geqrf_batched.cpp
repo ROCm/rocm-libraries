@@ -123,8 +123,9 @@ try
         // memory workspace allocation
         void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact, *diag_tmptr,
             *workArr;
-        rocblas_device_malloc mem(handle, size_scalars, size_work_workArr_work1, size_work2, size_work3,
-                                  size_work4, size_Abyx_norms_trfact, size_diag_tmptr, size_workArr);
+        rocblas_device_malloc mem(handle, size_scalars, size_work_workArr_work1, size_work2,
+                                  size_work3, size_work4, size_Abyx_norms_trfact, size_diag_tmptr,
+                                  size_workArr);
 
         if(!mem)
             return rocblas_status_memory_error;
