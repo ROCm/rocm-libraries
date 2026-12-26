@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""gfx1250 cache scope on SMEM loads, global load / store and the 64-bit SADDR atomics."""
+"""gfx1250 cache scope on SMEM loads, global load / store and the SADDR global atomics."""
 
 import os
 import shutil
@@ -12,6 +12,7 @@ from rocisa.code import Module, SignatureBase
 from rocisa.container import GLOBALModifiers, SMEMModifiers, sgpr, vgpr
 from rocisa.enum import CacheScope
 from rocisa.instruction import (
+    GlobalAtomicAddU32SaddrNoRet,
     GlobalAtomicCmpswapB64Saddr,
     GlobalAtomicMaxU64Saddr,
     GlobalLoadB32,
@@ -73,6 +74,12 @@ _CASES = {
             dst=vgpr(0, 2), vaddr=vgpr(2), data=vgpr(4, 2), saddr=sgpr(0, 2),
             modifier=GLOBALModifiers(scope=CacheScope.SCOPE_DEV)),
         "global_atomic_max_u64 v[0:1], v2, v[4:5], s[0:1] scope:SCOPE_DEV th:TH_ATOMIC_RETURN",
+    ),
+    "global_atomic_add_u32_noret": (
+        lambda: GlobalAtomicAddU32SaddrNoRet(
+            vaddr=vgpr(1), data=vgpr(2), saddr=sgpr(4, 2),
+            modifier=GLOBALModifiers(scope=CacheScope.SCOPE_SE)),
+        "global_atomic_add_u32 v1, v2, s[4:5] scope:SCOPE_SE",
     ),
 }
 

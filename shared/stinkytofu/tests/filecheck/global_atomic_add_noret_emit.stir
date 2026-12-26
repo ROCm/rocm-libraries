@@ -1,0 +1,21 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyIRVerifierPass --emit-asm 2>&1
+#
+# The non-returning SADDR atomic global_atomic_add_u32 has the global_store format: the
+# verifier takes both global_store addressing forms, and it prints like global_store_b32,
+# with offset/scope and without th:TH_ATOMIC_RETURN, which only a returning atomic gets.
+
+# CHECK-NOT: [StinkyIRVerifier]
+# CHECK: global_atomic_add_u32 v1, v2, s[4:5] scope:SCOPE_SE{{$}}
+# CHECK-NEXT: global_store_b32 v1, v2, s[4:5] scope:SCOPE_SE{{$}}
+# CHECK-NEXT: global_atomic_add_u32 v1, v2, s[4:5] offset:64 scope:SCOPE_DEV{{$}}
+# CHECK-NEXT: global_atomic_add_u32 v[8:9], v2, off{{$}}
+# CHECK-NEXT: global_atomic_inc_u32 v3, v1, v2, s[4:5] scope:SCOPE_SE th:TH_ATOMIC_RETURN{{$}}
+
+st.func @emit_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1, mod.global = { offset = 0, scope = "SCOPE_SE" } }
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1, mod.global = { offset = 0, scope = "SCOPE_SE" } }
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1, mod.global = { offset = 64, scope = "SCOPE_DEV" } }
+  "st.global_atomic_add_u32"(v[8:9], v2, off) { issueCycles = 1, latencyCycles = 1 }
+  v3 = "st.global_atomic_inc_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 20, mod.global = { offset = 0, scope = "SCOPE_SE" } }
+}

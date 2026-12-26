@@ -73,7 +73,7 @@ from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHin
 from ..Components.LoopModel import Order, Registers
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
-from ..Components import GL2EntryPrefetch, TDMSplit
+from ..Components import GL2EntryPrefetch, GL2WritePrefetch, TDMSplit
 from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, get_mxs_mt_config, \
                                                get_fp16_mt_config, get_fp32_mt_config, get_metadata_mt_config, \
                                                get_fp4_valid_blocks, get_fp8_valid_blocks, \
@@ -3354,6 +3354,20 @@ class Solution(collections.abc.Mapping):
     return True
 
   ########################################
+  # PrefetchGL2Write (Components/GL2WritePrefetch.py) is an input as well: -1 (auto) resolves to 1 or 0, 1 is rejected
+  # where unsupported, and so is any other value. Called at the end of the derivation (the values it reads are final),
+  # and for solutions loaded with AssignedDerivedParameters=True. Returns False when it rejects the solution.
+  @staticmethod
+  def assignPrefetchGL2Write(state, isaInfoMap, printRejectionReason):
+    isa = tuple(state["ISA"])
+    state.setdefault("PrefetchGL2Write", GL2WritePrefetch.AUTO)
+    reason = GL2WritePrefetch.resolve(state, isa, isaInfoMap[isa].archCaps["MTypeNC"])
+    if reason:
+      reject(state, printRejectionReason, reason)
+      return False
+    return True
+
+  ########################################
   # Separate from assignDerivedParameters so it can run even when that returns
   # early, which it does for solutions loaded from pre-tuned logic files
   # carrying AssignedDerivedParameters=True. Those predate PLSIN and lack the
@@ -3689,8 +3703,9 @@ class Solution(collections.abc.Mapping):
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
         Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
-        # Their PrefetchGL2Entry is an input as well (the default -1 when they predate it).
-        Solution.assignPrefetchGL2Entry(state, isaInfoMap, printRejectionReason)
+        # Their PrefetchGL2Entry and PrefetchGL2Write are inputs as well (the defaults when they predate them).
+        if Solution.assignPrefetchGL2Entry(state, isaInfoMap, printRejectionReason):
+          Solution.assignPrefetchGL2Write(state, isaInfoMap, printRejectionReason)
         return
     state["AssignedDerivedParameters"] = False
     state["_WaveTileContiguousA"] = False
@@ -5789,6 +5804,10 @@ class Solution(collections.abc.Mapping):
       if tailFoldable(state) and loopModelCarriesFoldedKRegionWalk(state):
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
+
+    # Last: the rest of the derivation is final.
+    if not Solution.assignPrefetchGL2Write(state, isaInfoMap, printRejectionReason):
+      return
 
     # Capability, fully derived like SupportOccupancyProbe (overrides the solution YAML).
     state["InternalSupportParams"]["SupportPureGemmArgBit"] = _supportPureGemmArgBit(state)

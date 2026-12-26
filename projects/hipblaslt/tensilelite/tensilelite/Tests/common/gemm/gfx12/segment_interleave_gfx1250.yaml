@@ -7,6 +7,9 @@ TestParameters:
 # The bf16 problem runs PrefetchGL2Entry at its default, auto, which turns it on there (clusters 2x4, after the tile
 # setup): the second K-tile in the MacroTile0 128 kernels of PrefetchGlobalRead 2, the first only in the others; K below
 # DepthU, between DepthU and 4 * DepthU and past it, with padded work-groups (M, N 1032).
+# PrefetchGL2Write's auto turns it on as well, but with the loop model (HalfPLR's loop copies): the sizes with an LDD of
+# 1152 (2304 B, a multiple of 256) end inside a 256 B line of D, by 16, 254 and 2 bytes (2: no touch); the default LDD of
+# 1032 skips the touches at run time.
 
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -100,6 +103,9 @@ BenchmarkProblems:
           - Exact: [1032, 1032, 1, 576]
           - Exact: [1024, 1024, 1, 512]
           - Exact: [1032, 1032, 1, 100]
+          - Exact: [1032, 1032, 1, 576, 1152, 1152, 576, 576]
+          - Exact: [1151, 517, 2, 256, 1152, 1152, 256, 256]
+          - Exact: [1025, 300, 1, 100, 1152, 1152, 100, 100]
         - ActivationArgs:
           - [Enum: none]
   # mxf8 (block-32 e8): [4,1]/[1,4] + [2,2] with MX-scale relocation; B unrestricted (VWB = WaveTileB and WaveTileB/2).

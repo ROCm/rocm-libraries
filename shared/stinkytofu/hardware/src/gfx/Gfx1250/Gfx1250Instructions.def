@@ -484,6 +484,15 @@ DEF_BATCH(.format = VGLOBAL_STORE,
         .operand_fields = { {S1, .size=128} },
 )
 
+// Non-returning global atomic add (SADDR form): global_atomic_add_u32 vaddr, vsrc, saddr.
+// With no vdst and no th:TH_ATOMIC_RETURN it has a store's operands and, like a store,
+// completes on STOREcnt, so it takes the store format and every pass treats it as
+// global_store_b32 (as buffer_atomic_pk_add_bf16 takes MUBUF_STORE). So do the XNACK replay
+// rules: Gfx1250XnackHazardPass sees no atomic and adds no s_wait_xcnt 0 before it (Rule 4(a)).
+// It is meant for adding +0 (a cache-line touch), which a replay leaves unchanged.
+DEF_T(GlobalAtomicAddU32SaddrNoRetInst, "global_atomic_add_u32", .format = VGLOBAL_STORE,
+    .logical = "GlobalAtomicAddU32SaddrNoRet")
+
 // Global data prefetch - used by gfx1250 PrefetchGL2 to prefetch data from global memory
 // to L2 cache; no destination register. Not marked HasSideEffect: it is only a cache hint,
 // so reordering it affects performance but not correctness.

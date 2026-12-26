@@ -370,6 +370,21 @@ validParameters = { # we need to make sure this matches develop
     #    1. Placement, limits and guards: Components/GL2EntryPrefetch.py.
     # A gfx1250 kernel name carries PGLE1 when the block is on; a kernel without it keeps its name.
     "PrefetchGL2Entry": [-1, 0, 1],
+    # Before the stores, touch the 256 B lines of D that the work-group starts and does not fill, with a
+    # non-returning global_atomic_add_u32 of 0, so that GL2 owns them when the partial stores arrive
+    # (gfx1250, TN, tensor loads of A and B).
+    # -1: auto (the default), an input: resolved into 1 for the measured types only (TN BF16; others once measured) in
+    #     the kernels that support it, except HalfPLR 3 (no gain), into 0 for every other kernel and on
+    #     gfx1250-strict (memory that may be mapped non-coherent, not measured)
+    # 0: off
+    # 1: on, rejected where unsupported, which includes kernels without clusters, persistent kernels and a
+    #    compile-time GlobalSplitU > 1: the touches have no benefit there now (a later optimization may take them). At
+    #    entry for K <= DepthU when the work-group ids are final there, else after the last A/B load. Requires
+    #    ClusterDim[0] * MacroTile0 * bpe(D) % 256 == 0 and D stores without cache hints (TemporalHintD 0,
+    #    NonTemporalD 0). Skipped at runtime when ArgType != 0, GSU > 1 or D or LDD * bpe is not 256 B aligned.
+    #    Placement and guards: Components/GL2WritePrefetch.py.
+    # A gfx1250 kernel name carries PGLW1 when the touches are in; a kernel without them keeps its name.
+    "PrefetchGL2Write": [-1, 0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop

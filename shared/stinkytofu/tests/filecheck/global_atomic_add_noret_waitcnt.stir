@@ -1,0 +1,136 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass --print-output
+#
+# The non-returning SADDR atomic (global_atomic_add_u32 vaddr, vsrc, saddr; no vdst, no
+# th:TH_ATOMIC_RETURN) completes on STOREcnt like a store, so it has the global_store
+# format and the wait-count dataflow treats it as global_store_b32: it is not a CK_Load
+# producer and does not shift a load's LOADcnt position. STOREcnt has no CounterKind, so
+# no s_wait_storecnt is inserted for either, and an existing one is kept.
+#
+# Each case runs with global_store_b32 and with the atomic and expects the same waits. The
+# last case is the contrast: a returning atomic is on LOADcnt.
+
+##===----------------------------------------------------------------------===##
+# 1. A trailing store / atomic does not inflate the wait for an earlier load.
+##===----------------------------------------------------------------------===##
+#
+# LOADcnt queue at the consumer is [L1, L2] -> vlcnt = 1.
+#
+# CHECK-LABEL: @trailing_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 1
+# CHECK-NEXT: v_add_f32
+
+st.func @trailing_global_store() {
+^entry:
+  v10 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 20 }
+  v11 = "st.global_load_b32"(v0, s[2:3]) { issueCycles = 1, latencyCycles = 20 }
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1, mod.global = { offset = 0, scope = "SCOPE_SE" } }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# CHECK-LABEL: @trailing_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 1
+# CHECK-NEXT: v_add_f32
+
+st.func @trailing_global_atomic_add_noret() {
+^entry:
+  v10 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 20 }
+  v11 = "st.global_load_b32"(v0, s[2:3]) { issueCycles = 1, latencyCycles = 20 }
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1, mod.global = { offset = 0, scope = "SCOPE_SE" } }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+##===----------------------------------------------------------------------===##
+# 2. Between the only load and its consumer it still leaves a full drain.
+##===----------------------------------------------------------------------===##
+#
+# CHECK-LABEL: @between_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 0
+# CHECK-NEXT: v_add_f32
+
+st.func @between_global_store() {
+^entry:
+  v10 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 20 }
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# CHECK-LABEL: @between_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 0
+# CHECK-NEXT: v_add_f32
+
+st.func @between_global_atomic_add_noret() {
+^entry:
+  v10 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 20 }
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+##===----------------------------------------------------------------------===##
+# 3. STOREcnt is not modelled: nothing is inserted for a load from the address just
+#    written, and an explicit s_wait_storecnt is kept as written.
+##===----------------------------------------------------------------------===##
+#
+# CHECK-LABEL: @storecnt_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: "st.s_wait_storecnt"(0)
+# CHECK-NEXT: global_store_b32
+# CHECK-NEXT: global_load_b32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 0
+# CHECK-NEXT: v_add_f32
+# CHECK-NOT: s_wait_storecnt
+
+st.func @storecnt_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_wait_storecnt"(0) { issueCycles = 1, latencyCycles = 1 }
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v10 = "st.global_load_b32"(v1, s[4:5]) { issueCycles = 1, latencyCycles = 20 }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# CHECK-LABEL: @storecnt_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: "st.s_wait_storecnt"(0)
+# CHECK-NEXT: global_atomic_add_u32
+# CHECK-NEXT: global_load_b32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 0
+# CHECK-NEXT: v_add_f32
+# CHECK-NOT: s_wait_storecnt
+
+st.func @storecnt_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_wait_storecnt"(0) { issueCycles = 1, latencyCycles = 1 }
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v10 = "st.global_load_b32"(v1, s[4:5]) { issueCycles = 1, latencyCycles = 20 }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}
+
+##===----------------------------------------------------------------------===##
+# 4. Contrast: a returning atomic is on LOADcnt, so in case 1's place it is counted
+#    (queue [L1, L2, A] -> vlcnt = 2).
+##===----------------------------------------------------------------------===##
+#
+# CHECK-LABEL: @trailing_returning_atomic
+# CHECK: global_atomic_inc_u32
+# CHECK-NEXT: s_wait_loadcnt
+# CHECK-SAME: vlcnt = 2
+# CHECK-NEXT: v_add_f32
+
+st.func @trailing_returning_atomic() {
+^entry:
+  v10 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 20 }
+  v11 = "st.global_load_b32"(v0, s[2:3]) { issueCycles = 1, latencyCycles = 20 }
+  v3 = "st.global_atomic_inc_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 20 }
+  v100 = "st.v_add_f32"(v10, v10) { issueCycles = 1, latencyCycles = 1 }
+}

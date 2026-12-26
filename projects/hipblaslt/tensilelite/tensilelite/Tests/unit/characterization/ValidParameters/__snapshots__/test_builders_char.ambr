@@ -1399,6 +1399,7 @@
     'PrefetchGL2Entry',
     'PrefetchGL2Inc64Bit',
     'PrefetchGL2SAddr',
+    'PrefetchGL2Write',
     'PrefetchGlobalRead',
     'PrefetchGlobalReadA',
     'PrefetchGlobalReadB',
@@ -2585,6 +2586,15 @@
         True,
       ]),
       'len': 2,
+      'type': 'list',
+    }),
+    'PrefetchGL2Write': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'PrefetchGlobalRead': dict({

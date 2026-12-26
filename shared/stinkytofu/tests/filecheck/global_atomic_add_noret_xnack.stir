@@ -1,0 +1,167 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --CFGBuilderPass --Gfx1250XnackHazardPass --print-output
+#
+# The non-returning SADDR atomic global_atomic_add_u32 vaddr, vsrc, saddr has the
+# global_store format, so Gfx1250XnackHazardPass puts it in the VMEM replay group as a
+# global_store_b32 and drains XCNT where it would drain for the store. Each case runs with
+# global_store_b32 and with the atomic and expects the same s_wait_xcnt.
+#
+# That includes Rule 4(a): the pass does not see an atomic, so it adds no drain before the
+# first atomic after non-atomic memory, unlike global_atomic_inc_u32 (atomic format) in the
+# last case. Replaying a +0 changes nothing.
+
+#--- Rule 4(a) site: after a buffer load, no drain (as for the store).
+# CHECK-LABEL: @after_load_global_store
+# CHECK: buffer_load_b32
+# CHECK-NEXT: global_store_b32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @after_load_global_store() {
+^entry:
+  v9 = "st.buffer_load_b32"(v0)
+  "st.global_store_b32"(v1, v2, s[4:5])
+}
+
+# CHECK-LABEL: @after_load_global_atomic_add_noret
+# CHECK: buffer_load_b32
+# CHECK-NEXT: global_atomic_add_u32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @after_load_global_atomic_add_noret() {
+^entry:
+  v9 = "st.buffer_load_b32"(v0)
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+}
+
+#--- s_getreg / s_setreg after it: non-memory, the hardware drains, no s_wait_xcnt.
+# CHECK-LABEL: @getreg_setreg_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_getreg_b32
+# CHECK-NEXT: s_setreg_IMM32_b32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @getreg_setreg_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5])
+  s8 = "st.s_getreg_b32"(hwreg(1,0,4))
+  hwreg(26,0,2) = "st.s_setreg_IMM32_b32"(0)
+}
+
+# CHECK-LABEL: @getreg_setreg_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_getreg_b32
+# CHECK-NEXT: s_setreg_IMM32_b32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @getreg_setreg_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+  s8 = "st.s_getreg_b32"(hwreg(1,0,4))
+  hwreg(26,0,2) = "st.s_setreg_IMM32_b32"(0)
+}
+
+#--- SMEM overwriting saddr: a VMEM -> SMEM group switch, drained by hardware.
+# CHECK-LABEL: @smem_saddr_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_load_b32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @smem_saddr_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5])
+  s4 = "st.s_load_b32"(s[0:1])
+}
+
+# CHECK-LABEL: @smem_saddr_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_load_b32
+# CHECK-NOT: s_wait_xcnt
+
+st.func @smem_saddr_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+  s4 = "st.s_load_b32"(s[0:1])
+}
+
+#--- s_set_vgpr_msb not followed by memory while the group is open: drain first.
+# CHECK-LABEL: @vgpr_msb_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_set_vgpr_msb"(1)
+
+st.func @vgpr_msb_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5])
+  "st.s_set_vgpr_msb"(1)
+  v11 = "st.v_add_f32"(v2, v3)
+}
+
+# CHECK-LABEL: @vgpr_msb_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_set_vgpr_msb"(1)
+
+st.func @vgpr_msb_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+  "st.s_set_vgpr_msb"(1)
+  v11 = "st.v_add_f32"(v2, v3)
+}
+
+#--- A FLAT load overwriting vaddr, a replay source of the group: drain first (Rule 2).
+# CHECK-LABEL: @flat_vaddr_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: flat_load_b32
+
+st.func @flat_vaddr_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5])
+  v1 = "st.flat_load_b32"(v[8:9], s[16:17])
+}
+
+# CHECK-LABEL: @flat_vaddr_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: flat_load_b32
+
+st.func @flat_vaddr_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+  v1 = "st.flat_load_b32"(v[8:9], s[16:17])
+}
+
+#--- A forever s_sleep while the group is open: drain first.
+# CHECK-LABEL: @sleep_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_sleep"(-32768)
+
+st.func @sleep_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5])
+  "st.s_sleep"(-32768)
+}
+
+# CHECK-LABEL: @sleep_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_sleep"(-32768)
+
+st.func @sleep_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5])
+  "st.s_sleep"(-32768)
+}
+
+#--- Contrast: an atomic-format op (here global_atomic_inc_u32, no destination) is an
+#--- atomic to the pass and gets the Rule 4(a) drain after the buffer load.
+# CHECK-LABEL: @after_load_global_atomic_inc
+# CHECK: buffer_load_b32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: global_atomic_inc_u32
+
+st.func @after_load_global_atomic_inc() {
+^entry:
+  v9 = "st.buffer_load_b32"(v0)
+  "st.global_atomic_inc_u32"(v1, v2, s[4:5])
+}

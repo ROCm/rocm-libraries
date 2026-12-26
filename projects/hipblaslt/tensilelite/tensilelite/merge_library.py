@@ -177,9 +177,11 @@ def reNameSolutions(data: dict[str, Any]) -> None:
         for key in defaultSolution:
             assignParameterWithDefault(sol, key, sol, defaultSolution)
         sol["ProblemType"] = problemType
+        # For the naming only, as ProblemType: PrefetchGL2Write's auto rule tells gfx1250-strict from gfx1250.
+        sol["ArchitectureName"] = data.get("ArchitectureName")
         sol["SolutionNameMin"] = getSolutionNameMin(sol, splitGSU=False)
         sol["KernelNameMin"] = getKernelNameMin(sol, splitGSU=False)
-        del sol["ProblemType"]
+        del sol["ProblemType"], sol["ArchitectureName"]
         if defaultSol:
             defaultGsu = defaultSol.get("GlobalSplitU")
             if sol.get("GlobalSplitU") == defaultGsu and not sol.get("CustomKernelName"):

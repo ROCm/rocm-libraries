@@ -79,7 +79,7 @@ from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsK
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
-from .Components import GL2EntryPrefetch
+from .Components import GL2EntryPrefetch, GL2WritePrefetch
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
@@ -448,7 +448,7 @@ class KernelWriterAssembly(KernelWriter):
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
-      printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
+      printWarning(f"Failed to generate assembly source code for {kernel}: {e}{self.pglwShortOfRegisters(kernel)}")
       code = ""
       errcode = -2
     return (errcode, code)
@@ -4098,6 +4098,61 @@ class KernelWriterAssembly(KernelWriter):
         self, kernel, GL2EntryPrefetch.ENTRY, vgprBase=self.states.c.startVgprValu, argTypeRawSgpr=sgprArgType,
         sgprTmpBase=sgprTmp, sgprPairBase=pair.idx, inPlaceK1=inPlaceK1, sequential=sequential)
 
+  def preloadedArgs(self, *operands) -> bool:
+    """Whether the kernel arguments (name, number of SGPRs) are in the SGPRs preloaded at entry."""
+    window = self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum
+    start = self.sgprs["SizesFree"]
+    return self.states.numSgprPreload > 0 and all(
+      start <= self.sgprs[name] + i < start + window for name, num in operands for i in range(num))
+
+  def pglwEntryAtEntry(self, kernel, sgprArgType, sgprClusterId):
+    """PrefetchGL2Write's ENTRY block (Components/GL2WritePrefetch.py) after the cluster_id s_getreg (in
+    sgprClusterId) and the PrefetchGL2Entry block, on the C VGPRs past that block's, or None: then the
+    no-load loop touches for every K."""
+    if not (self.pglwOn(kernel) and self.states.pglwEntryAllowed):
+      return None
+    cVgprBase = self.states.c.startVgprValu
+    if self.states.pglePlacement == GL2EntryPrefetch.ENTRY:
+      cVgprBase += GL2EntryPrefetch.numVgprs(kernel, self.states.regCaps["GlobalPrefetchSize"])
+    if not GL2WritePrefetch.entryReady(self, kernel, self.preloadedArgs, cVgprBase):
+      return None
+    self.states.pglwEntry = True
+    return GL2WritePrefetch.entryBlock(self, kernel, sgprArgType, sgprClusterId, cVgprBase)
+
+  def pglwShortOfRegisters(self, kernel) -> str:
+    """For the report of a kernel that failed: "" unless it has PrefetchGL2Write's touches and ran out of registers, else
+    how many it is short of and what to set. There is no second try without the touches: a kernel's name says whether
+    they are in."""
+    if not self.pglwOn(kernel) or self.states.overflowedResources not in REGISTER_BUDGET_OVERFLOW_CODES:
+      return ""
+    vgprs, sgprs = GL2WritePrefetch.registerCost(kernel)
+    short, enough = [], True
+    for reg, size, limit, cost in (
+        ("VGPR", self.vgprPool.size(), min(self.states.regCaps["MaxVgpr"], self.vgprBudgetPerThread(kernel)), vgprs),
+        ("SGPR", self.sgprPool.size(), self.states.regCaps["MaxSgpr"], sgprs)):
+      if size > limit:
+        short.append("%u %s%s (it takes %u, the limit is %u)" % (size - limit, reg, "s" if size - limit > 1 else "", size,
+                                                                  limit))
+        enough = enough and size - limit <= cost
+    if not short:
+      return ""
+    return ". The kernel is short of %s; the touches of D lines (PrefetchGL2Write: 1) take %u VGPRs and %u SGPRs. %s" % (
+      " and ".join(short), vgprs, sgprs,
+      "Set PrefetchGL2Write: 0 to generate it without them" if enough else "PrefetchGL2Write: 0 alone is not enough")
+
+  def pglwRelease(self):
+    """PrefetchGL2Write's last hook is placed: its SGPRs and VGPRs go back to the pool."""
+    self.states.pglwState.release(self)
+    self.states.pglwState = None
+
+  def pglwLoopEnd(self, kernel) -> Module:
+    """PrefetchGL2Write after label_LoopEndL, its last hook: the touch of the no-load loop (SuppressNoLoadLoop=0)."""
+    module = Module("PrefetchGL2Write loop end")
+    if not kernel["SuppressNoLoadLoop"]:
+      module.add(GL2WritePrefetch.loopEndHook(self, kernel, self.states.pglwState))
+    self.pglwRelease()
+    return module
+
   def gl2EntryPrefetch(self, kernel, where) -> Module:
     """PrefetchGL2Entry after the LDS no-op atomic or the tile setup (Components/GL2EntryPrefetch.py); left out when its
     SGPRs (GL2EntryPrefetch.NUM_SGPRS) do not fit under MaxSgpr."""
@@ -4883,6 +4938,11 @@ class KernelWriterAssembly(KernelWriter):
             if self.states.pglePlacement == GL2EntryPrefetch.ENTRY:
               assert 1 + GL2EntryPrefetch.NUM_ENTRY_SGPRS <= numRemapTmp
               moduleRegInit.add(self.gl2EntryPrefetchAtEntry(kernel, sgprArgType, sTmp+1))
+            # PrefetchGL2Write for K <= DepthU: a branch here, its block behind the branch below.
+            pglwEntry = self.pglwEntryAtEntry(kernel, sgprArgType, sTmp+0)
+            if pglwEntry is not None:
+              # sTmp+1.. are the PrefetchGL2Entry block's borrowed temporaries, dead after it
+              moduleRegInit.add(GL2WritePrefetch.entryBranch(self, kernel, pglwEntry, sTmp+1))
             moduleRegInit.add(SCmpEQU32(src0=sgpr(sTmp+0), src1=0, comment="cluster_id == 0x0 ?"))
             moduleRegInit.add(SCBranchSCC0(label_enable_cluster.getLabelName()))
             moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0"), src="ttmp9", comment=""))
@@ -4893,6 +4953,8 @@ class KernelWriterAssembly(KernelWriter):
             if kernel["Multicast"] and clusterComp:
               moduleRegInit.add(clusterComp.zeroMasks(self, kernel))
             moduleRegInit.add(SBranch(label_calculate_workgroup_done.getLabelName()))
+            if pglwEntry is not None:
+              moduleRegInit.add(pglwEntry["module"])
             moduleRegInit.add(label_enable_cluster)
             moduleRegInit.add(SMovB32(dst=sgpr(sTmp+0), src="ttmp6", comment="Read TTMP6 register"))
             moduleRegInit.add(SMovB32(dst=sgpr(sTmp+1), src="ttmp7", comment="Read TTMP7 register, \
@@ -13050,6 +13112,11 @@ class KernelWriterAssembly(KernelWriter):
               comment="LoopCounter%s < EndCounter"%(loopChar) ))
 
           jumpLabel = loopLabelEnd
+          # PrefetchGL2Write (pgr1LoopDecide): one K-tile, touched at ENTRY, jumps past the no-load loop's touch.
+          pglwLoop = loopIdx == self.states.unrollIdx and self.states.pglwState is not None \
+              and self.states.pglwState.pastTouch is not None
+          if pglwLoop:
+            jumpLabel = self.states.pglwState.pastTouch
           if kernel["PrefetchGlobalRead"]==2 and (not kernel["SuppressNoLoadLoop"]) and kernel["ExpandPointerSwap"]:
             # PGR=2 and EPS and no SuppressNoLoadLoop case, need to jump to EvenExit
             jumpLabel = Label(self.rapLabel(loop_end_exit_label(loopChar, "even", strNta, strNtb)), "")
@@ -13074,6 +13141,9 @@ class KernelWriterAssembly(KernelWriter):
                     comment="do not enter Loop%s"%loopChar )
           girTagBranch(self, skipLoop, jumpLabel.getLabelName())
           module.add(skipLoop)
+        if kernel["PrefetchGlobalRead"] < 3 and pglwLoop:
+          # n >= 2 only: still ahead of the wait for the first K-tile.
+          module.add(GL2WritePrefetch.decide(self, kernel, self.states.pglwState, GL2WritePrefetch.DECIDE_PGR1_LOOP))
 
       # A one-trip loop has no preceding closeLoop.  Prefetch the next
       # persistent tile before entering its sole/final trip.
@@ -13322,13 +13392,24 @@ class KernelWriterAssembly(KernelWriter):
       # in this case, odd or/and even code is generated and use odd/even exit to avoid skipping odd/even code
       # (end label is generated after odd/even code)
       jumpLabel = loopLabelEndOddExit if oddLabel else loopLabelEndEvenExit
+    # PrefetchGL2Write with SuppressNoLoadLoop: at the end of each copy of the unroll loop, behind its exit test.
+    pglwCopyHook = not tailLoop and loopIdx == self.states.unrollIdx and self.states.pglwState is not None \
+        and kernel["SuppressNoLoadLoop"]
     if not finalLoop:
       if jumpNeeded:
         # just an exit check, else fall through to the next loop copy
         module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="exit Loop%s"%loopChar ))
+        if pglwCopyHook:
+          module.add(GL2WritePrefetch.loopCopyHook(self, kernel, self.states.pglwState))
     else: #finalLoop:
       if jumpNeeded and not rapNoBackEdge:
         backEdge = finalJump(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar))
+        if pglwCopyHook:
+          # The hook needs SCC, so the back edge becomes an exit test, the hook and an unconditional branch.
+          assert finalJump is SCBranchSCC0, "PrefetchGL2Write: unexpected back edge"
+          module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="exit Loop%s"%loopChar))
+          module.add(GL2WritePrefetch.loopCopyHook(self, kernel, self.states.pglwState))
+          backEdge = SBranch(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar))
         girTagBranch(self, backEdge, loopLabelBegin.getLabelName())
         module.add(backEdge)
 
@@ -13422,6 +13503,8 @@ class KernelWriterAssembly(KernelWriter):
 
       if (not tailLoop) or needTailEndCode:
         module.add(loopLabelEnd)
+        if not tailLoop and loopIdx == self.states.unrollIdx and self.states.pglwState is not None:
+          module.add(self.pglwLoopEnd(kernel))
       elif tailloopInNll:
         module.add(SBranch(labelName=loopLabelEnd.getLabelName(), \
                   comment="End of tailloopInNll. Jump to the end of TailLoop"))

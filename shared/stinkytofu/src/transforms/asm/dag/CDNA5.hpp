@@ -3215,6 +3215,15 @@ void CDNA5ReadyQueue::restoreCrossBBStateFromLoop() {
     // credit's own residual instead of collapsing to a count/worst-case pair:
     // within the chosen group, the predecessor with more credits still in
     // flight is the more-constrained one, so its whole residual list wins.
+    // With as many credits in flight on two predecessors, each credit keeps the longer residual of
+    // the two, so the seed does not depend on the order of the predecessors.
+    auto moreConstrained = [](std::vector<int>& kept, const std::vector<int>& other) {
+        if (other.size() > kept.size()) {
+            kept = other;
+        } else if (other.size() == kept.size()) {
+            for (size_t i = 0; i < kept.size(); ++i) kept[i] = std::max(kept[i], other[i]);
+        }
+    };
     int loopCount = 0, loopRes = 0, nonLoopCount = 0, nonLoopRes = 0;
     std::vector<int> dsLoopResiduals, dsNonLoopResiduals;
     bool sawLoopPred = false;
@@ -3229,13 +3238,11 @@ void CDNA5ReadyQueue::restoreCrossBBStateFromLoop() {
             sawLoopPred = true;
             loopCount = std::max(loopCount, state->globalReadInflightCount);
             loopRes = std::max(loopRes, state->globalReadResidual);
-            if (state->dsReadResiduals.size() > dsLoopResiduals.size())
-                dsLoopResiduals = state->dsReadResiduals;
+            moreConstrained(dsLoopResiduals, state->dsReadResiduals);
         } else {
             nonLoopCount = std::max(nonLoopCount, state->globalReadInflightCount);
             nonLoopRes = std::max(nonLoopRes, state->globalReadResidual);
-            if (state->dsReadResiduals.size() > dsNonLoopResiduals.size())
-                dsNonLoopResiduals = state->dsReadResiduals;
+            moreConstrained(dsNonLoopResiduals, state->dsReadResiduals);
         }
     }
     crossBBGlobalReadCount_ = sawLoopPred ? loopCount : nonLoopCount;

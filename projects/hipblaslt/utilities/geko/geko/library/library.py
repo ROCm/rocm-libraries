@@ -638,12 +638,14 @@ class Library:
             )
 
         problem = self.problem
+        arch = self.arch
 
         def tensile_key(sol: dict) -> str:
             sol = normalize_execution_policy_with_defaults(sanitize(sol), defaults)
             for param, value in defaultSolution.items():
                 sol.setdefault(param, value)
             sol["ProblemType"] = problem
+            sol["ArchitectureName"] = arch
             return getSolutionNameMin(sol, splitGSU=False)
 
         return tensile_key
