@@ -163,6 +163,12 @@ use a fixed seed in general testing. The seed is for reproducing failures. Rando
 is stable when tests are added or removed, but not when test names change. GoogleTest uses the test
 name and the random seed to decide whether each test runs.
 
+The seed also determines which tests are generated, so GoogleTest shards (`GTEST_TOTAL_SHARDS` above
+1) only partition one test list if they all use the same seed. Without `--seed`, a sharded
+`rocfft-test` therefore derives its seed from the identifier of the run (`GITHUB_RUN_ID`, else
+`SLURM_ARRAY_JOB_ID`), or from the UTC day if there is none, and prints which one it used. Shards
+that have no common identifier and may start on different UTC days need a common `--seed`.
+
 Tests are selected at random from a predefined parameter set. `rocfft-test` options control that
 selection. The suite also generates random tests. A command-line option controls how many. Because
 you can fully specify data decomposition (lengths and strides) in rocFFT, the suite must reject
