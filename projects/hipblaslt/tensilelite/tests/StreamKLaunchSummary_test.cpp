@@ -1557,6 +1557,92 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
     EXPECT_EQ(starved.requiredWorkspaceBytes, 0u);
 }
 
+namespace
+{
+    // Under uniform summation order the snap can cut origami's split to fewer
+    // parts: 80 tiles of 64 iterations, which origami splits into 3, run in 2.
+    // The query sizes the workspace for those 2 parts, so a launch given exactly
+    // that workspace must still split, not fall back to one workgroup per tile.
+    void expectUniformOrderSnappedGridFitsItsReportedWorkspace(int streamK)
+    {
+        AnalyticalEnv       env;
+        ContractionSolution solution;
+        solution.kernelName = "test_streamk_uniform_snapped_workspace";
+        initStreamKSolution(solution, streamK);
+
+        auto problem = makeGemmProblem(1280, 1024, 4096);
+        problem.setParams().setUniformSummationOrder(1);
+        problem.setParams().setStreamKTileSchedulingMode(0); // Hybrid WorkAssignment: static sub-mode
+        problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+
+        const auto query = solution.computeStreamKDecisions(problem, env.device);
+        ASSERT_FALSE(query.effectiveDynamic);
+        ASSERT_EQ(query.reduction, origami::reduction_t::tree);
+        ASSERT_EQ(query.tiles, 80u);
+        EXPECT_EQ(query.grid(), 160u);
+        const size_t reported = solution.requiredWorkspaceSize(problem, env.device);
+        ASSERT_EQ(reported, solution.partialTileSize(160));
+
+        problem.setWorkspaceSize(reported);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), reported);
+        const auto launch = solution.computeStreamKDecisions(problem, env.device);
+        EXPECT_EQ(launch.grid(), 160u);
+        EXPECT_EQ(launch.selectedGrid, 160u);
+        EXPECT_FALSE(launch.workspaceDPFallbackFired);
+        EXPECT_EQ(launch.requiredWorkspaceBytes, reported);
+        const auto settings = solution.resolvePersistentSettings(problem, env.device);
+        EXPECT_EQ(settings.grid, 160u);
+        EXPECT_EQ(settings.workspaceBytes, reported);
+
+        // A workspace too small for 2 parts runs one workgroup per tile.
+        problem.setWorkspaceSize(reported - 1);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), 0u);
+        EXPECT_EQ(solution.computeStreamKDecisions(problem, env.device).grid(), 80u);
+        const auto wholeTiles = solution.resolvePersistentSettings(problem, env.device);
+        EXPECT_EQ(wholeTiles.grid, 80u);
+        EXPECT_EQ(wholeTiles.workspaceBytes, 0u);
+    }
+} // namespace
+
+TEST(StreamKLaunchSummaryTest, StaticGridUniformOrderSnappedGridFitsItsReportedWorkspace)
+{
+    expectUniformOrderSnappedGridFitsItsReportedWorkspace(3);
+}
+
+TEST(StreamKLaunchSummaryTest, HybridStaticUniformOrderSnappedGridFitsItsReportedWorkspace)
+{
+    expectUniformOrderSnappedGridFitsItsReportedWorkspace(5);
+}
+
+// Under uniform summation order a grid below the tile count runs every tile
+// whole and writes no partials: 300 tiles on origami's 200 workgroups. The
+// launch keeps that grid at every workspace size.
+TEST(StreamKLaunchSummaryTest, StaticGridUniformOrderWholeTileGridIgnoresWorkspace)
+{
+    AnalyticalEnv       env;
+    ContractionSolution solution;
+    solution.kernelName = "test_streamk_uniform_whole_tile_grid";
+    initStreamKSolution(solution, 3);
+
+    auto problem = makeGemmProblem(2560, 1920, 4096);
+    problem.setParams().setUniformSummationOrder(1);
+
+    for(size_t workspace :
+        {size_t{0}, solution.partialTileSize(200) - 1, std::numeric_limits<size_t>::max()})
+    {
+        SCOPED_TRACE(workspace);
+        problem.setWorkspaceSize(workspace);
+        const auto launch = solution.computeStreamKDecisions(problem, env.device);
+        ASSERT_EQ(launch.tiles, 300u);
+        EXPECT_EQ(launch.grid(), 200u);
+        EXPECT_EQ(launch.requiredWorkspaceBytes, 0u);
+        EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), 0u);
+        const auto settings = solution.resolvePersistentSettings(problem, env.device);
+        EXPECT_EQ(settings.grid, 200u);
+        EXPECT_EQ(settings.workspaceBytes, 0u);
+    }
+}
+
 // Preserve every auxiliary allocation from the old GSU-based query while
 // counting StreamK partial tiles once. Fixed grids isolate the sizing rules
 // from the workspace-aware grid selector. These are host sizing tests, not
