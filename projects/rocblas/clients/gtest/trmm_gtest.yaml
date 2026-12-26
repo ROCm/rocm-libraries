@@ -783,6 +783,24 @@ Tests:
     - trmm_strided_batched: *single_precision
   outofplace: [ true, false ]
 
+# batch_count > c_YZ_grid_launch_limit, so each workgroup loops over several batches
+# and reuses its shared memory. The triangle fits in one NB x NB block, so side and
+# transA select the four rocblas_trmm_{l,r}{N,T}x_kernel kernels.
+- name: trmm_strided_batched_grid_z_batch_loop
+  category: pre_checkin
+  arguments:
+    - { M: 16, N: 13, lda: 16, ldb: 16, ldc: 16 }
+  batch_count: [ 131071 ] # 2 * 65535 + 1
+  side: [ L, R ]
+  uplo: [ U ]
+  transA: [ N, T ]
+  diag: [ N ]
+  alpha: [ 2.0 ]
+  stride_scale: [ 1 ]
+  pointer_mode_host: false
+  function:
+    - trmm_strided_batched: *single_precision
+
 - name: trmm_batched_ILP64
   category: stress
   arguments:

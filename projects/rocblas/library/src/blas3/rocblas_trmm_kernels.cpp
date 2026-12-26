@@ -486,6 +486,7 @@ rocblas_trmm_lNx_kernel(rocblas_fill     uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         T alpha = load_scalar(alpha_device_host, batch, stride_alpha);
         if(alpha != T(0))
@@ -571,6 +572,7 @@ rocblas_trmm_lTx_kernel(rocblas_fill     uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         T alpha = load_scalar(alpha_device_host, batch, stride_alpha);
         if(alpha != T(0))
@@ -669,6 +671,7 @@ rocblas_trmm_rNx_kernel(rocblas_fill     uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         T alpha = load_scalar(alpha_device_host, batch, stride_alpha);
         if(alpha != T(0))
@@ -755,6 +758,7 @@ rocblas_trmm_rTx_kernel(rocblas_fill     uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         T alpha = load_scalar(alpha_device_host, batch, stride_alpha);
         if(alpha != T(0))
