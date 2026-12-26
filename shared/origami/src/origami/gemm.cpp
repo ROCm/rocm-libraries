@@ -3198,13 +3198,25 @@ static double tile_latency_impl(const problem_t&      problem,
   }
   // gfx1250: rows of A and B that are not 4 B aligned (odd bf16 K) take a slow path, measured per KiB of the DepthU
   // window: a part per tile and a part per K-iteration.
-  if (hardware.is_cdna5() && (problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype))) % 32 != 0) {
-    const double win_kib = (static_cast<double>(config.mt.m) * context.a_bytes +
-                            static_cast<double>(config.mt.n) * context.b_bytes) *
-                           static_cast<double>(MT_K) / 1024.0;
-    L_tile_total += (heuristic_defaults_t::GFX1250_ODD_K_CLK_PER_KIB +
-                     heuristic_defaults_t::GFX1250_ODD_K_CLK_PER_KIB_ITER * static_cast<double>(k_iters)) *
-                    win_kib;
+  // A BF16 TN multicast cluster with a K-loop pays the slow path several times over; with no
+  // K-loop it measures as fast as 1x1.  Measured for BF16 TN with M and N above 1 only.
+  // K = 2 mod 4 (4 B aligned rows, 4 mod 8 bytes) has no slow path, but its cluster pays a fraction of the extra.
+  if (hardware.is_cdna5()) {
+    const bool odd_k = (problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype))) % 32 != 0;
+    const bool cluster_slow_path = multicast && wmma_bf16 && k_iters > 0 &&
+                                   problem.a_transpose == transpose_t::T && problem.b_transpose == transpose_t::N &&
+                                   problem.size.m > 1 && problem.size.n > 1;
+    if (odd_k || (cluster_slow_path && problem.size.k % 4 == 2)) {
+      const double win_kib = (static_cast<double>(config.mt.m) * context.a_bytes +
+                              static_cast<double>(config.mt.n) * context.b_bytes) *
+                             static_cast<double>(MT_K) / 1024.0;
+      const double slow_path =
+          (h::GFX1250_ODD_K_CLK_PER_KIB + h::GFX1250_ODD_K_CLK_PER_KIB_ITER * static_cast<double>(k_iters)) * win_kib;
+      if (odd_k)
+        L_tile_total += slow_path * (cluster_slow_path ? h::GFX1250_ODD_K_CLUSTER_SCALE : 1.0);
+      else
+        L_tile_total += slow_path * h::GFX1250_K2MOD4_CLUSTER_FRACTION * (h::GFX1250_ODD_K_CLUSTER_SCALE - 1.0);
+    }
   }
   // gfx1250: r workgroups resident on a WGP overlap everything but the WGP's shared LDS port
   // (operand reads and tensor-DMA writes at its bandwidth), matrix pipes and store path, so r of
