@@ -268,6 +268,292 @@ std::string fmha_bwd_dq_dk_dv_get_name_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
 """
 
+# hdim 256 on gfx12 (see is_direct_gfx12): separate head-dimension-split dQ and dK/dV kernels.
+# Both write their outputs directly, so the instance has no dQ workspace and no convert_dq.
+FMHA_BWD_D256_GFX12_KERNEL_BODY = """
+#include <iostream>
+
+#if !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+
+using fmha_bwd_d256_{F_idx} =
+    ck_tile::FmhaBwdD256Gfx12<typename FmhaBwdTypeConfig<{F_dtype}>::QDataType, {F_mask}>;
+using fmha_bwd_d256_dq_kernel_{F_idx}   = typename fmha_bwd_d256_{F_idx}::DQKernel;
+using fmha_bwd_d256_dkdv_kernel_{F_idx} = typename fmha_bwd_d256_{F_idx}::DKDVKernel;
+
+using dq_dk_dv_trait_{F_idx} = fmha_bwd_dq_dk_dv_traits_<{F_hdim},
+                                                         {F_dtype},
+                                                         {F_mode},
+                                                         {F_mask},
+                                                         {F_dropout},
+                                                         {F_bias},
+                                                         {F_dbias},
+                                                         {F_dpad},
+                                                         {F_dvpad},
+                                                         {F_deterministic},
+                                                         {F_trload},
+                                                         {F_tagq},
+                                                         {F_bn0}>;
+
+template <>
+float fmha_bwd_dq_dk_dv_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_bwd_args a)
+{{
+    using dq_k_   = fmha_bwd_d256_dq_kernel_{F_idx};
+    using dkdv_k_ = fmha_bwd_d256_dkdv_kernel_{F_idx};
+    if(s.log_level_ > 0)
+        std::cout << ", " << dq_k_::GetName() << "@" << dkdv_k_::GetName() << std::flush;
+    const auto kargs = fmha_bwd_d256_{F_idx}::MakeKargs(a);
+    return ck_tile::launch_kernel(
+        s,
+        ck_tile::make_kernel<dq_k_::kBlockPerCu, {F_arch.tag}>(
+            dq_k_{{}}, dq_k_::GridSize(a.batch, a.nhead_q, a.seqlen_q), dq_k_::BlockSize(), 0, kargs),
+        ck_tile::make_kernel<dkdv_k_::kBlockPerCu, {F_arch.tag}>(
+            dkdv_k_{{}}, dkdv_k_::GridSize(a.batch, a.nhead_q, a.seqlen_k), dkdv_k_::BlockSize(), 0, kargs));
+}}
+
+template <>
+void fmha_bwd_dq_dk_dv_oneshot_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_bwd_args a)
+{{
+    using dq_k_   = fmha_bwd_d256_dq_kernel_{F_idx};
+    using dkdv_k_ = fmha_bwd_d256_dkdv_kernel_{F_idx};
+    const auto kargs = fmha_bwd_d256_{F_idx}::MakeKargs(a);
+    ck_tile::make_kernel<dq_k_::kBlockPerCu, {F_arch.tag}>(
+        dq_k_{{}}, dq_k_::GridSize(a.batch, a.nhead_q, a.seqlen_q), dq_k_::BlockSize(), 0, kargs)(
+        ck_tile::stream_config{{s.stream_id_}});
+    ck_tile::make_kernel<dkdv_k_::kBlockPerCu, {F_arch.tag}>(
+        dkdv_k_{{}}, dkdv_k_::GridSize(a.batch, a.nhead_q, a.seqlen_k), dkdv_k_::BlockSize(), 0, kargs)(
+        ck_tile::stream_config{{s.stream_id_}});
+}}
+
+template <>
+int fmha_bwd_dq_dk_dv_maxq_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_ws_host_size_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(int)
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_ws_device_upper_bound_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t)
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_prepare_ws_host_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    void*, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t,
+    ck_tile::index_t, const ck_tile::index_t*, const ck_tile::index_t*)
+{{
+    return 0;
+}}
+
+template <>
+void fmha_bwd_dq_dk_dv_dq_prepare_ws_device_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    void*, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t,
+    ck_tile::index_t, ck_tile::index_t, const ck_tile::index_t*, const ck_tile::index_t*,
+    const ck_tile::stream_config&)
+{{
+}}
+
+template <>
+bool fmha_bwd_dq_dk_dv_needs_zero_dq_acc_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return false;
+}}
+
+template <>
+std::string fmha_bwd_dq_dk_dv_get_name_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return fmha_bwd_d256_dq_kernel_{F_idx}::GetName() + "@" +
+           fmha_bwd_d256_dkdv_kernel_{F_idx}::GetName();
+}}
+
+#endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+"""
+
+
+# hdim 32/64/128 on gfx12 (see is_direct_gfx12): separate dQ and dK/dV kernels in which each wave
+# owns 16 rows or keys over the whole head dimension. Both write their outputs directly, so the
+# instance has no dQ workspace and no convert_dq, and the dQ kernel computes D and the sink
+# gradient, so no dot_do_o kernel runs either (see fuses_dot_do_o). The launch plan picks waves
+# per work-group, the tail instances and the grid order at run time.
+FMHA_BWD_GFX12_KERNEL_BODY = """
+#include <iostream>
+
+#if !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+
+using fmha_bwd_gfx12_{F_idx} =
+    ck_tile::FmhaBwdGfx12<typename FmhaBwdTypeConfig<{F_dtype}>::QDataType, {F_mask}, {F_hdim}>;
+
+using dq_dk_dv_trait_{F_idx} = fmha_bwd_dq_dk_dv_traits_<{F_hdim},
+                                                         {F_dtype},
+                                                         {F_mode},
+                                                         {F_mask},
+                                                         {F_dropout},
+                                                         {F_bias},
+                                                         {F_dbias},
+                                                         {F_dpad},
+                                                         {F_dvpad},
+                                                         {F_deterministic},
+                                                         {F_trload},
+                                                         {F_tagq},
+                                                         {F_bn0}>;
+
+namespace {{
+// Calls f(dq_kernel, dkdv_kernel, dq_kargs, dkdv_kargs, dq_grid, dkdv_grid) with the instances
+// and grids the launch plan selects for these arguments.
+template <typename F>
+decltype(auto) fmha_bwd_gfx12_with_plan_{F_idx}(const ck_tile::stream_config& s, const fmha_bwd_args& a, F&& f)
+{{
+    using k_          = fmha_bwd_gfx12_{F_idx};
+    const auto kargs  = k_::MakeKargs(a);
+    const auto num_cu = static_cast<ck_tile::index_t>(ck_tile::get_num_cus_and_xccs(s.stream_id_).first);
+    const auto plan   = k_::MakePlan(kargs, a.batch, a.nhead_q, num_cu);
+    return k_::Dispatch(plan, [&](auto dq_k, auto dkdv_k) -> decltype(auto) {{
+        using dq_k_   = decltype(dq_k);
+        using dkdv_k_ = decltype(dkdv_k);
+        auto dq_kargs = kargs;
+        auto dkdv_kargs = kargs;
+        dq_kargs.head_major   = plan.dq_head_major;
+        dkdv_kargs.head_major = plan.dkdv_head_major;
+        return f(dq_k,
+                 dkdv_k,
+                 dq_kargs,
+                 dkdv_kargs,
+                 dq_k_::GridSize(a.batch, a.nhead_q, a.seqlen_q, plan.dq_head_major),
+                 dkdv_k_::GridSize(a.batch, a.nhead_q, a.seqlen_k, plan.dkdv_head_major));
+    }});
+}}
+}} // namespace
+
+template <>
+float fmha_bwd_dq_dk_dv_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_bwd_args a)
+{{
+    return fmha_bwd_gfx12_with_plan_{F_idx}(
+        s, a, [&](auto dq_k, auto dkdv_k, auto dq_kargs, auto dkdv_kargs, dim3 dq_grid, dim3 dkdv_grid) {{
+            using dq_k_   = decltype(dq_k);
+            using dkdv_k_ = decltype(dkdv_k);
+            if(s.log_level_ > 0)
+                std::cout << ", " << dq_k_::GetName() << "@" << dkdv_k_::GetName() << std::flush;
+            return ck_tile::launch_kernel(
+                s,
+                ck_tile::make_kernel<dq_k_::kBlockPerCu, {F_arch.tag}>(
+                    dq_k_{{}}, dq_grid, dq_k_::BlockSize(), 0, dq_kargs),
+                ck_tile::make_kernel<dkdv_k_::kBlockPerCu, {F_arch.tag}>(
+                    dkdv_k_{{}}, dkdv_grid, dkdv_k_::BlockSize(), 0, dkdv_kargs));
+        }});
+}}
+
+template <>
+void fmha_bwd_dq_dk_dv_oneshot_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_bwd_args a)
+{{
+    fmha_bwd_gfx12_with_plan_{F_idx}(
+        s, a, [&](auto dq_k, auto dkdv_k, auto dq_kargs, auto dkdv_kargs, dim3 dq_grid, dim3 dkdv_grid) {{
+            using dq_k_   = decltype(dq_k);
+            using dkdv_k_ = decltype(dkdv_k);
+            ck_tile::make_kernel<dq_k_::kBlockPerCu, {F_arch.tag}>(
+                dq_k_{{}}, dq_grid, dq_k_::BlockSize(), 0, dq_kargs)(ck_tile::stream_config{{s.stream_id_}});
+            ck_tile::make_kernel<dkdv_k_::kBlockPerCu, {F_arch.tag}>(
+                dkdv_k_{{}}, dkdv_grid, dkdv_k_::BlockSize(), 0, dkdv_kargs)(
+                ck_tile::stream_config{{s.stream_id_}});
+            return 0;
+        }});
+}}
+
+template <>
+int fmha_bwd_dq_dk_dv_maxq_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_ws_host_size_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(int)
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_ws_device_upper_bound_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t)
+{{
+    return 0;
+}}
+
+template <>
+size_t fmha_bwd_dq_dk_dv_dq_prepare_ws_host_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    void*, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t,
+    ck_tile::index_t, const ck_tile::index_t*, const ck_tile::index_t*)
+{{
+    return 0;
+}}
+
+template <>
+void fmha_bwd_dq_dk_dv_dq_prepare_ws_device_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>(
+    void*, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t, ck_tile::index_t,
+    ck_tile::index_t, ck_tile::index_t, const ck_tile::index_t*, const ck_tile::index_t*,
+    const ck_tile::stream_config&)
+{{
+}}
+
+template <>
+bool fmha_bwd_dq_dk_dv_needs_zero_dq_acc_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return false;
+}}
+
+template <>
+std::string fmha_bwd_dq_dk_dv_get_name_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
+{{
+    return fmha_bwd_gfx12_{F_idx}::GetName();
+}}
+
+#endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+"""
+
+
+# Head dimensions with direct-gradient gfx12 kernels: 256 uses the head-dimension-split kernels
+# (fmha_bwd_d256_gfx12_kernel.hpp), the others the per-wave kernels (fmha_bwd_gfx12_kernel.hpp).
+GFX12_DIRECT_BWD_HDIMS = (32, 64, 128, 256)
+
+
+def is_direct_gfx12(
+    arch: ArchTrait,
+    hdim: int,
+    dtype: str,
+    mode: str,
+    tile: "FmhaBwdDQDKDVTileSize",
+    dpad: int,
+    dvpad: int,
+    bias: str,
+    dbias: str,
+    dropout: str,
+    deterministic: str,
+    tr_load: str,
+) -> bool:
+    # Unpadded hdim 32/64/128/256 in batch mode without bias, dropout or determinism. Masks of
+    # any kind are handled by the kernels; everything else keeps the generic pipeline.
+    return (
+        arch.name == "gfx12"
+        and dtype in ["fp16", "bf16"]
+        and mode == "batch"
+        and hdim in GFX12_DIRECT_BWD_HDIMS
+        and tile.F_bhdq == hdim
+        and tile.F_bhdv == hdim
+        and tile.max_seq_q == 0
+        and dpad == 0
+        and dvpad == 0
+        and bias == "no"
+        and dbias == "f"
+        and dropout == "no"
+        and deterministic == "f"
+        and tr_load == "f"
+    )
+
+
 FMHA_BWD_API_FILENAME = "fmha_bwd_api.cpp"
 FMHA_BWD_API = """
 fmha_bwd_launcher::fmha_bwd_launcher(const fmha_bwd_traits& t){{
@@ -299,7 +585,7 @@ def FMHA_BWD_API_COND_STATEMENT(F_cond: str, F_body: str, *, if_i=0) -> str:
 
 FMHA_BWD_API_INNER_DISPATCH_COMMON = """{F_if}((t.is_group_mode == {F_mode}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_dbias == {F_dbias}) && ({F_dropout_check}) &&
         ({F_scheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_deterministic_check}){F_max_seq_q_cond}{F_cond_extra}) {{
-    using dot_do_o_trait_ = fmha_bwd_dot_do_o_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dvpad} > 0)>;
+    using dot_do_o_trait_ = {F_dot_do_o_trait};
     using dq_dk_dv_trait_ = fmha_bwd_dq_dk_dv_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_mask}, {F_dropout}, {F_bias}, {F_dbias}, {F_dpad}, {F_dvpad}, {F_deterministic}, {F_trload}, {F_tagq}, {F_bn0}>;
     using convert_dq_trait_ = fmha_bwd_convert_dq_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dpad} > 0), {F_deterministic}, {F_pad_dq_acc_row}>;
 """
@@ -401,7 +687,47 @@ class FmhaBwdDQDKDVKernel:
     F_trload: str  #
 
     @property
+    def direct_gfx12(self) -> bool:
+        return is_direct_gfx12(
+            self.F_arch,
+            self.F_hdim,
+            self.F_dtype,
+            self.F_mode,
+            self.F_tile,
+            self.F_dpad,
+            self.F_dvpad,
+            self.F_bias,
+            self.F_dbias,
+            self.F_dropout,
+            self.F_deterministic,
+            self.F_trload,
+        )
+
+    @property
     def template(self) -> str:
+        if self.direct_gfx12:
+            body = (
+                FMHA_BWD_D256_GFX12_KERNEL_BODY
+                if self.F_hdim == 256
+                else FMHA_BWD_GFX12_KERNEL_BODY
+            )
+            return FMHA_BWD_KERNEL_HEADER + body.format(
+                F_idx=self.F_idx,
+                F_arch=self.F_arch,
+                F_hdim=self.F_hdim,
+                F_dtype=BWD_DTYPE_MAP[self.F_dtype],
+                F_bn0=self.F_tile.F_bn0,
+                F_dpad=self.F_dpad,
+                F_dvpad=self.F_dvpad,
+                F_bias=BIAS_MAP[self.F_bias],
+                F_dbias=BOOL_MAP[self.F_dbias],
+                F_dropout=DROPOUT_MAP[self.F_dropout],
+                F_mask=get_mask_map(self.mask_impl)[self.F_mask],
+                F_mode=MODE_MAP[self.F_mode],
+                F_deterministic=BOOL_MAP[self.F_deterministic],
+                F_trload=BOOL_MAP[self.F_trload],
+                F_tagq=self.F_tile.seq_q_limit,
+            )
         return FMHA_BWD_KERNEL_HEADER + FMHA_BWD_DQ_DK_DV_KERNEL_BODY.format(
             F_kname=self.name,
             F_idx=self.F_idx,
@@ -1001,6 +1327,11 @@ class FmhaBwdApiTrait:
         return self.tile.tdm_kr_ktr and self.dpad != 0
 
     @property
+    def fuses_dot_do_o(self) -> bool:
+        # The hdim 32/64/128 gfx12 direct kernels compute D and the sink gradient themselves.
+        return self.dq_dk_dv_kernel.direct_gfx12 and self.hdim != 256
+
+    @property
     def dot_do_o_kernel(self) -> FmhaBwdOGradDotOKernel:
         # TODO: we don't support tuning yet, so pick up one value for pad/occupancy
         #       support this in future
@@ -1059,7 +1390,8 @@ class FmhaBwdApiTrait:
             F_mode=self.mode,
             F_occupancy=get_occupancy(self.dtype, self.hdim),
             F_deterministic=self.deterministic,
-            disabled=self.tile.max_seq_q != 0,
+            # Direct-dQ instances: max_seq_q tiles and the gfx12 direct-gradient kernels.
+            disabled=self.tile.max_seq_q != 0 or self.dq_dk_dv_kernel.direct_gfx12,
             F_pad_dq_acc_row=self.pad_dq_acc_row,
         )
 
@@ -1129,6 +1461,12 @@ class FmhaBwdApiPool:
                 F_max_seq_q_cond=trait.max_seq_q_cond,
                 F_cond_extra=trait.extra_cond,
                 F_bn0=trait.tile.F_bn0,
+                F_dot_do_o_trait=(
+                    "void"
+                    if trait.fuses_dot_do_o
+                    else f"fmha_bwd_dot_do_o_traits_<{trait.hdim}, {BWD_DTYPE_MAP[trait.dtype]}, "
+                    f"{MODE_MAP[trait.mode]}, {BOOL_MAP[trait.spad1d]}, ({trait.dvpad} > 0)>"
+                ),
             )
             inners += inners_common + FMHA_BWD_API_INNER_DISPATCH_RUN.format(
                 F_arch=trait.arch,
@@ -1377,7 +1715,8 @@ def get_bwd_blobs(
                 if dtype == "fp32":
                     continue
 
-            gen_dot_do_o[t.dot_do_o_kernel] = True
+            if not t.fuses_dot_do_o:
+                gen_dot_do_o[t.dot_do_o_kernel] = True
             gen_dq_dk_dv[t.dq_dk_dv_kernel] = True
             if not t.convert_dq_kernel.disabled:
                 gen_convert_dq[t.convert_dq_kernel] = True
