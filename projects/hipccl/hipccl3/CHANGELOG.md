@@ -53,8 +53,8 @@
   that uses APIs removed in CCCL 3.0, such as `thrust::identity`,
   `thrust::optional`, or `hipcub::TransformInputIterator`, needs changes to
   build with this release. For the removed and changed APIs and their
-  replacements, see the
-  [CCCL 2.x to 3.0 migration guide](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/docs/how-to/cccl-3.0-migration-guide.rst).
+  replacements, see
+  [Migrate to hipCCL 3.x](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/docs/how-to/cccl-3.0-migration-guide.rst).
   Some deprecated hipCUB and rocPRIM APIs from before CCCL 3.0 remain available
   when `HIPCCL_USE_LEGACY_API` is `ON`, which is the default. The guide lists
   them.

@@ -10,6 +10,8 @@ rocThrust migration to CCCL 3.0.3
 
 Changes have been made to rocThrust to achieve parity with CCCL 3.0.3, establish a hard dependency on libhipcxx, and align with the changes made in Thrust.
 
+Use this page to fix build errors after you update to this version of rocThrust. Build your project, then search this page for each API or macro named in a compiler error or warning. The tables give the replacement where one exists.
+
 Changes to platform support
 ==============================
 
@@ -203,7 +205,7 @@ Deprecations with planned removal
 Aliased functions
 ==================
 
-The following Thrust function object types have been made aliases to the equally-named types in ``hip::std``. No change is needed if you are using these in your code.
+The following Thrust function object types are now deprecated aliases of the equally named types in ``hip::std``. Code that uses them still builds, but the compiler reports a deprecation warning, so builds that treat warnings as errors fail. Replace each one with the ``hip::std`` type of the same name, for example ``hip::std::plus`` for ``thrust::plus``. Replace ``thrust::maximum`` and ``thrust::minimum`` with ``hip::maximum`` and ``hip::minimum``.
 
 - ``thrust::plus``
 - ``thrust::minus``
@@ -223,7 +225,6 @@ The following Thrust function object types have been made aliases to the equally
 - ``thrust::bit_and``
 - ``thrust::bit_or``
 - ``thrust::bit_xor``
-- ``thrust::identity``
 - ``thrust::maximum``
 - ``thrust::minimum``
 

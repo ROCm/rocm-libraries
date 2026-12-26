@@ -23,7 +23,7 @@ The hipCCL project is located in `ROCm/rocm-libraries <https://github.com/ROCm/r
   .. grid-item-card:: How to
 
     * :doc:`Use hipCCL in a project <how-to/use-hipccl>`
-    * :doc:`CCCL 2.x to 3.0 migration guide <how-to/cccl-3.0-migration-guide>`
+    * :doc:`Migrate to hipCCL 3.x <how-to/cccl-3.0-migration-guide>`
 
   .. grid-item-card:: Concepts
 

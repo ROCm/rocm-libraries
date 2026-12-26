@@ -4,17 +4,14 @@ defaults:
   numbered: False
 root: index
 subtrees:
-- entries:
-  - file: about/rocThrust-cccl-update
-    title: rocThrust migration to CCCL 3.0.3
-
 - caption: Install
   entries:
   - file: install/install
     title: Install rocThrust
   - file: install/source-build
     title: Build from source
-
+  - file: about/rocThrust-cccl-update
+    title: rocThrust migration to CCCL 3.0.3
 
 - caption: Conceptual
   entries:

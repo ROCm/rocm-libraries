@@ -48,7 +48,7 @@ html_theme = "rocm_docs_theme"
 html_theme_options = {
     "flavor": "rocm",
     "repository_url": "https://github.com/ROCm/rocm-libraries",
-    "path_to_docs": "projects/rocprim/docs",
+    "path_to_docs": "projects/hipccl/hipccl3/rocprim/docs",
     "use_repository_button": True,
     "use_issues_button": True,
     "use_download_button": True,

@@ -4,13 +4,13 @@
 version: 2
 
 sphinx:
-   configuration: projects/rocprim/docs/conf.py
+   configuration: projects/hipccl/hipccl3/rocprim/docs/conf.py
 
 formats: [htmlzip, pdf, epub]
 
 python:
    install:
-   - requirements: projects/rocprim/docs/sphinx/requirements.txt
+   - requirements: projects/hipccl/hipccl3/rocprim/docs/sphinx/requirements.txt
 
 build:
    os: ubuntu-22.04
