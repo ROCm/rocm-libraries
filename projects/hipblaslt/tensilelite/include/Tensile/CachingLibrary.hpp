@@ -214,12 +214,14 @@ namespace TensileLite
 
         using Caches            = CacheMap<TopSolutionsEntry, AMDGPU, MyProblem>;
         using CachesGroupedGemm = CacheMap<TopSolutionsEntry, AMDGPU, std::vector<MyProblem>>;
+        using EmptyNoRankingCache = CacheMap<bool, AMDGPU, MyProblem>;
 
         CachingLibrary(std::shared_ptr<Library> subLibrary)
             : m_subLibrary(subLibrary)
             , m_cache(std::make_tuple(nullptr, std::numeric_limits<double>::max()))
             , m_caches(TopSolutionsEntry{})
             , m_cachesGroupedGemm(TopSolutionsEntry{})
+            , m_emptyNoRankingCache(false)
         {
         }
 
@@ -265,6 +267,27 @@ namespace TensileLite
                              SolutionLibrarySearchType searchType
                              = SolutionLibrarySearchType::DEFAULT) const override
         {
+            // Cache empty results for the heuristic top-up scan so unsupported
+            // problems do not rescan all non-ranking rows on every call. Non-empty
+            // sets are not cached here to avoid duplicating solution sets per size.
+            if(searchType == SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING)
+            {
+                try
+                {
+                    auto const& amdgpu = dynamic_cast<AMDGPU const&>(hardware);
+                    if(m_emptyNoRankingCache.find(problem, amdgpu))
+                        return {};
+
+                    auto solutions = m_subLibrary->findAllSolutions(problem, hardware, searchType);
+                    if(solutions.empty())
+                        m_emptyNoRankingCache.add(true, problem, amdgpu);
+                    return solutions;
+                }
+                catch(std::bad_cast const&)
+                {
+                    return m_subLibrary->findAllSolutions(problem, hardware, searchType);
+                }
+            }
             return m_subLibrary->findAllSolutions(problem, hardware, searchType);
         }
 
@@ -303,24 +326,24 @@ namespace TensileLite
                                                             Hardware const&  hardware,
                                                             int numSolutions) const override
         {
+            if(numSolutions <= 0)
+                return {};
             try
             {
                 auto const& amdgpu = dynamic_cast<AMDGPU const&>(hardware);
 
                 // One lookup returns the solutions and their already-returned-all bit together.
                 auto cached = m_caches.find(problem, amdgpu);
-                if(cached.solutions.size() >= numSolutions || cached.alreadyRetAll)
+                if(cached.solutions.size() >= static_cast<size_t>(numSolutions)
+                   || cached.alreadyRetAll)
                     return std::move(cached.solutions);
 
                 auto solutions = m_subLibrary->findTopSolutions(problem, hardware, numSolutions);
-                if(solutions.size() != 0)
-                {
-                    const bool alreadyRetAll = solutions.size() < numSolutions;
-                    m_caches.addIfPreferred(TopSolutionsEntry{solutions, alreadyRetAll},
-                                            preferIncoming,
-                                            problem,
-                                            amdgpu);
-                }
+                const bool alreadyRetAll = solutions.size() < static_cast<size_t>(numSolutions);
+                m_caches.addIfPreferred(TopSolutionsEntry{solutions, alreadyRetAll},
+                                        preferIncoming,
+                                        problem,
+                                        amdgpu);
 
                 return solutions;
             }
@@ -337,6 +360,8 @@ namespace TensileLite
                                         Hardware const&               hardware,
                                         int                           numSolutions) const override
         {
+            if(numSolutions <= 0)
+                return {};
             try
             {
                 auto const& amdgpu = dynamic_cast<AMDGPU const&>(hardware);
@@ -344,21 +369,17 @@ namespace TensileLite
                 // As for a single GEMM: a cached list shorter than the request is
                 // served only if the sub-library had no more to give.
                 auto cached = m_cachesGroupedGemm.find(problems, amdgpu);
-                if(!cached.solutions.empty()
-                   && (cached.solutions.size() >= static_cast<size_t>(numSolutions)
-                       || cached.alreadyRetAll))
+                if(cached.solutions.size() >= static_cast<size_t>(numSolutions)
+                   || cached.alreadyRetAll)
                     return std::move(cached.solutions);
 
                 auto solutions
                     = m_subLibrary->findTopSolutionsGroupedGemm(problems, hardware, numSolutions);
-                if(solutions.size() != 0)
-                {
-                    const bool alreadyRetAll = solutions.size() < static_cast<size_t>(numSolutions);
-                    m_cachesGroupedGemm.addIfPreferred(TopSolutionsEntry{solutions, alreadyRetAll},
-                                                       preferIncoming,
-                                                       problems,
-                                                       amdgpu);
-                }
+                const bool alreadyRetAll = solutions.size() < static_cast<size_t>(numSolutions);
+                m_cachesGroupedGemm.addIfPreferred(TopSolutionsEntry{solutions, alreadyRetAll},
+                                                   preferIncoming,
+                                                   problems,
+                                                   amdgpu);
 
                 return solutions;
             }
@@ -384,7 +405,8 @@ namespace TensileLite
         std::shared_ptr<Library>  m_subLibrary;
         mutable Cache             m_cache;
         mutable Caches            m_caches;
-        mutable CachesGroupedGemm m_cachesGroupedGemm;
+        mutable CachesGroupedGemm   m_cachesGroupedGemm;
+        mutable EmptyNoRankingCache m_emptyNoRankingCache;
     };
 
 } // namespace TensileLite
