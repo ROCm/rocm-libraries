@@ -58,6 +58,10 @@ _NQH = 64
 _NKVH = 8
 _NQK = _NQH // _NKVH  # 8
 _BS = 16
+# Reference-scaled relative tolerance: max|out - ref| / max|ref|.
+# Cohort references reach max|ref| ~ 1.3e-2..2.7e-2, so scaling to max|ref|
+# catches corrupted outputs that an absolute 5e-2 gate would miss.
+_DEFAULT_RTOL = 0.1
 
 
 def _ref_decode(q_f32, kc_f32, vc_f32, *, block_tables, seq_lens, scale, sinks_f32):
@@ -170,21 +174,38 @@ def _poison_3d_buffers(
 
 
 def _check_numeric_output(
-    out_f: np.ndarray, ref: np.ndarray, tol: float
-) -> tuple[bool, float, bool]:
-    """Compare output against reference; reject NaN, Inf, tolerance violations, and all-zero outputs."""
-    diff = np.abs(out_f - ref)
-    max_abs = float(diff.max())
-    has_nan = bool(np.isnan(out_f).any())
-    has_inf = bool(np.isinf(out_f).any())
-    has_nonzero = bool(np.any(out_f != 0))
-    ok = (not has_nan) and (not has_inf) and has_nonzero and max_abs <= tol
-    return ok, max_abs, has_nan
+    out_f: np.ndarray, ref: np.ndarray, rtol: float = _DEFAULT_RTOL
+) -> tuple[bool, float, float, bool]:
+    """Compare output against reference using a reference-scaled relative error check.
+
+    Rejects non-finite values in ``out_f`` or ``ref``, all-zero outputs when
+    ``ref`` is non-zero, and ``max|out_f - ref| / max|ref| > rtol`` (or
+    ``max_abs > 0`` when ``max|ref| == 0``).
+    """
+    out_arr = np.asarray(out_f, dtype=np.float32)
+    ref_arr = np.asarray(ref, dtype=np.float32)
+    has_nan = bool(np.isnan(out_arr).any())
+    has_inf = bool(np.isinf(out_arr).any())
+    ref_has_nan = bool(np.isnan(ref_arr).any())
+    ref_has_inf = bool(np.isinf(ref_arr).any())
+    if has_nan or has_inf or ref_has_nan or ref_has_inf:
+        bad_val = float("nan") if (has_nan or ref_has_nan) else float("inf")
+        return False, bad_val, bad_val, has_nan
+    max_abs = float(np.max(np.abs(out_arr - ref_arr)))
+    max_ref = float(np.max(np.abs(ref_arr)))
+    if max_ref > 0.0:
+        rel_err = max_abs / max_ref
+        has_nonzero = bool(np.any(out_arr != 0))
+        ok = has_nonzero and (rel_err <= rtol)
+    else:
+        rel_err = 0.0 if max_abs == 0.0 else float("inf")
+        ok = max_abs == 0.0
+    return ok, max_abs, rel_err, has_nan
 
 
-def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
+def _verify_one(arch, *, num_seqs, kv_len, use_sinks, rtol, seed):
     """Build + launch the shipped 3D decode kernels for one shape; return
-    (ok, max_abs, has_nan, label)."""
+    (status, max_abs, rel_err, has_nan, label, num_segments, note)."""
     total_q = num_seqs  # q_len == 1
     scale = float(_HD**-0.5)
     k_scale = v_scale = 1.0
@@ -239,7 +260,7 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     # nodes while still verifying every shape that does route 3D.
     routed = problem.select_path()
     if routed != "3d":
-        return "SKIP", None, None, label, None, f"routes {routed} at num_cus={num_cus}"
+        return "SKIP", None, None, None, label, None, f"routes {routed} at num_cus={num_cus}"
     ok_support, why = au.supports_native_unified_attention_3d_tiled(problem, arch)
     if not ok_support:
         raise SystemExit(f"[{arch}] decode3d UNSUPPORTED: {why}")
@@ -394,8 +415,8 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
         sinks_f32=sinks_f32,
     )
     out_f = out.astype(np.float32)
-    ok, max_abs, has_nan = _check_numeric_output(out_f, ref, tol)
-    return ("PASS" if ok else "FAIL"), max_abs, has_nan, label, num_segments, ""
+    ok, max_abs, rel_err, has_nan = _check_numeric_output(out_f, ref, rtol)
+    return ("PASS" if ok else "FAIL"), max_abs, rel_err, has_nan, label, num_segments, ""
 
 
 def main() -> int:
@@ -405,7 +426,12 @@ def main() -> int:
     ap.add_argument("--num-seqs", type=int, default=None, help="pin one batch")
     ap.add_argument("--flash-only", action="store_true")
     ap.add_argument("--sink-only", action="store_true")
-    ap.add_argument("--tol", type=float, default=5e-2)  # bf16 band (runbook 1.4)
+    ap.add_argument(
+        "--rtol",
+        type=float,
+        default=_DEFAULT_RTOL,
+        help="max|out - ref| / max|ref| tolerance",
+    )
     ap.add_argument("--seed", type=int, default=0x9500)
     args = ap.parse_args()
 
@@ -427,19 +453,19 @@ def main() -> int:
 
     print(
         f"[{arch}] fp8 e4m3fn decode 3D verify  (D{_HD} {_NQH}x{_NKVH} bs{_BS}) "
-        f"tol={args.tol:.0e}"
+        f"rtol={args.rtol:.2e}"
     )
     failed = False
     skipped = 0
     for use_sinks in sinks:
         for num_seqs in batches:
             for kv_len in kv_lens:
-                status, max_abs, has_nan, label, nseg, note = _verify_one(
+                status, max_abs, rel_err, has_nan, label, nseg, note = _verify_one(
                     arch,
                     num_seqs=num_seqs,
                     kv_len=kv_len,
                     use_sinks=use_sinks,
-                    tol=args.tol,
+                    rtol=args.rtol,
                     seed=args.seed,
                 )
                 if status == "SKIP":
@@ -449,14 +475,14 @@ def main() -> int:
                 failed = failed or status == "FAIL"
                 print(
                     f"  {label:<18} seg={nseg:<3} max_abs={max_abs:.3e} "
-                    f"nan={has_nan} -> {status}"
+                    f"rel={rel_err:.3e} nan={has_nan} -> {status}"
                 )
     tail = (
         f"  ({skipped} skipped: not on the 3D path at this num_cus)" if skipped else ""
     )
     print(
         (
-            "FAIL — a shape exceeded tol"
+            "FAIL — a shape exceeded rtol"
             if failed
             else "PASS — all cohort shapes correct"
         )
