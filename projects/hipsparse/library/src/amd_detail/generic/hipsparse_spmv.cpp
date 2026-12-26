@@ -321,6 +321,12 @@ hipsparseStatus_t hipsparseSpMV(hipsparseHandle_t           handle,
             handle, hip_spmv_descr, operation, spmv_alg, datatype, &entry));
     }
 
+    if(entry->is_buffer_size_called && (entry->buffer_size_stage_analysis == 0)
+       && (externalBuffer != nullptr))
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     if(entry->is_stage_analysis_called == false)
     {
         // No analysis has been performed, we have to call the analysis since

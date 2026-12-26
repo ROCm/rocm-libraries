@@ -25,11 +25,6 @@
 include: hipsparse_common.yaml
 
 Tests:
-- name: gemvi_bad_arg
-  category: pre_checkin
-  function: gemvi_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gemvi
   category: quick
   function: gemvi

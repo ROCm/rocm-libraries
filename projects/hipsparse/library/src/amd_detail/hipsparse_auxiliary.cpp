@@ -179,10 +179,16 @@ hipsparseStatus_t hipsparseSetPointerMode(hipsparseHandle_t handle, hipsparsePoi
 
 hipsparseStatus_t hipsparseGetPointerMode(hipsparseHandle_t handle, hipsparsePointerMode_t* mode)
 {
-    rocsparse_pointer_mode_ rocsparse_mode;
-    rocsparse_status status = rocsparse_get_pointer_mode((rocsparse_handle)handle, &rocsparse_mode);
-    *mode                   = hipsparse::HCCPtrModeToHIPPtrMode(rocsparse_mode);
-    return hipsparse::rocSPARSEStatusToHIPStatus(status);
+    if(handle == nullptr || mode == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    rocsparse_pointer_mode_ rocsparse_mode{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse_get_pointer_mode((rocsparse_handle)handle, &rocsparse_mode));
+    *mode = hipsparse::HCCPtrModeToHIPPtrMode(rocsparse_mode);
+    return HIPSPARSE_STATUS_SUCCESS;
 }
 
 hipsparseStatus_t hipsparseCreateMatDescr(hipsparseMatDescr_t* descrA)

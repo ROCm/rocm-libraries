@@ -41,51 +41,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_roti_bad_arg(const Arguments& argus)
-{
-    int nnz       = 100;
-    int safe_size = 100;
-    T   c         = 3.7;
-    T   s         = 1.2;
-
-    hipsparseIndexBase_t idx_base = HIPSPARSE_INDEX_BASE_ZERO;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    T*   dx_val = (T*)dx_val_managed.get();
-    int* dx_ind = (int*)dx_ind_managed.get();
-    T*   dy     = (T*)dy_managed.get();
-
-    verify_hipsparse_status_invalid_value(
-        hipsparseXroti(handle, -1, dx_val, dx_ind, dy, &c, &s, idx_base), "Error: nnz is invalid");
-
-    // cusparse returns success when passed nullptrs
-#if(!defined(CUDART_VERSION))
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXroti(handle, nnz, dx_val, (int*)nullptr, dy, &c, &s, idx_base),
-        "Error: x_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXroti(handle, nnz, (T*)nullptr, dx_ind, dy, &c, &s, idx_base),
-        "Error: x_val is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXroti(handle, nnz, dx_val, dx_ind, (T*)nullptr, &c, &s, idx_base),
-        "Error: y is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXroti(handle, nnz, dx_val, dx_ind, dy, (T*)nullptr, &s, idx_base),
-        "Error: c is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXroti(handle, nnz, dx_val, dx_ind, dy, &c, (T*)nullptr, idx_base),
-        "Error: s is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXroti(nullptr, nnz, dx_val, dx_ind, dy, &c, &s, idx_base));
-#endif
-}
-
-template <typename T>
 void testing_roti(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -29,8 +29,6 @@ namespace temp
     template <hipsparse_test_enum::value_type ROUTINE>
     struct hipsparse_test_call
     {
-        template <typename...>
-        static void testing_bad_arg(const Arguments& arg);
         template <typename...>
         static void testing(const Arguments& arg);
     };

@@ -44,11 +44,6 @@
 
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename T>
-void testing_spmm_csr_reuse_descr_bad_arg(const Arguments& argus)
-{
-}
-
 // Given a sparse matrix descriptor stored as (A_rows x A_cols) and the
 // requested operations, returns the logical SpMM dimensions and the stored
 // dimensions / leading dimensions of the dense B and C matrices. Column-major

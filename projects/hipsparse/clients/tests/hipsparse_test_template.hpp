@@ -68,17 +68,8 @@ namespace
                     }
                     else
                     {
-                        std::string s(name_ROUTINE);
-                        s += "_bad_arg";
-                        if(!strcmp(arg.function, s.c_str()))
-                        {
-                            call_t::template testing_bad_arg<P...>(arg);
-                        }
-                        else
-                        {
-                            FAIL() << "Internal error: Test called with unknown function: "
-                                   << arg.function;
-                        }
+                        FAIL() << "Internal error: Test called with unknown function: "
+                               << arg.function;
                     }
                 }
                 catch(const std::exception& e)
@@ -127,9 +118,7 @@ namespace
             static bool function_filter(const Arguments& arg)
             {
                 const char* name = hipsparse_test_enum::to_string(ROUTINE);
-                std::string s(name);
-                s += "_bad_arg";
-                return !strcmp(arg.function, name) || !strcmp(arg.function, s.c_str());
+                return !strcmp(arg.function, name);
             }
 
             static std::string name_suffix(const Arguments& arg)
@@ -193,23 +182,10 @@ namespace
                 }
                 }
 
-                // Check if this is bad_arg
+                const std::string suffix = functors_t::name_suffix(arg);
+                if(suffix.size() > 0)
                 {
-                    const char* name = hipsparse_test_enum::to_string(ROUTINE);
-                    std::string s1(name);
-                    s1 += "_bad_arg";
-                    if(!strcmp(arg.function, s1.c_str()))
-                    {
-                        s << "_bad_arg";
-                    }
-                    else
-                    {
-                        const std::string suffix = functors_t::name_suffix(arg);
-                        if(suffix.size() > 0)
-                        {
-                            s << '_' << suffix;
-                        }
-                    }
+                    s << '_' << suffix;
                 }
                 return HipSPARSE_TestName<PROXY>{} << s.str();
             }

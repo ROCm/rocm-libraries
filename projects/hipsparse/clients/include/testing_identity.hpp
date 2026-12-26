@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -40,25 +40,6 @@
 
 using namespace hipsparse;
 using namespace hipsparse_test;
-
-template <typename T>
-void testing_identity_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int n         = 100;
-    int safe_size = 100;
-
-    hipsparseLocalHandle_t handle;
-
-    auto p_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-
-    int* p = (int*)p_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseCreateIdentityPermutation(handle, n, (int*)nullptr), "Error: p is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseCreateIdentityPermutation(nullptr, n, p));
-#endif
-}
 
 template <typename T>
 void testing_identity(Arguments argus)

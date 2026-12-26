@@ -355,6 +355,12 @@ hipsparseStatus_t hipsparseCsr2cscEx2_bufferSize(hipsparseHandle_t     handle,
                                           pBufferSizeInBytes));
     case HIP_R_8I:
     {
+        // This path writes the buffer size itself, so rocSPARSE does not check the pointer
+        if(pBufferSizeInBytes == nullptr)
+        {
+            return HIPSPARSE_STATUS_INVALID_VALUE;
+        }
+
         // Build Source
         rocsparse_const_spmat_descr source;
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_create_const_csr_descr(&source,

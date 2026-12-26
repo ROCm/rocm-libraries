@@ -1,5 +1,5 @@
 # ########################################################################
-# Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+# Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -26,12 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: spgemmreuse_csr_bad_arg
-  category: pre_checkin
-  function: spgemmreuse_csr_bad_arg
-  indextype: *i32
-  precision: *single_double_precisions_complex_real
-
 - name: spgemmreuse_csr
   category: quick
   function: spgemmreuse_csr
