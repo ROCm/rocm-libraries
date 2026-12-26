@@ -209,7 +209,7 @@ rocsparse_status rocsparse_dcbsrilu0_numeric_boost(rocsparse_handle             
  *
  *  \retval     rocsparse_status_success the operation completed successfully.
  *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
- *  \retval     rocsparse_status_invalid_size \p mb, \p nnzb, or \p block_dim is invalid.
+ *  \retval     rocsparse_status_invalid_size \p mb, \p nnzb, or \p block_dim is invalid, or a workspace size derived from them is not representable.
  *  \retval     rocsparse_status_invalid_pointer \p descr, \p bsr_val, \p bsr_row_ptr,
  *              \p bsr_col_ind, \p info, or \p buffer_size pointer is invalid.
  *  \retval     rocsparse_status_internal_error an internal error occurred.
@@ -328,7 +328,7 @@ rocsparse_status rocsparse_zbsrilu0_buffer_size(rocsparse_handle                
  *
  *  \retval     rocsparse_status_success the operation completed successfully.
  *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
- *  \retval     rocsparse_status_invalid_size \p mb, \p nnzb, or \p block_dim is invalid.
+ *  \retval     rocsparse_status_invalid_size \p mb, \p nnzb, or \p block_dim is invalid, or a workspace size derived from them is not representable.
  *  \retval     rocsparse_status_invalid_pointer \p descr, \p bsr_val, \p bsr_row_ptr,
  *              \p bsr_col_ind, \p info, or \p temp_buffer pointer is invalid.
  *  \retval     rocsparse_status_internal_error an internal error occurred.

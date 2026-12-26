@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -114,7 +114,7 @@ rocsparse_status rocsparse_csrsv_zero_pivot(rocsparse_handle          handle,
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid, or a workspace size derived from them is not representable.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p csr_val, \p csr_row_ptr,
 *              \p csr_col_ind, \p info, or \p buffer_size pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
@@ -233,7 +233,7 @@ rocsparse_status rocsparse_zcsrsv_buffer_size(rocsparse_handle                ha
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid, or a workspace size derived from them is not representable.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p csr_row_ptr,
 *              \p csr_col_ind, \p info, or \p temp_buffer pointer is invalid.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
@@ -427,7 +427,7 @@ rocsparse_status rocsparse_csrsv_clear(rocsparse_handle          handle,
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p nnz is invalid, or a workspace size derived from them is not representable.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p alpha, \p csr_val,
 *              \p csr_row_ptr, \p csr_col_ind, \p x, or \p y pointer is invalid.
 *  \retval     rocsparse_status_arch_mismatch the device is not supported.

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -137,6 +137,14 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
             return rocsparse_status_success;
         }
     }
+
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsv_analysis_check_size(handle,
+                                             trans,
+                                             mb,
+                                             nnzb,
+                                             rocsparse::get_indextype<rocsparse_int>(),
+                                             rocsparse::get_indextype<rocsparse_int>()));
 
     auto bsrsv_info = info->get_bsrsv_info();
     RETURN_IF_ROCSPARSE_ERROR(bsrsv_info->recreate(

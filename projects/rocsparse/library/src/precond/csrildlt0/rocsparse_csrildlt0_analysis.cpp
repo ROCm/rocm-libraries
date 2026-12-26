@@ -23,6 +23,7 @@
  * ************************************************************************ */
 
 #include "../csric0/rocsparse_csric0.hpp"
+#include "../level2/rocsparse_csrsv.hpp"
 #include "rocsparse_csrildlt0.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -83,6 +84,9 @@ rocsparse_status rocsparse::csrildlt0_analysis(rocsparse_handle          handle,
             return rocsparse_status_success;
         }
     }
+
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsv_analysis_check_size(handle, rocsparse_operation_none, A));
 
     if(csrildlt0_info == nullptr)
     {

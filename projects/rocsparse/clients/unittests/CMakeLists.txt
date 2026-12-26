@@ -333,6 +333,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # Launches rocsparse::csrsm (csrsm_device.h) directly on an undersized grid;
   # header-only, so it needs no compile-in library TU.
   unit_test_internal_level3_csrsm.cpp
+  # Overflow-checked size helpers (rocsparse_checked_size.hpp); header-only.
+  unit_test_internal_util_checked_size.cpp
   # --- csrmm merge path / nnz split grid.x extents [AISPARSE-671, 672] -------
   # Distinct anchor at the end of the list so this leaf does not conflict with
   # the sibling unit-test branches above. Drives the public rocsparse_spmm entry
