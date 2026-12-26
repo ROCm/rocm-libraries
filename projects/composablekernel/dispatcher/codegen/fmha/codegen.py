@@ -202,6 +202,8 @@ def _fwd_kernel_body(name: str, config: dict) -> str:
 // Auto-generated FMHA forward kernel specialization
 #pragma once
 
+#include <stdexcept>
+
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "example/ck_tile/01_fmha/fmha_fwd.hpp"
 
@@ -290,6 +292,10 @@ inline float fmha_fwd_<{ns}::trait, {arch_tag}>(const ck_tile::stream_config& s,
 {{
     using k_ = {ns}::fmha_kernel;
     auto [kargs, grids] = {"fmha_fwd_v3_create_kargs_and_grids" if pipeline_name in ("v3", "qr_async_trload_v3") else "fmha_fwd_create_kargs_and_grids"}<k_>(a, s);
+    if(!k_::IsSupportedArgument(kargs, grids))
+    {{
+        throw std::runtime_error("Arguments not supported for fmha_fwd kernel");
+    }}
     const dim3 blocks = k_::BlockSize();
     constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
     return ck_tile::launch_kernel(
