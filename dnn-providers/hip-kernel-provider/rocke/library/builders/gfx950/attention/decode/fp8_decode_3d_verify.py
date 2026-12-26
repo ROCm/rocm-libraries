@@ -85,6 +85,70 @@ def _ref_decode(q_f32, kc_f32, vc_f32, *, block_tables, seq_lens, scale, sinks_f
     return out
 
 
+def _pack_3d_kernargs(
+    *,
+    seg_spec_cls,
+    red_spec_cls,
+    problem,
+    od,
+    segm_out_d,
+    segm_max_d,
+    segm_exp_d,
+    qd,
+    kd,
+    vd,
+    sink_d,
+    bt_d,
+    sl_d,
+    alibi_d,
+    qq_d,
+    cuq_d,
+    scale,
+    k_scale,
+    v_scale,
+    num_seqs,
+    block_table_stride,
+):
+    """Pack segment and reduce kernarg structs including trailing RUNTIME_KERNARG_FIELDS."""
+    rt_vals = au.runtime_kernarg_values(problem)
+    seg_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(seg_spec_cls))
+    red_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(red_spec_cls))
+
+    seg_packed = struct.pack(
+        "<" + "Q" * 12 + "f" * 4 + "i" * (3 + len(seg_rt_args)),
+        segm_out_d,
+        segm_max_d,
+        segm_exp_d,
+        qd,
+        kd,
+        vd,
+        sink_d,
+        bt_d,
+        sl_d,
+        alibi_d,
+        qq_d,
+        cuq_d,
+        scale,
+        k_scale,
+        v_scale,
+        0.0,
+        num_seqs,
+        int(block_table_stride),
+        0,
+        *seg_rt_args,
+    )
+    red_packed = struct.pack(
+        "<" + "Q" * 5 + "i" * len(red_rt_args),
+        od,
+        segm_out_d,
+        segm_max_d,
+        segm_exp_d,
+        sl_d,
+        *red_rt_args,
+    )
+    return seg_packed, red_packed
+
+
 def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     """Build + launch the shipped 3D decode kernels for one shape; return
     (ok, max_abs, has_nan, label)."""
@@ -234,41 +298,28 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     red_blk = (wave_size, 1, 1)
     red_grid = (int(total_q), int(_NQH), 1)
 
-    rt_vals = au.runtime_kernarg_values(problem)
-    seg_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(Spec3D))
-    red_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(ReduceSpec))
-
-    seg_packed = struct.pack(
-        "<" + "Q" * 12 + "f" * 4 + "i" * (3 + len(seg_rt_args)),
-        segm_out_d,
-        segm_max_d,
-        segm_exp_d,
-        qd,
-        kd,
-        vd,
-        sink_d,
-        bt_d,
-        sl_d,
-        alibi_d,
-        qq_d,
-        cuq_d,
-        scale,
-        k_scale,
-        v_scale,
-        0.0,
-        num_seqs,
-        int(block_tables.shape[1]),
-        0,
-        *seg_rt_args,
-    )
-    red_packed = struct.pack(
-        "<" + "Q" * 5 + "i" * len(red_rt_args),
-        od,
-        segm_out_d,
-        segm_max_d,
-        segm_exp_d,
-        sl_d,
-        *red_rt_args,
+    seg_packed, red_packed = _pack_3d_kernargs(
+        seg_spec_cls=Spec3D,
+        red_spec_cls=ReduceSpec,
+        problem=problem,
+        od=od,
+        segm_out_d=segm_out_d,
+        segm_max_d=segm_max_d,
+        segm_exp_d=segm_exp_d,
+        qd=qd,
+        kd=kd,
+        vd=vd,
+        sink_d=sink_d,
+        bt_d=bt_d,
+        sl_d=sl_d,
+        alibi_d=alibi_d,
+        qq_d=qq_d,
+        cuq_d=cuq_d,
+        scale=scale,
+        k_scale=k_scale,
+        v_scale=v_scale,
+        num_seqs=num_seqs,
+        block_table_stride=block_tables.shape[1],
     )
 
     rt.launch(seg_fn, seg_grid, seg_blk, seg_packed)
