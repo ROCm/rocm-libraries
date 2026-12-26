@@ -27,34 +27,34 @@ void add_device_grouped_conv3d_fwd_xdl_ngcdhw_gkczyx_ngkdhw_bf16_instances_shard
 {
     add_device_operation_instances(
         instances,
-        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_bf16_instances<3,
+        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_instances<3,
                                                                                   NGCDHW,
                                                                                   GKCZYX,
                                                                                   Empty_Tuple,
                                                                                   NGKDHW,
-                                                                                  ConvFwdDefault>,
+BF16,                                                                                  ConvFwdDefault>,
                                        Shards,
                                        ShardIndex>{});
 
     add_device_operation_instances(
         instances,
-        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_bf16_instances<3,
+        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_instances<3,
                                                                                   NGCDHW,
                                                                                   GKCZYX,
                                                                                   Empty_Tuple,
                                                                                   NGKDHW,
-                                                                                  ConvFwd1x1P0>,
+BF16,                                                                                  ConvFwd1x1P0>,
                                        Shards,
                                        ShardIndex>{});
 
     add_device_operation_instances(
         instances,
-        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_bf16_instances<3,
+        util::filter_tuple_by_modulo_t<device_grouped_conv_fwd_xdl_instances<3,
                                                                                   NGCDHW,
                                                                                   GKCZYX,
                                                                                   Empty_Tuple,
                                                                                   NGKDHW,
-                                                                                  ConvFwd1x1S1P0>,
+BF16,                                                                                  ConvFwd1x1S1P0>,
                                        Shards,
                                        ShardIndex>{});
 }

@@ -26,12 +26,13 @@ void add_device_grouped_conv3d_bwd_data_xdl_ngkdhw_gkczyx_ngcdhw_bf16_16_16_inst
 {
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_data_xdl_bf16_16_16_instances<3,
-                                                              NGKDHW,
-                                                              GKCZYX,
-                                                              Empty_Tuple,
-                                                              NGCDHW,
-                                                              ConvBwdDataDefault>{});
+        device_grouped_conv_bwd_data_xdl_16_16_instances<3,
+                                                         NGKDHW,
+                                                         GKCZYX,
+                                                         Empty_Tuple,
+                                                         NGCDHW,
+                                                         BF16,
+                                                         ConvBwdDataDefault>{});
 }
 
 } // namespace instance

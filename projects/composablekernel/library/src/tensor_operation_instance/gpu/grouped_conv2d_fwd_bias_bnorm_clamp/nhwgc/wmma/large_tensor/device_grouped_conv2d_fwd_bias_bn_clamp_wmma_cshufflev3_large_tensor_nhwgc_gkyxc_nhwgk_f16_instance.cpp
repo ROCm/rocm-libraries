@@ -27,12 +27,13 @@ void add_device_grouped_conv2d_fwd_bias_bn_clamp_wmma_cshufflev3_large_tensor_nh
                                                         BiasNormalizeInInferClamp>>>& instances)
 {
     add_device_operation_instances(instances,
-                                   device_grouped_conv_fwd_wmma_large_tensor_f16_generic_instances<
+                                   device_grouped_conv_fwd_wmma_large_tensor_generic_instances<
                                        2,
                                        NHWGC,
                                        GKYXC,
                                        Tuple<NHWGK, NHWGK, NHWGK, NHWGK, NHWGK>,
                                        NHWGK,
+                                       F16,
                                        ConvFwdDefault,
                                        Tuple<F16, F16, F16, F16, F16>,
                                        BiasNormalizeInInferClamp>{});

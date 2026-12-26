@@ -26,21 +26,23 @@ void add_device_grouped_conv3d_bwd_data_wmma_v3_scale_ndhwgk_gkzyxc_ndhwgc_f16_i
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_data_wmma_v3_scale_f16_instances<3,
-                                                                 NDHWGK,
-                                                                 GKZYXC,
-                                                                 Tuple<>,
-                                                                 NDHWGC,
-                                                                 ConvBwdDataDefault>{});
+        device_grouped_conv_bwd_data_wmma_v3_scale_instances<3,
+                                                             NDHWGK,
+                                                             GKZYXC,
+                                                             Tuple<>,
+                                                             NDHWGC,
+                                                             F16,
+                                                             ConvBwdDataDefault>{});
     // 2. Filter1x1Stride1Pad0
-    add_device_operation_instances(instances,
-                                   device_grouped_conv_bwd_data_wmma_v3_scale_f16_instances<
-                                       3,
-                                       NDHWGK,
-                                       GKZYXC,
-                                       Tuple<>,
-                                       NDHWGC,
-                                       ConvBwdDataFilter1x1Stride1Pad0>{});
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_bwd_data_wmma_v3_scale_instances<3,
+                                                             NDHWGK,
+                                                             GKZYXC,
+                                                             Tuple<>,
+                                                             NDHWGC,
+                                                             F16,
+                                                             ConvBwdDataFilter1x1Stride1Pad0>{});
 }
 
 } // namespace instance
