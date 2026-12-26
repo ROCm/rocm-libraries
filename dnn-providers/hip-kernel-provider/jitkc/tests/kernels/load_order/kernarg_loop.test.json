@@ -1,0 +1,9 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx9*", "where": "each_loop", "match": "s_waitcnt .*lgkmcnt\\([1-9]", "min": 1,
+   "why": "the loop counts its LDS reads down: with the output pointer's scalar load still in flight at the loop's top, the first wait would be lgkmcnt(0) (pitfalls row 45)"},
+  {"target": "gfx11*", "where": "each_loop", "match": "s_waitcnt .*lgkmcnt\\([1-9]", "min": 1,
+   "why": "the loop counts its LDS reads down: with the output pointer's scalar load still in flight at the loop's top, the first wait would be lgkmcnt(0) (pitfalls row 45)"}
+ ]
+}

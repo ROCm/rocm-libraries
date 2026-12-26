@@ -1,0 +1,55 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# One MFMA atom through std.mfma on one wave (tests/test_mfma.cpp). Each lane gathers its A and B fragment
+# elements from dense row-major matrices through the atom's lane maps (a_coord / b_coord; 4x4x4 adds the
+# block's rows), runs one atom from a zero accumulator and stores every accumulator slot at c_coord.
+# xf32 rounds both fragments to TF32 first (A:round). Sparse: A is 2:4-sparse with the same nonzero positions
+# in every group of 4 K elements of every row (POS[pat]); a lane loads its 4 kept values (a_coord with
+# those positions) and passes S:index(POS[pat]).
+kernel: mfma_form
+language: jkl
+code:
+  local mfma = jitkc.import("std.mfma")
+  local lane = jitkc.thread_id(0)
+  local POS = {{0, 1, 2, 3}, {0, 2, 1, 3}, {1, 3, 0, 1}}
+  if knob.sparse == 1 then
+    local S = mfma.sparse_atom{ab = knob.ab}
+    local pos = POS[knob.pat + 1]
+    local ap, bp = a:bitcast("ptr<" .. S.ab .. ",global>"), b:bitcast("ptr<" .. S.ab .. ",global>")
+    local ln = S:lanes(lane)
+    local ea, eb = {}, {}
+    for e = 0, S.a_per_lane - 1 do
+      local r, k = S:a_coord(ln, e, pos)
+      ea[e + 1] = ap[r * S.k + k]
+    end
+    for e = 0, S.k_per_lane - 1 do
+      local k, col = S:b_coord(ln, e)
+      eb[e + 1] = bp[col * S.k + k]
+    end
+    local acc = S:mma(jitkc.vec(table.unpack(ea)), jitkc.vec(table.unpack(eb)), S:zero_acc(), S:index(pos))
+    for i = 0, S.acc_slots - 1 do
+      local row, col = S:c_coord(ln, i)
+      c[row * S.n + col] = acc:extract(i)
+    end
+  else
+    local A = mfma.atom{ab = knob.ab, shape = knob.shape}
+    local ap, bp = a:bitcast("ptr<" .. A.ab .. ",global>"), b:bitcast("ptr<" .. A.ab .. ",global>")
+    local ln = A:lanes(lane)
+    local r0 = A:block(ln) * A.m
+    local ea, eb = {}, {}
+    for e = 0, A.k_per_lane - 1 do
+      local r, k = A:a_coord(ln, e)
+      ea[e + 1] = ap[(r0 + r) * A.k + k]
+      local k2, col = A:b_coord(ln, e)
+      eb[e + 1] = bp[(r0 + col) * A.k + k2]
+    end
+    local fa = #ea == 1 and ea[1] or jitkc.vec(table.unpack(ea))
+    local fb = #eb == 1 and eb[1] or jitkc.vec(table.unpack(eb))
+    if A.math == "xf32" then fa, fb = A:round(fa), A:round(fb) end
+    local acc = A:mma(A:operand(fa), A:operand(fb), A:zero_acc())
+    for i = 0, A.acc_slots - 1 do
+      local row, col = A:c_coord(ln, i)
+      c[(r0 + row) * A.n + col] = A.acc_slots == 1 and acc or acc:extract(i)
+    end
+  end

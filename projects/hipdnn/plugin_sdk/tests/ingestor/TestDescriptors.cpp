@@ -143,6 +143,7 @@ TEST(TestIngestorDescriptors, KernelSourceKindNameParsesBackToTheSameKind)
         {KernelSourceKind::KPACK, "kpack"},
         {KernelSourceKind::HSACO_FILE, "hsaco_file"},
         {KernelSourceKind::ROCKE_BUILDER, "rocke_builder"},
+        {KernelSourceKind::JITKC, "jitkc"},
     };
 
     for(const auto& [kind, name] : cases)
@@ -154,7 +155,7 @@ TEST(TestIngestorDescriptors, KernelSourceKindNameParsesBackToTheSameKind)
 
 TEST(TestIngestorDescriptors, KernelSourceKindNameReportsAValueOutsideTheEnumAsUnknown)
 {
-    EXPECT_EQ(toString(static_cast<KernelSourceKind>(4)), "unknown (4)");
+    EXPECT_EQ(toString(static_cast<KernelSourceKind>(5)), "unknown (5)");
     EXPECT_EQ(toString(static_cast<KernelSourceKind>(-1)), "unknown (-1)");
 }
 

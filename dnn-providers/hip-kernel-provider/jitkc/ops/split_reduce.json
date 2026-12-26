@@ -1,0 +1,49 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "split_reduce",
+ "doc": "Reduce of S partial slabs: y = alpha * sum over s of p[s] + beta * y (y read only when beta != 0). The partials of split-K / split-C convolution and of backward-weights partial sums; p is f32, y any float type.",
+ "scalars": {
+  "S": "int",
+  "M": "int",
+  "N": "int",
+  "alpha": "float",
+  "beta": "float"
+ },
+ "tensors": {
+  "p": {
+   "dims": [
+    "S",
+    "M",
+    "N"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "M",
+    "N"
+   ],
+   "io": "inout",
+   "class": "dot",
+   "reduction": "S"
+  }
+ },
+ "smoke": [
+  {
+   "S": 5,
+   "M": 37,
+   "N": 96,
+   "alpha": 1.0,
+   "beta": 0.0
+  },
+  {
+   "S": 13,
+   "M": 9,
+   "N": 30,
+   "alpha": 0.75,
+   "beta": 0.0
+  }
+ ],
+ "reference": "refs.split_reduce",
+ "torch_reference": "refs.split_reduce_torch"
+}

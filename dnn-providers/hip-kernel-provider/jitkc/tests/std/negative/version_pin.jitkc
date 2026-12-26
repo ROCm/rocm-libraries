@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: pinning a std major that is not the library's fails closed. Expected: "pins std major 2"
+kernel: neg_version_pin
+language: jkl
+code:
+  jitkc.import("std.version").pin(2)

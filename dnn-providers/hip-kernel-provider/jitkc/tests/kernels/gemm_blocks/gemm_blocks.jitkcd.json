@@ -1,0 +1,51 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "gemm_blocks",
+  "std": "1",
+  "kernel": "gemm_blocks.jitkc",
+  "doc": "C = A * B^T from jitkc-std blocks only (std.block.gemm over the target's std.mma atom: WMMA gfx11 / gfx12 or MFMA), the reference kernel of std.block.gemm. splits > 1: split-K, each split writes f32 partials to ws and gemm_blocks_reduce sums them in split order (deterministic).",
+  "params": [
+    {"name": "a", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "M x K row-major"},
+    {"name": "b", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "N x K row-major (B transposed)"},
+    {"name": "c", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "doc": "M x N row-major (splits = 1)"},
+    {"name": "ws", "type": "ptr<f32,global>", "noalias": true, "doc": "splits x M x N f32 partials (splits > 1)"},
+    {"name": "M", "type": "i32", "facts": ["M >= 1"]},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
+    {"name": "bm", "type": "int", "values": [32, 64, 128], "default": 64},
+    {"name": "bn", "type": "int", "values": [32, 64, 128], "default": 64},
+    {"name": "bk", "type": "int", "values": [16, 32, 64], "default": 32},
+    {"name": "waves_m", "type": "int", "values": [1, 2], "default": 2},
+    {"name": "waves_n", "type": "int", "values": [1, 2], "default": 2},
+    {"name": "stages", "type": "int", "values": [1, 2], "default": 2},
+    {"name": "prefetch", "type": "int", "values": [1, 2], "default": 1},
+    {"name": "group_m", "type": "int", "values": [1, 4, 8], "default": 4},
+    {"name": "splits", "type": "int", "values": [1, 2, 4], "default": 1, "doc": "split-K factor"}
+  ],
+  "constraints": [
+    "target.has_mfma || target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\"",
+    "bm % ((target.has_mfma ? 32 : 16) * waves_m) == 0",
+    "bn % ((target.has_mfma ? 32 : 16) * waves_n) == 0",
+    "bk % 16 == 0"
+  ],
+  "applicability": [
+    "M % bm == 0", "N % bn == 0", "K % bk == 0",
+    "(K / bk) % (splits * prefetch) == 0",
+    "M * K < 2147483647", "N * K < 2147483647", "M * N < 2147483647"
+  ],
+  "launch": {
+    "workgroup": ["target.wave_size * waves_m * waves_n"],
+    "grid": ["(N / bn) * (M / bm)", "splits"]
+  },
+  "fusion": {"epilogues": [{"name": "c", "param": "c", "coords": ["m", "n"], "compute": "f32"}]},
+  "hipdnn": {
+    "engine": "test:gemm_blocks",
+    "doc": "Test-only symbols: exercises jitkc hipdnn bundles with nested std imports; no hipDNN engine uses this kernel.",
+    "symbols": {"graph_match": "test.gemm_blocks.graph_match", "kernel_match": "test.gemm_blocks.kernel_match",
+                "score": "test.gemm_blocks.score", "dispatch": "test.gemm_blocks.dispatch"},
+    "sdk_version": "1.2.0"
+  }
+}

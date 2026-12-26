@@ -1,0 +1,14 @@
+{
+ "id": -4,
+ "api": "artifact_load_bad_offsets",
+ "found": {
+  "class": "crash",
+  "how": "signal SIGSEGV",
+  "stderr": [],
+  "from": "crash--4.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

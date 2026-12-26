@@ -1,0 +1,17 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: kernarg_prologue
+language: jkl
+code:
+  -- Zero an LDS slot of n * 64 words (a loop that needs only n and the lane), then a main loop over LDS whose
+  -- setup and body read scale, shift and out: arguments first used after the zeroing loop.
+  local tid = jitkc.thread_id(0)
+  local A = jitkc.lds("f32", 64 * 16)
+  jitkc.for_(tid, jitkc.min(n * 64, jitkc.const("i32", 1024)), 64, function(i) A[i] = 0.0 end, {unroll = 1})
+  jitkc.barrier()
+  local base = (tid * scale + shift) % 1024
+  jitkc.for_(0, n, 1, function(i)
+    local v = A[(base + i) % 1024] + A[(base + 2 * i) % 1024]
+    out[i * 64 + tid] = v
+  end, {unroll = 1})

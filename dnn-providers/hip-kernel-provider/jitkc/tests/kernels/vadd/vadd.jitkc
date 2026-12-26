@@ -1,0 +1,12 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# c[i] = a[i] + b[i], with an epilogue fusion hook on c.
+kernel: vadd
+language: jkl
+code:
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(n), function()
+    local s = a[i] + b[i]
+    c[i] = jitkc.epilogue("c", s, {i = i}, i:lt(n))
+  end)

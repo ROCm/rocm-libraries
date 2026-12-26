@@ -1,0 +1,57 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Compiler features std builds on, wave-agnostic: two waves.
+#   slot 0-2   jitkc.func: noinline (two results) and alwaysinline device functions vs the inline expression
+#   slot 3     a device function writing a named LDS array; the kernel reads a neighbour's entry
+#   slot 4     an LDS array allocated inside a jitkc.for_ body, used after the loop
+#   slot 5-6   jitkc.num_groups(0), (1) of a one-workgroup launch
+#   slot 7     jitkc.uniform of a wave-uniform load
+#   slot 8     an integer load with a range fact
+#   slot 9     a schedule region's result; jitkc.setprio around it
+#   slot 10    jitkc.has, jitkc.import("std")
+kernel: std_test_lang
+language: jkl
+code:
+  local WS = target.wave_size
+  local NT = 2 * WS
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, NT, tid)
+  local xv = x[tid] & 1023
+  local sq = jitkc.func{name = "sq_plus", params = {"i32", "i32"}, results = {"i32", "i32"},
+                      body = function(a, b) return a * a + b, a - b end}
+  local inl = jitkc.func{name = "twice", params = {"i32"}, results = {"i32"}, inline = true,
+                       body = function(a) return a + a end}
+  local r1, r2 = sq(xv, 3)
+  U:put(0, r1, xv * xv + 3)
+  U:put(1, r2, xv - 3)
+  U:put(2, jitkc.call(inl, xv), xv * 2)
+  -- an LDS array is a module global: passed as a pointer parameter, or used directly inside a function
+  local SL = jitkc.lds("i32", 1024, {name = "shared_l"})
+  local put = jitkc.func{name = "put_lds", params = {"ptr<i32,lds>", "i32", "i32"},
+                       body = function(p, i, v) p[i] = v + 1 end}
+  local get = jitkc.func{name = "get_lds", params = {"i32"}, results = {"i32"}, body = function(i) return SL[i] end}
+  put(SL, tid, xv)
+  jitkc.barrier()
+  U:put(3, get((tid + 1) % NT), (x[(tid + 1) % NT] & 1023) + 1)
+  local keep = jitkc.var("i32", 0)
+  jitkc.for_(0, 1, 1, function(i)
+    local A = jitkc.lds("i32", 1024)
+    A[tid] = xv + i
+    jitkc.barrier()
+    keep:set(A[(tid + 3) % NT])
+  end)
+  U:put(4, keep:get(), x[(tid + 3) % NT] & 1023)
+  U:put(5, jitkc.num_groups(0), jitkc.const("i32", 1))
+  U:put(6, jitkc.num_groups(1), jitkc.const("i32", 1))
+  U:put(7, jitkc.uniform(x[0]), x[0])
+  scratch[tid] = tid
+  jitkc.barrier()
+  U:put(8, scratch:load(tid, "i32", {range = {0, 1023}}), tid)
+  jitkc.setprio(1)
+  local s = jitkc.schedule({{"valu", 2}, {"vmem_read", 1}}, function() return xv * 5 + 1 end, {fence = true})
+  jitkc.setprio(0)
+  U:put(9, s, xv * 5 + 1)
+  local ok = jitkc.has("func") and jitkc.has("schedule") and not jitkc.has("no_such_feature") and jitkc.import("std").MAJOR == 1
+  U:put(10, jitkc.const("i32", ok and 1 or 0), jitkc.const("i32", 1))
+  jitkc.note("std_test_lang", {slots = 11, waves = 2})

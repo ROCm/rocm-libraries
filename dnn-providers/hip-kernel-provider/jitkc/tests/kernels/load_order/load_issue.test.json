@@ -1,0 +1,9 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx9*", "count": "s_waitcnt.vmcnt(0)", "max": 1,
+   "why": "only the trip's last y row is waited for in full: an x load sunk into the branch behind the y loads adds a vmcnt(0) there (pitfalls row 46)"},
+  {"target": "gfx11*", "count": "s_waitcnt.vmcnt(0)", "max": 1,
+   "why": "only the trip's last y row is waited for in full: an x load sunk into the branch behind the y loads adds a vmcnt(0) there (pitfalls row 46)"}
+ ]
+}

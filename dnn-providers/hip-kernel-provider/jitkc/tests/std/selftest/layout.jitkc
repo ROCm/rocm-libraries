@@ -1,0 +1,117 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# L1 self-test (one wave): std.index, std.view, std.lds arena, std.copy (registers; DMA on CDNA), std.grid.
+#   slots 0-1   index.split / flatten round trip with device and jkl dims
+#   slots 2-9   index.divisor: div and rem vs jitkc.udiv / urem for 4 uniform divisors (1, 7, 2^k + 1, random)
+#   slots 10-11 index.conv_in (row and in-bounds flag) vs the formula
+#   slots 12-15 view: load at (a, b, c), valid() with a negative / past-the-end coordinate, tile() limits,
+#               resource() over a slice (past its span reads 0)
+#   slots 16-17 lds arena: two phases overlaying the same bytes, each written and read back
+#   slots 18-19 copy.plan "regs": a padded 8 x 64 f16 tile staged and read back; slot 19 (CDNA) "dma"
+#   slots 20-21 grid.xcd_remap is a permutation; grid.grouped tile ids are a permutation
+#   slots 22-25 lds.read_shifted: a 16-bit window at an odd element (shift 2, both dwords), at an even one
+#               (shift 0), and with a per-lane device shift
+#   slots 26-27 view:window: a load through the window (i32 offsets), valid() against the parent's bounds
+kernel: std_test_layout
+language: jkl
+code:
+  local index, view, lds, copy, grid = jitkc.import("std.index"), jitkc.import("std.view"), jitkc.import("std.lds"),
+                                         jitkc.import("std.copy"), jitkc.import("std.grid")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid, tol)
+  -- LDS first (allocation order is part of the code object; keep it fixed)
+  local A = lds.arena{}
+  local ra = A:region("a", "f32", WS, "one")
+  local rb = A:region("b", "i32", 2 * WS, "two")
+  A:alloc()
+  local LT = lds.layout{rows = 8, cols = 64, pad = 8}
+  local tileL = LT:alloc("f16")
+  local LD = lds.layout{rows = 2, cols = 2 * WS}
+  local dmaL = LD:alloc("f16")
+  local shL = jitkc.lds("f16", 2 * WS + 8)
+
+  -- index
+  local K = (x[0] & 7) + 2                       -- uniform device dims
+  local id = tid * 37 + 11
+  local k, q, n = table.unpack(index.split(id, {K, 5}))
+  U:put(0, index.flatten({k, q, n}, {K, 5}), id)
+  U:put(1, k + q * 100, id % K + ((id / K) % 5) * 100)
+  local divs = {jitkc.const("i32", 1), jitkc.const("i32", 7), (jitkc.const("i32", 1) << ((x[1] & 15) + 8)) + 1, (x[2] & 0x7FFFFF) | 1}
+  for i, d in ipairs(divs) do
+    local D = index.divisor(d)
+    local v = x[tid + 64 * i] & 0x7FFFFFFF
+    local qd, qr = D:divrem(v)
+    U:put(2 * i, qd, jitkc.udiv(v, d))
+    U:put(2 * i + 1, qr, jitkc.urem(v, d))
+  end
+  local hrow, hok = index.conv_in(tid, 2, {stride = 2, pad = 3, dil = 2}, jitkc.const("i32", 40))
+  U:put(10, hrow, tid * 2 - 3 + 4)
+  U:put(11, hok, jitkc.and_((tid * 2 + 1):ge(0), (tid * 2 + 1):lt(40)))
+
+  -- view over x as [4, 8, 16] (strides 128, 16, 1)
+  local V = view.new{ptr = x, dims = {4, 8, 16}, strides = {128, 16, 1}}
+  local a, b, c = tid % 4, (tid / 4) % 8, tid % 16
+  U:put(12, V:load({a, b, c}, "i32"), x[a * 128 + b * 16 + c])
+  local okv = V:valid({a, b - 3, c})             -- b - 3 < 0 for b < 3 (unsigned compare)
+  U:put(13, okv, b:ge(3))
+  local T = V:tile({0, 6, 0}, {1, 4, 16})
+  U:put(14, T:valid({0, tid % 4, 0}), (tid % 4):lt(2))
+  local S = V:slice({1, 2, nil})                 -- 16 elements at 1*128 + 2*16
+  local r = S:resource()
+  U:put(15, r:load(tid * 4, "i32"), jitkc.select(tid:lt(16), x[160 + jitkc.select(tid:lt(16), tid, 0)], 0))
+  local Wv = V:window({1, 2, 0}, {1, 4, 16})       -- 4 rows of 16 at 1*128 + 2*16
+  U:put(26, Wv:load({0, tid % 4, tid % 16}, "i32"), x[160 + (tid % 4) * 16 + tid % 16])
+  U:put(27, Wv:valid({0, tid % 8, 0}), (tid % 8):lt(6))
+
+  -- arena: phase "one" writes f32, phase "two" reuses the bytes as i32
+  ra.ptr[tid] = tid:cast("f32") * 0.5
+  jitkc.barrier("lds")
+  U:put(16, ra.ptr[(tid + 1) % WS], ((tid + 1) % WS):cast("f32") * 0.5)
+  A:enter("two")
+  rb.ptr[tid + WS] = tid * 3
+  jitkc.barrier("lds")
+  U:put(17, rb.ptr[(tid + 5) % WS + WS], ((tid + 5) % WS) * 3)
+
+  -- copy plan (registers): x as f16 [8, 128] -> padded LDS [8][64 + 8], columns 32..95
+  local xh = x:bitcast("ptr<f16,global>")
+  local cp = copy.plan{rows = 8, cols = 64, vec = 8, threads = WS, tid = tid, src = xh, ld = 128, lds = tileL, layout = LT}
+  cp:commit(0, cp:issue(0, 32))
+  jitkc.barrier("lds")
+  local rr, cc = tid % 8, (tid * 5) % 64
+  U:put(18, tileL[LT:offset(0, rr, cc)], xh[rr * 128 + 32 + cc])
+  if F.has_buffer_load_lds then
+    local rs = jitkc.import("std.buffer").resource(xh, 8 * 128 * 2)
+    local cd = copy.plan{rows = 2, cols = 2 * WS, vec = 2, threads = WS, tid = tid, mode = "dma", rsrc = rs, ld = 128,
+                         esize = 2, lds = dmaL, layout = LD}
+    cd:issue(1, 0, 0)
+    jitkc.barrier()
+    local r2, c2 = tid % 2, (tid * 3) % (2 * WS)
+    U:put(19, dmaL[LD:offset(0, r2, c2)], xh[(1 + r2) * 128 + c2])
+  end
+
+  -- grid permutations over WS ids
+  local sp = scratch
+  sp[grid.xcd_remap(tid, WS, 8)] = tid + 1
+  local tm, tn = grid.grouped(tid, {tiles_m = 8, tiles_n = WS // 8, group_m = 4})
+  sp[64 + tm * (WS // 8) + tn] = tid + 1
+  jitkc.barrier()
+  U:put(20, sp[tid]:ne(0), jitkc.const("i1", 1))
+  U:put(21, sp[64 + tid]:ne(0), jitkc.const("i1", 1))
+
+  -- lds.read_shifted over f16 halves h(i) (finite bit patterns), read back as packed dwords
+  local function h(i) return (i * 40503 + 17) & 0x3BFF end
+  shL[tid] = h(tid):cast("i16"):bitcast("f16")
+  shL[tid + WS] = h(tid + WS):cast("i16"):bitcast("f16")
+  jitkc.if_(tid:lt(8), function() shL[tid + 2 * WS] = h(tid + 2 * WS):cast("i16"):bitcast("f16") end)
+  jitkc.barrier("lds")
+  local d0 = tid % (WS - 2)
+  local function pair(e) return h(e) | (h(e + 1) << 16) end
+  local w = lds.read_shifted(shL, d0, 2, 2)
+  U:put(22, w:extract(0), pair(2 * d0 + 1))
+  U:put(23, w:extract(1), pair(2 * d0 + 3))
+  U:put(24, lds.read_shifted(shL, d0, 2, 0, 4):extract(1), pair(2 * d0 + 2))
+  local sh = (tid & 1) * 2
+  U:put(25, lds.read_shifted(shL, d0, 2, sh):extract(0), pair(2 * d0 + (tid & 1)))

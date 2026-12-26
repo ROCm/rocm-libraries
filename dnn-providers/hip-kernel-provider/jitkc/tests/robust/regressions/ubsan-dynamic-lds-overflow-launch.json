@@ -1,0 +1,26 @@
+{
+ "id": 13221,
+ "seed": "lds_stage",
+ "what": [
+  "md:launch/dynamic_lds"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"lds_stage\",\n  \"kernel\": \"lds_stage.jitkc\",\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"c\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"writeonly\": true\n    },\n    {\n      \"name\": \"n\",\n      \"type\": \"i32\",\n      \"facts\": [\n        \"n >= 1\"\n      ]\n    }\n  ],\n  \"launch\": {\n    \"workgroup\": [\n      \"256\"\n    ],\n    \"grid\": [\n      \"ceil_div(n, 256)\"\n    ]\n  }\n}\n",
+ "kernel": "# c[i] = a[j] for the mirrored lane j of the workgroup: each lane writes its element to static LDS, the\n# workgroup waits on a barrier, and each lane reads its mirror's element.\nkernel: lds_stage\nlanguage: jkl\ncode:\n  local tid = jitkc.thread_id(0)\n  local i = jitkc.global_id(0)\n  local t = jitkc.lds(\"f32\", 256)\n  jitkc.if_(i:lt(n), function() t[tid] = a[i] end)\n  jitkc.barrier()\n  jitkc.if_(i:lt(n), function() c[i] = t[255 - tid] end)\n",
+ "target": "gfx1151",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 5,
+ "md_mutate": true,
+ "found": {
+  "class": "ubsan crash",
+  "how": "exit 1",
+  "stderr": [
+   "src/api.cpp: runtime error: signed integer overflow: 1024 + 9223372036854775807 cannot be represented in type 'long int'"
+  ]
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ],
+ "note": "static LDS plus a cached-metadata dynamic_lds of INT64_MAX (md_seed picks that metadata mutation): jitkcArtifactLaunchDims must range-check it before adding the static size"
+}

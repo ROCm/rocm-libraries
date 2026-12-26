@@ -1,0 +1,61 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.reduce + wave-agnostic std.shuffle self-test: two waves (wave32 or wave64). References are computed
+# through LDS with plain loads, in order (all values are small integers in f32, so every sum is exact).
+#   slots 0-4    reduce.wave sum of the lane id: peer bpermute / swizzle / dpp / auto, order "up"
+#   slots 5-6    reduce.wave max over groups of 8 lanes, sum over 16 lanes, of x-derived values
+#   slots 7-10   reduce.block sum, strategies tree / waves / wave0 / serial
+#   slot 11      reduce.block max (identity -inf), slots 12-13 reduce.block_n (2 values), slot 14 lanes()
+#   slots 20-26  std.shuffle: swizzle xor 5, from_lane(WS-1-lane), ballot lo/hi, readfirstlane, reduce
+kernel: std_test_reduce
+language: jkl
+code:
+  local reduce, shuffle = jitkc.import("std.reduce"), jitkc.import("std.shuffle")
+  local WS = target.wave_size
+  local NT = 2 * WS
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, NT, tid)
+  local lane, wave = tid % WS, tid / WS
+  local ref = jitkc.lds("f32", NT)
+  local scr = {jitkc.lds("f32", NT), jitkc.lds("f32", NT)}
+  local function f(i) return i:cast("f32") end
+  local v = f(x[tid] & 1023)
+  ref[tid] = v
+  jitkc.barrier()
+  -- in-order reference over threads [lo, lo + cnt)
+  local function seq(lo, cnt, op)
+    local s = ref[lo]
+    for k = 1, cnt - 1 do s = op(s, ref[lo + k]) end
+    return s
+  end
+  local tri = jitkc.const("f32", WS * (WS - 1) // 2)
+  for i, p in ipairs({"bpermute", "swizzle", "dpp", "auto"}) do
+    U:put(i - 1, reduce.wave(f(lane), reduce.sum, {peer = p}), tri)
+  end
+  U:put(4, reduce.wave(f(lane), reduce.sum, {peer = "bpermute", order = "up"}), tri)
+  U:put(5, reduce.wave(v, reduce.max, {lanes = 8}), seq((tid / 8) * 8, 8, jitkc.max))
+  U:put(6, reduce.wave(v, reduce.sum, {lanes = 16}), seq((tid / 16) * 16, 16, reduce.sum))
+  local total = seq(jitkc.const("i32", 0), NT, reduce.sum)
+  for i, st in ipairs({"tree", "waves", "wave0", "serial"}) do
+    U:put(6 + i, reduce.block(v, reduce.sum, {threads = NT, strategy = st, tid = tid}), total)
+  end
+  U:put(11, reduce.block(v - 2000.0, reduce.max, {threads = NT, strategy = "wave0", identity = -math.huge, tid = tid}),
+        seq(jitkc.const("i32", 0), NT, jitkc.max) - 2000.0)
+  local two = reduce.block_n({v, v * 2.0}, reduce.sum, {threads = NT, strategy = "waves", tid = tid, scratch = scr})
+  U:put(12, two[1], total)
+  U:put(13, two[2], total * 2.0)
+  U:put(14, reduce.lanes(jitkc.vec(v, v + 1.0, v + 2.0, v + 3.0), reduce.sum), v * 4.0 + 6.0)
+
+  U:put(20, shuffle.swizzle(lane, shuffle.SWIZZLE.xor(5)), lane ~ 5)
+  U:put(21, shuffle.from_lane(lane, (WS - 1) - lane), (WS - 1) - lane)
+  local bal = shuffle.ballot(lane:lt(5))
+  if WS == 64 then
+    U:put(22, bal:cast("i32"), jitkc.const("i32", 0x1f))
+    U:put(23, jitkc.ushr(bal, jitkc.const("i64", 32)):cast("i32"), jitkc.const("i32", 0))
+  else
+    U:put(22, bal, jitkc.const("i32", 0x1f))
+  end
+  U:put(24, shuffle.readfirstlane(lane + wave * 1000), wave * 1000)
+  U:put(25, shuffle.reduce(lane, function(a, b) return a + b end), jitkc.const("i32", WS * (WS - 1) // 2))
+  U:put(26, shuffle.reduce(lane, jitkc.max, 4), lane | 3)

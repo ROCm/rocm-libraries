@@ -1,0 +1,44 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# LayerNorm backward from jitkc-std blocks (the reference kernel of std.block.rows).
+#   xhat = (x - mean) rstd,  g = dy gamma
+#   dx   = rstd (g - mean_c(g) - xhat mean_c(g xhat))          (means over the row's cols)
+#   dgamma_part[wg, c] = sum over the workgroup's rows of dy xhat;  dbeta_part[wg, c] = sum of dy
+# A workgroup takes rows_per_wg rows; thread t owns columns t, t + block, ... in every row, so it alone
+# updates those columns' partials (no atomics, fixed order). rows_bwd_reduce sums the partials.
+kernel: rows_bwd
+language: jkl
+code:
+  local rows_blk = jitkc.import("std.block.rows")
+  local NT, T = knob.block, knob.dtype
+  local tid, wg = jitkc.thread_id(0), jitkc.block_id(0)
+  local RED = {threads = NT, tid = tid, strategy = knob.reduce, peer = "auto"}
+  local scratch = rows_blk.scratch(RED, 2)            -- LDS for the two row sums, allocated before any code
+  for r = 0, knob.rows_per_wg - 1 do
+    local row = wg * knob.rows_per_wg + r
+    jitkc.if_(row:lt(rows), function()
+      local base = row * cols
+      local mu, rs = mean[row], rstd[row]
+      local function at(p, c) return p[base + c]:cast("f32") end
+      -- pass 1: the two row sums
+      local sums = rows_blk.sums(cols, NT, tid, 2, function(c)
+        local xh = (at(x, c) - mu) * rs
+        local g = at(dy, c) * gamma[c]:cast("f32")
+        return {g, g * xh}
+      end, RED, scratch)
+      local inv_n = 1.0 / cols:cast("f32")
+      local mg, mgx = sums[1] * inv_n, sums[2] * inv_n
+      -- pass 2: dx, and this thread's columns of the partials
+      jitkc.for_(tid, cols, NT, function(c)
+        local xh = (at(x, c) - mu) * rs
+        local d = at(dy, c)
+        local g = d * gamma[c]:cast("f32")
+        dx[base + c] = (rs * (g - mg - xh * mgx)):cast(T)
+        local pi = wg * cols + c
+        local first = r == 0
+        dgamma_part[pi] = first and d * xh or dgamma_part[pi] + d * xh
+        dbeta_part[pi] = first and d or dbeta_part[pi] + d
+      end)
+    end)
+  end

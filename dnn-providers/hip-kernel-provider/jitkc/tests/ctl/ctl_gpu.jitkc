@@ -1,0 +1,131 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# GPU checks of device loop exits (tests/test_ctl.cpp checks every case against a CPU reference, in both block
+# orders): jitkc.while_ with uniform and divergent conditions, jitkc.break_ / jitkc.continue_ with and without
+# carried values, nesting, zero-trip loops, persistent loops over an atomic counter, a search with early exit.
+kernel: ctl_gpu
+language: jkl
+code:
+  jitkc.block_order(knob.order)
+  local t = jitkc.thread_id(0)
+  local i = jitkc.block_id(0) * 256 + t
+  local c = knob.case
+  local function I32(v) return jitkc.const("i32", v) end
+  if c == "collatz" then
+    -- divergent: each lane counts its own Collatz steps (capped at m)
+    jitkc.if_(i:lt(n), function()
+      local v, steps = jitkc.while_({iin[i], I32(0)}, function(v, s) return jitkc.and_(v:ne(1), s:lt(m)) end,
+        function(v, s) return jitkc.select((v % 2):eq(0), v // 2, v * 3 + 1), s + 1 end)
+      out[i] = steps
+      out2[i] = v
+    end)
+  elseif c == "uniform" then
+    -- uniform control (params only), lane-dependent data: continue on k % 3 == 0, break at k == kb
+    jitkc.if_(i:lt(n), function()
+      local k, acc = jitkc.while_({I32(0), I32(0)}, function(k, acc) return k:lt(m) end, function(k, acc)
+        jitkc.if_((k % 3):eq(0), function() jitkc.continue_(k + 1, acc) end)
+        jitkc.if_(k:eq(kb), function() jitkc.break_(k, acc + 1000) end)
+        return k + 1, acc + k * iin[i]
+      end)
+      out[i] = acc
+      out2[i] = k
+    end)
+  elseif c == "zero_trip" then
+    -- loops whose condition is false at once: the results are the inits, the bodies never run
+    jitkc.if_(i:lt(n), function()
+      local a, b = jitkc.while_({iin[i], jitkc.const("f32", 1.5)}, function(a, b) return a:lt(z) end,
+        function(a, b) return a + 1, b * 2.0 end)
+      local s = jitkc.for_(z, z, 1, {a}, function(j, s)
+        jitkc.if_(s:gt(0), function() jitkc.break_(s * 0) end)
+        return s + 1
+      end)
+      jitkc.while_(function() return z:gt(0) end, function() out2[i] = 99 end)
+      out[i] = s
+      outf[i] = b
+    end)
+  elseif c == "nested" then
+    -- outer for_ (continue on odd rows), inner while_ searching each row (break leaves the inner loop only)
+    jitkc.if_(i:lt(n), function()
+      local acc = jitkc.for_(0, m, 1, {I32(0)}, function(r, acc)
+        jitkc.if_((r % 2):eq(1), function() jitkc.continue_(acc + 1) end)
+        local j = jitkc.while_({I32(0)}, function(j) return j:lt(kb) end, function(j)
+          jitkc.if_((iin[(i + r * 7 + j) % n] % 5):eq(0), function() jitkc.break_(j) end)
+          return j + 1
+        end)
+        return acc + j * (r + 1)
+      end)
+      out[i] = acc
+    end)
+  elseif c == "continue_for" then
+    -- for_ with carried values skipping negative inputs; a plain for_ skipping j % 4 ~= 0 through a var
+    jitkc.if_(i:lt(n), function()
+      local s, cnt = jitkc.for_(0, m, 1, {jitkc.const("f32", 0), I32(0)}, function(j, s, cnt)
+        local v = x[(i + j) % n]
+        jitkc.if_(v:lt(0.0), function() jitkc.continue_(s, cnt) end)
+        return s + v, cnt + 1
+      end)
+      local cv = jitkc.var("i32", 0)
+      jitkc.for_(0, m + i % 5, 1, function(j)
+        jitkc.if_((j % 4):ne(0), function() jitkc.continue_() end)
+        cv:set(cv:get() + j)
+      end)
+      outf[i] = s
+      out[i] = cnt
+      out2[i] = cv:get()
+    end)
+  elseif c == "persistent" then
+    -- every lane takes work items from a global counter until none are left (divergent trip counts)
+    jitkc.while_({jitkc.atomic("add", ctr:at(0), 1)}, function(w) return w:lt(n) end, function(w)
+      out[w] = w * 3 + 1
+      jitkc.atomic("add", out2:at(w), 1)
+      return jitkc.atomic("add", ctr:at(0), 1)
+    end)
+  elseif c == "persistent_wg" then
+    -- every workgroup takes tiles of 256 items: lane 0 takes the tile, LDS broadcasts it, jitkc.uniform makes it
+    -- wave-uniform; every wave leaves the loop together, so the barriers in the body are safe
+    local slot = jitkc.lds("i32", 1)
+    local function grab()
+      jitkc.if_(t:eq(0), function() slot[0] = jitkc.atomic("add", ctr:at(1), 1) end)
+      jitkc.barrier("lds")
+      local tile = jitkc.uniform(slot[0])
+      jitkc.barrier("lds")
+      return tile
+    end
+    jitkc.while_({grab()}, function(tile) return tile:lt(m) end, function(tile)
+      local e = tile * 256 + t
+      out[e] = e + 7
+      jitkc.atomic("add", out2:at(e), 1)
+      return grab()
+    end)
+  elseif c == "search" then
+    -- the first j < m with iin[(13 i + j) % n] == kb, or -1: early exit through break_'s values
+    jitkc.if_(i:lt(n), function()
+      local j, found = jitkc.while_({I32(0), I32(-1)}, function(j, f) return j:lt(m) end, function(j, f)
+        jitkc.if_(iin[(i * 13 + j) % n]:eq(kb), function() jitkc.break_(j, j) end)
+        return j + 1, f
+      end)
+      out[i] = found
+      out2[i] = j
+    end)
+  elseif c == "if_exit" then
+    -- sum until the first element above kb: an if_ with results whose then body breaks
+    jitkc.if_(i:lt(n), function()
+      local s = jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+        local idx = (i + j) % n
+        local v = jitkc.if_(iin[idx]:gt(kb), function() jitkc.break_(s) end, function() return iin[idx] end)
+        return s + v
+      end)
+      out[i] = s
+    end)
+  elseif c == "func_loop" then
+    -- a device function whose loop breaks: index of the first element >= kb in a window of m, or -1
+    local first = jitkc.func{name = "first_ge", params = {"ptr<i32,global>", "i32", "i32", "i32", "i32"},
+      results = {"i32"}, body = function(p, base, cnt, thr, len)
+        return jitkc.for_(0, cnt, 1, {I32(-1)}, function(j, r)
+          jitkc.if_(p[(base + j) % len]:ge(thr), function() jitkc.break_(j) end)
+          return r
+        end)
+      end}
+    jitkc.if_(i:lt(n), function() out[i] = first(iin, i, m, kb, n) end)
+  end

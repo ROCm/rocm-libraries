@@ -1,0 +1,13 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "std_selftest",
+  "kernel": "std_selftest.jitkc",
+  "doc": "jitkc-std helpers that no shipped kernel exercises (shuffle patterns, buffer bounds, swizzled LDS), checked by tests/test_std.cpp",
+  "params": [
+    {"name": "y", "type": "ptr<i32,global>", "doc": "16 slots x 32 lanes"},
+    {"name": "x", "type": "ptr<i32,global>", "doc": "n input values"},
+    {"name": "n", "type": "i32"}
+  ],
+  "constraints": ["target.is_rdna", "target.wave_size == 32"],
+  "launch": {"workgroup": [32], "grid": ["1"]}
+}

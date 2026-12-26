@@ -1,0 +1,14 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# y[i] = x[i] * scale + span % 1000, where scale (i32) and span (i64, past 2^31) are descriptor lets marked
+# for the kernel: the host evaluates them when it packs the arguments; the kernel reads them with jitkc.let.
+kernel: letarg
+language: jkl
+code:
+  local i = jitkc.global_id(0)
+  local scale = jitkc.let("scale")
+  local tail = jitkc.let("span") % 1000
+  jitkc.if_(i:lt(n), function()
+    y[i] = x[i] * scale:cast("f32") + tail:cast("f32")
+  end)

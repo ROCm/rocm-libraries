@@ -1,0 +1,66 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "copy_nd",
+ "doc": "y = x over a rank-6 tensor [e0, e1, e2, e3, e4, e5] (lower ranks pad with extent 1): a layout change or a view copy, the bits unchanged. The default layouts: x packed, y with axes 1 and 2 swapped in memory.",
+ "scalars": {
+  "e0": "int",
+  "e1": "int",
+  "e2": "int",
+  "e3": "int",
+  "e4": "int",
+  "e5": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "e0",
+    "e1",
+    "e2",
+    "e3",
+    "e4",
+    "e5"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "e0",
+    "e1",
+    "e2",
+    "e3",
+    "e4",
+    "e5"
+   ],
+   "layout": [
+    0,
+    2,
+    1,
+    3,
+    4,
+    5
+   ],
+   "io": "out",
+   "class": "elementwise"
+  }
+ },
+ "smoke": [
+  {
+   "e0": 2,
+   "e1": 3,
+   "e2": 5,
+   "e3": 4,
+   "e4": 6,
+   "e5": 64
+  },
+  {
+   "e0": 1,
+   "e1": 1,
+   "e2": 7,
+   "e3": 3,
+   "e4": 5,
+   "e5": 13
+  }
+ ],
+ "reference": "refs.copy",
+ "torch_reference": "refs.copy_torch"
+}

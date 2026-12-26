@@ -2433,6 +2433,13 @@ INSTANTIATE_TEST_SUITE_P(
                                  {"source_file", "Kernel.cpp"},
                                  {"entry_point", "Entry"}};
                       }},
+        // A `jitkc` source is compiled only as a kernel's single `kernel_source`: as a launch
+        // it would load and then fail at plan build.
+        ViolationCase{"launch_is_a_jitkc_source",
+                      [](Documents& documents) {
+                          spellAsMultiLaunch(documents).at("sources")["merge"]
+                              = {{"kind", "jitkc"}, {"descriptor", "merge.jitkcd.json"}};
+                      }},
         ViolationCase{"launch_signature_is_missing",
                       [](Documents& documents) {
                           spellAsMultiLaunch(documents).at("sources").at("merge").erase(
@@ -2442,7 +2449,23 @@ INSTANTIATE_TEST_SUITE_P(
                       [](Documents& documents) {
                           documentOfType(documents, ".kdp.json")["arch"]
                               = nlohmann::json::array({"gfx942", "gfx942"});
-                      }}),
+                      }},
+        // A `jitkc` source names its descriptor, and nothing else: its knob vector is the UKD's
+        // metadata, so a `knobs` key is unknown.
+        ViolationCase{
+            "jitkc_source_has_no_descriptor",
+            [](Documents& documents) {
+                documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+                    = {{"kind", "jitkc"}};
+            }},
+        ViolationCase{
+            "jitkc_source_names_knobs",
+            [](Documents& documents) {
+                documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+                    = {{"kind", "jitkc"},
+                       {"descriptor", "kernel.jitkcd.json"},
+                       {"knobs", {{"block_m", 64}}}};
+            }}),
     [](const ::testing::TestParamInfo<ViolationCase>& info) { return info.param.name; });
 
 /// The pattern compiles while the file is read, and the state manager the loader builds
@@ -6234,6 +6257,42 @@ TEST(TestDescriptorLoader, AcceptsAMultiLaunchKernelAndCarriesEachLaunchByName)
     EXPECT_EQ(kernel.sources.at("merge").signature.size(), 1u);
     EXPECT_TRUE(kernel.source.sourceFile.empty());
     EXPECT_TRUE(kernel.source.symbol.empty());
+}
+
+/// A `jitkc` source names only its descriptor; the provider compiles it with the UKD's
+/// metadata as its knob values.
+TEST(TestDescriptorLoader, CarriesAJitkcSourcesDescriptor)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_source"));
+    auto documents = makeSetDocuments('1', "test:jitkc_source");
+    documentOfType(documents, ".kdp.json").at("kernelDescriptors")[0]["kernel_source"]
+        = {{"kind", "jitkc"}, {"descriptor", "attention/kernel.jitkcd.json"}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    const auto& source = sets.front().packs.front().kernels.front().source;
+    EXPECT_EQ(source.kind, KernelSourceKind::JITKC);
+    EXPECT_EQ(source.sourceFile, "attention/kernel.jitkcd.json");
+    EXPECT_TRUE(source.library.empty());
+    EXPECT_TRUE(source.sha256.empty());
+}
+
+/// A multi-launch kernel of `jitkc` launches is refused at load, naming why: the provider
+/// compiles a `jitkc` source only as a kernel's single `kernel_source`.
+TEST(TestDescriptorLoader, RefusesJitkcLaunchesInAMultiLaunchKernel)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_multi_launch"));
+    auto documents = makeSetDocuments('1', "test:jitkc_multi_launch");
+    spellAsMultiLaunch(documents)["sources"]
+        = {{"segment", {{"kind", "jitkc"}, {"descriptor", "segment.jitkcd.json"}}},
+           {"reduce", {{"kind", "jitkc"}, {"descriptor", "reduce.jitkcd.json"}}}};
+    writeDocuments(dir.path(), documents);
+
+    const auto sets = loadFrom(dir.path());
+
+    EXPECT_TRUE(sets.empty());
 }
 
 /// Same shape in a standalone `.ukd.json`, whose version the FILE_TYPES gate reads: UKD 1.1

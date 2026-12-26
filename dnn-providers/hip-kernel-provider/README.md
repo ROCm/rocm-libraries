@@ -127,6 +127,20 @@ Layer normalization supports only a single normalization node, not fused
 pointwise graphs (including `IDENTITY`, ReLU, and leaky ReLU). These restrictions
 describe the HIP MLops engines, not the kernel ingestor's other descriptor engines.
 
+### jitKC kernel compiler (optional)
+
+[jitKC](jitkc/README.md) is a GPU kernel compiler for AMD GPUs: a core library that provides the tools to create
+kernels, and ships no production kernel and no engine. It compiles the kernels of the provider's `jitkc:` engines
+from source, ahead of time during the build and on demand when a plan is built. It is off by default; configure
+with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to build it, its compile worker
+`jitkc-worker` beside the plugin, and the generic adapter that matches, loads and launches jitKC kernels, with the
+prebuilt catalogs of the jitKC engines registered with the provider compiled at build time for the selected
+architectures and staged into the provider's content root. One jitKC engine ships with it: `jitkc:rmsnorm`, which
+serves RMS normalization and RMS normalization fused with pointwise operations, from prebuilt objects for its
+default tuning vectors and JIT entries for the rest. See the
+[jitKC README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md); an engine
+registers itself with one `hkp_engine.cmake` ([jitKC engines](docs/jitkc-engines.md)).
+
 ### HIP MLops PReLU
 
 `hipkernel:PRelu` accepts standalone composed PReLU graphs as a whole, with

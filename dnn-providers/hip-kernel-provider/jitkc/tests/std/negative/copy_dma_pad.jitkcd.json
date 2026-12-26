@@ -1,0 +1,19 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "neg_copy_dma_pad",
+ "kernel": "copy_dma_pad.jitkc",
+ "params": [
+  {
+   "name": "x",
+   "type": "ptr<f16,global>"
+  }
+ ],
+ "launch": {
+  "workgroup": [
+   "64"
+  ],
+  "grid": [
+   "1"
+  ]
+ }
+}

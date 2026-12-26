@@ -1,0 +1,18 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: kernarg_epilogue
+language: jkl
+code:
+  -- A main loop over LDS on out and n, then a fix-up branch (taken only when flag is set) whose loop has no LDS and
+  -- uses flag, m and fix: arguments first used after the main loop, by the code up to and including the next loop.
+  local tid = jitkc.thread_id(0)
+  local A = jitkc.lds("f32", 64 * 16)
+  A[tid] = 0.0
+  jitkc.barrier()
+  jitkc.for_(0, n, 1, function(i)
+    out[i * 64 + tid] = A[(tid + i) % 1024] + A[(tid + 2 * i) % 1024]
+  end, {unroll = 1})
+  jitkc.if_(flag:ne(0), function()
+    jitkc.for_(0, m, 1, function(i) fix[i * 64 + tid] = 0.0 end, {unroll = 1})
+  end)

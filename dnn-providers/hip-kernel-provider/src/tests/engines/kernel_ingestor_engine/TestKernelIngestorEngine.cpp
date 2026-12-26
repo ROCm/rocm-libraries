@@ -46,6 +46,9 @@
 #include "core/Context.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
+#endif
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -788,9 +791,23 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
     };
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc packs (JitkcEnginePacks.hpp) state their own dispatch symbols, one entry per pack.
+    std::vector<std::string_view> jitkcDispatchSymbols;
+    for(const auto& jitkc : jitkcEnginePacks())
+    {
+        EXPECT_FALSE(jitkc.dispatchSymbols.empty()) << jitkc.pack.label;
+        jitkcDispatchSymbols.insert(
+            jitkcDispatchSymbols.end(), jitkc.dispatchSymbols.begin(), jitkc.dispatchSymbols.end());
+    }
+    // Standalone pointwise retains the v1 handler for saved plans.
+    EXPECT_EQ(packDispatchSymbols.size() + jitkcEnginePacks().size(), ingestorPacks().size() + 1)
+        << "add the dispatch symbol of each new pack to this list";
+#else
     // Standalone pointwise retains the v1 handler for saved plans.
     EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
+#endif
     const std::vector<std::string_view> additionalDispatchSymbols{
 #ifdef HIPDNN_ENGINE_FLYDSL
         "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
@@ -838,6 +855,14 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
             handlers.emplace(handler, std::string(symbol));
         }
     }
+#ifdef HIPDNN_ENGINE_JITKC
+    for(const auto symbol : jitkcDispatchSymbols)
+    {
+        const auto* handler = DispatchRegistry<Handle>::tryResolve(std::string(symbol));
+        ASSERT_NE(handler, nullptr) << symbol;
+        handlers.emplace(handler, std::string(symbol));
+    }
+#endif
 
     size_t saving = 0;
     size_t notSaving = 0;

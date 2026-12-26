@@ -1,0 +1,10 @@
+[
+ {"what": "f32 8 x 8 a thread, bk 16 (defaults)", "args": ["--problem", "{\"M\": 512, \"N\": 384, \"K\": 272}"]},
+ {"what": "f32 8 x 8, per-output order (reference order)", "args": ["--knobs", "{\"order\": \"reduction\"}", "--problem", "{\"M\": 256, \"N\": 256, \"K\": 64}"]},
+ {"what": "f32 4 x 8, bk 16", "args": ["--knobs", "{\"tm\": 4, \"tn\": 8}", "--problem", "{\"M\": 192, \"N\": 256, \"K\": 48}"]},
+ {"what": "f32 8 x 4, scalar FMAs", "args": ["--knobs", "{\"tn\": 4, \"pack\": \"none\"}", "--problem", "{\"M\": 256, \"N\": 192, \"K\": 48}"]},
+ {"what": "f16 8 x 8", "args": ["--knobs", "{\"dtype\": \"f16\"}", "--problem", "{\"M\": 256, \"N\": 256, \"K\": 128}"]},
+ {"what": "bf16 8 x 8", "args": ["--knobs", "{\"dtype\": \"bf16\"}", "--problem", "{\"M\": 256, \"N\": 128, \"K\": 96}"]},
+ {"what": "f32 tile order against the per-output order, bit-exact", "args": ["--check", "variant:{\"order\": \"reduction\"}", "--exact", "--problem", "{\"M\": 256, \"N\": 256, \"K\": 160}"]},
+ {"what": "f16 tile order against the per-output order, bit-exact", "args": ["--knobs", "{\"dtype\": \"f16\"}", "--check", "variant:{\"order\": \"reduction\"}", "--exact", "--problem", "{\"M\": 128, \"N\": 256, \"K\": 64}"]}
+]

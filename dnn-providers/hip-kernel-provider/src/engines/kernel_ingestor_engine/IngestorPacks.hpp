@@ -356,6 +356,19 @@ struct EngineOrderRule
 ///     (FlyDSL 10.4 us, hand-written 7.8 us).
 /// A repeat run on gfx942 gave geomeans of 1.27x forward and 2.44x backward. An engine-level
 /// heuristic choosing per graph would recover the graphs the hand-written engines win.
+///
+/// In a build with jitkc (HIPDNN_ENGINE_JITKC) the table starts with two fallback rows, which
+/// are not measurements: jitkc:rmsnorm goes after the hand-written and the FlyDSL RMSNorm
+/// forward engines, whose graphs it also accepts, so the order of the three does not depend
+/// on the engine map's hash order. A UHD engine heuristic replaces these rows. They come
+/// first because a rule moves only its preferred engine: placing jitkc:rmsnorm last can move
+/// a shipped engine ahead of another, and the measured rows below settle those afterwards.
+template <typename... Rules>
+constexpr std::array<EngineOrderRule, sizeof...(Rules)> engineOrderRuleTable(Rules... rules)
+{
+    return {rules...};
+}
+
 inline constexpr std::string_view FLYDSL_SDPA_GFX1250_ENGINE_NAME = "hipkernel:flydsl_sdpa_gfx1250";
 inline constexpr std::string_view FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME
     = "hipkernel:flydsl_sdpa_gfx1250_prefill";
@@ -374,24 +387,32 @@ inline constexpr std::string_view GFX1250_SDPA_SPLIT_KV_ENGINE_NAME
 inline constexpr std::string_view GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME
     = "hipkernel:gfx1250_sdpa_grouped_bwd";
 
-inline constexpr std::array<EngineOrderRule, 16> ENGINE_ORDER_RULES{{
-    {GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
-    {FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
-    {FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
-    {FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
-    {FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
-    {FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
-    {FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
-    {FLYDSL_SDPA_GFX1250_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
-    {FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
-}};
+#ifdef HIPDNN_ENGINE_JITKC
+/// The engine name jitkc's rmsnorm descriptor declares (src/engines/jitkc/norm/rmsnorm).
+inline constexpr std::string_view JITKC_RMSNORM_ENGINE_NAME = "jitkc:rmsnorm";
+#endif
+
+inline constexpr auto ENGINE_ORDER_RULES = engineOrderRuleTable(
+#ifdef HIPDNN_ENGINE_JITKC
+    EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, JITKC_RMSNORM_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, JITKC_RMSNORM_ENGINE_NAME},
+#endif
+    EngineOrderRule{GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME});
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines
 void registerGfx1151WmmaAttentionSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

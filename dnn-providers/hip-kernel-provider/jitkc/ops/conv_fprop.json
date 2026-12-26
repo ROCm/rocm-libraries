@@ -1,0 +1,601 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "conv_fprop",
+ "doc": "Convolution forward (hipDNN conv_fprop): y = conv(x, w). Logical axes: activations [N, C, D, H, W], filter [K, C/G, T, R, S], output [N, K, Z, P, Q]; spatial_dims 1, 2 or 3 (a 2-D problem has D = T = 1, a 1-D one also H = R = 1; the unused axes have no padding, stride or dilation). Per-axis pre and post padding (post defaults to pre), stride and dilation; groups G (depthwise: G == C); conv_mode CROSS_CORRELATION or CONVOLUTION (the filter reflected over every spatial axis); compute_type FLOAT, HALF or BFLOAT16 (the output's tolerance row then has acc f32, f16 or bf16). Each tensor's layout is a named layout (<t>_layout: NCW/NWC, NCHW/NHWC, NCDHW/NDHWC; filters KCS/KSC, KCRS/KRSC, KCTRS/KTRSC; default channels-last) or explicit element strides (<t>_s*, all of a tensor's or none). Mirrors hipDNN's conv node attributes (pre_padding, post_padding, stride, dilation, conv_mode, compute_data_type).",
+ "scalars": {
+  "N": "int",
+  "C": "int",
+  "K": "int",
+  "G": "int",
+  "spatial_dims": "int",
+  "D": "int",
+  "H": "int",
+  "W": "int",
+  "T": "int",
+  "R": "int",
+  "S": "int",
+  "pre_pad_d": "int",
+  "post_pad_d": "int",
+  "pre_pad_h": "int",
+  "post_pad_h": "int",
+  "pre_pad_w": "int",
+  "post_pad_w": "int",
+  "stride_d": "int",
+  "stride_h": "int",
+  "stride_w": "int",
+  "dil_d": "int",
+  "dil_h": "int",
+  "dil_w": "int",
+  "Z": "int",
+  "P": "int",
+  "Q": "int",
+  "conv_mode": [
+   "CROSS_CORRELATION",
+   "CONVOLUTION"
+  ],
+  "compute_type": [
+   "FLOAT",
+   "HALF",
+   "BFLOAT16"
+  ],
+  "x_layout": [
+   "NCW",
+   "NWC",
+   "NCHW",
+   "NHWC",
+   "NCDHW",
+   "NDHWC"
+  ],
+  "w_layout": [
+   "KCS",
+   "KSC",
+   "KCRS",
+   "KRSC",
+   "KCTRS",
+   "KTRSC"
+  ],
+  "y_layout": [
+   "NCW",
+   "NWC",
+   "NCHW",
+   "NHWC",
+   "NCDHW",
+   "NDHWC"
+  ],
+  "x_sn": "int",
+  "x_sc": "int",
+  "x_sd": "int",
+  "x_sh": "int",
+  "x_sw": "int",
+  "w_sk": "int",
+  "w_sc": "int",
+  "w_sd": "int",
+  "w_sh": "int",
+  "w_sw": "int",
+  "y_sn": "int",
+  "y_sk": "int",
+  "y_sz": "int",
+  "y_sp": "int",
+  "y_sq": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "N",
+    "C",
+    "D",
+    "H",
+    "W"
+   ],
+   "layout": "x_layout",
+   "layouts": {
+    "NCW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "NWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "NCHW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "NHWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "NCDHW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 3"
+    },
+    "NDHWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 3"
+    }
+   },
+   "strides": [
+    "x_sn",
+    "x_sc",
+    "x_sd",
+    "x_sh",
+    "x_sw"
+   ],
+   "io": "in"
+  },
+  "w": {
+   "dims": [
+    "K",
+    "C // G",
+    "T",
+    "R",
+    "S"
+   ],
+   "layout": "w_layout",
+   "layouts": {
+    "KCS": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "KSC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "KCRS": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "KRSC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "KCTRS": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 3"
+    },
+    "KTRSC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 3"
+    }
+   },
+   "strides": [
+    "w_sk",
+    "w_sc",
+    "w_sd",
+    "w_sh",
+    "w_sw"
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "N",
+    "K",
+    "Z",
+    "P",
+    "Q"
+   ],
+   "layout": "y_layout",
+   "layouts": {
+    "NCW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "NWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 1"
+    },
+    "NCHW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "NHWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 2"
+    },
+    "NCDHW": {
+     "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "when": "spatial_dims == 3"
+    },
+    "NDHWC": {
+     "order": [
+      0,
+      2,
+      3,
+      4,
+      1
+     ],
+     "when": "spatial_dims == 3"
+    }
+   },
+   "strides": [
+    "y_sn",
+    "y_sk",
+    "y_sz",
+    "y_sp",
+    "y_sq"
+   ],
+   "io": "out",
+   "class": "dot",
+   "reduction": "(C // G) * T * R * S",
+   "acc": "'f16' if compute_type == 'HALF' else 'bf16' if compute_type == 'BFLOAT16' else 'f32'"
+  }
+ },
+ "derive": {
+  "post_pad_d": "pre_pad_d",
+  "post_pad_h": "pre_pad_h",
+  "post_pad_w": "pre_pad_w",
+  "Z": "(D + pre_pad_d + post_pad_d - dil_d * (T - 1) - 1) // stride_d + 1",
+  "P": "(H + pre_pad_h + post_pad_h - dil_h * (R - 1) - 1) // stride_h + 1",
+  "Q": "(W + pre_pad_w + post_pad_w - dil_w * (S - 1) - 1) // stride_w + 1",
+  "conv_mode": "'CROSS_CORRELATION'",
+  "compute_type": "'FLOAT'",
+  "x_layout": "'NWC' if spatial_dims == 1 else 'NHWC' if spatial_dims == 2 else 'NDHWC'",
+  "w_layout": "'KSC' if spatial_dims == 1 else 'KRSC' if spatial_dims == 2 else 'KTRSC'",
+  "y_layout": "'NWC' if spatial_dims == 1 else 'NHWC' if spatial_dims == 2 else 'NDHWC'"
+ },
+ "require": [
+  "spatial_dims in (1, 2, 3)",
+  "N >= 1 and C >= 1 and K >= 1 and G >= 1 and C % G == 0 and K % G == 0",
+  "D >= 1 and H >= 1 and W >= 1 and T >= 1 and R >= 1 and S >= 1",
+  "min(pre_pad_d, pre_pad_h, pre_pad_w, post_pad_d, post_pad_h, post_pad_w) >= 0",
+  "min(stride_d, stride_h, stride_w, dil_d, dil_h, dil_w) >= 1",
+  "Z >= 1 and P >= 1 and Q >= 1",
+  "spatial_dims == 3 or (D == 1 and T == 1 and pre_pad_d == 0 and post_pad_d == 0 and stride_d == 1 and dil_d == 1)",
+  "spatial_dims >= 2 or (H == 1 and R == 1 and pre_pad_h == 0 and post_pad_h == 0 and stride_h == 1 and dil_h == 1)"
+ ],
+ "flops": "2 * N * Z * P * Q * K * (C // G) * T * R * S",
+ "smoke": [
+  {
+   "spatial_dims": 2,
+   "N": 2,
+   "C": 32,
+   "D": 1,
+   "H": 28,
+   "W": 28,
+   "K": 64,
+   "G": 1,
+   "T": 1,
+   "R": 3,
+   "S": 3,
+   "pre_pad_d": 0,
+   "pre_pad_h": 1,
+   "pre_pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  },
+  {
+   "spatial_dims": 2,
+   "N": 2,
+   "C": 16,
+   "D": 1,
+   "H": 13,
+   "W": 11,
+   "K": 8,
+   "G": 4,
+   "T": 1,
+   "R": 3,
+   "S": 2,
+   "pre_pad_d": 0,
+   "pre_pad_h": 1,
+   "pre_pad_w": 0,
+   "stride_d": 1,
+   "stride_h": 2,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 2,
+   "post_pad_h": 2,
+   "post_pad_w": 1,
+   "conv_mode": "CONVOLUTION",
+   "x_layout": "NCHW",
+   "w_layout": "KCRS",
+   "y_layout": "NCHW"
+  },
+  {
+   "spatial_dims": 2,
+   "N": 2,
+   "C": 16,
+   "D": 1,
+   "H": 12,
+   "W": 12,
+   "K": 32,
+   "G": 16,
+   "T": 1,
+   "R": 5,
+   "S": 5,
+   "pre_pad_d": 0,
+   "pre_pad_h": 2,
+   "pre_pad_w": 2,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  },
+  {
+   "spatial_dims": 3,
+   "N": 1,
+   "C": 8,
+   "D": 7,
+   "H": 9,
+   "W": 9,
+   "K": 8,
+   "G": 1,
+   "T": 3,
+   "R": 3,
+   "S": 3,
+   "pre_pad_d": 1,
+   "pre_pad_h": 1,
+   "pre_pad_w": 1,
+   "stride_d": 2,
+   "stride_h": 2,
+   "stride_w": 2,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1,
+   "post_pad_d": 0
+  },
+  {
+   "spatial_dims": 3,
+   "N": 1,
+   "C": 4,
+   "D": 6,
+   "H": 6,
+   "W": 5,
+   "K": 6,
+   "G": 2,
+   "T": 2,
+   "R": 2,
+   "S": 3,
+   "pre_pad_d": 1,
+   "pre_pad_h": 0,
+   "pre_pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 2,
+   "dil_h": 1,
+   "dil_w": 1,
+   "conv_mode": "CONVOLUTION",
+   "x_layout": "NCDHW",
+   "w_layout": "KCTRS",
+   "y_layout": "NCDHW"
+  },
+  {
+   "spatial_dims": 1,
+   "N": 2,
+   "C": 8,
+   "D": 1,
+   "H": 1,
+   "W": 33,
+   "K": 12,
+   "G": 1,
+   "T": 1,
+   "R": 1,
+   "S": 5,
+   "pre_pad_d": 0,
+   "pre_pad_h": 0,
+   "pre_pad_w": 2,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 2,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1,
+   "post_pad_w": 0
+  },
+  {
+   "spatial_dims": 1,
+   "N": 2,
+   "C": 6,
+   "D": 1,
+   "H": 1,
+   "W": 20,
+   "K": 6,
+   "G": 3,
+   "T": 1,
+   "R": 1,
+   "S": 3,
+   "pre_pad_d": 0,
+   "pre_pad_h": 0,
+   "pre_pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 3,
+   "conv_mode": "CONVOLUTION",
+   "x_layout": "NCW",
+   "w_layout": "KCS",
+   "y_layout": "NCW"
+  },
+  {
+   "spatial_dims": 2,
+   "N": 2,
+   "C": 6,
+   "D": 1,
+   "H": 5,
+   "W": 7,
+   "K": 4,
+   "G": 1,
+   "T": 1,
+   "R": 3,
+   "S": 3,
+   "pre_pad_d": 0,
+   "pre_pad_h": 1,
+   "pre_pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1,
+   "x_sn": 560,
+   "x_sc": 1,
+   "x_sd": 0,
+   "x_sh": 60,
+   "x_sw": 8,
+   "y_sn": 280,
+   "y_sk": 1,
+   "y_sz": 0,
+   "y_sp": 56,
+   "y_sq": 8
+  },
+  {
+   "spatial_dims": 2,
+   "N": 1,
+   "C": 16,
+   "D": 1,
+   "H": 10,
+   "W": 10,
+   "K": 16,
+   "G": 1,
+   "T": 1,
+   "R": 3,
+   "S": 3,
+   "pre_pad_d": 0,
+   "pre_pad_h": 1,
+   "pre_pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1,
+   "compute_type": "HALF"
+  },
+  {
+   "spatial_dims": 2,
+   "N": 2,
+   "C": 32,
+   "D": 1,
+   "H": 14,
+   "W": 14,
+   "K": 48,
+   "G": 1,
+   "T": 1,
+   "R": 1,
+   "S": 1,
+   "pre_pad_d": 0,
+   "pre_pad_h": 0,
+   "pre_pad_w": 0,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  }
+ ],
+ "reference": "refs.conv_fprop",
+ "torch_reference": "refs.conv_fprop_torch"
+}

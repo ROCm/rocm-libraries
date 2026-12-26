@@ -1,0 +1,13 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx11*", "where": "each_loop", "count": "lds.load.b128", "max": 16,
+   "why": "each fragment is one 16-byte LDS read a lane (half the run), not two: 4 + 4 fragments x 2 K steps a K tile"},
+  {"target": "gfx11*", "where": "each_loop", "mnemonic": "v_permlanex16_b32", "min": 64, "max": 64,
+   "why": "the other half of each fragment from lane ^ 16: 4 dwords x 8 fragments x 2 K steps"},
+  {"target": "gfx11*", "where": "each_loop", "count": "matrix", "min": 32,
+   "why": "a 64x64 wave tile: 16 WMMAs x 2 K steps a K tile"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: 128 accumulators a lane and the fragments fit 256 VGPRs at register prefetch 1"}
+ ]
+}

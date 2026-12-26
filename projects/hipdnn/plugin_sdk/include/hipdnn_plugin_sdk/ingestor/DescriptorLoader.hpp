@@ -563,6 +563,10 @@ inline KernelSourceKind kernelSourceKindFromString(const std::string& text,
     {
         return KernelSourceKind::ROCKE_BUILDER;
     }
+    if(text == "jitkc")
+    {
+        return KernelSourceKind::JITKC;
+    }
     fail("unknown kernel source kind '" + text + "' in " + where);
 }
 
@@ -1324,6 +1328,7 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "symbol",
                       "sha256",
                       "signature",
+                      "descriptor",
                       "identity"},
                      where);
 
@@ -1363,10 +1368,17 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
             requireSha256Shape(source.identity, "identity", where);
         }
     }
+    else if(source.kind == KernelSourceKind::JITKC)
+    {
+        // The jitkc descriptor (a .jitkcd.json, relative to the KDP). The knob vector it is
+        // compiled with is the UKD's own metadata, so there is no second copy to keep in sync.
+        source.sourceFile = requireString(root, "descriptor", where);
+    }
     else
     {
         fail("kernel source kind '" + kindText + "' in " + where
-             + " has no implementation yet; only 'embedded_source' and 'kpack' can be dispatched");
+             + " has no implementation yet; only 'embedded_source', 'kpack' and 'jitkc' can "
+               "be dispatched");
     }
     return source;
 }
@@ -1385,10 +1397,13 @@ inline bool isLaunchName(std::string_view name)
 }
 
 /// The `sources` map of a multi-launch UKD: at least two entries, each a launch name
-/// mapped to a complete `kpack` kernel source. One entry says what `kernel_source` says, so
-/// it is refused rather than accepted as a second spelling of one fact. Entries may share a
-/// library and toc_key (one module, several kernels) and may even name the same symbol: a
-/// kernel run twice with different arguments is one entry per launch.
+/// mapped to a complete `kpack` kernel source. A `jitkc` launch is refused here: the
+/// provider compiles a `jitkc` source only as a kernel's single `kernel_source`, so a
+/// multi-launch kernel of `jitkc` launches would load and then fail at plan build (each
+/// such launch is its own UKD until the adapter serves launches). One entry says what
+/// `kernel_source` says, so it is refused rather than accepted as a second spelling of one
+/// fact. Entries may share a library and toc_key (one module, several kernels) and may even
+/// name the same symbol: a kernel run twice with different arguments is one entry per launch.
 ///
 /// A repeated key is not detected here: the DOM keeps the last value, as it does for every
 /// other descriptor object, and the packer never emits one.
@@ -1420,6 +1435,13 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         entryWhere += name;
         entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
+        if(source.kind == KernelSourceKind::JITKC)
+        {
+            fail(entryWhere
+                 + " is a 'jitkc' kernel source, which a multi-launch kernel cannot hold: a "
+                   "'jitkc' source is compiled only as a kernel's single 'kernel_source'; give "
+                   "each jitkc launch a kernel of its own");
+        }
         if(source.kind != KernelSourceKind::KPACK)
         {
             fail(entryWhere

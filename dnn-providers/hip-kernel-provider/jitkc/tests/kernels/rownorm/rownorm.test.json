@@ -1,0 +1,15 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "the row loops and the reduction stay in registers and LDS: no scratch loads or stores"},
+  {"target": "*", "where": "each_loop", "count": "global.load.b64", "min": 1,
+   "why": "vec = 4 f16 (the default) is one 8-byte load per row chunk"},
+  {"target": "*", "where": "each_loop", "count": "global.load.b16", "max": 0,
+   "why": "no element-wise loads: the vector load was not split"},
+  {"target": "*", "where": "each_loop", "count": "global.load.b32", "max": 0,
+   "why": "no element-wise loads: the vector load was not split"},
+  {"target": "*", "where": "loop[1]", "count": "global.store.b64", "min": 1,
+   "why": "the normalize loop writes its 4 f16 results as one 8-byte store"}
+ ]
+}

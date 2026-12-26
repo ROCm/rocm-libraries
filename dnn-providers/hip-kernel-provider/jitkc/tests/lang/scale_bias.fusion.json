@@ -1,0 +1,1 @@
+{"schema": "jitkc.fusion/v0", "params": [{"name": "s0", "type": "f32"}, {"name": "s1", "type": "f32"}], "hooks": {"o": [{"op": "mul", "rhs": {"param": "s0"}}, {"op": "add", "rhs": {"param": "s1"}}, {"op": "relu"}]}}

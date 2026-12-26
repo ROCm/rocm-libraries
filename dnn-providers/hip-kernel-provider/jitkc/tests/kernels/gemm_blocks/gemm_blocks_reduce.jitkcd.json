@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "gemm_blocks_reduce",
+  "kernel": "gemm_blocks_reduce.jitkc",
+  "doc": "Split-K second pass of gemm_blocks: c = sum over splits of ws[s] in split order, through the fusion hook c.",
+  "params": [
+    {"name": "ws", "type": "ptr<f32,global>", "readonly": true},
+    {"name": "c", "type": "ptr<${dtype},global>", "writeonly": true},
+    {"name": "M", "type": "i32"}, {"name": "N", "type": "i32"}, {"name": "splits", "type": "i32"}
+  ],
+  "knobs": [{"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"}],
+  "launch": {"workgroup": ["256"], "grid": ["(M * N + 255) / 256"]},
+  "fusion": {"epilogues": [{"name": "c", "param": "c", "coords": ["m", "n"], "compute": "f32"}]}
+}

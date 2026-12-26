@@ -1,0 +1,28 @@
+{
+ "id": 784,
+ "seed": "regress_rmsnorm",
+ "what": [
+  "target:gfx1151:xnack-"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"regress_rmsnorm\",\n  \"kernel\": \"regress_rmsnorm.jitkc\",\n  \"params\": [\n    {\n      \"name\": \"x\",\n      \"type\": \"ptr<${dtype},global>\",\n      \"noalias\": true,\n      \"readonly\": true,\n      \"align\": 16,\n      \"doc\": \"rows x cols, row-major, packed\"\n    },\n    {\n      \"name\": \"gamma\",\n      \"type\": \"ptr<${dtype},global>\",\n      \"noalias\": true,\n      \"readonly\": true,\n      \"align\": 16,\n      \"doc\": \"cols\"\n    },\n    {\n      \"name\": \"y\",\n      \"type\": \"ptr<${dtype},global>\",\n      \"noalias\": true,\n      \"writeonly\": true,\n      \"align\": 16,\n      \"doc\": \"rows x cols\"\n    },\n    {\n      \"name\": \"rows\",\n      \"type\": \"i32\",\n      \"facts\": [\n        \"rows >= 1\"\n      ]\n    },\n    {\n      \"name\": \"cols\",\n      \"type\": \"i32\",\n      \"facts\": [\n        \"cols >= 1\"\n      ]\n    },\n    {\n      \"name\": \"eps\",\n      \"type\": \"f32\"\n    }\n  ],\n  \"knobs\": [\n    {\n      \"name\": \"dtype\",\n      \"type\": \"enum\",\n      \"values\": [\n        \"f16\",\n        \"bf16\",\n        \"f32\"\n      ],\n      \"default\": \"f16\",\n      \"role\": \"semantic\"\n    },\n    {\n      \"name\": \"block\",\n      \"type\": \"int\",\n      \"values\": [\n        64,\n        128,\n        256,\n        512,\n        1024\n      ],\n      \"default\": 256,\n      \"doc\": \"threads per row\"\n    },\n    {\n      \"name\": \"vec\",\n      \"type\": \"int\",\n      \"values\": [\n        1,\n        2,\n        4,\n        8\n      ],\n      \"default\": 4,\n      \"doc\": \"elements per thread per load\"\n    }\n  ],\n  \"constraints\": [\n    \"block % target.wave_size == 0\",\n    \"dtype != \\\"f32\\\" || vec <= 4\"\n  ],\n  \"applicability\": [\n    \"cols % vec == 0\"\n  ],\n  \"launch\": {\n    \"workgroup\": [\n      \"block\"\n    ],\n    \"grid\": [\n      \"rows\"\n    ]\n  },\n  \"fusion\": {\n    \"epilogues\": [\n      {\n        \"name\": \"y\",\n        \"param\": \"y\",\n        \"coords\": [\n          \"row\",\n          \"col\"\n        ],\n        \"vector_axis\": \"col\",\n        \"compute\": \"f32\"\n      }\n    ]\n  },\n  \"hipdnn\": {\n    \"engine\": \"jitkc:regress_rmsnorm\",\n    \"doc\": \"Escape-hatch symbols: native graph match / binding until RFC 0018/0020 declarative matching lands.\",\n    \"symbols\": {\n      \"graph_match\": \"jitkc.rmsnorm.graph_match\",\n      \"kernel_match\": \"jitkc.rmsnorm.kernel_match\",\n      \"score\": \"jitkc.rmsnorm.score\",\n      \"dispatch\": \"jitkc.rmsnorm.dispatch\"\n    }\n  }\n}\n",
+ "kernel": "# y[r, :] = x[r, :] * gamma / sqrt(mean(x[r, :]^2) + eps)\n# One workgroup per row; f32 accumulation; LDS tree reduction; epilogue hook on y (compute f32).\nkernel: regress_rmsnorm\nlanguage: jkl\ncode:\n  local T, B, V = knob.dtype, knob.block, knob.vec\n  local VT  = V > 1 and (\"vec<\" .. T .. \",\" .. V .. \">\") or T\n  local VF  = V > 1 and (\"vec<f32,\" .. V .. \">\") or \"f32\"\n\n  local row  = jitkc.block_id(0)\n  local tid  = jitkc.thread_id(0)\n  local base = row * cols\n\n  -- Sum of squares, strided over the row in V-wide chunks.\n  local acc = jitkc.var(\"f32\", 0.0)\n  jitkc.for_(tid * V, cols, B * V, function(c)\n    local v = x:load(base + c, VT):cast(VF)\n    if V > 1 then\n      for l = 0, V - 1 do\n        local e = v:extract(l)\n        acc:set(jitkc.fma(e, e, acc:get()))\n      end\n    else\n      acc:set(jitkc.fma(v, v, acc:get()))\n    end\n  end)\n\n  -- Workgroup tree reduction in LDS (unrolled at compile time).\n  local red = jitkc.lds(\"f32\", B)\n  red[tid] = acc:get()\n  jitkc.barrier()\n  local s = B // 2\n  while s >= 1 do\n    jitkc.if_(tid:lt(s), function() red[tid] = red[tid] + red[tid + s] end)\n    jitkc.barrier()\n    s = s // 2\n  end\n  local inv = jitkc.rsqrt(red[0] / cols:cast(\"f32\") + eps)\n\n  -- Normalize, scale, fuse, store.\n  jitkc.for_(tid * V, cols, B * V, function(c)\n    local v = x:load(base + c, VT):cast(VF)\n    local g = gamma:load(c, VT):cast(VF)\n    local o = v * (V > 1 and jitkc.splat(inv, V) or inv) * g\n    o = jitkc.epilogue(\"y\", o, {row = row, col = c})\n    y:store(base + c, o:cast(VT))\n  end)\n",
+ "target": "gfx1151:xnack-",
+ "knobs": null,
+ "fusion": "{\"schema\": \"jitkc.fusion/v0\", \"params\": [], \"hooks\": {\"y\": [{\"op\": \"exp\"}, {\"op\": \"clamp\", \"lo\": -1.0, \"hi\": 1.0}]}}",
+ "md_seed": 612066926,
+ "md_mutate": false,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "'gfx1151:xnack-' is not a recognized processor for this target (ignoring processor)",
+   "'gfx1151:xnack-' is not a recognized processor for this target (ignoring processor)",
+   "LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.workitem.id.x"
+  ],
+  "from": "crash-784.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

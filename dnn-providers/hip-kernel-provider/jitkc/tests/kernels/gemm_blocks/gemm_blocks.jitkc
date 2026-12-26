@@ -1,0 +1,27 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# C = A * B^T written only from jitkc-std blocks: the target's MMA atom (std.mma), a stage-split
+# main loop (std.block.gemm: std.copy plans, std.lds layouts, std.pipeline.kloop), a grouped raster
+# (std.grid) and split-K ranges (std.tiles). The same source runs on WMMA (gfx11, gfx12) and MFMA (CDNA).
+kernel: gemm_blocks
+language: jkl
+code:
+  local mma, gemm = jitkc.import("std.mma"), jitkc.import("std.block.gemm")
+  local grid, tiles = jitkc.import("std.grid"), jitkc.import("std.tiles")
+  local A = mma.atom{ab = knob.dtype}
+  local tid = jitkc.thread_id(0)
+  local m0, n0 = grid.grouped(jitkc.block_id(0), {tiles_m = M / knob.bm, tiles_n = N / knob.bn, group_m = knob.group_m,
+                                                 bm = knob.bm, bn = knob.bn})
+  local G = gemm.new{atom = A, bm = knob.bm, bn = knob.bn, bk = knob.bk, waves_m = knob.waves_m, waves_n = knob.waves_n,
+                     stages = knob.stages, tid = tid, a = a, lda = K, b = b, ldb = K, m0 = m0, n0 = n0}
+  if knob.splits == 1 then
+    G:mainloop(0, K / knob.bk, {depth = knob.prefetch})
+    G:store{ptr = c, ld = N, dtype = knob.dtype, hook = "c"}
+  else
+    local ks = jitkc.block_id(1)
+    local k0, k1 = tiles.split_k(ks, knob.splits, K, knob.bk)
+    G:mainloop(k0, (k1 - k0) / knob.bk, {depth = knob.prefetch})
+    -- split ks's partials start at element ks * M * N: past 2^31 for big M * N, so formed in 64 bits
+    G:store{ptr = ws:at(ks:cast("i64") * (M:cast("i64") * N:cast("i64"))), ld = N, dtype = "f32"}
+  end

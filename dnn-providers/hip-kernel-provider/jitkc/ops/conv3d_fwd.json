@@ -1,0 +1,136 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "conv3d_fwd",
+ "doc": "3-D convolution forward, cross-correlation, groups G: x [N, C, D, H, W], w [K, C/G, T, R, S], y [N, K, Z, P, Q] (logical axes; the default layouts are channels-last). A 2-D problem has D = T = 1.",
+ "scalars": {
+  "N": "int",
+  "C": "int",
+  "D": "int",
+  "H": "int",
+  "W": "int",
+  "K": "int",
+  "G": "int",
+  "T": "int",
+  "R": "int",
+  "S": "int",
+  "pad_d": "int",
+  "pad_h": "int",
+  "pad_w": "int",
+  "stride_d": "int",
+  "stride_h": "int",
+  "stride_w": "int",
+  "dil_d": "int",
+  "dil_h": "int",
+  "dil_w": "int",
+  "Z": "int",
+  "P": "int",
+  "Q": "int"
+ },
+ "tensors": {
+  "x": {
+   "dims": [
+    "N",
+    "C",
+    "D",
+    "H",
+    "W"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    4,
+    1
+   ],
+   "io": "in"
+  },
+  "w": {
+   "dims": [
+    "K",
+    "C // G",
+    "T",
+    "R",
+    "S"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    4,
+    1
+   ],
+   "io": "in"
+  },
+  "y": {
+   "dims": [
+    "N",
+    "K",
+    "Z",
+    "P",
+    "Q"
+   ],
+   "layout": [
+    0,
+    2,
+    3,
+    4,
+    1
+   ],
+   "io": "out",
+   "class": "dot",
+   "reduction": "(C // G) * T * R * S"
+  }
+ },
+ "derive": {
+  "Z": "(D + 2 * pad_d - dil_d * (T - 1) - 1) // stride_d + 1",
+  "P": "(H + 2 * pad_h - dil_h * (R - 1) - 1) // stride_h + 1",
+  "Q": "(W + 2 * pad_w - dil_w * (S - 1) - 1) // stride_w + 1"
+ },
+ "flops": "2 * N * Z * P * Q * K * (C // G) * T * R * S",
+ "smoke": [
+  {
+   "N": 2,
+   "C": 64,
+   "D": 1,
+   "H": 28,
+   "W": 28,
+   "K": 128,
+   "G": 1,
+   "T": 1,
+   "R": 3,
+   "S": 3,
+   "pad_d": 0,
+   "pad_h": 1,
+   "pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  },
+  {
+   "N": 2,
+   "C": 128,
+   "D": 1,
+   "H": 28,
+   "W": 28,
+   "K": 128,
+   "G": 16,
+   "T": 1,
+   "R": 3,
+   "S": 3,
+   "pad_d": 0,
+   "pad_h": 1,
+   "pad_w": 1,
+   "stride_d": 1,
+   "stride_h": 1,
+   "stride_w": 1,
+   "dil_d": 1,
+   "dil_h": 1,
+   "dil_w": 1
+  }
+ ],
+ "reference": "refs.conv3d_fwd",
+ "torch_reference": "refs.conv3d_fwd_torch"
+}

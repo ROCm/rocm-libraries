@@ -1,0 +1,12 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: buffer -> LDS DMA into a padded layout (lane-contiguous destinations only).
+# Target: gfx942. Expected: "mode \"dma\" writes lane-contiguous LDS"
+kernel: neg_copy_dma_pad
+language: jkl
+code:
+  local L = jitkc.import("std.lds").layout{rows = 4, cols = 64, pad = 8}
+  local p = L:alloc("f16")
+  jitkc.import("std.copy").plan{rows = 4, cols = 64, vec = 2, threads = 64, tid = jitkc.thread_id(0), mode = "dma",
+                              rsrc = jitkc.import("std.buffer").resource(x, 1024), ld = 64, lds = p, layout = L}

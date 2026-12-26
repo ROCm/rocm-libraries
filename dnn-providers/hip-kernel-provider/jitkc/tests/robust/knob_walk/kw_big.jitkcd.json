@@ -1,0 +1,230 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "kw_big",
+  "kernel": "kw_big.jitkc",
+  "doc": "Knob-space walk test: 10^12 points; valid only on matrix-core (MFMA) targets, and there only where k0 == 9 (the first knob, which varies fastest, binds last in index order).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<f32,global>"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "k0",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k1",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k2",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k3",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k4",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k5",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k6",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k7",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k8",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k9",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k10",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    },
+    {
+      "name": "k11",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "default": 0
+    }
+  ],
+  "constraints": [
+    "target.has_mfma",
+    "k0 == 9"
+  ],
+  "launch": {
+    "workgroup": [
+      64
+    ],
+    "grid": [
+      "1"
+    ]
+  }
+}

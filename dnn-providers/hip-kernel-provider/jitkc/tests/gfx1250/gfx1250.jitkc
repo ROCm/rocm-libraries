@@ -1,0 +1,30 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# gfx1250 codegen regression kernel: knob `case` picks one construct per compile. tests/gfx1250/check_gfx1250.py
+# checks the BIR / LLVM IR / code object of each (CPU only; nothing here has run on gfx1250 hardware).
+kernel: gfx1250
+language: jkl
+code:
+  local mma = jitkc.import("std.mma")
+  local buffer = jitkc.import("std.buffer")
+  local tid = jitkc.thread_id(0)
+  local c = knob.case
+  if c == "wmma_f16" or c == "wmma_bf16" or c == "wmma_f32" then
+    -- one atom over fragments loaded as contiguous runs (A:lane_offset), the accumulator stored by c_row / c_col
+    local ab = c == "wmma_f16" and "f16" or c == "wmma_bf16" and "bf16" or "f32"
+    local A = mma.atom{ab = ab}
+    mma.publish(A)
+    local ln = A:lanes(tid)
+    local src = ab == "f16" and h or ab == "bf16" and bh or x
+    local a = A:operand(src:load(A:lane_offset(ln, A.k), A.frag_type, 4))
+    local b = A:operand(src:load(16 * A.k + A:lane_offset(ln, A.k), A.frag_type, 4))
+    local d = A:mma(a, b, A:zero_acc())
+    for r = 0, A.acc_slots - 1 do
+      y[A:c_row(ln, r) * 16 + A:c_col(ln)] = d:extract(r)
+    end
+  elseif c == "buffer" then
+    -- a raw buffer resource over n floats: the flags word and the gfx1250 num_records packing
+    local r = buffer.resource(x, n * 4)
+    y[tid] = r:load(tid * 4, "f32")
+  end

@@ -1,0 +1,125 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.mma / std.mfma / std.wmma self-test: one wave. For every atom the target has (std.mma's family
+# atom for f16 and bf16; every std.mfma shape and element type the target has, std.mfma.has: CDNA1 bf16,
+# xf32, the 4x4x4 blocks; the 2:4-sparse atoms with three position patterns; and the VALU "dot" atom),
+# each lane builds its A and B fragments from the contract's lane maps (A:a_coord / A:b_coord) with small exact integers
+#   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,
+# runs one atom (C = A B^T over the atom's K), and each accumulator slot i is checked against the
+# integer dot product at A:c_coord(ln, i). A wrong lane map, K split or C layout shows as a mismatch.
+# gfx1250 runs its 16x16x32 f16 / bf16 and exact-fp32 16x16x4 atoms twice: through the hardware map
+# (a_coord / b_coord), and through the contiguous run load (A and B both from A:k_run): the run is a K
+# permutation shared by A and B, so the product must not change (std.wmma header).
+# Slots: consecutive per atom (acc_slots each); the dot atom computes the element (lane % 16, lane / 16).
+# Tolerance: |got - want| <= 2^-18 max(1, |want|). The f16/bf16 matrix and dot instructions are not exact
+# even on small integers (gfx1151: v_dot2_f32_f16 of (3, -3).(1, 1) gives -2^-23; WMMA results differ from
+# the integer dot product by up to ~2^-21 relative; VERIFIED(hw-test)). A lane map error is O(1).
+kernel: std_test_mma
+language: jkl
+code:
+  local mma = jitkc.import("std.mma")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid)
+  local function aval(row, k) return (row * 3 + k) % 7 - 3 end
+  local function bval(col, k) return (col * 5 + k * 2) % 5 - 2 end
+  local slot = 0
+  -- passes when close: the reference slot gets the hardware value, else the exact one (shown on failure)
+  local function put_near(g, w)
+    local close = jitkc.abs(g - w):le(jitkc.max(jitkc.abs(w), 1.0) * (2.0 ^ -18))
+    U:put(slot, g, jitkc.select(close, g, w))
+    slot = slot + 1
+  end
+  local function run(A, by_run)
+    local ln = A:lanes(F.mma == "mfma" and A.kind == "mfma" and (tid % 64) or tid)
+    -- 4x4x4 (16 blocks): block b's rows and columns are 4b + row / col of the value functions
+    local boff = (A.blocks or 1) > 1 and A:block(ln) * 4 or nil
+    local function off(x) if boff then return x + boff end return x end
+    local ea, eb = {}, {}
+    for e = 0, A.k_per_lane - 1 do
+      local r, k = A:a_coord(ln, e)
+      local k2, c = A:b_coord(ln, e)
+      if by_run then k, k2 = A:k_run(ln, e), A:k_run(ln, e) end
+      ea[e + 1] = (aval(off(r), k) + 0):cast(A.ab)
+      eb[e + 1] = (bval(off(c), k2) + 0):cast(A.ab)
+    end
+    local fa = #ea == 1 and ea[1] or jitkc.vec(table.unpack(ea))
+    local fb = #eb == 1 and eb[1] or jitkc.vec(table.unpack(eb))
+    if A.math == "xf32" then fa, fb = A:round(fa), A:round(fb) end
+    local acc = A:mma(A:operand(fa), A:operand(fb), A:zero_acc())
+    for i = 0, A.acc_slots - 1 do
+      local row, col = A:c_coord(ln, i)
+      local s = jitkc.const("i32", 0)
+      for k = 0, A.k - 1 do s = s + aval(off(row), k) * bval(off(col), k) end
+      put_near(A.acc_slots == 1 and acc or acc:extract(i), s:cast("f32"))
+    end
+  end
+  -- 2:4-sparse atom: every lane keeps positions pos of each group of 4 K elements (A is zero elsewhere).
+  local function run_sparse(S, pos)
+    local ln = S:lanes(tid % 64)
+    local ea, eb = {}, {}
+    for e = 0, S.a_per_lane - 1 do
+      local r, k = S:a_coord(ln, e, pos)
+      ea[e + 1] = (aval(r, k) + 0):cast(S.ab)
+    end
+    for e = 0, S.k_per_lane - 1 do
+      local k2, c = S:b_coord(ln, e)
+      eb[e + 1] = (bval(c, k2) + 0):cast(S.ab)
+    end
+    local acc = S:mma(jitkc.vec(table.unpack(ea)), jitkc.vec(table.unpack(eb)), S:zero_acc(), S:index(pos))
+    for i = 0, S.acc_slots - 1 do
+      local row, col = S:c_coord(ln, i)
+      local s = jitkc.const("i32", 0)
+      for k = 0, S.k - 1 do
+        local g, t = (k % 8) // 4, k % 4
+        if pos[2 * g + 1] == t or pos[2 * g + 2] == t then s = s + aval(row, k) * bval(col, k) end
+      end
+      put_near(acc:extract(i), s:cast("f32"))
+    end
+  end
+  if F.mma ~= "dot" then
+    run(mma.atom{ab = "f16"})
+    run(mma.atom{ab = "bf16"})
+  end
+  if F.mma == "wmma_gfx1250" then
+    run(mma.atom{ab = "f32"})
+    for _, ab in ipairs({"f16", "bf16", "f32"}) do run(mma.atom{ab = ab}, true) end
+  end
+  if F.mma == "mfma" then
+    -- every atom the target has (std.mfma.has); the 32x32x8 defaults ran above
+    local mfma = jitkc.import("std.mfma")
+    for _, sh in ipairs({"16x16x16", "32x32x2", "16x16x4", "32x32x4", "16x16x8", "4x4x4", "32x32x16", "16x16x32"}) do
+      for _, ab in ipairs({"f16", "bf16", "f32", "xf32"}) do
+        local mods = (ab == "bf16" and sh == "16x16x32") and "const" or nil
+        if mfma.has(ab, sh) then run(mfma.atom{ab = ab, shape = sh, mods = mods}) end
+      end
+    end
+    if mfma.has_sparse() then
+      for _, ab in ipairs({"f16", "bf16"}) do
+        for _, pos in ipairs({{0, 1, 2, 3}, {0, 2, 1, 3}, {1, 3, 0, 1}}) do
+          run_sparse(mfma.sparse_atom{ab = ab}, pos)
+        end
+      end
+    end
+  end
+  -- The VALU dot atom on every target: lane computes C(lane % 16, lane / 16) over K = 8 by k-steps.
+  for _, ab in ipairs({"f16", "f32"}) do
+    local D = mma.atom{ab = ab, family = "dot"}
+    local row, col = tid % 16, tid / 16
+    local acc = D:zero_acc()
+    for k0 = 0, 7, D.k do
+      local ea, eb = {}, {}
+      for e = 0, D.k - 1 do
+        ea[e + 1] = (aval(row, k0 + e) + 0):cast(ab)
+        eb[e + 1] = (bval(col, k0 + e) + 0):cast(ab)
+      end
+      local fa = D.k == 1 and ea[1] or jitkc.vec(table.unpack(ea))
+      local fb = D.k == 1 and eb[1] or jitkc.vec(table.unpack(eb))
+      acc = D:mma(fa, fb, acc)
+    end
+    local s = jitkc.const("i32", 0)
+    for k = 0, 7 do s = s + aval(row, k) * bval(col, k) end
+    put_near(acc, s:cast("f32"))
+  end

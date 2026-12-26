@@ -1,0 +1,8 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Negative test: an object that is not a std.mma atom. Expected: "atom lacks contract field"
+kernel: neg_mma_contract
+language: jkl
+code:
+  jitkc.import("std.mma").check({kind = "wmma_gfx11", wave = 32}, "neg")

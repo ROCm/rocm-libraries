@@ -1,0 +1,101 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "kernarg_loop",
+  "kernel": "kernarg_loop.jitkc",
+  "doc": "Test kernel: a loop of LDS reads whose output pointer is a kernel argument first used inside the loop, in a kernel whose arguments take more dwords than the entry block fetches. The argument's scalar load must complete before the loop, so each trip counts its LDS reads down instead of draining them.",
+  "params": [
+    {
+      "name": "out",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "writeonly": true,
+      "doc": "one row of 64 sums per trip"
+    },
+    {
+      "name": "n",
+      "type": "i32",
+      "facts": [
+        "n >= 1"
+      ],
+      "doc": "loop trips"
+    },
+    {
+      "name": "pad0",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad1",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad2",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad3",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad4",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad5",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad6",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad7",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad8",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad9",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad10",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad11",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad12",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    },
+    {
+      "name": "pad13",
+      "type": "ptr<f32,global>",
+      "doc": "unused: pads the arguments past the entry fetch's cap"
+    }
+  ],
+  "launch": {
+    "workgroup": [
+      "64"
+    ],
+    "grid": [
+      "1"
+    ]
+  }
+}

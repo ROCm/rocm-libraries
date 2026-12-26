@@ -1,0 +1,188 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Device loop exits (jitkc.while_, jitkc.break_, jitkc.continue_): knob `case` picks one construct per compile.
+# tests/ctl/check_ctl.py checks the BIR / LLVM IR / ISA of each, and the diagnostics of the bad_* cases.
+kernel: ctl
+language: jkl
+code:
+  local t = jitkc.thread_id(0)
+  local c = knob.case
+  local function I32(v) return jitkc.const("i32", v) end
+  if c == "while_uniform" then
+    -- the trip count and both exits depend only on params: scalar branches
+    local k, acc = jitkc.while_({I32(0), I32(0)}, function(k, acc) return k:lt(m) end, function(k, acc)
+      jitkc.if_((k % 3):eq(0), function() jitkc.continue_(k + 1, acc) end)
+      jitkc.if_(k:eq(n), function() jitkc.break_(k, acc + 1000) end)
+      return k + 1, acc + k * iin[t]
+    end)
+    out[t] = acc + k
+  elseif c == "while_divergent" then
+    -- each lane runs its own trip count (Collatz steps): exec-masked loop
+    local v, steps = jitkc.while_({iin[t], I32(0)}, function(v, s) return jitkc.and_(v:ne(1), s:lt(m)) end,
+      function(v, s) return jitkc.select((v % 2):eq(0), v // 2, v * 3 + 1), s + 1 end)
+    out[t] = steps + v
+  elseif c == "while_plain" then
+    -- no carried values: state in a var
+    local v = jitkc.var("i32", iin[t])
+    jitkc.while_(function() return v:get():gt(1) end, function()
+      jitkc.if_(v:get():eq(17), function() jitkc.break_() end)
+      v:set(v:get() // 2)
+    end)
+    out[t] = v:get()
+  elseif c == "while_zero" then
+    -- a condition that is false at once: the results are the inits
+    local a = jitkc.while_({iin[t]}, function(a) return false end, function(a) return a + 1 end)
+    out[t] = a
+  elseif c == "for_break" then
+    local s = jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      jitkc.if_(iin[j]:gt(n), function() jitkc.break_(s * 2) end)
+      return s + iin[j]
+    end)
+    out[t] = s
+  elseif c == "for_continue" then
+    local s, cnt = jitkc.for_(0, m, 1, {jitkc.const("f32", 0), I32(0)}, function(j, s, cnt)
+      local v = x[t + j]
+      jitkc.if_(v:lt(0.0), function() jitkc.continue_(s, cnt) end)
+      return s + v, cnt + 1
+    end)
+    x[t] = s
+    out[t] = cnt
+  elseif c == "nested" then
+    -- break from the inner loop only; continue in the outer one
+    local acc = jitkc.for_(0, m, 1, {I32(0)}, function(r, acc)
+      jitkc.if_((r % 2):eq(1), function() jitkc.continue_(acc + 1) end)
+      local j = jitkc.while_({I32(0)}, function(j) return j:lt(n) end, function(j)
+        jitkc.if_((iin[t + r + j] % 5):eq(0), function() jitkc.break_(j) end)
+        return j + 1
+      end)
+      return acc + j
+    end)
+    out[t] = acc
+  elseif c == "if_exit" then
+    -- an if with results whose then body breaks: the else body gives the result
+    local s = jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      local v = jitkc.if_(iin[j]:gt(n), function() jitkc.break_(s) end, function() return iin[j] end)
+      return s + v
+    end)
+    out[t] = s
+  elseif c == "persistent" then
+    -- each lane takes work items from a global counter until none are left
+    jitkc.while_({jitkc.atomic("add", ctr:at(0), 1)}, function(w) return w:lt(n) end, function(w)
+      out[w] = w * 3 + 1
+      return jitkc.atomic("add", ctr:at(0), 1)
+    end)
+  elseif c == "search" then
+    local _, found = jitkc.while_({I32(0), I32(-1)}, function(j, f) return j:lt(m) end, function(j, f)
+      jitkc.if_(iin[t * 16 + j]:eq(n), function() jitkc.break_(j, j) end)
+      return j + 1, f
+    end)
+    out[t] = found
+  elseif c == "func_loop" then
+    -- a device function with a loop of its own may break out of it
+    local first = jitkc.func{name = "first_ge", params = {"ptr<i32,global>", "i32", "i32"}, results = {"i32"},
+      body = function(p, cnt, thr)
+        return jitkc.for_(0, cnt, 1, {I32(-1)}, function(j, r)
+          jitkc.if_(p[j]:ge(thr), function() jitkc.break_(j) end)
+          return r
+        end)
+      end}
+    out[t] = first(iin, m, n)
+  elseif c == "order_default" or c == "order_program" then
+    jitkc.block_order(c == "order_program" and "program" or "default")
+    local s = jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      jitkc.if_(iin[j]:eq(3), function() jitkc.continue_(s) end)
+      jitkc.if_(iin[j]:gt(n), function() jitkc.break_(s) end)
+      return s + iin[j]
+    end)
+    local w = jitkc.while_({s}, function(w) return w:gt(n) end, function(w)
+      jitkc.if_(w:eq(7), function() jitkc.break_(w) end)
+      return w // 2
+    end)
+    out[t] = w
+  elseif c == "barrier_uniform" then
+    -- persistent workgroup loop: lane 0 takes a tile, the tile index is broadcast through LDS and made
+    -- wave-uniform with jitkc.uniform, so the loop condition is a scalar branch and the barriers in the body
+    -- are reached by every wave the same number of times
+    local slot = jitkc.lds("i32", 1)
+    local function grab()
+      jitkc.if_(t:eq(0), function() slot[0] = jitkc.atomic("add", ctr:at(0), 1) end)
+      jitkc.barrier("lds")
+      local tile = jitkc.uniform(slot[0])
+      jitkc.barrier("lds")
+      return tile
+    end
+    jitkc.while_({grab()}, function(tile) return tile:lt(m) end, function(tile)
+      out[tile * 256 + t] = tile
+      return grab()
+    end)
+  elseif c == "bad_break_outside" then
+    jitkc.break_()
+  elseif c == "bad_continue_outside" then
+    jitkc.if_(t:eq(0), function() jitkc.continue_() end)
+  elseif c == "bad_break_func" then
+    jitkc.for_(0, m, 1, function(j)
+      local f = jitkc.func{name = "g", params = {"i32"}, results = {"i32"}, body = function(a)
+        jitkc.if_(a:eq(0), function() jitkc.break_() end)
+        return a
+      end}
+      out[j] = f(j)
+    end)
+  elseif c == "bad_break_repeat" then
+    jitkc.for_(0, m, 1, function(j)
+      jitkc.repeat_until(function()
+        jitkc.if_(t:eq(j), function() jitkc.break_() end)
+        return true
+      end)
+    end)
+  elseif c == "bad_break_cond" then
+    jitkc.while_(function()
+      jitkc.if_(t:eq(0), function() jitkc.break_() end)
+      return t:lt(m)
+    end, function() end)
+  elseif c == "bad_break_count" then
+    local s = jitkc.for_(0, m, 1, {I32(0), I32(1)}, function(j, a, b)
+      jitkc.if_(t:eq(j), function() jitkc.break_(a) end)
+      return a, b
+    end)
+  elseif c == "bad_continue_type" then
+    jitkc.while_({I32(0)}, function(k) return k:lt(m) end, function(k)
+      jitkc.if_(t:eq(k), function() jitkc.continue_(jitkc.const("f32", 1)) end)
+      return k + 1
+    end)
+  elseif c == "bad_while_count" then
+    jitkc.while_({I32(0), I32(1)}, function(a, b) return a:lt(m) end, function(a, b) return a + 1 end)
+  elseif c == "bad_while_type" then
+    jitkc.while_({I32(0)}, function(a) return a:lt(m) end, function(a) return a:cast("f32") end)
+  elseif c == "bad_cond_type" then
+    jitkc.while_({I32(0)}, function(a) return a end, function(a) return a + 1 end)
+  elseif c == "bad_cond_count" then
+    jitkc.while_(function() return t:lt(m), t end, function() end)
+  elseif c == "bad_after_break" then
+    jitkc.for_(0, m, 1, function(j)
+      jitkc.break_()
+      out[j] = 1
+    end)
+  elseif c == "bad_exit_returns" then
+    jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      jitkc.continue_(s + 1)
+      return s
+    end)
+  elseif c == "bad_if_exit_returns" then
+    jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      local v = jitkc.if_(t:eq(j), function() jitkc.break_(s) return s end, function() return s end)
+      return v
+    end)
+  elseif c == "bad_while_args" then
+    jitkc.while_(t:lt(m), function() end)
+  elseif c == "bad_break_value" then
+    jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      jitkc.if_(t:eq(j), function() jitkc.break_("s") end)
+      return s
+    end)
+  elseif c == "bad_if_exit_number" then
+    jitkc.for_(0, m, 1, {I32(0)}, function(j, s)
+      local v = jitkc.if_(t:eq(j), function() jitkc.break_(s) end, function() return 1 end)
+      return s + v
+    end)
+  end

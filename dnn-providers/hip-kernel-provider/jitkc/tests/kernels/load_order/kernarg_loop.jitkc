@@ -1,0 +1,20 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: kernarg_loop
+language: jkl
+code:
+  -- Eight LDS reads a trip, each consumed in turn: the waits count them down (lgkmcnt(7) .. (0)). `out` is first
+  -- used inside the loop, so the backend loads it in the loop's preheader.
+  local tid = jitkc.thread_id(0)
+  local A = jitkc.lds("f32", 64 * 16)
+  for j = 0, 15 do A[j * 64 + tid] = (tid + j):cast("f32") end
+  jitkc.barrier()
+  jitkc.for_(0, n, 1, function(i)
+    local base = (i % 8) * 64 + tid
+    local v = {}
+    for j = 0, 7 do v[j] = A[base + j * 64] end
+    local s = v[0]
+    for j = 1, 7 do s = s * v[j] + 1.0 end
+    out[i * 64 + tid] = s
+  end, {unroll = 1})

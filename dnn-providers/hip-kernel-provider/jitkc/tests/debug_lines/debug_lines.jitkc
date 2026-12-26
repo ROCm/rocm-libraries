@@ -1,0 +1,29 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Source-line tables: check_debug_lines.py expects the lines marked "line:<tag>" below; it finds them by tag,
+# so the file may move, but each tagged statement must stay on one line.
+kernel: debug_lines
+language: jkl
+code:
+  local c = knob.case
+  local i = jitkc.global_id(0)
+  if c == "plain" then
+    jitkc.if_(i:lt(n), function()
+      local v = x[i] * x[i]                                -- line:plain_mul
+      y[i] = v                                             -- line:plain_store
+    end)
+  elseif c == "std" then
+    local M = jitkc.import("std.math")
+    local reduce = jitkc.import("std.reduce")
+    local t = M.tanh(x[i])                                 -- line:std_tanh
+    local s = reduce.wave(t, function(a, b) return a + b end)  -- line:std_wave
+    y[i] = s                                               -- line:std_store
+  else
+    local f = jitkc.func{name = "cube", params = {"f32"}, results = {"f32"}, inline = c == "func_inline",
+                         body = function(v)
+                           local sq = v * v                -- line:func_sq
+                           return sq * v                   -- line:func_ret
+                         end}
+    y[i] = f(x[i]) + f(y[i])                               -- line:func_call
+  end

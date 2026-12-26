@@ -1,0 +1,44 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Values out of structured control flow, wave-agnostic: two waves.
+#   slot 0-1   an if with two results (one merge phi each), then and else taken by different threads
+#   slot 2     a number result takes the other body's type
+#   slot 3     an if with results nested in a for_ body, feeding its iter_args
+#   slot 4     an if with results whose then body holds another if with results
+#   slot 5-6   an inline asm with two outputs, returned as two jkl values
+kernel: std_test_lang_results
+language: jkl
+code:
+  local WS = target.wave_size
+  local NT = 2 * WS
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, NT, tid)
+  local xv = x[tid] & 1023
+  local small = xv:lt(512)
+  local a, b = jitkc.if_(small, function()
+    return xv * 2, xv + 1
+  end, function()
+    return xv - 7, jitkc.const("i32", 3)
+  end)
+  U:put(0, a, jitkc.select(small, xv * 2, xv - 7))
+  U:put(1, b, jitkc.select(small, xv + 1, 3))
+  local c = jitkc.if_(small, function() return 11 end, function() return xv end)
+  U:put(2, c, jitkc.select(small, 11, xv))
+  -- sum over j < 8 of (j odd ? xv : j), carried through iter_args
+  local s = jitkc.for_(0, 8, 1, {jitkc.const("i32", 0)}, function(j, acc)
+    local t = jitkc.if_((j & 1):eq(1), function() return xv end, function() return j end)
+    return acc + t
+  end)
+  U:put(3, s, xv * 4 + 12)
+  local d = jitkc.if_(small, function()
+    return jitkc.if_(xv:lt(256), function() return xv end, function() return xv + 1000 end)
+  end, function()
+    return xv + 2000
+  end)
+  U:put(4, d, jitkc.select(small, jitkc.select(xv:lt(256), xv, xv + 1000), xv + 2000))
+  -- an asm with two outputs (early-clobber: written before both inputs are read): $0 = $3, $1 = $2
+  local p, q = jitkc.asm("v_mov_b32 $0, $3\n\tv_mov_b32 $1, $2", "=&v,=&v,v,v", {"i32", "i32"}, xv, xv + 5)
+  U:put(5, p, xv + 5)
+  U:put(6, q, xv)
+  jitkc.note("std_test_lang_results", {slots = 7, waves = 2})

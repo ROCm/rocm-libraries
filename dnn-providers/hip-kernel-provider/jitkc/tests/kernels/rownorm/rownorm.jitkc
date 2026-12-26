@@ -1,0 +1,43 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# y[r, :] = x[r, :] * gamma / sqrt(mean(x[r, :]^2) + eps)
+# One workgroup per row; f32 accumulation; LDS tree reduction; epilogue hook on y (compute f32).
+kernel: rownorm
+language: jkl
+code:
+  local T, B, V = knob.dtype, knob.block, knob.vec
+  local VT  = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T
+  local VF  = V > 1 and ("vec<f32," .. V .. ">") or "f32"
+
+  local row  = jitkc.block_id(0)
+  local tid  = jitkc.thread_id(0)
+  local base = row * cols
+
+  -- Sum of squares, strided over the row in V-wide chunks.
+  local acc = jitkc.var("f32", 0.0)
+  jitkc.for_(tid * V, cols, B * V, function(c)
+    local v = x:load(base + c, VT):cast(VF)
+    if V > 1 then
+      for l = 0, V - 1 do
+        local e = v:extract(l)
+        acc:set(jitkc.fma(e, e, acc:get()))
+      end
+    else
+      acc:set(jitkc.fma(v, v, acc:get()))
+    end
+  end)
+
+  -- Workgroup tree reduction in LDS (unrolled at compile time).
+  local reduce = jitkc.import("std.reduce")
+  local sum = reduce.block(acc:get(), reduce.sum, {threads = B, tid = tid, strategy = "tree"})
+  local inv = jitkc.rsqrt(sum / cols:cast("f32") + eps)
+
+  -- Normalize, scale, fuse, store.
+  jitkc.for_(tid * V, cols, B * V, function(c)
+    local v = x:load(base + c, VT):cast(VF)
+    local g = gamma:load(c, VT):cast(VF)
+    local o = v * (V > 1 and jitkc.splat(inv, V) or inv) * g
+    o = jitkc.epilogue("y", o, {row = row, col = c})
+    y:store(base + c, o:cast(VT))
+  end)

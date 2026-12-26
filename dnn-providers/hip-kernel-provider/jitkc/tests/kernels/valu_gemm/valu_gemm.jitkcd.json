@@ -1,0 +1,38 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "valu_gemm",
+  "std": "1",
+  "kernel": "valu_gemm.jitkc",
+  "doc": "C = A * B^T (A M x K, B N x K, row-major) on the VALU: the test kernel of std.fma_tile. 16 x 16 threads, each tm x tn outputs at rows ty + 16 i and columns tx + 16 j (the conv_gemm fma tile's geometry), one LDS buffer, 4-element LDS reads along the reduction, f32 accumulation. order: tile = std.fma_tile; reduction = each output's 4 products in a row, one scheduling fence a 4-element step (the order std.fma_tile replaces; the same bits, kept to compare code objects and times).",
+  "params": [
+    {"name": "a", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "M x K row-major"},
+    {"name": "b", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "N x K row-major (B transposed)",
+     "tensor": {"dims": ["K", "N"], "strides": ["1", "K"]}},
+    {"name": "c", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "doc": "M x N row-major"},
+    {"name": "M", "type": "i32", "facts": ["M >= 1"]},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic"},
+    {"name": "tm", "type": "int", "values": [4, 8], "default": 8, "doc": "output rows a thread"},
+    {"name": "tn", "type": "int", "values": [4, 8], "default": 8, "doc": "output columns a thread"},
+    {"name": "bk", "type": "int", "values": [8, 16], "default": 16},
+    {"name": "order", "type": "enum", "values": ["tile", "reduction"], "default": "tile",
+     "doc": "FMA order: std.fma_tile (tile), or the per-output reduction order it replaces"},
+    {"name": "pack", "type": "enum", "values": ["auto", "none"], "default": "auto",
+     "doc": "std.fma_tile pack: v_pk_fma_f32 column pairs where the target has packed f32 (auto), or scalar FMAs"}
+  ],
+  "constraints": [
+    "(tm * bk) % 64 == 0", "(tn * bk) % 64 == 0"
+  ],
+  "applicability": [
+    "M % (16 * tm) == 0", "N % (16 * tn) == 0", "K % bk == 0",
+    "M * K < 2147483647", "N * K < 2147483647", "M * N < 2147483647"
+  ],
+  "launch": {
+    "workgroup": [256],
+    "grid": ["(N / (16 * tn)) * (M / (16 * tm))"]
+  },
+  "op": {"name": "gemm"}
+}

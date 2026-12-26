@@ -1,0 +1,87 @@
+{
+ "schema": "jitkc.op/v0",
+ "name": "bf16x3_split",
+ "doc": "Three-bf16 split of an f32 operand pair along a channel axis (the TF32-class product a . b ~ a hi b hi + a hi b lo + a lo b hi as one bf16 product over 3x the channels): a [Oa, Ga, Ca, Ia] -> a_split [Oa, Ga, 3, Ca, Ia], b likewise; block p takes, by bits 2p+1..2p of the operand's pattern, the high part (0: bf16 round to nearest even, NaN kept), the low part (1: bf16 of x - hi, 0 where that is NaN) or the high part with infinities zeroed (2).",
+ "scalars": {
+  "Oa": "int",
+  "Ga": "int",
+  "Ca": "int",
+  "Ia": "int",
+  "pattern_a": "int",
+  "Ob": "int",
+  "Gb": "int",
+  "Cb": "int",
+  "Ib": "int",
+  "pattern_b": "int"
+ },
+ "tensors": {
+  "a": {
+   "dims": [
+    "Oa",
+    "Ga",
+    "Ca",
+    "Ia"
+   ],
+   "io": "in"
+  },
+  "a_split": {
+   "dims": [
+    "Oa",
+    "Ga",
+    "3",
+    "Ca",
+    "Ia"
+   ],
+   "io": "out",
+   "class": "elementwise"
+  },
+  "b": {
+   "dims": [
+    "Ob",
+    "Gb",
+    "Cb",
+    "Ib"
+   ],
+   "io": "in"
+  },
+  "b_split": {
+   "dims": [
+    "Ob",
+    "Gb",
+    "3",
+    "Cb",
+    "Ib"
+   ],
+   "io": "out",
+   "class": "elementwise"
+  }
+ },
+ "smoke": [
+  {
+   "Oa": 4,
+   "Ga": 2,
+   "Ca": 24,
+   "Ia": 9,
+   "pattern_a": 24,
+   "Ob": 8,
+   "Gb": 1,
+   "Cb": 16,
+   "Ib": 8,
+   "pattern_b": 36
+  },
+  {
+   "Oa": 3,
+   "Ga": 3,
+   "Ca": 3,
+   "Ia": 5,
+   "pattern_a": 24,
+   "Ob": 5,
+   "Gb": 1,
+   "Cb": 7,
+   "Ib": 1,
+   "pattern_b": 36
+  }
+ ],
+ "reference": "refs.bf16x3_split",
+ "torch_reference": "refs.bf16x3_split_torch"
+}

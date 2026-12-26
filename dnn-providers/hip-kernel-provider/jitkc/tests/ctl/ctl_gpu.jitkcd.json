@@ -1,0 +1,25 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "ctl_gpu",
+  "kernel": "ctl_gpu.jitkc",
+  "params": [
+    {"name": "iin", "type": "ptr<i32,global>", "doc": "n inputs (1..101)"},
+    {"name": "x", "type": "ptr<f32,global>", "doc": "n inputs, some negative"},
+    {"name": "out", "type": "ptr<i32,global>", "doc": "results (i32)"},
+    {"name": "out2", "type": "ptr<i32,global>", "doc": "second results (i32), zeroed by the host"},
+    {"name": "outf", "type": "ptr<f32,global>", "doc": "results (f32)"},
+    {"name": "ctr", "type": "ptr<i32,global>", "doc": "work counters, zeroed by the host"},
+    {"name": "n", "type": "i32", "doc": "elements / work items"},
+    {"name": "m", "type": "i32", "doc": "trip bound"},
+    {"name": "kb", "type": "i32", "doc": "break point / key / threshold"},
+    {"name": "z", "type": "i32", "doc": "zero"},
+    {"name": "nwg", "type": "i32", "doc": "workgroups"}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "collatz",
+     "values": ["collatz", "uniform", "zero_trip", "nested", "continue_for", "persistent", "persistent_wg", "search",
+                "if_exit", "func_loop"]},
+    {"name": "order", "type": "enum", "role": "semantic", "default": "default", "values": ["default", "program"]}
+  ],
+  "launch": {"workgroup": [256], "grid": ["nwg"]}
+}

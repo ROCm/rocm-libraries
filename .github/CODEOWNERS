@@ -57,6 +57,7 @@
 /dnn-providers/hip-kernel-provider/rocke/platform/  @ROCm/rocke-platform
 /dnn-providers/hip-kernel-provider/rocke/style/     @ROCm/rocke-platform
 /dnn-providers/hip-kernel-provider/rocke/library/   @ROCm/rocke-lib
+/dnn-providers/hip-kernel-provider/jitkc/           @ROCm/hip-kernel-provider-reviewers
 /projects/composablekernel/                         @ROCm/ck-reviewers
 /projects/composablekernel/**/*conv_*               @ROCm/ck-convolution @ROCm/ck-reviewers
 /projects/composablekernel/**/*conv_*/**            @ROCm/ck-convolution @ROCm/ck-reviewers

@@ -1,0 +1,6 @@
+{"schema":"jitkc.descriptor/v0","name":"stream_probe","kernel":"stream_probe.jitkc",
+ "params":[{"name":"x","type":"ptr<f32,global>","noalias":true,"readonly":true,"align":16},
+           {"name":"y","type":"ptr<f32,global>","noalias":true,"writeonly":true,"align":16},
+           {"name":"n4","type":"i32","doc":"number of 16-byte chunks"}],
+ "knobs":[{"name":"block","type":"int","values":[256],"default":256}],
+ "launch":{"workgroup":["block"],"grid":["ceil_div(n4, block)"]}}
