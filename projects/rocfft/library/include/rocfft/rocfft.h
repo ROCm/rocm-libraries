@@ -403,7 +403,9 @@ ROCFFT_EXPORT rocfft_status rocfft_plan_description_set_comm(rocfft_plan_descrip
  *
  *  Symbol names must only contain alphabetic characters (A-Z, a-z),
  *  underscores, and digits (0-9).  Additionally, they may not begin
- *  with digits.
+ *  with digits.  Symbol names are limited to 1024 bytes, not
+ *  including the terminating null character.  This function returns
+ *  ::rocfft_status_invalid_arg_value for longer names.
  *
  *  ::rocfft_execution_info_set_load_callback_data can optionally be
  *  used to set the `cbdata` value received by the callback function.
@@ -455,7 +457,9 @@ ROCFFT_EXPORT rocfft_status
  *
  *  Symbol names must only contain alphabetic characters (A-Z, a-z),
  *  underscores, and digits (0-9).  Additionally, they may not begin
- *  with digits.
+ *  with digits.  Symbol names are limited to 1024 bytes, not
+ *  including the terminating null character.  This function returns
+ *  ::rocfft_status_invalid_arg_value for longer names.
  *
  *  ::rocfft_execution_info_set_store_callback_data can optionally be
  *  used to set the `cbdata` value received by the callback function.
