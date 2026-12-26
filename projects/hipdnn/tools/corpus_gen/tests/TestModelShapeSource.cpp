@@ -285,9 +285,9 @@ TEST_P(TestShippedModelShapeDefaults,
     const auto metadata = test::shippedOperation(GetParam());
     ModelShapeReport report;
 
-    // kHeader has no layout, scale, window, value_head_dim or sink_dtype column: a file mined
-    // before they were declared. The backward declares no generate_stats, and its file predates
-    // the form too.
+    // kHeader has no layout, scale, window, value_head_dim, sink_dtype or (the forward only)
+    // bias_dtype or bias_shape column: a file mined before they were declared. The backward
+    // declares no generate_stats, and its file predates the form too.
     const auto text
         = forward ? kHeader + std::string(kRow) : csvWithout({"q.form", "q.generate_stats"});
     const auto entries = readModelShapes(metadata, tree.write("m.csv", text), report);
@@ -300,10 +300,20 @@ TEST_P(TestShippedModelShapeDefaults,
     EXPECT_EQ(entries.front().point.at("window"), ParameterValue{std::string("none")});
     EXPECT_EQ(entries.front().point.at("value_head_dim"), ParameterValue{std::string("same")});
     EXPECT_EQ(entries.front().point.at("sink_dtype"), ParameterValue{std::string("fp32")});
+    if(forward)
+    {
+        EXPECT_EQ(entries.front().point.at("bias_dtype"), ParameterValue{std::string("same")});
+        EXPECT_EQ(entries.front().point.at("bias_shape"), ParameterValue{std::string("plane")});
+    }
     // The manifest can say which columns were filled in, and for how many rows.
     std::map<std::string, int64_t> defaulted{
         {"layout", 1}, {"scale", 1}, {"sink_dtype", 1}, {"value_head_dim", 1}, {"window", 1}};
-    if(!forward)
+    if(forward)
+    {
+        defaulted["bias_dtype"] = 1;
+        defaulted["bias_shape"] = 1;
+    }
+    else
     {
         defaulted["form"] = 1;
     }

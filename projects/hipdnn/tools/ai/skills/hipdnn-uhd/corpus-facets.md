@@ -58,13 +58,20 @@ parameter repeated widens it. Examples:
   and on `sdpa_bwd` `dbias` (a learned per-head bias and its gradient) and `dsink` (the sink
   and its gradient; `sink` there is a frozen sink, bound without one)), `layout` (the strides:
   `bshd`, `bhsd`, `kv_bhsd`, `sbhd`, and `qkv_packed`, Q, K and
-  V as views of one fused projection), `scale` (`inv_sqrt_d`, `unit`, `jitter`), `window`
-  (`none`, `local_128`, `local_1024`, `local_4096`), `value_head_dim` (`same`, or `mla`: V
+  V as views of one fused projection, and on `sdpa_fwd` `batch_slice`, Q, K, V and O each every
+  other batch of a buffer of twice the batch count, so the batch stride is twice one batch's),
+  `scale` (`inv_sqrt_d`, `unit`, `jitter`), `window`
+  (`none`, `local_128`, `local_1024`, `local_4096`, and on `sdpa_fwd` `local_512` and
+  `local_2048`), `value_head_dim` (`same`, or `mla`: V
   and O 64 narrower than Q and K, at DeepSeek's 192/128 and the absorbed decode's 576/512, in
   both directions, anchored by the `deepseek_v3` and `mla_absorbed_decode` archetypes) and
   `sink_dtype` (the sink's and dSink's type under `sink` and `dsink`: `fp32`, cuDNN's FLOAT
   sink, or `fp16`/`bf16` equal to Q's, the model-dtype sink HF and vLLM keep; FlyDSL's split
-  backward, the one engine that writes dSink, serves only the latter). An
+  backward, the one engine that writes dSink, serves only the latter) and, on `sdpa_fwd`
+  under the `bias` form, `bias_dtype` (`same` follows the query dtype, `fp32`: the dense
+  attention engines read an fp32 bias only) and `bias_shape` (`plane` `[1, 1, seqlen_q,
+  seqlen_k]`, `full` `[batch, heads, ...]`, `per_batch`, `per_head` and `key_row`, one row
+  broadcast over the queries). An
   engine that serves only plain
   BSHD keeps `--keep q.form=plain --keep q.layout=bshd --keep q.value_head_dim=same`; otherwise
   leave them free, since a set with one form, layout or scale teaches a model nothing about the
@@ -75,7 +82,11 @@ parameter repeated widens it. Examples:
   takes `bshd` only (a block is a run of tokens of vLLM's token-major cache), `alibi` takes a
   causal mask anchored top-left only (the only ALiBi the references define, SEM-021), a
   `sink_dtype` other than `fp32` takes a sink form and a `dtype` equal to it (every other form
-  binds no sink, so it is held at `fp32` and listed once), `qkv_packed`
+  binds no sink, so it is held at `fp32` and listed once), `bias_dtype` and `bias_shape` take
+  the bias form (every other form is held at `same` and `plane`), a bias axis of extent 1
+  aliases another shape, so `per_batch` needs a batch above 1, `per_head` more than one query
+  head, `full` both, and `key_row` more than one query (otherwise it is `plane`), `batch_slice`
+  needs a batch above 1 (with one batch it is `bshd`) and is never ragged, `qkv_packed`
   needs `seqlen_q == seqlen_k` (one projection is self-attention) and so `alignment=top_left`
   (on a square mask the two anchors are one graph, and the bottom-right one is declared only
   with more keys than queries), `sbhd` needs a batch and a sequence above 1 (otherwise it
@@ -84,7 +95,7 @@ parameter repeated widens it. Examples:
   whatever the form. More queries than keys (cross attention) is declared causal or not, its
   diagonal anchored top-left, and the `cross_attention` archetype anchors both masks. Every
   other pairing, dropout, sink, bias, dbias, dsink, paged and padded included with any window
-  and every layout they admit, is
+  (`sdpa_fwd`'s `local_512` and `local_2048` too) and every layout they admit, is
   declared: whether an engine serves it is the engine oracle's decision, not the declaration's.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
   (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP). Two
@@ -111,14 +122,18 @@ declared constraints tie an unweighted parameter's values to others' (a value th
 values of another parameter admit), equal shares would leave some combination with almost no
 rows; that parameter is kept as the first pass left it, the run says so on stderr (`the
 declared constraints tie the values of ...`), and every combination keeps its place in the
-cut. The one kept is the parameter the constraints confine most whose release lets the others
-reach equal shares: on SDPA `sink_dtype`, whose `fp16` and `bf16` only the sink forms hold, so
-every SDPA run prints that line for it and the forms stay even. A declaration that weights
+cut. The ones kept are the parameters the constraints confine most whose release lets the
+others reach equal shares, never the `form` axis, the stratum the cut keeps even: on SDPA
+`sink_dtype`, whose `fp16` and `bf16` only the sink forms hold, and on `sdpa_fwd` `bias_dtype`
+and `bias_shape`, which only the bias form reads (equal shares of them would give that one form
+half of every cut), so every SDPA run prints that line for them and the forms stay even. A
+declaration that weights
 nothing is cut in proportion to what its first pass holds. The SDPA files weight `layout`,
 `scale`, `window` and `value_head_dim`, and `sdpa_fwd` also `dtype`, keeping the common
 configuration (BSHD, `1/sqrt(head_dim)`, no window, V as wide as Q) at about half of each facet
 of the sweep (three quarters of `value_head_dim`) from about `--count 300` up; a shorter cut
-cannot place a share that fine. `dtype` weights fp16, bf16 and fp32 at 8 each, `fp8_e4m3_fnuz`
+cannot place a share that fine. `sdpa_fwd` declares one more layout and two more windows, so
+there BSHD holds two sevenths of the layouts and no window three eighths of the windows. `dtype` weights fp16, bf16 and fp32 at 8 each, `fp8_e4m3_fnuz`
 (the encoding gfx942 hardware and ASM SDPA use) at 2 and the other three fp8 encodings at 1, so
 fp8 is 5 of 29 of the forward's sweep and the three wider types 8 of 29 each, where they had a
 third each before fp8 was declared; `sdpa_bwd` has no fp8 and weights nothing in `dtype`. The weights
@@ -132,12 +147,14 @@ than the declared weights say.
 The SDPA files do not weight `form`, so each form is a stratum of its own and counts toward the
 first pass's budget. That budget is `--per-combination` (default 50) for each
 live combination of the unweighted parameters (`is_causal`, `alignment`, `form`, `sink_dtype`,
-and `dtype` on `sdpa_bwd`, `generate_stats` on `sdpa_fwd`), not of the weighted ones: without
-`--count`, `sdpa_bwd` is about 6,800 problems and `sdpa_fwd` about 4,400 (seed 0, measured with
-the `alibi`, `paged`, `dbias`, `sink` and `dsink` forms and `sink_dtype` declared). `sdpa_fwd`
-was about 8,600 while `dtype` was unweighted and three strata of it; weighted, `dtype` splits
-the budget instead of multiplying it, and `--per-combination 150` restores the larger first
-pass.
+and `dtype` on `sdpa_bwd`, `generate_stats`, `bias_dtype` and `bias_shape` on `sdpa_fwd`), not of
+the weighted ones: without `--count`, `sdpa_bwd` is about 6,800 problems (seed 0, measured with
+the `alibi`, `dbias`, `sink` and `dsink` forms and `sink_dtype` declared). Weighted, `dtype`
+splits the forward's budget instead of multiplying it, but the two bias facets are unweighted
+and do multiply it: the `bias` form is ten strata (`bias_dtype` x `bias_shape`) where every
+other form is one, so the forward has about 146 live combinations and a default first pass of
+about 7,300 problems (50 each), where it had 74 and about 3,700 before them.
+`--per-combination 150` makes the first pass three times as large.
 That is the default corpus cost: an engine-backed default `sdpa_fwd` run issued about
 four times the engine queries of the declaration without the SDPA facets (1.03 million against
 0.26 million, 1,600 s against 470 s, for one RDNA engine at `--count 300`, measured before the
@@ -149,30 +166,31 @@ step 3).
 Without `--count` the forms come out in proportion to the combinations that can hold them
 (seed 0): `sdpa_bwd` 551-668 each of `plain`, `dropout`, `padded` and `bias`, 851 of `dbias`,
 1158-1179 of `sink` and `dsink`, 384 of `ragged`, 326 of `scale_unset`, 293 of `scale_tensor`
-and 131 of `alibi`; `sdpa_fwd` 445-627 each of `plain`, `dropout`, `padded` and `bias`, 971 of
-`sink`, 282 of `scale_unset`, 239 of `scale_tensor`, 238 of `ragged`, 230 of `paged` and 208 of
-`alibi`. The forms with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts
-(`ragged`: two, `paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer
-combinations can hold a problem; the sink forms have more, since a 16-bit graph holds them
-with either `sink_dtype`. With `--count` the cut takes each form evenly, as far as the first
-pass holds it: `sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth
-each (175-214 rows, seeds 1 and 2), and `sdpa_bwd` at about an eleventh each (174-188 rows,
-seeds 1 and 2). At the default 50 the backward's smaller first pass holds 147-148 of
-`scale_tensor` and `alibi` at seed 1 against 172-199 of the other forms. Within the sink forms
-the cut keeps `sink_dtype` as the first pass left it: a third to a half of the 16-bit sink and
-dSink graphs carry the sink in Q's type (seed 1). `--form-floor` tops each form up to its count
-regardless.
+and 131 of `alibi`; `sdpa_fwd` holds about ten times as many `bias` graphs as `plain` ones, its
+ten bias variants being strata of their own, and fewer of `scale_unset`, `scale_tensor`,
+`ragged`, `paged` and `alibi` than of the other forms (the counts measured for it before the bias
+facets no longer hold; the `form` column of a run's manifest has the current ones). The forms
+with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts (`ragged`: two,
+`paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer combinations can
+hold a problem; the sink forms have more, since a 16-bit graph holds them with either
+`sink_dtype`. With `--count` the cut takes each form evenly, as far as the first pass holds it:
+`sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth each (160-219
+rows, seeds 1 and 2), and `sdpa_bwd` at about an eleventh each (174-188 rows, seeds 1 and 2).
+At the default 50 the backward's smaller first pass holds 147-148 of `scale_tensor` and `alibi`
+at seed 1 against 172-199 of the other forms. Within the sink forms the cut keeps `sink_dtype`
+as the first pass left it: a third to a half of the 16-bit sink and dSink graphs carry the sink
+in Q's type (seed 1). `--form-floor` tops each form up to its count regardless.
 
-Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 201600 combinations, 38872 of them
+Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 3628800 combinations, 167408 of them
 able to hold a problem; `sdpa_bwd` 47520, of them 11790), so each explores a sample of the
 combinations that can hold a problem, every declared value present. The sample walks the product
 in a pseudo-random order keyed by `--seed` (a Feistel permutation), not a stride: a stride ties
 digits of the product together and starved whole forms (`scale_unset` held 1 of the 56
 combinations it was due). A seed reproduces its sample and another seed samples other
-combinations (`sdpa_fwd` at `--count 2000`, seeds 1 and 2 shared 10 of their 586-595
-combinations), so a set regenerated under a new seed widens what the sets together cover. A
+combinations (`sdpa_fwd` at `--count 2000`, seeds 1 and 2 held 357 and 310 combinations and
+shared none), so a set regenerated under a new seed widens what the sets together cover. A
 `--keep` on an enum or bool facet narrows the combinations before that bound applies, so the
-sample is of the combinations the keep admits (a keep that leaves 8 of the 201600 explores all
+sample is of the combinations the keep admits (a keep that leaves 8 of the 3628800 explores all
 8). `manifest.json` reports the combinations under
 `reports.categorical_combinations.<operation>`: `total` is the product the keeps admit,
 `constraint_empty` how many of them the declaration's constraints leave unable to hold a problem
@@ -193,7 +211,10 @@ pack-coverage engine adds its entry there on its branch.
   `--seed` are the set's identity, so changing any of them is a new set and a full
   re-collection. So is the build: the manifest's `tool_version` names the hipDNN version and
   commit corpus_gen was built at, and a build with another sampler or search makes another set
-  at the same flags; `--threads` is not part of it: any thread count makes the same set. The
+  at the same flags (so does a parameter or a value added to the product the seed samples, as
+  `sdpa_fwd`'s `bias_dtype`, `bias_shape`, `batch_slice` layout and `local_512` and
+  `local_2048` windows did: a seed no longer reproduces a set made before them); `--threads` is
+  not part of it: any thread count makes the same set. The
   `--model-shapes` and `--kdp-root` inputs steer the set: their shapes join it and every
   combination's search starts from them, so other inputs make another sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
@@ -309,7 +330,8 @@ pack-coverage engine adds its entry there on its branch.
 - A `--model-shapes` CSV may leave out a column the operation file's `model_shape_defaults`
   lists; every row reads that parameter's default. SDPA defaults `form`, `layout`, `scale`,
   `window`, `value_head_dim` and `sink_dtype` to `plain`, `bshd`, `inv_sqrt_d`, `none`, `same`
-  and `fp32`; the convolutions default `padding`, `conv_mode`, `compute` and `storage` to
+  and `fp32`, and `sdpa_fwd` also `bias_dtype` and `bias_shape` to `same` and `plane`; the
+  convolutions default `padding`, `conv_mode`, `compute` and `storage` to
   `symmetric`, `CROSS_CORRELATION`, `float` and `packed`, and not `layout`, so a convolution
   file needs its `layout` column. `manifest.json`'s `reports.model_shapes[].defaulted` maps each
   such parameter to the number of rows that took its default. Any other missing column,

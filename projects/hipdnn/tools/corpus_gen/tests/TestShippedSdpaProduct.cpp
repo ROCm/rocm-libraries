@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_corpus_gen/PoolAssembly.hpp>
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/RegimeFocus.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
@@ -51,7 +52,7 @@ class TestShippedSdpaCorpus : public ::testing::TestWithParam<std::string>
 {
 };
 
-using test::expectEveryValueAtHalfItsDueShare;
+using test::expectEveryValueNearItsDueShare;
 using test::focusedSearchRequest;
 using test::SDPA_BWD_COMBINATIONS;
 using test::SDPA_FWD_COMBINATIONS;
@@ -74,8 +75,9 @@ TEST(TestShippedSdpaProduct, EveryShippedSdpaCombinationIsExploredAndNoDeclaredV
         const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
         EXPECT_EQ(all.size(), total) << operation;
         // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
-        // 2 x layout 5 x scale 3 x window 4 x sink_dtype 3, then the forward's 10 forms and
-        // generate_stats 2, the backward's 11 forms.
+        // 2 x layout (the forward's 6, the backward's 5) x scale 3 x window (the forward's 6, the
+        // backward's 4) x sink_dtype 3, then the forward's 10 forms, generate_stats 2, bias_dtype
+        // 2 and bias_shape 5, the backward's 11 forms.
         EXPECT_EQ(total, operation == "sdpa_fwd" ? SDPA_FWD_COMBINATIONS : SDPA_BWD_COMBINATIONS)
             << operation;
 
@@ -103,8 +105,11 @@ TEST(TestShippedSdpaProduct, EveryShippedSdpaCombinationIsExploredAndNoDeclaredV
                            + std::get<std::string>(combination.at("scale")) + "/"
                            + std::get<std::string>(combination.at("window")));
         }
-        EXPECT_EQ(triples.size(), 60U) << operation;
-        // Every form holds at least half its share of the combinations that can hold a problem.
+        // layout (the forward's 6, with batch_slice; the backward's 5) x scale 3 x window (the
+        // forward's 6, with local_512 and local_2048; the backward's 4).
+        EXPECT_EQ(triples.size(), operation == "sdpa_fwd" ? 108U : 60U) << operation;
+        // Every form holds its share of the combinations that can hold a problem, less at most
+        // four standard deviations.
         // A stride through the product ties some digits together: sdpa_fwd's 23040 at a stride
         // of 14239 held 1 scale_unset combination where 56 were due, scale_unset's one scale
         // being a value of the digit the stride had tied to its own.
@@ -113,7 +118,7 @@ TEST(TestShippedSdpaProduct, EveryShippedSdpaCombinationIsExploredAndNoDeclaredV
             all.begin(), all.end(), std::back_inserter(live), [&](const ProblemPoint& combination) {
                 return !detail::excludedByCategoricals(metadata, combination);
             });
-        expectEveryValueAtHalfItsDueShare(live, sampled, "form", operation);
+        expectEveryValueNearItsDueShare(live, sampled, "form", operation);
         for(const auto& parameter : metadata.parameters)
         {
             for(const auto& value : parameter.enumerable())
@@ -159,7 +164,7 @@ TEST(TestShippedSdpaProduct, TheSampledCombinationsAreTheSeedsOwn)
             {
                 described.insert(detail::describe(combination));
             }
-            expectEveryValueAtHalfItsDueShare(
+            expectEveryValueNearItsDueShare(
                 liveCombinations, sampled, "form", operation + " seed " + std::to_string(seed));
             return described;
         };
@@ -227,18 +232,73 @@ TEST(TestShippedSdpaProduct,
         << "the combinations that can hold a problem and the bound left out";
 }
 
+TEST(TestShippedSdpaProduct, TheCutOfTheShippedForwardStaysEvenOverTheFormsBesideTheBiasFacets)
+{
+    // Only the bias form reads bias_dtype and bias_shape, and only the sink form the sink types
+    // other than FLOAT, so equal shares of them are out of reach beside equal forms and the
+    // raking must give some unweighted parameters up. They have to be those facets, never
+    // `form`: weighGroups keeps the form axis, the stratum of the cut, for last, whatever the
+    // rarest value of the facets it leaves out.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto live = [&metadata](const ProblemPoint& combination) {
+        return !detail::excludedByCategoricals(metadata, combination);
+    };
+    for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{2}})
+    {
+        size_t total = 0;
+        const auto sampled = detail::categoricalCombinations(
+            metadata.parameters, ExplorationRequest{}.maxCombinations, seed, total, live);
+        std::vector<PoolEntry> pool;
+        for(const auto& combination : sampled)
+        {
+            PoolEntry entry;
+            entry.point = combination;
+            pool.push_back(std::move(entry));
+        }
+
+        const auto weighing = weighGroups(pool, metadata);
+
+        EXPECT_TRUE(weighing.weighed);
+        // The premise: equal shares are out of reach, so something is given up. An empty list
+        // would make the loop below pass without checking anything.
+        EXPECT_FALSE(weighing.uneven.empty()) << "seed " << seed;
+        for(const auto& name : weighing.uneven)
+        {
+            EXPECT_TRUE(name == "sink_dtype" || name == "bias_dtype" || name == "bias_shape")
+                << name << " seed " << seed;
+        }
+        EXPECT_NE(std::count(weighing.uneven.begin(), weighing.uneven.end(), "bias_dtype")
+                      + std::count(weighing.uneven.begin(), weighing.uneven.end(), "bias_shape"),
+                  0)
+            << "the bias facets are the ones given up, seed " << seed;
+        std::map<std::string, double> form;
+        double all = 0.0;
+        for(const auto& entry : pool)
+        {
+            form[std::get<std::string>(entry.point.at("form"))] += entry.weight;
+            all += entry.weight;
+        }
+        ASSERT_EQ(form.size(), 10U) << "seed " << seed;
+        for(const auto& [name, held] : form)
+        {
+            EXPECT_NEAR(held / all, 1.0 / 10.0, 1e-3) << name << " seed " << seed;
+        }
+    }
+}
+
 TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
 {
     // (alignment bottom_right, non-causal, window none) is empty by the declaration's own
     // constraints, while its windowed twins are not, so sizes taken as a product of weights over
-    // every combination leave window none under its declared 50%. The forms empty more: a scale
+    // every combination leave window none under its declared three eighths. The forms empty more: a scale
     // the form does not state (scale_unset, scale_tensor) other than inv_sqrt_d, a ragged
     // form over a layout that is not token-major (bshd, qkv_packed), ALiBi under anything but a
     // causal top-left mask, a paged cache that is not BSHD, and a sink type other than FLOAT
-    // outside the sink form or unequal to Q's; and a fused QKV projection is square, so its
-    // diagonal is anchored top-left. The raking has to hold all five weighted facets (dtype,
-    // value_head_dim, layout, scale, window) at once over what is left. The form and the sink
-    // type are not weighted.
+    // outside the sink form or unequal to Q's, and a bias type or shape other than the defaults
+    // outside the bias form; and a fused QKV projection is square, so its diagonal is anchored
+    // top-left. The raking has to hold all five weighted facets (dtype, value_head_dim, layout,
+    // scale, window) at once over what is left. The form, the sink type and the bias's dtype and
+    // shape are not weighted.
     const auto metadata = test::shippedOperation("sdpa_fwd");
 
     size_t total = 0;
@@ -269,7 +329,9 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
               || (text("form") == "paged" && text("layout") != "bshd")
               || (text("layout") == "qkv_packed" && text("alignment") == "bottom_right")
               || (text("sink_dtype") != "fp32"
-                  && (text("form") != "sink" || text("sink_dtype") != text("dtype")));
+                  && (text("form") != "sink" || text("sink_dtype") != text("dtype")))
+              || (text("form") != "bias"
+                  && (text("bias_dtype") != "same" || text("bias_shape") != "plane"));
         if(emptyByDeclaration)
         {
             EXPECT_EQ(sizes[i], 0.0) << detail::describe(c);
@@ -287,23 +349,31 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
         dtype[text("dtype")] += sizes[i];
         form[text("form")] += sizes[i];
     }
-    // Per form and sink type, 6720 combinations: 420 are the bottom_right, non-causal, no-window
-    // sixteenth of the product, and qkv_packed at bottom_right, a tenth, adds the 588 of its 672
-    // not already among them. Five forms leave it at that; scale_unset and scale_tensor also lose
-    // the 4480 whose scale is not inv_sqrt_d (672 of them already counted), ragged the 4032 whose
-    // layout is not token-major (252 already in the 420), alibi every combination but the
-    // causal top-left quarter (5040, the 1008 among them), and paged the 5376 that are not BSHD
-    // (the 84 BSHD ones of the 420 stay empty): at the FLOAT sink type
-    // 5 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) + 5040 + (5376 + 84) = 29960, and
-    // the same at each other. The fp16 and bf16 sink types are empty everywhere else too, but
-    // for the sink form's 816 live combinations of that dtype each:
-    // 3 * 29960 + 2 * (67200 - 29960) - 2 * 816 = 162728.
-    EXPECT_EQ(empty, 162728U);
-    EXPECT_NEAR(window["none"] / all, 0.5, 1e-6);
-    EXPECT_NEAR(window["local_128"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["bshd"] / all, 2.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["kv_bhsd"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["qkv_packed"] / all, 1.0 / 6.0, 1e-6);
+    // Per form, sink type and bias variant, 12096 combinations: 504 are the bottom_right,
+    // non-causal, no-window twenty-fourth of the product, and qkv_packed at bottom_right, a
+    // twelfth, adds the 924 of its 1008 not already among them. Five forms leave it at that,
+    // 1428; scale_unset and scale_tensor also lose the 8064 whose scale is not inv_sqrt_d (952
+    // of them already counted), ragged the 8064 whose layout is not token-major (336 already in
+    // the 504), alibi every combination but the causal top-left quarter (9072, the 1428 among
+    // them), and paged the 10080 that are not BSHD (the 84 BSHD ones of the 504 stay empty):
+    // 1428, 8540, 9156, 9072 and 10164 empty, so 10668, 3556, 2940, 3024 and 1932 live. At the
+    // FLOAT sink type and the default bias (same, plane) the nine forms that read no bias facet
+    // hold 4 * 10668 + 2 * 3556 + 2940 + 3024 + 1932 = 57680 combinations that can hold a
+    // problem, and the bias form holds 10 * 10668 = 106680, one for each of its ten variants. The
+    // fp16 and bf16 sink types are empty everywhere else too, but for the sink form's 1524 live
+    // combinations of that dtype each. So 57680 + 106680 + 2 * 1524 = 167408 can hold a problem
+    // and 3628800 - 167408 = 3461392 cannot.
+    EXPECT_EQ(empty, 3461392U);
+    // window: none 3, each of the five windows 1, so none holds three eighths and each window
+    // an eighth.
+    EXPECT_NEAR(window["none"] / all, 3.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_128"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_512"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_2048"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(layout["bshd"] / all, 2.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["kv_bhsd"] / all, 1.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["qkv_packed"] / all, 1.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["batch_slice"] / all, 1.0 / 7.0, 1e-6);
     EXPECT_NEAR(scale["inv_sqrt_d"] / all, 0.5, 1e-6);
     EXPECT_NEAR(valueHeadDim["same"] / all, 0.75, 1e-6);
     // The weights of dtype, 8:8:8:1:1:2:1 over fp16, bf16, fp32 and the four fp8 encodings, hold
@@ -318,14 +388,18 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
     EXPECT_NEAR(dtype["fp8_e5m2_fnuz"] / all, 1.0 / 29.0, 1e-6);
     // The form carries no weight: a form's share is its share of the combinations that can hold
     // a problem, less for the five that the declaration's constraints leave fewer of than the
-    // other five (those hold 5712 of their 20160 combinations each; scale_unset and scale_tensor
-    // 1904, ragged 1932, alibi 1680 and paged 1260) and more for sink (7344: its fp16 and bf16
-    // graphs once more with the sink in Q's type), and no form is left out: paged, the fewest,
-    // holds about 0.038.
+    // other four base forms (those hold 10668 of their 36288 combinations each; scale_unset and
+    // scale_tensor 3556, ragged 2940, alibi 3024 and paged 1932), more for sink (13716: its fp16
+    // and bf16 graphs once more with the sink in Q's type) and most for bias (106680: ten
+    // variants to the others' one, about 0.64 of the raw sizes), and no form is left out: paged,
+    // the fewest, holds about 0.012. The pool assembly evens the forms out afterwards
+    // (PoolAssembly.hpp).
     EXPECT_TRUE(metadata.find("form")->weights.empty());
+    EXPECT_TRUE(metadata.find("bias_dtype")->weights.empty());
+    EXPECT_TRUE(metadata.find("bias_shape")->weights.empty());
     for(const auto& [name, held] : form)
     {
-        EXPECT_GT(held / all, 0.035) << name;
+        EXPECT_GT(held / all, 0.01) << name;
     }
     EXPECT_GT(form["sink"], form["scale_unset"]);
     EXPECT_GT(form["sink"], form["ragged"]);
@@ -395,10 +469,12 @@ class TestShippedValueWeights : public ::testing::TestWithParam<std::string>
 TEST_P(TestShippedValueWeights,
        AFocusedSearchRealisesTheDeclaredValueWeightsAndProbesOnlyTheLanesItNeeds)
 {
-    // layout 2:1:1:1:1, scale 2:1:1, window 3:1:1:1 and value_head_dim 3:1 in both (and, in the
-    // forward only, dtype 8:8:8:1:1:2:1, which the shares below do not test); the form is
-    // unweighted. The regime quota and floor path splits its need over categorical lanes, so a
-    // lane-even split would make every value even (bshd 1/4 here, window none 1/4) however the
+    // layout 2:1:1:1:1 (the forward's 2:1:1:1:1:1, with batch_slice), scale 2:1:1, window 3:1:1:1
+    // (the forward's 3:1:1:1:1:1, with local_512 and local_2048) and value_head_dim 3:1 in both
+    // (and, in the forward only, dtype 8:8:8:1:1:2:1, which the shares below do not test); the
+    // form, sink_dtype, bias_dtype and bias_shape are unweighted. The regime quota and floor path
+    // splits its need over categorical lanes, so a lane-even split would make every value even
+    // (bshd 1/4 here, 1/5 in the forward, window none 1/4 here, 1/6 in the forward) however the
     // main search is weighted.
     const auto metadata = test::shippedOperation(GetParam());
     std::string error;
@@ -446,9 +522,11 @@ TEST_P(TestShippedValueWeights,
               return static_cast<double>(held) / static_cast<double>(counted);
           };
     // A decode regime holds no qkv_packed graph (a fused QKV projection is self-attention, and a
-    // decode step has one query against a long cache), so the layouts left share 2:1:1:1.
-    EXPECT_NEAR(shareOf("layout", "bshd", false), 0.4, 0.05);
-    EXPECT_NEAR(shareOf("layout", "bhsd", false), 0.2, 0.05);
+    // decode step has one query against a long cache), so the layouts left share 2:1:1:1 in the
+    // backward and 2:1:1:1:1 in the forward, which also declares batch_slice.
+    const bool forward = GetParam() == "sdpa_fwd";
+    EXPECT_NEAR(shareOf("layout", "bshd", false), forward ? 1.0 / 3.0 : 0.4, 0.05);
+    EXPECT_NEAR(shareOf("layout", "bhsd", false), forward ? 1.0 / 6.0 : 0.2, 0.05);
     EXPECT_NEAR(shareOf("scale", "inv_sqrt_d", false), 0.5, 0.1);
     const auto stated = shareOf("scale", "inv_sqrt_d", true);
     EXPECT_NEAR(stated, statedInvSqrtD, 0.045);
@@ -456,17 +534,21 @@ TEST_P(TestShippedValueWeights,
         << "the stated scales are nearer an even split than the declared weight";
     // No form is starved. The three that fewer combinations can hold sit below an even share by
     // construction: scale_unset and scale_tensor take inv_sqrt_d only (half the scale weight),
-    // and ragged the token-major layouts only (bshd's 2 of 5 here, with no qkv_packed in a
-    // decode regime). Around that the sampled lanes vary by a fifth, so each form is held to a
-    // quarter of an even share; a stride that aliased a form away left it none.
+    // and ragged the token-major layouts only (bshd's 2 of 5 here, 2 of 6 in the forward, with no
+    // qkv_packed in a decode regime). The forward's bias form also holds ten variants (bias_dtype
+    // x bias_shape) to the others' one and the forms are not evened here, so it takes most of the
+    // rows and the smallest forms (alibi, paged) a fraction of a per cent. Around that the
+    // sampled lanes vary by a fifth, so the backward's forms are held to a quarter of an even
+    // share and the forward's to 0.2% (about 5 of the 2400 rows); a stride that aliased a form
+    // away left it none.
+    const double formFloor
+        = forward ? 0.002 : 0.25 / static_cast<double>(formParameter->values.size());
     for(const auto& form : formParameter->values)
     {
-        EXPECT_GE(shareOf("form", form, false),
-                  0.25 / static_cast<double>(formParameter->values.size()))
-            << form;
+        EXPECT_GE(shareOf("form", form, false), formFloor) << form;
     }
-    EXPECT_NEAR(shareOf("window", "none", false), 0.5, 0.1);
-    EXPECT_NEAR(shareOf("window", "local_128", false), 1.0 / 6.0, 0.08);
+    EXPECT_NEAR(shareOf("window", "none", false), forward ? 3.0 / 8.0 : 0.5, 0.1);
+    EXPECT_NEAR(shareOf("window", "local_128", false), forward ? 1.0 / 8.0 : 1.0 / 6.0, 0.08);
     EXPECT_NEAR(shareOf("value_head_dim", "same", false), 0.75, 0.08);
 
     // A floor of 60 needs at most 60 lanes of the declared lanes; running each of them once would
@@ -544,8 +626,8 @@ TEST_P(TestShippedSdpaCorpus, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAMo
     const auto metadata = test::shippedOperation(GetParam());
 
     // The first pass draws a number of points for each live combination of the unweighted
-    // parameters (is_causal, alignment, form, sink_dtype, and dtype in the backward and
-    // generate_stats in the forward). The forward weights dtype, which splits the budget where an
+    // parameters (is_causal, alignment, form, sink_dtype, and dtype in the backward;
+    // generate_stats, bias_dtype and bias_shape in the forward). The forward weights dtype, which splits the budget where an
     // unweighted one multiplies it, so the default 50 points give it about 4300 rows; the
     // backward's 20 give about 2700. Both hold the shares below over seeds 0 to 20 (measured
     // floors in the comment there) at a fraction of the cost of a larger first pass.
@@ -597,7 +679,13 @@ TEST_P(TestShippedSdpaCorpus, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAMo
     EXPECT_GT(share(wide), SDPA_WIDE_SHARE) << "most rows should be heads of D >= 32";
     EXPECT_GT(share(square), SDPA_SQUARE_SHARE) << "prefill is the dominant case";
     EXPECT_GT(cross, 0U) << "no cross attention";
-    EXPECT_EQ(layouts, (std::set<std::string>{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"}));
+    // Every declared layout; the forward also declares batch_slice, a slice of a larger batch.
+    std::set<std::string> declaredLayouts{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"};
+    if(GetParam() == "sdpa_fwd")
+    {
+        declaredLayouts.insert("batch_slice");
+    }
+    EXPECT_EQ(layouts, declaredLayouts);
 }
 
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,

@@ -161,6 +161,9 @@ TEST(TestKernelCatalogSource, AParameterThePackNeverMentionsComesFromTheDeclared
     EXPECT_EQ(std::get<std::string>(harvest.entries.front().point.at("layout")), "bshd");
     EXPECT_EQ(std::get<std::string>(harvest.entries.front().point.at("scale")), "inv_sqrt_d");
     EXPECT_EQ(std::get<std::string>(harvest.entries.front().point.at("window")), "none");
+    // Nor a bias type or shape, which only the bias form reads.
+    EXPECT_EQ(std::get<std::string>(harvest.entries.front().point.at("bias_dtype")), "same");
+    EXPECT_EQ(std::get<std::string>(harvest.entries.front().point.at("bias_shape")), "plane");
 }
 
 TEST(TestKernelCatalogSource, TwoSpellingsOfOneShapeAreOneProblemToMeasure)
