@@ -212,6 +212,27 @@ namespace TensileLite
             return m_deviceScalarAlpha;
         }
 
+        // Launch cluster shape request for a runtime-ClusterDim solution (SizeMapping::clusterDimRuntime).
+        // {0, 0} (default) lets the solution choose: TENSILE_CLUSTER_DIM, else origami::select_cluster_dim
+        // when hardware is available, else the representative shape.
+        // Like smCountTarget it is a request, not a tuning override: resetInternalArgs() keeps it.
+        // Ignored by solutions with a compile-time ClusterDim.
+        void setClusterDimRequest(uint32_t cs, uint32_t ck)
+        {
+            m_clusterDimRequestX = cs;
+            m_clusterDimRequestY = ck;
+        }
+
+        uint32_t clusterDimRequestX() const
+        {
+            return m_clusterDimRequestX;
+        }
+
+        uint32_t clusterDimRequestY() const
+        {
+            return m_clusterDimRequestY;
+        }
+
         void setSmCountTarget(int smCountTarget)
         {
             m_smCountTarget = smCountTarget;
@@ -260,6 +281,8 @@ namespace TensileLite
         bool             m_fallbackStatus = false; // default value
         int              m_streamKTileSchedulingMode = 0; // SK5 hybrid mode tri-state (OFF default)
         int              m_smCountTarget = 0;
+        uint32_t         m_clusterDimRequestX = 0; // 0: no request
+        uint32_t         m_clusterDimRequestY = 0;
         bool             m_deviceScalarAlpha = false; // correctness request; not reset by tuning
         int              m_uniformSummationOrder = -1; // default value
         void*            m_occupancyProbeAddr    = nullptr;

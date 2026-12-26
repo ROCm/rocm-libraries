@@ -98,7 +98,7 @@ from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
-  INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
+  INDEX_CHARS, IsaVersion, log2, clusterEnabled, clusterRuntime, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
@@ -8073,6 +8073,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       for tc in ("A", "B", "MXSA", "MXSB", "Metadata"):
         if "GL2PrefetchInc%s" % tc in self.sgprs:
           module.add(self.undefineSgpr("GL2PrefetchInc%s" % tc))
+        if "GL2PrefetchSlots%s" % tc in self.sgprs:
+          module.add(self.undefineSgpr("GL2PrefetchSlots%s" % tc))
 
     if not kernel["NoTailLoop"]:
       ########################################
@@ -14544,6 +14546,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       )
       if isStreamKSpatialCluster(kernel):
         policyMetadata += f"  ClusterDim: {list(kernel['ClusterDim'])}\n"
+      if clusterRuntime(kernel):
+        # The launch picks the shape from this set; ClusterDim above is its representative.
+        policyMetadata += f"  ClusterDimRuntime: {kernel['ClusterDimRuntime']}\n"
       policyMetadata += (
         "  InternalSupportParams:\n"
         "    KernArgsVersion: 3\n"

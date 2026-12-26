@@ -354,7 +354,7 @@ def test_cluster_flags_and_workspace_address_the_same_physical_peer():
     kernel = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid",
               "ClusterDim": [4, 2], "BufferStore": True, "MacroTile0": 128, "MacroTile1": 64}
     component = StreamKTwoTileDPFirst()
-    flags = list(component.flagOffset(kernel, "FlagOffset", sgpr("Producer")).flatitems())
+    flags = list(component.flagOffset(None, kernel, "FlagOffset", sgpr("Producer")).flatitems())
     assert [type(i) for i in flags] == [SLShiftLeftB32, SAddU32, SLShiftLeftB32]
     assert [list(i.getParams()) for i in flags] == [
         [sgpr("FlagOffset"), sgpr("Producer"), 3],

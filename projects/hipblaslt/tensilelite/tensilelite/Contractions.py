@@ -1117,6 +1117,9 @@ class SizeMapping:
                    BufferLoad               = bool(d.get('BufferLoad', True)),
                    BufferStore              = bool(d.get('BufferStore', True)),
                    clusterDim               = d['ClusterDim'],
+                   # Runtime ClusterDim: the solution's ClusterDim is the representative of the set
+                   # ClusterDimRuntime names. Without it the host would launch the representative only.
+                   clusterDimRuntime        = int(d.get('ClusterDimRuntime', 0)),
                    CUOccupancy              = d['CUOccupancy'],
                    customMainLoopScheduling = d['UseCustomMainLoopSchedule'],
                    depthU                   = d['DepthU'],
@@ -1193,6 +1196,13 @@ class SizeMapping:
         rv = [1,1,1]
         rv[0] = d['MacroTile0']
         rv[1] = d['MacroTile1']
+        return rv
+
+    def state(self):
+        rv = {key: state(getattr(self, key)) for key in self.StateKeys}
+        # Emitted only when nonzero so compile-time ClusterDim records serialize unchanged.
+        if getattr(self, 'clusterDimRuntime', 0):
+            rv['clusterDimRuntime'] = self.clusterDimRuntime
         return rv
 
     def __init__(self, **kwargs):

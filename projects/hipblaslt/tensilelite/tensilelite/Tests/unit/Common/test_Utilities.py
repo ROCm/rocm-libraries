@@ -167,12 +167,13 @@ class TestClusterEnabled:
             ([2, 1], True),
             ([1, 2], True),
             ([2, 2], True),
+            ([-1, -1], True),  # runtime-CD sentinel; product is 1 like [1, 1]
         ],
-        ids=["unit", "x-only", "y-only", "two-dimensional"],
+        ids=["unit", "x-only", "y-only", "two-dimensional", "runtime-sentinel"],
     )
     def test_nonunit_dimension_enables_cluster(self, cluster_dim, expected):
         # Asymmetric cases prove both dimensions participate; [2, 2]
-        # distinguishes the product from division.
+        # distinguishes the product from division. [-1, -1] is runtime ClusterDim.
         assert clusterEnabled(cluster_dim) is expected
 
 

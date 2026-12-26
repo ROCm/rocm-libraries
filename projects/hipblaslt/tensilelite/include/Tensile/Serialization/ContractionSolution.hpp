@@ -251,6 +251,7 @@ namespace TensileLite
                 iot::mapOptional(io, "enableLDSTrB", s.enableLDSTrB);
                 iot::mapOptional(io, "ExpertSchedulingMode", s.expertSchedulingMode);
                 iot::mapOptional(io, "clusterDim", s.clusterDim);
+                iot::mapOptional(io, "clusterDimRuntime", s.clusterDimRuntime);
                 iot::mapOptional(io, "BufferLoad", s.BufferLoad);
                 iot::mapOptional(io, "BufferStore", s.BufferStore);
                 iot::mapOptional(io, "temporalHintD", s.temporalHintD);

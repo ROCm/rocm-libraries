@@ -135,6 +135,7 @@ def getRequiredParametersMin() -> set:
         'PrefetchGL2',
         'PrefetchGL2Inc64Bit',
         'PrefetchGL2SAddr',
+        'PrefetchGL2PadGuard',
         'PreloadKernArgs',
         'ReuseAcrossPersistent',
         'ScheduleIterAlg',
@@ -206,5 +207,6 @@ def getRequiredParametersMin() -> set:
         'UseSubtileImpl',
         'StoreCachelineAlign',
         'ClusterDim',
+        'ClusterDimRuntime',
         'ClusterAIDMapping',
     })
