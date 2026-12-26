@@ -31,6 +31,8 @@
 #endif
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <limits>
+#include <type_traits>
 
 #include "rocsparse_assert.hpp"
 
@@ -606,6 +608,142 @@ namespace rocsparse
     __device__ __forceinline__ double imag(const rocsparse_double_complex& x)
     {
         return std::imag(x);
+    }
+
+    __device__ __forceinline__ int ilogb(float x)
+    {
+        return std::ilogb(x);
+    }
+    __device__ __forceinline__ int ilogb(double x)
+    {
+        return std::ilogb(x);
+    }
+
+    __device__ __forceinline__ float scalbn(float x, int n)
+    {
+        return std::scalbn(x, n);
+    }
+    __device__ __forceinline__ double scalbn(double x, int n)
+    {
+        return std::scalbn(x, n);
+    }
+    __device__ __forceinline__ rocsparse_float_complex scalbn(rocsparse_float_complex x, int n)
+    {
+        return rocsparse_float_complex(std::scalbn(std::real(x), n), std::scalbn(std::imag(x), n));
+    }
+    __device__ __forceinline__ rocsparse_double_complex scalbn(rocsparse_double_complex x, int n)
+    {
+        return rocsparse_double_complex(std::scalbn(std::real(x), n), std::scalbn(std::imag(x), n));
+    }
+
+    // x * 2^n for a real x that carries a few roundings, such as a component of the quotient of
+    // scaled_div. If the exact value is the largest finite number, or slightly below it, the
+    // rounded x can sit a few ulps above it, and the plain scaling would overflow a finite
+    // result. A result that overflows by no more than that error, 4 epsilon relative, is returned
+    // as the largest finite value instead. A larger one is infinite, as usual.
+    template <typename R>
+    __device__ __forceinline__ R scalbn_saturating(R x, int n)
+    {
+        const R y = rocsparse::scalbn(x, n);
+        if(std::isinf(y) && std::isfinite(x))
+        {
+            // x * 2^(n - 1) is at least 2^(max_exponent - 1) here, the half of the overflow
+            // threshold, and is itself infinite when x * 2^n is far beyond it.
+            constexpr int max_exponent = std::numeric_limits<R>::max_exponent;
+            const R       half         = rocsparse::scalbn(x, n - 1);
+            const R       limit
+                = rocsparse::scalbn(static_cast<R>(1), max_exponent - 1)
+                  * (static_cast<R>(1) + static_cast<R>(4) * std::numeric_limits<R>::epsilon());
+            if(rocsparse::abs(half) <= limit)
+            {
+                return (x < static_cast<R>(0)) ? -std::numeric_limits<R>::max()
+                                               : std::numeric_limits<R>::max();
+            }
+        }
+        return y;
+    }
+
+    // a / b for real and complex T.
+    // A real quotient is a single division. For complex T, operator/ computes 1/|b|^2 and leaves
+    // the floating-point range when |b| is far from 1, and any order of the products and the
+    // scaling by a single factor can overflow on a finite quotient, depending on the direction
+    // of a relative to b.
+    //
+    // A divisor on the real or the imaginary axis divides each component of a by a real number,
+    // which is done componentwise. This keeps a component of a that is tiny next to the other
+    // one, which scaling a by a power of two would flush to zero, and rounds each quotient once.
+    //
+    // For any other b, a and b are each scaled by a power of two, so that their larger
+    // components lie in [1, 2). Scaling by a power of two is exact. In this range |b|^2 lies in
+    // [1, 8) and every product below is smaller than 8, so no intermediate overflows or
+    // underflows. The quotient of the scaled operands is then scaled back by 2^(ea - eb), which
+    // is exact unless the quotient itself leaves the range, and rounds once if it is subnormal.
+    // The scaled quotient carries a few roundings, so one whose exact value is at or just below
+    // the largest finite number is returned as that number, not as infinity
+    // (scalbn_saturating).
+    //
+    // An exact zero a gives zero. A zero b, or an operand with an infinite or NaN component, is
+    // left to operator/, which handles those values by the usual rules.
+    template <typename T>
+    __device__ __forceinline__ T scaled_div(T a, T b)
+    {
+        if constexpr(std::is_same<T, float>() || std::is_same<T, double>())
+        {
+            return a / b;
+        }
+        else
+        {
+            auto ar = rocsparse::real(a);
+            auto ai = rocsparse::imag(a);
+            auto br = rocsparse::real(b);
+            auto bi = rocsparse::imag(b);
+
+            using real_t = decltype(br);
+
+            if(!(std::isfinite(ar) && std::isfinite(ai) && std::isfinite(br) && std::isfinite(bi)))
+            {
+                return a / b;
+            }
+
+            const real_t a_scale = rocsparse::max(rocsparse::abs(ar), rocsparse::abs(ai));
+            const real_t b_scale = rocsparse::max(rocsparse::abs(br), rocsparse::abs(bi));
+            if(b_scale == static_cast<real_t>(0))
+            {
+                return a / b;
+            }
+            if(a_scale == static_cast<real_t>(0))
+            {
+                return T(static_cast<real_t>(0), static_cast<real_t>(0));
+            }
+
+            // b = br: a / b = (ar / br, ai / br).
+            if(bi == static_cast<real_t>(0))
+            {
+                return T(ar / br, ai / br);
+            }
+            // b = i * bi: a / b = (ai / bi, -ar / bi).
+            if(br == static_cast<real_t>(0))
+            {
+                return T(ai / bi, -(ar / bi));
+            }
+
+            const int ea = rocsparse::ilogb(a_scale);
+            const int eb = rocsparse::ilogb(b_scale);
+
+            ar = rocsparse::scalbn(ar, -ea);
+            ai = rocsparse::scalbn(ai, -ea);
+            br = rocsparse::scalbn(br, -eb);
+            bi = rocsparse::scalbn(bi, -eb);
+
+            // a' * conj(b') / |b'|^2 with a' = a / 2^ea and b' = b / 2^eb.
+            const real_t inv_denom = static_cast<real_t>(1) / rocsparse::fma(br, br, bi * bi);
+            const real_t qr        = rocsparse::fma(ar, br, ai * bi) * inv_denom;
+            const real_t qi        = rocsparse::fma(ai, br, -(ar * bi)) * inv_denom;
+
+            // a / b = (a' / b') * 2^(ea - eb).
+            return T(rocsparse::scalbn_saturating(qr, ea - eb),
+                     rocsparse::scalbn_saturating(qi, ea - eb));
+        }
     }
 
     __device__ __forceinline__ bool gt(const float& x, const float& y)
