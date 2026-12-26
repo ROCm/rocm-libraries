@@ -29,6 +29,7 @@
 #include <Tensile/hip/HipHardware.hpp>
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <Tensile/msgpack/MessagePack.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,7 @@
 #include <fstream>
 #include <hip/hip_ext.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <rocblaslt-auxiliary.h>
@@ -293,6 +295,11 @@ hipblasStatus_t hipblasltSoftmaxRun(hipDataType datatype,
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     }
 
+    if(m == 0 || n == 0)
+    {
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
     const auto tileN = getSoftmaxBestKernelTileN(n);
     const auto tileM = getSoftmaxKernelTileM(tileN);
 
@@ -316,27 +323,39 @@ hipblasStatus_t hipblasltSoftmaxRun(hipDataType datatype,
         hipblaslt_ext::SoftmaxProblem(m, n, hipDataType_to_tensile_type(datatype)), *gpu);
     const auto kernelName = sol->name();
     err                   = adapter->initKernel(kernelName);
-    TensileLite::KernelArguments kArgs(false);
-    kArgs.append("input", input);
-    kArgs.append("output", output);
-    kArgs.append("m", m);
-    kArgs.append("n", n);
-    const auto                    numWorkgroups = getSoftmaxNumWorkgroups(m, tileM);
-    TensileLite::KernelInvocation invocation{kernelName,
-                                             sol->getCodeObjectPath(),
-                                             false,
-                                             {1, 1, 1},
-                                             {WORKGROUP_SIZE, 1, 1},
-                                             {numWorkgroups, 1, 1},
-                                             {numWorkgroups * WORKGROUP_SIZE, 1, 1},
-                                             getLdsUsageByte(datatype, tileM, tileN),
-                                             kArgs};
 
-    err = adapter->launchKernel(invocation, stream, nullptr, nullptr);
-
-    if(err)
+    // The kernel computes the byte size of its tensor and each workgroup's byte offset in
+    // 32 bits. Launch less than 4 GiB of rows at a time, starting each launch on a
+    // workgroup boundary with the pointers rebased to its first row.
+    const uint32_t rowBytes = n * elementNumBytes(datatype);
+    const uint32_t maxRows  = std::numeric_limits<uint32_t>::max() / rowBytes / tileM * tileM;
+    for(uint32_t firstRow = 0; firstRow < m;)
     {
-        return HIPBLAS_STATUS_INTERNAL_ERROR;
+        const uint32_t rows   = std::min(maxRows, m - firstRow);
+        const size_t   offset = static_cast<size_t>(firstRow) * rowBytes;
+
+        TensileLite::KernelArguments kArgs(false);
+        kArgs.append("input", static_cast<char*>(input) + offset);
+        kArgs.append("output", static_cast<char*>(output) + offset);
+        kArgs.append("m", rows);
+        kArgs.append("n", n);
+        const auto                    numWorkgroups = getSoftmaxNumWorkgroups(rows, tileM);
+        TensileLite::KernelInvocation invocation{kernelName,
+                                                 sol->getCodeObjectPath(),
+                                                 false,
+                                                 {1, 1, 1},
+                                                 {WORKGROUP_SIZE, 1, 1},
+                                                 {numWorkgroups, 1, 1},
+                                                 {numWorkgroups * WORKGROUP_SIZE, 1, 1},
+                                                 getLdsUsageByte(datatype, tileM, tileN),
+                                                 kArgs};
+
+        if(adapter->launchKernel(invocation, stream, nullptr, nullptr) != hipSuccess)
+        {
+            return HIPBLAS_STATUS_INTERNAL_ERROR;
+        }
+
+        firstRow += rows;
     }
 
     return HIPBLAS_STATUS_SUCCESS;
