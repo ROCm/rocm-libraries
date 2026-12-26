@@ -32,6 +32,15 @@
 
 namespace rocalution_unit
 {
+    // Successful device allocations and frees by the HIP backend on this thread.
+    struct HipAllocationCounts
+    {
+        int allocations;
+        int frees;
+    };
+
+    HipAllocationCounts hip_allocation_counts();
+
     enum class HipFault
     {
         none,

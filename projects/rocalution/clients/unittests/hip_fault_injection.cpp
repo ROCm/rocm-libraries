@@ -41,6 +41,8 @@ namespace
     std::atomic<HipFault> active_fault{HipFault::none};
     std::atomic<int>      injected_count{0};
 
+    thread_local rocalution_unit::HipAllocationCounts counts{};
+
     const void* rocalution_hip_base()
     {
         static const void* base = [] {
@@ -72,16 +74,16 @@ namespace
         return base;
     }
 
+    bool from_rocalution_hip(const void* return_address)
+    {
+        Dl_info info{};
+        return dladdr(return_address, &info) != 0 && info.dli_fbase == rocalution_hip_base();
+    }
+
     // Whether the call that returns to return_address is to be failed
     bool inject(HipFault fault, const void* return_address)
     {
-        if(active_fault.load() != fault)
-        {
-            return false;
-        }
-
-        Dl_info info{};
-        if(dladdr(return_address, &info) == 0 || info.dli_fbase != rocalution_hip_base())
+        if(active_fault.load() != fault || !from_rocalution_hip(return_address))
         {
             return false;
         }
@@ -110,6 +112,11 @@ namespace
 
 namespace rocalution_unit
 {
+    HipAllocationCounts hip_allocation_counts()
+    {
+        return counts;
+    }
+
     ScopedHipFault::ScopedHipFault(HipFault fault)
     {
         injected_count = 0;
@@ -128,6 +135,28 @@ namespace rocalution_unit
 }
 
 extern "C" {
+
+hipError_t hipMalloc(void** ptr, size_t size)
+{
+    FORWARD(hipMalloc, hipError_t(*)(void**, size_t));
+    hipError_t status = real_hipMalloc(ptr, size);
+    if(status == hipSuccess && *ptr != nullptr && from_rocalution_hip(CALLER))
+    {
+        ++counts.allocations;
+    }
+    return status;
+}
+
+hipError_t hipFree(void* ptr)
+{
+    FORWARD(hipFree, hipError_t(*)(void*));
+    hipError_t status = real_hipFree(ptr);
+    if(status == hipSuccess && ptr != nullptr && from_rocalution_hip(CALLER))
+    {
+        ++counts.frees;
+    }
+    return status;
+}
 
 hipError_t hipGetDeviceCount(int* count)
 {

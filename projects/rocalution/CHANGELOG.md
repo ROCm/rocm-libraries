@@ -6,6 +6,10 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ### Resolved issues
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
+* Fixed `LocalVector::Sort()` leaking device memory when returning a permutation on the HIP backend.
+* Fixed `ItILU0` leaking its convergence history on rebuild. `Build()`, `ReBuildNumeric()` and `Clear()` invalidate the pointer returned by `GetConvergenceHistory()`. Copy the history before calling them if you need to compare runs.
+* Rebuilding `ItILU0` with `ConvergenceHistory` turned off now makes `GetConvergenceHistory()` return `nullptr` and gives the same `SyncSplitFusion` factors as a fresh build. Previously, on HIP, the stale history pointer forced an extra residual calculation that could change the factors. The history query also printed a warning and reported zero iterations.
+* Fixed `MultiGrid::SetRestrictOperator()` and `SetProlongOperator()` leaking host memory when replacing the transfer operators.
 
 ## (Unreleased) rocALUTION 4.1.2
 

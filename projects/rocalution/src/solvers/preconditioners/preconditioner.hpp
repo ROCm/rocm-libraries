@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -284,7 +284,22 @@ namespace rocalution
         ROCALUTION_EXPORT
         void SetTolerance(double tolerance);
 
-        /** \brief Get the convergence history */
+        /** \brief Get the convergence history, or nullptr if recording is disabled.
+         * \pre The preconditioner must be built and \p niter must not be null.
+         * \param[out] niter Iteration count of the last factorization, or zero
+         * if it ran on the host or the HIP history query failed.
+         * \details Let `n = *niter`. If the pointer is null or `n` is zero,
+         * there is no history to read. Otherwise, the residual norms occupy
+         * `[n, 2*n)`. Read or copy `[0, n)` only if
+         * `ComputeNrmCorrection` was enabled and the algorithm recorded
+         * correction norms. Otherwise these entries may be uninitialized.
+         *
+         * The preconditioner owns the buffer. MoveToHost() and MoveToAccelerator()
+         * preserve the history and iteration count. Destruction, Clear(), Build()
+         * and ReBuildNumeric() invalidate the pointer, including when a solver
+         * clears or rebuilds the preconditioner or BuildMoveToAcceleratorAsync()
+         * calls Build().
+         */
         ROCALUTION_EXPORT
         const double* GetConvergenceHistory(int* niter);
 

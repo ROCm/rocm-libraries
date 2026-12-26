@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-11-23
+**Last Updated:** 2026-12-15
 
 This document describes how rocALUTION is tested today, which signals actually gate a merge, and where
 the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of the
@@ -115,7 +115,7 @@ are not built on Windows yet.
 | Binary | Contents | CTest |
 |---|---|---|
 | `rocalution-unit-test` | All unit-test suites. A global environment initializes the platform once, on the device given by `--device <id>` (default 0), and stops it at the end. | One test, `rocalution-unit-test`, labels `quick`, `standard`, `comprehensive` and `full` |
-| `rocalution-unit-test-lifecycle` | `init_rocalution` and `stop_rocalution`, device selection, thread affinity, and the host fallback without an accelerator. On Linux with HIP it also tests the error paths of the HIP backend initialization through fault injection: `hip_fault_injection.cpp` overrides the HIP, rocBLAS and rocSPARSE calls that `librocalution_hip` makes. There is no global environment, so every test starts and ends with an uninitialized platform. | In a build tree, one test per GoogleTest case (`lifecycle.*`, `lifecycle_hip_fault.*`), each in its own process. In the install tree, one test, `rocalution-unit-test-lifecycle`, that runs the whole binary. Labels `quick`, `standard`, `comprehensive` and `full` |
+| `rocalution-unit-test-lifecycle` | `init_rocalution` and `stop_rocalution`, device selection, thread affinity, and the host fallback without an accelerator. On Linux with HIP, only this binary links `hip_fault_injection.cpp` to inject HIP, rocBLAS and rocSPARSE initialization errors and to count successful `hipMalloc` and `hipFree` calls from `librocalution_hip` with `hip_allocation_counts()`. There is no global environment, so every test starts and ends with an uninitialized platform. | In a build tree, one test per GoogleTest case (`lifecycle.*`, `lifecycle_hip_fault.*`), each in its own process. In the install tree, one test, `rocalution-unit-test-lifecycle`, that runs the whole binary. Labels `quick`, `standard`, `comprehensive` and `full` |
 
 **How to run:**
 
@@ -551,6 +551,16 @@ commented out).
 targets to `gfx908:xnack+`, `gfx90a:xnack+`, `gfx942:xnack+`, and depends on `hip-runtime-amd-asan`.
 It catches host and (xnack+) device memory errors.
 
+**Host leaks:** The pointer checks alone cannot tell whether rebuilding `ItILU0` or replacing
+`MultiGrid` transfer operators freed the old arrays. On Linux, configure a LeakSanitizer build
+with `-DSUPPORT_HIP=OFF -DBUILD_CLIENTS_TESTS=ON -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=leak`.
+Run the following from `clients/staging` in that build and check the exit status, since
+LeakSanitizer reports leaks after GoogleTest finishes:
+
+```bash
+./rocalution-unit-test --gtest_filter='*Host.itilu0_rebuild_replaces_the_convergence_history:*Host.replacing_transfer_operators_before_build'
+```
+
 **What is explicitly not covered:** TSAN, UBSAN, and MSAN are not wired into rocALUTION; non-xnack
 device configurations are not ASAN-covered.
 
@@ -564,6 +574,7 @@ device configurations are not ASAN-covered.
 | New or changed `LocalMatrix` / `LocalVector` behaviour, including moves and fallbacks | A case in `unit_test_local_matrix.cpp` or `unit_test_local_vector.cpp` |
 | New or changed precondition or fatal error | An `EXPECT_ASSERT_DEATH`, `EXPECT_LOGGED_EXIT` or `EXPECT_FATAL_ERROR` case in the unit tests |
 | Change to initialization, shutdown or device selection | A case in `rocalution_unit_test_lifecycle.cpp`; a HIP failure path uses `ScopedHipFault` |
+| HIP workspace leak | A `lifecycle_hip_fault` case in `rocalution_unit_test_lifecycle.cpp` comparing the allocation and free counts on the calling thread before and after the operation |
 | Bug found but not fixed yet | A unit-test case of the intended behaviour, behind `KNOWN_BUG(reason)` after the checks it does not affect |
 | New host-backend algorithm or fix (solver/preconditioner logic) | A parameterized host-backend case in `test_<component>.cpp`; runnable with `--host`, no GPU |
 | New or changed GPU-backend behavior | A parameterized case exercised on the HIP backend, cross-checked against the host reference |
