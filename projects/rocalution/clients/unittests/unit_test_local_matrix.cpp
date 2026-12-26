@@ -2936,10 +2936,18 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
     for_each_type<RealTypes>([&](auto type) {
         using T = typename decltype(type)::type;
 
-        const Csr<T> ref
-            = filtered(pentadiagonal<T>(), [](int i, int j, T) { return !(i == j && i % 3 == 1); });
+        // MCSR needs every diagonal stored. Elsewhere omit two of the four zeros
+        // so BCSR padding can fill them back in without changing the permutation.
+        Csr<T> ref = transformed(pentadiagonal<T>(),
+                                 [](int i, int j, T v) { return i == j && i % 3 == 1 ? T(0) : v; });
+        if(!is(MCSR))
+        {
+            ref = filtered(ref, [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
+        }
 
-        auto             A    = make(ref);
+        auto A = make(ref);
+        ASSERT_EQ(A->GetFormat(), format().id);
+
         int              size = 0;
         LocalVector<int> perm;
         if(backend() == Backend::Accelerator)
@@ -2947,24 +2955,11 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
             perm.MoveToAccelerator();
         }
         std::string log = logged([&] { A->ZeroBlockPermutation(size, &perm); });
-        expect_fallback_warning(log, "ZeroBlockPermutation", native(*A, "ZeroBlockPermutation"));
+        expect_fallback_warning(log, "ZeroBlockPermutation", native("ZeroBlockPermutation"));
         EXPECT_EQ(backend_of(perm), backend_name(backend()));
 
-        // A stored zero counts as a diagonal entry, so BCSR blocks fill in every diagonal here
-        const std::vector<std::set<int>> stored = pattern_of(csr_of(*A));
-        std::vector<int>                 expected(ref.n);
-        int                              with_diagonal = 0;
-        for(int i = 0; i < ref.n; ++i)
-        {
-            with_diagonal += stored[i].count(i) > 0;
-        }
-        for(int i = 0, first = 0, last = with_diagonal; i < ref.n; ++i)
-        {
-            expected[i] = stored[i].count(i) > 0 ? first++ : last++;
-        }
-        EXPECT_EQ(with_diagonal, is(BCSR) ? ref.n : 8);
-        EXPECT_EQ(size, with_diagonal);
-        EXPECT_EQ(values_of(perm), expected);
+        EXPECT_EQ(size, 8);
+        EXPECT_EQ(values_of(perm), (std::vector<int>{0, 8, 1, 2, 9, 3, 4, 10, 5, 6, 11, 7}));
     });
 }
 
@@ -5141,6 +5136,34 @@ TYPED_TEST(local_matrix_precision, factorizes_and_solves_on_the_accelerator)
 }
 
 TYPED_TEST_SUITE(local_matrix_host_precision, Precisions, PrecisionName);
+
+TYPED_TEST(local_matrix_host_precision, read_file_mtx_preserves_the_imaginary_parts)
+{
+    using T    = TypeParam;
+    auto check = [](const char* field, const char* value, int lower_imag, int upper_imag) {
+        SCOPED_TRACE(field);
+        const std::string file = temp_file("mtx");
+        {
+            std::ofstream out(file);
+            out << "%%MatrixMarket matrix coordinate " << field << "\n2 2 1\n2 1 " << value << "\n";
+        }
+        LocalMatrix<T> A;
+        A.ReadFileMTX(file);
+        std::remove(file.c_str());
+
+        Csr<T> ref(2);
+        ref.add(1, with_imaginary_part<T>(2, upper_imag));
+        ref.end_row();
+        ref.add(0, with_imaginary_part<T>(2, lower_imag));
+        ref.end_row();
+        expect_matrix(A, ref, csr_format, Backend::Host);
+    };
+
+    check("real symmetric", "2.0", 0, 0);
+    check("integer symmetric", "2", 0, 0);
+    check("complex symmetric", "2 3", 3, 3);
+    check("complex hermitian", "2 3", 3, -3);
+}
 
 // IC(0) of a Hermitian positive definite matrix is the lower factor L of L L^H
 TYPED_TEST(local_matrix_host_precision, incomplete_cholesky_factorizes_and_solves_on_the_host)

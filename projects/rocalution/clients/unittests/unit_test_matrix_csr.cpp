@@ -30,6 +30,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <utility>
 
 #include "unit_test_amg_reference.hpp"
@@ -542,6 +543,22 @@ TYPED_TEST(matrix_csr, permute)
     auto p = make_vector(TypeParam::backend, perm);
     ASSERT_TRUE(A->Permute(*p));
 
+    expect_same(csr_of(*A), permuted(ref, perm));
+}
+
+TYPED_TEST(matrix_csr, permute_moves_the_only_long_row_to_the_end)
+{
+    using T = typename TypeParam::value_type;
+
+    // Only the last permuted row needs the HIP fallback for more than 64 entries.
+    const Csr<T>     ref = filtered(arrow<T>(65), [](int i, int j, T) { return i == 0 || i == j; });
+    std::vector<int> perm(ref.n);
+    std::iota(perm.rbegin(), perm.rend(), 0);
+
+    auto A = this->make(ref);
+    ASSERT_NE(A, nullptr);
+    auto p = make_vector(TypeParam::backend, perm);
+    ASSERT_TRUE(A->Permute(*p));
     expect_same(csr_of(*A), permuted(ref, perm));
 }
 
