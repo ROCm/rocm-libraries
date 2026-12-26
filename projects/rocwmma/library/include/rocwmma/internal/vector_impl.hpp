@@ -879,7 +879,7 @@ namespace rocwmma::detail
                   rocwmma::enable_if_t<(rocwmma::is_same<U, TYPE>{}) && (RANK > 1)>* = nullptr> \
         ROCWMMA_HOST_DEVICE constexpr explicit HIP_vector_base(TYPE val) noexcept               \
         : HIP_vector_base(rocwmma::detail::template bCast<HIP_vector_base>(                     \
-                static_cast<TYPE>(0.0f), rocwmma::detail::Seq<RANK>{}))                         \
+                TYPE{}, rocwmma::detail::Seq<RANK>{}))                                          \
         {                                                                                       \
             /* New behavior in HIP 7 only writes first element with val and rest is 0*/         \
             data[0] = val;                                                                      \
