@@ -40,6 +40,25 @@ TEST(RocprimConfigTypesTests, GetTargetGPUFromName)
     static_assert(get_target_gpu_from_name("doesn't exist") == gpu::generic);
 }
 
+TEST(RocprimConfigTypesTests, GetTargetWavefrontSize)
+{
+    using rocprim::detail::get_target_wavefront_size;
+    using rocprim::detail::gen;
+    namespace arch = rocprim::arch;
+    static_assert(get_target_wavefront_size(gen::gcn3) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::gcn5) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::cdna1) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::cdna2) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::cdna3) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::cdna4) == arch::wavefront::target::size64);
+    static_assert(get_target_wavefront_size(gen::cdna5) == arch::wavefront::target::size32);
+    static_assert(get_target_wavefront_size(gen::rdna1) == arch::wavefront::target::size32);
+    static_assert(get_target_wavefront_size(gen::rdna2) == arch::wavefront::target::size32);
+    static_assert(get_target_wavefront_size(gen::rdna3) == arch::wavefront::target::size32);
+    static_assert(get_target_wavefront_size(gen::rdna4) == arch::wavefront::target::size32);
+    static_assert(get_target_wavefront_size(gen::unknown) == arch::wavefront::target::dynamic);
+}
+
 TEST(RocprimConfigTypesTests, GetDeviceArch)
 {
     using rocprim::detail::get_device_arch;
