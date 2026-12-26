@@ -266,6 +266,20 @@ endif()
 # Configure tests build
 if(HIPTENSOR_BUILD_TESTS)
     rocm_package_setup_client_component(tests)
+
+    # amd-smi samples the GPU clocks during the test clients' timing loops (HIPTENSOR_BENCH_FREQ).
+    # It is optional: without it the clock columns are not reported. The tests package depends on
+    # it when the tests link it. The dependency is added here because rocm_create_package only
+    # sees the dependencies added in this scope.
+    if(NOT WIN32)
+        find_package(amd_smi CONFIG QUIET)
+    endif()
+    if(amd_smi_FOUND)
+        rocm_package_add_dependencies(COMPONENT tests DEPENDS "amd-smi-lib")
+    else()
+        message(STATUS "amd_smi not found: the hipTensor test clients will not report GPU clocks")
+    endif()
+
     add_subdirectory(test)
 endif()
 
