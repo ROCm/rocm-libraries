@@ -224,6 +224,33 @@ TEST_F(PrimitiveTest, find_sum_i32)
     EXPECT_EQ(got, (std::vector<J>{21}));
 }
 
+TEST_F(PrimitiveTest, find_sum_i32_to_i64)
+{
+    using I = int32_t;
+    using J = int64_t;
+
+    // The sum exceeds INT32_MAX: accumulating in I would wrap around.
+    const std::vector<I> in{2000000000, 2000000000, 7};
+    const size_t         length = in.size();
+
+    device_vector<I> d_in(in);
+    device_vector<J> d_sum(1);
+    ASSERT_NE(d_in.ptr, nullptr);
+    ASSERT_NE(d_sum.ptr, nullptr);
+
+    size_t buffer_size = 0;
+    expect_success(prim::find_sum_buffer_size<I, J>(handle, length, &buffer_size));
+
+    device_vector<char> d_buffer(buffer_size ? buffer_size : 1);
+    ASSERT_NE(d_buffer.ptr, nullptr);
+
+    expect_success(prim::find_sum<I, J>(handle, d_in, d_sum, length, buffer_size, d_buffer));
+    UT_CHECK_HIP(hipDeviceSynchronize());
+
+    const std::vector<J> got = to_host(d_sum.ptr, 1);
+    EXPECT_EQ(got, (std::vector<J>{4000000007LL}));
+}
+
 // ---------------------------------------------------------------------------
 // run_length_encode : compress consecutive runs into (unique, counts) + #runs
 // ---------------------------------------------------------------------------

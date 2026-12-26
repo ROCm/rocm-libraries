@@ -33,6 +33,8 @@
 
 #include "rocsparse_primitives.hpp"
 
+#include <limits>
+
 namespace rocsparse
 {
     template <uint32_t HASHSIZE, typename J>
@@ -732,6 +734,33 @@ rocsparse_status rocsparse::csrgemm_nnz_calc(rocsparse_handle          handle,
                                                                        csr_col_ind_D,
                                                                        base_D,
                                                                        csr_row_ptr_C)));
+    }
+
+    // The exclusive sum below accumulates in I. With 32-bit row offsets a
+    // result with more than INT32_MAX non-zeros would wrap around and be
+    // reported as success with a wrong (possibly negative or much too
+    // small) nnz, after which the compute stage writes out of bounds.
+    // Reduce the per-row counts in int64_t first and fail instead; callers
+    // can retry with 64-bit row offsets.
+    if(sizeof(I) == sizeof(int32_t) && m > 0)
+    {
+        int64_t* d_total = reinterpret_cast<int64_t*>(buffer);
+        rocprim_buffer   = reinterpret_cast<void*>(buffer + 256);
+        RETURN_IF_ROCSPARSE_ERROR(
+            (rocsparse::primitives::find_sum_buffer_size<I, int64_t>(handle, m, &rocprim_size)));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::primitives::find_sum(
+            handle, csr_row_ptr_C, d_total, m, rocprim_size, rocprim_buffer));
+
+        int64_t total;
+        RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+            &total, d_total, sizeof(int64_t), hipMemcpyDeviceToHost, stream));
+        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+
+        if(total + static_cast<int64_t>(descr_C->base)
+           > static_cast<int64_t>(std::numeric_limits<I>::max()))
+        {
+            return rocsparse_status_invalid_size;
+        }
     }
 
     // Exclusive sum to obtain row pointers of C

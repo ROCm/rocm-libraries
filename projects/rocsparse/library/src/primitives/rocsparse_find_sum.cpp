@@ -69,5 +69,6 @@ rocsparse_status rocsparse::primitives::find_sum(
                                                               void*            buffer);
 
 INSTANTIATE(int32_t, int32_t);
+INSTANTIATE(int32_t, int64_t);
 INSTANTIATE(int64_t, int64_t);
 #undef INSTANTIATE
