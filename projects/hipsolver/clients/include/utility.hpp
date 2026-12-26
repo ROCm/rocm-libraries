@@ -31,8 +31,22 @@
 #include <cassert>
 #include <cmath>
 #include <random>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
+
+// Throw std::runtime_error naming the calling function if a HIP call fails.
+// For use where an assertion cannot return from the function (e.g. non-void helpers).
+#define THROW_IF_HIP_ERROR(expr)                                             \
+    do                                                                       \
+    {                                                                        \
+        hipError_t _hip_status = (expr);                                     \
+        if(_hip_status != hipSuccess)                                        \
+            throw std::runtime_error(std::string(__func__) + ": " #expr ": " \
+                                     + hipGetErrorName(_hip_status) + ": "   \
+                                     + hipGetErrorString(_hip_status));      \
+    } while(0)
 #endif
 
 #include <stdio.h>

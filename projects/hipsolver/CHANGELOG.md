@@ -19,6 +19,13 @@ Full documentation for hipSOLVER is available at the [hipSOLVER Documentation](h
 ### Resolved issues
 
 * Fixed hipsolverDnXpotrs not setting info, which kept the value it had before the call.
+* Fixed the rocSOLVER backend leaving the handle in rocBLAS device memory size-query mode when a bufferSize function
+  received an invalid enum argument. Subsequent calls on that handle could report success without performing any computation.
+* Fixed the rocSOLVER backend ignoring errors from the rocBLAS device memory size query and from the in-place GESV workspace
+  query in bufferSize functions, which could return an uninitialized or too small workspace size.
+* Fixed sparse functions with Cholesky reordering ignoring CHOLMOD failures and leaking CHOLMOD objects on early returns.
+* Fixed `-Wunused-result` and `-Wunused-value` warnings for unchecked HIP return values in the clients, and removed the
+  build flag that suppressed them.
 
 
 ## hipSOLVER 3.8.0 for ROCm 10.2.0
