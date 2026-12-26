@@ -62,6 +62,7 @@ import sys
 from dataclasses import MISSING, fields
 from pathlib import Path
 
+from kernels.common._attention_alibi import ALIBI_MODES
 from kernels.common.attention_dense_decode import NONPERSIST_DECODES, PERSIST_DECODES
 from kernels.common.attention_dense_spec import (
     DENSE_TILE_GEOMETRIES,
@@ -276,6 +277,37 @@ _CASES: tuple[dict, ...] = (
         block_size=16,
         num_kv_blocks=512,
     ),
+    # ALiBi: each excluded mode on its own.
+    dict(use_alibi=True, use_sinks=True),  # top-left causal: accepted
+    dict(use_alibi=True, use_sinks=True, sliding_window=128),  # accepted
+    dict(use_alibi=True, use_sinks=True, causal=False),
+    dict(use_alibi=True, use_sinks=True, causal_bottom_right=True),
+    dict(
+        use_alibi=True, paged=True, block_size=16, num_kv_blocks=64, sliding_window=256
+    ),
+    dict(use_alibi=True, varlen=True),
+    # alibi_mode: the check runs before the use_alibi rules.
+    dict(use_alibi=True, alibi_mode="bogus"),
+    dict(use_alibi=True, alibi_mode="post_score"),
+    dict(alibi_mode="post_qk"),
+    dict(alibi_mode="bogus"),
+    dict(use_alibi=True, alibi_mode="post_qk"),
+    dict(use_alibi=True, alibi_mode="pre_qk"),
+    dict(use_alibi=True, alibi_mode="pre_qk_invariant"),
+    dict(use_alibi=True, alibi_mode="post_qk", sliding_window=128),
+    dict(use_alibi=True, causal=False, alibi_mode="pre_qk_invariant"),
+    dict(use_alibi=True, head_size=64),
+    dict(use_alibi=True, head_size=64, lds_k_group_pad=0, block_m=128, causal=False),
+    dict(use_alibi=True, alibi_mode="bogus", varlen=True),
+    # The ALiBi rejects come before the sinks ones.
+    dict(
+        use_alibi=True,
+        use_sinks=True,
+        paged=True,
+        block_size=16,
+        num_kv_blocks=64,
+        sliding_window=256,
+    ),
     dict(
         use_sinks=True, paged=True, block_size=16, num_kv_blocks=64, sliding_window=256
     ),
@@ -342,6 +374,10 @@ _CASES: tuple[dict, ...] = (
     dict(head_size=64, block_n=32, lds_k_group_pad=16),
     dict(seqlen_q=256, seqlen_kv=1024, causal_bottom_right=True, sliding_window=256),
     dict(ragged=True, seqlen_q=500, seqlen_kv=500, use_sinks=True),
+    dict(use_alibi=True),
+    dict(use_alibi=True, sliding_window=128),
+    dict(use_alibi=True, causal_bottom_right=True, seqlen_q=256, seqlen_kv=1024),
+    dict(use_alibi=True, causal=False, persistent=True, num_persistent=4),
     dict(varlen=True, batch=4, sliding_window=128),
     dict(paged=True, block_size=16, num_kv_blocks=64, sliding_window=256),
     dict(persistent=True, num_persistent=304, interleave=True),
@@ -518,6 +554,14 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         # Auto-decode boundaries (review, 10-29).
         dict(seqlen_q=512, seqlen_kv=512, sliding_window=512, persistent=True),
         dict(causal_bottom_right=True, seqlen_q=256, seqlen_kv=1024),
+        # Sinks + ALiBi need right bound 0 (a lookahead moves the anchor).
+        dict(use_alibi=True, use_sinks=True, right_bound=64),
+        dict(use_alibi=True, use_sinks=True, sliding_window=128),
+        # "auto" ALiBi mode: pre_qk where the base picks pre_qk_invariant.
+        dict(use_alibi=True, causal=False),
+        dict(use_alibi=True, head_size=64, causal=False),  # D64: invariant
+        dict(use_alibi=True, alibi_mode="post_qk"),
+        dict(use_alibi=True, causal=False, alibi_mode="pre_qk_invariant"),
     ),
     _G942: (
         {},  # runtime shape: head and shape parts off
@@ -531,6 +575,9 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
         dict(batch=0),  # preflight-only reject, with gfx942's validator
+        # "auto" ALiBi mode: pre_qk on top-left causal D128, where the base picks
+        # pre_qk_invariant.
+        dict(use_alibi=True),
     ),
 }
 
@@ -548,6 +595,7 @@ _HOOKS = (
     "_band_name_parts",
     "_algorithm_name_parts",
     "_persist_decode_name_part",
+    "_auto_alibi_mode",
 )
 
 
@@ -667,6 +715,10 @@ def _name_parts(spec) -> dict:
             else ""
         ),
     }
+    if spec.use_alibi:
+        # Recorded only with ALiBi on, so the other cases keep their form.
+        parts["alibi"] = "am" + ALIBI_MODES[spec.resolved_alibi_mode]
+        assert len(parts["alibi"]) <= _NAME_PART_CHARS
     for key in ("layout", "band", "algorithm"):
         assert len(parts[key]) <= _NAME_PART_SLOTS, (key, parts[key])
         assert all(len(p) <= _NAME_PART_CHARS for p in parts[key]), parts[key]
@@ -920,7 +972,7 @@ def _reject_sites() -> set:
 
 
 def test_cases_reach_every_reject_site():
-    """Every reject the C++ port mirrors is hit by some base case. A count would
+    """Every reject the C++ port mirrors is hit by some base or hook case. A count would
     not notice a site that no case reaches. Reaching a site is necessary, not
     sufficient: a condition with several terms still needs a case each term
     decides on its own (as the varlen and paged pair-decode rows do)."""
@@ -929,13 +981,21 @@ def test_cases_reach_every_reject_site():
     # The C struct's ``paged`` is a bool, so the Python-only type check has no
     # C counterpart.
     unreachable = ("paged not yet implemented for dtype", "paged must be a bool")
+    # Reads the arch field emit_lse, so the C++ arch validators mirror it and the
+    # gfx950 vectors cover it.
+    arch_mirrored = ("does not support emit_lse",)
+
+    def _statement(path, line):
+        # A multi-line raise puts its reason on the next line.
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        return "".join(lines[line - 1 : line + 1])
+
     all_sites = _reject_sites()
     sites = {
         (path, line)
         for path, line in all_sites
         if not any(
-            text in Path(path).read_text(encoding="utf-8").splitlines()[line - 1]
-            for text in unreachable
+            text in _statement(path, line) for text in unreachable + arch_mirrored
         )
     }
     hit = set()
@@ -950,6 +1010,9 @@ def test_cases_reach_every_reject_site():
     try:
         for c in _load()["cases"]:
             _evaluate(c["spec"])
+        for cls, table in _HOOK_CASES.items():
+            for overrides in table:
+                _expect(_hook_spec(cls, overrides))
     finally:
         sys.settrace(None)
     missed = sorted(sites - hit)
@@ -1068,6 +1131,22 @@ def _gfx950_cases():
     cases = [dict(c) for c in _CASES if all(v is not None for v in c.values())]
     cases += [
         {},
+        # The base's ALiBi + LSE rule reads gfx950's emit_lse field.
+        dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
+        dict(use_alibi=True, emit_lse=True),  # top-left causal: accepted
+        dict(use_alibi=True, use_additive_bias=True),
+        dict(use_alibi=True, use_additive_bias=True, alibi_mode="post_qk"),
+        dict(use_alibi=True, use_additive_bias=True, alibi_mode="bogus"),
+        dict(use_alibi=True, use_sinks=True, right_bound=64),
+        dict(use_alibi=True, use_sinks=True, right_bound=64, causal=False),
+        dict(use_alibi=True, use_sinks=True, emit_lse=True),
+        dict(use_alibi=True, alibi_mode="post_qk", emit_lse=True, right_bound=64),
+        dict(use_alibi=True, causal=False, emit_lse=True),
+        dict(use_alibi=True, head_size=64, causal=False, alibi_mode="auto"),
+        dict(use_alibi=True, alibi_mode="pre_qk", persistent=True, num_persistent=4),
+        dict(use_alibi=True, alibi_mode="post_qk", persistent=True, num_persistent=4),
+        dict(use_alibi=True, causal=False, persistent=True, num_persistent=4),
+        dict(use_alibi=True, right_bound=64),
         dict(arch="gfx942"),
         dict(arch="gfx942", lds_num_buffers=3),
         dict(lds_v_row_pad=-8),
@@ -1734,6 +1813,27 @@ def _gfx942_manual_cases():
             causal_diag_split=True,
             lds_row_pad=0,
             o_store_width=2,
+            qk_lookahead=True,
+        ),
+        # ALiBi: the pairs refused on arch fields, and gfx942's own "auto" picks.
+        dict(use_alibi=True, use_additive_bias=True),
+        dict(use_alibi=True, causal_bottom_right=True, emit_lse=True),
+        dict(use_alibi=True, emit_lse=True),
+        dict(use_alibi=True, causal=False),
+        dict(use_alibi=True, head_size=64, waves_per_eu=2),
+        dict(use_alibi=True, head_size=64, waves_per_eu=4),
+        dict(use_alibi=True, head_size=64, waves_per_eu=4, causal=False),
+        dict(use_alibi=True, head_size=64, kv_storage_dtype="fp8e4m3"),
+        dict(
+            use_alibi=True,
+            persistent=True,
+            persist_decode="xcd_local",
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
             qk_lookahead=True,
         ),
         # fp8 KV cache on gfx942: valid D64/D128 + constructor/support refusals.

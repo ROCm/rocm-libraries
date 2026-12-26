@@ -61,7 +61,7 @@ in this exact order, before the softmax row-reduction:
 
 1. **scale** $s \leftarrow \tau\, Q_i K^\top$;
 2. **softcap** (optional): $s \leftarrow c\,\tanh(s/c)$ — bounds logits to $\pm c$;
-3. **ALiBi** (optional): $s_j \mathrel{+}= \text{slope}_h \cdot (k_j - \text{ctx})$ — a linear positional bias;
+3. **ALiBi** (optional): $s_j \mathrel{+}= \text{slope}_h \cdot (k_j - (q_i + \text{ctx}))$ — a linear positional bias anchored at the query's diagonal (hipDNN SEM-021, `projects/hipdnn/docs/SdpaSemanticsRegister.md`);
 4. **QQ-bias** (optional): $s_j \mathrel{+}= \text{bias}[q_{\text{local}}, k_j - \text{ctx}]$ inside the query section;
 5. **causal mask** $s_j \leftarrow -\infty$ for $k_j > q_i + \text{ctx}$;
 6. **sliding window** (optional): also mask $k_j < q_i + \text{ctx} - W$;

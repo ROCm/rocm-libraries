@@ -21,6 +21,8 @@ using Type = const rocke_type_t*;
 // score/P arrays from block_n and O/Q arrays from head_size; check raw dimensions
 // before deriving any loop bounds.
 inline constexpr int max_block_n = 256, max_head_size = 128;
+// ALiBi pre_qk_invariant: the wave-uniform offset of each 32-key sub-block.
+using AlibiOffsets = std::array<V, max_block_n / 32>;
 // Refuses (sticky ROCKE_ERR_VALUE on b) a tile past the maxima above; the message
 // names `arch`.
 void check_native_tile(Builder* b, const char* arch, const rocke_attention_dense_spec_t& base);

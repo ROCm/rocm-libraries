@@ -29,6 +29,7 @@
 #include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.helpers.transforms.h" /* host magic division */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h" /* rocke_attn_alibi_mode_token */
 #include "rocke/ir.h" /* rocke_py_str_repr */
 
 const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_GEOMETRY_COUNT] = {
@@ -510,6 +511,8 @@ rocke_attention_dense_spec_t rocke_attention_dense_spec_default(void)
     s.causal_bottom_right = false;
     s.nonpersist_decode = "auto";
     s.chiplet_num_xcds = 8;
+    s.use_alibi = false;
+    s.alibi_mode = "auto";
     return s;
 }
 
@@ -749,6 +752,31 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         if(s->causal_bottom_right)
             ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right is not yet supported with paged KV");
     }
+    {
+        char msg[ROCKE_ATTENTION_DENSE_REASON_CAP];
+        const char* why
+            = rocke_attn_alibi_check_dense_mode(s->alibi_mode, s->use_alibi, msg, sizeof(msg));
+        if(why != NULL)
+            ROCKE_SPEC_FAIL(reason, cap, "%s", why);
+    }
+    if(s->use_alibi)
+    {
+        if(s->paged)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not yet supported with paged");
+        if(s->varlen)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not yet supported with varlen");
+        /* Python _alibi_anchor_is_query (gfx950 adds right_bound == 0: !lookahead).
+         * The sink logit has no positional term, so it needs the exact
+         * slope * (j - i): the kernels anchor each row at its diagonal on top-left
+         * causal masks with right bound 0 only. */
+        if(s->use_sinks && !(s->causal && !s->causal_bottom_right && !lookahead))
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "use_alibi with use_sinks needs a top-left causal mask with "
+                            "right bound 0");
+        /* Python's next check, ALiBi with causal_bottom_right and emit_lse, reads
+         * the arch field emit_lse, so the arch validators run it. */
+    }
     if(s->use_sinks && s->paged)
         ROCKE_SPEC_FAIL(reason, cap, "use_sinks is not yet supported with paged KV");
     if(s->use_sinks && s->varlen)
@@ -823,6 +851,39 @@ const char*
     return "bt_hkv_minor";
 }
 
+const char* rocke_attention_dense_spec_resolved_alibi_mode(const rocke_attention_dense_spec_t* s,
+                                                           const char* auto_mode)
+{
+    if(s == NULL || !s->use_alibi)
+        return NULL;
+    if(s->alibi_mode != NULL && strcmp(s->alibi_mode, "auto") != 0)
+        return s->alibi_mode;
+    return auto_mode;
+}
+
+bool rocke_dense_detail::validate_alibi_lse(const rocke_attention_dense_spec_t& base,
+                                            bool emit_lse,
+                                            char* reason,
+                                            size_t cap)
+{
+    if(base.use_alibi && base.causal_bottom_right && emit_lse)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "use_alibi with causal_bottom_right does not support emit_lse");
+    return true;
+}
+
+bool rocke_dense_detail::set_alibi_name_part(const char* resolved_mode,
+                                             rocke_attention_dense_name_parts_t* out)
+{
+    if(resolved_mode == NULL)
+        return true;
+    const char* token = rocke_attn_alibi_mode_token(resolved_mode);
+    if(token == NULL)
+        return false;
+    snprintf(out->alibi, sizeof(out->alibi), "am%s", token);
+    return true;
+}
+
 rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense_spec_t* s,
                                                      bool lookahead,
                                                      rocke_attention_dense_name_parts_t* out)
@@ -846,7 +907,9 @@ rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense
     snprintf(out->persist_decode, sizeof(out->persist_decode), "%s", p != NULL ? p->tag : "");
     snprintf(
         out->nonpersist_decode, sizeof(out->nonpersist_decode), "%s", np != NULL ? np->tag : "");
-    return ROCKE_OK;
+    const char* alibi_mode = rocke_attention_dense_spec_resolved_alibi_mode(
+        s, ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE);
+    return rocke_dense_detail::set_alibi_name_part(alibi_mode, out) ? ROCKE_OK : ROCKE_ERR_VALUE;
 }
 
 rocke_status_t rocke_attention_dense_kernel_name(const rocke_attention_dense_spec_t* s,
@@ -942,6 +1005,11 @@ rocke_status_t rocke_dense_detail::kernel_name(const rocke_attention_dense_spec_
         add("swa%d", s->sliding_window);
     if(s->use_sinks)
         add("sinks");
+    if(s->use_alibi)
+    {
+        add("alibi");
+        add_tag(np->alibi);
+    }
     if(s->varlen)
         add("varlen");
     if(s->paged)
@@ -1615,6 +1683,8 @@ rocke_status_t abi_signature(rocke_arena_t* arena,
         rocke_signature_builder_scalar(&sig, fields.names[i], "i32");
     if(b.use_sinks)
         rocke_signature_builder_ptr(&sig, "sink_ptr", b.dtype, "global");
+    if(b.use_alibi)
+        rocke_signature_builder_ptr(&sig, "alibi_slopes_ptr", "f32", "global");
     if(abi.varlen_ptrs && b.varlen)
     {
         rocke_signature_builder_ptr(&sig, "cu_seqlens_q", "i32", "global");

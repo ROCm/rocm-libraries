@@ -49,8 +49,10 @@ namespace
 {
 
 using namespace attention_dense_graphs;
+using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
 
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx950_attention_dense.score";
+constexpr std::string_view ALIBI_TOKEN = "gfx950_attention_dense.alibi";
 
 /// graph_match over @p spec. This suite's base graph is GraphSpec's default: bf16, D128,
 /// B=2, Hq=Hkv=4, Sq=Skv=256, top-left causal.
@@ -77,6 +79,8 @@ struct KernelSpec
     std::optional<std::string> persistDecode;
     int64_t blockM = 256;
     int64_t blockN = 64;
+    /// Absent is a record written before the field, which the KMD default completes to 0.
+    std::optional<int64_t> useAlibi;
     /// The descriptor id's final byte. Only the ranking cases vary it.
     unsigned idByte = 0xa1;
 };
@@ -121,7 +125,11 @@ hipdnn_plugin_sdk::ingestor::KernelDefinition makeKernel(const KernelSpec& spec)
         kernel.metadata[std::string("persist_decode")] = *spec.persistDecode;
     }
     // No use_additive_bias: the bias cases live in TestAttentionDenseMatchers.cpp, where
-    // they run on both arches, so every candidate here is a plain record.
+    // they run on both arches.
+    if(spec.useAlibi.has_value())
+    {
+        kernel.metadata[std::string("use_alibi")] = *spec.useAlibi;
+    }
     return kernel;
 }
 
@@ -635,6 +643,55 @@ TEST(TestGfx950AttentionDenseKernelMatch, ServesAGroupedHeadMajorGraphFromTheOne
     EXPECT_TRUE(matchesKernel(grouped, KernelSpec{}));
 }
 
+// ALiBi (SdpaSemanticsRegister SEM-021) adds a term per (query, key) position and never reads
+// the operands' layout, so a strided ALiBi graph is served exactly where its plain twin is: by
+// an ALiBi candidate whose body reads the strides, and refused by one that keeps packed
+// addressing, through the same rule.
+TEST(TestGfx950AttentionDenseKernelMatch, ServesAStridedAlibiGraphLikeItsPlainTwin)
+{
+    GraphSpec headMajor;
+    headMajor.alibiMask = true;
+    headMajor.setEveryLayout(SdpaLayout::BHSD);
+    GraphSpec padded;
+    padded.alibiMask = true;
+    padded.batch = 1;
+    padded.operand(Q_UID).layout = SdpaLayout::PADDED_BSHD;
+
+    KernelSpec alibiGrid;
+    alibiGrid.useAlibi = 1;
+    KernelSpec alibiGqaPair = alibiGrid;
+    alibiGqaPair.persistent = 1;
+    alibiGqaPair.persistDecode = "gqa_pair";
+
+    for(const auto& [what, graph] :
+        {std::pair{"BHSD", headMajor}, std::pair{"padded Q rows", padded}})
+    {
+        SCOPED_TRACE(what);
+        const auto bound = matchGraph(graph);
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(tryGetBoundInt(*bound, ALIBI_TOKEN).value_or(-1), 1);
+        EXPECT_TRUE(matchesKernel(graph, alibiGrid));
+        EXPECT_FALSE(matchesKernel(graph, KernelSpec{})) << "a plain candidate never serves ALiBi";
+        EXPECT_FALSE(matchesKernel(graph, alibiGqaPair)) << "this body ignores the strides";
+    }
+    GraphSpec packed;
+    packed.alibiMask = true;
+    EXPECT_TRUE(matchesKernel(packed, alibiGqaPair));
+}
+
+// The stride predicate runs before the ALiBi rules and declines with its own cause, so an
+// ALiBi graph with a stride no kernel can address is reported for the stride, not for ALiBi.
+TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAnAlibiGraphForItsStride)
+{
+    GraphSpec fourElementPad;
+    fourElementPad.alibiMask = true;
+    fourElementPad.batch = 1;
+    auto strides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, HEAD_SIZE);
+    strides.at(2) += 4;
+    fourElementPad.operand(Q_UID).strides = strides;
+    EXPECT_EQ(loggedDecline(GFX950_ATTENTION_DENSE, fourElementPad).cause, "stride_alignment");
+}
+
 TEST(TestGfx950AttentionDenseKernelMatch, AcceptsTheCandidateBakedForThisGraph)
 {
     EXPECT_TRUE(matchesKernel(GraphSpec{}, KernelSpec{}));
@@ -1058,6 +1115,28 @@ TEST(TestGfx950AttentionDenseScore, ScoresEveryTileDeterministicallyAsAPositiveF
         EXPECT_GT(score, 0.0);
         EXPECT_TRUE(std::isfinite(score));
     }
+}
+
+// ---------------------------------------------------------------------------
+// ALiBi (alibi_mask)
+// ---------------------------------------------------------------------------
+
+GraphSpec withAlibi()
+{
+    GraphSpec spec;
+    spec.alibiMask = true;
+    return spec;
+}
+
+/// hipDNN also defines ALiBi with a left window, but no gfx950 variant carries a window, so
+/// a windowed ALiBi graph is declined for its mask, as without ALiBi.
+TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAlibiWithAWindowForTheWindow)
+{
+    auto spec = withAlibi();
+    spec.leftBound = 127;
+    spec.rightBound = 0;
+    const auto decline = loggedDecline(spec);
+    EXPECT_EQ(decline.cause, "mask") << decline.detail;
 }
 
 /// One shape and the tile order the scorer must produce for it.

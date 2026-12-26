@@ -53,9 +53,6 @@ class TiledAttention2DRuleFields(Protocol):
     def has_softcap(self) -> bool: ...
 
     @property
-    def use_alibi(self) -> bool: ...
-
-    @property
     def use_qq_bias(self) -> bool: ...
 
     @property
@@ -148,7 +145,7 @@ def validate_transposed_softmax_valu_opts(
     Returns ``(True, "")``, or ``(False, reason)`` naming the first broken rule.
     The VALU opts (``use_transposed_mask_limit``) run only on the R4_s1mask
     path -- the transposed QK with the scalar state and mask-once knobs --
-    without a sliding window, softcap, ALiBi, QQ bias or grouped-KV2 softmax.
+    without a sliding window, softcap, QQ bias or grouped-KV2 softmax.
     Each spec's own earlier rule already ties the transposed QK to its 32x32
     MFMA atom, so the atom is not checked again here.
     """
@@ -175,7 +172,6 @@ def validate_transposed_softmax_valu_opts(
         "transposed softmax VALU opts do not support",
         (
             ("softcap", "has_softcap", spec.has_softcap),
-            ("ALiBi", "use_alibi", spec.use_alibi),
             ("QQ bias", "use_qq_bias", spec.use_qq_bias),
             (
                 "grouped-KV2 softmax",
@@ -193,8 +189,8 @@ def validate_grouped_kv2_and_early_v(
 
     Returns ``(True, "")``, or ``(False, reason)`` naming the first broken rule.
     Grouped-KV2 v1 runs only on the bf16 transposed 32x32 path with one 32-row
-    atom per warp, without a sliding window, softcap, ALiBi, QQ bias or an fp8
-    K/V cache; the early-V schedule supports neither grouped-KV2 nor an fp8 K/V
+    atom per warp, without a sliding window, softcap, QQ bias or an fp8 K/V
+    cache; the early-V schedule supports neither grouped-KV2 nor an fp8 K/V
     cache.
     """
     if spec.use_grouped_kv2_softmax:
@@ -224,7 +220,6 @@ def validate_grouped_kv2_and_early_v(
             "use_grouped_kv2_softmax v1 does not support",
             (
                 ("softcap", "has_softcap", spec.has_softcap),
-                ("ALiBi", "use_alibi", spec.use_alibi),
                 ("QQ bias", "use_qq_bias", spec.use_qq_bias),
             ),
         )

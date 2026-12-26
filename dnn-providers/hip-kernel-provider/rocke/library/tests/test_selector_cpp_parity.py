@@ -68,7 +68,8 @@ SCORE_MODIFIERS = (
     {"use_qq_bias": True},
     {"softcap": 30.0},
     {"use_sinks": True},
-    {"use_sinks": True, "use_alibi": True},
+    # ALiBi with sinks is defined on the top-left diagonal only.
+    {"use_sinks": True, "use_alibi": True, "causal_top_left": True},
     {"use_alibi": True, "use_qq_bias": True, "softcap": 30.0},
 )
 

@@ -116,7 +116,8 @@ extern const rocke_dense_tile_geometry_t
 #define ROCKE_ATTENTION_DENSE_NAME_CAP 512
 
 /* AttentionDenseSpec, field for field in Python declaration order. dtype,
- * persist_decode, and nonpersist_decode are caller-owned strings (not copied). */
+ * persist_decode, nonpersist_decode, and alibi_mode are caller-owned strings
+ * (not copied). */
 typedef struct rocke_attention_dense_spec
 {
     /* Problem shape and semantics. */
@@ -151,6 +152,8 @@ typedef struct rocke_attention_dense_spec
     bool causal_bottom_right; /* False (kw_only) */
     const char* nonpersist_decode; /* "auto" */
     int chiplet_num_xcds; /* 8 */
+    bool use_alibi; /* False (kw_only) */
+    const char* alibi_mode; /* "auto" (kw_only); NULL is read as "auto" */
 } rocke_attention_dense_spec_t;
 
 /* The dataclass defaults. The six shape fields have no Python default and are
@@ -205,6 +208,13 @@ const char*
     rocke_attention_dense_spec_resolved_nonpersist_decode(const rocke_attention_dense_spec_t* spec,
                                                           bool lookahead);
 
+/* @property resolved_alibi_mode: NULL with ALiBi off, else the spec's
+ * alibi_mode, or ``auto_mode`` (the concrete spec's _auto_alibi_mode) for
+ * "auto". The base pick is ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE. */
+#define ROCKE_ATTENTION_DENSE_BASE_AUTO_ALIBI_MODE "pre_qk_invariant"
+const char* rocke_attention_dense_spec_resolved_alibi_mode(const rocke_attention_dense_spec_t* spec,
+                                                           const char* auto_mode);
+
 /* The _*_name_parts hooks of kernel_name(), filled by the concrete spec. */
 #define ROCKE_ATTENTION_DENSE_MAX_NAME_PARTS 8
 #define ROCKE_ATTENTION_DENSE_NAME_PART_CAP 32
@@ -225,11 +235,13 @@ typedef struct rocke_attention_dense_name_parts
     char persist_decode[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
     /* Resolved non-persistent decode tag; "" for qb_minor. */
     char nonpersist_decode[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
+    /* "am" + the token of resolved_alibi_mode; "" with ALiBi off. */
+    char alibi[ROCKE_ATTENTION_DENSE_NAME_PART_CAP];
 } rocke_attention_dense_name_parts_t;
 
 /* The base-class name parts: head and shape tokens, no layout or band parts,
- * the lazy-rescale algorithm token, and the decode tags resolved with
- * lookahead. Returns ROCKE_ERR_VALUE when the active grid's decode is not a
+ * the lazy-rescale algorithm token, the decode tags resolved with lookahead,
+ * and the base ALiBi pick. Returns ROCKE_ERR_VALUE when the active grid's decode is not a
  * registered one (it has no tag, and "" would alias the default order). */
 rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense_spec_t* spec,
                                                      bool lookahead,

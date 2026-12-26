@@ -763,17 +763,8 @@ class TestAgainstTheGfx950Manifest:
         assert "CHECK PASSED" in out
 
 
-# #15024 made the unified 2D kernel's cu_q search trip count a runtime argument and
-# removed binary_search_iters, which this manifest's 'capacity' surface still names.
-_LAUNCH_SURFACE_STALE = {
-    "gfx950_attention_unified_2d": (
-        "'capacity' surface names binary_search_iters, removed from rocKE by #15024"
-    ),
-}
-
-
 class TestAgainstTheShippedEngineManifest:
-    @pytest.mark.parametrize("engine", shipped_bundle_params(_LAUNCH_SURFACE_STALE))
+    @pytest.mark.parametrize("engine", shipped_bundle_params({}))
     def test_every_declared_surface_is_real_guarded_and_tested(self, engine):
         manifest = _TOOLS.parent / "configs" / f"{engine}.engine.yaml"
         result = _run("--check", str(manifest), cwd=_REPO_ROOT)

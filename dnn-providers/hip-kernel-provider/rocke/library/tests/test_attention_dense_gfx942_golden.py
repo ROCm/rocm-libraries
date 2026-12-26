@@ -156,6 +156,7 @@ def _case_specs():
             use_sinks=over.get("use_sinks", False),
             emit_lse=over.get("emit_lse", False),
             use_attn_bias=over.get("use_attn_bias", False),
+            use_alibi=over.get("use_alibi", False),
         )
         return attention_tuning_spec(req, "gfx942_dense").kernel_spec
 
@@ -600,6 +601,19 @@ def _case_specs():
         # choice itself is pinned by test_attention_dense_bias_gfx942.py.
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": mk_dispatch(
             use_attn_bias=True, head_size=64, dtype="fp16"
+        ),
+        # --- ALiBi through the dispatch factory: the shipped tile, grid and mode ---
+        "attention_dense_gfx942/dispatch_alibi_d128_bf16_causal": mk_dispatch(
+            use_alibi=True
+        ),
+        "attention_dense_gfx942/dispatch_alibi_lse_d128_fp16_full": mk_dispatch(
+            use_alibi=True, dtype="fp16", causal=False, emit_lse=True
+        ),
+        "attention_dense_gfx942/dispatch_alibi_d64_bf16_causal": mk_dispatch(
+            use_alibi=True, head_size=64
+        ),
+        "attention_dense_gfx942/dispatch_alibi_d64_fp16_causal": mk_dispatch(
+            use_alibi=True, head_size=64, dtype="fp16"
         ),
         # --- Opt-in QK lookahead (qk_lookahead) on the gfx942-only xcd_local decode
         #     (NP 304, Hq 32, Hkv 8; the head counts are runtime, so another Hkv

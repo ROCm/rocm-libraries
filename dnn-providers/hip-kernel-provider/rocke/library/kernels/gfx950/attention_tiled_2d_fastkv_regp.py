@@ -161,6 +161,8 @@ def _fastkv_register_p_spec_error(spec: UnifiedAttention2DTiledSpec) -> str | No
         return "fastKV register-P experiment does not support FP8 KV cache"
     if spec.use_additive_bias:
         return "fastKV register-P experiment does not support additive bias"
+    if spec.use_alibi:
+        return "fastKV register-P experiment does not support ALiBi"
     return None
 
 

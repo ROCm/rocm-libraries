@@ -60,6 +60,8 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
     const auto& b = s->base;
+    if(!rocke_dense_detail::validate_alibi_lse(s->base, s->emit_lse, reason, cap))
+        return false;
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -199,6 +201,10 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                             cap,
                             "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
                             "(no numeric test covers the pair)");
+        /* The bias moves the scores into the log2 domain before the max, while the
+         * ALiBi term is written for raw scores; hipDNN sends one or the other. */
+        if(b.use_alibi)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not supported with use_additive_bias");
     }
     if(s->kv_storage_dtype != NULL)
     {
@@ -525,12 +531,26 @@ rocke_status_t
     return rocke_dense_detail::abi_kernarg_fields(abi_of(*s), out);
 }
 
+const char*
+    rocke_gfx950_attention_dense_resolved_alibi_mode(const rocke_gfx950_attention_dense_spec_t* s)
+{
+    if(s == NULL)
+        return NULL;
+    /* Grid and persistent bodies alike. */
+    const bool invariant = s->base.head_size == 64 || s->base.causal;
+    return rocke_attention_dense_spec_resolved_alibi_mode(
+        &s->base, invariant ? "pre_qk_invariant" : "pre_qk");
+}
+
 rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attention_dense_spec_t* s,
                                                        rocke_attention_dense_name_parts_t* out)
 {
     if(s == NULL || out == NULL)
         return ROCKE_ERR_VALUE;
     if(rocke_attention_dense_name_parts_base(&s->base, s->right_bound != 0, out) != ROCKE_OK)
+        return ROCKE_ERR_VALUE;
+    if(!rocke_dense_detail::set_alibi_name_part(rocke_gfx950_attention_dense_resolved_alibi_mode(s),
+                                                out))
         return ROCKE_ERR_VALUE;
     out->head_parts = out->shape_parts = !rocke_gfx950_attention_dense_runtime_shape(s);
     if(s->base.head_size == 128)

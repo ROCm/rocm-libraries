@@ -337,6 +337,22 @@ class TestStoredPinsAcrossReleases(unittest.TestCase):
             pinned = _pin(_DENSE, default, seqlen_q=2048, seqlen_k=2048)
             self.assertEqual(dispatch_attention(pinned).spec, default)
 
+    def test_alibi_off_dense_pins_are_the_stored_ones(self):
+        # tuning_ids stored before the dense specs had ALiBi fields: ALiBi off
+        # must keep them, ALiBi on must get its own ids.
+        cases = (
+            ("gfx942", "fp16", _GFX942_DENSE, "dense_wpe2@dca6c9da029cafe3"),
+            ("gfx950", "bf16", "gfx950_dense_grid", "grid_wpe2@5a4aef08d6dce69b"),
+        )
+        for arch, dtype, spec_id, tuning_id in cases:
+            with self.subTest(arch=arch):
+                req = _req(arch=arch, dtype=dtype, hdim_q=64, hdim_v=64)
+                off = attention_tuning_spec(req, spec_id)
+                self.assertEqual(off.tuning_id, tuning_id)
+                on = attention_tuning_spec(replace(req, use_alibi=True), spec_id)
+                self.assertNotEqual(on.tuning_id, tuning_id)
+                self.assertNotEqual(spec_identity(on), spec_identity(off))
+
     def test_knobs_are_validated_when_the_request_is_built(self):
         with self.assertRaisesRegex(TypeError, "JSON scalar"):
             _req(tuning_knobs={"pv_priority": [2]})
