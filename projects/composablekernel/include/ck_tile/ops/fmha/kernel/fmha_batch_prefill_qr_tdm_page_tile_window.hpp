@@ -209,13 +209,42 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
         return result;
     }
 
+    // Issues a single 32-bit async global->LDS page-id prefetch via the LLVM builtin rather than
+    // the opaque inline-asm path in amd_async_global_load_to_lds. Under gfx1250 expert scheduling
+    // (-mllvm -amdgpu-expert-scheduling-mode / WAVE_SCHED_MODE=2), opaque inline asm hides the
+    // VMEM VGPR operand reads from LLVM's hazard inserter, which can omit
+    // s_wait_alu depctr_vm_vsrc(0) before a later VALU instruction overwrites the LDS/offset VGPR.
+    // The builtin exposes both address operands to LLVM while keeping the uniform scalar base
+    // pointer in SGPRs (s[base]).
+    CK_TILE_DEVICE static void issue_page_id_async_load_to_lds(CK_TILE_LDS_ADDR int32_t* lds_slot,
+                                                               const int32_t* global_base,
+                                                               index_t lane_offset = 0)
+    {
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+        using glb_int32_t = __attribute__((address_space(1))) int32_t;
+        using lds_int32_t = __attribute__((address_space(3))) int32_t;
+        auto* glb_base    = __builtin_bit_cast(glb_int32_t*, const_cast<int32_t*>(global_base));
+        auto* lds_ptr     = reinterpret_cast<lds_int32_t*>(
+            static_cast<uintptr_t>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds_slot))));
+        __builtin_amdgcn_global_load_async_to_lds_b32(
+            glb_base + static_cast<uint32_t>(lane_offset),
+            lds_ptr,
+            0,
+            static_cast<index_t>(amd_buffer_coherence_enum::coherence_default));
+#else
+        ignore = lds_slot;
+        ignore = global_base;
+        ignore = lane_offset;
+#endif
+    }
+
     // P16 steady-state metadata publication. One masked wave0 async b32 writes up
     // to eight owned physical ids into the 32-byte pending slot. The caller waits
     // for asynccnt 0 and crosses a workgroup barrier before any wave reads a slot.
     //
-    // The API's false branch performs a synchronous LDS zero store rather than a
-    // no-op, so every lane that participates must pass is_valid_element=true and
-    // the slot element must stay inside the 32-byte slot.
+    // Only lanes with a valid fragment (lane < valid_pages && lane < 8) issue the
+    // async load, so every write stays inside the 32-byte slot and inactive lanes
+    // perform no LDS write.
     CK_TILE_DEVICE void prefetch_page_id_to_lds_p16(long_index_t tile_origin,
                                                     CK_TILE_LDS_ADDR int32_t* id_slot) const
     {
@@ -246,11 +275,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
             // prefix of 1..16 rows in the final fragment.
             // The pointer is uniform across active lanes; the lane-dependent
             // global element offset carries the fragment index.
-            amd_async_global_load_to_lds<int32_t, 1, 0, true>(
-                id_slot + lane,
-                reinterpret_cast<const CK_TILE_GLOBAL_ADDR int32_t*>(first_id),
-                lane,
-                true);
+            issue_page_id_async_load_to_lds(id_slot + lane, first_id, lane);
         }
     }
 
@@ -491,11 +516,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
             const index_t lane = get_thread_id();
             if(lane < kQueuePages && lane * PageSize_ < valid_tokens)
             {
-                amd_async_global_load_to_lds<int32_t, 1, 0, true>(
-                    id_slot + lane,
-                    reinterpret_cast<const CK_TILE_GLOBAL_ADDR int32_t*>(page_row_ + logical_page),
-                    lane,
-                    true);
+                issue_page_id_async_load_to_lds(id_slot + lane, page_row_ + logical_page, lane);
             }
             return valid_tokens;
         }
@@ -503,11 +524,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
         // 0 publishes it without the per-lane valid-row predicate of the form above.
         if(get_thread_id() == 0)
         {
-            amd_async_global_load_to_lds<int32_t, 1>(
-                id_slot,
-                reinterpret_cast<const CK_TILE_GLOBAL_ADDR int32_t*>(page_row_ + logical_page),
-                0,
-                true);
+            issue_page_id_async_load_to_lds(id_slot, page_row_ + logical_page);
         }
         return min(index_t{kTileRows}, seqlen_k_ - static_cast<index_t>(logical_origin));
     }
@@ -535,11 +552,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
         const index_t lane = get_thread_id();
         if(lane < kQueuePages && lane * PageSize_ < valid_tokens)
         {
-            amd_async_global_load_to_lds<int32_t, 1, 0, true>(
-                id_slot + lane,
-                reinterpret_cast<const CK_TILE_GLOBAL_ADDR int32_t*>(page_row_ + logical_page),
-                lane,
-                true);
+            issue_page_id_async_load_to_lds(id_slot + lane, page_row_ + logical_page, lane);
         }
         return valid_tokens;
     }
