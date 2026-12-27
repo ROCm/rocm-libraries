@@ -30,10 +30,4 @@ def canonical_source(source):
 
 
 def source_snapshot(source):
-    """Keep a digest of every canonical artifact and text for small artifacts."""
-    canonical = canonical_source(source)
-    encoded = canonical.encode("utf-8")
-    result = {"sha256": sha256(encoded).hexdigest()}
-    if len(encoded) <= 50_000:
-        result["text"] = canonical
-    return result
+    return {"sha256": sha256(canonical_source(source).encode("utf-8")).hexdigest()}

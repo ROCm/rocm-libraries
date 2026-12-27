@@ -5,9 +5,8 @@
 Pass: keep every narrowing, helper-descriptor and store change bespoke-only.
 Break: widen the helper gate, change stock runtime beta/C reads, or change a
 stock D, MultipleBufferSingleKernel or Stream-K store instruction/operand.
-Comments are excluded; emitted instructions, helper bodies and ABI are not.
-Large canonical sources are hashed; sources up to 50,000 UTF-8 bytes also retain
-their text. Equivalent recipes are all emitted but share one golden observation.
+Comments are excluded; emitted instructions, helper bodies and ABI are not. A golden is
+the digest of a source. Equivalent recipes are all emitted but share one observation.
 """
 from pathlib import Path
 

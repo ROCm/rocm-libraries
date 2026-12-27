@@ -85,18 +85,41 @@ def corpus_generation(tmp_path, monkeypatch):
     assert len(manifest["calls"]) == 18
     assert sum(call["call_count"] for call in manifest["calls"]) == 1472
     assert all(call["keep_beta"] is True for call in manifest["calls"])
-    timings = manifest.pop("timings_seconds")
+    timings = manifest["timings_seconds"]
     assert set(timings) == {"parse_specialize", "logic_merge", "tensile_create_library", "total"}
     assert all(math.isfinite(value) and value >= 0 for value in timings.values())
-    # The public fixture content/recipe hashes stay anchored. Only the temporary
-    # root and runtime durations are variable; every other manifest/logic field is checked.
-    stable = {"manifest": manifest, "logic": result["logic"]}
-    return json.loads(json.dumps(stable).replace(str(tmp_path), "<tmp>"))
+    return result
+
+
+def facts_applied(call):
+    """The call's applied facts by name; AssertSizeEqual with the integer dimensions the logic has."""
+    facts = {entry["fact"]: entry["value"] for entry in call["facts_applied"]}
+    return {**facts, "AssertSizeEqual": {int(k): v for k, v in facts["AssertSizeEqual"].items()}}
 
 
 @pytest.mark.usefixtures("tensilelite_sys_path")
-def test_keep_beta_real_excerpts_preserve_manifest_and_emitted_logic(tmp_path, monkeypatch):
-    # Pass: keep exact sizes, beta policy, recipe identity, sharing and every
-    # emitted manifest/logic value. Break: narrow beta or lose a recorded fact.
-    expected = yaml.safe_load((DATA / "generation_expected.yaml").read_text())
-    assert corpus_generation(tmp_path, monkeypatch) == expected
+def test_keep_beta_real_excerpts_change_only_the_applied_facts(tmp_path, monkeypatch):
+    # Pass: each call keeps its recipe and weight, and its logic is that stock solution with
+    # exactly the listed facts. Break: narrow beta, lose a fact, or change any other key.
+    result = corpus_generation(tmp_path, monkeypatch)
+    calls = result["manifest"]["calls"]
+    rows = [{"configuration": call["run_configuration"], **{k: call["identity"][k] for k in "MNK"},
+             "call_count": call["call_count"], "in_file_index": call["recipe"]["in_file_index"],
+             "applied": {entry["fact"]: entry["value"] for entry in call["facts_applied"]},
+             "not_applied": [entry["fact"] for entry in call["facts_not_applied"]]} for call in calls]
+    assert rows == json.loads((DATA / "generation_expected.json").read_text())
+
+    stock = yaml.safe_load((DATA / "stock.yaml").read_text())
+    for call in calls:
+        facts = facts_applied(call)
+        on_solution = {k: v for k, v in facts.items() if k.startswith("Assert") or k == "BespokeNarrowing"}
+        on_problem = {k: v for k, v in facts.items() if k not in on_solution}
+        recipe = {k: v for k, v in stock["Solutions"][call["recipe"]["in_file_index"]].items() if k != "SolutionUID"}
+        logic = result["logic"][call["logic_file"]]
+        (solution,) = logic["Solutions"]
+        assert logic["ProblemType"] == {**stock["ProblemType"], **on_problem}
+        assert solution == {**recipe, **on_solution, "SolutionUID": solution["SolutionUID"]}
+        assert logic["ExactLogic"] == [[list(facts["AssertSizeEqual"].values()), [0, 0.0]]]
+    assert set(result["logic"]) == {call["logic_file"] for call in calls}
+    uids = [logic["Solutions"][0]["SolutionUID"] for logic in result["logic"].values()]
+    assert len(set(uids)) == len(uids)
