@@ -38,7 +38,6 @@ from geko.constants import (
     SPECIALIZE_RECORD_FIELDS,
 )
 
-LOG_GLOB = "hipblaslt_*.log"
 _INT_TAG = "tag:yaml.org,2002:int"
 
 
@@ -149,18 +148,6 @@ class CallEntry:
 CallTable = Dict[CallIdentity, CallEntry]
 
 
-def _log_files(paths: Path | str | List[Path | str]) -> List[Path]:
-    if isinstance(paths, (str, Path)):
-        path = Path(paths)
-        if path.is_dir():
-            files = sorted(path.glob(LOG_GLOB))
-            if not files:
-                raise ValueError(f"{path}: directory holds no {LOG_GLOB} trace")
-            return files
-        return [path]
-    return [Path(p) for p in paths]
-
-
 def _records(path: Path, text: str) -> List[Dict[str, Fact]]:
     """Records as {field: (logged text, typed value)}, validated as mask 128."""
     loader = yaml.SafeLoader(text)
@@ -224,9 +211,8 @@ def load_calls(paths: Path | str | List[Path | str], allow_empty: bool = False) 
     """Aggregate mask-128 trace records into ``CallIdentity -> CallEntry``.
 
     Args:
-        paths: A trace file, a directory of ``hipblaslt_*.log`` process traces,
-            or a list of trace files. All of them merge into one table; a path
-            supplied twice is counted twice.
+        paths: A trace file or a list of trace files. All of them merge into one
+            table; a path supplied twice is counted twice.
         allow_empty: Return an empty table, instead of refusing, when the
             inputs hold no record (the caller then needs its own zero-call proof).
 
@@ -238,7 +224,7 @@ def load_calls(paths: Path | str | List[Path | str], allow_empty: bool = False) 
             returned from a partly refused input.
     """
     table: CallTable = {}
-    for path in _log_files(paths):
+    for path in [Path(paths)] if isinstance(paths, (str, Path)) else map(Path, paths):
         with open(path, "rb") as f:
             data = f.read()
         source = (str(path), hashlib.sha256(data).hexdigest())

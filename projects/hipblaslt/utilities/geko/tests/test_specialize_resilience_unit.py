@@ -29,12 +29,13 @@ def test_nonfinite_activation_arguments_aggregate_without_merging_infinity_signs
     assert all(sum(entry.sources.values()) == entry.call_count for entry in table.values())
 
 
-# Pass: convert any target RuntimeError into a per-call refusal with its original
-# text, preserving successful real calls. Break: re-raise all errors except the
-# old assertion-contradiction special case, or catch once around the whole run.
+# Pass: convert any TensileLite error into a per-call refusal with its original
+# text, preserving successful real calls. Break: catch only some error types, or
+# catch once around the whole run (a ValueError once refused the whole input).
 @pytest.mark.usefixtures("tensilelite_sys_path")
+@pytest.mark.parametrize("error", [RuntimeError, ValueError, AssertionError, Exception])
 @pytest.mark.parametrize("stage", ["stock", "bespoke"])
-def test_tensile_runtime_error_refuses_only_the_affected_call(stage, tmp_path, monkeypatch):
+def test_tensile_error_refuses_only_the_affected_call(stage, error, tmp_path, monkeypatch):
     import tensilelite.LibraryIO as library_io
 
     records = [row(call_count=3), row("f32", call_count=7), row(N=620, call_count=5)]
@@ -49,17 +50,11 @@ def test_tensile_runtime_error_refuses_only_the_affected_call(stage, tmp_path, m
         solution = logic["Solutions"][0]
         is_bespoke = solution.get("BespokeNarrowing", False)
         if solution["SolutionIndex"] == target and is_bespoke == (stage == "bespoke"):
-            raise RuntimeError("unsupported synthetic derivation feature")
+            raise error("unsupported synthetic derivation feature")
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(library_io, "parseLibraryLogicFile", parse)
-    escaped = None
-    result = None
-    try:
-        result = specialize(tmp_path / "failure", records, monkeypatch)
-    except RuntimeError as exc:
-        escaped = str(exc)
-    assert escaped is None, f"TensileLite RuntimeError escaped instead of refusing one call: {escaped}"
+    result = specialize(tmp_path / "failure", records, monkeypatch)
     assert result["code"] == 1
     assert len(result["refusals"]) == 1
     assert result["refusals"][0]["call_count"] == 7

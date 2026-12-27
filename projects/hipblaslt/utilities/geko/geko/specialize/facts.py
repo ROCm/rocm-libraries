@@ -20,8 +20,6 @@ from typing import Any, Dict, List, Tuple
 from geko.specialize.calls import UNKNOWN, CallIdentity
 from geko.specialize.recipe import Refused
 
-__all__ = ["Refused", "call_facts", "check_stock", "narrowing", "EXPRESSIBLE"]
-
 DTYPES = {"bf16": 7, "f16": 4, "f32": 0}  # TensileLite DataType enum values
 ACTIVATIONS = {"none": "none", "gelu": "gelu", "relu": "relu", "silu": "silu",
                "swish": "silu", "clamp": "clamp"}  # logged name -> TensileLite
@@ -135,20 +133,18 @@ def call_facts(identity: CallIdentity) -> Dict[str, Any]:
     pointer = identity.typed("pointer_mode")
     args = [identity.typed(f) for f in ("activation_arg0", "activation_arg1")]
     call.update({
-        "alpha": identity.typed("alpha"), "beta": identity.typed("beta"),
+        "beta": identity.typed("beta"),
         "pointer_raw": pointer,
         "pointer_mode": POINTER_MODE_NAMES.get(pointer, "unknown") if pointer is not UNKNOWN else "unknown",
         "bias": bias, "bias_type": bias_type, "bias_on": bias_vector,
         "activation": ACTIVATIONS[act] if act is not UNKNOWN else UNKNOWN,
-        "act_args": args if act == "clamp" else [],
         "act_args_known": UNKNOWN not in args,
         "sav": UNKNOWN if sav is UNKNOWN else int(bool(sav)),
     })
     return call
 
 
-def check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], batched: bool = True,
-                keep_beta: bool = False) -> None:
+def check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool = False) -> None:
     """Refuse a call (its ``call_facts``) the fixed stock recipe cannot compute: types, transposes,
     epilogue support, out-of-domain recipes (amax output included: the recipe's AmaxDCheck
     predicate matches only calls with its OutputAmaxD); with ``keep_beta`` a UseBeta: false recipe."""
@@ -180,7 +176,7 @@ def check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], batched: bool = 
                "is not the call's A/B type") \
             if {"DataType", "MacDataTypeA", "MacDataTypeB"} & set(wrong) else ""
         raise Refused("type-mismatch", f"type-mismatch: stock vs call types differ: {wrong} (stock, call){mac}")
-    if call["batch"] > 1 and not batched:
+    if call["batch"] > 1 and not stock_pt.get("Batched", True):
         mismatch("batch > 1 on a non-batched recipe")
     if call["beta"] is not UNKNOWN and call["beta"] != 0.0 and not stock_pt.get("UseBeta", True):
         mismatch("beta != 0 on a UseBeta: false recipe")

@@ -7,7 +7,6 @@ record's function, the bias axis from the host rule (D source, no gradient), out
 amax from the recipe's AmaxDCheck predicate. Break: accept a record whose function is
 not matmul, derive a fact the trace does not show, or read a file beside the trace.
 """
-import json
 from pathlib import Path
 
 import pytest
@@ -78,18 +77,12 @@ def test_output_amax_comes_from_the_recipe(tmp_path):
 
 # --- end to end ---------------------------------------------------------------------------------
 
-# A run.json beside a trace is not input: it neither names nor refuses the configuration,
-# which is named by its directory. Break: read run.json as before.
+# The configuration is named by the directory that holds its log, whichever way it is given.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["file", "configuration", "parent"])
-@pytest.mark.parametrize("content", [
-    json.dumps({"status": "running", "mode": "startup", "run_configuration": "renamed"}),
-    "{ not JSON\n",
-], ids=["incomplete", "malformed"])
-def test_trace_alone_generates_and_ignores_a_stray_run_json(form, content, tmp_path, monkeypatch):
+def test_trace_alone_generates_and_names_its_configuration(form, tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs = input_fixture(tmp_path, [row(call_count=7)])
-    (logs / "run.json").write_text(content)
     workload = {"file": logs / "hipblaslt_101.log", "configuration": logs, "parent": logs.parent}[form]
     out = tmp_path / "out"
     result = outputs(out, invoke(command(tmp_path, workload, out), monkeypatch))

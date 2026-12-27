@@ -4,9 +4,9 @@
 
 Persist stock + current bespoke logic, build stock-only and merged libraries with the
 real TensileCreateLibrary, emit the built library's index map and stage times.
-OUT/logic and OUT/library are exclusively geko-owned: any path not recorded by a
-previous build (or a symlinked / non-directory root) is a usage refusal that changes
-nothing; user content elsewhere under OUT survives.
+OUT/logic, OUT/library, OUT/tcl.log and OUT/MatchTable.yaml are exclusively geko-owned:
+any such path not recorded by a previous build (or a symlinked / non-directory root) is a
+usage refusal that changes nothing; user content elsewhere under OUT survives.
 """
 import json
 import math
@@ -187,6 +187,42 @@ def test_rebuild_matches_fresh_current_library_without_obsolete_bespoke_artifact
         assert actual == expected, "reused and fresh library code/metadata bytes differ"
         assert canonical_map(destination / "library/MatchTable.yaml") == canonical_map(fresh_out / "library/MatchTable.yaml")
         assert len(library_solutions(destination / "library/gfx950")) == (2 if stock_only else 3)
+
+
+# An interrupted build leaves OUT rebuildable. Break: record only a finished build, so the
+# next build finds the copied logic unrecorded and refuses OUT.
+def test_interrupted_build_does_not_block_the_next_build(tmp_path, monkeypatch):
+    from geko.specialize import writer
+
+    _, logs, _ = subset_fixture(tmp_path)
+    work, destination = tmp_path / "work", tmp_path / "built"
+
+    def interrupted(*args, cwd, **kwargs):
+        (Path(cwd) / "library/gfx950").mkdir(parents=True)
+        (Path(cwd) / "library/gfx950/partial.co").write_bytes(b"partial")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.subprocess, "run", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            build(tmp_path, logs, work, destination, monkeypatch)
+    result = build(tmp_path, logs, work, destination, monkeypatch)
+    assert result["code"] == 0
+    assert len(library_solutions(destination / "library/gfx950")) == 4
+    assert not (destination / "library/gfx950/partial.co").exists()
+
+
+# Break: overwrite a user file that has the name of one a build writes at the top of OUT.
+@pytest.mark.parametrize("name", ["tcl.log", "MatchTable.yaml"])
+def test_user_file_named_like_a_build_file_is_refused_unchanged(name, tmp_path, monkeypatch):
+    _, logs, _ = subset_fixture(tmp_path)
+    work, destination = tmp_path / "work", tmp_path / "built"
+    seed_work(tmp_path, logs, work, monkeypatch)
+    destination.mkdir()
+    (destination / name).write_bytes(b"user file\n")
+    before_work, before_destination = tree(work), tree(destination)
+    result = build(tmp_path, logs, work, destination, monkeypatch)
+    assert_unchanged_refusal(result, work, destination, before_work, before_destination)
 
 
 # Break: admit pre-existing unrecorded OUT/logic content into TCL, or overwrite it.

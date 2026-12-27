@@ -140,12 +140,11 @@ def test_record_without_extended_profile_keeps_new_facts_unknown():
 
 
 # Break: overwrite a duplicate, count rows instead of calls, or discard provenance.
-@pytest.mark.parametrize("input_form", ["file_list", "reversed_file_list", "directory"])
-def test_process_logs_sum_duplicate_counts_and_keep_provenance(row, tmp_path, input_form):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_process_logs_sum_duplicate_counts_and_keep_provenance(row, tmp_path, reverse):
     first = write_rows(tmp_path / "hipblaslt_101.log", [dict(row, call_count=2), dict(row, call_count=3)])
     second = write_rows(tmp_path / "hipblaslt_202.log", [dict(row, call_count=5)])
-    inputs = {"file_list": [first, second], "reversed_file_list": [second, first], "directory": tmp_path}
-    table = calls.load_calls(inputs[input_form])
+    table = calls.load_calls([second, first] if reverse else [first, second])
     assert len(table) == 1
     entry = next(iter(table.values()))
     assert entry.call_count == 10
@@ -156,12 +155,12 @@ def test_process_logs_sum_duplicate_counts_and_keep_provenance(row, tmp_path, in
     }
 
 
-# Break: glob all *.log or invent a record/count for an empty process log.
-def test_directory_empty_process_log_and_nonmatching_file_preserve_totals(row, tmp_path):
+# Break: invent a record/count for an empty process log.
+def test_empty_process_log_preserves_totals(row, tmp_path):
     good = write_rows(tmp_path / "hipblaslt_1.log", [dict(row, call_count=2)])
-    (tmp_path / "hipblaslt_2.log").write_text("")
-    write_rows(tmp_path / "unrelated.log", [dict(row, call_count=7)])
-    table = calls.load_calls(tmp_path)
+    empty = tmp_path / "hipblaslt_2.log"
+    empty.write_text("")
+    table = calls.load_calls([good, empty])
     assert len(table) == 1
     entry = next(iter(table.values()))
     assert entry.call_count == 2
@@ -317,13 +316,13 @@ def test_duplicate_trace_field_is_refused(row, tmp_path, field, value):
 
 
 # Break: accept an input with no records as zero calls.
-@pytest.mark.parametrize("input_form", ["one_file", "file_list", "directory"])
+@pytest.mark.parametrize("input_form", ["one_file", "file_list"])
 def test_all_empty_trace_input_is_refused(tmp_path, input_form):
     first = tmp_path / "hipblaslt_1.log"
     second = tmp_path / "hipblaslt_2.log"
     first.write_text("")
     second.write_text("[]\n")
-    refused({"one_file": first, "file_list": [first, second], "directory": tmp_path}[input_form])
+    refused({"one_file": first, "file_list": [first, second]}[input_form])
 
 
 # Break: reopen the file for SHA-256 after parsing. Only open/close are interposed,

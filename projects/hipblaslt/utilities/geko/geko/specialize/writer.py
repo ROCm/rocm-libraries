@@ -34,7 +34,8 @@ import yaml
 
 from geko.constants import SPECIALIZE_IDENTITY_FIELDS
 from geko.specialize import facts as F
-from geko.specialize.calls import UNKNOWN, CallIdentity, load_calls
+from geko.specialize.facts import ASSERT_KEYS
+from geko.specialize.calls import UNKNOWN, CallIdentity, TraceError, load_calls
 from geko.specialize.recipe import (
     ARCH_ISA, BaselineBuild, Recipe, Refused, UsageError, deriver, names, single_solution_logic,
     write_logic,
@@ -59,13 +60,13 @@ CSV_COLUMNS = [
 CSV_COLUMNS += [c for c in (k + "_raw" if k in RAW_COLUMNS else k for k in SPECIALIZE_IDENTITY_FIELDS)
                 if c not in CSV_COLUMNS] + ["stock_solution_name", "stock_logic_sha256"]
 ABSENT = "unknown"  # calls.csv text of a field the record did not log
-ASSERT_KEYS = F.ASSERT_KEYS
 TCL_OPTIONS = ("--no-compress", "--disable-asm-comments")
 TCL_CXX = "/opt/rocm/bin/amdclang++"
 MAX_JOBS = 64  # CPU limit for one geko run
 MANDATORY_KEYS = ("AssertSizeEqual", "BespokeNarrowing")  # never dropped, refused if not honoured
 OUTPUT_FILES = ("calls.csv", "specialize_manifest.json", "refusals.json")
 BUILD_RECORD = ".geko_specialize_build.json"  # what the last --build-library into OUT created
+BUILD_FILES = ("tcl.log", "MatchTable.yaml")  # what a build writes at the top of OUT
 
 
 # --- inputs -------------------------------------------------------------------------------------
@@ -114,6 +115,8 @@ def _exclusions(path: Optional[str]) -> Dict[Tuple[Any, ...], Tuple[frozenset, L
         doc = yaml.safe_load(Path(path).read_text()) or {}
     except (OSError, yaml.YAMLError) as e:
         raise UsageError(f"--exclude-controls {path}: {e}") from None
+    if not isinstance(doc, dict):
+        raise UsageError(f"--exclude-controls {path}: not a mapping with an exclusions list")
     out: Dict[Tuple[Any, ...], Tuple[frozenset, List[Dict[str, Any]]]] = {}
     for i, entry in enumerate(doc.get("exclusions") or []):
         try:
@@ -278,7 +281,8 @@ def build_bespoke(build: BaselineBuild, recipe: Recipe, call: Dict[str, Any], ke
 
     derive = deriver(build.arch)
     source = f"bespoke logic of {recipe.source_file}[{recipe.in_file_index}]"
-    bsol = derive.derive_named(bespoke_logic(req_pt), scratch, "candidate.yaml", source)
+    requested = bespoke_logic(req_pt)
+    bsol = derive.derive_named(requested, scratch, "candidate.yaml", source)
     got = _derived_problem_type(bsol)
     if "ActivationType" in req_pt and call["activation"] != "none":
         if got["ActivationType"] != req_pt["ActivationType"]:
@@ -306,7 +310,8 @@ def build_bespoke(build: BaselineBuild, recipe: Recipe, call: Dict[str, Any], ke
                 req_assert[key] = gassert[key]
 
     bespoke = bespoke_logic(req_pt)
-    bsol = derive.derive_named(bespoke, scratch, "bespoke.yaml", source)
+    if bespoke != requested:
+        bsol = derive.derive_named(bespoke, scratch, "bespoke.yaml", source)
     bassert = _derived_assertions(bsol)
     wrong = {k: (bassert[k], v) for k, v in {**req_assert, **sol_changes}.items() if bassert[k] != v}
     if wrong:
@@ -340,7 +345,6 @@ class Unit:
     status: str = "generated"
     bespoke: Optional[Bespoke] = None
     logic_file: str = ""
-    not_applied: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _text(identity: CallIdentity, field_: str) -> str:
@@ -419,9 +423,9 @@ def _tree(out: Path) -> Tuple[set, set]:
 
 
 def _check_exclusive(out: Path) -> None:
-    """OUT/logic and OUT/library belong to geko alone. OUT (already resolved) must be a
-    directory or absent, those roots real directories or absent (no symlinks), and any path under
-    them that the last build's record does not list is a usage error, raised before anything changes."""
+    """OUT/logic, OUT/library and the BUILD_FILES belong to geko alone. OUT (already resolved) must
+    be a directory or absent, the two roots real directories or absent (no symlinks), and any of these
+    paths that the last build's record does not list is a usage error, raised before anything changes."""
     if out.exists() and not out.is_dir():
         raise UsageError(f"--build-library {out}: not a directory")
     for name in ("logic", "library"):
@@ -439,10 +443,10 @@ def _check_exclusive(out: Path) -> None:
             raise UsageError(f"--build-library {out}: unreadable {BUILD_RECORD} ({e})") from None
     files, dirs = _tree(out) if out.is_dir() else (set(), set())
     foreign = sorted(p for p in files | dirs
-                     if p.split("/")[0] in ("logic", "library") and "/" in p and p not in owned)
+                     if (p in BUILD_FILES or p.startswith(("logic/", "library/"))) and p not in owned)
     if foreign:
-        raise UsageError(f"--build-library {out}: logic/ and library/ hold paths geko did not write "
-                         f"(e.g. {foreign[0]}); they are geko-owned, use a clean output directory")
+        raise UsageError(f"--build-library {out}: holds paths geko writes but did not create "
+                         f"(e.g. {foreign[0]}); use a clean output directory")
 
 
 def _remove_owned(out: Path) -> None:
@@ -465,12 +469,16 @@ def _remove_owned(out: Path) -> None:
 
 def _merge_logic(build: BaselineBuild, bespoke: List[Path], out: Path) -> Path:
     """The TensileCreateLibrary input under OUT/logic: a byte-identical copy of the baseline's
-    whole source logic tree in ``stock/`` and this run's bespoke files in ``bespoke/``."""
+    whole source logic tree in ``stock/`` and this run's bespoke files in ``bespoke/``. A bespoke
+    file the baseline already holds (an earlier geko build) is not added again: its name is its
+    content, and two solutions cannot share one SolutionUID."""
     logic = out / "logic"
     shutil.copytree(build.logic_root, logic / "stock", symlinks=False, dirs_exist_ok=True)
     (logic / "bespoke").mkdir(parents=True, exist_ok=True)
+    held = {path.name for path in (logic / "stock").rglob("*_bespoke__*.yaml")}
     for path in bespoke:
-        shutil.copyfile(path, logic / "bespoke" / path.name)
+        if path.name not in held:
+            shutil.copyfile(path, logic / "bespoke" / path.name)
     return logic
 
 
@@ -500,16 +508,18 @@ def _build_owned(build: BaselineBuild, arch: str, bespoke: List[Path], out: Path
     t0 = time.perf_counter()
     _remove_owned(out)
     before_files, before_dirs = _tree(out)
-    logic = _merge_logic(build, bespoke, out)
-    t1 = time.perf_counter()
-    result = _build_library(arch, logic, out, jobs)
-    timings["logic_merge"] = t1 - t0
-    timings["tensile_create_library"] = time.perf_counter() - t1
-    after_files, after_dirs = _tree(out)
-    (out / BUILD_RECORD).write_text(json.dumps({
-        "files": sorted(after_files - before_files - {BUILD_RECORD}),
-        "directories": sorted(after_dirs - before_dirs)}, indent=1) + "\n")
-    return result
+    try:
+        logic = _merge_logic(build, bespoke, out)
+        t1 = time.perf_counter()
+        result = _build_library(arch, logic, out, jobs)
+        timings["logic_merge"] = t1 - t0
+        timings["tensile_create_library"] = time.perf_counter() - t1
+        return result
+    finally:  # also when interrupted, so the next build into OUT can clean up
+        after_files, after_dirs = _tree(out)
+        (out / BUILD_RECORD).write_text(json.dumps({
+            "files": sorted(after_files - before_files - {BUILD_RECORD}),
+            "directories": sorted(after_dirs - before_dirs)}, indent=1) + "\n")
 
 
 def _default_jobs() -> int:
@@ -568,6 +578,10 @@ def run(workload_log: str, hipblaslt: str, arch: str, workdir: str, keep_beta: b
                              "PYTHONPATH (see the README, Specialize setup)") from None
         build = BaselineBuild(Path(hipblaslt), arch, None, logic_root)
         configs = _configurations(Path(workload_log))
+        try:
+            deriver(arch)
+        except FileNotFoundError as e:
+            raise UsageError(f"TensileLite's toolchain is not available ({e}); put amdclang++ on PATH") from None
     except UsageError as e:
         _error(f"usage: {e}")
         return 2
@@ -579,10 +593,9 @@ def run(workload_log: str, hipblaslt: str, arch: str, workdir: str, keep_beta: b
         try:
             return _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock_only,
                         jobs or _default_jobs(), start)
-        except ValueError as e:  # whole-input refusal: a trace that is not valid input
+        except TraceError as e:
             _invalidate(work)
-            path = getattr(e, "path", None)
-            entry = {"code": "whole-input", "reason": f"whole input refused: {e}", "file": str(path) if path else ""}
+            entry = {"code": "whole-input", "reason": f"whole input refused: {e}", "file": str(e.path)}
             doc = {"schema": 1, "arch": arch, "refusals": [entry]}
             (work / "refusals.json").write_text(json.dumps(doc, indent=2) + "\n")
             _error(entry["reason"])
@@ -629,7 +642,7 @@ def _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock
                 unit.status = CUSTOM_STATUS
                 raise Refused("custom-kernel", CUSTOM_REASON)
             stock, _ = build.stock(unit.recipe.path)
-            F.check_stock(call, stock["ProblemType"], stock["ProblemType"].get("Batched", True), keep_beta)
+            F.check_stock(call, stock["ProblemType"], keep_beta)
             if stock_only:
                 unit.status = "stock-only"
                 continue
@@ -662,11 +675,9 @@ def _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock
                 write_logic(path, unit.bespoke.logic)
 
     unused = [entry for key, (_, entries) in exclusions.items() if key not in used_exclusions for entry in entries]
-    _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused)
+    manifest = _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused)
     timings = {"parse_specialize": time.perf_counter() - start, "logic_merge": 0.0, "tensile_create_library": 0.0}
     library_failed = False
-    manifest_path = work / "specialize_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
     if build_library:
         # Merged library: the baseline's stock logic plus this run's bespoke files
         # (none with --stock-only); never anything else a user keeps under logic/<arch>.
@@ -679,7 +690,7 @@ def _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock
             _error(f"TensileCreateLibrary failed; see {manifest['build']['library']['log']}")
     timings["total"] = time.perf_counter() - start
     manifest["timings_seconds"] = timings
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    (work / "specialize_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     refused = [u for u in units if u.refusal]
     for unit in refused:
         _error(f"refused ({unit.cfg.name}, {unit.call_count} calls): {unit.refusal.reason}")
@@ -690,7 +701,8 @@ def _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock
     return 1 if refused or errors or library_failed else 0
 
 
-def _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused_exclusions):
+def _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused_exclusions) -> Dict[str, Any]:
+    """Write calls.csv and refusals.json; returns the manifest, which the caller completes and writes."""
     with open(work / "calls.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
         writer.writeheader()
@@ -738,7 +750,6 @@ def _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unus
         "unused_exclusions": unused_exclusions,
         "refusals": refusals,
     }
-    (work / "specialize_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-
     doc = {"schema": 1, "arch": arch, "refusals": refusals}
     (work / "refusals.json").write_text(json.dumps(doc, indent=2) + "\n")
+    return manifest

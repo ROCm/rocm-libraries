@@ -203,6 +203,32 @@ def test_assert_size_equal_cannot_be_excluded(tmp_path, monkeypatch):
     assert result["logic"] == {}
 
 
+# Break: assume the exclusion document is a mapping (a traceback instead of a usage error).
+@pytest.mark.usefixtures("tensilelite_sys_path")
+def test_exclusions_that_are_not_a_mapping_are_a_usage_error(tmp_path, monkeypatch):
+    document = tmp_path / "exclude.yaml"
+    document.write_text("- recipe: {}\n")
+    result = specialize(tmp_path, [row()], monkeypatch, extra=["--exclude-controls", str(document)])
+    assert result["code"] == 2 and result["logic"] == {}
+
+
+# Break: find out that the toolchain is missing only after an earlier run's outputs are gone.
+@pytest.mark.usefixtures("tensilelite_sys_path")
+def test_missing_toolchain_is_a_usage_error_that_keeps_earlier_outputs(tmp_path, monkeypatch, capsys):
+    from geko.specialize import writer
+
+    assert specialize(tmp_path, [row()], monkeypatch)["code"] == 0
+    before = {p: p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file()}
+
+    def missing(arch):
+        raise FileNotFoundError("`amdclang++` either not found or not executable")
+
+    monkeypatch.setattr(writer, "deriver", missing)
+    assert invoke(command(tmp_path, tmp_path / "traces", tmp_path / "out"), monkeypatch) == 2
+    assert "amdclang++" in capsys.readouterr().err
+    assert {p: p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file()} == before
+
+
 # Break: str() a non-string identity value so it silently fails (or happens) to match.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field,value", [("beta", 0.0), ("alpha", 1.0), ("pointer_mode", 0), ("bias_vector", False), ("M", 32)])

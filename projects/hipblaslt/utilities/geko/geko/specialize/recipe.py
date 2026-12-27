@@ -99,11 +99,13 @@ class Deriver:
         try:
             lib = self.LibraryIO.parseLibraryLogicFile(str(path), self.assembler, False, False, False,
                                                        self.isaInfoMap, False)
-        except RuntimeError as e:
+        except Exception as e:
             if str(e).startswith("AssertSizeEqual contradicts"):
                 raise Refused("contradiction", f"{path.name}: {e}") from e
-            # A TensileLite error on this logic refuses its call only; the run continues.
-            raise Refused("derivation-error", f"derivation failed: {path.name}: TensileLite error: {e}") from e
+            # TensileLite rejects a logic with many exception types, bare Exception included.
+            # Each refuses its call only; the run continues.
+            raise Refused("derivation-error", f"derivation failed: {path.name}: TensileLite error: "
+                          f"{type(e).__name__}: {e}") from e
         except SystemExit as e:  # TensileLite printExit: a fatal for this logic, not for the run
             raise Refused("derivation", f"derivation failed: {path.name}: the target tree exited ({e.code})") from None
         sols = list(lib.solutions.values()) if isinstance(lib.solutions, dict) else list(lib.solutions)
@@ -173,6 +175,8 @@ class BaselineBuild:
         self.scratch = Path(scratch) if scratch else None  # derivation scratch, set before resolving
         self.matchtable_path, self.library = self._layout()
         self.table = self._load_table()
+        self.sources = sorted({source for source, _ in self.table.values()})
+        self._check_sources()
         self.logic_root = self._logic_root(logic_root)
         self._stock: Dict[Path, Tuple[Dict[str, Any], str]] = {}
         self._resolved: Dict[Tuple[int, str, str], Recipe] = {}
@@ -203,7 +207,7 @@ class BaselineBuild:
         match = re.search(r"(?:^|\s)logic=(\S+)", lines[0] if lines else "")
         if match:
             return self._bound(Path(match.group(1)), f"{params} logic=")
-        roots = {self._checkout_root(Path(source)) for source, _ in self.table.values()}
+        roots = {self._checkout_root(Path(source)) for source in self.sources}
         if len(roots) == 1 and None not in roots:
             return roots.pop()
         own = self.root / "logic"
@@ -217,8 +221,8 @@ class BaselineBuild:
     def _outside(self, root: Path) -> list:
         """MatchTable source logic files not under root (also compared with symlinks resolved)."""
         resolved = root.resolve()
-        return sorted(s for s, _ in self.table.values()
-                      if not (Path(s).is_relative_to(root) or Path(s).resolve().is_relative_to(resolved)))
+        return [s for s in self.sources
+                if not (Path(s).is_relative_to(root) or Path(s).resolve().is_relative_to(resolved))]
 
     def _bound(self, root: Path, what: str) -> Path:
         if not root.is_dir():
@@ -246,23 +250,23 @@ class BaselineBuild:
         return None
 
     def _load_table(self) -> Dict[int, Any]:
-        """MatchTable {index: [source logic file, SolutionIndex]}; every entry and file checked up front."""
+        """MatchTable {index: [source logic file, SolutionIndex]}, every entry checked."""
         with open(self.matchtable_path) as f:
             table = yaml.load(f, Loader=_LOADER) or {}
         if not isinstance(table, dict):
             raise UsageError(f"{self.matchtable_path}: not a MatchTable mapping")
-        sources = set()
         for index, entry in table.items():
             if (not isinstance(entry, (list, tuple)) or len(entry) != 2 or not isinstance(entry[0], str)
                     or type(entry[1]) is not int):
                 raise UsageError(f"{self.matchtable_path}: MatchTable entry {index} is not "
                                  f"[source logic file, SolutionIndex]: {entry!r}")
-            sources.add(entry[0])
-        missing = sorted(s for s in sources if not Path(s).is_file())
+        return table
+
+    def _check_sources(self) -> None:
+        missing = [s for s in self.sources if not Path(s).is_file()]
         if missing:
             raise UsageError(f"{self.matchtable_path}: {len(missing)} source logic file(s) named by the "
                              f"MatchTable do not exist, e.g. {missing[0]}")
-        return table
 
     def stock(self, path: Path) -> Tuple[Dict[str, Any], str]:
         """(parsed stock logic, sha256 of its bytes)."""

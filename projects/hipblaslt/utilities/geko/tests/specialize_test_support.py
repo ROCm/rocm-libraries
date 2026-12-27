@@ -244,7 +244,8 @@ def assert_directories_preserved(handles):
 
 
 def readme_fenced_blocks(text):
-    """Matched fenced blocks in the specialize section, including deeper headings."""
+    """Matched fenced blocks in the Specialize section (not the `--specialize` option table),
+    including deeper headings."""
     blocks = []
     section_depth = None
     fence = None
@@ -266,7 +267,7 @@ def readme_fenced_blocks(text):
             depth = len(heading[1])
             if section_depth is not None and depth <= section_depth:
                 break
-            if section_depth is None and re.search(r"\bspecialize\b", heading[2], re.I):
+            if section_depth is None and re.search(r"(?<!-)\bspecialize\b", heading[2], re.I):
                 section_depth = depth
         if marker:
             fence = marker[1]

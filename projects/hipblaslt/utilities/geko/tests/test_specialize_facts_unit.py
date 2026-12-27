@@ -25,7 +25,7 @@ def checked_stock_error(tmp_path, problem_type, keep_beta=False):
     from geko.specialize.calls import load_calls
     call = next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [row()]))))
     try:
-        facts_api.check_stock(facts_api.call_facts(call), problem_type, batched=True, keep_beta=keep_beta)
+        facts_api.check_stock(facts_api.call_facts(call), problem_type, keep_beta=keep_beta)
     except facts_api.Refused as caught:
         return caught
     return None

@@ -26,24 +26,24 @@ def stock_logic():
 
 # Pass: a compatible call validates first, then the changed recipe is refused
 # with the failing fact. Break: omit the named fixed-stock compatibility check.
-@pytest.mark.parametrize("call_changes,stock_changes,batched,code,reason", [
-    ({}, {"TransposeA": True}, True, "stock-mismatch", "TransposeA"),
-    ({}, {"TransposeB": True}, True, "stock-mismatch", "TransposeB"),
-    ({"batch_count": 2}, {}, False, "stock-mismatch", "batch"),
-    ({"beta": "1.000000"}, {"UseBeta": False}, True, "stock-mismatch", "beta"),
+@pytest.mark.parametrize("call_changes,stock_changes,code,reason", [
+    ({}, {"TransposeA": True}, "stock-mismatch", "TransposeA"),
+    ({}, {"TransposeB": True}, "stock-mismatch", "TransposeB"),
+    ({"batch_count": 2}, {"Batched": False}, "stock-mismatch", "batch"),
+    ({"beta": "1.000000"}, {"UseBeta": False}, "stock-mismatch", "beta"),
     ({"activation_type": "relu"}, {"Activation": False, "ActivationType": "none"},
-     True, "stock-mismatch", "activation"),
-    ({"bias_vector": True}, {"UseBias": 0}, True, "stock-mismatch", "UseBias"),
-    ({"bias_vector": True}, {"BiasDataTypeList": [0]}, True, "stock-mismatch", "bias_type"),
-    ({"scaleAlpha_vector": True}, {"UseScaleAlphaVec": 0}, True, "stock-mismatch", "scale-alpha"),
-    ({}, {"Sparse": 1}, True, "stock-out-of-domain", "Sparse"),
-    ({}, {"Gradient": True}, True, "stock-out-of-domain", "Gradient"),
-    ({}, {"UseE": True}, True, "stock-out-of-domain", "UseE"),
-    ({}, {"BiasSrc": "A"}, True, "stock-out-of-domain", "BiasSrc"),
+     "stock-mismatch", "activation"),
+    ({"bias_vector": True}, {"UseBias": 0}, "stock-mismatch", "UseBias"),
+    ({"bias_vector": True}, {"BiasDataTypeList": [0]}, "stock-mismatch", "bias_type"),
+    ({"scaleAlpha_vector": True}, {"UseScaleAlphaVec": 0}, "stock-mismatch", "scale-alpha"),
+    ({}, {"Sparse": 1}, "stock-out-of-domain", "Sparse"),
+    ({}, {"Gradient": True}, "stock-out-of-domain", "Gradient"),
+    ({}, {"UseE": True}, "stock-out-of-domain", "UseE"),
+    ({}, {"BiasSrc": "A"}, "stock-out-of-domain", "BiasSrc"),
 ], ids=["transpose-a", "transpose-b", "batch", "beta-off", "activation", "bias",
         "bias-type", "sav", "sparse", "gradient", "aux", "bias-source"])
 def test_stock_validator_refuses_each_incompatible_recipe(
-        call_changes, stock_changes, batched, code, reason, tmp_path):
+        call_changes, stock_changes, code, reason, tmp_path):
     record = row(**call_changes)
     call_identity = next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [record]))))
     call = facts.call_facts(call_identity)
@@ -51,7 +51,7 @@ def test_stock_validator_refuses_each_incompatible_recipe(
     facts.check_stock(call, compatible)
     incompatible = {**compatible, **stock_changes}
     with pytest.raises(recipe.Refused) as caught:
-        facts.check_stock(call, incompatible, batched=batched)
+        facts.check_stock(call, incompatible)
     assert caught.value.code == code
     assert reason.lower() in caught.value.reason.lower()
 
@@ -180,17 +180,18 @@ def test_writer_rolls_back_unhonoured_optional_derivation_facts(
     assert written[field] == derived_value and entry["call_count"] == 7
 
 
-# Pass: re-derivation cannot silently change a fact written into deployable logic.
-# Break: omit the writer's final derived-versus-written assertion check.
+# Pass: when a fact is dropped, the second derivation cannot silently change another fact
+# written into deployable logic. Break: omit the final derived-versus-written assertion check.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_writer_refuses_changed_final_bespoke_derivation(tmp_path, monkeypatch):
     accepted, rejected = row(call_count=3), row(N=619, call_count=7)
     real_derive = recipe.Deriver.derive
 
     def derive(self, logic, scratch, name):
-        if name == "bespoke.yaml" and effective_solution(logic).get("AssertSizeEqual", {}).get(1) == 619:
+        dropped = {"candidate.yaml": "AssertSummationElementMultiple", "bespoke.yaml": "AssertFree0ElementMultiple"}
+        if name in dropped and effective_solution(logic).get("AssertSizeEqual", {}).get(1) == 619:
             logic = copy.deepcopy(logic)
-            logic["Solutions"][0]["AssertFree0ElementMultiple"] = 1
+            logic["Solutions"][0][dropped[name]] = 1
         return real_derive(self, logic, scratch, name)
 
     monkeypatch.setattr(recipe.Deriver, "derive", derive)

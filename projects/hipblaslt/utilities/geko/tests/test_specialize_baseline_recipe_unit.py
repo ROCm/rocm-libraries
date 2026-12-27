@@ -7,6 +7,7 @@ Pass/break pairs are recorded beside each case. Production paths are real.
 """
 
 import shutil
+from pathlib import Path
 
 import pytest
 import yaml
@@ -20,7 +21,9 @@ pytestmark = pytest.mark.usefixtures("tensilelite_sys_path")
 
 
 # Pass: geko's own --build-library output is a usable baseline: the map's value is the
-# SolutionIndex, the recipe records the real in-file position. Break: index by position.
+# SolutionIndex, the recipe records the real in-file position. A second build on it reuses the
+# bespoke files it already holds. Break: index by position, or add a file twice (one SolutionUID
+# for two solutions fails TensileCreateLibrary).
 @pytest.mark.slow
 @pytest.mark.usefixtures("tensilelite_build_env")
 def test_geko_build_output_is_a_working_baseline(tmp_path, monkeypatch):
@@ -38,9 +41,9 @@ def test_geko_build_output_is_a_working_baseline(tmp_path, monkeypatch):
     assert value != 0 and stock[0]["SolutionIndex"] == value, "fixture must exercise SolutionIndex != position"
     trace = logs / "fixture-on/hipblaslt_101.log"
     write_rows(trace, [{**record, "solution_index": index} for record in records])
-    out = tmp_path / "reuse"
+    out, rebuilt = tmp_path / "reuse", tmp_path / "rebuilt"
     code = invoke(["--specialize", "--workload-log", str(logs), "--hipblaslt", str(built), "--arch", "gfx950",
-                   "--workdir", str(out), "--keep-beta"], monkeypatch)
+                   "--workdir", str(out), "--keep-beta", "--build-library", str(rebuilt), "--jobs", "1"], monkeypatch)
     result = outputs(out, code)
     assert code == 0
     assert len(result["manifest"]["calls"]) == 2
@@ -48,6 +51,9 @@ def test_geko_build_output_is_a_working_baseline(tmp_path, monkeypatch):
     assert recipe["in_file_index"] == 0
     assert recipe["baseline_index"] == index
     assert result["manifest"]["build"]["source_logic"] == str(built / "logic")
+    names = {call["logic_file"] for call in result["manifest"]["calls"]}
+    built_names = [Path(source).name for source, _ in match_table(rebuilt / "library/MatchTable.yaml").values()]
+    assert all(built_names.count(name) == 1 for name in names)
 
 
 # Pass: a TensileCreateLibrary MatchTable (value = SolutionIndex) resolves to the solution
