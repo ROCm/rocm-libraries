@@ -40,14 +40,8 @@
 #elif defined(_CCCL_IMPLICIT_SYSTEM_HEADER_MSVC)
 #  pragma system_header
 #endif // no system header
-#include <thrust/detail/libcxx_wrapper/std/__type_traits/conditional.h>
 #include <thrust/detail/type_traits.h>
 #include <thrust/iterator/detail/iterator_facade_category.h>
-
-#if !_THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <cstddef>
-#  include <type_traits>
-#endif
 
 THRUST_NAMESPACE_BEGIN
 
@@ -57,9 +51,9 @@ namespace detail
 // it's legal to access IteratorFacade2::difference_type
 template <typename IteratorFacade1, typename IteratorFacade2>
 using distance_from_result =
-  ::internal::If<_THRUST_STD::is_convertible_v<IteratorFacade2, IteratorFacade1>,
-                 typename IteratorFacade1::difference_type,
-                 typename IteratorFacade2::difference_type>;
+  _THRUST_STD::_If<_THRUST_STD::is_convertible_v<IteratorFacade2, IteratorFacade1>,
+                   typename IteratorFacade1::difference_type,
+                   typename IteratorFacade2::difference_type>;
 } // namespace detail
 
 /*! \addtogroup iterators
@@ -253,7 +247,7 @@ class iterator_core_access
   // so return Facade1's difference_type
   template <class Facade1, class Facade2>
   THRUST_HOST_DEVICE static typename Facade1::difference_type
-  distance_from(Facade1 const& f1, Facade2 const& f2, thrust::detail::true_type)
+  distance_from(Facade1 const& f1, Facade2 const& f2, _THRUST_STD::true_type)
   {
     return -f1.distance_to(f2);
   }
@@ -262,7 +256,7 @@ class iterator_core_access
   // so return Facade2's difference_type
   template <class Facade1, class Facade2>
   THRUST_HOST_DEVICE static typename Facade2::difference_type
-  distance_from(Facade1 const& f1, Facade2 const& f2, thrust::detail::false_type)
+  distance_from(Facade1 const& f1, Facade2 const& f2, _THRUST_STD::false_type)
   {
     return f2.distance_to(f1);
   }
@@ -369,8 +363,7 @@ public:
 
   /*! The type of iterator category of \p iterator_facade.
    */
-  using iterator_category =
-    typename thrust::detail::iterator_facade_category<System, Traversal, Value, Reference>::type;
+  using iterator_category = detail::iterator_facade_category_t<System, Traversal>;
 
   /*! \p operator*() dereferences this \p iterator_facade.
    *  \return A reference to the element pointed to by this \p iterator_facade.

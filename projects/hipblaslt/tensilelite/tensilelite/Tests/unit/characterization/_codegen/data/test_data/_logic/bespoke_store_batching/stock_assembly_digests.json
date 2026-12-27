@@ -1,13 +1,13 @@
 {
-  "base": "c4a209253210049628ffa99085da4e8f44a1e67b",
+  "base": "ed73534eb0ec46e046dbbae33a8f8b8158cf209f",
   "recipes": {
     "bf16_mt192x160.yaml": {
-      "text_sha256": "65a8a84ee2be4fac71b13271fac024b6223d35d2f8cc4f13f0f9d49f7b0c88e3",
-      "assembly_sha256": "eab2ec1fc3b2788bba280bbb2d7f41be63215688ea42a38f384f5be5f2280146"
+      "text_sha256": "a1dceeb983b31da947b829e790cd56c3d2c28bfcbcae46e857f92e7177f0b448",
+      "assembly_sha256": "f94a86657f49a904d751216107eab86b3b7096f28bb43c926531117cae8b6164"
     },
     "bf16_mt256x128.yaml": {
-      "text_sha256": "812b540474b57641bc0c00befdbc0a616348e2af68a7b7ba430d5036f7f5579a",
-      "assembly_sha256": "b8c07e9a70a73e68d24c23453988fa17d9ce77f1710fcc4267c1257ff3cf7802"
+      "text_sha256": "875b7e3992549eea6db225b2ee2e184a35d753efb3f9f040724b0950c4527d44",
+      "assembly_sha256": "571f8813a8896d887bb02ce7392c1a9955c5cc8231f7a2bae7c68e5308419148"
     }
   }
 }

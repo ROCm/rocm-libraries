@@ -3,7 +3,7 @@
   dict({
     'name': 'Cijk_Ailk_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT21sYATFazZLiZar4cLyfsSGlUao67WmQ4lNDouKBHQ4A=',
     'source': dict({
-      'sha256': '838886c86ab9c9534ee782f715c6f615da35b1fb5aada9c65af4354e3dde9daf',
+      'sha256': '9d8d39cc1bf34053028af24d978f3eebaf8d3d4e1f66c174ca56792813636385',
     }),
   })
 # ---
@@ -11,7 +11,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_S_MX_B_Bias_HA_S_SAV_UserArgs_MT11Majj5iTowMNsw420-8L_7oDQFolaPzY4hACWKctZWA=',
     'source': dict({
-      'sha256': '81ce01dfbc9eb8715ba2c760f9dc9f0d064a69e56c235a294be3b1f51addc47b',
+      'sha256': '7a0db68fc9ae44e7d82e4a7c44e56a00bac6a6f2cee098a735be3506541ef6ac',
     }),
   })
 # ---
@@ -19,7 +19,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT12ioLDZclLmnAD9cywMbCumgtHwHGQlVq5bWBpKa7sNw=',
     'source': dict({
-      'sha256': '6711d1bb5ec64b8c47217ce3b108174a975fac17215200a125f4957975ddb16b',
+      'sha256': '79cb92f4b1f81f98eb81528d22ec417859fdfa2230b440b55089de5115dc42da',
     }),
   })
 # ---
@@ -27,7 +27,7 @@
   dict({
     'name': 'Cijk_Ailk_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT16pSeovI54mNymq-XQborUr1CSJ-o88aqRnWku4nF9oE=',
     'source': dict({
-      'sha256': '9ce980d64e03902834363e20331560ebe1c0bc0371fa42eec80067aa540dcb49',
+      'sha256': 'ec89a0500fa0c0ced59f6bedc092a4f0a384a380047c093dcd85a510da3220fa',
     }),
   })
 # ---
@@ -35,7 +35,7 @@
   dict({
     'name': 'Cijk_Ailk_Bjlk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT2kuK4ubYV8WsTJhPxwki_gmYaTGbmphxJeBM-9SNndcE=',
     'source': dict({
-      'sha256': '587fe4a9abc0ff95a444d06521cf296570d43b2ba2e9bc7743a52349e4a1076e',
+      'sha256': 'fd4747a9c755c38f8798c084c30dfc105af7d1843d516739117a75f464414a18',
     }),
   })
 # ---
@@ -43,7 +43,7 @@
   dict({
     'name': 'Cijk_Ailk_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT39MXJSQxHHVaGaPEYY47RxA2hnB9e9b0lOLkR4ewN_As=',
     'source': dict({
-      'sha256': '704c4557c11cf8a58f22ef620d8038c9d7757261c9aa03553055e49855b8f294',
+      'sha256': '3d416008c9486c6842b2307d7a897efb6b3ce804fc2d5c344cd3df0c2491b41c',
     }),
   })
 # ---
@@ -51,29 +51,29 @@
   dict({
     'name': 'Cijk_Alik_Bljk_HHS_BH_Bias_HA_S_SAV_UserArgs_MT9b7P5SEb99QMaYv2Jfb9yMHNTyzfyNxJwpjQKv5RWOhA=',
     'source': dict({
-      'sha256': 'b8eb151d0923200757dc75ea519e352c077bff0be84406c5d37aa587709ea37a',
+      'sha256': '0c82191554f7c16031d2f1b3916d3b200c1f3adea90e761c58db6f990ad92faf',
     }),
   })
 # ---
 # name: test_stock_conversion_beta_sources
   dict({
     'Cijk_SB_BiasB_HAS_ScaleAlphaVec_PostGSU16_VW1': dict({
-      'sha256': '3eb6b28d0c0f4a586061a88b43bfbe06fa128e98facd225faa33bae1ff9ed82b',
+      'sha256': 'c9d2dd4b3f42a37e20d5fdd6c0260bdde0d2b42c40c1b797a5103e9e04b2e033',
     }),
     'Cijk_SB_BiasB_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
-      'sha256': '82ae9438f3e9631757b8c074928df549b3c374b6d067329dff0638eb0225bafb',
+      'sha256': '80af73c9233c56776e32dcd6bc3d7ff1ef56fd005ffd2d4a5e6f3eef5ff464c3',
     }),
     'Cijk_SB_BiasB_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
-      'sha256': 'a28261d860f7564a2be93782acd0d1e59a0c26d1dd178232349483bfb9ee580d',
+      'sha256': 'de7b54ac8f2b71933e7a31a1e714bc85ad4a2099bfc5a57894a74ac8d2243112',
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW1': dict({
-      'sha256': 'a93547933108be82c8d3227a0d2b86a4870526b1b518ec0ed9a76ce5b26b9743',
+      'sha256': '17fd5ad2200397dfaa781bc3a257648f7d8bdbf668d3d0b6e51fc2e82e6334ce',
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
-      'sha256': 'ef020037bcb518889fd931e7d8acae1b295507b73bcd63bbe5b7e02f5f4ce21c',
+      'sha256': '7b01042f3f6b5018c4a02849f6b93e313cc98be8db739d91ad9f504c15e2ddb8',
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
-      'sha256': '64c8a299fcc3834f0c3a872e4c3b4085d2152bd322f99109c807e447613dd5b9',
+      'sha256': '84d27f1730143ccb27ecf4dc451293090881e7513a4001ed8d03d9e7108ac919',
     }),
   })
 # ---
@@ -81,7 +81,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_UserArgs_MT256x256x64_MI16J1hH0ys_9tZkn6k3oo5ZPZdazXEwlXuSNQRibNqQ1ik=',
     'source': dict({
-      'sha256': '1a417b7bf1083f72d8946444eb64f0932e45d8ba3a05bc72d8d5ef5ecbf7b4a2',
+      'sha256': '9ac90412d93f2f1109380a89f296bc682fde082e7bc5ca65ddd56fb84de5b76a',
     }),
   })
 # ---
@@ -89,7 +89,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT36GInZUl0PWHhRdgDMxF5nMVyDrTwSlQ027C0KrOCLc0=',
     'source': dict({
-      'sha256': 'a114a3709c13274b6de7f0089f8ba73fe8a4ded2eb8b023dfa48a50014adc48f',
+      'sha256': '7361570dc3ac98b9296ecea9996fb7c5151175222bbdaaca1d7ac8d8523bd973',
     }),
   })
 # ---
@@ -97,7 +97,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT2dkHJJVGKR-ilmtm9E5TzsYiRPRsK5o-sffiO11VMbRg=',
     'source': dict({
-      'sha256': 'd58feb3667322805cf6c6270e614d796603aac38f407364ca983e2baf0d6f007',
+      'sha256': 'd98a2d6e98b2bae278f72dd4d90fe7f07ca78adfb6c523ec15a51acbc06dd519',
     }),
   })
 # ---
@@ -105,7 +105,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT3W7-VbGB5GVgsKx3mTJ4NVer7HvXZbBvgh__Yu9TfIZw=',
     'source': dict({
-      'sha256': 'e56f5382a97f6f27c3265582e475665d52f93c9afadf5dfb6cba9dbb34336b51',
+      'sha256': 'ae74233b20c3ef54e46218801a238ac21ba8878a36e98aeceb5ca30618e72f00',
     }),
   })
 # ---
@@ -113,7 +113,7 @@
   dict({
     'name': 'Cijk_Ailk_Bjlk_HHS_BH_Bias_HA_S_SAV_UserArgs_MT1U4QA8xn0QuoNWDkRLfMlbFM0xlIKibiP7oRvbzALaIg=',
     'source': dict({
-      'sha256': 'eafded2b2e2e5c3471d11f4ab7dd582627de6afecb929a1b39de69099fac9432',
+      'sha256': '81ade025464e1c664d10e10ce872026101f48dccb28c01a1b7d62ed3aab9a60d',
     }),
   })
 # ---
@@ -121,7 +121,15 @@
   dict({
     'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT96x1vAUTE_sg9H4WerVJiIdjdRP3Z8ycRwQRITadOhy3adw=',
     'source': dict({
-      'sha256': '137a27fe4b07051803fc5b2c849c7e739b6e4269d9c68ce7e15762ec0136f143',
+      'sha256': '531e21922ad5b9565dd2de7f61b31cb786e831a4aad0d737800344979308d010',
+    }),
+  })
+# ---
+# name: test_stock_no_tail_loop_source
+  dict({
+    'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT160x7XHFF_ANZ18-rTweGAV_b24NL3ROyKIlLDscULhcrKk=',
+    'source': dict({
+      'sha256': '511f1bef3391d652dbe00086f5d7b213ac4383a9e10b9d8bbf26f5a5cece8885',
     }),
   })
 # ---
@@ -350,7 +358,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '3eb6b28d0c0f4a586061a88b43bfbe06fa128e98facd225faa33bae1ff9ed82b',
+        'sha256': 'c9d2dd4b3f42a37e20d5fdd6c0260bdde0d2b42c40c1b797a5103e9e04b2e033',
       }),
     }),
     'Cijk_SB_BiasB_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
@@ -576,7 +584,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '82ae9438f3e9631757b8c074928df549b3c374b6d067329dff0638eb0225bafb',
+        'sha256': '80af73c9233c56776e32dcd6bc3d7ff1ef56fd005ffd2d4a5e6f3eef5ff464c3',
       }),
     }),
     'Cijk_SB_BiasB_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
@@ -802,7 +810,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': 'a28261d860f7564a2be93782acd0d1e59a0c26d1dd178232349483bfb9ee580d',
+        'sha256': 'de7b54ac8f2b71933e7a31a1e714bc85ad4a2099bfc5a57894a74ac8d2243112',
       }),
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW1': dict({
@@ -1028,7 +1036,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': 'a93547933108be82c8d3227a0d2b86a4870526b1b518ec0ed9a76ce5b26b9743',
+        'sha256': '17fd5ad2200397dfaa781bc3a257648f7d8bdbf668d3d0b6e51fc2e82e6334ce',
       }),
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
@@ -1254,7 +1262,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': 'ef020037bcb518889fd931e7d8acae1b295507b73bcd63bbe5b7e02f5f4ce21c',
+        'sha256': '7b01042f3f6b5018c4a02849f6b93e313cc98be8db739d91ad9f504c15e2ddb8',
       }),
     }),
     'Cijk_SB_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
@@ -1480,7 +1488,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '64c8a299fcc3834f0c3a872e4c3b4085d2152bd322f99109c807e447613dd5b9',
+        'sha256': '84d27f1730143ccb27ecf4dc451293090881e7513a4001ed8d03d9e7108ac919',
       }),
     }),
   })
@@ -1710,7 +1718,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': 'fe413ea7d2f1136531316f59b104a6a3fd1a8dfd9cfc903e3cba3d4e7b9a79a3',
+        'sha256': '36b2d275dc4fb72cc1a6485843e094f0414668f5fab117bfc395b68f5c451fe9',
       }),
     }),
     'Cijk_SH_BiasH_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
@@ -1936,7 +1944,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '50e9eb562d167902b561ab61f4e33873a2556206292c49ec0a637cb710bf4b93',
+        'sha256': '622bb3a0e3c0c33c625eb4a7d68beefe7c926c829d42b5139535d88a08b0e979',
       }),
     }),
     'Cijk_SH_BiasH_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
@@ -2162,7 +2170,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '8ff91e004b2800a0de6a8ee0deb07ef6364cab68e39fa00e942db2373780d49e',
+        'sha256': '23abd1f7f1d00c0807f097b926c1a976fa553a2a5788fb10c6f4a4b4fac1d909',
       }),
     }),
     'Cijk_SH_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW1': dict({
@@ -2388,7 +2396,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '41cf20024d56da480437dd44f7fb65f3fb110e7f8ea288352babcf7628a2c082',
+        'sha256': 'fcf232cdc7cee2137d3a36f1e4b9e905dcfb1a06d3eb283e3aa35d76ccf1133c',
       }),
     }),
     'Cijk_SH_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
@@ -2614,7 +2622,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '513f724354f167c2c69df25030d64cc41154cb84c197c2d961769225ebc3bde3',
+        'sha256': '43d5d5817042988cceed49d7502460e4f8fdecb3cb5df28017af6a8254cd4d66',
       }),
     }),
     'Cijk_SH_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
@@ -2840,7 +2848,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '283939c5e7bc614cd0a1e1a8c06cf71e526f6d7ee4deedebacb1eb520cecaaa2',
+        'sha256': '268bb428edc8ac8d4bd58a9bb9c8ce980c0a7109249e812cf233e73508899e17',
       }),
     }),
   })
@@ -3070,7 +3078,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': 'd5d3bb9344f0ad7486f44cbc3e8afbe7cc7c4b7c4c5d735bda99b12ba5dcec6f',
+        'sha256': 'a032b7cb87499d72d226f93dd82f007fc49bb4259648ddccdac39c08309eeb2e',
       }),
     }),
     'Cijk_SS_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW2': dict({
@@ -3296,7 +3304,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '7230c0904b70b7b334d823fe3b1fb5cffc41acba3fccf1e6a7fd7c755b416e29',
+        'sha256': '1f7fe659a3133fbda35b56d8c83dd4f2cea5008e85dca90ea67f6f2882787c62',
       }),
     }),
     'Cijk_SS_BiasS_HAS_ScaleAlphaVec_PostGSU16_VW4': dict({
@@ -3522,7 +3530,7 @@
         ''',
       }),
       'source': dict({
-        'sha256': '6460a1e7e6ceab683626a7013f5f02c5623467dce48c8879aff211593c0256e2',
+        'sha256': 'c5fe8a4c013a7093f2da82474b0efe60afa38d4c5648e9b4b7fefa1302ec74df',
       }),
     }),
   })
@@ -7593,7 +7601,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT64x6fmLbN62zoFBfDoZfAA-eSndxzNUy_053SUzmDHC56FQ=',
     'source': dict({
-      'sha256': 'fb77f5e303c894b06c14eed992a7c343eec773a32e69a547f8b4b6519e5eb96b',
+      'sha256': '7b21103105ec124e666d92fefc40519b8e5df217da1c749457f2dabdc43b649f',
     }),
   })
 # ---
@@ -7601,7 +7609,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT1DHlrmIUjHzpKSw6j0kSNHbnjWYN3PjFwKUppKBcM2K4=',
     'source': dict({
-      'sha256': 'ad49a11337a263648e2fa2b128144a5be858ebaf983c05b80bfbc19e7fa186d0',
+      'sha256': 'acfbc4cf39df8b93eae551d6f6966ccd2db8df9f032c72b1b790501386a0b4f9',
     }),
   })
 # ---
@@ -7609,7 +7617,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT17xf-vOHu_MykT4rYlHgnM9tRvYGu0k3F9fBiQdUw358=',
     'source': dict({
-      'sha256': '461992c19ce8b9ed14a41250bd6dd1bc79041c603608764ea44395ecfe68f65b',
+      'sha256': '0591f5fc35905a6a92d16b86b7085552c6f59e78463daeb577a2f05ad1f80e8c',
     }),
   })
 # ---
@@ -7617,7 +7625,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT1n75kzMf0SpsU22K1x-6sJob0mhiNBkP4NOg9qVCgb7Q=',
     'source': dict({
-      'sha256': '642ccd0b97324caf6c0df472ee8eba2e80a392a65cf0458f30a0850ad7407fbc',
+      'sha256': 'ea3b8f873814b28bbf9d1a125cd34b8226ba221bdb177275c902002744e0400a',
     }),
   })
 # ---
@@ -7625,7 +7633,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT1JCzbQLac0klxt69sLeYTQSPzTbMZb3ZJshcpgd0OgT8=',
     'source': dict({
-      'sha256': '88ccf1e15d14052795e551304f95cac3d791adc5d7415be56d64971d6da5d7ce',
+      'sha256': '9e57798f1ee53457e90657bcff70189e1664f66f91852609d9d58e03667167f4',
     }),
   })
 # ---
@@ -7633,7 +7641,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT1AmNR-TgcWBzSSLbmYGPNU_eBix2WZs1kirqCvSXCMNo=',
     'source': dict({
-      'sha256': '80a8143a5b201cfcee59ad151a629fe19544b6db7636f4d21b68c18ac651ce67',
+      'sha256': 'd5bd21bbe90b620383a63fbab2a55cf29bf858a0dbf0d62ccec64c8d4c22cad7',
     }),
   })
 # ---
@@ -7641,7 +7649,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT2Q41aRlg1WCf0gNY0aJD8mUWW25klcJp7vMNBBXC9DGY=',
     'source': dict({
-      'sha256': '7c10de3c6237f8ce15885b20e195cd5bb37b535ced12a2345609bd1e512cb95e',
+      'sha256': '0416245d4245eb0f0f0f14a113530d64c3519ef22d980eca49837b030cf310ce',
     }),
   })
 # ---
@@ -7649,7 +7657,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT1dzeY6io7Qet6PGehc3BICrO607m9MWhy827aW_-kc4A=',
     'source': dict({
-      'sha256': '1b60b7e163a1e418bc8f47e832571a01ae7bea24935739a4d8d45c1146eb5069',
+      'sha256': '5be85669f45ef8ce61a503bce0af6893f5b6bff99a3e3b1d8e53acdefcc0c268',
     }),
   })
 # ---
@@ -7657,7 +7665,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT2zqdlywBSENxorRMsmsKusscoEGwRrkzeKuwVuaawKUw=',
     'source': dict({
-      'sha256': '3a0663ce1c6c53937673661a19a243994b359c69e9f5bc9a9f173a1ad5aa32e9',
+      'sha256': '8f979565aa47752f29142c21e4bd7922baa6198fc99d93559bd7c0160bdc5f59',
     }),
   })
 # ---
@@ -7665,15 +7673,7 @@
   dict({
     'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT160xE4zxrrdRKmS93nsn0UOWQQnwrw_CdL99lQvHutV7c9g=',
     'source': dict({
-      'sha256': 'a26ece79b52a5de976dbf83c6676b2a04af281db17aab7ba426c9b1d22dddfc7',
-    }),
-  })
-# ---
-# name: test_stock_no_tail_loop_source
-  dict({
-    'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT160x7XHFF_ANZ18-rTweGAV_b24NL3ROyKIlLDscULhcrKk=',
-    'source': dict({
-      'sha256': '2750bbf13d4a318cf8dc5728d9d45ec1dc35866c664dd81aa66f61c663b801d5',
+      'sha256': '323345ed3031a33dd42af4eca781e7256b1c54e156a7cdeed8f81a6352fc6d9a',
     }),
   })
 # ---

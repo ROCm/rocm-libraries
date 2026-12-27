@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import codegen_harness as H
 from bespoke_codegen_common import compile_main, disassemble, variant
 
 pytestmark = pytest.mark.unit
@@ -246,9 +247,9 @@ def refined_store_batches(dtype, budget, n, consumer, *, first_row=None):
     writer = object.__new__(KernelWriterAssembly)
     writer.states = SimpleNamespace(
         c=SimpleNamespace(numVgprValu=n), version=(9, 5, 0), doubleVgpr=False,
-        regCaps={"MaxVgpr": 32, "PhysicalMaxVgpr": 32,
+        regCaps={"MaxVgpr": 32, "PhysicalMaxVgpr": 1024,
                  "MaxSgpr": 102, "PhysicalMaxSgpr": 800},
-        archCaps={"DeviceLDS": 65536, "LdsGranularity": 256, "MaxWavesPerSimd": 8})
+        archCaps=H.get_isa_info_map()[(9, 5, 0)].archCaps)
     for name, kind, size in (("vgprPool", RegisterType.Vgpr, 32),
                              ("sgprPool", RegisterType.Sgpr, 8),
                              ("agprPool", RegisterType.Accvgpr, 0)):
@@ -259,8 +260,9 @@ def refined_store_batches(dtype, budget, n, consumer, *, first_row=None):
     kernel = {"ProblemType": {"DataType": DataType(dtype), "DestDataType": DataType(dtype)},
               "BespokeNarrowing": True, "NumElementsPerBatchStore": budget,
               "StoreRemapVectorWidth": 0, "CompactLoopStore": False,
-              "EnableMatrixInstruction": True, "NumThreads": 256,
+              "EnableMatrixInstruction": True, "NumThreads": 256, "WavefrontSize": 64,
               "LdsNumBytes": 0, "ISA": (9, 5, 0)}
+    writer.states.kernel = kernel
     ss = SimpleNamespace(numVgprsPerElement=1, align=1,
                          optSingleColVgpr=True, optSharedColVgpr=False,
                          cfg=SimpleNamespace(numElementsPerBatchLimitedBySgprs=32,

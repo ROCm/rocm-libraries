@@ -33,6 +33,7 @@
 #include "common.hpp"
 #include "contraction_resource.hpp"
 #include "contraction_test_params.hpp"
+#include "hiptensor_bench_utils.hpp"
 
 #include <gtest/gtest.h>
 
@@ -122,9 +123,9 @@ namespace hiptensor
     protected:
         // Workspace items
         hiptensorHandle_t              handle = nullptr;
-        hiptensorPlan_t                plan;
-        hiptensorOperationDescriptor_t desc;
-        hiptensorPlanPreference_t      planPref;
+        hiptensorPlan_t                plan   = nullptr;
+        hiptensorOperationDescriptor_t desc     = nullptr;
+        hiptensorPlanPreference_t      planPref = nullptr;
         uint64_t                       worksize;
         void*                          workspace = nullptr;
 
@@ -151,6 +152,7 @@ namespace hiptensor
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor

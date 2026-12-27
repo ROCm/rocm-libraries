@@ -32,20 +32,13 @@
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/system/detail/generic/uninitialized_copy.h>
 
-#if !_THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <type_traits>
-#endif
+#include _THRUST_STD_INCLUDE(__new/device_new.h)
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
 namespace detail
 {
-namespace generic
-{
-namespace detail
-{
-
 template <typename InputType, typename OutputType>
 struct uninitialized_copy_functor
 {
@@ -54,7 +47,6 @@ struct uninitialized_copy_functor
   {
     const InputType& in = thrust::get<0>(t);
     OutputType& out     = thrust::get<1>(t);
-
     ::new (static_cast<void*>(&out)) OutputType(in);
   } // end operator()()
 }; // end uninitialized_copy_functor
@@ -66,18 +58,18 @@ THRUST_HOST_DEVICE ForwardIterator uninitialized_copy(
   InputIterator first,
   InputIterator last,
   ForwardIterator result,
-  thrust::detail::false_type) // _THRUST_STD::is_trivially_copy_constructible
+  _THRUST_STD::false_type) // _THRUST_STD::is_trivially_copy_constructible
 {
   // zip up the iterators
   using IteratorTuple = thrust::tuple<InputIterator, ForwardIterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator begin = thrust::make_zip_iterator(thrust::make_tuple(first, result));
+  ZipIterator begin = thrust::make_zip_iterator(first, result);
   ZipIterator end   = begin;
 
   // get a zip_iterator pointing to the end
-  const thrust::detail::it_difference_t<InputIterator> n = thrust::distance(first, last);
-  thrust::advance(end, n);
+  const thrust::detail::it_difference_t<InputIterator> n = _THRUST_STD::distance(first, last);
+  _THRUST_STD::advance(end, n);
 
   // create a functor
   using InputType  = thrust::detail::it_value_t<InputIterator>;
@@ -99,7 +91,7 @@ THRUST_HOST_DEVICE ForwardIterator uninitialized_copy(
   InputIterator first,
   InputIterator last,
   ForwardIterator result,
-  thrust::detail::true_type) // _THRUST_STD::is_trivially_copy_constructible
+  _THRUST_STD::true_type) // _THRUST_STD::is_trivially_copy_constructible
 {
   return thrust::copy(exec, first, last, result);
 } // end uninitialized_copy()
@@ -111,13 +103,13 @@ THRUST_HOST_DEVICE ForwardIterator uninitialized_copy_n(
   InputIterator first,
   Size n,
   ForwardIterator result,
-  thrust::detail::false_type) // _THRUST_STD::is_trivially_copy_constructible
+  _THRUST_STD::false_type) // _THRUST_STD::is_trivially_copy_constructible
 {
   // zip up the iterators
   using IteratorTuple = thrust::tuple<InputIterator, ForwardIterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator zipped_first = thrust::make_zip_iterator(thrust::make_tuple(first, result));
+  ZipIterator zipped_first = thrust::make_zip_iterator(first, result);
 
   // create a functor
   using InputType  = thrust::detail::it_value_t<InputIterator>;
@@ -139,11 +131,10 @@ THRUST_HOST_DEVICE ForwardIterator uninitialized_copy_n(
   InputIterator first,
   Size n,
   ForwardIterator result,
-  thrust::detail::true_type) // _THRUST_STD::is_trivially_copy_constructible
+  _THRUST_STD::true_type) // _THRUST_STD::is_trivially_copy_constructible
 {
   return thrust::copy_n(exec, first, n, result);
 } // end uninitialized_copy_n()
-
 } // namespace detail
 
 template <typename ExecutionPolicy, typename InputIterator, typename ForwardIterator>
@@ -169,8 +160,5 @@ THRUST_HOST_DEVICE ForwardIterator uninitialized_copy_n(
   return thrust::system::detail::generic::detail::uninitialized_copy_n(
     exec, first, n, result, ResultTypeHasTrivialCopyConstructor());
 } // end uninitialized_copy_n()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

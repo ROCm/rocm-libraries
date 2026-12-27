@@ -69,7 +69,7 @@ def _build(files, lazy):
     """Run the TensileCreateLibrary numbering on files. Returns
     {(logic file name, in-file index): (global index, lazy file or None, bespoke)}
     and the lazy Mapping."""
-    import tensilelite.TensileCreateLibrary.Run as Run
+    import tensilelite.create_library.run as Run
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Common.Capabilities import makeIsaInfoMap
     from tensilelite.Toolchain.Component import Assembler

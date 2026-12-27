@@ -326,6 +326,9 @@ namespace
         const auto arch = architecture();
         if(arch != "gfx950")
             GTEST_SKIP() << "Bespoke fixtures target gfx950";
+#ifndef HIPBLASLT_HAS_BESPOKE_FIXTURE
+        GTEST_SKIP() << "Built without a TensileLite generator, so there is no fixture library";
+#endif
         // A fresh exec, not fork-only HIP work: the process-global lazy library
         // must never inherit a stock library initialized by an earlier test.
         const std::string executable = hipblaslt_exepath() + "hipblaslt-test";

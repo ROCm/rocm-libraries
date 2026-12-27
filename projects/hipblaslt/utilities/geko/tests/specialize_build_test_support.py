@@ -133,9 +133,9 @@ def symbols(directory):
 def run_tcl(logic, out, arch="gfx950", jobs=1):
     out.mkdir(parents=True)
     cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
-    argv = [sys.executable, "-m", "tensilelite.TensileCreateLibrary", f"--architecture={arch}",
+    argv = [sys.executable, "-m", "tensilelite.create_library", f"--architecture={arch}",
             f"--cxx-compiler={cxx}", f"--jobs={jobs}", "--no-compress",
-            "--disable-asm-comments", "--gfx1250v0", str(logic.resolve()), str(out.resolve()), "HIP"]
+            "--disable-asm-comments", str(logic.resolve()), str(out.resolve()), "HIP"]
     with (out / "control-tcl.log").open("w") as log:
         result = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, cwd=out)
     assert result.returncode == 0, f"positive-control TCL failed; see {out / 'control-tcl.log'}"

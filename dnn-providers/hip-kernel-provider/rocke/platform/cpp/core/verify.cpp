@@ -96,6 +96,13 @@ typedef struct verifier
     vscope_entry_t* scope; /* growable name->type table */
     int scope_count;
     int scope_cap;
+    /* Python _enclosing_loop_names: the induction-variable and carried-value
+     * names of the scf.for loops whose body is being checked, outermost first,
+     * then those of the loop being entered. Truncated on leaving a loop, like
+     * the scope table. */
+    const char** loop_names;
+    int loop_name_count;
+    int loop_name_cap;
 } verifier_t;
 
 static void v_errf(verifier_t* v, const rocke_op_t* op, const char* fmt, ...)
@@ -152,6 +159,30 @@ static void scope_put(verifier_t* v, const char* name, const rocke_type_t* t)
     v->scope[v->scope_count].name = name;
     v->scope[v->scope_count].type = t;
     v->scope_count++;
+}
+
+/* Push the names of the scf.for `loop` being entered (its induction variable
+ * and carried values, rocke_i_scf_for_value_names) onto v->loop_names. */
+static void loop_names_push(verifier_t* v, const rocke_op_t* loop)
+{
+    const int count = rocke_i_scf_for_value_names(loop, NULL);
+    if(v->loop_name_count + count > v->loop_name_cap)
+    {
+        int nc = v->loop_name_cap ? v->loop_name_cap : 16;
+        while(nc < v->loop_name_count + count)
+        {
+            nc *= 2;
+        }
+        const char** grown = (const char**)realloc(v->loop_names, (size_t)nc * sizeof(*grown));
+        if(!grown)
+        {
+            v->db.oom = 1;
+            return;
+        }
+        v->loop_names = grown;
+        v->loop_name_cap = nc;
+    }
+    v->loop_name_count += rocke_i_scf_for_value_names(loop, v->loop_names + v->loop_name_count);
 }
 
 /* legal pointer address spaces */
@@ -231,34 +262,6 @@ static void
 
 /* ---- per-opcode contract sets ---- */
 
-static int is_binary_same_type(rocke_opcode_t o)
-{
-    switch(o)
-    {
-    case ROCKE_OP_ARITH_ADD:
-    case ROCKE_OP_ARITH_SUB:
-    case ROCKE_OP_ARITH_MUL:
-    case ROCKE_OP_ARITH_DIV:
-    case ROCKE_OP_ARITH_MOD:
-    case ROCKE_OP_ARITH_FADD:
-    case ROCKE_OP_ARITH_FSUB:
-    case ROCKE_OP_ARITH_FMUL:
-    case ROCKE_OP_ARITH_FDIV:
-    case ROCKE_OP_ARITH_FMAX:
-    case ROCKE_OP_ARITH_FMIN:
-    case ROCKE_OP_ARITH_AND:
-    case ROCKE_OP_ARITH_OR:
-    case ROCKE_OP_ARITH_SMAX:
-    case ROCKE_OP_ARITH_SMIN:
-    case ROCKE_OP_ARITH_XOR:
-    case ROCKE_OP_ARITH_SHL:
-    case ROCKE_OP_ARITH_LSHR:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
 static int is_unary_same_type(rocke_opcode_t o)
 {
     switch(o)
@@ -282,14 +285,13 @@ static int is_unary_same_type(rocke_opcode_t o)
 
 static int is_cmp(rocke_opcode_t o)
 {
-    return o == ROCKE_OP_ARITH_CMP || o == ROCKE_OP_ARITH_FCMP;
+    return rocke_i_is_compare_op(o) && o != ROCKE_OP_VECTOR_CMP;
 }
 
 /* required attr keys per opcode -> returns NULL-terminated static list. */
 static const char* const* required_attrs(rocke_opcode_t o, int* n)
 {
     static const char* constant_keys[] = {"value", "ity"};
-    static const char* pred_keys[] = {"pred"};
     static const char* mma_keys[] = {"op_id"};
     static const char* yield_keys[] = {"num"};
     static const char* asm_keys[] = {"template", "constraints"};
@@ -304,10 +306,6 @@ static const char* const* required_attrs(rocke_opcode_t o, int* n)
     case ROCKE_OP_ARITH_CONSTANT:
         *n = 2;
         return constant_keys;
-    case ROCKE_OP_ARITH_CMP:
-    case ROCKE_OP_ARITH_FCMP:
-        *n = 1;
-        return pred_keys;
     case ROCKE_OP_TILE_MMA:
         *n = 1;
         return mma_keys;
@@ -361,67 +359,25 @@ static void check_sync_attrs(verifier_t* v, const rocke_op_t* op, const char* co
 }
 
 /* Python ir._assume_range_errors: every rule an arith.assume_range marker's
- * attrs break, in order, with the same texts. */
+ * attrs break, in order, with the same texts (one home:
+ * cpp/core/ir/range_marker.cpp). */
+struct marker_sink_t
+{
+    verifier_t* v;
+    const rocke_op_t* op;
+};
+
+static void report_marker_error(void* ctx, const char* message)
+{
+    marker_sink_t* sink = (marker_sink_t*)ctx;
+    v_errf(sink->v, sink->op, "%s", message);
+}
+
 static void check_assume_range_attrs(verifier_t* v, const rocke_op_t* op)
 {
-    /* ir._ASSUME_RANGE_INT_ATTRS: every present attr must be an integer before
-     * the value rules below compare it. */
-    static const char* const int_attrs[] = {"multiple_of", "residue", "lo", "hi", "hi_plus"};
-    bool typed = true;
-    for(const char* key : int_attrs)
-    {
-        const rocke_attr_value_t* value = rocke_attr_get(&op->attrs, key);
-        if(value && value->kind != ROCKE_ATTR_INT)
-        {
-            v_errf(v, op, "arith.assume_range: %s must be an integer", key);
-            typed = false;
-        }
-    }
-    if(!typed)
-    {
-        return;
-    }
-    int64_t multiple_of = 1;
-    int64_t residue = 0;
-    int64_t lo = 0;
-    int64_t hi = 0;
-    int64_t unused = 0;
-    rocke_attr_get_int(&op->attrs, "multiple_of", &multiple_of);
-    rocke_attr_get_int(&op->attrs, "residue", &residue);
-    if(multiple_of < 1)
-    {
-        v_errf(v,
-               op,
-               "arith.assume_range: multiple_of must be >= 1, got %lld",
-               (long long)multiple_of);
-    }
-    else if(!(residue >= 0 && residue < multiple_of))
-    {
-        v_errf(v,
-               op,
-               "arith.assume_range: residue must be in [0, %lld), got %lld",
-               (long long)multiple_of,
-               (long long)residue);
-    }
-    const bool has_hi_value = op->num_operands == 2;
-    const bool has_lo = rocke_attr_get_int(&op->attrs, "lo", &lo);
-    const bool has_hi = rocke_attr_get_int(&op->attrs, "hi", &hi);
-    if(has_hi && has_hi_value)
-    {
-        v_errf(v, op, "arith.assume_range: hi and hi_value are both given; state at most one end");
-    }
-    if(rocke_attr_get_int(&op->attrs, "hi_plus", &unused) && !has_hi_value)
-    {
-        v_errf(v, op, "arith.assume_range: hi_plus is given without hi_value");
-    }
-    if(has_lo && has_hi && lo >= hi)
-    {
-        v_errf(v,
-               op,
-               "arith.assume_range: lo (%lld) must be below hi (%lld)",
-               (long long)lo,
-               (long long)hi);
-    }
+    marker_sink_t sink{v, op};
+    rocke_assume_range_errors(
+        &op->attrs, op->operands, op->num_operands, report_marker_error, &sink);
 }
 
 static void check_contract(verifier_t* v, const rocke_op_t* op)
@@ -440,25 +396,21 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
         v_errf(v, op, "%s", tf32_error);
     rocke_opcode_t o = op->opcode;
     const char* name = op->name;
-    if(is_binary_same_type(o))
+    char arity_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_operand_arity_op_error(op, arity_error, sizeof arity_error))
     {
-        if(op->num_operands != 2 || op->num_results != 1)
-        {
-            v_errf(v,
-                   op,
-                   "%s: expected 2 operands / 1 result, got %d / %d",
-                   name,
-                   op->num_operands,
-                   op->num_results);
-            return;
-        }
+        v_errf(v, op, "%s", arity_error);
+        return;
+    }
+    char operand_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_operand_types_op_error(op, operand_error, sizeof operand_error))
+    {
+        v_errf(v, op, "%s", operand_error);
+    }
+    if(rocke_i_is_same_type_binary_op(o))
+    {
         const rocke_type_t* a = op->operands[0]->type;
-        const rocke_type_t* b = op->operands[1]->type;
         const rocke_type_t* r = op->results[0]->type;
-        if(!rocke_type_eq(a, b))
-        {
-            v_errf(v, op, "%s: operand types differ (%s vs %s)", name, tn(a), tn(b));
-        }
         if(!rocke_type_eq(r, a))
         {
             v_errf(v, op, "%s: result type %s != operand type %s", name, tn(r), tn(a));
@@ -471,6 +423,13 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
         if(wrap_error)
         {
             v_errf(v, op, "%s", wrap_error);
+        }
+        /* LLVM's bitwise ops and shifts take integers only: a float operand
+         * lowers to IR the compiler rejects. */
+        char integer_buf[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_integer_element_op_error(op, integer_buf, sizeof integer_buf))
+        {
+            v_errf(v, op, "%s", integer_buf);
         }
     }
     else if(is_unary_same_type(o))
@@ -494,6 +453,11 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
                    tn(op->results[0]->type),
                    tn(op->operands[0]->type));
         }
+        char integer_buf[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_integer_element_op_error(op, integer_buf, sizeof integer_buf))
+        {
+            v_errf(v, op, "%s", integer_buf);
+        }
         if(o == ROCKE_OP_MATH_TANH && strcmp(tn(op->operands[0]->type), "f32") != 0)
         {
             v_errf(v, op, "math.tanh requires f32 operand, got %s", tn(op->operands[0]->type));
@@ -501,38 +465,29 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
     }
     else if(is_cmp(o))
     {
-        if(op->num_operands != 2 || op->num_results != 1)
-        {
-            v_errf(v, op, "%s: expected 2 operands / 1 result", name);
-            return;
-        }
         const rocke_type_t* a = op->operands[0]->type;
         const rocke_type_t* b = op->operands[1]->type;
-        if(!rocke_type_eq(a, b))
-        {
-            v_errf(v, op, "%s: comparison operand types differ (%s vs %s)", name, tn(a), tn(b));
-        }
         if(strcmp(tn(op->results[0]->type), "i1") != 0)
         {
             v_errf(v, op, "%s: result must be i1, got %s", name, tn(op->results[0]->type));
         }
-        char pred_buf[128];
-        const char* pred_error
+        char cmp_buf[ROCKE_ERR_MSG_CAP];
+        const rocke_status_t cmp_status
             = o == ROCKE_OP_ARITH_CMP
-                  ? rocke_i_cmp_pred_error(&op->attrs, a, pred_buf, sizeof pred_buf)
-                  : NULL;
-        if(pred_error)
+                  ? rocke_i_cmp_error(&op->attrs, a, b, cmp_buf, sizeof cmp_buf)
+                  : rocke_i_fcmp_error(&op->attrs, a, b, cmp_buf, sizeof cmp_buf);
+        if(cmp_status != ROCKE_OK)
         {
-            v_errf(v, op, "%s", pred_error);
+            v_errf(v, op, "%s", cmp_buf);
         }
     }
     else if(o == ROCKE_OP_ARITH_ASSUME_RANGE)
     {
-        if((op->num_operands != 1 && op->num_operands != 2) || op->num_results != 1)
+        if(op->num_operands < 1 || op->num_operands > 3 || op->num_results != 1)
         {
             v_errf(v,
                    op,
-                   "%s: expected 1 or 2 operands / 1 result, got %d / %d",
+                   "%s: expected 1 to 3 operands / 1 result, got %d / %d",
                    name,
                    op->num_operands,
                    op->num_results);
@@ -546,15 +501,6 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
                    "%s: result type %s != operand type %s",
                    name,
                    tn(op->results[0]->type),
-                   tn(t));
-        }
-        if(op->num_operands == 2 && !rocke_type_eq(op->operands[1]->type, t))
-        {
-            v_errf(v,
-                   op,
-                   "%s: hi_value type %s != operand type %s",
-                   name,
-                   tn(op->operands[1]->type),
                    tn(t));
         }
         check_assume_range_attrs(v, op);
@@ -576,6 +522,16 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
         if(!rocke_type_eq(lhs, rhs))
         {
             v_errf(v, op, "%s: branch types differ (%s vs %s)", name, tn(lhs), tn(rhs));
+        }
+    }
+    else if(o == ROCKE_OP_VECTOR_CMP)
+    {
+        char cmp_buf[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_vector_cmp_error(
+               &op->attrs, op->operands[0]->type, op->operands[1]->type, cmp_buf, sizeof cmp_buf)
+           != ROCKE_OK)
+        {
+            v_errf(v, op, "%s", cmp_buf);
         }
     }
     else if(o == ROCKE_OP_VECTOR_EXTRACT)
@@ -631,6 +587,23 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
                    op->num_operands);
         }
     }
+    else if(o == ROCKE_OP_SCF_IF_ELSE)
+    {
+        char err[ROCKE_ERR_MSG_CAP];
+        const rocke_op_t* yields[2];
+        if(rocke_i_if_else_yields(op, yields, err, sizeof err) != ROCKE_OK)
+        {
+            v_errf(v, op, "%s", err);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_BUFFER_LOAD_VN || o == ROCKE_OP_TILE_BUFFER_STORE_VN)
+    {
+        char err[256];
+        if(rocke_i_buffer_op_bytes(op, err, sizeof err) == 0)
+        {
+            v_errf(v, op, "%s", err);
+        }
+    }
     else if(o == ROCKE_OP_CF_RETURN)
     {
         if(op->num_operands || op->num_results)
@@ -677,16 +650,75 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
         check_sync_attrs(
             v, op, o == ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE ? k_flag_store_orderings : NULL);
     }
+    else if(o == ROCKE_OP_TILE_SMEM_STORE_VN)
+    {
+        char err[ROCKE_ERR_MSG_CAP];
+        if(const char* error = rocke_i_smem_store_vN_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_SMEM_STORE_VN_F32)
+    {
+        char err[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_smem_store_vN_f32_op_error(op, err, sizeof err) != ROCKE_OK)
+        {
+            v_errf(v, op, "%s", err);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_GLOBAL_PTR_OFFSET)
+    {
+        char err[256];
+        if(const char* error = rocke_i_global_ptr_offset_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_GLOBAL_PTR_TO_I64)
+    {
+        char err[256];
+        if(const char* error = rocke_i_global_ptr_to_i64_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_MATH_LDEXP)
+    {
+        char err[256];
+        if(const char* error = rocke_i_ldexp_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_TRAP)
+    {
+        char err[64];
+        if(const char* error = rocke_i_trap_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_GPU_CHECK_FAILED)
+    {
+        char err[64];
+        if(const char* error = rocke_i_gpu_check_failed_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
 }
 
 /* ---- scf.for ---- */
 
 static void check_scf_for(verifier_t* v, const rocke_op_t* op)
 {
-    if(op->num_regions <= 0)
     {
-        v_errf(v, op, "scf.for missing its body region");
-        return;
+        char region_error[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_scf_for_region_error(op, region_error, sizeof region_error))
+        {
+            v_errf(v, op, "%s", region_error);
+            return;
+        }
     }
     if(!rocke_attr_get(&op->attrs, "iv") || !rocke_attr_get(&op->attrs, "iv_type"))
     {
@@ -709,57 +741,26 @@ static void check_scf_for(verifier_t* v, const rocke_op_t* op)
     int num_iter_inits = op->num_operands - 3;
 
     const rocke_attr_value_t* iter_meta = rocke_attr_get(&op->attrs, "iter_args");
-    int iter_meta_count = 0;
-    int have_iter_meta = 0;
-    if(iter_meta && iter_meta->kind == ROCKE_ATTR_LIST)
-    {
-        have_iter_meta = 1;
-        iter_meta_count = iter_meta->u.list.count < 0 ? 0 : iter_meta->u.list.count;
-    }
-    else if(!iter_meta)
-    {
-        /* attrs.get("iter_args", []) -> [] ; treat as empty list */
-        have_iter_meta = 1;
-        iter_meta_count = 0;
-    }
+    const int iter_meta_count = rocke_i_attr_is_list(iter_meta) ? iter_meta->u.list.count : 0;
 
-    if(have_iter_meta)
+    /* The carried values (their counts, metadata and result types) and the
+     * body's yields: one rule for the verifier and every lowering. */
     {
-        if(iter_meta_count != num_iter_inits)
+        char loop_error[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_scf_for_error(op, loop_error, sizeof loop_error) != ROCKE_OK)
         {
-            v_errf(v,
-                   op,
-                   "scf.for: %d iter_args declared but %d init operands",
-                   iter_meta_count,
-                   num_iter_inits);
-        }
-        if(op->num_results != num_iter_inits)
-        {
-            v_errf(v, op, "scf.for: %d results but %d iter-args", op->num_results, num_iter_inits);
-        }
-        int lim = op->num_results < num_iter_inits ? op->num_results : num_iter_inits;
-        for(int i = 0; i < lim; ++i)
-        {
-            const rocke_type_t* res = op->results[i]->type;
-            const rocke_type_t* init = op->operands[3 + i]->type;
-            if(!rocke_type_eq(res, init))
-            {
-                v_errf(v, op, "scf.for: result type %s != iter init type %s", tn(res), tn(init));
-            }
+            v_errf(v, op, "%s", loop_error);
         }
     }
 
     /* body scope: snapshot + iv + iter-arg block values */
     int saved = v->scope_count;
+    const int enclosing_loop_names = v->loop_name_count;
     const char* iv = rocke_attr_get_str(&op->attrs, "iv");
     if(iv)
     {
-        /* iv type comes from the operands' lower type per Python only for the
-         * yield check; for scope we register iv with its declared iv_type. The
-         * Python body scope uses Type(iv_type); type identity does not feed
-         * further checks beyond presence, so use lower's type as a stand-in is
-         * NOT done -- register with lower (operands share type). Use iv_type if
-         * resolvable to a scalar singleton, else lower. */
+        /* Register iv with its iv_type when that is a scalar, else with the
+         * loop bound type. */
         const char* ivt = rocke_attr_get_str(&op->attrs, "iv_type");
         const rocke_type_t* t = ivt ? rocke_scalar_by_name(ivt) : NULL;
         if(!t)
@@ -768,12 +769,13 @@ static void check_scf_for(verifier_t* v, const rocke_op_t* op)
         }
         scope_put(v, iv, t);
     }
-    if(have_iter_meta && iter_meta_count > 0)
+    if(iter_meta_count > 0)
     {
         int lim = iter_meta_count < num_iter_inits ? iter_meta_count : num_iter_inits;
         for(int i = 0; i < lim; ++i)
         {
-            const char* nm = rocke_attr_get_str(iter_meta->u.list.items[i], "name");
+            const rocke_attr_map_t* entry = iter_meta->u.list.items[i];
+            const char* nm = entry ? rocke_attr_get_str(entry, "name") : NULL;
             if(nm)
             {
                 scope_put(v, nm, op->operands[3 + i]->type);
@@ -781,43 +783,26 @@ static void check_scf_for(verifier_t* v, const rocke_op_t* op)
         }
     }
 
-    const rocke_region_t* body = op->regions[0];
-    check_region(v, body, 0);
-
-    /* body should end in scf.yield matching iter-arg types (if any iter-args) */
-    if(num_iter_inits > 0)
+    /* Hand-built IR can reuse a loop name the builder and parsers refuse. This
+     * loop's names go onto v->loop_names above the enclosing loops'. */
+    loop_names_push(v, op);
+    if(!v->db.oom)
     {
-        if(body->num_ops == 0 || body->ops[body->num_ops - 1]->opcode != ROCKE_OP_SCF_YIELD)
+        const char* reused
+            = rocke_i_first_reused_loop_name(v->loop_names,
+                                             (size_t)enclosing_loop_names,
+                                             v->loop_names + enclosing_loop_names,
+                                             (size_t)(v->loop_name_count - enclosing_loop_names));
+        if(reused)
         {
-            v_errf(v, op, "scf.for with iter-args: body must end in scf.yield");
-        }
-        else
-        {
-            const rocke_op_t* yld = body->ops[body->num_ops - 1];
-            if(yld->num_operands != num_iter_inits)
-            {
-                v_errf(v,
-                       yld,
-                       "scf.yield yields %d values but loop carries %d iter-args",
-                       yld->num_operands,
-                       num_iter_inits);
-            }
-            else
-            {
-                for(int i = 0; i < num_iter_inits; ++i)
-                {
-                    if(!rocke_type_eq(yld->operands[i]->type, op->operands[3 + i]->type))
-                    {
-                        v_errf(v,
-                               yld,
-                               "scf.yield type %s != iter-arg type %s",
-                               tn(yld->operands[i]->type),
-                               tn(op->operands[3 + i]->type));
-                    }
-                }
-            }
+            char msg[ROCKE_ERR_MSG_CAP];
+            v_errf(v, op, "%s", rocke_i_reused_loop_name_message(reused, msg, sizeof msg));
         }
     }
+
+    const rocke_region_t* body = op->regions[0];
+    check_region(v, body, 0);
+    v->loop_name_count = enclosing_loop_names;
 
     v->scope_count = saved; /* drop body scope */
 }
@@ -826,24 +811,24 @@ static void check_scf_for(verifier_t* v, const rocke_op_t* op)
 
 static void check_scf_if(verifier_t* v, const rocke_op_t* op)
 {
-    if(op->num_operands != 1)
+    char condition_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_scf_if_condition_error(op, condition_error, sizeof condition_error))
     {
-        v_errf(v, op, "scf.if expects exactly 1 condition operand");
+        v_errf(v, op, "%s", condition_error);
     }
     else if(strcmp(tn(op->operands[0]->type), "i1") != 0)
     {
         v_errf(v, op, "scf.if condition must be i1, got %s", tn(op->operands[0]->type));
     }
-    if(op->num_regions <= 0)
+    char region_error[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_scf_if_region_error(op, region_error, sizeof region_error))
     {
-        v_errf(v, op, "scf.if missing its 'then' region");
+        v_errf(v, op, "%s", region_error);
+        return;
     }
-    for(int i = 0; i < op->num_regions; ++i)
-    {
-        int saved = v->scope_count;
-        check_region(v, op->regions[i], 0);
-        v->scope_count = saved;
-    }
+    int saved = v->scope_count;
+    check_region(v, op->regions[0], 0);
+    v->scope_count = saved;
 }
 
 /* ---- op ---- */
@@ -877,7 +862,11 @@ static void check_op(verifier_t* v, const rocke_op_t* op)
     {
         if(!rocke_attr_get(&op->attrs, req[i]))
         {
-            v_errf(v, op, "op '%s' missing required attr '%s'", op->name, req[i]);
+            char missing[ROCKE_ERR_MSG_CAP];
+            v_errf(v,
+                   op,
+                   "%s",
+                   rocke_i_missing_attr_message(op->name, req[i], missing, sizeof missing));
         }
     }
 
@@ -901,8 +890,10 @@ static void check_op(verifier_t* v, const rocke_op_t* op)
         }
     }
 
-    /* 5) nested regions, with block-defined values registered first. */
-    if(op->num_regions > 0)
+    /* 5) nested regions, with block-defined values registered first. An scf.for
+     * or scf.if is checked even with no region, so one without its region is
+     * refused. */
+    if(op->num_regions > 0 || op->opcode == ROCKE_OP_SCF_FOR || op->opcode == ROCKE_OP_SCF_IF)
     {
         if(op->opcode == ROCKE_OP_SCF_FOR)
         {
@@ -940,6 +931,12 @@ static void check_region(verifier_t* v, const rocke_region_t* region, int is_ker
     }
 }
 
+/* A rocke_param_fact_errors message, reported as a kernel-level error. */
+static void v_param_fact_error(void* ctx, const char* message)
+{
+    v_errf((verifier_t*)ctx, NULL, "%s", message);
+}
+
 /* ---- entry ---- */
 
 rocke_status_t rocke_verify(const rocke_kernel_def_t* k, rocke_diag_t** out, size_t* n)
@@ -960,6 +957,18 @@ rocke_status_t rocke_verify(const rocke_kernel_def_t* k, rocke_diag_t** out, siz
     verifier_t v;
     memset(&v, 0, sizeof(v));
 
+    /* The two block-size kernel attrs state one fact two ways; a kernel sets
+     * one. Same text as Python verify.py _BOTH_WORKGROUP_SIZES. */
+    if(rocke_attr_get(&k->attrs, "workgroup_size") != NULL
+       && rocke_attr_get(&k->attrs, "max_workgroup_size") != NULL)
+    {
+        v_errf(&v,
+               NULL,
+               "kernel sets both workgroup_size and max_workgroup_size -- set one: "
+               "workgroup_size is the exact launch block size, max_workgroup_size an upper "
+               "bound on it");
+    }
+
     /* top-level scope: kernel params */
     for(int i = 0; i < k->num_params; ++i)
     {
@@ -967,6 +976,8 @@ rocke_status_t rocke_verify(const rocke_kernel_def_t* k, rocke_diag_t** out, siz
         char where[160];
         snprintf(where, sizeof(where), "param '%s'", p->name ? p->name : "");
         check_type(&v, p->type, where, NULL);
+        rocke_param_fact_errors(
+            (const rocke_param_t* const*)k->params, k->num_params, i, v_param_fact_error, &v);
         char vname[160];
         snprintf(vname, sizeof(vname), "%%%s", p->name ? p->name : "");
         if(scope_has(&v, vname))
@@ -991,6 +1002,16 @@ rocke_status_t rocke_verify(const rocke_kernel_def_t* k, rocke_diag_t** out, siz
     }
 
     check_region(&v, k->body, 1);
+    /* The kernel body takes no yields; an scf.for or scf.if_else checks the
+     * yields its own regions hold. */
+    if(k->body)
+    {
+        const rocke_op_t* orphan = rocke_i_orphan_yield(k->body->ops, k->body->num_ops);
+        if(orphan)
+        {
+            v_errf(&v, orphan, "%s", ROCKE_ORPHAN_YIELD_ERROR);
+        }
+    }
 
     /* The scope holds pointers; param ids were heap-strdup'd above (leak: the
      * scope table is freed below but the strings would leak). Free those before
@@ -1016,6 +1037,7 @@ rocke_status_t rocke_verify(const rocke_kernel_def_t* k, rocke_diag_t** out, siz
         }
     }
     free(v.scope);
+    free(v.loop_names);
 
     if(v.db.oom)
     {

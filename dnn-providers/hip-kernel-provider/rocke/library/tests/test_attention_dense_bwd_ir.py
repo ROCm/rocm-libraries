@@ -41,6 +41,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from rocke.core.golden_file import rerecord_hint
+from rocke.core.ir_golden import (
+    GOLDEN_ALIASES,
+    GOLDEN_FLAVORS,
+    GOLDEN_PROFILE_FLAVORS,
+    golden_subdocument,
+)
+
 from ._attention_bwd_test_utils import kernel_signature
 
 _TESTS = Path(__file__).resolve().parent
@@ -49,7 +57,9 @@ if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
 
 _GOLDEN = _TESTS / "golden" / "attention_dense_bwd_ir_sha256.json"
-_FLAVORS = ("llvm20", "llvm22", "llvm23")
+# This golden's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "attention_dense_bwd"
+_FLAVORS = GOLDEN_FLAVORS
 _ARCHS = ("gfx942", "gfx950")
 
 
@@ -383,8 +393,12 @@ def _current_flavor():
 
 
 def _build_doc():
-    doc = {"schema": "attention_dense_bwd.ir_golden_sha256/v1", "flavors": {}}
-    for flavor in _FLAVORS:
+    doc = {
+        "schema": "attention_dense_bwd.ir_golden_sha256/v1",
+        "aliases": GOLDEN_ALIASES,
+        "flavors": {},
+    }
+    for flavor in GOLDEN_PROFILE_FLAVORS:
         cases = {}
         for arch in _ARCHS:
             for key, over, dq in _golden_rows(arch):
@@ -402,7 +416,7 @@ def test_dense_bwd_ir_matches_golden(arch, flavor):
     if not _GOLDEN.exists():
         pytest.fail("dense backward golden fixture missing; generate with --write")
     golden = json.loads(_GOLDEN.read_text())
-    gflav = golden.get("flavors", {}).get(flavor)
+    gflav = golden_subdocument(golden, flavor)
     if not gflav:
         pytest.fail(f"no dense backward golden recorded for llvm flavor {flavor!r}")
     drift = []
@@ -414,14 +428,26 @@ def test_dense_bwd_ir_matches_golden(arch, flavor):
         got, _ = _sha(arch, over, flavor, dq=dq)
         if got != want:
             drift.append(f"{key}: {want} -> {got}")
-    assert not drift, "dense backward IR drift vs golden:\n  " + "\n  ".join(drift)
+    assert not drift, (
+        "dense backward IR drift vs golden:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
+    )
 
 
 def test_golden_covers_every_case_and_flavor():
     golden = json.loads(_GOLDEN.read_text())
+    aliases = golden.get("aliases", {})
+    direct = golden.get("flavors", {})
+    assert aliases == GOLDEN_ALIASES
+    assert set(direct) == set(GOLDEN_PROFILE_FLAVORS)
+    assert not set(aliases) & set(direct)
     want = {key for a in _ARCHS for key, _, _ in _golden_rows(a)}
     for flavor in _FLAVORS:
-        got = set(golden["flavors"][flavor]["cases"])
+        sub = golden_subdocument(golden, flavor)
+        assert sub is not None, flavor
+        got = set(sub["cases"])
         assert got == want, flavor
 
 
@@ -568,26 +594,13 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
     from kernels.common.attention_dense_bwd_spec import validate_attn_dense_bwd_spec
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    # torch's bundled (production) comgr, pinned by path; torch not imported
-    pin_production_comgr()
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     spec = _spec(arch, over)
     body = validate_attn_dense_bwd_spec(spec, arch)
     art = compile_or_skip(
@@ -600,9 +613,7 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=body
     )
-    assert res.valid, (res.flavor, res.comgr)
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     plan_bytes = lds_plan(body, arch).total_bytes
     assert res.resources.lds_bytes <= plan_bytes, (res.resources.lds_bytes, plan_bytes)
 
@@ -613,33 +624,21 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
 def test_dense_dq_resource_gate(arch, cid, over):
     """The split dQ kernel's resource gate on every golden dense dQ instance
     (the sweep's ``static_prune_dq`` rules): no scratch, no spills, the
-    budgets, occupancy, LDS within the dQ plan, no SGPR-margin warning, and
-    with VGPR-form MFMA no AGPR read in a key loop."""
+    budgets, occupancy, LDS within the dQ plan, and with VGPR-form MFMA no
+    AGPR read in a key loop."""
     pytest.importorskip("rocke.runtime.comgr")
     from kernels.common.attention_bwd import attn_bwd_arch_facts
     from kernels.common.attention_bwd_dq import dq_lds_plan
     from kernels.common.attention_dense_bwd_dq import validate_attn_dense_bwd_dq_spec
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the key-loop AGPR rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     spec = _dq_spec(over)
     dq = validate_attn_dense_bwd_dq_spec(spec, arch)
     art = compile_or_skip(
@@ -652,9 +651,7 @@ def test_dense_dq_resource_gate(arch, cid, over):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, **tile
     )
-    assert res.valid, (res.flavor, res.comgr)
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     if tile:
         assert not any(x["reads"] for x in res.loops or ()), res.loops
     plan_bytes = dq_lds_plan(dq, arch).total_bytes
@@ -690,8 +687,9 @@ def test_dense_bwd_never_imports_the_forward_dense_modules():
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        from rocke.core.golden_file import write_golden_json
+
+        write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
         for a in _ARCHS:

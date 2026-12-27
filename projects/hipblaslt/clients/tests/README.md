@@ -23,8 +23,10 @@ cd hipBLASLt; cd build/release
 
 Configure the normal client/test build with `HIPBLASLT_ENABLE_CLIENT=ON`,
 `HIPBLASLT_BUILD_TESTING=ON`, and `GPU_TARGETS` including `gfx950` (feature
-suffixes such as `gfx950:xnack+` are accepted). Bespoke generation is validated
-on gfx950 only. Building `hipblaslt-test` also builds the tiny logic fixtures in
+suffixes such as `gfx950:xnack+` are accepted). The fixture is generated with the
+packaged TensileLite, so the build also needs `HIPBLASLT_ENABLE_DEVICE=ON` or
+`HIPBLASLT_PREPARE_TENSILELITE_GENERATOR=ON`; without either, the tests skip.
+Bespoke generation is validated on gfx950 only. Building `hipblaslt-test` also builds the tiny logic fixtures in
 `data/bespoke/gfx950` through the normal `create_device_library` /
 `TensileCreateLibrary` CMake path. No downloaded or prebuilt
 library is required. The fixtures share a general Stream-K recipe and contain

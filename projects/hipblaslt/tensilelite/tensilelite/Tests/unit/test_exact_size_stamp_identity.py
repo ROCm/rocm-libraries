@@ -34,7 +34,7 @@ def test_pretokenized_stamp_keeps_general_and_exact_identities(tmp_path, order):
     from codegen_harness import emit_kernels_from_logic, solutions_from_logic
     from tensilelite.CustomKernels import getCustomKernelConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
-    from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions, groupKernelRecords
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions, groupKernelRecords
 
     data = yaml.safe_load((DATA / "exact_size_gfx950_mt160.yaml").read_text())
     recipe = data["Solutions"][0]

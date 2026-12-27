@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -23,6 +24,7 @@
 
 #include "engines/kernel_ingestor_engine/HandleDeviceResolver.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -149,25 +151,25 @@ const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& descriptorCatalog()
 namespace
 {
 
-using StateManager = hipdnn_plugin_sdk::ingestor::KernelIngestorStateManager<Handle>;
+using SharedState = hipdnn_plugin_sdk::ingestor::KernelIngestorSharedState<Handle>;
 
-/// A validated state manager waiting for the first engine constructed from the set that has
-/// @p engineId. Carries the id itself, so a take never relies on a position in another vector.
-struct StateManagerSlot
+/// The immutable state validation built for the set that has @p engineId. Carries the id
+/// itself, so a lookup never relies on a position in another vector.
+struct SharedStateSlot
 {
     hipdnn_plugin_sdk::ingestor::DescriptorId engineId;
-    std::unique_ptr<StateManager> stateManager;
+    std::shared_ptr<const SharedState> state;
 };
 
 /// What one validation of descriptorCatalog() produced.
 struct Scan
 {
     std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet> sets;
-    std::vector<StateManagerSlot> slots;
+    std::vector<SharedStateSlot> slots;
 };
 
-/// Validates descriptorCatalog(), splitting each validated set from the state manager
-/// validation built for it. Discovery and rediscoverStateManagersForTesting() both scan
+/// Validates descriptorCatalog(), splitting each validated set from the shared state
+/// validation built for it. Discovery and rediscoverSharedStatesForTesting() both scan
 /// through here.
 Scan scanDescriptorSets()
 {
@@ -183,14 +185,15 @@ Scan scanDescriptorSets()
     scan.slots.reserve(validated.size());
     for(auto& entry : validated)
     {
-        scan.slots.push_back({entry.set.engine.id, std::move(entry.stateManager)});
+        // Only the immutable state is kept; the manager validation wrapped around it is
+        // dropped here, so no engine inherits caches another code path could have touched.
+        scan.slots.push_back({entry.set.engine.id, entry.stateManager->sharedState()});
         scan.sets.push_back(std::move(entry.set));
     }
     return scan;
 }
 
-/// What discovery produced: the sets, and a slot holding the state manager validation built
-/// for each, waiting for the first engine constructed from that set.
+/// What discovery produced: the sets, and the shared state validation built for each.
 struct Discovery
 {
     Discovery()
@@ -201,14 +204,16 @@ struct Discovery
     }
 
     std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet> sets;
-    std::vector<StateManagerSlot> slots;
+    /// Guarded by slotsMutex: rediscoverSharedStatesForTesting() replaces it.
+    std::vector<SharedStateSlot> slots;
     std::mutex slotsMutex;
 };
 
 Discovery& discovery()
 {
     // Memoized: Container's static engine-id enumeration and its constructor both call
-    // this and must agree on what shipped.
+    // this and must agree on what shipped. Also what makes the descriptor tree load once
+    // per process rather than once per Container.
     static Discovery s_discovery;
     return s_discovery;
 }
@@ -220,27 +225,27 @@ const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& discoverDescripto
     return discovery().sets;
 }
 
-std::unique_ptr<StateManager>
-    takeDiscoveredStateManager(const hipdnn_plugin_sdk::ingestor::DescriptorId& engineId)
+std::shared_ptr<const SharedState>
+    discoveredSharedState(const hipdnn_plugin_sdk::ingestor::DescriptorId& engineId)
 {
     auto& found = discovery();
     const std::lock_guard<std::mutex> guard(found.slotsMutex);
-    for(auto& slot : found.slots)
+    for(const auto& slot : found.slots)
     {
         if(slot.engineId == engineId)
         {
-            return std::move(slot.stateManager);
+            return slot.state;
         }
     }
     return nullptr;
 }
 
-void rediscoverStateManagersForTesting()
+void rediscoverSharedStatesForTesting()
 {
     auto& found = discovery();
     auto rescan = scanDescriptorSets();
     // A rescan that finds different engines than discovery retained would hand a state
-    // manager built from other descriptors to an engine of a retained set.
+    // built from other descriptors to an engine of a retained set.
     const auto sameEngine
         = [](const auto& lhs, const auto& rhs) { return lhs.engine.id == rhs.engine.id; };
     if(!std::equal(rescan.sets.begin(),
@@ -250,7 +255,7 @@ void rediscoverStateManagersForTesting()
                    sameEngine))
     {
         throw std::logic_error("ingestor: rediscovery found different descriptor sets than "
-                               "discovery retained; the state-manager slots are unchanged");
+                               "discovery retained; the shared states are unchanged");
     }
     const std::lock_guard<std::mutex> guard(found.slotsMutex);
     found.slots = std::move(rescan.slots);
@@ -258,43 +263,133 @@ void rediscoverStateManagersForTesting()
 
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
-    bool hasKernel = false;
-    for(const auto& pack : set.packs)
-    {
-        for(const auto& kernel : pack.kernels)
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    registerNativeIngestorSymbols();
+
+    const auto isSerializable = [](const sdk::KernelSource& source) {
+        return serialization::isSerializableSourceKind(source.kind);
+    };
+    const auto supportsPacks = [&](const auto& packs, const std::string_view* graphAwareSlot) {
+        bool hasKernel = false;
+        for(const auto& pack : packs)
         {
-            if(!serialization::isSerializableSourceKind(kernel.source.kind))
+            if(pack.kernels.empty())
+            {
+                continue;
+            }
+            const auto dispatch = std::find_if(
+                set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
+                    return candidate.id == pack.dispatchId;
+                });
+            const auto* handler
+                = dispatch == set.dispatches.end()
+                      ? nullptr
+                      : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
+            if(graphAwareSlot != nullptr)
+            {
+                const auto* slotHandler
+                    = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
+                if(slotHandler == nullptr || slotHandler->savedSlotName() != *graphAwareSlot)
+                {
+                    return false;
+                }
+            }
+            else if(handler == nullptr || !handler->supportsSaving())
             {
                 return false;
             }
-            hasKernel = true;
+
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!sdk::allLaunchSources(kernel, isSerializable)
+                   || (graphAwareSlot == nullptr && !kernel.sources.empty()
+                       && !handler->supportsSavingAllLaunches()))
+                {
+                    return false;
+                }
+                hasKernel = true;
+            }
         }
+        return hasKernel;
+    };
+
+    if(set.slots.empty())
+    {
+        return supportsPacks(set.packs, nullptr);
     }
-    if(!hasKernel)
+
+    // Any slotted engine whose declared slots all use ISlottedDispatchSerialization handlers
+    // matching their slot names is eligible for kind 3 serialization. Otherwise every slot must
+    // support the generic multi-kernel format (kind 2).
+    if(std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+           if(slot.name.empty())
+           {
+               return false;
+           }
+           const std::string_view name = slot.name;
+           return supportsPacks(slot.packs, &name);
+       }))
+    {
+        return true;
+    }
+    return std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+        return supportsPacks(slot.packs, nullptr);
+    });
+}
+
+namespace
+{
+
+bool usesGraphAwareSlotSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    namespace sdk = hipdnn_plugin_sdk::ingestor;
+    if(set.slots.empty())
     {
         return false;
     }
-
     registerNativeIngestorSymbols();
-    for(const auto& pack : set.packs)
-    {
-        const auto dispatch = std::find_if(
-            set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
-                return candidate.id == pack.dispatchId;
-            });
-        if(dispatch == set.dispatches.end())
+    const auto isSerializable = [](const sdk::KernelSource& source) {
+        return serialization::isSerializableSourceKind(source.kind);
+    };
+    return std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+        if(slot.name.empty())
         {
             return false;
         }
-        const auto* handler = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::tryResolve(
-            dispatch->dispatchSymbol);
-        if(handler == nullptr || !handler->supportsSaving())
+        bool hasKernel = false;
+        for(const auto& pack : slot.packs)
         {
-            return false;
+            if(pack.kernels.empty())
+            {
+                continue;
+            }
+            const auto dispatch = std::find_if(
+                set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
+                    return candidate.id == pack.dispatchId;
+                });
+            const auto* handler
+                = dispatch == set.dispatches.end()
+                      ? nullptr
+                      : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
+            const auto* slotHandler = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
+            if(slotHandler == nullptr || slotHandler->savedSlotName() != slot.name)
+            {
+                return false;
+            }
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!sdk::allLaunchSources(kernel, isSerializable))
+                {
+                    return false;
+                }
+                hasKernel = true;
+            }
         }
-    }
-    return true;
+        return hasKernel;
+    });
 }
+
+} // namespace
 
 hipdnn_plugin_sdk::ingestor::EngineDescriptor
     engineWithComputedBehaviorNotes(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
@@ -309,6 +404,7 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
     {
         notes.push_back(SERIALIZATION_NOTE);
     }
+    engine.retainGraphForSlotSerialization = usesGraphAwareSlotSerialization(set);
     return engine;
 }
 

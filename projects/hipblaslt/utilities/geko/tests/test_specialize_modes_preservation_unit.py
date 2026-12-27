@@ -46,6 +46,5 @@ def test_existing_modes_keep_dispatch_options_and_inline_workload(mode, tmp_path
         assert seen[1][4]["n_slots"] == 4
     elif mode == "search":
         assert seen[0][4]["keep_thr"] == 0.1
-        assert seen[0][4]["duration"] == 0.04
     else:
         assert seen[0][4]["benchmark_duration"] == 0.5

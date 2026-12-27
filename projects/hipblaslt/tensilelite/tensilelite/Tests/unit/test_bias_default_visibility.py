@@ -61,7 +61,8 @@ def library_solutions(tmp_path, monkeypatch, *, bespoke, handwritten):
         if handwritten:
             solution["CustomKernel"] = dict(HANDWRITTEN)
     # The handwritten kernel's custom.config is the CustomKernel block itself.
-    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp: {})
+    monkeypatch.setattr(LibraryIO, "readCustomKernelConfig", lambda name: {})
+    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp, **_: {})
     path = tmp_path / "bias.yaml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
     return solutions_from_logic(path)

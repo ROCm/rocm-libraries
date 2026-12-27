@@ -3,29 +3,16 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceNotApplicableError.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferencePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceWithVarianceSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleDequantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleQuantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionFwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionWrwPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormBpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormFpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MatmulPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulSignatureKey.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanBuilderRegistry.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PointwisePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ReductionPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
+#include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
 
 namespace hipdnn_test_sdk::utilities
 {
@@ -34,11 +21,77 @@ class CpuReferenceGraphExecutor
 {
 
 public:
-    CpuReferenceGraphExecutor() = default;
+    // `policy` decides the precision a node whose compute type is a floating-point type narrower
+    // than FLOAT runs in (ReferenceComputePolicy.hpp): FLOAT by default, or the node's own with
+    // GRAPH.
+    explicit CpuReferenceGraphExecutor(ReferenceComputePolicy policy
+                                       = ReferenceComputePolicy::AT_LEAST_FLOAT)
+        : _policy(policy)
+    {
+    }
 
+    ReferenceComputePolicy policy() const
+    {
+        return _policy;
+    }
+
+    // The policy is applied to the graph first (on a copy, when it changes anything); a ragged
+    // SDPA graph no plan accepts as is then runs as its dense padded equivalent
+    // (RaggedSdpaDensify.hpp).
     bool isApplicable(void* graphBuffer, size_t size)
     {
-        auto graphWrap
+        auto rewritten = applyReferenceComputePolicy(graphBuffer, size, _policy);
+        if(rewritten.has_value())
+        {
+            return isApplicableOrDensifiable(rewritten->data(), rewritten->size());
+        }
+        return isApplicableOrDensifiable(graphBuffer, size);
+    }
+
+    void execute(void* graphBuffer,
+                 size_t size,
+                 const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        auto rewritten = applyReferenceComputePolicy(graphBuffer, size, _policy);
+        if(rewritten.has_value())
+        {
+            executeOrDensify(rewritten->data(), rewritten->size(), variantPack);
+        }
+        else
+        {
+            executeOrDensify(graphBuffer, size, variantPack);
+        }
+    }
+
+private:
+    bool isApplicableOrDensifiable(void* graphBuffer, size_t size)
+    {
+        if(isApplicableAsIs(graphBuffer, size))
+        {
+            return true;
+        }
+        auto dense = detail::densifyRaggedSdpaGraph(graphBuffer, size);
+        return dense.has_value() && isApplicableAsIs(dense->graph.data(), dense->graph.size());
+    }
+
+    void executeOrDensify(void* graphBuffer,
+                          size_t size,
+                          const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        if(!isApplicableAsIs(graphBuffer, size))
+        {
+            if(auto dense = detail::densifyRaggedSdpaGraph(graphBuffer, size); dense.has_value())
+            {
+                executeRaggedAsDense(*dense, variantPack);
+                return;
+            }
+        }
+        executeAsIs(graphBuffer, size, variantPack);
+    }
+
+    bool isApplicableAsIs(void* graphBuffer, size_t size)
+    {
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -53,12 +106,119 @@ public:
         return true;
     }
 
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    void execute(void* graphBuffer,
-                 size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack)
+    // Unpacks the ragged buffers into dense ones, runs the dense graph, and packs the outputs back.
+    // Each ragged tensor's lengths are the graph's own seq_len values for its role, else its
+    // offset blocks.
+    void executeRaggedAsDense(detail::DenseSdpaFromRagged& dense,
+                              const std::unordered_map<int64_t, void*>& variantPack)
     {
-        auto graphWrap
+        const auto& primaries = dense.primaries;
+        const auto cuToSeqLens
+            = [&](const std::optional<int64_t>& cuUid, int64_t maxSeq) -> std::vector<int32_t> {
+            if(!cuUid.has_value())
+            {
+                return {};
+            }
+            const auto* cu = static_cast<const int32_t*>(variantPack.at(*cuUid));
+            return cumulativeToSeqLens<int32_t>(cu, dense.batch, maxSeq);
+        };
+        const auto cuSeqLenQ = cuToSeqLens(dense.cuSeqLenQUid, dense.maxSeqQ);
+        const auto cuSeqLenKv = cuToSeqLens(dense.cuSeqLenKvUid, dense.maxSeqKv);
+
+        std::vector<std::vector<int64_t>> offsets;
+        std::vector<std::vector<int64_t>> lengths;
+        for(const auto& primary : primaries)
+        {
+            offsets.push_back(detail::raggedElementOffsets(
+                primary, variantPack.at(primary.offsetUid), dense.batch));
+            const bool hasCu = primary.queryPacking ? dense.cuSeqLenQUid.has_value()
+                                                    : dense.cuSeqLenKvUid.has_value();
+            if(hasCu)
+            {
+                const auto& cuLens = primary.queryPacking ? cuSeqLenQ : cuSeqLenKv;
+                lengths.push_back(detail::raggedLengths(primary, offsets.back(), cuLens.data(), 1));
+            }
+            else
+            {
+                const auto& added
+                    = primary.queryPacking ? dense.addedSeqLenQUid : dense.addedSeqLenKvUid;
+                const auto seqLenUid = primary.queryPacking ? dense.seqLenQUid : dense.seqLenKvUid;
+                const auto seqLenStride
+                    = primary.queryPacking ? dense.seqLenQStride : dense.seqLenKvStride;
+                lengths.push_back(detail::raggedLengths(
+                    primary,
+                    offsets.back(),
+                    added.has_value() ? nullptr
+                                      : static_cast<const int32_t*>(variantPack.at(seqLenUid)),
+                    seqLenStride));
+            }
+        }
+        const auto [qLengths, kvLengths] = detail::raggedGroupLengths(dense, lengths);
+        auto densePack = variantPack;
+        std::vector<std::vector<uint8_t>> buffers(primaries.size());
+        for(size_t i = 0; i < primaries.size(); ++i)
+        {
+            buffers[i].assign(detail::raggedDenseBytes(primaries[i]), 0);
+            if(!primaries[i].output)
+            {
+                detail::copyRaggedTokens(primaries[i],
+                                         offsets[i],
+                                         lengths[i],
+                                         static_cast<uint8_t*>(variantPack.at(primaries[i].uid)),
+                                         buffers[i].data(),
+                                         true);
+            }
+            densePack[primaries[i].uid] = buffers[i].data();
+        }
+        // The seq_len tensors the rewrite added carry the offset-block lengths. The graph's own
+        // seq_len tensors are already in the variant pack.
+        const auto bindAddedSeqLen = [&](std::optional<int64_t> added,
+                                         int64_t uid,
+                                         const std::vector<int64_t>& lengthsOfGroup,
+                                         std::vector<int32_t>& storage) {
+            if(added.has_value())
+            {
+                storage.assign(lengthsOfGroup.begin(), lengthsOfGroup.end());
+                densePack[uid] = storage.data();
+            }
+        };
+        std::vector<int32_t> seqLenQ;
+        std::vector<int32_t> seqLenKv;
+        bindAddedSeqLen(dense.addedSeqLenQUid,
+                        dense.seqLenQUid,
+                        dense.cuSeqLenQUid.has_value()
+                            ? std::vector<int64_t>(cuSeqLenQ.begin(), cuSeqLenQ.end())
+                            : qLengths,
+                        seqLenQ);
+        bindAddedSeqLen(dense.addedSeqLenKvUid,
+                        dense.seqLenKvUid,
+                        dense.cuSeqLenKvUid.has_value()
+                            ? std::vector<int64_t>(cuSeqLenKv.begin(), cuSeqLenKv.end())
+                            : kvLengths,
+                        seqLenKv);
+
+        executeAsIs(dense.graph.data(), dense.graph.size(), densePack);
+
+        for(size_t i = 0; i < primaries.size(); ++i)
+        {
+            if(primaries[i].output)
+            {
+                detail::copyRaggedTokens(primaries[i],
+                                         offsets[i],
+                                         lengths[i],
+                                         static_cast<uint8_t*>(variantPack.at(primaries[i].uid)),
+                                         buffers[i].data(),
+                                         false);
+            }
+        }
+    }
+
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+    void executeAsIs(void* graphBuffer,
+                     size_t size,
+                     const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -76,13 +236,12 @@ public:
             = populateVariantPackWithMissingVirtualTensors(
                 variantPack, graphWrap.getTensorMap(), virtualTensors);
 
-        for(auto& executor : planExecutors)
+        for(const auto& executor : planExecutors)
         {
             executor->execute(variantPackWithVirtualTensorsAdded);
         }
     }
 
-private:
     static std::unordered_map<int64_t, void*> populateVariantPackWithMissingVirtualTensors(
         const std::unordered_map<int64_t, void*>& variantPack,
         const std::unordered_map<int64_t,
@@ -114,7 +273,7 @@ private:
     {
         try
         {
-            auto key = buildSignatureKey(node, tensorMap, computeType);
+            const auto key = buildSignatureKey(node, tensorMap, computeType);
             const auto& builder = _planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
@@ -128,7 +287,7 @@ private:
         buildPlanForNode(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                          const hipdnn_flatbuffers_sdk::data_objects::Node& node)
     {
-        auto key = buildSignatureKey(node, graph.getTensorMap(), node.compute_data_type());
+        const auto key = buildSignatureKey(node, graph.getTensorMap(), node.compute_data_type());
 
         const auto& planBuilder = _planRegistry.getPlanBuilder(key);
         if(!planBuilder.isApplicable(node, graph.getTensorMap()))
@@ -141,66 +300,34 @@ private:
         return planBuilder.buildNodePlan(graph, node);
     }
 
+    // Every plan reads its tensor data types at run time, so the key is the operation alone
+    // (plus the plan variant for ragged SDPA); the plan builder asks the operation's data-type
+    // rule whether it accepts the node.
     static detail::PlanRegistrySignatureKey buildSignatureKey(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap,
-        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+        const hipdnn_flatbuffers_sdk::data_objects::DataType /*computeType*/)
     {
-        switch(node.attributes_type())
+        if(node.attributes_type()
+           == hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes)
         {
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormInferenceAttributes:
-            return detail::BatchnormFwdInferenceSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::
-            BatchnormInferenceAttributesVarianceExt:
-            return detail::BatchnormFwdInferenceWithVarianceSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes:
-            return detail::PointwiseSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormBackwardAttributes:
-            return detail::BatchnormBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormAttributes:
-            return detail::BatchnormTrainSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionFwdAttributes:
-            return detail::ConvolutionFwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionBwdAttributes:
-            return detail::ConvolutionBwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes:
-            return detail::ConvolutionWrwSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::LayernormAttributes:
-            return detail::LayernormFpropSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::LayernormBackwardAttributes:
-            return detail::LayernormBpropSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MatmulAttributes:
-            return detail::MatmulSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulAttributes:
-            return detail::MoeGroupedMatmulSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MoeGroupedMatmulBwdAttributes:
-            return detail::MoeGroupedMatmulBwdSignatureKey(node, tensorMap, computeType);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::RMSNormAttributes:
-            return detail::RMSNormFwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::RMSNormBackwardAttributes:
-            return detail::RMSNormBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleFwdAttributes:
-            return detail::ResampleFwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleBwdAttributes:
-            return detail::ResampleBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleDequantizeAttributes:
-            return detail::BlockScaleDequantizeSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleQuantizeAttributes:
-            return detail::BlockScaleQuantizeSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes:
-            return detail::SdpaFwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaBackwardAttributes:
-            return detail::SdpaBwdSignatureKey(node, tensorMap);
-        case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ReductionAttributes:
-            return detail::ReductionSignatureKey(node, tensorMap, computeType);
-        default:
-            throw CpuReferenceNotApplicableError(
-                "Unsupported node type for signature key generation");
+            // A node with any ragged primary is keyed as ragged. A partly ragged node is declined
+            // by both plans (the ragged plan needs all four primaries ragged, and the dense plan
+            // rejects any ragged tensor); isApplicable then tries the dense rewrite.
+            const auto* sdpaAttributes = node.attributes_as_SdpaAttributes();
+            if(sdpaAttributes != nullptr
+               && detail::hasRaggedSdpaPrimary(*sdpaAttributes, tensorMap))
+            {
+                return detail::OperationSignatureKey{node.attributes_type(),
+                                                     detail::PlanVariant::RAGGED};
+            }
         }
+        return detail::OperationSignatureKey{node.attributes_type()};
     }
 
     detail::PlanBuilderRegistry _planRegistry;
+    ReferenceComputePolicy _policy;
 };
 }

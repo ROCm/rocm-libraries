@@ -12,7 +12,7 @@ DATA = Path(__file__).parent / "data/test_data/_logic/conversion_beta"
 
 def conversion_helpers(path):
     from tensilelite.KernelWriterConversion import KernelWriterConversion
-    from tensilelite.TensileCreateLibrary.Run import (
+    from tensilelite.create_library.run import (
         generateKernelObjectsFromSolutions, generateKernelHelperObjects,
     )
     with H._isolated_globals():
@@ -38,8 +38,9 @@ def beta_variant(path, destination, use_beta, *, bespoke):
     (only those get the beta-free helpers, keyless ones keep develop's helpers)."""
     logic = yaml.safe_load(Path(path).read_text())
     logic["ProblemType"]["UseBeta"] = use_beta
-    if bespoke:
-        for solution in logic["Solutions"]:
+    for solution in logic["Solutions"]:
+        solution.pop("SolutionUID", None)  # a changed copy is a new solution
+        if bespoke:
             solution["BespokeNarrowing"] = True
     destination.write_text(yaml.safe_dump(logic, sort_keys=False))
     return destination

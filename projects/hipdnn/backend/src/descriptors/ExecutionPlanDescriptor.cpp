@@ -13,10 +13,12 @@
 #include <cstring>
 #include <flatbuffers/flatbuffer_builder.h>
 #include <flatbuffers/verifier.h>
+#include <hip/hip_runtime.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/execution_plan_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <mutex>
+#include <spdlog/fmt/fmt.h>
 #include <vector>
 
 namespace hipdnn_backend
@@ -41,7 +43,7 @@ struct TensorIdentities
 
 TensorIdentities collectTensorIdentities(const GraphDescriptor& graph)
 {
-    auto serializedGraph = graph.getSerializedGraph();
+    const auto serializedGraph = graph.getSerializedGraph();
     if(serializedGraph.ptr == nullptr || serializedGraph.size == 0)
     {
         return {};
@@ -85,12 +87,12 @@ void ExecutionPlanDescriptor::finalize()
                   HIPDNN_STATUS_BAD_PARAM,
                   "ExecutionPlanDescriptor::finalize() failed: Engine was not set.");
 
-    auto engine = _engineConfig->getEngine();
-    auto engineId = engine->getEngineId();
-    auto graph = engine->getGraph();
+    const auto engine = _engineConfig->getEngine();
+    const auto engineId = engine->getEngineId();
+    const auto graph = engine->getGraph();
     auto handle = graph->getHandle();
-    auto pluginResourceManager = handle->getPluginResourceManager();
-    auto engineConfigPluginData = _engineConfig->getSerializedEngineConfig();
+    const auto pluginResourceManager = handle->getPluginResourceManager();
+    const auto engineConfigPluginData = _engineConfig->getSerializedEngineConfig();
     _pluginResourceManager = pluginResourceManager;
     _engineId = engineId;
     auto tensorIdentities = collectTensorIdentities(*graph);
@@ -109,6 +111,8 @@ void ExecutionPlanDescriptor::finalize()
                 0,
                 HIPDNN_STATUS_INTERNAL_ERROR,
                 "ExecutionPlanDescriptor::finalize() failed: Invalid workspace size.");
+
+    recordDevice(*handle);
 
     HipdnnBackendDescriptorImpl<ExecutionPlanDescriptor>::finalize();
 }
@@ -265,10 +269,11 @@ void ExecutionPlanDescriptor::setEngineConfig(hipdnnBackendAttributeType_t attri
                 HIPDNN_STATUS_BAD_PARAM,
                 "ExecutionPlanDescriptor failed to set engine config: Invalid element count.");
 
-    auto engineConfig = HipdnnBackendDescriptor::unpackDescriptor<const EngineConfigDescriptor>(
-        arrayOfElements,
-        HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
-        "ExecutionPlanDescriptor failed to set engine config: Null pointer.");
+    const auto engineConfig
+        = HipdnnBackendDescriptor::unpackDescriptor<const EngineConfigDescriptor>(
+            arrayOfElements,
+            HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
+            "ExecutionPlanDescriptor failed to set engine config: Null pointer.");
 
     THROW_IF_FALSE(engineConfig->isFinalized(),
                    HIPDNN_STATUS_BAD_PARAM_NOT_FINALIZED,
@@ -322,7 +327,7 @@ void ExecutionPlanDescriptor::getTensorUids(hipdnnBackendAttributeType_t attribu
                 HIPDNN_STATUS_BAD_PARAM,
                 "ExecutionPlanDescriptor failed to get tensor UIDs: Invalid attribute type.");
 
-    auto count = static_cast<int64_t>(_tensorUids.size());
+    const auto count = static_cast<int64_t>(_tensorUids.size());
     if(arrayOfElements == nullptr || requestedElementCount == 0)
     {
         THROW_IF_NULL(elementCount,
@@ -421,7 +426,8 @@ void ExecutionPlanDescriptor::serializeBackendPlan(size_t requestedByteSize,
 
     const std::lock_guard<std::mutex> lock(_serializedPlanCacheMutex);
 
-    // Build the serialized plan on the first call. Reuse it for all later size and fill calls.
+    // A loaded plan starts with the plan bytes it was loaded from; a built plan builds them on
+    // its first save. Later size and fill calls reuse the cached bytes.
     if(_serializedPlanCache.empty())
     {
         std::vector<uint8_t> pluginPayload;
@@ -429,18 +435,19 @@ void ExecutionPlanDescriptor::serializeBackendPlan(size_t requestedByteSize,
             _engineId, _executionContext->get(), pluginPayload);
 
         flatbuffers::FlatBufferBuilder builder;
-        auto serializedPluginPayload = builder.CreateVector(pluginPayload);
-        auto serializedTensorUids = builder.CreateVector(_tensorUids);
-        auto serializedTensorAlignments = builder.CreateVector(_tensorAlignments);
-        auto executionPlan = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
-            builder,
-            PLAN_SERIALIZATION_VERSION,
-            _engineId,
-            _workspaceSize,
-            serializedTensorUids,
-            serializedPluginPayload,
-            _isOverrideShapeEnabled,
-            serializedTensorAlignments);
+        const auto serializedPluginPayload = builder.CreateVector(pluginPayload);
+        const auto serializedTensorUids = builder.CreateVector(_tensorUids);
+        const auto serializedTensorAlignments = builder.CreateVector(_tensorAlignments);
+        const auto executionPlan
+            = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
+                builder,
+                PLAN_SERIALIZATION_VERSION,
+                _engineId,
+                _workspaceSize,
+                serializedTensorUids,
+                serializedPluginPayload,
+                _isOverrideShapeEnabled,
+                serializedTensorAlignments);
         builder.Finish(executionPlan);
 
         _serializedPlanCache.assign(builder.GetBufferPointer(),
@@ -535,14 +542,14 @@ void ExecutionPlanDescriptor::deserializeBackendPlan(
     {
         _tensorAlignments.clear();
     }
-    std::vector<uint8_t> pluginPayload(serializedPluginPayload->begin(),
-                                       serializedPluginPayload->end());
-
-    const hipdnnPluginConstData_t pluginPayloadData{pluginPayload.data(), pluginPayload.size()};
+    const hipdnnPluginConstData_t pluginPayloadData{serializedPluginPayload->data(),
+                                                    serializedPluginPayload->size()};
 
     _pluginResourceManager = pluginResourceManager;
     _executionContext = plugin::EnginePluginResourceManager::createExecutionContextFromSerialized(
         _pluginResourceManager, _engineId, &pluginPayloadData);
+
+    _serializedPlanCache.assign(serializedPlan, serializedPlan + planByteSize);
 
     HipdnnBackendDescriptorImpl<ExecutionPlanDescriptor>::finalize();
 }
@@ -556,6 +563,45 @@ uint64_t ExecutionPlanDescriptor::nextPlanId()
 uint64_t ExecutionPlanDescriptor::recordExecution()
 {
     return _executionCount.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void ExecutionPlanDescriptor::recordDevice(const hipdnnHandle& handle)
+{
+    int device = -1;
+    if(handle.getDevice(&device) != hipSuccess || device < 0)
+    {
+        // An unbound plan is still usable, so the failed query must not surface later through
+        // the caller's hipGetLastError().
+        (void)hipGetLastError();
+        _device.reset();
+        return;
+    }
+    _device = device;
+}
+
+void ExecutionPlanDescriptor::validateExecutionDevice(const hipdnnHandle& handle) const
+{
+    if(!_device.has_value())
+    {
+        return;
+    }
+
+    int device = -1;
+    const auto status = handle.getDevice(&device);
+    THROW_IF_NE(status,
+                hipSuccess,
+                HIPDNN_STATUS_INTERNAL_ERROR,
+                fmt::format("Cannot resolve the device of the handle's stream to check it against "
+                            "the execution plan's device {}: {}",
+                            *_device,
+                            hipGetErrorName(status)));
+    THROW_IF_NE(device,
+                *_device,
+                HIPDNN_STATUS_BAD_PARAM,
+                fmt::format("The execution plan was created for device {}, but the handle's "
+                            "stream is on device {}.",
+                            *_device,
+                            device));
 }
 
 hipdnnBackendDescriptorType_t ExecutionPlanDescriptor::getStaticType()

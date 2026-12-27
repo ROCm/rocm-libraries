@@ -40,7 +40,7 @@ def built_helpers(tmp_path, label, logic_files, loading=()):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path),
                TENSILE_HELPER_CACHE_DIR=str(tmp_path / label / "helper_cache"))
     res = subprocess.run(
-        [sys.executable, "-m", "tensilelite.TensileCreateLibrary", "--architecture=gfx950",
+        [sys.executable, "-m", "tensilelite.create_library", "--architecture=gfx950",
          f"--cxx-compiler={cxx}", "--keep-build-tmp", "--no-compress", "--jobs=1", *loading,
          str(logic), str(out), "HIP"],
         capture_output=True, text=True, env=env)

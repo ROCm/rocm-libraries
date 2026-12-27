@@ -50,7 +50,7 @@ def test_stock_main_sources(recipe, tmp_path, snapshot):
                          ids=lambda recipes: recipes[0][:-5])
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer"])
 def test_stock_post_gsu_helper_sources(recipes, algorithm, tmp_path, snapshot):
-    from tensilelite.TensileCreateLibrary import Run
+    from tensilelite.create_library import run as Run
 
     observations = []
     for recipe in recipes:

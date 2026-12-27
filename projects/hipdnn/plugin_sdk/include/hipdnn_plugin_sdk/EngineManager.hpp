@@ -56,7 +56,7 @@ public:
      *
      * An id already claimed keeps the incumbent and logs the loser rather than throwing:
      * two engines hashing onto one id (RFC 0003) is an authoring collision, and this is
-     * the backstop for pairs the descriptor policy can't see -- RFC 0020 §10.2.1 drops
+     * the backstop for pairs the descriptor policy can't see -- RFC 0020 §13.2.1 drops
      * every UED in a name collision before it reaches this list, but two hand-written
      * engines have no such gate, and refusing both here would take a working engine down
      * to punish one duplicate.
@@ -66,7 +66,7 @@ public:
      */
     void addEngine(std::unique_ptr<Engine> engine, std::string_view name = {})
     {
-        auto id = engine->id();
+        const auto id = engine->id();
         if(!_engines.emplace(id, std::move(engine)).second)
         {
             HIPDNN_PLUGIN_LOG_ERROR("engine manager: an engine with id "
@@ -91,7 +91,20 @@ public:
         std::vector<int64_t> applicable;
         for(const auto& [id, engine] : _engines)
         {
-            if(engine->isApplicable(handle, opGraph))
+            bool isApplicable = false;
+            try
+            {
+                isApplicable = engine->isApplicable(handle, opGraph);
+            }
+            catch(const std::exception& e)
+            {
+                // One engine failing its check must not hide the plugin's other engines.
+                HIPDNN_PLUGIN_LOG_WARN("engine manager: "
+                                       << describeEngine(id, {})
+                                       << " threw from isApplicable and is skipped: " << e.what());
+            }
+
+            if(isApplicable)
             {
                 applicable.push_back(id);
             }
@@ -104,7 +117,7 @@ public:
                           int64_t engineId,
                           hipdnnPluginConstData_t& engineDetailsOut)
     {
-        auto& engine = getEngine(engineId);
+        const auto& engine = getEngine(engineId);
         engine.getDetails(handle, opGraph, engineDetailsOut);
     }
 
@@ -155,7 +168,7 @@ public:
                                const IGraph& opGraph,
                                const IEngineConfig& engineConfig) const
     {
-        auto& engine = getEngine(engineConfig.engineId());
+        const auto& engine = getEngine(engineConfig.engineId());
         return engine.getMaxWorkspaceSize(handle, opGraph, engineConfig);
     }
 
@@ -165,7 +178,7 @@ public:
                                     const IEngineConfig& engineConfig,
                                     TContext& executionContext) const
     {
-        auto& engine = getEngine(engineConfig.engineId());
+        const auto& engine = getEngine(engineConfig.engineId());
         engine.initializeExecutionContext(handle, opGraph, engineConfig, executionContext);
     }
 
@@ -173,7 +186,7 @@ protected:
     /// @throws HipdnnPluginException if @p engineId is not registered.
     Engine& getEngine(int64_t engineId) const
     {
-        auto it = _engines.find(engineId);
+        const auto it = _engines.find(engineId);
         if(it == _engines.end())
         {
             throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
@@ -207,7 +220,7 @@ private:
         {
             label += " (";
             label += name;
-            label += ")";
+            label += ')';
         }
         return label;
     }

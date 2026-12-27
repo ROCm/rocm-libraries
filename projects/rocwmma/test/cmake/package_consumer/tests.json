@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "tests": [
+    {
+      "name": "no_openmp",
+      "source": "no_openmp",
+      "hip": true
+    },
+    {
+      "name": "openmp",
+      "source": "openmp",
+      "platforms": ["linux"]
+    },
+    {
+      "name": "type_traits",
+      "source": "type_traits",
+      "hip": true,
+      "phase": "build"
+    }
+  ]
+}

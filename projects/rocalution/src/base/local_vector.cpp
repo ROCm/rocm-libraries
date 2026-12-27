@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -92,6 +92,8 @@ namespace rocalution
 
         if(size > 0)
         {
+            this->CancelAsync_();
+
             Rocalution_Backend_Descriptor backend = this->local_backend_;
 
             // init host vector
@@ -186,7 +188,40 @@ namespace rocalution
     {
         log_debug(this, "LocalVector::Clear()");
 
+        this->CancelAsync_();
+
         this->vector_->Clear();
+    }
+
+    template <typename ValueType>
+    void LocalVector<ValueType>::CancelAsync_(void)
+    {
+        if(this->asyncf_ == false)
+        {
+            return;
+        }
+
+        // The transfer still reads or writes the data
+        _rocalution_sync();
+
+        // The destructor frees only the current object
+        if((this->vector_accel_ != NULL) && (this->vector_host_ != NULL))
+        {
+            if(this->vector_ == this->vector_host_)
+            {
+                delete this->vector_accel_;
+                this->vector_accel_ = NULL;
+            }
+            else
+            {
+                delete this->vector_host_;
+                this->vector_host_ = NULL;
+            }
+
+            LOG_VERBOSE_INFO(4, "*** info: LocalVector::Move*Async() transfer (cancelled)");
+        }
+
+        this->asyncf_ = false;
     }
 
     template <typename ValueType>
@@ -444,10 +479,9 @@ namespace rocalution
                                      "*** info: LocalVector::MoveToHostAsync() accelerator to host "
                                      "transfer (synced)");
                 }
-
                 // MoveToAcceleratorAsync();
-                if((_rocalution_available_accelerator() == true)
-                   && (this->vector_ == this->vector_host_))
+                else if((_rocalution_available_accelerator() == true)
+                        && (this->vector_ == this->vector_host_))
                 {
                     _rocalution_sync();
 
@@ -507,14 +541,12 @@ namespace rocalution
             current_backend_name = _rocalution_backend_name[this->local_backend_.backend];
         }
 
-        LOG_INFO("LocalVector"
-                 << " name=" << this->object_name_ << ";"
-                 << " size=" << this->GetSize() << ";"
-                 << " prec=" << 8 * sizeof(ValueType) << "bit;"
-                 << " host backend={" << _rocalution_host_name[0] << "};"
-                 << " accelerator backend={"
-                 << _rocalution_backend_name[this->local_backend_.backend] << "};"
-                 << " current=" << current_backend_name);
+        LOG_INFO("LocalVector" << " name=" << this->object_name_ << ";"
+                               << " size=" << this->GetSize() << ";"
+                               << " prec=" << 8 * sizeof(ValueType) << "bit;" << " host backend={"
+                               << _rocalution_host_name[0] << "};" << " accelerator backend={"
+                               << _rocalution_backend_name[this->local_backend_.backend] << "};"
+                               << " current=" << current_backend_name);
     }
 
     template <typename ValueType>

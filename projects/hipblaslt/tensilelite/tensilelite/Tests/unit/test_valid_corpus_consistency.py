@@ -1,12 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Hermetic unit tests for ``tensilelite.TensileLogic.ValidCorpusConsistency``.
+"""Hermetic unit tests for ``tensilelite.logic.valid_corpus_consistency``.
 
 Everything here builds its own tiny corpus under ``tmp_path`` -- no dependency
-on the real ``Logic/asm_full`` checkout, unlike ``test_PlaceholderMerge.py`` /
-``test_GpuRevisionTarget.py``, whose corpus-backed copies of these same checks
-are skipped when that directory is absent. This is new logic being pinned,
+on the real ``Logic/asm_full`` checkout. ``TensileLogic --check-all`` runs
+``check_corpus_invariants`` against that checkout in every kernel-generating
+build; these tests pin what it checks. This is new logic being pinned,
 not existing behavior being characterized, so plain asserts are used rather
 than snapshots.
 """
@@ -45,12 +45,21 @@ def _install_rocisa_stub(monkeypatch):
         monkeypatch.setitem(sys.modules, "rocisa", _rocisa_stub)
 
 
+def _stub_rocroller_family(name):
+    return name.startswith("RR_GEMM_")
+
+
 @pytest.fixture
 def vcc(monkeypatch):
     _install_rocisa_stub(monkeypatch)
-    from tensilelite.TensileLogic import ValidCorpusConsistency
+    from tensilelite.logic import valid_corpus_consistency
 
-    return ValidCorpusConsistency
+    # The rocRoller family is read from the bundled kernels; the stub keeps the
+    # macrotile tests independent of which kernels are checked in.
+    monkeypatch.setattr(
+        valid_corpus_consistency, "_isRocRollerMXCapture", _stub_rocroller_family
+    )
+    return valid_corpus_consistency
 
 
 def _all_yaml(root: Path):
@@ -397,7 +406,7 @@ def test_sibling_device_names_does_not_merge_chip_id_directory_variants(tmp_path
     # The real, checked-in gfx950 corpus: a chip-ID-specific directory
     # (gfx950_id75a3) sits alongside the default gfx950 tree, and both
     # declare *identical* ScheduleName/ArchitectureName headers (the header
-    # carries no chip-ID information at all -- ValidChipId.py's placement
+    # carries no chip-ID information at all -- valid_chip_id.py's placement
     # rules are what distinguish them). These must not be compared against
     # each other even though (schedule, arch, CUCount) alone would collide.
     _write_header_yaml(
@@ -485,7 +494,7 @@ def test_sibling_device_names_skips_a_file_that_is_entirely_unparseable(tmp_path
 
 
 def test_sibling_device_names_respects_a_caller_supplied_file_subset(tmp_path, vcc):
-    # This is how Run.py scopes the check to a requested --architecture: the
+    # This is how logic/run.py scopes the check to a requested --architecture: the
     # caller passes only the files it already selected, not a fresh
     # unfiltered walk of logic_root. A divergent pair that both live outside
     # that subset must not be reported.
@@ -507,8 +516,8 @@ def test_sibling_device_names_respects_a_caller_supplied_file_subset(tmp_path, v
 # find_chip_id_arch_lock_violations
 #
 # Not wired into check_corpus_invariants() / TensileLogic --check-all -- see
-# that function's docstring. Exercised directly here (and against the real
-# corpus in test_PlaceholderMerge.py) as a source-policy assertion.
+# that function's docstring. Exercised directly here, and over the whole
+# architecture registry in test_PlaceholderMerge.py, as a source-policy assertion.
 # ===========================================================================
 
 def test_chip_id_arch_lock_clean_for_real_predicate(tmp_path, vcc):
@@ -556,6 +565,169 @@ def test_chip_id_arch_lock_dedupes_repeated_archs(tmp_path, vcc):
 
 
 # ===========================================================================
+# find_range_sibling_violations
+# ===========================================================================
+
+_PLAIN_BF16_TN = {
+    "OperationType": "GEMM",
+    "DataType": "b",
+    "DestDataType": "b",
+    "ComputeDataType": "s",
+    "HighPrecisionAccumulate": True,
+    "TransposeA": True,
+    "TransposeB": False,
+    "UseBeta": True,
+    "Batched": True,
+}
+
+# Defaults a logic regeneration may write out explicitly without changing any value.
+_EXPLICIT_DEFAULTS = {
+    "UseGateResidual": False,
+    "FusedA2A": "Disabled",
+    "isMixMode": False,
+    "MetadataLayout": 0,
+    "GateResidualDataTypeList": [],
+    "SetConstStrideGate": [],
+}
+
+
+@pytest.fixture
+def problem_type_vcc(vcc):
+    # The Range check fills ProblemType defaults through TensileLite itself,
+    # which needs the real rocisa rather than the stub `vcc` may install.
+    pytest.importorskip("rocisa.enum")
+    return vcc
+
+
+def _write_logic_yaml(
+    path, *, problemType, libraryType, cuCount=256, devices=("Device 75a0",), perfMetric=None
+):
+    import yaml
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "MinimumRequiredVersion": "5.0.0",
+        "ScheduleName": "gfx950",
+        "ArchitectureName": "gfx950",
+        "CUCount": cuCount,
+        "DeviceNames": list(devices),
+        "ProblemType": problemType,
+        "Solutions": [],
+    }
+    # Shipped mapping-form files write PerfMetric after Solutions.
+    if perfMetric is not None:
+        doc["PerfMetric"] = perfMetric
+    doc["LibraryType"] = libraryType
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return path
+
+
+def _range_pair(root, *, rangeType=None, equalityType=None, **equalityHeader):
+    tree = root / "gfx950" / "gfx950"
+    name = "gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml"
+    rangeFile = _write_logic_yaml(
+        tree / "Range" / name, problemType=rangeType or _PLAIN_BF16_TN, libraryType="Range"
+    )
+    equalityFile = _write_logic_yaml(
+        tree / "Equality" / name,
+        problemType=equalityType or _PLAIN_BF16_TN,
+        libraryType="Equality",
+        **equalityHeader,
+    )
+    return rangeFile, equalityFile
+
+
+def test_range_sibling_with_matching_placeholder_is_clean(tmp_path, problem_type_vcc):
+    files = list(_range_pair(tmp_path))
+    assert problem_type_vcc.find_range_sibling_violations(files, tmp_path) == []
+
+
+def test_range_sibling_ignores_a_default_perf_metric_written_out(tmp_path, problem_type_vcc):
+    files = list(_range_pair(tmp_path, perfMetric="DeviceEfficiency"))
+    assert problem_type_vcc.find_range_sibling_violations(files, tmp_path) == []
+
+
+def test_range_sibling_ignores_defaults_written_out_explicitly(tmp_path, problem_type_vcc):
+    # The Equality file spells out defaults the Range file leaves implicit;
+    # nothing either file means is different.
+    files = list(_range_pair(tmp_path, equalityType={**_PLAIN_BF16_TN, **_EXPLICIT_DEFAULTS}))
+    assert problem_type_vcc.find_range_sibling_violations(files, tmp_path) == []
+
+
+def test_range_sibling_flags_a_different_problem_type(tmp_path, problem_type_vcc):
+    files = list(_range_pair(tmp_path, rangeType={**_PLAIN_BF16_TN, "UseBias": 1}))
+    violations = problem_type_vcc.find_range_sibling_violations(files, tmp_path)
+    assert len(violations) == 1
+    assert "Range logic diverges from its Equality sibling" in violations[0]
+    assert "ProblemType.UseBias" in violations[0]
+
+
+@pytest.mark.parametrize(
+    "header,field",
+    [
+        ({"cuCount": None}, "CUCount"),
+        ({"devices": ("Device 75a0", "Device 75a3")}, "DeviceNames"),
+        # A PerfMetric other than DeviceEfficiency is part of the placeholder name.
+        ({"perfMetric": "CUEfficiency"}, "PerfMetric"),
+    ],
+)
+def test_range_sibling_flags_a_different_header(tmp_path, problem_type_vcc, header, field):
+    files = list(_range_pair(tmp_path, **header))
+    violations = problem_type_vcc.find_range_sibling_violations(files, tmp_path)
+    assert len(violations) == 1
+    assert f"{field}:" in violations[0]
+
+
+def test_range_sibling_flags_the_same_devices_in_another_order(tmp_path, problem_type_vcc):
+    # MasterSolutionLibrary.hardware joins DeviceNames in file order into the
+    # _ID placeholder suffix, so reordering them names a different placeholder.
+    tree = tmp_path / "gfx950" / "gfx950"
+    name = "gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml"
+    files = [
+        _write_logic_yaml(
+            tree / "Range" / name,
+            problemType=_PLAIN_BF16_TN,
+            libraryType="Range",
+            devices=("Device 75a0", "Device 75a3"),
+        ),
+        _write_logic_yaml(
+            tree / "Equality" / name,
+            problemType=_PLAIN_BF16_TN,
+            libraryType="Equality",
+            devices=("Device 75a3", "Device 75a0"),
+        ),
+    ]
+    violations = problem_type_vcc.find_range_sibling_violations(files, tmp_path)
+    assert len(violations) == 1
+    assert "DeviceNames:" in violations[0]
+
+
+def test_range_file_without_an_equality_sibling_is_not_compared(tmp_path, problem_type_vcc):
+    rangeFile, _ = _range_pair(tmp_path, rangeType={**_PLAIN_BF16_TN, "UseBias": 1})
+    assert problem_type_vcc.find_range_sibling_violations([rangeFile], tmp_path) == []
+
+
+def test_non_range_siblings_are_not_held_to_the_placeholder_rule(tmp_path, problem_type_vcc):
+    # Same-basename Equality / GridBased / Origami files diverge in the shipped
+    # corpus; only Range files are held to their Equality sibling.
+    tree = tmp_path / "gfx950" / "gfx950"
+    name = "gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml"
+    files = [
+        _write_logic_yaml(tree / "Equality" / name, problemType=_PLAIN_BF16_TN, libraryType="Equality"),
+        _write_logic_yaml(
+            tree / "Origami" / name, problemType=_PLAIN_BF16_TN, libraryType="Origami", cuCount=None
+        ),
+    ]
+    assert problem_type_vcc.find_range_sibling_violations(files, tmp_path) == []
+
+
+def test_check_corpus_invariants_includes_the_range_sibling_check(tmp_path, problem_type_vcc):
+    _range_pair(tmp_path, rangeType={**_PLAIN_BF16_TN, "UseBias": 1})
+    violations = problem_type_vcc.check_corpus_invariants(tmp_path)
+    assert any("Range logic diverges from its Equality sibling" in v for v in violations)
+
+
+# ===========================================================================
 # check_corpus_invariants
 # ===========================================================================
 
@@ -577,7 +749,7 @@ def test_check_corpus_invariants_reports_the_sibling_finders_violations(tmp_path
 
 
 def test_check_corpus_invariants_respects_a_caller_supplied_file_subset(tmp_path, vcc):
-    # Mirrors Run.py's usage: only the already --architecture-filtered files
+    # Mirrors logic/run.py's usage: only the already --architecture-filtered files
     # are compared, not a fresh unfiltered walk of logic_root.
     _write_header_yaml(
         tmp_path / "aldebaran" / "gfx950" / "Equality" / "logic.yaml",
@@ -651,3 +823,291 @@ def test_an_unreadable_file_does_not_fail_the_corpus_check(tmp_path, vcc):
 
     files = _all_yaml(tmp_path) + [tmp_path / "aquavanjaram" / "gfx942" / "gone.yaml"]
     assert vcc.check_corpus_invariants(tmp_path, files=files) == []
+
+
+# ===========================================================================
+# rocRoller macrotile agreement
+# ===========================================================================
+
+def _write_rocroller_logic_yaml(
+    path, *, name, macrotile, custom_kernel=True, tile=(32, 32, 64)
+):
+    """A logic file carrying one solution, enough for the macrotile check.
+
+    The real files carry a large header and a fully derived solution state; the
+    check reads only ``Solutions[*].CustomKernel`` and the solution's
+    ``MacroTile0``/``MacroTile1``/``DepthU``, so that is all this writes. A
+    ``tile`` of None leaves those three out.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "ScheduleName: schedule",
+        "ArchitectureName: gfx950",
+        "DeviceNames: [Device 75a3]",
+        "Solutions:",
+        "- SolutionIndex: 0",
+    ]
+    if tile is not None:
+        lines += [
+            f"  MacroTile0: {tile[0]}",
+            f"  MacroTile1: {tile[1]}",
+            f"  DepthU: {tile[2]}",
+        ]
+    if custom_kernel:
+        lines += ["  CustomKernel:", f"    name: {name}"]
+        if macrotile is not None:
+            lines.append(f"    macrotile: {macrotile}")
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+_GOOD_RR_NAME = (
+    "RR_GEMM_TN_FP8_FP8_Float_Float_Float_SA_BE8M0_32_SB_BE8M0_32_WGT_32x32x64_UR_2"
+)
+
+
+def test_a_macrotile_matching_the_solution_tile_is_accepted(tmp_path, vcc):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=_GOOD_RR_NAME, macrotile="[32, 32, 64]"
+    )
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+def test_a_macrotile_disagreeing_with_the_solution_tile_is_reported(tmp_path, vcc):
+    # The defect this exists for: the predicates bounding M and K are derived
+    # from macrotile, so a value that does not match the captured tile bounds
+    # the kernel to the wrong sizes without failing anything else.
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=_GOOD_RR_NAME, macrotile="[64, 32, 64]"
+    )
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path)
+
+    assert len(violations) == 1
+    assert "disagrees" in violations[0]
+    assert "[64, 32, 64]" in violations[0] and "[32, 32, 64]" in violations[0]
+
+
+@pytest.mark.parametrize("tile", [(32, 32, 128), (32, 64, 64), (16, 32, 64)])
+def test_each_tile_field_is_compared(tmp_path, vcc, tile):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml",
+        name=_GOOD_RR_NAME,
+        macrotile="[32, 32, 64]",
+        tile=tile,
+    )
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path)
+
+    assert len(violations) == 1
+    assert "MacroTile0/MacroTile1/DepthU" in violations[0]
+
+
+def test_a_solution_without_its_tile_fields_is_reported(tmp_path, vcc):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml",
+        name=_GOOD_RR_NAME,
+        macrotile="[32, 32, 64]",
+        tile=None,
+    )
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path)
+
+    assert len(violations) == 1
+    assert "[None, None, None]" in violations[0]
+
+
+@pytest.mark.parametrize("macrotile", [None, "[]", "[32, 32]", "[32, 0, 64]", "foo"])
+def test_an_unusable_macrotile_is_reported(tmp_path, vcc, macrotile):
+    # Absent, wrong length, non-positive, or not a list: each would leave the
+    # size predicates underived with no other signal.
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=_GOOD_RR_NAME, macrotile=macrotile
+    )
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path)
+
+    assert len(violations) == 1
+    assert "expected three positive integers" in violations[0]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "RR_GEMM_TN_FP8_FP8_no_tile_here",
+        "RR_GEMM_TN_FP8_FP8_Float_Float_Float_SA_BE8M0_32_SB_BE8M0_32_WGT_64x64x64_UR_2",
+    ],
+)
+def test_the_kernel_name_is_not_read_for_the_tile(tmp_path, vcc, name):
+    # A name with no tile in it, or a different one, is not a violation: the
+    # tile is compared against the solution's fields, never parsed out of it.
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=name, macrotile="[32, 32, 64]"
+    )
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+def test_other_kernel_families_are_not_checked(tmp_path, vcc):
+    # Scoped to the rocRoller MX captures because only those kernels derive
+    # size predicates from macrotile. An AITER or generated custom kernel has
+    # no such contract.
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml",
+        name="Cijk_Alik_Bljk_F8SS_MXAE8B32_BH_UserArgs_MT64x64x256",
+        macrotile=None,
+    )
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+def test_the_family_is_the_kernel_lookup_not_the_name(tmp_path, vcc, monkeypatch):
+    monkeypatch.setattr(vcc, "_isRocRollerMXCapture", lambda name: name == "a_capture")
+    captured = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name="a_capture", macrotile="[64, 32, 64]"
+    )
+    named_only = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "b.yaml", name=_GOOD_RR_NAME, macrotile="[64, 32, 64]"
+    )
+
+    violations = vcc.find_rocroller_macrotile_violations([captured, named_only], tmp_path)
+
+    assert len(violations) == 1 and "a_capture" in violations[0]
+
+
+def test_a_generated_custom_kernel_is_not_checked(tmp_path, vcc):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=_GOOD_RR_NAME, macrotile=None
+    )
+    f.write_text(f.read_text() + "    generated: true\n")
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+_CHECKED_IN_MX_CAPTURE = (
+    "RR_GEMM_TN_FP8_BF8_Float_Float_Float_SA_BE8M0_32_SB_BE8M0_32_WGT_32x32x64_UR_2"
+)
+_CHECKED_IN_NON_MX_CAPTURE = (
+    "RRGEMM_TN_half_half_half_half_float_WGTS64x64x64_WGS128x2_WGMXCC0_LABufferToLDS_"
+    "LBBufferToLDS_SD1_LSABufferToVGPR_LSBBufferToVGPR_UNROLL0x0_SwizzleScale00_"
+    "SwizzleTileSize0x0X0x0_PF4x1m1_M_98fd6c3c16c08d0e"
+)
+
+
+def test_the_real_lookup_checks_the_mx_captures_only(tmp_path, vcc, monkeypatch):
+    from tensilelite.CustomKernels import isRocRollerMXCapture
+
+    monkeypatch.setattr(vcc, "_isRocRollerMXCapture", isRocRollerMXCapture)
+    mx = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml", name=_CHECKED_IN_MX_CAPTURE, macrotile="[64, 32, 64]"
+    )
+    non_mx = _write_rocroller_logic_yaml(
+        tmp_path / "gfx942" / "b.yaml",
+        name=_CHECKED_IN_NON_MX_CAPTURE,
+        macrotile="[64, 32, 64]",
+    )
+
+    violations = vcc.find_rocroller_macrotile_violations([mx, non_mx], tmp_path)
+
+    assert len(violations) == 1 and _CHECKED_IN_MX_CAPTURE in violations[0]
+
+
+def test_a_solution_without_a_custom_kernel_is_not_checked(tmp_path, vcc):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "gfx950" / "a.yaml",
+        name="unused",
+        macrotile=None,
+        custom_kernel=False,
+    )
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+def test_an_unreadable_file_does_not_fail_the_macrotile_check(tmp_path, vcc):
+    # Same fallback contract as the sibling-DeviceNames check: a malformed or
+    # missing file is another validator's problem, not this one's.
+    assert (
+        vcc.find_rocroller_macrotile_violations(
+            [tmp_path / "gfx950" / "gone.yaml"], tmp_path
+        )
+        == []
+    )
+
+
+def test_the_aggregate_reports_macrotile_violations(tmp_path, vcc):
+    # The check has to reach callers through check_corpus_invariants, which is
+    # what TensileLogic --check-all actually runs.
+    asm_full = tmp_path / "asm_full"
+    _write_rocroller_logic_yaml(
+        asm_full / "gfx950" / "a.yaml", name=_GOOD_RR_NAME, macrotile="[64, 32, 64]"
+    )
+
+    violations = vcc.check_corpus_invariants(asm_full)
+
+    assert any("rocRoller macrotile violation" in v for v in violations)
+
+
+# The byte prefilter skips any file that names no rocRoller capture in a
+# CustomKernel block, so each malformed shape below starts with a comment that
+# does, to reach the parse.
+_PREFILTER_BAIT = f"# CustomKernel:\n#   name: {_GOOD_RR_NAME}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(f"- {_GOOD_RR_NAME}\n", id="root-not-a-map"),
+        pytest.param(f"Solutions: [{_GOOD_RR_NAME}\n", id="unparseable"),
+        pytest.param(f"Solutions: {_GOOD_RR_NAME}\n", id="solutions-not-a-list"),
+        pytest.param(f"Comment: {_GOOD_RR_NAME}\n", id="no-solutions"),
+        pytest.param(f"Solutions:\n- {_GOOD_RR_NAME}\n", id="solution-not-a-map"),
+        pytest.param(
+            f"Solutions:\n- CustomKernel: {_GOOD_RR_NAME}\n", id="custom-kernel-not-a-map"
+        ),
+        pytest.param(
+            f"Solutions:\n- CustomKernel:\n    name: [{_GOOD_RR_NAME}]\n",
+            id="name-not-a-string",
+        ),
+    ],
+)
+def test_a_malformed_rocroller_logic_file_is_left_to_other_checks(tmp_path, vcc, body):
+    f = tmp_path / "gfx950" / "a.yaml"
+    f.parent.mkdir(parents=True)
+    f.write_text(_PREFILTER_BAIT + body)
+
+    assert vcc.find_rocroller_macrotile_violations([f], tmp_path) == []
+
+
+def test_only_the_rocroller_solutions_of_a_mixed_file_are_checked(tmp_path, vcc):
+    # The prefilter admits the whole file once any solution names a rocRoller
+    # kernel; the others must still be skipped, not reported for lacking a
+    # macrotile they were never meant to have.
+    f = tmp_path / "gfx950" / "a.yaml"
+    f.parent.mkdir(parents=True)
+    f.write_text(
+        "\n".join(
+            [
+                "Solutions:",
+                "- MacroTile0: 64",
+                "  MacroTile1: 64",
+                "  DepthU: 256",
+                "  CustomKernel:",
+                "    name: Cijk_Alik_Bljk_F8SS_MXAE8B32_BH_UserArgs_MT64x64x256",
+                "- MacroTile0: 32",
+                "  MacroTile1: 32",
+                "  DepthU: 64",
+                "  CustomKernel:",
+                f"    name: {_GOOD_RR_NAME}",
+                "    macrotile: [64, 32, 64]",
+            ]
+        )
+        + "\n"
+    )
+
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path)
+
+    assert len(violations) == 1
+    assert _GOOD_RR_NAME in violations[0] and "Cijk_" not in violations[0]
+
+
+def test_a_file_outside_the_logic_root_is_reported_by_its_full_path(tmp_path, vcc):
+    f = _write_rocroller_logic_yaml(
+        tmp_path / "elsewhere" / "a.yaml", name=_GOOD_RR_NAME, macrotile="[64, 32, 64]"
+    )
+
+    violations = vcc.find_rocroller_macrotile_violations([f], tmp_path / "logic")
+
+    assert len(violations) == 1
+    assert violations[0].startswith(f"rocRoller macrotile violation: {f}: ")

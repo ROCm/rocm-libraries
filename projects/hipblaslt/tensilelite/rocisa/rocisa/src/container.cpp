@@ -506,6 +506,32 @@ void init_containers(nb::module_ m)
                                                   std::get<6>(t));
              });
 
+    nb::class_<rocisa::TENSORModifiers, rocisa::Container>(m_con, "TENSORModifiers")
+        .def(nb::init<rocisa::CacheScope, rocisa::TemporalHint, rocisa::NonVolatile, bool>(),
+             nb::arg("scope")   = rocisa::CacheScope::SCOPE_NONE,
+             nb::arg("th")      = rocisa::TemporalHint::TH_NONE,
+             nb::arg("nv")      = rocisa::NonVolatile::NV_NONE,
+             nb::arg("isStore") = false)
+        .def_rw("scope", &rocisa::TENSORModifiers::scope)
+        .def_rw("th", &rocisa::TENSORModifiers::th)
+        .def_rw("nv", &rocisa::TENSORModifiers::nv)
+        .def_rw("isStore", &rocisa::TENSORModifiers::isStore)
+        .def("__str__", &rocisa::TENSORModifiers::toString)
+        .def("__deepcopy__",
+             [](const rocisa::TENSORModifiers& self, nb::dict&) {
+                 return rocisa::TENSORModifiers(self);
+             })
+        .def("__getstate__",
+             [](const rocisa::TENSORModifiers& self) {
+                 return std::make_tuple(self.scope, self.th, self.nv, self.isStore);
+             })
+        .def("__setstate__",
+             [](rocisa::TENSORModifiers&                                                         self,
+                std::tuple<rocisa::CacheScope, rocisa::TemporalHint, rocisa::NonVolatile, bool> t) {
+                 new(&self) rocisa::TENSORModifiers(
+                     std::get<0>(t), std::get<1>(t), std::get<2>(t), std::get<3>(t));
+             });
+
     nb::class_<rocisa::SDWAModifiers, rocisa::Container>(m_con, "SDWAModifiers")
         .def(nb::init<rocisa::SelectBit, rocisa::UnusedBit, rocisa::SelectBit, rocisa::SelectBit>(),
              nb::arg("dst_sel")    = 0,
@@ -711,7 +737,9 @@ void init_containers(nb::module_ m)
         .def_rw("holderName", &rocisa::HolderContainer::holderName)
         .def_rw("holderIdx", &rocisa::HolderContainer::holderIdx)
         .def_rw("holderType", &rocisa::HolderContainer::holderType)
+        .def_rw("resolveBase", &rocisa::HolderContainer::resolveBase)
         .def("setRegNum", &rocisa::HolderContainer::setRegNum)
+        .def("setResolveBase", &rocisa::HolderContainer::setResolveBase)
         .def("getCopiedRC", &rocisa::HolderContainer::getCopiedRC)
         .def("splitRegContainer", &rocisa::HolderContainer::splitRegContainer)
         .def("__deepcopy__",
@@ -726,7 +754,8 @@ void init_containers(nb::module_ m)
                                         self.regType,
                                         self.regName,
                                         self.regIdx,
-                                        self.regNum);
+                                        self.regNum,
+                                        self.resolveBase);
              })
         .def("__setstate__",
              [](rocisa::HolderContainer& self,
@@ -735,6 +764,7 @@ void init_containers(nb::module_ m)
                            int,
                            std::string,
                            std::optional<rocisa::RegName>,
+                           int,
                            int,
                            int>          t) {
                  new(&self)
@@ -746,6 +776,7 @@ void init_containers(nb::module_ m)
                  self.regName    = std::get<4>(t);
                  self.regIdx     = std::get<5>(t);
                  self.regNum     = std::get<6>(t);
+                 self.resolveBase = std::get<7>(t);
              });
 
     nb::class_<rocisa::MemTokenData, rocisa::Container>(m_con, "MemTokenData")

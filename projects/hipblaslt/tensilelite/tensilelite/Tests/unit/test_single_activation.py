@@ -15,6 +15,7 @@ import copy
 from pathlib import Path
 import re
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -83,7 +84,7 @@ def test_stock_serialized_problem_type_has_no_bespoke_key(name):
 @pytest.mark.parametrize("name", FORWARD)
 def test_merged_logic_keeps_single_type(name, tmp_path):
     # TensileMergeLibrary writes the merged logic from the re-parsed ProblemType state.
-    from tensilelite.TensileMergeLibrary import compareProblemType
+    from tensilelite.merge_library import compareProblemType
     doc = yaml.safe_load(variant(tmp_path, name).read_text())
     original, incoming = copy.deepcopy(doc), copy.deepcopy(doc)
     compareProblemType(original, incoming)
@@ -95,7 +96,7 @@ def test_merged_logic_keeps_single_type(name, tmp_path):
 
 @pytest.mark.parametrize("name", FORWARD)
 def test_merging_single_type_with_stock_logic_is_refused(name, tmp_path):
-    from tensilelite.TensileMergeLibrary import compareProblemType
+    from tensilelite.merge_library import compareProblemType
     bespoke = yaml.safe_load(variant(tmp_path, name).read_text())
     stock = yaml.safe_load(variant(tmp_path, "hipblaslt_all").read_text())
     for original, incoming in ((bespoke, stock), (stock, bespoke)):
@@ -336,7 +337,8 @@ def test_single_type_needs_bespoke_narrowing(name, harness, tmp_path):
 def handwritten(path, monkeypatch, **problem_type):
     """Turn the logic's solution into a handwritten custom kernel (custom.config = its block)."""
     import tensilelite.LibraryIO as LibraryIO
-    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp: {})
+    monkeypatch.setattr(LibraryIO, "readCustomKernelConfig", lambda name: {})
+    monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", lambda name, isp, **_: {})
     doc = yaml.safe_load(path.read_text())
     doc["ProblemType"].update(problem_type)
     for sol in doc["Solutions"]:
@@ -390,6 +392,7 @@ def test_activation_loop_has_one_body(name, harness, tmp_path):
 
     class Writer:
         labels = LabelManager()
+        states = SimpleNamespace(subtileFusedStoreNoActivation=False)
 
     sol, = harness.solutions_from_logic(variant(tmp_path, name))
     for beta in (False, True):
@@ -412,7 +415,7 @@ def test_single_type_kernel_keeps_function_call(name, harness, tmp_path):
 
 
 def helpers(harness, path):
-    from tensilelite.TensileCreateLibrary.Run import generateKernelHelperObjects, generateKernelObjectsFromSolutions
+    from tensilelite.create_library.run import generateKernelHelperObjects, generateKernelObjectsFromSolutions
     with harness._isolated_globals():
         sols = harness._solutions_from_logic_unguarded(path)
         kernels = generateKernelObjectsFromSolutions(sols)

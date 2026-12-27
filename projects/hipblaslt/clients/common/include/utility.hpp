@@ -26,11 +26,13 @@
 
 #pragma once
 
+#include "client_process.hpp"
 #include "hipblaslt_vector.hpp"
 #include <cstdio>
 #include <hipblaslt/hipblaslt.h>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -80,17 +82,6 @@
 #undef hipFree
 #endif
 
-#define LIMITED_MEMORY_STRING "Error: Attempting to allocate more memory than available."
-#define TOO_MANY_DEVICES_STRING "Error: Too many devices requested."
-#define HMM_NOT_SUPPORTED "Error: HMM not supported."
-
-// TODO: This is dependent on internal gtest behaviour.
-// Compared with result.message() when a test ended. Note that "Succeeded\n" is
-// added to the beginning of the message automatically by gtest, so this must be compared.
-#define LIMITED_MEMORY_STRING_GTEST "Succeeded\n" LIMITED_MEMORY_STRING
-#define TOO_MANY_DEVICES_STRING_GTEST "Succeeded\n" TOO_MANY_DEVICES_STRING
-#define HMM_NOT_SUPPORTED_GTEST "Succeeded\n" HMM_NOT_SUPPORTED
-
 inline bool is_bias_enabled(hipblasLtEpilogue_t value_)
 {
     switch(value_)
@@ -104,6 +95,7 @@ inline bool is_bias_enabled(hipblasLtEpilogue_t value_)
     case HIPBLASLT_EPILOGUE_DRELU_BGRAD:
     case HIPBLASLT_EPILOGUE_BGRADA:
     case HIPBLASLT_EPILOGUE_BGRADB:
+    case HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
     case HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT:
     case HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
         return true;
@@ -122,9 +114,8 @@ enum class hipblaslt_batch_type
 /*! \brief  local handle which is automatically created and destroyed  */
 class hipblaslt_local_handle
 {
-    hipblasLtHandle_t m_handle;
-    std::string    m_sol_selec_saved_status = "";
-    bool           m_sol_selec_env_set{false};
+    hipblasLtHandle_t                           m_handle;
+    std::optional<hipblaslt_clients::ScopedEnv> m_selection_method;
 
 public:
     hipblaslt_local_handle();
@@ -397,6 +388,11 @@ std::vector<void*> benchmark_allocation();
 int32_t            hipblaslt_get_arch();
 int32_t            hipblaslt_get_arch_major();
 void hipblaslt_print_version();
+
+/*! \brief Timing clients call this first: returns false, after printing why, when
+ *  HIPBLASLT_ADAPTIVE_SM_COUNT may change the timed solution (adaptive mode
+ *  without HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE). */
+bool hipblaslt_timing_allowed_with_adaptive_sm_count();
 
 /* ==================================================================== */
 /*! \brief write a matrix to file. */

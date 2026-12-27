@@ -36,7 +36,8 @@ VALID_EXCERPTS = list(EXPECTED["fixtures"]) + ["mask128_without_extended_fields.
 def row():
     # Literal scalar spellings from the real producer, not YAML-normalized facts.
     return dict(yaml.load((DATA / "producer_default.yaml").read_text(), Loader=yaml.BaseLoader)[0],
-                solution_index=7, solution_Name="stock_solution", kernel_name="stock_kernel")
+                solution_index=7, solution_Name="stock_solution", kernel_name="stock_kernel",
+                device_scalar_alpha="false")
 
 
 def refused(inputs):
@@ -54,7 +55,7 @@ IDENTITY_CHANGES = [
     ("alpha", "0.5"), ("alphai", "0.5"), ("beta", "0.0"), ("betai", "0.5"),
     ("transA", "T"), ("transB", "T"), ("batch_count", "2"), ("batch_mode", "1"),
     ("scaleA", "1"), ("scaleB", "1"), ("scaleC", "1"), ("scaleD", "1"),
-    ("swizzleA", "true"), ("swizzleB", "true"), ("scaleAlpha_vector", "true"),
+    ("swizzleA", "true"), ("swizzleB", "true"), ("scaleAlpha_vector", "true"), ("device_scalar_alpha", "true"),
     ("gradient", "true"), ("use_e", "true"), ("bias_vector", "true"),
     ("bias_source", "a"), ("bias_stride", "128"),
     ("a_type", "bf16_r"), ("b_type", "bf16_r"), ("c_type", "bf16_r"), ("d_type", "bf16_r"),
@@ -383,6 +384,8 @@ def test_real_producer_excerpts_match_hand_derived_identities(name):
     for expected, changes in zip(expected_rows, logged):
         want = dict(EXPECTED["base_identity"], **expected["changes"])
         want_logged = dict(EXPECTED["base_identity_logged"], **changes)
+        # These records predate device_scalar_alpha: a field the producer did not log stays unknown.
+        want_logged["device_scalar_alpha"] = calls.UNKNOWN
         matches = [(identity, entry) for identity, entry in remaining if dict(identity) == want_logged]
         assert len(matches) == 1
         identity, entry = matches[0]

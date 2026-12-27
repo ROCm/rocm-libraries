@@ -159,7 +159,7 @@ def test_exact_facts_do_not_overwrite_yaml_multiples(tmp_path, width, field):
 @pytest.mark.parametrize("order", [(False, True), (True, False)], ids=["general-first", "exact-first"])
 def test_one_library_keeps_general_and_exact_kernel_identities(tmp_path, order):
     from codegen_harness import solutions_from_logic
-    from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions, groupKernelRecords
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions, groupKernelRecords
     from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
     data = document(160)
@@ -242,7 +242,7 @@ def test_unsupported_tensor_contraction_refused_before_codegen(tmp_path):
 def test_stock_generated_kernel_names_unchanged(tmp_path, width):
     import json
     from codegen_harness import solutions_from_logic
-    from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
     from tensilelite.SolutionStructs.Naming import getKernelNameMin, getKernelFileBase
 
     kernel, = generateKernelObjectsFromSolutions(solutions_from_logic(write_logic(tmp_path, document(width))))
@@ -254,7 +254,7 @@ def test_stock_generated_kernel_names_unchanged(tmp_path, width):
 @pytest.mark.parametrize("sizes", [{2: 384}, {0: 321, 1: 65, 3: 193}])
 def test_exact_facts_without_codegen_effect_keep_stock_identity(tmp_path, sizes):
     from codegen_harness import solutions_from_logic
-    from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
     from tensilelite.SolutionStructs.Naming import getKernelNameMin, getKernelFileBase
 
     data = document(160)
@@ -283,7 +283,7 @@ def test_stamped_generated_exact_kernel_refused_or_distinct_identity(tmp_path, o
     The general stamped recipe is a normal-generation positive control.
     """
     from codegen_harness import solutions_from_logic, emit_kernels_from_logic
-    from tensilelite.TensileCreateLibrary.Run import generateKernelObjectsFromSolutions, groupKernelRecords
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions, groupKernelRecords
     from tensilelite.SolutionStructs.Naming import getKernelNameMin, getKernelFileBase
     from tensilelite.CustomKernels import getCustomKernelConfig
 

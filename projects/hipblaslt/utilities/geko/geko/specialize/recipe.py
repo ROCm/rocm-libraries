@@ -82,7 +82,8 @@ def single_solution_logic(stock: Dict[str, Any], solution: Dict[str, Any], sizes
     keep = ("MinimumRequiredVersion", "ScheduleName", "ArchitectureName", "CUCount",
             "DeviceNames", "ProblemType", "DefaultSolution")
     logic = {k: copy.deepcopy(stock[k]) for k in keep if k in stock}
-    logic["Solutions"] = [copy.deepcopy(solution)]
+    # SolutionUID names the stock solution only; the bespoke copy gets its own (writer.build_bespoke).
+    logic["Solutions"] = [{k: copy.deepcopy(v) for k, v in solution.items() if k != "SolutionUID"}]
     # IndexOrder [2, 3, 0, 1] keys Equality rows as [M, N, batch, K].
     logic.update(IndexOrder=[2, 3, 0, 1], ExactLogic=[[list(sizes), [0, 0.0]]],
                  RangeLogic=None, TileSelectionIndices=None,

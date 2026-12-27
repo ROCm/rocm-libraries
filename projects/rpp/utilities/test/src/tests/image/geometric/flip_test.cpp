@@ -97,17 +97,12 @@ class FlipTest : public SkipListTest<WithParams<FlipParams>> {};
 
 TEST_P(FlipTest, Correctness) {
     const auto& p = GetParam();
-    // The HIP vertical flip reads out of bounds when the ROI does not reach the bottom row, and the
-    // fault poisons the HIP context for the rest of the process. Remove once the kernel is fixed.
-    if (p.cfg.backend == RPP_HIP_BACKEND && p.cfg.roi == Roi::Partial && p.op.vertical)
-        GTEST_SKIP() << "HIP flip reads out of bounds on a vertical flip with a partial ROI and "
-                        "faults the device";
-
     dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
         p.cfg.dtype, [&](auto tag) { run_flip<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
 // Same-layout cases plus both directions of the fused output-layout conversion.
+// Includes PKD1 (NHWC C=1) for single-channel grayscale coverage.
 INSTANTIATE_TEST_SUITE_P(
     Image_Geometric, FlipTest,
     ::testing::ValuesIn(with_params<FlipParams>(
@@ -117,6 +112,10 @@ INSTANTIATE_TEST_SUITE_P(
             make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFull,
                          {Roi::Full, Roi::Partial},
                          {presets::kDefaultSize, presets::kSubVectorSize}),
+            // NHWC single-channel (PKD1) coverage for the flip_pkd1_hip_tensor kernel
+            make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, {Layout::PKD1},
+                         {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kSubVectorSize, presets::kTailWidthSize}),
         }),
         {FlipParams{0, 0}, FlipParams{1, 0}, FlipParams{0, 1}, FlipParams{1, 1}})),
     op_config_name<FlipParams>);

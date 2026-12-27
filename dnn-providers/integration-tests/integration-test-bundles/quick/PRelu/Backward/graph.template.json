@@ -1,0 +1,204 @@
+{
+  "name": "PReluBackward",
+  "compute_data_type": "${case.compute_data_type}",
+  "intermediate_data_type": "${case.intermediate_data_type}",
+  "io_data_type": "${case.io_data_type}",
+  "nodes": [
+    {
+      "name": "Positive",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "cmp_gt",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_2_tensor_uid": null,
+        "in_0_tensor_uid": 9,
+        "in_1_tensor_uid": 11
+      },
+      "outputs": {
+        "out_0_tensor_uid": 6
+      }
+    },
+    {
+      "name": "ScaledDy",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "mul",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_2_tensor_uid": null,
+        "in_0_tensor_uid": 4,
+        "in_1_tensor_uid": 0
+      },
+      "outputs": {
+        "out_0_tensor_uid": 7
+      }
+    },
+    {
+      "name": "InputGradient",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "binary_select",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_0_tensor_uid": 4,
+        "in_1_tensor_uid": 7,
+        "in_2_tensor_uid": 6
+      },
+      "outputs": {
+        "out_0_tensor_uid": 3
+      }
+    },
+    {
+      "name": "DyTimesX",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "mul",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_2_tensor_uid": null,
+        "in_0_tensor_uid": 4,
+        "in_1_tensor_uid": 9
+      },
+      "outputs": {
+        "out_0_tensor_uid": 5
+      }
+    },
+    {
+      "name": "AlphaTerms",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "binary_select",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_0_tensor_uid": 11,
+        "in_1_tensor_uid": 5,
+        "in_2_tensor_uid": 6
+      },
+      "outputs": {
+        "out_0_tensor_uid": 1
+      }
+    },
+    {
+      "name": "AlphaGradient",
+      "type": "ReductionAttributes",
+      "compute_data_type": "float",
+      "mode": "add",
+      "is_deterministic": true,
+      "in_tensor_uid": 1,
+      "out_tensor_uid": 2
+    }
+  ],
+  "tensors": [
+    {
+      "uid": 0,
+      "name": "Alpha",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 1,
+      "name": "AlphaTerms",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 2,
+      "name": "DAlpha",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 3,
+      "name": "DX",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 4,
+      "name": "DY",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 5,
+      "name": "DyTimesX",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 6,
+      "name": "Positive",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 7,
+      "name": "ScaledDy",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 9,
+      "name": "X",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 11,
+      "name": "Zero",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    }
+  ]
+}

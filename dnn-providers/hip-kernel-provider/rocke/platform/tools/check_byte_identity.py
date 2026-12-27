@@ -6,15 +6,27 @@
 # prove its LLVM-IR emission is byte-identical to the Python engine across every
 # kernel family. A green run means the dual-backend contract still holds.
 #
-# Unless ROCKE_LLVM_FLAVOR is already llvm23, a second gating lane re-runs the
-# gfx1250 family at llvm23, since its gated ops lower only at that flavor. The
-# families every config of which needs llvm23 run in that lane only.
+# When the selected emission profile lacks the LLVM23-generation target-op
+# capability, a second lane re-runs the affected families at llvm23. Profiles
+# that already carry the capability (llvm23 and llvm24) run them directly.
+#
+# A last lane compares the two engines' serialized IR byte for byte (run_diff
+# --mode ir): the IR the builders make, before lowering. The .ll
+# lanes cannot see a builder difference the lowering happens to absorb (an
+# attribute the lowering ignores, two op spellings that lower alike), and such a
+# difference turns into .ll drift as soon as the lowering starts to read it.
+# This lane gates like the others. It runs once, at the host's LLVM flavor:
+# the serialized IR comes before lowering, so every flavor would check the same
+# thing. --no-ir skips it for quick local loops; a gate run must not. To triage
+# a failure, run_diff --mode ir --canonical separates a real structural change
+# from SSA-id renumbering; it is not the gate because it canonicalizes every
+# config, which costs far more than comparing bytes.
 #
 # Cross-platform (Windows + Linux) replacement for the legacy check_byte_identity.sh.
 # All paths are derived relative to this file so the rocke/platform/ tree stays copy-able.
 #
 # Usage:
-#   python rocke/platform/tools/check_byte_identity.py [--ir] [--only SUBSTR]
+#   python rocke/platform/tools/check_byte_identity.py [--no-ir] [--only SUBSTR]
 #       [--build-root DIR] [--ref-pyroot DIR] [--ref-shim DIR]
 
 from __future__ import annotations
@@ -27,17 +39,49 @@ import sys
 import tempfile
 from pathlib import Path
 
-from _hostcaps import available_cpus
-
 HERE = Path(__file__).resolve().parent
 ROCKE = HERE.parents[0] if HERE.name != "tools" else HERE.parent  # tools -> rocKE
+if str(ROCKE / "python") not in sys.path:
+    sys.path.insert(0, str(ROCKE / "python"))
+from rocke.tests.host_cpus import available_cpus
+
 RUN_DIFF = ROCKE / "tests" / "instances" / "differential" / "run_diff.py"
+# Library-owned C++ mirrors (library/cpp, added by platform/CMakeLists.txt when
+# the sibling tree exists). Absent from a platform-only copy of this tree.
+LIBRARY_CPP_INSTANCES = ROCKE.parent / "library" / "cpp" / "instances"
 # The parity family that carries the llvm23-gated gfx1250 ops.
 GFX1250_FAMILY = "gfx1250_lowering"
 # Families whose every config uses an llvm23-gated op (their kernels move data
 # with TDM). Under another flavor both engines reject all of them, which the
 # gate reads as ALL_REJECTED, so they are compared in the llvm23 lane only.
-LLVM23_ONLY_FAMILIES = ("conv_direct_dgrad_wmma",)
+TARGET_OP_PROFILE_FAMILIES = (
+    "conv_dgrad_patch_wmma",
+    "conv_dgrad_smallc_wmma",
+    "conv_direct_dgrad_wmma",
+    "conv_direct_fwd_wmma",
+    "conv_direct_fwd_gstream_wmma",
+    "conv_direct_fwd_tapouter_wmma",
+    "conv_fwd_small_wmma",
+)
+
+
+def _selected_profile_supports_target_ops() -> bool:
+    """Resolve the selected lane once and query its structural profile."""
+    from rocke.core.lower_llvm import (
+        _resolve_llvm_flavor,
+        supports_llvm23_target_ops,
+    )
+
+    return supports_llvm23_target_ops(_resolve_llvm_flavor())
+
+
+def _host_flavor_env() -> dict[str, str]:
+    """This environment without ROCKE_LLVM_FLAVOR, so both engines resolve the
+    host's flavor: the serialized-IR lane checks the same thing whichever flavor
+    the invocation selected."""
+    env = dict(os.environ)
+    env.pop("ROCKE_LLVM_FLAVOR", None)
+    return env
 
 
 def _cxx() -> str | None:
@@ -51,7 +95,9 @@ def _cxx() -> str | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="rocKE byte-identity gate")
     ap.add_argument(
-        "--ir", action="store_true", help="also run the IR canonical diff (diagnostic)"
+        "--no-ir",
+        action="store_true",
+        help="skip the serialized-IR lane (quick local loops only; the gate runs it)",
     )
     ap.add_argument(
         "--only",
@@ -67,6 +113,12 @@ def main() -> int:
 
     build_root = Path(args.build_root)
     archive = build_root / "librocke_core.a"
+    # Library families' emitters link the library archive ahead of the engine.
+    with_library = LIBRARY_CPP_INSTANCES.is_dir() and any(
+        LIBRARY_CPP_INSTANCES.rglob("*.cpp")
+    )
+    library_archive = build_root / "librocke_library.a"
+    targets = ["rocke_core", *(["rocke_library_core"] if with_library else [])]
 
     print("== building engine archive (fresh) ==")
     print(f"   source : {ROCKE}")
@@ -89,7 +141,7 @@ def main() -> int:
             "--build",
             str(build_root),
             "--target",
-            "rocke_core",
+            *targets,
             # This process's share, not the machine's size. `os.cpu_count()`
             # reports the host, so on a scheduler-pinned node it asked ninja
             # for 384 compile jobs against an affinity of 2 -- which is how a
@@ -104,6 +156,11 @@ def main() -> int:
         print(f"FATAL: archive not produced: {archive}", file=sys.stderr)
         return 1
     print(f"   archive: {archive}")
+    if with_library:
+        if not library_archive.exists():
+            print(f"FATAL: archive not produced: {library_archive}", file=sys.stderr)
+            return 1
+        print(f"   library: {library_archive}")
 
     # Freshness/provenance: print the build-id stamped into the archive. Off the
     # emission path, so this never affects the .ll contract. Best-effort.
@@ -162,6 +219,7 @@ def main() -> int:
                 str(RUN_DIFF),
                 "--archive",
                 str(archive),
+                *(["--library-archive", str(library_archive)] if with_library else []),
                 "--json",
                 dashboard,
                 *(only_args if only is None else only),
@@ -177,11 +235,11 @@ def main() -> int:
 
     # A dashboard per lane, beside the archive it describes: one shared path
     # meant the diagnostic ir run overwrote the gating run's JSON.
-    llvm23 = os.environ.get("ROCKE_LLVM_FLAVOR") == "llvm23"
+    supports_target_ops = _selected_profile_supports_target_ops()
     only_subs = [s for s in args.only.split(",") if s]
     llvm23_families = [
         f
-        for f in LLVM23_ONLY_FAMILIES
+        for f in TARGET_OP_PROFILE_FAMILIES
         if not only_subs or any(s in f for s in only_subs)
     ]
     # Under another flavor the default lane leaves the llvm23-only families
@@ -190,18 +248,21 @@ def main() -> int:
         "LLVM-IR (the contract)",
         str(build_root / "dashboard_ll.json"),
         ["--mode", "ll"]
-        + ([] if llvm23 else ["--exclude", ",".join(LLVM23_ONLY_FAMILIES)]),
+        + (
+            []
+            if supports_target_ops
+            else ["--exclude", ",".join(TARGET_OP_PROFILE_FAMILIES)]
+        ),
     )
-    # The gfx1250-only ops (prefetch, clusters, async stores, tensor moves, ...)
-    # lower only under llvm23. Under any other flavor both engines reject those
-    # configs, which reads as BOTH_REJECTED and passes without comparing a
-    # byte. Re-run the gfx1250 families at llvm23 so every invocation of this
-    # gate covers them, whatever flavor the host resolves to.
+    # The gfx1250-only ops need the LLVM23-generation target-op profile. Under
+    # an older profile both engines reject those configs, which reads as
+    # BOTH_REJECTED and passes without comparing a byte. Re-run affected
+    # families at llvm23 only when the selected profile lacks that capability.
     llvm23_only = [s for s in only_subs if s in GFX1250_FAMILY]
     if not args.only:
         llvm23_only = [GFX1250_FAMILY]
     llvm23_only += llvm23_families
-    if not llvm23 and llvm23_only:
+    if not supports_target_ops and llvm23_only:
         env = dict(os.environ, ROCKE_LLVM_FLAVOR="llvm23")
         status |= run_gate(
             "LLVM-IR, gfx1250 families at llvm23",
@@ -210,20 +271,23 @@ def main() -> int:
             only=["--only", ",".join(llvm23_only)],
             env=env,
         )
-    if args.ir:
-        # Diagnostic, not gating: its exit code is deliberately discarded, so a
-        # GATE FAILURES block under this label does not turn the result RED.
-        run_gate(
-            "IR canonical (diagnostic)",
+    if not args.no_ir:
+        status |= run_gate(
+            "serialized IR, host flavor",
             str(build_root / "dashboard_ir.json"),
-            ["--mode", "ir", "--canonical"],
+            ["--mode", "ir"],
+            env=_host_flavor_env(),
         )
 
     print()
     if status == 0:
+        compared = ".ll is" if args.no_ir else "serialized IR and .ll are"
         print(
-            "RESULT: GREEN - engine builds and .ll emission is byte-identical to Python."
+            f"RESULT: GREEN - engine builds and its {compared} "
+            "byte-identical to Python."
         )
+        if args.no_ir:
+            print("   (serialized-IR lane skipped by --no-ir: not a full gate run)")
     else:
         # Not "the engines disagree" -- they may not have been compared at all
         # (nothing built, nothing enumerated). The GATE FAILURES block says which.

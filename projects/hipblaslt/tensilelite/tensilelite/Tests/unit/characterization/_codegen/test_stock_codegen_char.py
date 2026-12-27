@@ -62,6 +62,7 @@ def _variant(tmp_path, name, recipe, solution=None, problem=None):
     document = yaml.safe_load((_DATA / recipe).read_text())
     document["ProblemType"].update(problem or {})
     for state in document["Solutions"]:
+        state.pop("SolutionUID", None)  # a changed copy is a new solution
         state.update(solution or {})
         if "ProblemType" in state:
             state["ProblemType"].update(problem or {})
@@ -162,7 +163,7 @@ class _HelpersWritten(Exception):
 
 
 def stock_helpers(tmp_path, monkeypatch, lazy):
-    run = importlib.import_module("tensilelite.TensileCreateLibrary.Run")
+    run = importlib.import_module("tensilelite.create_library.run")
     logic = tmp_path / "logic"
     logic.mkdir()
     _variant(logic, "0_bias_s", "gfx950_custom.yaml",
@@ -187,7 +188,7 @@ def stock_helpers(tmp_path, monkeypatch, lazy):
         "--no-generate-solution-table", *([] if lazy else ["--no-lazy-library-loading"]),
         str(logic), str(output), "HIP"])
     with _isolated_globals(), pytest.raises(_HelpersWritten):
-        run.run()
+        run.main()
     assert (output / "Kernels.cpp").is_file() and (output / "Kernels.h").is_file()
     return requested_helpers
 

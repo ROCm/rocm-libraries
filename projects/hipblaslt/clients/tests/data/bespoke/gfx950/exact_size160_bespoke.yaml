@@ -282,7 +282,6 @@ DefaultSolution:
   WorkGroupReduction: false
 Solutions:
 - SolutionIndex: 0
-  SolutionUID: 0uR2gHs0OVLo
   ActivationFuncCall: false
   AdaptiveGemm: 1
   AssignedDerivedParameters: true

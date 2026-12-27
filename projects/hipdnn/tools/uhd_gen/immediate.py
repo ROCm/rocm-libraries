@@ -20,7 +20,13 @@ from .correctness import (
 )
 from .features import UnseenCategoryError, evaluate_feature_maps, signature_references
 from .corpus_io import read_corpus_frame
-from .provenance import compare_provenance, validate_provenance
+from .provenance import (
+    FEATURE_SEMANTICS_REVISION,
+    compare_provenance,
+    hard_provenance,
+    shared_provenance,
+    validate_provenance,
+)
 from .ranking_metrics import (
     RANKING_METRICS,
     RankingMetric,
@@ -142,18 +148,116 @@ def validate_binding(value) -> dict:
             f"({', '.join(RANKING_METRICS)}); got {binding.get('metric')!r}"
         )
     binding["trained_against"] = validate_provenance(binding.get("trained_against"))
+    # The revision the published features were computed at: recorded, never a key.
+    revision = binding.get(FEATURE_SEMANTICS_REVISION)
+    if revision is not None and (
+        isinstance(revision, bool) or not isinstance(revision, int) or revision < 1
+    ):
+        raise ValueError(
+            f"binding.{FEATURE_SEMANTICS_REVISION} must be a whole number of at least 1"
+        )
     return binding
 
 
+def _row_revision(value) -> int | None:
+    """The revision one recorded value names: a binding (object or JSON text) or the catalog
+    row's own column. None when it names none: an empty cell, or 0, the schema's "not
+    reported"."""
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        value = json.loads(value)
+    if isinstance(value, dict):
+        value = value.get(FEATURE_SEMANTICS_REVISION)
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    revision = int(value)
+    return revision if revision >= 1 else None
+
+
+def recorded_feature_semantics(frame: pd.DataFrame) -> dict[str, int]:
+    """How many rows of `frame` were collected at each feature semantics revision, as the
+    plugin that computed their features reported it: an engine-estimate row's binding, a
+    catalog row's `feature_semantics_revision` column (from its candidate page).
+    `unrecorded` counts rows that record none: collected by a build before revision 2, or
+    imported from a source that records no revision.
+
+    Recorded, never refused: a consumer decides what rows of another revision mean for it.
+    """
+    # A plain list: pandas would turn a missing revision into NaN.
+    revisions = (
+        [_row_revision(value) for value in frame[FEATURE_SEMANTICS_REVISION]]
+        if FEATURE_SEMANTICS_REVISION in frame.columns
+        else [None] * len(frame)
+    )
+    if "binding" in frame.columns:
+        # Rows share a handful of bindings: parse each distinct one once.
+        parsed: dict = {}
+        for position, value in enumerate(frame["binding"]):
+            if not isinstance(value, str):
+                revision = _row_revision(value)
+            elif value in parsed:
+                revision = parsed[value]
+            else:
+                revision = parsed[value] = _row_revision(value)
+            if revision is not None:
+                revisions[position] = revision
+    counts: dict[str, int] = {}
+    for revision in revisions:
+        key = "unrecorded" if revision is None else str(revision)
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def feature_semantics_note(
+    counts: dict[str, int], current: int, what: str
+) -> str | None:
+    """A warning when rows `counts` (`recorded_feature_semantics`) record a revision other
+    than `current`, or None. Rows that record none are not judged: their revision is
+    unknown, and `unrecorded_note` reports them."""
+    other = {
+        key: count
+        for key, count in counts.items()
+        if key not in (str(current), "unrecorded")
+    }
+    if not other:
+        return None
+    seen = ", ".join(f"{count} at revision {key}" for key, count in other.items())
+    return (
+        f"{what}: {seen} of {sum(counts.values())} row(s) were collected at another "
+        f"feature semantics revision than {current}; features those revisions changed "
+        "may differ"
+    )
+
+
+def unrecorded_note(counts: dict[str, int], what: str) -> str | None:
+    """An informational line when rows `counts` (`recorded_feature_semantics`) include rows
+    that record no feature semantics revision, or None."""
+    unrecorded = counts.get("unrecorded", 0)
+    if not unrecorded:
+        return None
+    return (
+        f"{what}: {unrecorded} of {sum(counts.values())} row(s) record no feature semantics "
+        "revision (collected before revision 2, or imported without one)"
+    )
+
+
 def binding_identity(binding: dict, *, include_uhd_id: bool = True) -> dict:
-    """`binding` without `provider_build`: the loaded plugin's name and version, which the
-    runtime reports as a diagnostic and never as a model compatibility key.
+    """`binding` without `provider_build` (the loaded plugin's name and version), without
+    `feature_semantics_revision` (recorded, see `recorded_feature_semantics`) and without
+    `trained_against.codegen_revision` (the digest of its code objects): the runtime reports
+    them, and none is a model compatibility key.
 
     Two measurements whose identities match were taken under one contract, whichever build
     answered. `include_uhd_id=False` also drops the model id an opaque engine declares.
     """
-    ignored = ("provider_build",) if include_uhd_id else ("provider_build", "uhd_id")
-    return {key: value for key, value in binding.items() if key not in ignored}
+    ignored = ("provider_build", FEATURE_SEMANTICS_REVISION)
+    if not include_uhd_id:
+        ignored += ("uhd_id",)
+    identity = {key: value for key, value in binding.items() if key not in ignored}
+    if "trained_against" in identity:
+        identity["trained_against"] = hard_provenance(identity["trained_against"])
+    return identity
 
 
 def require_binding_metric(
@@ -377,16 +481,18 @@ def normalize_corpus(frame: pd.DataFrame, *, repeats: bool = False) -> pd.DataFr
         )
     for _, group in result.groupby("engine", sort=False):
         bindings = [validate_binding(value) for value in group["binding"]]
+        # Code objects built by another compiler (`codegen_revision`) do not change the
+        # contract; `measured_provenance` warns about them.
         recorded = (
             bindings[0]["selector_revision"],
             bindings[0]["metric"],
-            bindings[0]["trained_against"],
+            hard_provenance(bindings[0]["trained_against"]),
         )
         if any(
             (
                 binding["selector_revision"],
                 binding["metric"],
-                binding["trained_against"],
+                hard_provenance(binding["trained_against"]),
             )
             != recorded
             for binding in bindings[1:]
@@ -410,7 +516,9 @@ def read_corpus(path: Path) -> pd.DataFrame:
 
 def training_binding(
     frame: pd.DataFrame, engine: str | None = None
-) -> tuple[pd.DataFrame, dict]:
+) -> tuple[pd.DataFrame, dict, str | None]:
+    """The rows of one immediate engine in `frame`, their binding, and the warning
+    `measured_provenance` gives for its `trained_against`."""
     if engine is not None:
         frame = frame[
             frame["engine_name"].eq(engine) | frame["engine"].astype(str).eq(engine)
@@ -420,7 +528,18 @@ def training_binding(
             "train one immediate engine at a time; select --engine by canonical name or public ID"
         )
     binding = validate_binding(frame.iloc[0]["binding"])
-    return frame.copy(), binding
+    binding["trained_against"], warning = measured_provenance(frame)
+    return frame.copy(), binding, warning
+
+
+def measured_provenance(frame: pd.DataFrame) -> tuple[dict, str | None]:
+    """The provenance every row of `frame` was measured under, and a warning when their
+    code objects come from different compilers: its `codegen_revision` is kept only where
+    every row records the same one (`shared_provenance`)."""
+    return shared_provenance(
+        validate_binding(value)["trained_against"]
+        for value in frame["binding"].unique()
+    )
 
 
 def validate_model(descriptor: dict) -> RankingMetric:
@@ -482,6 +601,7 @@ def prediction_scorer(descriptor: dict, responses: list[dict]):
     identity = descriptor["id"]
     metric = validate_model(descriptor).name
     selected = {}
+    compared = set()
     for response in responses:
         if response.get("model") != identity:
             continue
@@ -499,7 +619,13 @@ def prediction_scorer(descriptor: dict, responses: list[dict]):
         ):
             raise ValueError(f"runtime prediction has an unknown status {status!r}")
         binding = validate_binding(response.get("binding"))
-        compare_provenance(descriptor["trained_against"], binding["trained_against"])
+        # Once per distinct provenance: a codegen difference warns, once.
+        provenance = json.dumps(binding["trained_against"], sort_keys=True)
+        if provenance not in compared:
+            compare_provenance(
+                descriptor["trained_against"], binding["trained_against"]
+            )
+            compared.add(provenance)
         engine = response.get("engine_id")
         if isinstance(engine, bool) or not isinstance(engine, int):
             raise ValueError("runtime prediction engine_id must be an integer")

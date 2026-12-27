@@ -58,7 +58,7 @@ instances/                 HYBRID
                            (e.g. transpose-LDS attention, MX fp4 GEMM).
   gfx942/                  gfx942-specific algorithm variants.
   gfx1151/                 RDNA3.5 wave32/WMMA-specific algorithm variants
-                           (e.g. wmma_fmha_fwd adapter).
+                           (e.g. wmma_fmha_fwd_v2 prefill, wmma_fmha_decode).
   common/gemm_policy.py    per-family capability filtering (GemmPipelinePolicy,
                            AttentionPipelinePolicy) — arch-agnostic code that
                            READS ArchTarget facts. Policy modules live under
@@ -349,22 +349,15 @@ becomes rare instead of universal.
 
 ### Resolving a target against the MMA catalog
 
-`ArchTarget` is documented above as carrying the supported MMA/WMMA shapes, so
-the arch↔catalog key relationship is this document's design question. Two
-constraints on the fix:
-
-- **Resolve ONCE into a target object that carries its match keys, and query
-  every registry with that object — never with a raw string.** A raw string
-  with exact membership cannot express a target that resolves under a family
-  umbrella.
-- A **match-key set is arch vocabulary, not kernel-family vocabulary**, so it
-  belongs on the carry side and does not violate the "does not carry" list
-  above. (Worth stating, because the rule reads as forbidding it at a glance.)
-
-The *measured* state of that relationship per target — which targets resolve in
-which registry — is a status finding, not a plan, and is audited in
-`gfx_support_audit.md` under Known issues. This document says what the layering
-should be; that one records where it currently is not.
+The arch registry (`arch_specs.json`) and the tiling MMA catalog
+(`helpers/tiling/traits/data/mma_traits.json`) key on the same target ids. The
+catalog lists real target ids only -- generic targets and their members, never a
+family name such as `gfx11` -- and every id it lists is a registry target
+(enforced by `tests/helpers/tiling/traits/test_mma_catalog_integrity.py`). So a
+target resolves in both registries by its own id, with no family matching and no
+per-target match-key set. The catalog's row rule is in
+`helpers/tiling/traits/README.md` (Targets); the per-target status is audited in
+`gfx_support_audit.md` under Known issues.
 
 ROCm version is a separate axis. `_DATALAYOUT` in `lower_llvm.py` is keyed by
 both gfx and ROCm release. The backend interface threads ROCm version
@@ -823,12 +816,12 @@ drives backend selection.
 
 | gfx | async LDS | fp8/bf8 MFMA | bf16 atom | VMCNT bits | LDS KB | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| gfx908 | no | no | classic | 6 | 64 | MI100 |
-| gfx90a | no | no | `.1k` | 6 | 64 | MI200 |
-| gfx942 | yes | yes | `.1k` | 6 | 64 | MI300; f16/bf16 atoms 16x16x16, 32x32x8 only |
-| gfx950 | yes | yes (incl. fp4) | `.1k` | 6 | 160 | MI350; `ds_read_*_tr_*`; adds k=32 f16/bf16 atoms 16x16x32, 32x32x16 |
+| gfx908 | no | no | classic | 6 | 64 | |
+| gfx90a | no | no | `.1k` | 6 | 64 | |
+| gfx942 | yes | yes | `.1k` | 6 | 64 | f16/bf16 atoms 16x16x16, 32x32x8 only |
+| gfx950 | yes | yes (incl. fp4) | `.1k` | 6 | 160 | `ds_read_*_tr_*`; adds k=32 f16/bf16 atoms 16x16x32, 32x32x16 |
 | gfx1100 | no | no (WMMA) | WMMA | n/a | 64 | RDNA3, wave32 |
-| gfx1151 | no | no (WMMA) | WMMA | n/a | 64 | RDNA3.5 (Strix Halo), wave32; shipped RDNA target |
+| gfx1151 | no | no (WMMA) | WMMA | n/a | 64 | RDNA3.5, wave32; shipped RDNA target |
 | gfx1201 | no | no (WMMA) | WMMA | n/a | 64 | RDNA4, wave32 |
 
 > MMA-catalog note (not IR drift): the k=32 f16/bf16 MFMA atoms

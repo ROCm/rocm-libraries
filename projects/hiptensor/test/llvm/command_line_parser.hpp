@@ -29,5 +29,15 @@
 namespace hiptensor
 {
     void parseOptions(int argc, char** argv);
-}
 
+    // Prints the hipTensor test options, as --help does, without exiting.
+    void printHelp(char* programName);
+
+    namespace test
+    {
+        // Minimum time, in milliseconds, of a benchmark's timed loop (--min_bench_ms, default
+        // 0): the loop runs at least --hot_runs calls and keeps going until it reaches it.
+        double minBenchMs();
+        void   setMinBenchMs(double ms);
+    }
+}

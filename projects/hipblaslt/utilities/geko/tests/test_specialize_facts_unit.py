@@ -18,7 +18,7 @@ from geko.specialize import facts as facts_api
 from geko.specialize import recipe
 from tests.specialize_test_support import (
     DATA, ORACLE, RECIPES, configured, effective_solution, generated, identity, input_fixture,
-    one_solution, oracle_logic, case_record, refusal, row, specialize, write_rows,
+    one_solution, oracle_logic, case_record, refusal, row, specialize, without_uid, write_rows,
 )
 
 
@@ -49,7 +49,7 @@ def test_host_and_boundary_logic_equals_checked_in_oracle(case, keep_beta, tmp_p
                         extra=["--keep-beta"] if keep_beta else [])
     assert result["code"] == 0
     got = one_solution(result)
-    assert got == oracle_logic(f"{case}_{'A' if keep_beta else 'B'}"), "bespoke logic must equal the reference"
+    assert without_uid(got) == oracle_logic(f"{case}_{'A' if keep_beta else 'B'}"), "bespoke logic must equal the reference"
     assert got["Solutions"][0]["BespokeNarrowing"] is True
     assert result["refusals"] == []
     assert len(result["manifest"]["calls"]) == 1
@@ -84,7 +84,7 @@ def test_nonhost_and_unknown_pointer_modes_generate_conservatively(mode, keep_be
     assert actual["ProblemType"]["UseScaleAlphaVec"] == 1
     expected = oracle_logic("dp_beta0_B")
     expected["ProblemType"].update(UseBeta=True, UseScaleAlphaVec=1)
-    assert actual == expected, "all non-pointer facts must match the host solution"
+    assert without_uid(actual) == expected, "all non-pointer facts must match the host solution"
     not_applied = {e["fact"]: e["reason"].lower() for e in result["manifest"]["calls"][0]["facts_not_applied"]}
     for fact in ("UseBeta", "UseScaleAlphaVec"):
         assert "pointer" in not_applied[fact] and mode in not_applied[fact]
@@ -319,6 +319,7 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     ({"gradient": True}, {}, "gradient"), ({"activation_type": "dgelu"}, {}, "gradient"),
     ({"use_e": True}, {}, "aux"), ({"scaleC": 1}, {}, "scaled"), ({"scaleD": 1}, {}, "scaled"),
     ({"scaleA": 1}, {}, "scaleA"), ({"scaleB": 1}, {}, "scaleB"),
+    ({"device_scalar_alpha": True}, {}, "alpha is a device scalar"),
     ({"bias_vector": True, "bias_source": "a"}, {}, "bias source"),
     ({"bias_vector": True, "bias_source": "b"}, {}, "bias source"),
     ({"activation_type": "tanh"}, {}, "activation"),
@@ -330,7 +331,8 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     ({}, {"call_route": "device_args"}, "device"),
     ({}, {"call_route": "hipblaslt-ext"}, "route"),
     ({}, {"call_route": "RocRoller"}, "RocRoller"),
-], ids=["gradient", "gradient_activation", "aux", "scaleC", "scaleD", "scaleA", "scaleB", "bias_source_a",
+], ids=["gradient", "gradient_activation", "aux", "scaleC", "scaleD", "scaleA", "scaleB", "device_scalar_alpha",
+        "bias_source_a",
         "bias_source_b", "tanh", "sigmoid", "sigmoid_bias", "amax", "unknown_amax", "bias_N", "grouped", "device_args",
         "ext", "RocRoller"])
 def test_out_of_domain_calls_are_refused(changes, route_changes, reason, tmp_path, monkeypatch):

@@ -53,6 +53,9 @@ VALU = {
     "v_mul_hi_u32": lambda a, b: (a * b) >> 32,
     "v_add_u32": lambda a, b: (a + b) & U32,
     "v_sub_u32": lambda a, b: (a - b) & U32,
+    # gfx12/gfx1250 (HasExplicitNC) spells the carryless int add/sub with _nc.
+    "v_add_nc_u32": lambda a, b: (a + b) & U32,
+    "v_sub_nc_u32": lambda a, b: (a - b) & U32,
 }
 CMPX = {
     "v_cmpx_eq_u32": lambda a, b: a == b,
@@ -105,9 +108,13 @@ def _cases():
 
 @pytest.fixture(scope="module", autouse=True)
 def _gfx942():
-    ri = rocIsa.getInstance()
-    ri.init((9, 4, 2), shutil.which("amdclang++") or "/usr/bin/amdclang++")
-    ri.setKernel((9, 4, 2), 64)
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        ri = rocIsa.getInstance()
+        ri.init((9, 4, 2), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.setKernel((9, 4, 2), 64)
+        yield
 
 
 # (qReg, dReg, divReg, rReg): distinct registers, and the StreamK form where

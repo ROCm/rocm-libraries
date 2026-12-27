@@ -50,6 +50,8 @@ from pathlib import Path
 _GOLDEN = (
     Path(__file__).resolve().parent / "golden" / "mla_prefill_gfx942_ir_sha256.json"
 )
+# This golden's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "mla_prefill_gfx942"
 _ARCH = "gfx942"
 _SCHEMA = "mla_prefill_gfx942.ir_golden_sha256/v1"
 
@@ -190,11 +192,12 @@ def _run(flavor):
 
 
 def _build_doc():
-    from rocke.core.ir_golden import GOLDEN_FLAVORS
+    from rocke.core.ir_golden import GOLDEN_ALIASES, GOLDEN_PROFILE_FLAVORS
 
     return {
         "schema": _SCHEMA,
-        "flavors": {fl: _run(fl) for fl in GOLDEN_FLAVORS},
+        "aliases": GOLDEN_ALIASES,
+        "flavors": {fl: _run(fl) for fl in GOLDEN_PROFILE_FLAVORS},
     }
 
 
@@ -215,12 +218,13 @@ def test_mla_prefill_gfx942_golden_covers_every_case():
     Without this, a case added to ``_cases()`` but never blessed would be
     silently skipped rather than failing, and a typo'd cid would pin nothing.
     """
-    from rocke.core.ir_golden import GOLDEN_FLAVORS
+    from rocke.core.ir_golden import GOLDEN_FLAVORS, golden_subdocument
 
     golden = _golden()
     want = set(_cases())
     for flavor in GOLDEN_FLAVORS:
-        sub = golden["flavors"][flavor]
+        sub = golden_subdocument(golden, flavor)
+        assert sub is not None, flavor
         hashed = set(sub["cases"])
         refused = set(sub.get("expected_failures", {}))
         assert not hashed & refused, f"{flavor}: {sorted(hashed & refused)}"
@@ -235,7 +239,7 @@ def test_mla_prefill_gfx942_golden_expected_failures_are_the_llvm20_agpr_refusal
     """The only refusals the golden may hold are the agpr_acc cases at llvm20;
     anything else recorded as an expected failure is a failed bless, not a
     golden."""
-    from rocke.core.ir_golden import GOLDEN_FLAVORS
+    from rocke.core.ir_golden import GOLDEN_FLAVORS, golden_subdocument
 
     agpr_cases = {
         "mla_prefill_gfx942/fwd_h128_agpr",
@@ -243,7 +247,9 @@ def test_mla_prefill_gfx942_golden_expected_failures_are_the_llvm20_agpr_refusal
     }
     golden = _golden()
     for flavor in GOLDEN_FLAVORS:
-        refused = golden["flavors"][flavor].get("expected_failures", {})
+        sub = golden_subdocument(golden, flavor)
+        assert sub is not None, flavor
+        refused = sub.get("expected_failures", {})
         if flavor == "llvm20":
             assert set(refused) == agpr_cases
             for cid in agpr_cases:
@@ -255,11 +261,17 @@ def test_mla_prefill_gfx942_golden_expected_failures_are_the_llvm20_agpr_refusal
 
 
 def test_mla_prefill_gfx942_ir_matches_golden():
+    from rocke.core.golden_file import rerecord_hint
     from rocke.core.ir_golden import check_golden
 
     _golden()
     drift = check_golden(_GOLDEN, _run)
-    assert not drift, "gfx942 MLA prefill IR drift vs golden:\n  " + "\n  ".join(drift)
+    assert not drift, (
+        "gfx942 MLA prefill IR drift vs golden:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
+    )
 
 
 def test_dispatch_case_tracks_the_shipped_spec():
@@ -317,8 +329,9 @@ def test_dispatch_case_tracks_the_shipped_spec():
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        from rocke.core.golden_file import write_golden_json
+
+        write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
         test_mla_prefill_gfx942_golden_covers_every_case()

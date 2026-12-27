@@ -7,7 +7,7 @@
 # name: test_stock_even_trip_emission[pgr2]
   dict({
     'assembly': dict({
-      'sha256': 'dcb349d804ad5b7be0d2a31c419303eddddeef422184b57c9c41514a152f93bf',
+      'sha256': '59b3a1ba5986aa90bc0c593291c0404a0ae0d7f7a3dfa9064c014eb5967189bc',
     }),
     'basename': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT3weFDnAUhZ6cQ8rsQvq8jymkPllev9Z-EQrElfxb6c10=',
     'error': 0,
@@ -16,7 +16,7 @@
 # name: test_stock_even_trip_emission[streamk]
   dict({
     'assembly': dict({
-      'sha256': '06d8e2981e6caf1ad47cb7a21b996d63bb08739435ff7af09f108d4fd28aa45a',
+      'sha256': '3cee9cd669cbd768f65f0c40cd26f7f5c6f7c41730b4c0b7f292cbcb904bc690',
     }),
     'basename': 'Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT3UwDEjakoAJ8oFfFDIZoPvMvty5njUhxwXxHWBhTEj0k=',
     'error': 0,
@@ -24,9 +24,9 @@
 # ---
 # name: test_stock_library_helper_order
   list([
-    'Cijk_SB_BiasS_PostGSU16_VW1',
-    'Cijk_SB_BiasS_PostGSU16_VW2',
-    'Cijk_SB_BiasS_PostGSU16_VW4',
+    'Cijk_SB_PostGSU16_VW1',
+    'Cijk_SB_PostGSU16_VW2',
+    'Cijk_SB_PostGSU16_VW4',
   ])
 # ---
 # name: test_stock_simd_dispatch_refusal

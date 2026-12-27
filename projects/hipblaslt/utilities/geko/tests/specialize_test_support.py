@@ -119,6 +119,7 @@ def oracle_logic(name):
     base = DATA / "stock" / RECIPES[spec["recipe"]]["logic_file"]
     assert sha(base) == RECIPES[spec["recipe"]]["source_sha256"], f"oracle base {spec['recipe']} changed"
     logic = yaml.safe_load(base.read_text())
+    del logic["Solutions"][0]["SolutionUID"]  # the ID names the stock solution only (see without_uid)
     for key, changes in spec.items():
         if key != "recipe":
             (logic["Solutions"][0] if key == "Solution" else logic if key == "top" else logic[key]).update(changes)
@@ -260,6 +261,12 @@ def one_solution(result):
     logic = next(iter(result["logic"].values()))
     assert len(logic["Solutions"]) == 1
     return logic
+
+
+def without_uid(logic):
+    """The logic without its content-derived SolutionUID, for comparison with oracle_logic."""
+    solution, = logic["Solutions"]
+    return {**logic, "Solutions": [{k: v for k, v in solution.items() if k != "SolutionUID"}]}
 
 
 def effective_solution(logic):

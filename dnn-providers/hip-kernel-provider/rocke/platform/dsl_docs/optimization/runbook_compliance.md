@@ -19,7 +19,7 @@ helper Z".
 |---|---|
 | Memory-bound floor (B / peak HBM BW) | `ConvFp16Problem::metrics()` returns `gbps` |
 | Compute floor (FLOPs / peak fp16 MFMA throughput) | `ConvFp16Problem::metrics()` returns `tflops` |
-| Achieved-vs-peak comparison | `ck/dsl/ck_dsl_current_results.md` lays this out per kernel |
+| Achieved-vs-peak comparison | out-of-tree CK DSL results notes lay this out per kernel |
 
 ## §3 Bottleneck classification
 
@@ -61,7 +61,7 @@ helper Z".
 | §6.3 LDS bank-conflict avoidance | `ImplicitGemmConvSpec.lds_k_pad` (default `+8` sync, `0` async) plus manual consumer-side read swizzle when async requires packed LDS |
 | §6.4a XOR swizzle without padding (async copies) | permute each lane's DMA source chunk so the async copies land XOR-swizzled in LDS, and read with the same permutation (`use_kv_lds_swizzle` in the tiled 3D attention specs) |
 | §6.4 LDS double-buffer | `pipeline="compv4"` in `UniversalGemmSpec`; second `smem_alloc` for the ping-pong slot |
-| §6.6 Caches: cache policy of async DRAM→LDS copies | `coherency=cache_policy_from_name(name)` on `async_buffer_load_lds_addr` (`rocke.core.ir`, names in `CACHE_POLICY_NAMES`); `"stream"` (non-temporal) for read-once streams such as decode K/V (`kv_cache_policy` in the tiled 2D/3D attention specs) |
+| §6.6 Caches: cache policy of async DRAM→LDS copies | `coherency=cache_policy_from_name(name)` on `async_buffer_load_lds_addr` (`rocke.core.ir`, names in `CACHE_POLICY_NAMES`); `"stream"` (non-temporal) for read-once streams larger than the last-level cache, such as the K/V of a decode whose K/V exceeds it (`kv_cache_policy` in the tiled 2D/3D attention specs; the 3D dispatcher (`_kv_cache_policy_3d`) picks `"stream"` only for all-decode fp16/bf16 batches above 256 MiB of K/V per call, and a smaller K/V keeps `"all"` so the next call can hit in the cache; the spec field itself defaults to `"all"`) |
 
 ## §7 Matrix-instruction selection
 
@@ -133,7 +133,7 @@ the static analysis.
 ## Empirical pass — bake-off 1 (Implicit-GEMM conv)
 
 Each lever applied to the implicit-GEMM conv kernel, with the
-per-launch TFLOPS that resulted, on MI300X / gfx950:
+per-launch TFLOPS that resulted, on gfx950:
 
 | Lever | TFLOPS (per-launch) | Notes |
 |---|---:|---|
@@ -151,7 +151,7 @@ against the grouped NumPy reference in `rocke.run_manifest`.
 
 ## Empirical pass — bake-off 2 (Direct grouped conv)
 
-Direct grouped conv, `N=32, H=W=200, R=S=3, pad=1`, on MI300X / gfx950:
+Direct grouped conv, `N=32, H=W=200, R=S=3, pad=1`, on gfx950:
 
 | Kernel | Lever | Per-launch TFLOPS |
 |---|---|---:|
@@ -170,8 +170,8 @@ This is the canonical "pull every lever; measure each" example for
 the runbook's optimisation methodology — see
 `example/ck_tile/dsl/08_bake_off_implicit_gemm/expected.json`,
 `09_bake_off_direct_conv_16c/expected.json`, and
-`10_bake_off_direct_conv_4c/expected.json` for the gates, and
-`ck/dsl/ck_dsl_current_results.md` for the full results.
+`10_bake_off_direct_conv_4c/expected.json` for the gates; the full results are in
+out-of-tree CK DSL results notes.
 
 ## CK Tile parity examples
 

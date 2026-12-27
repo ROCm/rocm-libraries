@@ -116,7 +116,7 @@ void rocke_gfx950_attention_tiled_3d_emit_loop_init(
         rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, cfg->NQK));
         rocke_value_t* qh_mod = rocke_b_mod(b, ctx->lane_col, rocke_b_const_i32(b, cfg->NQK));
         rocke_value_t* qh = rocke_b_add(b, qh_mul, qh_mod);
-        rocke_value_t* qh_in = rocke_b_cmp_lt(b, qh, rocke_b_const_i32(b, cfg->NUM_QH));
+        rocke_value_t* qh_in = rocke_b_cmp_lt(b, qh, ctx->num_qh_p);
         rocke_value_t* sink_h = rocke_b_global_load(b, ctx->sinks, qh, dtype, 2);
         rocke_value_t* sink_f = rocke_b_fmul(b, rocke_b_cast_to_f32(b, sink_h), ctx->rcp_ln2);
         rocke_value_t* sink_with_mask = rocke_b_select(b, qh_in, sink_f, ctx->neg_inf);
@@ -248,14 +248,20 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
         qh_mod = rocke_b_mod(b, ctx->lane_col, rocke_b_const_i32(b, cfg->NQK));
         ctx->row_qh = rocke_b_add(b, qh_mul, qh_mod);
         ok_a = rocke_b_cmp_lt(b, ctx->row_qp, ctx->cur_batch_q_len);
-        ok_b = rocke_b_cmp_lt(b, ctx->row_qh, rocke_b_const_i32(b, cfg->NUM_QH));
+        ok_b = rocke_b_cmp_lt(b, ctx->row_qh, ctx->num_qh_p);
         ctx->row_ok = rocke_b_land(b, ok_a, ok_b);
+        /* Padding rows past BLOCK_Q*NQK alias the next q-block: no store. */
+        if(cfg->BLOCK_Q * cfg->NQK < cfg->BLOCK_M)
+        {
+            rocke_value_t* vr = rocke_b_const_i32(b, cfg->BLOCK_Q * cfg->NQK);
+            rocke_value_t* row_vr = rocke_b_cmp_lt(b, ctx->lane_col, vr);
+            ctx->row_ok = rocke_b_land(b, ctx->row_ok, row_vr);
+        }
         ctx->row_causal_lim = rocke_b_add(b, ctx->context_len, ctx->row_qp);
         ctx->row_alibi = NULL;
         if(cfg->USE_ALIBI)
         {
-            rocke_value_t* qh_ok
-                = rocke_b_cmp_lt(b, ctx->row_qh, rocke_b_const_i32(b, cfg->NUM_QH));
+            rocke_value_t* qh_ok = rocke_b_cmp_lt(b, ctx->row_qh, ctx->num_qh_p);
             ctx->row_alibi = rocke_b_masked_global_load(
                 b, ctx->alibi_slopes_ptr, ctx->row_qh, qh_ok, rocke_b_const_f32(b, 0.0), f32, 4);
         }
@@ -312,6 +318,7 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
 
         rocke_value_t** S_n;
         rocke_value_t* m_new;
+        rocke_value_t* m_safe;
         rocke_value_t* l_local;
         rocke_value_t* alpha;
         rocke_value_t* new_l_val;
@@ -417,10 +424,22 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
                 rocke_value_t* ca_16 = rocke_b_const_i32(b, 16);
                 rocke_value_t* col_abs = rocke_b_add(
                     b, rocke_b_add(b, tile_off, rocke_b_mul(b, ca_n, ca_16)), tok_in_blk);
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, ctx->row_causal_lim);
-                rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, ctx->max_seq_prefix_len);
-                rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, ctx->row_ok, causal_ok), in_prefix);
+                rocke_value_t* causal_ok = NULL;
+                rocke_value_t* in_prefix;
+                rocke_value_t* m_ok;
+                if(cfg->RIGHT >= 0)
+                {
+                    rocke_value_t* lim = cfg->RIGHT == 0
+                                             ? ctx->row_causal_lim
+                                             : rocke_b_add(b,
+                                                           ctx->row_causal_lim,
+                                                           rocke_b_const_i32(b, cfg->RIGHT));
+                    causal_ok = rocke_b_cmp_le(b, col_abs, lim);
+                }
+                in_prefix = rocke_b_cmp_lt(b, col_abs, ctx->max_seq_prefix_len);
+                m_ok = causal_ok == NULL
+                           ? rocke_b_land(b, ctx->row_ok, in_prefix)
+                           : rocke_b_land(b, rocke_b_land(b, ctx->row_ok, causal_ok), in_prefix);
                 rocke_value_t* s_raw;
                 rocke_value_t* s_scaled;
                 if(cfg->SLIDING_WINDOW > 0)
@@ -446,10 +465,11 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
                 if(cfg->USE_QQ_BIAS)
                 {
                     rocke_value_t* krp = rocke_b_sub(b, col_abs, ctx->context_len);
-                    rocke_value_t* krp_ok
-                        = rocke_b_land(b,
-                                       rocke_b_cmp_ge(b, krp, rocke_b_const_i32(b, 0)),
-                                       rocke_b_cmp_lt(b, krp, ctx->qq_bias_stride0_p));
+                    /* Python emits cmp_ge before cmp_lt; bind in order so C's
+                     * argument evaluation order cannot swap the two. */
+                    rocke_value_t* krp_ge = rocke_b_cmp_ge(b, krp, rocke_b_const_i32(b, 0));
+                    rocke_value_t* krp_lt = rocke_b_cmp_lt(b, krp, ctx->qq_bias_stride0_p);
+                    rocke_value_t* krp_ok = rocke_b_land(b, krp_ge, krp_lt);
                     rocke_value_t* qq_ok = rocke_b_land(b, ctx->row_ok, krp_ok);
                     rocke_value_t* qp_safe
                         = rocke_b_select(b, ctx->row_ok, ctx->row_qp, rocke_b_const_i32(b, 0));
@@ -459,16 +479,34 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
                         b, ctx->qq_bias_ptr, qq_idx, qq_ok, rocke_b_const_f32(b, 0.0), f32, 4);
                     s_scaled = rocke_b_fadd(b, s_scaled, rocke_b_fmul(b, qq_v, ctx->rcp_ln2));
                 }
+                if(cfg->USE_ADDITIVE_BIAS)
+                {
+                    s_scaled = rocke_add_additive_bias(b,
+                                                       s_scaled,
+                                                       &ctx->additive_bias,
+                                                       ctx->seq_idx,
+                                                       ctx->row_qh,
+                                                       ctx->row_qp,
+                                                       col_abs,
+                                                       m_ok,
+                                                       ctx->rcp_ln2);
+                }
                 masked[n * 4 + reg] = rocke_b_select(b, m_ok, s_scaled, ctx->neg_inf);
             }
         }
 
         /* ---------------- online (m,l) update ----------------
          * Row max and sum: this lane's 4 * QK_N_TILES tokens, then the row's
-         * other 3 lanes. */
+         * other 3 lanes. m_new is the running max (m_val included), so
+         * alpha = exp2(m_val - m_safe) is at most 1, as exp2_fast requires; a
+         * tile-local max would overflow alpha once a tile scores ~128 log2 units
+         * below an earlier one. Until the row has an unmasked key (or, in
+         * segment 0, a sink), m_new is -inf and the exponents subtract m_safe = 0
+         * instead, so P and alpha are 0, not NaN. A row with neither in the
+         * segment stores m = -inf, which the reduce kernel weights by 0. */
         {
             rocke_value_t* local_max = ctx->neg_inf;
-            rocke_value_t* full_max_raw;
+            rocke_value_t* tile_max;
             rocke_value_t* ok;
             rocke_value_t* sum_p = ctx->zero_f;
             for(reg = 0; reg < 4; reg++)
@@ -478,15 +516,16 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
                     local_max = rocke_b_fmax(b, local_max, masked[n * 4 + reg]);
                 }
             }
-            full_max_raw = rocke__row_reduce(b, local_max, true);
-            ok = rocke_b_fcmp(b, "ogt", full_max_raw, ctx->neg_inf);
-            m_new = rocke_b_select(b, ok, full_max_raw, ctx->zero_f);
+            tile_max = rocke__row_reduce(b, local_max, true);
+            m_new = rocke_b_fmax(b, m_val, tile_max);
+            ok = rocke_b_fcmp(b, "ogt", m_new, ctx->neg_inf);
+            m_safe = rocke_b_select(b, ok, m_new, ctx->zero_f);
             for(reg = 0; reg < 4; reg++)
             {
                 for(n = 0; n < cfg->QK_N_TILES; n++)
                 {
                     rocke_value_t* p
-                        = rocke_b_exp2_fast(b, rocke_b_fsub(b, masked[n * 4 + reg], m_new));
+                        = rocke_b_exp2_fast(b, rocke_b_fsub(b, masked[n * 4 + reg], m_safe));
                     p_regs[n * 4 + reg] = p;
                     sum_p = rocke_b_fadd(b, sum_p, p);
                 }
@@ -494,7 +533,7 @@ void rocke_gfx950_attention_tiled_3d_emit_softmax_loop(
             l_local = rocke__row_reduce(b, sum_p, false);
         }
 
-        alpha = rocke_b_exp2_fast(b, rocke_b_fsub(b, m_val, m_new));
+        alpha = rocke_b_exp2_fast(b, rocke_b_fsub(b, m_val, m_safe));
         new_l_val = rocke_b_fadd(b, rocke_b_fmul(b, l_val, alpha), l_local);
 
         if(cfg->KV_FP8)

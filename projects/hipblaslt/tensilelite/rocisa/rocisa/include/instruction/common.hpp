@@ -24,6 +24,7 @@
 #include "enum.hpp"
 #include "instruction.hpp"
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -768,6 +769,45 @@ namespace rocisa
         }
     };
 
+    // Width-neutral wave-mask AND: picks s_and_b32 / s_and_b64 from the wave size
+    // at construction time (mirrors SSetMask). Lets the front-end stop hard-selecting
+    // SAndB32/SAndB64 by WavefrontSize.
+    struct SAndMask : public CommonInstruction
+    {
+        SAndMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src0,
+                 const InstructionInput&           src1,
+                 const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_and_b32");
+            }
+            else
+            {
+                setInst("s_and_b64");
+            }
+        }
+
+        SAndMask(const SAndMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SAndMask>(*this);
+        }
+    };
+
     struct SAndN2B32 : public CommonInstruction
     {
         SAndN2B32(const std::shared_ptr<Container>& dst,
@@ -877,6 +917,43 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<SOrB64>(*this);
+        }
+    };
+
+    // Width-neutral wave-mask OR: picks s_or_b32 / s_or_b64 from the wave size.
+    struct SOrMask : public CommonInstruction
+    {
+        SOrMask(const std::shared_ptr<Container>& dst,
+                const InstructionInput&           src0,
+                const InstructionInput&           src1,
+                const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_or_b32");
+            }
+            else
+            {
+                setInst("s_or_b64");
+            }
+        }
+
+        SOrMask(const SOrMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SOrMask>(*this);
         }
     };
 
@@ -1254,6 +1331,41 @@ namespace rocisa
         }
     };
 
+    // Width-neutral scalar move: picks s_mov_b32 / s_mov_b64 from the wave size at
+    // construction time. Unlike SSetMask (which is "Scalar Other" + IF_HasSideEffect
+    // for exec/mask writes), this mirrors SMovB32/B64 exactly (Scalar Move + IF_SALU)
+    // so the front-end can stop hard-selecting SMovB32/SMovB64 by WavefrontSize without
+    // changing logical-IR scheduling metadata.
+    struct SMovMask : public CommonInstruction
+    {
+        SMovMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src,
+                 const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_mov_b32");
+            }
+            else
+            {
+                setInst("s_mov_b64");
+            }
+        }
+
+        SMovMask(const SMovMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SMovMask>(*this);
+        }
+    };
+
     struct SCMovB32 : public CommonInstruction
     {
         SCMovB32(const std::shared_ptr<Container>& dst,
@@ -1321,6 +1433,46 @@ namespace rocisa
             //   } else {
             //     s0 = s0
             //   }
+            auto params = CommonInstruction::getSrcParams();
+            if(dst)
+                params.push_back(dst);
+            return params;
+        }
+    };
+
+    // Width-neutral conditional wave-mask move: picks s_cmov_b32 / s_cmov_b64 from
+    // the wave size (dst is also a src, as in SCMovB32/B64).
+    struct SCMovMask : public CommonInstruction
+    {
+        SCMovMask(const std::shared_ptr<Container>& dst,
+                  const InstructionInput&           src,
+                  const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_cmov_b32");
+            }
+            else
+            {
+                setInst("s_cmov_b64");
+            }
+        }
+
+        SCMovMask(const SCMovMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SCMovMask>(*this);
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
             auto params = CommonInstruction::getSrcParams();
             if(dst)
                 params.push_back(dst);
@@ -1434,6 +1586,43 @@ namespace rocisa
         }
     };
 
+    // Width-neutral bit-field-mask: picks s_bfm_b32 / s_bfm_b64 from the wave size.
+    struct SBfmMask : public CommonInstruction
+    {
+        SBfmMask(const std::shared_ptr<Container>& dst,
+                 const InstructionInput&           src0,
+                 const InstructionInput&           src1,
+                 const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_B64,
+                                dst,
+                                {src0, src1},
+                                std::nullopt,
+                                std::nullopt,
+                                std::nullopt,
+                                comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_bfm_b32");
+            }
+            else
+            {
+                setInst("s_bfm_b64");
+            }
+        }
+
+        SBfmMask(const SBfmMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SBfmMask>(*this);
+        }
+    };
+
     struct SFlbitI32B32 : public CommonInstruction
     {
         SFlbitI32B32(const std::shared_ptr<Container>& dst,
@@ -1544,6 +1733,37 @@ namespace rocisa
         }
     };
 
+    // Width-neutral AND-save-exec: picks s_and_saveexec_b32 / _b64 from the wave size.
+    struct SAndSaveExecMask : public CommonInstruction
+    {
+        SAndSaveExecMask(const std::shared_ptr<Container>& dst,
+                         const InstructionInput&           src,
+                         const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_and_saveexec_b32");
+            }
+            else
+            {
+                setInst("s_and_saveexec_b64");
+            }
+        }
+
+        SAndSaveExecMask(const SAndSaveExecMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SAndSaveExecMask>(*this);
+        }
+    };
+
     struct SOrSaveExecB32 : public CommonInstruction
     {
         SOrSaveExecB32(const std::shared_ptr<Container>& dst,
@@ -1585,6 +1805,37 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<SOrSaveExecB64>(*this);
+        }
+    };
+
+    // Width-neutral OR-save-exec: picks s_or_saveexec_b32 / _b64 from the wave size.
+    struct SOrSaveExecMask : public CommonInstruction
+    {
+        SOrSaveExecMask(const std::shared_ptr<Container>& dst,
+                        const InstructionInput&           src,
+                        const std::string&                comment = "")
+            : CommonInstruction(
+                InstType::INST_B64, dst, {src}, std::nullopt, std::nullopt, std::nullopt, comment)
+        {
+            if(kernel().wavefront == 32)
+            {
+                instType = InstType::INST_B32;
+                setInst("s_or_saveexec_b32");
+            }
+            else
+            {
+                setInst("s_or_saveexec_b64");
+            }
+        }
+
+        SOrSaveExecMask(const SOrSaveExecMask& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SOrSaveExecMask>(*this);
         }
     };
 
@@ -1635,14 +1886,18 @@ namespace rocisa
     struct SBarrier : public Instruction
     {
         SBarrier(const bool separate = false, const bool wait = false,
-                 const bool clusterBarrier = false, const std::string& comment = "")
+                 const bool clusterBarrier = false, const std::string& comment = "",
+                 const int tensorcnt = -1)
             : Instruction(InstType::INST_NOTYPE, comment)
             , separate(separate)
             , wait(wait)
             , clusterBarrier(clusterBarrier)
             , hasNewBarrier(static_cast<bool>(capOrDefault(getAsmCaps(), "HasNewBarrier")))
             , hasClusterBarrier(static_cast<bool>(capOrDefault(getAsmCaps(), "HasClusterBarrier")))
+            , tensorcnt(tensorcnt)
         {
+            if(tensorcnt < -1 || tensorcnt > 63)
+                throw std::invalid_argument("SBarrier tensorcnt must be -1 or in [0, 63]");
             if(hasNewBarrier)
             {
                 int code = -1;
@@ -1680,6 +1935,7 @@ namespace rocisa
             , clusterBarrier(other.clusterBarrier)
             , hasNewBarrier(other.hasNewBarrier)
             , hasClusterBarrier(other.hasClusterBarrier)
+            , tensorcnt(other.tensorcnt)
         {
         }
 
@@ -1705,9 +1961,12 @@ namespace rocisa
 
         std::string toString() const override
         {
-            return formatWithComment(instStr);
+            const std::string completion = tensorcnt >= 0
+                ? "s_wait_tensorcnt " + std::to_string(tensorcnt) + "\n" : "";
+            return formatWithComment(completion + instStr);
         }
 
+        int getTensorcnt() const { return tensorcnt; }
         bool getSeparate() const { return separate; }
         bool getWait() const { return wait; }
         bool getClusterBarrier() const { return clusterBarrier; }
@@ -1725,6 +1984,10 @@ namespace rocisa
         // exact form that was emitted into instStr.
         bool hasNewBarrier;
         bool hasClusterBarrier;
+        // Maximum outstanding tensor operations at this barrier. This explicit
+        // pipeline contract remains required when entry-path inference sees no
+        // producer for a later iteration's rotating LDS bank. -1 is inferred.
+        int tensorcnt;
     };
 
     // s_barrier_signal_isfirst: like SBarrier signal, but the first wave to
@@ -4428,6 +4691,35 @@ namespace rocisa
             return kStr;
         }
 
+        std::string toString() const override
+        {
+            // One s_set_vgpr_msb covers both halves of a dual-issue pair, so on targets with
+            // VGPR MSBs each operand slot must use the same VGPR bank in X and Y.
+            if(capOrDefault(getAsmCaps(), "HasVgprMSB"))
+            {
+                auto vgprMsb = [](const std::shared_ptr<Container>& c) {
+                    auto gpr = dynamic_cast<RegisterContainer*>(c.get());
+                    if(!gpr || gpr->regType != "v")
+                        return -1;
+                    gpr->setMsb(); // msb is derived from the index, computed on demand
+                    return gpr->msb;
+                };
+                auto inputMsb = [&vgprMsb](const InstructionInput& in) {
+                    auto c = std::get_if<std::shared_ptr<Container>>(&in);
+                    return c ? vgprMsb(*c) : -1;
+                };
+                auto mismatch = [](int x, int y) { return x >= 0 && y >= 0 && x != y; };
+                if(mismatch(inputMsb(srcs[0]), inputMsb(srcs[2]))
+                   || mismatch(inputMsb(srcs[1]), inputMsb(srcs[3]))
+                   || mismatch(vgprMsb(dst), vgprMsb(dst1)))
+                    throw std::runtime_error(
+                        "VDualFMACF32: X and Y operands must use the same VGPR MSB bank");
+            }
+            std::string kStr = formatWithComment(preStr() + " " + getArgStr());
+            setMsb(kStr, {srcs[0], srcs[1]}, dst);
+            return kStr;
+        }
+
         std::vector<InstructionInput> getSrcParams() const override
         {
             // both dsts are also read (FMAC accumulate): dst = src0*src1 + dst
@@ -4889,6 +5181,49 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<VMadMixF32>(*this);
+        }
+    };
+
+    // Capability-neutral mixed-precision MAC: v_fma_mix_f32 (newer ISAs, incl.
+    // gfx1250) vs v_mad_mix_f32 (older), chosen from asmCaps at construction
+    // time (mirrors SAndMask's wavefront-driven pick). Lets the front-end stop
+    // hard-selecting VFmaMixF32/VMadMixF32 by capability. Structurally identical
+    // to both (INST_F32, 3 srcs, VOP3PModifiers); on the gfx1250 logical path it
+    // maps to logical::VFmaMixF32 (see ToStinkyTofuUtils logicalOpcodeFor).
+    struct VMixMacF32 : public CommonInstruction
+    {
+        VMixMacF32(const std::shared_ptr<Container>& dst,
+                   const InstructionInput&           src0,
+                   const InstructionInput&           src1,
+                   const InstructionInput&           src2,
+                   std::optional<VOP3PModifiers>     vop3    = std::nullopt,
+                   const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_F32,
+                                dst,
+                                {src0, src1, src2},
+                                std::nullopt,
+                                std::nullopt,
+                                vop3,
+                                comment)
+        {
+            if(capOrDefault(getAsmCaps(), "v_fma_mix_f32"))
+            {
+                setInst("v_fma_mix_f32");
+            }
+            else
+            {
+                setInst("v_mad_mix_f32");
+            }
+        }
+
+        VMixMacF32(const VMixMacF32& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<VMixMacF32>(*this);
         }
     };
 
@@ -5563,11 +5898,12 @@ namespace rocisa
                     const InstructionInput&           src1,
                     const std::shared_ptr<Container>& src2    = std::make_shared<VCC>(),
                     std::optional<SDWAModifiers>      sdwa    = std::nullopt,
-                    const std::string&                comment = "")
+                    const std::string&                comment = "",
+                    std::optional<DPPModifiers>       dpp     = std::nullopt)
             : CommonInstruction(InstType::INST_B32,
                                 dst,
                                 {src0, src1, src2},
-                                std::nullopt,
+                                dpp,
                                 sdwa,
                                 std::nullopt,
                                 comment)
@@ -6070,6 +6406,12 @@ namespace rocisa
         {
             return std::make_shared<VMovB32>(*this);
         }
+
+        // Scheduler seam: exact v_mov_b32 (countVMovB32, MetadataWrite detect).
+        SchedExactKind schedExactKind() const override
+        {
+            return SchedExactKind::VMovB32;
+        }
     };
 
     // v_movrelsd_2_b32: like v_mov_b32 but the dst VGPR index is offset by M0 at
@@ -6519,6 +6861,17 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<VWritelaneB32>(*this);
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            // Only the selected lane changes; every other lane reads old dst.
+            auto params = CommonInstruction::getSrcParams();
+            if(dst)
+            {
+                params.push_back(dst);
+            }
+            return params;
         }
     };
 

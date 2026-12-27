@@ -67,6 +67,7 @@ _GFX950_2D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_staggered_iter_wait"),
     _values("kv_ring_depth", 2, (2, 3)),
     _flag("use_q_reread"),
+    _flag("use_qblock_reverse"),
     _gated("use_kq_lds_pad", {"kq_lds_pad_halves": _KQ_LDS_PAD_HALVES}),
     _gated("use_sched_barrier", {"sched_barrier_mask": _SCHED_BARRIER_MASKS}),
     KnobAxis(
@@ -133,11 +134,13 @@ _3D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_kv_lds_swizzle"),
     _flag("use_wave_page_id_load"),
 )
+_GFX950_3D_AXES: Tuple[KnobAxis, ...] = _3D_AXES + (_flag("use_scalar_reduce"),)
 
 # Dense-kernel spec fields the tuning space never varies. Problem fields come
 # from the request; variant fields are fixed by the registered dense candidate
-# (gfx950: the grid or persistent body, and wide DMA under persistent; gfx942
-# registers one candidate and sweeps persistence too); ``waves_per_eu`` is
+# (gfx950: the grid or persistent body, wide DMA under persistent and the
+# qb_minor order under grid; gfx942: its tuned candidate sweeps persistence too,
+# its qbminor candidate scopes the grid axes out); ``waves_per_eu`` is
 # walked by its own loop, as on the unified paths. The tile is swept on both.
 DENSE_PROBLEM_FIELDS = frozenset(
     {
@@ -162,10 +165,21 @@ DENSE_PROBLEM_FIELDS = frozenset(
         "chiplet_num_xcds",
     }
 )
-# Problem fields only some arches' dense specs declare (the band's right bound).
+# Problem fields only some arches' dense specs declare: the band's right bound
+# (gfx950 only), the additive bias, and the KV storage format, which both dense
+# kernels now carry on the shared fp8 sync-dequant loader. The storage format is
+# set from the request and never swept -- a tuning point must not change the KV
+# cache's storage format.
+# gfx942's ``use_bias_x4`` (the bias load width) is not a
+# request fact but is classed here on purpose: no axis sweeps it, no pin can name
+# it, the kernel's policy resolves it, and it must stay None with the bias off, so
+# it is inert on every stored (bias-off) id. Listing it here keeps it out of the
+# defaults fingerprint, so every gfx942 dense tuning id stays what it was before the
+# field existed. Sweeping it later means moving it to an axis, which re-keys every
+# gfx942 dense id: document that like the ``v_reg_prefetch`` migration in AGENTS.md.
 DENSE_ARCH_PROBLEM_FIELDS: Mapping[str, frozenset] = {
-    "gfx950": frozenset({"right_bound"}),
-    "gfx942": frozenset(),
+    "gfx950": frozenset({"right_bound", "use_additive_bias", "kv_storage_dtype"}),
+    "gfx942": frozenset({"use_additive_bias", "use_bias_x4", "kv_storage_dtype"}),
 }
 DENSE_VARIANT_FIELDS: Mapping[str, frozenset] = {
     "gfx950": frozenset({"persistent", "wide_lds_dma"}),
@@ -182,7 +196,7 @@ DENSE_LOOP_FIELDS = frozenset({"waves_per_eu"})
 # ``lazy_rescale``) the body never reads the field and only the name changes.
 DENSE_UNTUNABLE_KNOBS: Mapping[str, frozenset] = {
     "gfx950": frozenset({"lds_num_buffers"}),
-    "gfx942": frozenset({"lds_num_buffers", "lazy_rescale"}),
+    "gfx942": frozenset({"lazy_rescale"}),
 }
 # Axes whose values are relative to the base spec (request or policy derived),
 # so a choice may equal a dataclass default; the base-equal choice is pruned.
@@ -194,6 +208,8 @@ _DENSE_LDS_PADS = (0, 8, 16, 24, 32)
 _DENSE_LAZY_THRESHOLDS = (1.0, 2.0, 4.0)
 _DENSE_EXP_PER_PV_STEP = (1, 2, 3, 4)
 _DENSE_PV_SCHED_DS_READS = (1, 2, 3, 4)
+# KV-segment split of the default grid (1 = no split).
+_DENSE_KV_SEGMENTS = (2, 4, 8)
 # Symbolic persistent-CTA counts, resolved against the problem by
 # :func:`resolve_dense_num_persistent` (the ``tile_policy="2x"`` pattern).
 _NUM_PERSISTENT_MULTIPLES = ("half", "0.75x", "1.25x", "1.5x", "1.75x", "2x")
@@ -275,20 +291,30 @@ _GFX950_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("pv_loop_order", None, ("d_major", "k_major")),
     _values("causal_diag_split", True, (False,)),
     _values("o_store_width", 4, (1, 2, 4)),
+    _values("kv_segments", 1, _DENSE_KV_SEGMENTS),
+    _flag("scalar_dma_offset"),
+    _flag("scalar_mask_key"),
 )
 
-# gfx942 registers one dense candidate, so persistent is a knob here as well
-# as the tile (block_m, block_n). The LDS-saving knobs
+# On gfx942's tuned dense candidate persistent is a knob here as well as the tile
+# (block_m, block_n); the qbminor candidate scopes it out (dense_rules.py). The LDS-saving knobs
 # lead as enablers: they can bring an otherwise over-budget tile under the LDS
 # limit (e.g. D64 block_n=256 fits only with lds_k_group_pad=0). Then
-# prerequisites-first: exp2 policy reads persistent, v_row_pad policy reads
+# prerequisites-first: independent K double buffering and V register prefetch
+# need the BF16 D128 CFVST body (on by default) on the persistent grid. Exp2
+# policy reads persistent, v_row_pad policy reads
 # block_n, a non-derived v_row_pad needs the swizzle off, interleave is read
 # only on the resolved qb_major decode, nonpersist_decode only on the
-# non-persistent grid, and iglp_mode / the PV fence follow iglp.
+# non-persistent grid, iglp_mode / the PV fence follow iglp, and qk_lookahead
+# comes last: it needs KDB, VPF, the diagonal split, lds_row_pad 0 and block_m
+# 256, and dispatch offers it only with the xcd_local persist_decode
+# (dense_rules.py ``_gfx942_dense_pairing``; the kernel accepts any decode).
 _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("use_cfvst", None, (True, False), enabler=True),
     _values("lds_row_pad", 8, _GFX942_LDS_ROW_PADS, enabler=True),
     _values("lds_k_group_pad", 8, _DENSE_LDS_PADS, enabler=True),
+    _values("lds_num_buffers", 1, (2,)),
+    _flag("v_reg_prefetch"),
     _choices_axis("persistent", (True, False)),
     _choices_axis("block_m", _GFX942_BLOCK_M),
     _choices_axis("block_n", _GFX942_BLOCK_N),
@@ -314,11 +340,15 @@ _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("pv_loop_order", "d_major", ("d_major", "k_major")),
     _values("o_store_width", 4, (1, 2, 4)),
     _values("causal_diag_split", False, (True,)),
+    _values("kv_segments", 1, _DENSE_KV_SEGMENTS),
+    _values("window_wave_skip", False, (True,)),
+    _values("qk_lookahead", False, (True,)),
 )
 
 # RDNA WMMA (gfx11/gfx12) prefill (``WmmaFmhaFwdV2Spec``) fields the space never
 # varies: the head-width buckets, mask class, bias kind, score features, layout
-# and K/V storage all come from the request.
+# (with hipDNN's ``dense_q`` / ``seqused_q`` query-side options) and K/V storage
+# all come from the request.
 WMMA_PROBLEM_FIELDS = frozenset(
     {
         "dtype",
@@ -332,6 +362,8 @@ WMMA_PROBLEM_FIELDS = frozenset(
         "use_qq_bias",
         "layout",
         "page_block_size",
+        "dense_q",
+        "seqused_q",
         "kv_dtype",
         "name",
     }
@@ -390,7 +422,7 @@ _RDNA_WMMA_DECODE_AXES: Tuple[KnobAxis, ...] = (
 _AXES: Mapping[Tuple[str, str], Tuple[KnobAxis, ...]] = {
     ("gfx950", "2d"): _GFX950_2D_AXES,
     ("gfx942", "2d"): _GFX942_2D_AXES,
-    ("gfx950", "3d"): _3D_AXES,
+    ("gfx950", "3d"): _GFX950_3D_AXES,
     ("gfx942", "3d"): _3D_AXES,
     ("gfx950", "dense"): _GFX950_DENSE_AXES,
     ("gfx942", "dense"): _GFX942_DENSE_AXES,
@@ -420,6 +452,8 @@ _CODEPATH_KNOBS: Mapping[Tuple[str, str], Mapping[str, object]] = {
 
 # Kernel knobs held out of the feasible space until an fp32-reference sweep
 # passes: gfx942 transposed-x8 K-HBM-direct prefill produced wrong outputs.
+# Admitting use_k_hbm_direct also needs the selector to drop it for i64 caches:
+# its spec refuses use_i64_kv_addr.
 KNOWN_WRONG_KNOBS: Mapping[str, frozenset] = {
     "gfx942": frozenset({"use_k_hbm_direct"}),
     "gfx950": frozenset(),

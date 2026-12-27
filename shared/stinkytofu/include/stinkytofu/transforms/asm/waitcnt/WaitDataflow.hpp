@@ -54,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "stinkytofu/analysis/asm/ScalarBranchFacts.hpp"
 #include "stinkytofu/transforms/asm/waitcnt/WaitPlan.hpp"
 
 namespace stinkytofu {
@@ -76,7 +77,7 @@ enum class WaitReconstruction {
     /// StinkyWaitCntInsertionPass re-derives it from this dataflow. Every
     /// counter in WaitCountSpec lands here.
     WaitCntInsertion,
-    /// Gfx1250HazardPass re-derives it from its XNACK replay-group model, by its
+    /// Gfx1250XnackHazardPass re-derives it from its XNACK replay-group model, by its
     /// own rules rather than from this dataflow. s_wait_xcnt only.
     HazardPass,
     /// Nothing rebuilds it, so stripping one silently drops the hazard it
@@ -106,6 +107,12 @@ WaitReconstruction waitReconstruction(const StinkyInstruction& inst);
 /// the answer is a full drain. Never derive a wait from a queue index directly.
 int waitToDrain(CounterKind c, int countFrom);
 
+/// Drains already proved by an `s_wait_*` in the input stream: true when `inst` IS a wait, with
+/// `counts[c]` the immediate it drains.  The counter comes from the OPCODE and the value from the
+/// literal operand, because `legalizeWaitCnt` attaches the whole pre-split spec to the last member
+/// of a split group and none to the others.
+bool observedWaitDrains(const StinkyInstruction& inst, int counts[CK_Count]);
+
 /// One queue of in-flight memops on a given counter, tagged by the CFG
 /// predecessor it was seeded from. For an op OP, the wait value is
 /// waitToDrain(counter, countFrom(OP)). Ops older than the bounded tail are
@@ -114,14 +121,23 @@ int waitToDrain(CounterKind c, int countFrom);
 /// At block entry there is one entry per CFG predecessor; these are kept
 /// (not collapsed) at block exit so a successor's mergeFromPredecessors can
 /// recover each predecessor's path length.
+///
+/// `facts` are the scalar branch facts proved on the paths this queue stands
+/// for. An edge whose SCC branch contradicts them cannot be taken by those
+/// paths, so the queue does not seed that successor (e.g. a "loop counter == 1"
+/// prologue path never reaches a loop guarded by the same test).
 struct PerPredQueue {
     BasicBlock* pred = nullptr;
     std::deque<StinkyInstruction*> ops;
     std::unordered_set<StinkyInstruction*> saturatedOps;
+    ScalarBranchFacts facts;
 
     int countFrom(StinkyInstruction* op) const;
-    bool operator==(const PerPredQueue& other) const {
+    bool sameOps(const PerPredQueue& other) const {
         return pred == other.pred && ops == other.ops && saturatedOps == other.saturatedOps;
+    }
+    bool operator==(const PerPredQueue& other) const {
+        return sameOps(other) && facts == other.facts;
     }
 };
 
@@ -197,6 +213,15 @@ class WaitDataflow {
         loopCarriedTokenDepsEnabled = enabled;
     }
 
+    /// Whether the GIR frame pipeline actually derives this function's waits.
+    /// Off by default, so a caller that does not say so keeps the conservative
+    /// MemTokenData fallbacks: the frame contract alone only means the map was
+    /// imported, and the map replaces a drain only when the frame waits are
+    /// emitted from it.
+    void setGirFrameWaitsEnabled(bool enabled) {
+        girFrameWaitsEnabled = enabled;
+    }
+
     /// Materialise the conservative per-consumer wait plan from the
     /// converged dataflow state. Run WaitPlanOptimizer(s) on the result,
     /// then finalizePlan() before emit.
@@ -235,6 +260,7 @@ class WaitDataflow {
     bool capHit = false;
     unsigned iterationCap = 0;
     bool loopCarriedTokenDepsEnabled = false;
+    bool girFrameWaitsEnabled = false;
 
     /// (block, counter) pairs whose per-pred queue exceeded the bounded
     /// hardware-count window during a solver sweep. Older producers are

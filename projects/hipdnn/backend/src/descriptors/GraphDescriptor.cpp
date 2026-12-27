@@ -6,10 +6,13 @@
 #include "DataTypeConversion.hpp"
 #include "DescriptorAttributeUtils.hpp"
 #include "FlatbufferUtilities.hpp"
+#include "GraphJsonText.hpp"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnException.hpp"
 #include "NodeFactory.hpp"
 #include "PlatformUtils.hpp"
+#include "SdpaBwdOperationDescriptor.hpp"
+#include "SdpaFwdOperationDescriptor.hpp"
 
 #include <functional>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
@@ -19,6 +22,7 @@
 #include <logging/GraphLogger.hpp>
 #include <logging/Logging.hpp>
 #include <nlohmann/json.hpp>
+#include <tuple>
 #include <unordered_map>
 
 namespace hipdnn_backend
@@ -65,11 +69,30 @@ void GraphDescriptor::finalize()
                             _name,
                             hipdnn_flatbuffers_sdk::utilities::formatUuid(*_graphId));
 
-    if(logging::GraphLogger::isEnabled())
+    // The graph dump is a diagnostic: a failure to write it is logged and never changes the
+    // result of finalize().
+    try
     {
-        auto serialized = getSerializedGraph();
-        logging::GraphLogger::logGraph(static_cast<const uint8_t*>(serialized.ptr),
-                                       serialized.size);
+        if(logging::GraphLogger::isEnabled())
+        {
+            const auto serialized = getSerializedGraph();
+            logging::GraphLogger::logGraph(static_cast<const uint8_t*>(serialized.ptr),
+                                           serialized.size);
+        }
+    }
+    catch(const std::exception& e)
+    {
+        HIPDNN_BACKEND_LOG_WARN("Failed to log graph \"{}\" with id {}: {}",
+                                _name,
+                                hipdnn_flatbuffers_sdk::utilities::formatUuid(*_graphId),
+                                e.what());
+    }
+    catch(...)
+    {
+        // Uncovered by tests: every throw on the graph-dump path derives from std::exception.
+        HIPDNN_BACKEND_LOG_WARN("Failed to log graph \"{}\" with id {}: unknown exception",
+                                _name,
+                                hipdnn_flatbuffers_sdk::utilities::formatUuid(*_graphId));
     }
 }
 
@@ -115,8 +138,8 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT>
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> seenTensors;
     std::function<void(const std::shared_ptr<TensorDescriptor>&)> collect
         = [&](const std::shared_ptr<TensorDescriptor>& tensorDesc) {
-              auto uid = tensorDesc->getData().uid;
-              auto it = seenTensors.find(uid);
+              const auto uid = tensorDesc->getData().uid;
+              const auto it = seenTensors.find(uid);
               if(it != seenTensors.end())
               {
                   THROW_IF_FALSE(it->second.get() == tensorDesc.get(),
@@ -159,11 +182,7 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT>
             graph->tensors, [](const auto& tensor) { return tensor.get(); });
 
     const auto& requiredVersion
-        = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(_isOverrideShapeEnabled,
-                                                                  anyRuntimePassByValue,
-                                                                  hasRaggedTensors(),
-                                                                  hasNonDefaultTensorAlignment(),
-                                                                  hasRaggedOffsetMultiplier());
+        = requiredEngineApiVersion(_isOverrideShapeEnabled, anyRuntimePassByValue);
     graph->min_required_engine_api_version
         = std::make_unique<hipdnn_flatbuffers_sdk::data_objects::EngineApiVersion>(
             hipdnn_plugin_sdk::toEngineApiVersion(requiredVersion));
@@ -307,7 +326,7 @@ void GraphDescriptor::getOperations(hipdnnBackendAttributeType_t attributeType,
 {
     checkGetArgs(HIPDNN_TYPE_BACKEND_DESCRIPTOR, attributeType, "GraphDescriptor::getAttribute()");
 
-    auto count = static_cast<int64_t>(_operations.size());
+    const auto count = static_cast<int64_t>(_operations.size());
 
     if(arrayOfElements == nullptr || requestedElementCount == 0)
     {
@@ -336,7 +355,7 @@ void GraphDescriptor::getPreferredEngineId(hipdnnBackendAttributeType_t attribut
                                            int64_t* elementCount,
                                            void* arrayOfElements) const
 {
-    auto flatbufferOptional = _preferredEngineId;
+    const auto flatbufferOptional = _preferredEngineId;
     getOptionalScalar<HIPDNN_TYPE_INT64>(flatbufferOptional,
                                          attributeType,
                                          requestedElementCount,
@@ -356,6 +375,10 @@ void GraphDescriptor::setOperations(hipdnnBackendAttributeType_t attributeType,
     THROW_IF_NULL(arrayOfElements,
                   HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                   "GraphDescriptor::setOperations: arrayOfElements is null");
+    THROW_IF_LT(elementCount,
+                0,
+                HIPDNN_STATUS_BAD_PARAM,
+                "GraphDescriptor::setOperations: elementCount is negative");
 
     auto descriptors = static_cast<HipdnnBackendDescriptor* const*>(arrayOfElements);
 
@@ -469,7 +492,7 @@ void relinkRaggedOffsets(
             continue;
         }
 
-        auto it = tensorMap.find(raggedUid.value());
+        const auto it = tensorMap.find(raggedUid.value());
         THROW_IF_TRUE(it == tensorMap.end(),
                       HIPDNN_STATUS_BAD_PARAM,
                       "GraphDescriptor::deserializeGraph: tensor UID " + std::to_string(uid)
@@ -500,13 +523,22 @@ void GraphDescriptor::deserializeGraph(const uint8_t* serializedGraph, size_t gr
     std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph;
     flatbuffer_utilities::convertSerializedGraphToGraph(serializedGraph, graphByteSize, graph);
 
-    const auto requiredVersion
-        = hipdnn_plugin_sdk::fromEngineApiVersion(graph->min_required_engine_api_version.get());
-    THROW_IF_TRUE(
-        requiredVersion
-            > hipdnn_data_sdk::utilities::Version{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION},
-        HIPDNN_STATUS_NOT_SUPPORTED,
-        "Serialized graph requires a newer engine plugin API version than this build supports.");
+    // Compare the wire components without narrowing them into the signed Version type.
+    const auto* requiredVersion = graph->min_required_engine_api_version.get();
+    if(requiredVersion != nullptr)
+    {
+        static const auto s_maxSupportedVersion = hipdnn_plugin_sdk::toEngineApiVersion(
+            hipdnn_data_sdk::utilities::Version{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION});
+        const auto required = std::tuple{
+            requiredVersion->major(), requiredVersion->minor(), requiredVersion->patch()};
+        const auto ceiling = std::tuple{s_maxSupportedVersion.major(),
+                                        s_maxSupportedVersion.minor(),
+                                        s_maxSupportedVersion.patch()};
+        THROW_IF_TRUE(required > ceiling,
+                      HIPDNN_STATUS_NOT_SUPPORTED,
+                      "Serialized graph requires a newer engine plugin API version than this build "
+                      "supports.");
+    }
 
     std::optional<std::array<uint8_t, 16>> graphId;
     if(graph->id)
@@ -514,7 +546,7 @@ void GraphDescriptor::deserializeGraph(const uint8_t* serializedGraph, size_t gr
         graphId = hipdnn_flatbuffers_sdk::utilities::toUuidBytes(*graph->id);
     }
 
-    auto tensorMap = NodeFactory::buildTensorMap(graph->tensors);
+    const auto tensorMap = NodeFactory::buildTensorMap(graph->tensors);
     relinkRaggedOffsets(tensorMap);
     std::vector<std::shared_ptr<IBackendDescriptor>> unpacked;
     unpacked.reserve(graph->nodes.size());
@@ -552,7 +584,7 @@ void GraphDescriptor::buildSerializedGraph()
         return;
     }
 
-    auto graph = buildGraphFromOperations();
+    const auto graph = buildGraphFromOperations();
     THROW_IF_NULL(graph,
                   HIPDNN_STATUS_INTERNAL_ERROR,
                   "GraphDescriptor::buildSerializedGraph: graph is null");
@@ -586,11 +618,16 @@ std::string GraphDescriptor::getSerializedJsonGraph() const
     // JSON is reconstructed from the cached binary buffer on each call
     // (binary -> FlatBuffer unpack -> JSON serialize). The JSON representation
     // is not cached because this path is not performance-critical.
-    auto data = getSerializedGraph();
+    const auto data = getSerializedGraph();
 
     auto* graph = flatbuffers::GetRoot<hipdnn_flatbuffers_sdk::data_objects::Graph>(
         static_cast<const uint8_t*>(data.ptr));
     const nlohmann::json j = *graph;
+    if(const auto path = graph_json_text::findNonFiniteNumberPath(j))
+    {
+        throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                              "Cannot serialize graph to JSON: non-finite number at " + *path);
+    }
     return j.dump();
 }
 
@@ -607,7 +644,7 @@ void GraphDescriptor::createFromJsonGraph(GraphDescriptor& desc,
 
     try
     {
-        auto j = nlohmann::json::parse(jsonGraph, jsonGraph + jsonByteSize);
+        const auto j = nlohmann::json::parse(jsonGraph, jsonGraph + jsonByteSize);
 
         flatbuffers::FlatBufferBuilder builder;
         builder.Finish(
@@ -698,6 +735,55 @@ bool GraphDescriptor::hasRaggedOffsetMultiplier() const
             {
                 return true;
             }
+        }
+    }
+    return false;
+}
+
+const hipdnn_data_sdk::utilities::Version&
+    GraphDescriptor::requiredEngineApiVersion(bool isOverrideShapeEnabled,
+                                              bool isRuntimePassByValue) const
+{
+    return hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(isOverrideShapeEnabled,
+                                                                   isRuntimePassByValue,
+                                                                   hasRaggedTensors(),
+                                                                   hasNonDefaultTensorAlignment(),
+                                                                   hasRaggedOffsetMultiplier(),
+                                                                   hasCuSeqLen(),
+                                                                   hasSdpaBwdExtensions());
+}
+
+bool GraphDescriptor::hasCuSeqLen() const
+{
+    for(const auto& desc : _operations)
+    {
+        // Backend builds with -fno-rtti, so dispatch on the descriptor type and static_cast.
+        if(desc->getType() != HIPDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR)
+        {
+            continue;
+        }
+        const auto& data = static_cast<const SdpaFwdOperationDescriptor&>(*desc).getData();
+        if(data.cu_seq_len_q_tensor_uid.has_value() || data.cu_seq_len_kv_tensor_uid.has_value())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GraphDescriptor::hasSdpaBwdExtensions() const
+{
+    for(const auto& desc : _operations)
+    {
+        if(desc->getType() != HIPDNN_BACKEND_OPERATION_SDPA_BWD_DESCRIPTOR_EXT)
+        {
+            continue;
+        }
+        const auto& data = static_cast<const SdpaBwdOperationDescriptor&>(*desc).getData();
+        if(data.dsink_token_tensor_uid.has_value() || data.rng_dump_tensor_uid.has_value()
+           || data.is_deterministic_algorithm)
+        {
+            return true;
         }
     }
     return false;

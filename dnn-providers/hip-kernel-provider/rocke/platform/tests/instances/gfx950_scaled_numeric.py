@@ -5,7 +5,6 @@
 Missing compiler tools skip numeric validation.
 """
 
-import os
 import re
 import shutil
 import subprocess
@@ -13,22 +12,13 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from rocke.tests.gpu import current_device_arch_in
 
 FORMATS = ("fp8", "bf8", "fp6", "bf6", "fp4")
 
 
 def require_gpu():
-    if not Path("/dev/kfd").exists():
-        if os.environ.get("ROCKE_REQUIRE_GFX950") == "1":
-            pytest.fail("gfx950 numeric validation requires /dev/kfd")
-        pytest.skip("requires an AMD GPU")
-    from rocke.runtime.hip_module import get_device_arch
-
-    arch = get_device_arch(0)
-    if arch != "gfx950":
-        if os.environ.get("ROCKE_REQUIRE_GFX950") == "1":
-            pytest.fail(f"requires gfx950; found {arch}")
-        pytest.skip(f"requires gfx950; found {arch}")
+    current_device_arch_in(("gfx950",), subject="gfx950 numeric validation")
 
 
 def _require_tool(name: str) -> str:
@@ -116,7 +106,7 @@ def run_numeric(monkeypatch, a, b, output, route, M, N, K, cases=None):
     # Check dependencies before compiling or importing the numeric harness.
     _require_tool("llvm-objdump")
     if route == "hip":
-        _require_tool("hipcc")
+        _require_tool("amdclang++")
     from rocke.examples.gfx950.gemm import block_scaled_gemm_verify as verifier
     from rocke.instances.gfx950.block_scaled_gemm import BlockScaledGemmSpec
 
@@ -125,7 +115,7 @@ def run_numeric(monkeypatch, a, b, output, route, M, N, K, cases=None):
         ("neutral", "a-only", "b-only", "mixed", "positive")
         + tuple(f"group-{i}" for i in range(K // 32))
     )
-    key = "compile_kernel" if route == "comgr" else "compile_kernel_via_hipcc"
+    key = "compile_kernel" if route == "comgr" else "compile_kernel_via_hip"
     original = getattr(verifier, key)
 
     def compile_checked(kernel, **kwargs):

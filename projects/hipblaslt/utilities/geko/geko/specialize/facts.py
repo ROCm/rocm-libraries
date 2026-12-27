@@ -31,7 +31,8 @@ GRADIENT_ACTIVATIONS = {"dgelu", "drelu", "bgrada", "bgradb"}
 BIAS_HAS_M = {1, 3}  # UseBias / UseScaleAlphaVec: 1 = M, 2 = N, 3 = both
 STOCK_FORWARD_DOMAIN = {"Gradient": False, "UseE": False, "OutputAmaxD": False, "UseScaleAB": "",
                         "UseScaleCD": False, "Sparse": 0, "UseGateResidual": False,
-                        "GroupedGemm": False, "FusedGemmA2A": False, "MXBlockA": 0, "MXBlockB": 0,
+                        "GroupedGemm": False, "FusedA2A": "Disabled", "FusedGemmA2A": False,
+                        "OutputPeerD": False, "MXBlockA": 0, "MXBlockB": 0,
                         "SwizzleTensorA": False, "SwizzleTensorB": False}
 GENERATION_FIELDS = ("a_type", "b_type", "c_type", "d_type", "compute_type", "M", "N", "K",
                      "batch_count", "transA", "transB", "lda", "ldb", "ldc", "ldd",
@@ -90,6 +91,8 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
             name = "gradient" if field == "gradient" else "aux"
             raise Refused("extra-output", f"{name} output ({field}: {identity[field]}) is outside the domain "
                           "(aux/gradient/amax/scaled-output specialization is refused)")
+    if identity.typed("device_scalar_alpha") is True:
+        raise Refused("device-scalar-alpha", "alpha is a device scalar, which is outside the domain")
     for field in ("scaleA", "scaleB", "scaleC", "scaleD"):
         value = identity.typed(field)
         if value is not UNKNOWN and value not in (0, False):

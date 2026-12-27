@@ -36,6 +36,7 @@
 
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,9 @@ import pytest
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 from test_portable_ir import _env, _online_lib, _replay_cli, _run  # noqa: E402
+from rocke.portable_ir.drivers.roll_hsaco_parity import alpha_norm
+from rocke.tests.arch_marks import COVERED_ARCHES  # noqa: E402
+from rocke.tests.subprocess_launcher import rocke_python_command  # noqa: E402
 
 _DRIVER = "rocke.portable_ir.drivers.roll_hsaco_parity"
 _PLATFORM = _HERE.parents[1]
@@ -57,7 +61,17 @@ _PLATFORM = _HERE.parents[1]
 # roller that merely replays its samples fails on them.
 _GEMM_SAMPLES = (32, 64)
 _GEMM_HOLDOUTS = (128, 256)
-_ARCH = "gfx950"
+ARCHS = COVERED_ARCHES
+
+
+@pytest.fixture
+def roll_arch(arch, monkeypatch):
+    """Point the roll drivers at `arch`, in child processes and in this one."""
+    monkeypatch.setenv("ROCKE_ROLL_ARCH", arch)
+    from rocke.portable_ir.drivers import roll_hsaco_parity
+
+    monkeypatch.setattr(roll_hsaco_parity, "ARCH", arch)
+    return arch
 
 
 def _source_matched_lib():
@@ -76,7 +90,7 @@ def _have_comgr():
 def _run_driver(*extra):
     lib = _source_matched_lib()
     return subprocess.run(
-        [sys.executable, "-u", "-m", _DRIVER, *extra],
+        rocke_python_command("-m", _DRIVER, *extra, interpreter_flags=("-u",)),
         cwd=str(_PLATFORM),
         env={**_env(), "ROCKE_ONLINE_LIB": lib, "ROCKE_CPP_QUIET_FALLBACK": "1"},
         capture_output=True,
@@ -85,7 +99,8 @@ def _run_driver(*extra):
 
 
 @pytest.mark.integration
-def test_roll_sha_parity():
+@pytest.mark.parametrize("arch", ARCHS)
+def test_roll_sha_parity(arch, roll_arch):
     """Rolled .ll digest == Python .ll digest, sampled and held-out.
 
     The primary rolled-path gate: four families, seven axes, 22 points. Stops at
@@ -102,7 +117,8 @@ def test_roll_sha_parity():
 
 
 @pytest.mark.integration
-def test_roll_hsaco_parity():
+@pytest.mark.parametrize("arch", ARCHS)
+def test_roll_hsaco_parity(arch, roll_arch):
     """The rolled recipe compiles to a byte-identical HSACO.
 
     The digest lane above compares IR text; this compares the object code the
@@ -116,7 +132,8 @@ def test_roll_hsaco_parity():
     assert r.returncode == 0, r.stdout[-8000:] + r.stderr[-4000:]
 
 
-def test_standalone_cli_replays_rolled_recipe(tmp_path):
+@pytest.mark.parametrize("arch", ARCHS)
+def test_standalone_cli_replays_rolled_recipe(tmp_path, arch, roll_arch):
     """A binary with no Python in it replays the PARAMETRIC recipe to Python's .ll.
 
     test_portable_ir.py runs a concrete recipe through this CLI. A parametric one
@@ -144,7 +161,7 @@ if not r.ok:
 open(out + "/gemm.recipe.cbor", "wb").write(recipe_bundle.cbor_encode(r.recipe))
 shas = {{}}
 for v in {list(_GEMM_SAMPLES + _GEMM_HOLDOUTS)}:
-    ll = lower_kernel_to_llvm(_gemm(tile_n=v), llvm_flavor=flavor, arch="{_ARCH}")
+    ll = lower_kernel_to_llvm(_gemm(tile_n=v), llvm_flavor=flavor, arch="{arch}")
     open(out + "/py_%d.ll" % v, "w").write(ll)
     shas[v] = __import__("hashlib").sha256(ll.encode()).hexdigest()
 json.dump(shas, open(out + "/shas.json", "w"))
@@ -166,7 +183,7 @@ json.dump(shas, open(out + "/shas.json", "w"))
                 "--int",
                 f"tile_n={v}",
                 "--arch",
-                _ARCH,
+                arch,
                 "--flavor",
                 flavor,
             ],
@@ -183,6 +200,104 @@ json.dump(shas, open(out + "/shas.json", "w"))
             f"tile_n={v} ({held}): standalone replay of the rolled recipe "
             f"diverged from the Python lowerer"
         )
+
+
+# The fan below is rolled on its lane count L from these samples and replayed at
+# the held-out counts too, so the recipe must generalise rather than replay.
+_FAN_SAMPLES = (2, 3)
+_FAN_HOLDOUTS = (5, 8)
+
+
+@pytest.fixture(scope="module")
+def fan_recipe(tmp_path_factory):
+    """Roll the 2-D-named loop-carry fan once and lower it for every arch.
+
+    The recipe does not depend on the arch (only lowering does), so one child
+    process authors it and writes Python's .ll for each arch in ARCHS; the
+    per-arch tests then only run the replay CLI. Returns (directory, flavor).
+    """
+    out_dir = tmp_path_factory.mktemp("fan")
+    flavor = os.environ.get("ROCKE_LLVM_FLAVOR", "llvm20")
+    author = f"""
+import sys
+from rocke.core.ir import I32, IRBuilder, PtrType
+from rocke.core.lower_llvm import lower_kernel_to_llvm
+from rocke.portable_ir.src import recipe_bundle
+from rocke.portable_ir.src.roll import roll
+
+def build_fan(lanes):
+    builder = IRBuilder(f"fan2d_{{lanes}}")
+    out_ptr = builder.param("C", PtrType(I32, "global"), writeonly=True, align=16)
+    trip_count = builder.param("n", I32)
+    tid = builder.thread_id_x()
+    zero = builder.const_i32(0)
+    carried = [(f"acc_m{{lane}}_n0", zero) for lane in range(lanes)]
+    loop = builder.scf_for_iter(zero, trip_count, builder.const_i32(1), carried, iv_name="k")
+    with loop as (k, accs):
+        builder.scf_yield(
+            *[builder.add(accs[lane], builder.mul(k, builder.const_i32(lane))) for lane in range(lanes)]
+        )
+    builder.global_store(out_ptr, tid, loop.results[0], align=4)
+    builder.ret()
+    return builder.kernel
+
+out, flavor = sys.argv[1], sys.argv[2]
+rolled = roll(
+    build_fan, axis="L", sample_points={list(_FAN_SAMPLES)}, holdout_points={list(_FAN_HOLDOUTS)}
+)
+if not rolled.ok:
+    raise SystemExit("roll failed: " + str(rolled.reason))
+open(out + "/fan.recipe.cbor", "wb").write(recipe_bundle.cbor_encode(rolled.recipe))
+for arch in {list(ARCHS)}:
+    for lanes in {list(_FAN_SAMPLES + _FAN_HOLDOUTS)}:
+        ll = lower_kernel_to_llvm(build_fan(lanes), llvm_flavor=flavor, arch=arch)
+        open(out + "/py_%s_%d.ll" % (arch, lanes), "w").write(ll)
+"""
+    authored = _run([sys.executable, "-c", author, str(out_dir), flavor])
+    assert authored.returncode == 0, authored.stdout[-4000:] + authored.stderr[-4000:]
+    return out_dir, flavor
+
+
+@pytest.mark.parametrize("arch", ARCHS)
+def test_standalone_cli_replays_a_fan_with_synthetic_lane_names(fan_recipe, arch):
+    """The C VM replays a loop-carry fan whose names the roller had to invent.
+
+    The roller carries Python's iter-arg names through only when lane `i` is
+    named `<prefix><i>`. A 2-D style name such as `acc_m<i>_n0` is not, so the
+    roller names the fan's iter-args itself. Those names reach the C builder as
+    loop-carried value names, where a name ending in `_` and digits is refused,
+    so the replay must succeed at sampled and held-out lane counts and match
+    Python's .ll once value names are renumbered (the names differ by design;
+    the code must not).
+    """
+    cli = _replay_cli()
+    recipe_dir, flavor = fan_recipe
+    for lanes in _FAN_SAMPLES + _FAN_HOLDOUTS:
+        got = subprocess.run(
+            [
+                cli,
+                "--recipe",
+                str(recipe_dir / "fan.recipe.cbor"),
+                "--cbor",
+                "--int",
+                f"L={lanes}",
+                "--arch",
+                arch,
+                "--flavor",
+                flavor,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert got.returncode == 0, f"L={lanes}: {got.stderr[-2000:]}"
+        assert re.search(r"%__fa\d+_l\d+\b", got.stdout), (
+            f"L={lanes}: the replay carries none of the roller's own fan names, so "
+            "this fan no longer exercises them"
+        )
+        want = (recipe_dir / f"py_{arch}_{lanes}.ll").read_text()
+        same_code = alpha_norm(got.stdout) == alpha_norm(want)
+        assert same_code, f"L={lanes}: the replay differs from Python beyond names"
 
 
 # --------------------------------------------------------------------------
@@ -231,7 +346,8 @@ def _magic(D):
 """
 
 
-def test_roll_nd_cross_product():
+@pytest.mark.parametrize("arch", ARCHS)
+def test_roll_nd_cross_product(arch, roll_arch):
     """One recipe covers a family's whole non-reduction axis cross product.
 
     The lanes above roll ONE axis per recipe with the others pinned, so k axes
@@ -243,7 +359,7 @@ def test_roll_nd_cross_product():
     unlike the lanes above it cannot skip -- a regression here always shows up.
     """
     r = subprocess.run(
-        [sys.executable, "-u", "-m", _ND_DRIVER, "--ll"],
+        rocke_python_command("-m", _ND_DRIVER, "--ll", interpreter_flags=("-u",)),
         cwd=str(_PLATFORM),
         env=_env(),
         capture_output=True,
@@ -258,7 +374,8 @@ def test_roll_nd_cross_product():
     assert "NOW ROLLS" not in r.stdout, r.stdout[-4000:]
 
 
-def test_standalone_cli_replays_multi_axis_recipe(tmp_path):
+@pytest.mark.parametrize("arch", ARCHS)
+def test_standalone_cli_replays_multi_axis_recipe(tmp_path, arch, roll_arch):
     """A binary with no Python replays a TWO-AXIS recipe to Python's exact .ll.
 
     This is the claim that matters for the C stack: multi-axis rolling needed no
@@ -283,7 +400,7 @@ if not r.ok:
 open(out + "/conv.recipe.cbor", "wb").write(recipe_bundle.cbor_encode(r.recipe))
 shas = {{}}
 for pt in {points}:
-    ll = lower_kernel_to_llvm(_conv(**pt), llvm_flavor=flavor, arch="{_ARCH}")
+    ll = lower_kernel_to_llvm(_conv(**pt), llvm_flavor=flavor, arch="{arch}")
     shas[json.dumps(pt, sort_keys=True)] = __import__("hashlib").sha256(
         ll.encode()).hexdigest()
 json.dump(shas, open(out + "/shas.json", "w"))
@@ -303,7 +420,7 @@ json.dump(shas, open(out + "/shas.json", "w"))
             str(recipe),
             "--cbor",
             "--arch",
-            _ARCH,
+            arch,
             "--flavor",
             flavor,
         ]
@@ -321,7 +438,8 @@ json.dump(shas, open(out + "/shas.json", "w"))
         )
 
 
-def test_standalone_cli_regenerates_magic_division_constants(tmp_path):
+@pytest.mark.parametrize("arch", ARCHS)
+def test_standalone_cli_regenerates_magic_division_constants(tmp_path, arch, roll_arch):
     """The C VM regenerates magic-division constants it never recorded.
 
     A build-time divisor `D` is the axis that no curve fits: the kernel
@@ -352,7 +470,7 @@ for fn in ("magic_multiplier", "magic_shift"):
 open(out + "/magic.recipe.cbor", "wb").write(recipe_bundle.cbor_encode(r.recipe))
 shas = {{}}
 for c in {points}:
-    ll = lower_kernel_to_llvm(_magic(D=c), llvm_flavor=flavor, arch="{_ARCH}")
+    ll = lower_kernel_to_llvm(_magic(D=c), llvm_flavor=flavor, arch="{arch}")
     shas[str(c)] = __import__("hashlib").sha256(ll.encode()).hexdigest()
 json.dump(shas, open(out + "/shas.json", "w"))
 """
@@ -373,7 +491,7 @@ json.dump(shas, open(out + "/shas.json", "w"))
                 str(recipe),
                 "--cbor",
                 "--arch",
-                _ARCH,
+                arch,
                 "--flavor",
                 flavor,
                 "--int",
@@ -395,7 +513,8 @@ json.dump(shas, open(out + "/shas.json", "w"))
     assert len(seen) == len(points), "expected a distinct .ll per D value"
 
 
-def test_regimes_do_not_oversplit_a_uniform_real_axis():
+@pytest.mark.parametrize("arch", ARCHS)
+def test_regimes_do_not_oversplit_a_uniform_real_axis(arch, roll_arch):
     """Specializing must stay a last resort, not a default.
 
     `roll_regimes` splits an axis wherever a recipe stops verifying, which is the
@@ -414,7 +533,8 @@ def test_regimes_do_not_oversplit_a_uniform_real_axis():
     assert r.regimes[0].sampled == vals[:2]
 
 
-def test_axis_domains_come_from_the_kernels_own_validation():
+@pytest.mark.parametrize("arch", ARCHS)
+def test_axis_domains_come_from_the_kernels_own_validation(arch):
     """What an axis is worth is a property of the kernel, not of a driver table.
 
     Rolling an axis saves one concrete recipe per value the axis legally takes, so
@@ -422,7 +542,11 @@ def test_axis_domains_come_from_the_kernels_own_validation():
     order of magnitude, not an exact set) because the point is the ranking: the
     axes already rolled have large domains, while `block_n` is capped by having to
     divide `seqlen_kv` and `head_size` accepts two values in total."""
-    from kernels.gfx950.attention_dense import AttentionDenseSpec
+    import importlib
+
+    AttentionDenseSpec = importlib.import_module(
+        f"kernels.{arch}.attention_dense"
+    ).AttentionDenseSpec
 
     from rocke.portable_ir.src.roll_regimes import legal_values
 

@@ -208,7 +208,7 @@ void setSingleEnginePluginPath(const std::string& pluginPath)
 TEST_F(IntegrationPluginLoading, EmptyPluginPath)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory pluginDir("empty_plugins");
-    auto pluginPath = pluginDir.path().string();
+    const auto pluginPath = pluginDir.path().string();
     const std::array<const char*, 1> paths = {pluginPath.c_str()};
     ASSERT_EQ(
         hipdnnSetEnginePluginPaths_ext(paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
@@ -259,16 +259,16 @@ TEST_F(IntegrationPluginLoading, IncorrectEngineID)
     std::array<char, HIPDNN_ERROR_STRING_MAX_LENGTH> buffer;
     hipdnnGetLastErrorString(buffer.data(), buffer.size());
 
-    ASSERT_EQ(
-        std::string{buffer.data()},
-        "EngineDescriptor::finalize() failed: Engine id is not in a valid range of engine IDs");
+    ASSERT_EQ(std::string{buffer.data()},
+              "EngineDescriptor::finalize() failed: Engine id is not applicable to this graph (no "
+              "engine plugin offered it; see the log for plugin warnings)");
 }
 
 // Two plugins declare the same engine id. The first to load keeps it; the second still loads,
 // minus that engine, and the drop is reported as an error.
 TEST_F(IntegrationPluginLoading, DuplicateEngineIds)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedBackendLogCapture logCapture(
@@ -743,7 +743,7 @@ TEST_F(IntegrationPluginLoading, PluginSuppliedEngineNameNotMatchingIdDropsTheEn
 {
     // The recorder is constructed first so it captures the log level in force before this test
     // touched it. The scope guard nests inside it, so the two restorations unwind in order.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedBackendLogCapture logCapture(

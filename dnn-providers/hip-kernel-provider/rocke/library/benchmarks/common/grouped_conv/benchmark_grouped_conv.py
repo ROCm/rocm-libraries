@@ -35,6 +35,11 @@ kernels' knob rules); --algorithm, --instance and --sample narrow that further.
 The instances run in the dispatcher's priority order, so the table also shows
 where its default pick (marked '*') ranks.
 
+Every reported time is measured the way hipDNN's ``dnn-benchmark`` times a
+call (``--timing staged``, the default: one stalled event pair per launch, the
+median; see :mod:`benchmarks.common.batched_timing`), so the numbers compare
+with hipDNN and MIOpen. ``--timing block`` restores the back-to-back average.
+
 The instances record the LLVM flavor they are lowered for (``llvm22``); run
 with ``ROCKE_LLVM_FLAVOR`` set to it.
 
@@ -64,11 +69,16 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 # Suppress the "fell back to Python lowerer" warning — expected in environments
 # where the C++ engine extension is not built.
 os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
 
+from benchmarks.common.batched_timing import add_timing_arg  # noqa: E402
 from benchmarks.common.early_stop import EarlyStop, add_early_stop_arg  # noqa: E402
 
 _DTYPES = ("fp16", "bf16")
@@ -447,10 +457,19 @@ class _Selection:
 
 
 def _select(args, problem, dtype: str, case_idx: int) -> _Selection:
-    from dispatch.grouped_convolution import dispatch_conv_grouped_all
+    from dispatch.grouped_convolution import (
+        ConvInstanceSpec,
+        dispatch_conv_grouped_all,
+    )
 
     req = _request_for(problem, dtype, args.arch, args.direction)
-    admitted = list(dispatch_conv_grouped_all(req))
+    # AOT instances only: the per-problem Winograd plans (opt-in) have no
+    # cached binary to time here.
+    admitted = [
+        r
+        for r in dispatch_conv_grouped_all(req)
+        if isinstance(r.spec, ConvInstanceSpec)
+    ]
     keep = _filters(args)
     results = [r for r in admitted if keep(r.spec)]
     if args.sample is not None and results:
@@ -617,116 +636,138 @@ class _Measured:
     passed: bool | None
 
 
-def _verify(rt, run, out_dev, out_t, ref_out, name: str, dump_fail, u8):
+def _verify(
+    rt, run, out_dev, out_shape, dtype: str, ref_out, name: str, dump_fail
+) -> tuple[bool, bool]:
     """Launch once and compare with the reference: ``(stop, passed)``.
 
     Peak-normalised relative error, ``max|out - ref| / max(max|ref|, 1)``.
     With ``dump_fail`` the first failing kernel's output, reference and
     difference are written there and the run stops.
     """
-    import torch
-
+    import numpy as np
+    from rocke.numeric import storage
+    from rocke.numeric.compare import peak_relative_error
     from rocke.runtime import synchronize_and_release
+    from rocke.runtime.host_buffers import as_u8_buffer
 
-    rt.memset(out_dev, 0, out_t.nbytes)
+    stored = np.empty(out_shape, dtype=storage.host_dtype(dtype))
+    rt.memset(out_dev, 0, stored.nbytes)
     run()
     synchronize_and_release(0)
-    out_cpu = torch.empty_like(out_t)
-    rt.memcpy_d2h(u8(out_cpu), out_dev, out_t.nbytes)
-    out_f32 = out_cpu.float().cuda()
-    diff = out_f32 - ref_out
-    rel_err = float(diff.abs().max() / ref_out.abs().max().clamp(min=1.0))
+    rt.memcpy_d2h(as_u8_buffer(stored), out_dev, stored.nbytes)
+    out_f32 = storage.decode(stored, dtype)
+    rel_err = peak_relative_error(out_f32, ref_out, floor=1.0)
     passed = rel_err < 5e-2
     if passed:
         return False, True
     print(f"  verify {name}: FAIL(rel_err={rel_err:.2e})", flush=True)
     if not dump_fail:
         return False, False
-    import numpy as np
-
     from benchmarks.common.reproduce_kernel import artifact_stem
 
+    diff = out_f32 - ref_out
     dump_dir = Path(dump_fail)
     dump_dir.mkdir(parents=True, exist_ok=True)
     stem = artifact_stem(name)
-    for what, t in (("out", out_f32), ("ref", ref_out), ("diff", diff)):
-        np.savetxt(dump_dir / f"{stem}_{what}.txt", t.cpu().numpy().ravel(), fmt="%.6f")
-    flat = int(diff.abs().argmax())
+    for what, values in (("out", out_f32), ("ref", ref_out), ("diff", diff)):
+        np.savetxt(dump_dir / f"{stem}_{what}.txt", values.ravel(), fmt="%.6f")
+    flat = int(np.abs(diff).argmax())
     print(
         f"  [dump] saved to {dump_dir}/  max_diff at {np.unravel_index(flat, diff.shape)}: "
-        f"out={float(out_f32.flatten()[flat]):.6f} ref={float(ref_out.flatten()[flat]):.6f}",
+        f"out={float(out_f32.flat[flat]):.6f} ref={float(ref_out.flat[flat]):.6f}",
         flush=True,
     )
     return True, False
 
 
+def _reference_output(
+    problem, direction: str, dtype: str, operand, weights
+) -> np.ndarray:
+    """The output the kernel should store for the stored ``operand`` (x for
+    fwd, dy for dgrad) and ``weights``: the float64 convolution of their
+    values, rounded to ``dtype`` and returned as float32."""
+    from builders.common.conv_reference import (
+        conv_dgrad_reference,
+        conv_fwd_reference,
+    )
+    from rocke.numeric import storage
+
+    values = storage.decode(operand, dtype), storage.decode(weights, dtype)
+    if direction == "fwd":
+        exact = conv_fwd_reference(*values, problem)
+    else:
+        exact = conv_dgrad_reference(*values, problem)
+    return storage.round_to(exact, dtype)
+
+
 def _run_case(args, cache, problem, dtype: str, sel) -> int:
-    import ctypes
+    import struct
 
     import numpy as np
-    import torch
-
     from dispatch.grouped_convolution import launch_plan_for
+    from rocke.numeric import storage
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import HipError, Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-
-    def _u8(t):
-        return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
 
     p = problem
     direction = sel.request.direction
-    torch_dt = {"fp16": torch.float16, "bf16": torch.bfloat16}[dtype]
-    torch.manual_seed(42)
+    rng = np.random.default_rng(42)
 
     def _make(*shape):
         if args.debug_init is not None:
-            return torch.full(shape, args.debug_init, dtype=torch_dt)
-        return torch.empty(*shape).uniform_(-1.0, 1.0).to(torch_dt)
+            return storage.encode(np.full(shape, args.debug_init), dtype)
+        return storage.encode(rng.uniform(-1.0, 1.0, shape), dtype)
 
     x_shape = (p.N, p.Hi, p.Wi, p.C)
     y_shape = (p.N, p.Ho, p.Wo, p.K)
-    W_t = _make(p.K, p.Y, p.X, p.C // p.groups)
+    weights = _make(p.K, p.Y, p.X, p.C // p.groups)
     if direction == "fwd":
         in_name, out_name = "x", "y"
-        In_t, Out_t = _make(*x_shape), torch.empty(*y_shape, dtype=torch_dt)
+        operand, out_shape = _make(*x_shape), y_shape
     else:
         in_name, out_name = "dy", "dx"
-        In_t, Out_t = _make(*y_shape), torch.empty(*x_shape, dtype=torch_dt)
+        operand, out_shape = _make(*y_shape), x_shape
+    out_nbytes = int(np.prod(out_shape)) * storage.host_dtype(dtype).itemsize
     flop = float(p.flops)
-    bytes_xfer = float(In_t.nbytes + W_t.nbytes + Out_t.nbytes)
+    bytes_xfer = float(operand.nbytes + weights.nbytes + out_nbytes)
 
     ref_out = None
     if args.verify or args.dump_fail:
-        from builders.common.conv_reference import conv_reference, dgrad_reference
-
-        if direction == "fwd":
-            ref_out = conv_reference(In_t.cuda(), W_t.cuda(), p, out_dtype=torch_dt)
-        else:
-            # Rounded to the output dtype, as conv_reference's out_dtype does.
-            ref_out = dgrad_reference(In_t, W_t, p).to(torch_dt).float()
+        ref_out = _reference_output(p, direction, dtype, operand, weights)
 
     plans = {r.spec.name: launch_plan_for(r.request, r.spec) for r in sel.results}
     rt = Runtime()
-    sizes = {in_name: In_t.nbytes, "w": W_t.nbytes, out_name: Out_t.nbytes}
+    sizes = {in_name: operand.nbytes, "w": weights.nbytes, out_name: out_nbytes}
     # Scratch is sized for the largest plan and shared, as benchmark_direct_conv
     # does; it needs no initial contents.
     for plan in plans.values():
         for name, nbytes in plan.workspaces.items():
             sizes[name] = max(sizes.get(name, 0), nbytes)
     ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
-    rt.memcpy_h2d(ptrs[in_name], _u8(In_t), In_t.nbytes)
-    rt.memcpy_h2d(ptrs["w"], _u8(W_t), W_t.nbytes)
+    rt.memcpy_h2d(ptrs[in_name], as_u8_buffer(operand), operand.nbytes)
+    rt.memcpy_h2d(ptrs["w"], as_u8_buffer(weights), weights.nbytes)
 
     stop = EarlyStop.for_case(args, p, dtype, direction)
     measured: list[_Measured] = []
-    n_missing = n_failed = 0
+    n_missing = n_failed = n_skipped = 0
     n = len(sel.results)
     rc = 0
     try:
         for idx, result in enumerate(sel.results, 1):
             spec = result.spec
             plan = plans[spec.name]
+            # Scoped to this instance alone (unlike `sizes`, which is shared-scratch-wide
+            # across every admitted instance): the struct.error guard below must judge the
+            # instance that actually raised, not the largest instance anywhere in the sweep.
+            inst_sizes = {
+                in_name: operand.nbytes,
+                "w": weights.nbytes,
+                out_name: out_nbytes,
+            }
+            inst_sizes.update(plan.workspaces)
             entries = [cache.get(step.identity) for step in plan.steps]
             if any(e is None for e in entries):
                 n_missing += 1
@@ -747,65 +788,100 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
                 table = np.array(plan.sub_gemm_table, dtype=np.int32)
                 ptrs["sub_gemms"] = rt.alloc(table.nbytes)
                 rt.memcpy_h2d(ptrs["sub_gemms"], table.ctypes.data, table.nbytes)
+            # Launchers are built fresh per instance (a kernel cache spans
+            # many distinct hsacos, not worth keeping resident across the
+            # whole sweep), so each one's HIP module must be explicitly
+            # unloaded once we're done with it -- Python dropping the
+            # KernelLauncher does not imply hipModuleUnload, and leaving
+            # thousands of sweep-lifetime instances' modules loaded
+            # exhausts device memory well before the sweep ends.
+            launchers: list[KernelLauncher] = []
             try:
-                # Each step bound once: a timed loop that packs per launch
-                # times the host, not a short kernel.
-                bound = [
-                    KernelLauncher(
-                        hsaco=hsaco,
-                        kernel_name=meta["kernel_name"],
-                        signature=list(step.signature),
-                    ).bind(
-                        plan.values(step, ptrs, sizes),
-                        config=LaunchConfig(grid=step.grid, block=step.block, stream=0),
+                try:
+                    for step, (hsaco, meta) in zip(plan.steps, entries):
+                        launchers.append(
+                            KernelLauncher(
+                                hsaco=hsaco,
+                                kernel_name=meta["kernel_name"],
+                                signature=list(step.signature),
+                            )
+                        )
+                    # Each step bound once: a timed loop that packs per
+                    # launch times the host, not a short kernel.
+                    bound = [
+                        launcher.bind(
+                            plan.values(step, ptrs, sizes),
+                            config=LaunchConfig(
+                                grid=step.grid, block=step.block, stream=0
+                            ),
+                        )
+                        for launcher, step in zip(launchers, plan.steps)
+                    ]
+                except struct.error as e:
+                    # A genuine over-2 GiB tensor is the only kernarg a struct.error
+                    # should come from; anything else is a real packing bug and must
+                    # not be swallowed as a silent skip. Judge this instance's own
+                    # kernarg sizes, not the shared-scratch sizing across the whole sweep.
+                    if max(inst_sizes.values()) <= 2**31 - 1:
+                        raise
+                    print(f"  [skip] {spec.name}: tensor over 2 GiB ({e})", flush=True)
+                    n_skipped += 1
+                    continue
+                except (HipError, KeyError) as e:
+                    print(f"  [skip] {spec.name}: {e}", flush=True)
+                    n_skipped += 1
+                    continue
+
+                def run(bound=bound):
+                    for launch in bound:
+                        launch()
+
+                passed = None
+                if ref_out is not None:
+                    stopped, passed = _verify(
+                        rt,
+                        run,
+                        ptrs[out_name],
+                        out_shape,
+                        dtype,
+                        ref_out,
+                        spec.name,
+                        args.dump_fail,
                     )
-                    for step, (hsaco, meta) in zip(plan.steps, entries)
-                ]
-            except (HipError, KeyError) as e:
-                print(f"  [skip] {spec.name}: {e}", flush=True)
-                continue
-
-            def run(bound=bound):
-                for launch in bound:
-                    launch()
-
-            passed = None
-            if ref_out is not None:
-                stopped, passed = _verify(
-                    rt,
-                    run,
-                    ptrs[out_name],
-                    Out_t,
-                    ref_out,
-                    spec.name,
-                    args.dump_fail,
-                    _u8,
+                    if stopped:
+                        return 1
+                    if not passed:
+                        n_failed += 1
+                        rc = 1
+                try:
+                    ms = stop.measure(
+                        run,
+                        warmup=args.warmup,
+                        iters=args.iters,
+                        stream=0,
+                        passed=passed,
+                    )
+                except (HipError, RuntimeError) as e:
+                    print(f"  [skip] {spec.name}: {e}", flush=True)
+                    n_skipped += 1
+                    continue
+                if ms is None:
+                    stop.report(spec.name)
+                    continue
+                m = _Measured(
+                    spec.name, flop / ms * 1e-9, bytes_xfer / ms * 1e-6, ms, passed
                 )
-                if stopped:
-                    return 1
-                if not passed:
-                    n_failed += 1
-                    rc = 1
-            try:
-                ms = stop.measure(
-                    run, warmup=args.warmup, iters=args.iters, stream=0, passed=passed
+                measured.append(m)
+                mark = "*" if spec.name == sel.default_pick else " "
+                print(
+                    f"  [{idx:>{len(str(n))}}/{n}]{mark}{m.tflops:7.1f} TFLOPS  "
+                    f"{ms:8.3f} ms  {spec.name}",
+                    flush=True,
                 )
-            except (HipError, RuntimeError) as e:
-                print(f"  [skip] {spec.name}: {e}", flush=True)
-                continue
-            if ms is None:
-                stop.report(spec.name)
-                continue
-            m = _Measured(
-                spec.name, flop / ms * 1e-9, bytes_xfer / ms * 1e-6, ms, passed
-            )
-            measured.append(m)
-            mark = "*" if spec.name == sel.default_pick else " "
-            print(
-                f"  [{idx:>{len(str(n))}}/{n}]{mark}{m.tflops:7.1f} TFLOPS  "
-                f"{ms:8.3f} ms  {spec.name}",
-                flush=True,
-            )
+            finally:
+                synchronize_and_release(0)
+                for launcher in launchers:
+                    launcher.unload()
     finally:
         synchronize_and_release(0)
         for ptr in ptrs.values():
@@ -817,6 +893,12 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
             f"(build them with --compile-all, or run without --run-from-cache)",
             flush=True,
         )
+    if n_skipped:
+        print(f"  {n_skipped} instance(s) skipped (see [skip] lines above)", flush=True)
+        if args.verify:
+            # A skip is neither a pass nor a fail: --verify must not report rc=0
+            # for a run that never actually verified every admitted instance.
+            rc = 1
     if ref_out is not None:
         print(f"  verify: {n_failed} of the launched instances failed", flush=True)
     if not measured:
@@ -984,13 +1066,14 @@ def _parser() -> argparse.ArgumentParser:
         "--iters", type=int, default=10, help="timed iterations (default: 10)"
     )
     add_early_stop_arg(parser)
+    add_timing_arg(parser)
     parser.add_argument(
         "--top", type=int, default=10, help="print the top-N instances (default: 10)"
     )
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="check every instance against the torch reference before timing it; "
+        help="check every instance against the float64 reference before timing it; "
         "a failing instance never ranks",
     )
     parser.add_argument(

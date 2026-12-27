@@ -78,17 +78,6 @@ hipsparseStatus_t hipsparseSpGEAM_destroyDescr(hipsparseSpGEAMDescr_t descr)
 
 namespace hipsparse
 {
-    static rocsparse_spgeam_alg hipSpGEAMAlgToHCCSpGEAMAlg(hipsparseSpGEAMAlg_t alg)
-    {
-        switch(alg)
-        {
-        case HIPSPARSE_SPGEAM_ALG1:
-            return rocsparse_spgeam_alg_default;
-        default:
-            throw "Non existent hipsparseSpGEAMAlg_t";
-        }
-    }
-
     static hipsparseStatus_t setSpGEAMInputs(hipsparseHandle_t      handle,
                                              hipsparseSpGEAMDescr_t descr,
                                              hipsparseOperation_t   opA,
@@ -99,10 +88,14 @@ namespace hipsparse
                                              const void*            beta)
     {
         rocsparse_handle     rocHandle = (rocsparse_handle)handle;
-        rocsparse_spgeam_alg rocAlg    = hipsparse::hipSpGEAMAlgToHCCSpGEAMAlg(alg);
-        rocsparse_operation  rocOpA    = hipsparse::hipOperationToHCCOperation(opA);
-        rocsparse_operation  rocOpB    = hipsparse::hipOperationToHCCOperation(opB);
-        rocsparse_datatype   rocType   = hipsparse::hipDataTypeToHCCDataType(computeType);
+        rocsparse_spgeam_alg rocAlg;
+        rocsparse_operation  rocOpA;
+        rocsparse_operation  rocOpB;
+        rocsparse_datatype   rocType;
+        RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEAMAlgToHCCSpGEAMAlg(alg, &rocAlg));
+        RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opA, &rocOpA));
+        RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opB, &rocOpB));
+        RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipDataTypeToHCCDataType(computeType, &rocType));
 
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_spgeam_set_input(
             rocHandle, descr->descr, rocsparse_spgeam_input_alg, &rocAlg, sizeof(rocAlg), nullptr));
@@ -203,12 +196,13 @@ namespace hipsparse
     }
 
     // Read a host/device scalar (per the handle pointer mode) and test whether it is zero.
-    static bool spgeamScalarIsZero(rocsparse_handle   rocHandle,
-                                   const void*        scalar,
-                                   rocsparse_datatype dataType)
+    static hipsparseStatus_t spgeamScalarIsZero(rocsparse_handle   rocHandle,
+                                                const void*        scalar,
+                                                rocsparse_datatype dataType,
+                                                bool*              is_zero)
     {
-        rocsparse_pointer_mode pmode = rocsparse_pointer_mode_host;
-        rocsparse_get_pointer_mode(rocHandle, &pmode);
+        rocsparse_pointer_mode pmode;
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_get_pointer_mode(rocHandle, &pmode));
 
         size_t sz = 0;
         switch(dataType)
@@ -226,62 +220,73 @@ namespace hipsparse
             sz = 2 * sizeof(double);
             break;
         default:
-            return false;
+            return HIPSPARSE_STATUS_NOT_SUPPORTED;
         }
 
-        unsigned char buffer[2 * sizeof(double)];
-        const void*   host_scalar = scalar;
+        alignas(double) unsigned char buffer[2 * sizeof(double)];
+        const void*                   host_scalar = scalar;
         if(pmode == rocsparse_pointer_mode_device)
         {
-            if(hipMemcpy(buffer, scalar, sz, hipMemcpyDeviceToHost) != hipSuccess)
-            {
-                return false;
-            }
+            RETURN_IF_HIP_ERROR(hipMemcpy(buffer, scalar, sz, hipMemcpyDeviceToHost));
             host_scalar = buffer;
         }
 
         switch(dataType)
         {
         case rocsparse_datatype_f32_r:
-            return *reinterpret_cast<const float*>(host_scalar) == 0.0f;
+            *is_zero = *reinterpret_cast<const float*>(host_scalar) == 0.0f;
+            break;
         case rocsparse_datatype_f64_r:
-            return *reinterpret_cast<const double*>(host_scalar) == 0.0;
+            *is_zero = *reinterpret_cast<const double*>(host_scalar) == 0.0;
+            break;
         case rocsparse_datatype_f32_c:
         {
             const float* p = reinterpret_cast<const float*>(host_scalar);
-            return p[0] == 0.0f && p[1] == 0.0f;
+            *is_zero       = p[0] == 0.0f && p[1] == 0.0f;
+            break;
         }
         case rocsparse_datatype_f64_c:
         {
             const double* p = reinterpret_cast<const double*>(host_scalar);
-            return p[0] == 0.0 && p[1] == 0.0;
+            *is_zero        = p[0] == 0.0 && p[1] == 0.0;
+            break;
         }
         default:
-            return false;
+            return HIPSPARSE_STATUS_NOT_SUPPORTED;
         }
+
+        return HIPSPARSE_STATUS_SUCCESS;
     }
 
-    static spgeam_zero_mode spgeamZeroMode(rocsparse_handle   rocHandle,
-                                           const void*        alpha,
-                                           const void*        beta,
-                                           rocsparse_datatype dataType)
+    static hipsparseStatus_t spgeamZeroMode(rocsparse_handle   rocHandle,
+                                            const void*        alpha,
+                                            const void*        beta,
+                                            rocsparse_datatype dataType,
+                                            spgeam_zero_mode*  mode)
     {
-        const bool alpha_zero = spgeamScalarIsZero(rocHandle, alpha, dataType);
-        const bool beta_zero  = spgeamScalarIsZero(rocHandle, beta, dataType);
+        bool alpha_zero = false;
+        bool beta_zero  = false;
+        RETURN_IF_HIPSPARSE_ERROR(spgeamScalarIsZero(rocHandle, alpha, dataType, &alpha_zero));
+        RETURN_IF_HIPSPARSE_ERROR(spgeamScalarIsZero(rocHandle, beta, dataType, &beta_zero));
 
         if(alpha_zero && beta_zero)
         {
-            return spgeam_zero_mode::empty;
+            *mode = spgeam_zero_mode::empty;
         }
-        if(alpha_zero)
+        else if(alpha_zero)
         {
-            return spgeam_zero_mode::collapse_to_b;
+            *mode = spgeam_zero_mode::collapse_to_b;
         }
-        if(beta_zero)
+        else if(beta_zero)
         {
-            return spgeam_zero_mode::collapse_to_a;
+            *mode = spgeam_zero_mode::collapse_to_a;
         }
-        return spgeam_zero_mode::normal;
+        else
+        {
+            *mode = spgeam_zero_mode::normal;
+        }
+
+        return HIPSPARSE_STATUS_SUCCESS;
     }
 
     // Analysis (nnz) step for the degenerate zero-scalar cases: set C's nonzero count and copy the
@@ -441,7 +446,7 @@ namespace hipsparse
         // C.values = scalar * source.values, with the scalar's memory space taken from the handle
         // pointer mode and described on the dense vector descriptor itself.
         rocsparse_pointer_mode pmode = rocsparse_pointer_mode_host;
-        rocsparse_get_pointer_mode(rocHandle, &pmode);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_get_pointer_mode(rocHandle, &pmode));
 
         rocsparse_dnvec_descr scalar_descr;
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_dnvec_descr_create_scalar(
@@ -471,8 +476,55 @@ hipsparseStatus_t hipsparseSpGEAM_bufferSize(hipsparseHandle_t          handle,
                                              size_t*                    bufferSize)
 {
     // Match cusparse error handling
-    if(handle == nullptr || alpha == nullptr || beta == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || spgeamDescr == nullptr || bufferSize == nullptr)
+
+    if(handle == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    rocsparse_operation_ backend_opA{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opA, &backend_opA));
+
+    rocsparse_operation_ backend_opB{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opB, &backend_opB));
+
+    if(alpha == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(beta == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matA == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matB == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    rocsparse_datatype_ backend_data_type{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipDataTypeToHCCDataType(computeType, &backend_data_type));
+
+    rocsparse_spgeam_alg_ backend_alg{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEAMAlgToHCCSpGEAMAlg(alg, &backend_alg));
+
+    if(spgeamDescr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(bufferSize == nullptr)
     {
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
@@ -515,8 +567,49 @@ hipsparseStatus_t hipsparseSpGEAM_nnz(hipsparseHandle_t          handle,
                                       hipsparseSpGEAMDescr_t     spgeamDescr,
                                       void*                      externalBuffer)
 {
-    if(handle == nullptr || alpha == nullptr || beta == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || spgeamDescr == nullptr)
+
+    if(handle == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    rocsparse_operation_ backend_opA{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opA, &backend_opA));
+
+    rocsparse_operation_ backend_opB{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opB, &backend_opB));
+
+    if(alpha == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(beta == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matA == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matB == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+    rocsparse_datatype rocType;
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipDataTypeToHCCDataType(computeType, &rocType));
+
+    rocsparse_spgeam_alg_ backend_alg{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEAMAlgToHCCSpGEAMAlg(alg, &backend_alg));
+
+    if(spgeamDescr == nullptr)
     {
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
@@ -525,9 +618,9 @@ hipsparseStatus_t hipsparseSpGEAM_nnz(hipsparseHandle_t          handle,
 
     // Degenerate zero-scalar cases collapse to a scaled copy of a single operand (matching
     // cuSPARSE) and are handled without rocsparse_spgeam.
-    const rocsparse_datatype          rocType = hipsparse::hipDataTypeToHCCDataType(computeType);
-    const hipsparse::spgeam_zero_mode zeroMode
-        = hipsparse::spgeamZeroMode((rocsparse_handle)handle, alpha, beta, rocType);
+    hipsparse::spgeam_zero_mode zeroMode;
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::spgeamZeroMode((rocsparse_handle)handle, alpha, beta, rocType, &zeroMode));
     if(zeroMode != hipsparse::spgeam_zero_mode::normal)
     {
         return hipsparse::spgeamCollapseNnz((rocsparse_handle)handle,
@@ -569,8 +662,49 @@ hipsparseStatus_t hipsparseSpGEAM(hipsparseHandle_t          handle,
                                   hipsparseSpGEAMDescr_t     spgeamDescr,
                                   void*                      externalBuffer)
 {
-    if(handle == nullptr || alpha == nullptr || beta == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || spgeamDescr == nullptr)
+
+    if(handle == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    rocsparse_operation_ backend_opA{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opA, &backend_opA));
+
+    rocsparse_operation_ backend_opB{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipOperationToHCCOperation(opB, &backend_opB));
+
+    if(alpha == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(beta == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matA == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matB == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
+    if(matC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+    rocsparse_datatype rocType;
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipDataTypeToHCCDataType(computeType, &rocType));
+
+    rocsparse_spgeam_alg_ backend_alg{};
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEAMAlgToHCCSpGEAMAlg(alg, &backend_alg));
+
+    if(spgeamDescr == nullptr)
     {
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
@@ -579,9 +713,9 @@ hipsparseStatus_t hipsparseSpGEAM(hipsparseHandle_t          handle,
 
     // Degenerate zero-scalar cases collapse to a scaled copy of a single operand (matching
     // cuSPARSE) and are handled with rocsparse_spmat_scale instead of rocsparse_spgeam.
-    const rocsparse_datatype          rocType = hipsparse::hipDataTypeToHCCDataType(computeType);
-    const hipsparse::spgeam_zero_mode zeroMode
-        = hipsparse::spgeamZeroMode((rocsparse_handle)handle, alpha, beta, rocType);
+    hipsparse::spgeam_zero_mode zeroMode;
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::spgeamZeroMode((rocsparse_handle)handle, alpha, beta, rocType, &zeroMode));
     if(zeroMode != hipsparse::spgeam_zero_mode::normal)
     {
         return hipsparse::spgeamCollapseCompute((rocsparse_handle)handle,

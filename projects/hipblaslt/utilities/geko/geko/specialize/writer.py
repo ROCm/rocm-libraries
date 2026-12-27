@@ -61,8 +61,8 @@ MANIFEST_COLUMNS = [
 RAW_COLUMNS = ("pointer_mode", "a_type", "b_type", "c_type", "d_type", "compute_type", "bias_type")
 ABSENT = "unknown"  # calls.csv text of a field the record did not log
 ASSERT_KEYS = F.ASSERT_KEYS
-TCL_OPTIONS = ("--no-compress", "--disable-asm-comments", "--gfx1250v0")  # tcl_options.md (cmake build)
-TCL_CXX = "/opt/rocm/bin/amdclang++"  # tcl_options.md --cxx-compiler
+TCL_OPTIONS = ("--no-compress", "--disable-asm-comments")
+TCL_CXX = "/opt/rocm/bin/amdclang++"
 MAX_JOBS = 64  # CPU limit for one geko run
 MANDATORY_KEYS = ("AssertSizeEqual", "BespokeNarrowing")  # never dropped, refused if not honoured
 OUTPUT_FILES = ("calls.csv", "specialize_manifest.json", "refusals.json")
@@ -255,6 +255,7 @@ def _derived_assertions(sol):
 @dataclass
 class Bespoke:
     logic: Dict[str, Any]
+    digest: str  # content hash of the logic: names its file and gives its SolutionUID
     solution_name: str
     kernel_name: str
     applied: List[Dict[str, Any]]
@@ -267,6 +268,7 @@ def build_bespoke(build: BaselineBuild, recipe: Recipe, call: Dict[str, Any], ke
                   excluded: frozenset, scratch: Path) -> Bespoke:
     """The bespoke logic of one call on its fixed recipe."""
     from tensilelite.Common.ValidParameters import validParameters
+    from tensilelite.SolutionIdGen import encode_solution_uid
 
     stock, _ = build.stock(recipe.path)
     stock_sol = stock["Solutions"][recipe.in_file_index]
@@ -345,7 +347,10 @@ def build_bespoke(build: BaselineBuild, recipe: Recipe, call: Dict[str, Any], ke
     applied = [{"fact": k, "value": bpt[k]} for k in bpt if gpt.get(k) != bpt[k]]
     applied += [{"fact": k, "value": bs[k]} for k in bs if gs.get(k) != bs[k]]
     solution_name, kernel_name = names(bsol)
-    return Bespoke(bespoke, solution_name, kernel_name, applied, not_applied, bsol,
+    # Derived from the content, not drawn: unique per bespoke solution and the same in every rebuild.
+    digest = hashlib.sha256(json.dumps(bespoke, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    bs["SolutionUID"] = encode_solution_uid(int(digest, 16))
+    return Bespoke(bespoke, digest, solution_name, kernel_name, applied, not_applied, bsol,
                    _derived_problem_type(gsol)["ActivationType"])
 
 
@@ -510,12 +515,11 @@ def _merge_logic(build: BaselineBuild, bespoke: List[Path], out: Path) -> Path:
 
 
 def _build_library(arch: str, logic_dir: Path, out: Path, jobs: int) -> Dict[str, Any]:
-    """TensileCreateLibrary with the cmake build's options (tcl_options.md: --cxx-compiler,
-    --no-compress, --disable-asm-comments, --gfx1250v0; keep-build-tmp off), --architecture from
-    --arch. The build-local MatchTable.yaml TCL writes to its working directory is moved to
+    """Run TensileCreateLibrary on LOGIC_DIR into OUT, uncompressed and without assembly comments.
+    The build-local MatchTable.yaml TCL writes to its working directory is moved to
     OUT/library/MatchTable.yaml, next to the library/<arch> it indexes."""
     cxx = TCL_CXX if Path(TCL_CXX).exists() else (shutil.which("amdclang++") or TCL_CXX)
-    cmd = [sys.executable, "-m", "tensilelite.TensileCreateLibrary", f"--architecture={arch}",
+    cmd = [sys.executable, "-m", "tensilelite.create_library", f"--architecture={arch}",
            f"--cxx-compiler={cxx}", f"--jobs={jobs}", *TCL_OPTIONS, str(logic_dir), str(out), "HIP"]
     with open(out / "tcl.log", "w") as log:
         rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=out).returncode
@@ -802,8 +806,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
     logic_dir = work / "logic" / arch
     for unit in units:
         if unit.bespoke:
-            text = json.dumps(unit.bespoke.logic, sort_keys=True, default=str)
-            unit.logic_file = f"{arch}_bespoke__{hashlib.sha256(text.encode()).hexdigest()[:16]}.yaml"
+            unit.logic_file = f"{arch}_bespoke__{unit.bespoke.digest}.yaml"
             path = logic_dir / unit.logic_file
             if not path.exists():
                 write_logic(path, unit.bespoke.logic)

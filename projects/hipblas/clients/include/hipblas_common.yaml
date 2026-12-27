@@ -493,6 +493,8 @@ Arguments:
   - timing: int
   - iters: int
   - cold_iters: int
+  - flush_batch_count: c_uint64
+  - flush_memory_size: c_uint64
   - algo: c_uint
   - solution_index: c_int
   - flags: c_uint
@@ -508,7 +510,6 @@ Arguments:
   - initialization: hipblas_initialization
   - bad_arg_all: c_bool
   # - known_bug_platforms: c_char*64
-  # - c_noalias_d: c_bool
 
 
 # These named dictionary lists [ {dict1}, {dict2}, etc. ] supply subsets of
@@ -582,6 +583,8 @@ Defaults:
   timing: 0
   iters: 10
   cold_iters: 2
+  flush_batch_count: 1
+  flush_memory_size: 0
   algo: 0
   solution_index: 0
   flags: 0
@@ -598,4 +601,3 @@ Defaults:
   compute_type_gemm: 2
 #workspace_size: 0
 #  known_bug_platforms: ''
-#c_noalias_d: false

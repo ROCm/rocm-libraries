@@ -12,10 +12,18 @@ a plain pass.
 Divergences listed in --known-divergences are tolerated and printed rather than
 failed, but only on the devices each line names. A listed divergence that no
 longer matches what this device produced fails the comparison, so the list
-cannot go stale.
+cannot go stale. The exception is a line marked optional, for a divergence that
+also depends on how MIOpen was built: it is tolerated when it occurs and only
+reported when the two modes agree.
 
-Both runs execute the same binary from the same build, so any divergence is a
-behavioural difference introduced by forwarding.
+"Parity" here means no regression under tolerance, not bit-identical output. The two
+runs' numbers are never compared with each other: each test checks its own result
+against a CPU reference within a tolerance. This script checks that no test passes in
+one run and fails, is skipped, or takes a different path in the other.
+
+Both runs use the same binary from the same build, so a difference not listed in
+--known-divergences comes from forwarding. known_forwarding_divergences.txt holds the
+accepted ones, such as a call that forwarding serves and MIOpen declines, or the reverse.
 """
 
 import argparse
@@ -35,11 +43,15 @@ PROPERTY_PREFIX = "parity_"
 
 DEVICE_PROPERTY = "forwarding_parity_device"
 
+# Matches miopen_wrapper_libs.SKIP_RETURN_CODE and CTest SKIP_RETURN_CODE 77.
+SKIP_RETURN_CODE = 77
+
 ALL_ARCHS = "all"
+OPTIONAL = "optional"
 ARCH_NAME = re.compile(r"gfx[0-9a-z]+")
 
 KnownDivergence = collections.namedtuple(
-    "KnownDivergence", "name archs disabled enabled reason"
+    "KnownDivergence", "name archs disabled enabled reason optional", defaults=(False,)
 )
 
 
@@ -88,7 +100,11 @@ def outcomes(root):
         name = "{}.{}".format(case.get("classname"), case.get("name"))
         if case.find("failure") is not None or case.find("error") is not None:
             status = "failed"
-        elif case.get("status") == "notrun" or case.get("result") == "skipped":
+        elif (
+            case.get("status") == "notrun"
+            or case.get("result") in ("suppressed", "skipped")
+            or case.find("skipped") is not None
+        ):
             status = "skipped"
         else:
             status = "passed"
@@ -115,6 +131,11 @@ def load_known_divergences(path):
 
     Devices are listed explicitly because where MIOpen itself cannot serve a
     case the two modes agree, which would otherwise look like a closed gap.
+
+    A divergence that also depends on how MIOpen was built (for example whether
+    the Composable Kernel plugin is loaded) cannot be pinned to a device. Add the
+    token optional to its archs field (all,optional or gfx942,optional) and the
+    line is not stale when the two modes agree.
     """
     try:
         with open(path) as handle:
@@ -139,15 +160,22 @@ def load_known_divergences(path):
                 )
             )
         name, archs, disabled, enabled, reason = fields
-        arch_list = tuple(arch.strip() for arch in archs.split(","))
-        if arch_list != (ALL_ARCHS,) and not all(
-            ARCH_NAME.fullmatch(arch) for arch in arch_list
+        tokens = tuple(token.strip() for token in archs.split(","))
+        optional = OPTIONAL in tokens
+        arch_list = tuple(token for token in tokens if token != OPTIONAL)
+        if not arch_list or (
+            arch_list != (ALL_ARCHS,)
+            and not all(ARCH_NAME.fullmatch(arch) for arch in arch_list)
         ):
             raise UnreadableRun(
                 "{} line {}: the archs field must be {} or a comma-separated list of "
-                "gfx names, not '{}'".format(path, number, ALL_ARCHS, archs)
+                "gfx names, optionally with {}, not '{}'".format(
+                    path, number, ALL_ARCHS, OPTIONAL, archs
+                )
             )
-        known.append(KnownDivergence(name, arch_list, disabled, enabled, reason))
+        known.append(
+            KnownDivergence(name, arch_list, disabled, enabled, reason, optional)
+        )
     return known
 
 
@@ -158,7 +186,20 @@ def applies(entry, run_device):
 def counts(run):
     """Return (total entries, entries that ran) for one run's outcome map."""
     statuses = [status for entry in run.values() for status in entry]
-    return len(statuses), sum(1 for status in statuses if status != "skipped")
+    return len(statuses), sum(
+        1 for status in statuses if not status.startswith("skipped")
+    )
+
+
+def runtime_skipped_cases(root):
+    """Return Counter of active (non-suppressed) testcases skipped at runtime."""
+    skipped = collections.Counter()
+    for case in root.iter("testcase"):
+        if case.get("status") == "notrun" or case.get("result") == "suppressed":
+            continue
+        if case.get("result") == "skipped" or case.find("skipped") is not None:
+            skipped[f"{case.get('classname', '')}.{case.get('name', '')}"] += 1
+    return skipped
 
 
 def describe(statuses):
@@ -189,7 +230,13 @@ def check_fresh(path, newer_than):
     return None
 
 
-def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
+def main(
+    disabled_xml,
+    enabled_xml,
+    newer_than=None,
+    known_divergences=None,
+    allow_all_skipped=False,
+):
     stale = [
         problem
         for problem in (
@@ -277,10 +324,15 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             )
         problems.append(problem)
 
-    # Fail lines whose test now agrees, so the list cannot only grow. A listed test
-    # missing from the run is skipped: several binaries share the list.
+    # Fail lines whose test now agrees, so the list cannot only grow, unless the
+    # line is optional. A listed test missing from the run is skipped: several
+    # binaries share the list.
+    agreed_optional = []
     for entry in known_here:
         if entry.name in shared and entry.name not in diverged:
+            if entry.optional:
+                agreed_optional.append(entry)
+                continue
             problems.append(
                 "{} no longer diverges on {} (both runs report {}) -- update or delete "
                 "its line in {}".format(
@@ -289,11 +341,34 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             )
 
     # Two runs that skipped everything agree perfectly and prove nothing, exactly
-    # like two runs that reported nothing at all. Both are the same failure --
-    # coverage that looks present and never ran -- so both are rejected here.
+    # like two runs that reported nothing at all. Unsharded runs reject both here.
+    # Sharded runs (--allow-all-skipped) still reject 0-reported runs, but when
+    # every test assigned to this shard was skipped identically in both modes (e.g.
+    # a shard holding only multi-GPU tests on a 1-GPU host), exit SKIP_RETURN_CODE
+    # so CTest marks the shard skipped rather than failing the whole job.
     total_a, ran_a = counts(a)
     total_b, ran_b = counts(b)
-    if not ran_a and not ran_b:
+    runtime_skipped_a = runtime_skipped_cases(disabled_root)
+    runtime_skipped_b = runtime_skipped_cases(enabled_root)
+    if runtime_skipped_a != runtime_skipped_b:
+        for name in sorted(set(runtime_skipped_a) | set(runtime_skipped_b)):
+            if runtime_skipped_a[name] != runtime_skipped_b[name] and a.get(
+                name
+            ) == b.get(name):
+                problems.append(
+                    f"{name}: runtime-skipped {runtime_skipped_a[name]}x in disabled "
+                    f"vs {runtime_skipped_b[name]}x in enabled "
+                    "(suppressed vs runtime-skipped mismatch)"
+                )
+    all_skipped_shard = (
+        allow_all_skipped
+        and not problems
+        and bool(runtime_skipped_a)
+        and runtime_skipped_a == runtime_skipped_b
+        and not ran_a
+        and not ran_b
+    )
+    if not ran_a and not ran_b and not all_skipped_shard:
         problems.append(
             "neither run executed a test ({} reported by the disabled run, {} by the "
             "enabled run, all skipped) -- agreement between two runs that did nothing "
@@ -306,6 +381,15 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             sys.stderr.write("  {}\n".format(p))
         return 1
 
+    if all_skipped_shard:
+        print(
+            "forwarding parity skipped: all {} active tests assigned to this shard "
+            "were skipped identically under both modes".format(
+                sum(runtime_skipped_a.values())
+            )
+        )
+        return SKIP_RETURN_CODE
+
     # Said out loud, because a tolerated divergence is a gap that is still open. A run
     # carrying one that printed the ordinary success line would read as two modes that
     # agreed, which is the thing the list exists to stop being said.
@@ -316,27 +400,65 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             )
         )
         for entry in tolerated:
-            print("  ! {}".format(entry.name))
+            print(
+                "  ! {}{}".format(entry.name, " [optional]" if entry.optional else "")
+            )
             print("      disabled={} enabled={}".format(entry.disabled, entry.enabled))
             print("      {}".format(entry.reason))
         print(
             "  The modes do not agree here. Nothing above is being checked for parity."
         )
+
+    # Not a failure, but said out loud: a bare "OK" would not show that a listed
+    # gap is simply not open on this build.
+    if agreed_optional:
+        print(
+            "forwarding parity: {} optional known divergence{} did not occur on {}, "
+            "listed in {}".format(
+                len(agreed_optional),
+                "" if len(agreed_optional) == 1 else "s",
+                run_device,
+                known_divergences,
+            )
+        )
+        for entry in agreed_optional:
+            print("  ~ {}".format(entry.name))
+            print("      both modes report {}".format(describe(a[entry.name])))
+            print(
+                "      optional line: it diverges only on some builds, so agreement is "
+                "not an error. When it does diverge: {}".format(entry.reason)
+            )
+        print(
+            "  These tests agree under both modes here, so they are checked for parity "
+            "on this build."
+        )
+    optional_note = (
+        "; {} optional known divergence{} did not occur".format(
+            len(agreed_optional), "" if len(agreed_optional) == 1 else "s"
+        )
+        if agreed_optional
+        else ""
+    )
+
+    if tolerated:
         print(
             "forwarding parity OK apart from {} known divergence{}: {} tests compared "
-            "under both modes ({} executed, {} skipped)".format(
+            "under both modes ({} executed, {} skipped){}".format(
                 len(tolerated),
                 "" if len(tolerated) == 1 else "s",
                 total_a,
                 ran_a,
                 total_a - ran_a,
+                optional_note,
             )
         )
         return 0
 
     print(
         "forwarding parity OK: {} tests identical under both modes "
-        "({} executed, {} skipped)".format(total_a, ran_a, total_a - ran_a)
+        "({} executed, {} skipped){}".format(
+            total_a, ran_a, total_a - ran_a, optional_note
+        )
     )
     return 0
 
@@ -357,6 +479,12 @@ if __name__ == "__main__":
         help="list of divergences that are known and accepted; without it every "
         "divergence fails the comparison",
     )
+    parser.add_argument(
+        "--allow-all-skipped",
+        action="store_true",
+        help="exit 77 (CTest SKIP_RETURN_CODE) instead of failing when both runs "
+        "report >=1 tests and skip all of them identically (for sharded parity)",
+    )
     args = parser.parse_args()
     sys.exit(
         main(
@@ -364,5 +492,6 @@ if __name__ == "__main__":
             args.enabled_xml,
             args.newer_than,
             args.known_divergences,
+            allow_all_skipped=args.allow_all_skipped,
         )
     )

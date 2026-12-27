@@ -23,12 +23,15 @@
 from rocisa import countInstruction, countGlobalRead, countLocalWrite, \
                    countDSStoreB192, countDSStoreB128, countVMovB32
 from rocisa.base import Item
-from rocisa.code import Module, TextBlock
+from rocisa.code import Module, TextBlock, LogicalLeaf
 from rocisa.container import DSModifiers, HolderContainer, replaceHolder
 
-from rocisa.instruction import SWaitCnt, SWaitAlu, DSStoreB128, DSStoreB64, DSStoreB32, TensorLoadToLds
+from rocisa.instruction import SWaitCnt, SWaitAlu, DSStoreB128, DSStoreB64, DSStoreB32
 
+from ..ir import sched_is_tensor_load_to_lds, sched_is_ds_store_b128, sched_is_waitcnt
+from ..ir import sched_is_module, sched_rocisa_view
 from ..Common import roundUp, print2
+from ..Common.MxScaleLayout import splatFirst
 from ..Component import SIA
 
 from copy import deepcopy
@@ -70,11 +73,14 @@ class SIA3(SIA):
             itemsGRToSched, itemsGRToSchedLater = prepareGRInstToSched(writer, kernel, isNGLL)
             itemsGRIncToSched = appendInstToSchedSIA3(writer, kernel, numEmptyGlobalReadIncCode, globalReadIncACode, globalReadIncBCode)
             schedNumForIter0, endIter = getSchedNumForIter0SIA3(writer, kernel, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter)
-            lastLoadIter = schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
+            lastLoadIter = schedGlobalRead(writer, kernel, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
         # Schedule local write
         if not writer.states.scheduleLocalWrite:
-            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter)
+            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter, itemsGRToSchedLater)
             writer.states.lwStartMfmaIndex = writer.states.lwEndMfmaIndex
+            # assignLWSchedIndexSIA3 is skipped here; without this the 1LDSBuffer sync point stays -1
+            if kernel["1LDSBuffer"] or kernel["DirectToLds"]:
+                writer.states.sync1LdsMfmaIndex = max(writer.states.lwStartMfmaIndex - 1, 0)
         else:
             itemsLWToSched, numWritesToSched = prepareLWInstToSched(writer, kernel, numLocalWritesPerSched, isNGLL=isNGLL)
             startIter = assignLWSchedIndexSIA3(writer, kernel, numLocalWritesPerSched, localWriteEndIter, numWritesToSched)
@@ -108,10 +114,10 @@ class SIA2(SIA):
             itemsGRToSched, itemsGRToSchedLater = prepareGRInstToSched(writer, kernel, isNGLL)
             itemsGRIncToSched = appendInstToSchedDefault(numEmptyGlobalReadIncCode, globalReadIncACode, globalReadIncBCode)
             schedNumForIter0, endIter = getSchedNumForIter0Default(itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, localWriteEndIter)
-            lastLoadIter = schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
+            lastLoadIter = schedGlobalRead(writer, kernel, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
         # Schedule local write
         if not writer.states.scheduleLocalWrite:
-            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter)
+            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter, itemsGRToSchedLater)
         else:
             itemsLWToSched, numWritesToSched = prepareLWInstToSched(writer, kernel, numLocalWritesPerSched)
             startIter = assignLWSchedIndexDefault(writer, kernel, numLocalWritesPerSched, localWriteEndIter, lastLoadIter, numWritesToSched)
@@ -136,10 +142,10 @@ class SIA1(SIA):
             itemsGRToSched, itemsGRToSchedLater = prepareGRInstToSched(writer, kernel, isNGLL)
             itemsGRIncToSched = appendInstToSchedDefault(numEmptyGlobalReadIncCode, globalReadIncACode, globalReadIncBCode)
             schedNumForIter0, endIter = getSchedNumForIter0Default(itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, localWriteEndIter)
-            lastLoadIter = schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
+            lastLoadIter = schedGlobalRead(writer, kernel, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter)
         # Schedule local write
         if not writer.states.scheduleLocalWrite:
-            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter)
+            noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter, itemsGRToSchedLater)
         else:
             itemsLWToSched, numWritesToSched = prepareLWInstToSched(writer, kernel, numLocalWritesPerSched)
             startIter = assignLWSchedIndexDefault(writer, kernel, numLocalWritesPerSched, localWriteEndIter, lastLoadIter, numWritesToSched)
@@ -512,14 +518,24 @@ def fixLocalWriteEndMfmaIndex(writer, kernel, tPA, tPB, globalReadIncACode, glob
 ################################################################################
 ################################################################################
 
+def _globalReadFamilySlots(writer, kernel):
+    """TDM tensor_load family order (splatFirst). Empty MX modules are no-ops."""
+    return tuple(splatFirst(kernel, (
+        ("A", writer.codes.globalReadA, writer.codes.dtlsM0UpdateA),
+        ("MXSA", writer.codes.globalReadMXSA, writer.codes.dtlsM0UpdateMXSA),
+        ("MXSB", writer.codes.globalReadMXSB, writer.codes.dtlsM0UpdateMXSB),
+        ("B", writer.codes.globalReadB, writer.codes.dtlsM0UpdateB),
+    ), key=lambda slot: slot[0]))
+
+
 def _splitTdmLoad(grCode):
     """Split a globalRead module into (non-TDM items module, TDM-load-only module)."""
     tdmLoadMod = Module("deferredTdmLoad")
     nonTdmMod = Module()
     grAItems = grCode.items() if hasattr(grCode, 'items') else []
     for item in grAItems:
-        hasTdm = isinstance(item, TensorLoadToLds) or \
-                 (hasattr(item, 'flatitems') and any(isinstance(f, TensorLoadToLds) for f in item.flatitems()))
+        hasTdm = sched_is_tensor_load_to_lds(item) or \
+                 (hasattr(item, 'flatitems') and any(sched_is_tensor_load_to_lds(f) for f in item.flatitems()))
         if hasTdm:
             tdmLoadMod.add(item)
         else:
@@ -528,6 +544,9 @@ def _splitTdmLoad(grCode):
 
 
 def noSchedGlobalRead(writer, kernel, globalReadIncACode, globalReadIncBCode):
+    if kernel.get("UseLoopModel", False):
+        return [], 0
+
     # For TDM+SIA0: defer tensor_load_to_lds to after the LDS swap to avoid writing
     # into the LDS buffer still being read by ds_loads
     tdmDeferLoad = kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["TDMPlusLdsBuf"]
@@ -547,43 +566,26 @@ def noSchedGlobalRead(writer, kernel, globalReadIncACode, globalReadIncBCode):
         imod.addComment1("Global Read IncB")
         imod.add(globalReadIncBCode)
         if tdmDeferLoad:
-            imod.addComment1("Global Read A")
-            imod.add(writer.codes.dtlsM0UpdateA)
-            nonTdmMod, tdmLoadModA = _splitTdmLoad(writer.codes.globalReadA)
-            imod.add(nonTdmMod)
-            imod.addComment1("Global Read MXSA")
-            imod.add(writer.codes.dtlsM0UpdateMXSA)
             # MXSA/MXSB share A/B's XOR double-buffered MX-scale LDS, so their
             # tensor_load_to_lds must defer in lockstep with A/B (after the LDS swap).
             # Emitting them eagerly lets the async TDM overwrite the MX-scale LDS while
             # this wave's own MX ds_loads are still reading it (self-wave WAR; s_wait_dscnt
             # does not gate TDM, which retires on tensorcnt).
-            nonTdmModMXSA, tdmLoadModMXSA = _splitTdmLoad(writer.codes.globalReadMXSA)
-            imod.add(nonTdmModMXSA)
-            imod.addComment1("Global Read MXSB")
-            imod.add(writer.codes.dtlsM0UpdateMXSB)
-            nonTdmModMXSB, tdmLoadModMXSB = _splitTdmLoad(writer.codes.globalReadMXSB)
-            imod.add(nonTdmModMXSB)
-            imod.addComment1("Global Read B")
-            imod.add(writer.codes.dtlsM0UpdateB)
-            nonTdmModB, tdmLoadModB = _splitTdmLoad(writer.codes.globalReadB)
-            imod.add(nonTdmModB)
-            # Defer both A and B tensor_load_to_lds to after the LDS swap (at tdmLoadIter).
-            # This ensures both loads go into the post-swap buffer, matching the ds_load reads.
+            # Issue order matches ds_load: splat-fed kinds first.
+            tdmLoads = []
+            for name, grCode, dtls in _globalReadFamilySlots(writer, kernel):
+                imod.addComment1("Global Read %s" % name)
+                imod.add(dtls)
+                nonTdmMod, tdmLoadMod = _splitTdmLoad(grCode)
+                imod.add(nonTdmMod)
+                tdmLoads.append((name, tdmLoadMod))
+            # Defer tensor_load_to_lds to after the LDS swap (at tdmLoadIter).
+            # This ensures loads go into the post-swap buffer, matching the ds_load reads.
             deferMod = writer.codes.perIterGlobalRead[tdmLoadIter].add(Module())
-            if tdmLoadModA.itemsSize() > 0:
-                deferMod.addComment1("Global Read A (TDM deferred after LDS swap)")
-                deferMod.add(tdmLoadModA)
-            if tdmLoadModMXSA.itemsSize() > 0:
-                deferMod.addComment1("Global Read MXSA (TDM deferred after LDS swap)")
-                deferMod.add(tdmLoadModMXSA)
-            if tdmLoadModMXSB.itemsSize() > 0:
-                deferMod.addComment1("Global Read MXSB (TDM deferred after LDS swap)")
-                deferMod.add(tdmLoadModMXSB)
-            if tdmLoadModB.itemsSize() > 0:
-                # TODO: For the 1-wave case, schedule B's TDM load independently for better tensor load balance.
-                deferMod.addComment1("Global Read B (TDM deferred after LDS swap)")
-                deferMod.add(tdmLoadModB)
+            for name, tdmLoadMod in tdmLoads:
+                if tdmLoadMod.itemsSize() > 0:
+                    deferMod.addComment1("Global Read %s (TDM deferred after LDS swap)" % name)
+                    deferMod.add(tdmLoadMod)
             # Metadata TDM also writes to a double-buffered LDS region that is XOR-swapped
             # alongside A's (see s_xor on sgprtdmMetadataGroup0+1). Defer its tensor_load_to_lds
             # to tdmLoadIter so the load lands in the post-swap buffer, matching the
@@ -599,18 +601,10 @@ def noSchedGlobalRead(writer, kernel, globalReadIncACode, globalReadIncBCode):
             imod.add(writer.codes.gl2PrefetchIncrement)
             imod.add(writer.codes.gl2Prefetch)
         else:
-            imod.addComment1("Global Read A")
-            imod.add(writer.codes.dtlsM0UpdateA)
-            imod.add(writer.codes.globalReadA)
-            imod.addComment1("Global Read MXSA")
-            imod.add(writer.codes.dtlsM0UpdateMXSA)
-            imod.add(writer.codes.globalReadMXSA)
-            imod.addComment1("Global Read MXSB")
-            imod.add(writer.codes.dtlsM0UpdateMXSB)
-            imod.add(writer.codes.globalReadMXSB)
-            imod.addComment1("Global Read B")
-            imod.add(writer.codes.dtlsM0UpdateB)
-            imod.add(writer.codes.globalReadB)
+            for name, grCode, dtls in _globalReadFamilySlots(writer, kernel):
+                imod.addComment1("Global Read %s" % name)
+                imod.add(dtls)
+                imod.add(grCode)
             if kernel["ProblemType"]["Sparse"]:
                 imod.addComment1("Global Read Metadata")
                 imod.add(writer.codes.globalReadMetadata)
@@ -618,14 +612,9 @@ def noSchedGlobalRead(writer, kernel, globalReadIncACode, globalReadIncBCode):
             imod.add(writer.codes.gl2Prefetch)
     else:
         # put everything in the header (original behavior for PGR=0/1):
-        writer.codes.unrollLoopHeader.add(writer.codes.dtlsM0UpdateA)
-        writer.codes.unrollLoopHeader.add(writer.codes.globalReadA)
-        writer.codes.unrollLoopHeader.add(writer.codes.dtlsM0UpdateMXSA)
-        writer.codes.unrollLoopHeader.add(writer.codes.globalReadMXSA)
-        writer.codes.unrollLoopHeader.add(writer.codes.dtlsM0UpdateMXSB)
-        writer.codes.unrollLoopHeader.add(writer.codes.globalReadMXSB)
-        writer.codes.unrollLoopHeader.add(writer.codes.dtlsM0UpdateB)
-        writer.codes.unrollLoopHeader.add(writer.codes.globalReadB)
+        for _name, grCode, dtls in _globalReadFamilySlots(writer, kernel):
+            writer.codes.unrollLoopHeader.add(dtls)
+            writer.codes.unrollLoopHeader.add(grCode)
         writer.codes.unrollLoopHeader.add(writer.codes.globalReadMetadata) if kernel["ProblemType"]["Sparse"] else None
         writer.codes.unrollLoopHeader.add(globalReadIncACode)
         writer.codes.unrollLoopHeader.add(globalReadIncBCode)
@@ -637,30 +626,23 @@ def noSchedGlobalRead(writer, kernel, globalReadIncACode, globalReadIncBCode):
     return itemsGRToSchedLater, lastLoadIter
 
 def prepareGRInstToSched(writer, kernel, isNGLL):
-    writer.codes.unrollLoopHeader.add(writer.codes.globalReadA.header)
-    writer.codes.unrollLoopHeader.add(writer.codes.globalReadMXSA.header)
-    writer.codes.unrollLoopHeader.add(writer.codes.globalReadMXSB.header)
-    writer.codes.unrollLoopHeader.add(writer.codes.globalReadB.header)
+    for _name, grCode, _dtls in _globalReadFamilySlots(writer, kernel):
+        writer.codes.unrollLoopHeader.add(grCode.header)
     writer.codes.unrollLoopHeader.add(writer.codes.globalReadMetadata.header) if kernel["ProblemType"]["Sparse"] else None
 
-    # Add all loads from middle as individual schedulable items
+    # Add all loads from middle as individual schedulable items.
+    # Family order matches ds_load: splat-fed kinds first.
+    familyMiddles = [list(grCode.middle.items()) for _name, grCode, _dtls in _globalReadFamilySlots(writer, kernel)]
+    familyMiddles.append(list(writer.codes.globalReadMetadata.middle.items()))
     # when using PGR2, put global read instruction right after corresponding localWrite instruction
     if isNGLL and (kernel["UnrollLoopSwapGlobalReadOrder"] == 1 and not (kernel["DirectToLdsA"] and kernel["DirectToLdsB"])):
         itemsGRToSched =  []
         itemsGRToSchedLater = []
     elif kernel["PrefetchGlobalRead"] >= 2:
         itemsGRToSched =  []
-        itemsGRToSchedLater = list(writer.codes.globalReadA.middle.items()) + \
-                         list(writer.codes.globalReadMXSA.middle.items()) + \
-                         list(writer.codes.globalReadMXSB.middle.items()) + \
-                         list(writer.codes.globalReadB.middle.items()) + \
-                         list(writer.codes.globalReadMetadata.middle.items())
+        itemsGRToSchedLater = sum(familyMiddles, [])
     else:
-        itemsGRToSched =  list(writer.codes.globalReadA.middle.items()) + \
-                        list(writer.codes.globalReadMXSA.middle.items()) + \
-                        list(writer.codes.globalReadMXSB.middle.items()) + \
-                        list(writer.codes.globalReadB.middle.items()) + \
-                        list(writer.codes.globalReadMetadata.middle.items())
+        itemsGRToSched =  sum(familyMiddles, [])
         itemsGRToSchedLater = []
 
     itemsGRToSchedTemp = []
@@ -781,7 +763,7 @@ def getSchedNumForIter0Default(itemsGRToSched, itemsGRIncToSched, numGlobalReadI
         schedNumForIter0 = numGlobalReadInsPerIter
     return schedNumForIter0, endIter
 
-def schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter):
+def schedGlobalRead(writer, kernel, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsPerIter, schedNumForIter0, endIter):
     # insert dtlsM0UpdateACode dtlsM0UpdateBCode code
     if writer.codes.globalReadA.middle.items():
         writer.codes.globalReadA.middle.getItem(0).add(writer.codes.dtlsM0UpdateA, 0)
@@ -817,10 +799,8 @@ def schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsP
 
     assert not itemsGRToSched # should have scheduled everything already, itemsGRToSched should be empty
 
-    writer.codes.perIterGlobalRead[endIter-1].add(writer.codes.globalReadA.footer)
-    writer.codes.perIterGlobalRead[endIter-1].add(writer.codes.globalReadMXSA.footer)
-    writer.codes.perIterGlobalRead[endIter-1].add(writer.codes.globalReadMXSB.footer)
-    writer.codes.perIterGlobalRead[endIter-1].add(writer.codes.globalReadB.footer)
+    for _name, grCode, _dtls in _globalReadFamilySlots(writer, kernel):
+        writer.codes.perIterGlobalRead[endIter-1].add(grCode.footer)
     writer.codes.perIterGlobalRead[endIter-1].add(writer.codes.globalReadMetadata.footer)
     return lastLoadIter
 
@@ -832,7 +812,7 @@ def schedGlobalRead(writer, itemsGRToSched, itemsGRIncToSched, numGlobalReadInsP
 ################################################################################
 ################################################################################
 
-def noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter):
+def noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, localWriteEndIter, itemsGRToSchedLater=None):
     # if no scheduleLocalWrite - just add writes to localWritelocalWriteEndIter
     # If PGR=0, writes have to be done immediately following the loads - no opportunity to schedule
     #   so don't add to schedule, these will be added separately and before the first iter
@@ -850,6 +830,20 @@ def noSchedLocalWrite(writer, kernel, tensorParametersA, tensorParametersB, loca
         imod.add(writer.codes.localWriteMXSB)
         imod.addComment1("local write B")
         imod.add(writer.codes.localWriteB)
+        # PGR>=2 defers the next prefetch until its G2L vgprs are consumed by the local
+        # writes (prepareGRInstToSched); schedLocalWrite is not called here, so issue them
+        # all after the writes, else the main loop never loads the next tile.
+        if itemsGRToSchedLater:
+            imod.addComment1("global read (deferred after local write)")
+            reads = 0  # vmcnt(0) above drained everything older
+            while itemsGRToSchedLater:
+                itemGR = itemsGRToSchedLater.pop(0)
+                hasHolder, wcList = hasHolderInWaitCnt(itemGR)
+                if hasHolder:
+                    for wc in wcList:
+                        replaceHolder(wc, reads)
+                imod.add(itemGR)
+                reads += countGlobalRead(itemGR)
 
         if kernel["PrefetchGlobalRead"] == 2 and writer.codes.perIterLocalWriteCodeNGLL is not None: # TODO: check condition
             # do we need a module here? That would prevent these from being scheduled
@@ -1219,7 +1213,7 @@ def splitDSInstructionIntoSmaller(writer, kernel, item, numLocalWritesPerSched, 
         return None, 0, 0
 
     itemList = item.flatitems()
-    instruction = next(filter(lambda inst: isinstance(inst, DSStoreB128), itemList))
+    instruction = next(filter(lambda inst: sched_is_ds_store_b128(inst), itemList))
     miLatency = writer.states.miLatency
     div       = 1
     dsOffset  = 0
@@ -1265,6 +1259,20 @@ def splitDSInstructionIntoSmaller(writer, kernel, item, numLocalWritesPerSched, 
         # no enough cycles before barrier
         return None, 0, 0
 
+    # logical-IR migration: this split rewrites a rocisa ds_store_b128 into
+    # several smaller rocisa stores via getParams()/.ds -- rocisa-only surgery a
+    # LogicalLeaf cannot answer. It is dormant for large-MI configs (bf16_gfx1250:
+    # DSStoreB128.issueLatency()=5 < miLatency-1=7 -> the early "no need to split"
+    # return above fires first), so local-write can be flipped to leaves today.
+    # If a small-MI config ever reaches here with a leaf, fail loud: this
+    # arch-specific split must move into a LogicalIR lowering pass before a leaf
+    # ds_store can be split (see migration doc §10.7).
+    if isinstance(instruction, LogicalLeaf):
+        raise RuntimeError(
+            "splitDSInstructionIntoSmaller reached a LogicalLeaf ds_store_b128 "
+            "(opcode %s): the b128->smaller-store split is arch-specific and must "
+            "move into a LogicalIR lowering pass before local-write leaves can be "
+            "split. See migration doc section 10.7." % getattr(instruction, "name", "?"))
     addr = instruction.getParams()[0]
     srcr = instruction.getParams()[1]
     offs = instruction.getParams()[2]
@@ -1293,16 +1301,20 @@ def splitDSInstructionIntoSmaller(writer, kernel, item, numLocalWritesPerSched, 
 def hasHolderInWaitCnt(module: Item):
     wcList = []
     hasHolder = False
-    if isinstance(module, Module):
+    if sched_is_module(module):
         for item in module.items():
             tmpHasHolder, tmpList = hasHolderInWaitCnt(item)
             hasHolder = hasHolder or tmpHasHolder
             wcList.extend(tmpList)
-    elif isinstance(module, SWaitCnt):
+    elif sched_is_waitcnt(module):
         wcList.append(module)
-        if isinstance(module.dscnt, HolderContainer) or \
-           isinstance(module.kmcnt, HolderContainer) or \
-           isinstance(module.vlcnt, HolderContainer) or \
-           isinstance(module.vscnt, HolderContainer):
+        # A flipped fixed-value SWaitCnt leaf has no count attrs; inspect its
+        # rocisa view for Holder operands (no-op for a rocisa waitcnt). A leaf
+        # only carries concrete counts, so it never reports a Holder here.
+        mv = sched_rocisa_view(module)
+        if isinstance(mv.dscnt, HolderContainer) or \
+           isinstance(mv.kmcnt, HolderContainer) or \
+           isinstance(mv.vlcnt, HolderContainer) or \
+           isinstance(mv.vscnt, HolderContainer):
            hasHolder = True
     return hasHolder, wcList

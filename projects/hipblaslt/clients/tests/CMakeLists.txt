@@ -3,12 +3,13 @@
 
 add_subdirectory(src)
 add_subdirectory(unit)
+add_subdirectory(c_headers)
 
 set(HIPBLASLT_TEST_DATA "${CMAKE_CURRENT_BINARY_DIR}/../hipblaslt_gtest.data")
 
 add_custom_command(
     OUTPUT "${HIPBLASLT_TEST_DATA}"
-    COMMAND ${HIPBLASLT_PYTHON_COMMAND} "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gentest.py"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gentest.py"
                                         -I "${CMAKE_CURRENT_SOURCE_DIR}/../common/include"
                                         "${CMAKE_CURRENT_SOURCE_DIR}/data/hipblaslt_gtest.yaml"
                                         -o ${HIPBLASLT_TEST_DATA}
@@ -19,31 +20,13 @@ add_custom_command(
                                         ${CMAKE_CURRENT_SOURCE_DIR}/data/auxiliary_gtest.yaml
                                         ${CMAKE_CURRENT_SOURCE_DIR}/data/smoke_gtest.yaml
                                         ${CMAKE_CURRENT_SOURCE_DIR}/data/rocroller_gtest.yaml
+                                        ${CMAKE_CURRENT_SOURCE_DIR}/data/extended_gtest.yaml
                                         ${CMAKE_CURRENT_SOURCE_DIR}/data/known_bugs.yaml
 
 )
 
 add_custom_target(hipblaslt-test-data DEPENDS ${HIPBLASLT_TEST_DATA})
 add_dependencies(hipblaslt-test hipblaslt-test-data)
-
-if(NOT WIN32)
-    if(NOT COMMAND create_device_library)
-        include("${PROJECT_SOURCE_DIR}/tensilelite/cmake/hipblaslt_codegen.cmake")
-    endif()
-    set(HIPBLASLT_BESPOKE_FIXTURE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/../bespoke-fixture")
-    # The bespoke fixture library is validated on gfx950 only.
-    set(_fixture_arch gfx950)
-    set(_fixture_targets "")
-    foreach(_target IN LISTS GPU_TARGETS)
-        string(REGEX REPLACE ":.*$" "" _processor "${_target}")
-        if(_processor STREQUAL _fixture_arch)
-            list(APPEND _fixture_targets "${_target}")
-        endif()
-    endforeach()
-    if(_fixture_targets)
-        add_subdirectory(data/bespoke "bespoke-${_fixture_arch}")
-    endif()
-endif()
 
 # Optional: CTest test categorization when building in rocm-libraries with shared/ctest.
 # Skipped when shared/ is not present (e.g. standalone hipblaslt or sparse checkout in CI).

@@ -1296,13 +1296,14 @@ try
             dest->coo_val, src->coo_val, T_size * src->coo_nnz, hipMemcpyDeviceToDevice));
     }
 
-    dest->m           = src->m;
-    dest->n           = src->n;
-    dest->partition   = src->partition;
-    dest->ell_width   = src->ell_width;
-    dest->ell_nnz     = src->ell_nnz;
-    dest->coo_nnz     = src->coo_nnz;
-    dest->data_type_T = src->data_type_T;
+    dest->m              = src->m;
+    dest->n              = src->n;
+    dest->partition      = src->partition;
+    dest->ell_width      = src->ell_width;
+    dest->ell_nnz        = src->ell_nnz;
+    dest->ell_nnz_legacy = src->ell_nnz_legacy;
+    dest->coo_nnz        = src->coo_nnz;
+    dest->data_type_T    = src->data_type_T;
 
     return rocsparse_status_success;
     // LCOV_EXCL_START
@@ -1997,7 +1998,6 @@ _rocsparse_spmat_descr::_rocsparse_spmat_descr(rocsparse_format     format_,
 {
 }
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
 _rocsparse_spmat_descr::_rocsparse_spmat_descr(rocsparse_const_spmat_descr that,
                                                rocsparse_format            format,
                                                rocsparse_mat_descr         descr,
@@ -2046,8 +2046,6 @@ _rocsparse_spmat_descr::_rocsparse_spmat_descr(rocsparse_const_spmat_descr that,
     }
     }
 }
-
-#endif
 
 _rocsparse_dnvec_descr::_rocsparse_dnvec_descr(int64_t                batch_count_,
                                                int64_t                nitems_,
@@ -4669,10 +4667,8 @@ try
                        (rows_values_batch_stride < 0),
                        rocsparse_status_invalid_value);
 
-    descr->batch_count = batch_count;
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-    descr->batch_stride = rows_values_batch_stride;
-#endif
+    descr->batch_count                 = batch_count;
+    descr->batch_stride                = rows_values_batch_stride;
     descr->offsets_batch_stride        = offsets_batch_stride;
     descr->columns_values_batch_stride = rows_values_batch_stride;
     return rocsparse_status_success;
@@ -5448,7 +5444,7 @@ try
     ROCSPARSE_CHECKARG(1, batch_count, (batch_count <= 0), rocsparse_status_invalid_value);
     ROCSPARSE_CHECKARG(2, batch_stride, (batch_stride < 0), rocsparse_status_invalid_value);
     //
-    // No constraint on the batch_stride value.
+    // The batch_stride is not checked against the size of the matrix.
     //
 
     descr->batch_count  = batch_count;

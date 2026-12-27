@@ -28,11 +28,11 @@ def test_tcl_options_and_selected_architecture_are_preserved(merged_case):
     assert case["code"] == 0
     metadata = case["manifest"]["build"]["library"]
     argv = metadata["command"]
-    assert argv[1:3] == ["-m", "tensilelite.TensileCreateLibrary"]
+    assert argv[1:3] == ["-m", "tensilelite.create_library"]
     compiler = [arg for arg in argv[3:-3] if arg.startswith("--cxx-compiler=")]
     assert len(compiler) == 1 and Path(compiler[0].split("=", 1)[1]).name == "amdclang++"
     assert set(argv[3:-3]) - set(compiler) == {
-        "--architecture=gfx950", "--jobs=1", "--no-compress", "--disable-asm-comments", "--gfx1250v0"}
+        "--architecture=gfx950", "--jobs=1", "--no-compress", "--disable-asm-comments"}
     assert argv[-2:] == [str(case["destination"]), "HIP"]
     assert metadata["jobs"] == 1 and metadata["exit"] == 0
     directory = case["destination"] / "library" / "gfx950"
@@ -129,7 +129,7 @@ def test_jobs_limit_is_honoured_at_the_tcl_boundary(jobs, expected, tmp_path, mo
     commands = []
 
     def capture_tcl(argv, *args, **kwargs):
-        if argv[1:3] == ["-m", "tensilelite.TensileCreateLibrary"]:
+        if argv[1:3] == ["-m", "tensilelite.create_library"]:
             commands.append(list(argv))
             return SimpleNamespace(returncode=0)
         return actual_run(argv, *args, **kwargs)
@@ -156,7 +156,7 @@ def test_out_of_range_jobs_refuses_before_any_build(jobs, tmp_path, monkeypatch,
     actual_run = subprocess.run
 
     def forbid_tcl(argv, *args, **kwargs):
-        assert argv[1:3] != ["-m", "tensilelite.TensileCreateLibrary"], "invalid jobs must never reach TCL"
+        assert argv[1:3] != ["-m", "tensilelite.create_library"], "invalid jobs must never reach TCL"
         return actual_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(writer.subprocess, "run", forbid_tcl)

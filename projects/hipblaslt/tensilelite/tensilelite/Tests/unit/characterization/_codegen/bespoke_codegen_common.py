@@ -16,6 +16,7 @@ def variant(recipe, destination, *, problem=None, solution=None):
     logic = yaml.safe_load((DATA / recipe).read_text())
     logic["ProblemType"].update(problem or {})
     assert len(logic["Solutions"]) == 1
+    logic["Solutions"][0].pop("SolutionUID", None)  # a changed copy is a new solution
     logic["Solutions"][0].update(solution or {})
     destination.write_text(yaml.safe_dump(logic, sort_keys=False))
     return destination
@@ -45,7 +46,7 @@ def disassemble(path):
 
 
 def compile_helpers(path, out):
-    from tensilelite.TensileCreateLibrary import Run
+    from tensilelite.create_library import run as Run
     from tensilelite.Toolchain.Source import makeSourceToolchain, buildSourceCodeObjectFiles
     from tensilelite.Toolchain.Validators import ToolchainDefaults, validateToolchain
 
@@ -74,7 +75,7 @@ def compile_helpers(path, out):
 
 def helper_source(path, out):
     """The production Kernels.cpp text of path's helpers (no compilation)."""
-    from tensilelite.TensileCreateLibrary import Run
+    from tensilelite.create_library import run as Run
 
     out.mkdir(parents=True)
     with H._isolated_globals():

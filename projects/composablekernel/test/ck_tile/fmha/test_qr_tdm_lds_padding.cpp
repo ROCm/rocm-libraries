@@ -67,6 +67,15 @@ using TestFmhaShape = ck_tile::TileFmhaShape<ck_tile::sequence<M, 64, 32, 128, 3
                                              ck_tile::sequence<16, 16, 32>,
                                              true>;
 
+// Same geometry as TestFmhaShape, with explicit gemm_0 / gemm_1 warp layouts.
+template <ck_tile::index_t M, typename Gemm0Warps, typename Gemm1Warps = Gemm0Warps>
+using TestFmhaShapeWarps = ck_tile::TileFmhaShape<ck_tile::sequence<M, 64, 32, 128, 32, 128>,
+                                                  Gemm0Warps,
+                                                  ck_tile::sequence<16, 16, 32>,
+                                                  Gemm1Warps,
+                                                  ck_tile::sequence<16, 16, 32>,
+                                                  true>;
+
 using TestFmhaTraits = ck_tile::TileFmhaTraits<false,
                                                false,
                                                false,
@@ -193,6 +202,30 @@ using SubQK64Problem =
 using VColumnMajorProblem =
     TestProblemWithShape<SelectionBaseProblem, TestShapeWithVLayout<TestFmhaShape<128>, false>>;
 
+// fp8 is admitted at its own WMMA geometry: the 16x16x128 instruction scales kN0/kK0/kK1 up
+// with it. TestShapeWithGeometry cannot express this -- it keeps the 16x16x32 warp tile.
+using Fp8Shape = ck_tile::TileFmhaShape<ck_tile::sequence<64, 128, 128, 128, 128, 128>,
+                                        ck_tile::sequence<4, 1, 1>,
+                                        ck_tile::sequence<16, 16, 128>,
+                                        ck_tile::sequence<4, 1, 1>,
+                                        ck_tile::sequence<16, 16, 128>,
+                                        true>;
+using Fp8DataTypes =
+    TestProblemWithDataTypes<SelectionBaseProblem, ck_tile::fp8_t, ck_tile::fp8_t, ck_tile::fp8_t>;
+using Fp8Problem = TestProblemWithShape<Fp8DataTypes, Fp8Shape>;
+// The bm0=128 crossover tile: two M iterations per warp over the same K/V rows, so the
+// K/V arena and its padding are unchanged.
+using Fp8M128Shape   = ck_tile::TileFmhaShape<ck_tile::sequence<128, 128, 128, 128, 128, 128>,
+                                              ck_tile::sequence<4, 1, 1>,
+                                              ck_tile::sequence<16, 16, 128>,
+                                              ck_tile::sequence<4, 1, 1>,
+                                              ck_tile::sequence<16, 16, 128>,
+                                              true>;
+using Fp8M128Problem = TestProblemWithShape<Fp8DataTypes, Fp8M128Shape>;
+// Each dtype is admitted only at its own geometry, so the two cross cases stay disabled: fp8
+// at the bf16 tile (Fp8DataTypes keeps TestFmhaShape's 16x16x32), and half at the fp8 tile.
+using HalfAtFp8ShapeProblem = TestProblemWithShape<SelectionBaseProblem, Fp8Shape>;
+
 static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<MixedTypeProblem>>());
 static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<FloatProblem>>());
 static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<PackedProblem>>());
@@ -214,6 +247,21 @@ static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<SubQK
 static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<VColumnMajorProblem>>());
 static_assert(
     is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<SelectionBaseProblem, false>>());
+
+// An fp8 V row is kN1 * 1 B = 128 B, half the 64-bank wrap, so the rows of a transpose
+// tile would start on two banks. interval = the row width, pad = one 16x16 tile row, a
+// 36-dword stride that puts the 16 rows on 16 distinct 4-bank groups. Q stays unpadded:
+// kPadProgressiveQ needs kProgressiveDsLoadK, which fp8 does not set.
+using Fp8Pad = ck_tile::detail::LdsPaddingConfig<true, 128, 16>;
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8Problem>::Q, NoPad>);
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8Problem>::K, Fp8Pad>);
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8Problem>::V, Fp8Pad>);
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8M128Problem>::Q, NoPad>);
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8M128Problem>::K, Fp8Pad>);
+static_assert(std::is_same_v<ck_tile::detail::QrTdmPaddingSelection<Fp8M128Problem>::V, Fp8Pad>);
+static_assert(is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<Fp8DataTypes>>());
+static_assert(
+    is_disabled_selection<ck_tile::detail::QrTdmPaddingSelection<HalfAtFp8ShapeProblem>>());
 
 static_assert(ck_tile::detail::is_valid_lds_padding_config_v<true, 256, 16>);
 static_assert(ck_tile::detail::is_valid_lds_padding_config_v<true, 256, 32>);
@@ -729,6 +777,80 @@ static_assert(
         ck_tile::detail::QrTdmPaddingSelection<TestFmhaProblem<ck_tile::half_t, 128, true>>>());
 static_assert(is_disabled_selection<
               ck_tile::detail::QrTdmPaddingSelection<TestFmhaProblem<ck_tile::half_t, 64>>>());
+#endif
+
+// qr_tdm_pingpong: Q/K rows padded by one 16 B vector, V rows by two, one pad per row as
+// a plain row stride; [K0][K1][V, aliased by Q].
+template <typename DataType, ck_tile::index_t M>
+constexpr bool validate_pingpong_layout()
+{
+    using Problem  = TestFmhaProblem<DataType, M>;
+    using Policy   = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy;
+    using Layout   = typename Policy::template LdsArenaLayout<Problem>;
+    using Pipeline = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<Problem>;
+    using QRaw     = ck_tile::detail::EncodedTdmPadding<Policy::LdsPaddingConfigQ<Problem>>;
+    using KRaw     = ck_tile::detail::EncodedTdmPadding<Policy::LdsPaddingConfigK<Problem>>;
+    using VRaw     = ck_tile::detail::EncodedTdmPadding<Policy::LdsPaddingConfigV<Problem>>;
+
+    static_assert(std::is_same_v<Policy::LdsPaddingConfigQ<Problem>, QKPad>);
+    static_assert(std::is_same_v<Policy::LdsPaddingConfigK<Problem>, QKPad>);
+    static_assert(std::is_same_v<Policy::LdsPaddingConfigV<Problem>, VPad>);
+    static_assert(QRaw::kPadInterval == 5 && QRaw::kPadAmount == 3);
+    static_assert(KRaw::kPadInterval == 5 && KRaw::kPadAmount == 3);
+    static_assert(VRaw::kPadInterval == 5 && VRaw::kPadAmount == 7);
+
+    constexpr auto k_desc = Policy::template MakeKLdsBlockDescriptor<Problem>();
+    static_assert(k_desc.calculate_offset(ck_tile::make_tuple(1, 0)) == 136);
+    static_assert(k_desc.calculate_offset(ck_tile::make_tuple(2, 40)) == 2 * 136 + 40);
+
+    static_assert(Layout::kKBytes == 17392 && Layout::kVBytes == 18400);
+    static_assert(Layout::kK0Offset == 0 && Layout::kK1Offset == 17408);
+    static_assert(Layout::kSBytes == 0);
+    static_assert(Layout::kV0Offset == 34816 && Layout::kQOffset == Layout::kV0Offset);
+    static_assert(Layout::kQBytes == (M == 128 ? 34800 : 17392));
+    static_assert(Layout::kArenaBytes == (M == 128 ? 69632 : 53248));
+    static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
+    static_assert(ck_tile::detail::uses_qr_tdm_lds_arena_v<Pipeline>);
+
+    using Unpadded = typename Policy::template LdsArenaLayout<Problem, NoPad, NoPad, NoPad>;
+    static_assert(Unpadded::kK1Offset == 16384 && Unpadded::kV0Offset == 32768);
+    static_assert(Unpadded::kArenaBytes == (M == 128 ? 65536 : 49152));
+    return true;
+}
+
+// The 16-row short-query tile spends its warps on N, so S goes through LDS: a region
+// between K1 and V, with the same row padding and K buffers.
+template <typename DataType>
+constexpr bool validate_short_query_pingpong_layout()
+{
+    using Problem  = TestProblemWithShape<TestFmhaProblem<DataType, 128>,
+                                          TestFmhaShapeWarps<16, ck_tile::sequence<1, 4, 1>>>;
+    using Policy   = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy;
+    using Layout   = typename Policy::template LdsArenaLayout<Problem>;
+    using Pipeline = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<Problem>;
+
+    static_assert(std::is_same_v<Policy::LdsPaddingConfigK<Problem>, QKPad>);
+    static_assert(std::is_same_v<Policy::LdsPaddingConfigV<Problem>, VPad>);
+    static_assert(Layout::kSBytes > 0);
+    static_assert(Layout::kK0Offset == 0 && Layout::kK1Offset == 17408);
+    static_assert(Layout::kSOffset == 34800);
+    static_assert(Layout::kV0Offset == 39168 && Layout::kQOffset == Layout::kV0Offset);
+    static_assert(Layout::kArenaBytes == 57600);
+    static_assert(!Pipeline::kRowSumOnMatrixUnit);
+    static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
+    return true;
+}
+
+#if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx125__)
+static_assert(validate_short_query_pingpong_layout<ck_tile::bf16_t>());
+static_assert(validate_short_query_pingpong_layout<ck_tile::half_t>());
+static_assert(validate_pingpong_layout<ck_tile::bf16_t, 64>());
+static_assert(validate_pingpong_layout<ck_tile::half_t, 64>());
+static_assert(validate_pingpong_layout<ck_tile::bf16_t, 128>());
+#else
+static_assert(std::is_same_v<ck_tile::BlockFmhaPipelineQRKSVSTdmPingPongPolicy::LdsPaddingConfigK<
+                                 TestFmhaProblem<ck_tile::bf16_t, 64>>,
+                             NoPad>);
 #endif
 
 using DispatchProblem = TestFmhaProblem<ck_tile::half_t, 128, true>;

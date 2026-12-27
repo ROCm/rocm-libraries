@@ -31,8 +31,8 @@ def trimmed(monkeypatch):
     original = T._build_store_kernel
 
     def configure(af0, af1, subtile):
-        def build(cfg, mi_wave_group=None, use_bf16=False):
-            kernel = _Kernel(original(cfg, mi_wave_group=mi_wave_group, use_bf16=use_bf16))
+        def build(cfg, **options):
+            kernel = _Kernel(original(cfg, **options))
             kernel.subtile = subtile
             kernel["AssertFree0ElementMultiple"] = af0
             kernel["AssertFree1ElementMultiple"] = af1

@@ -32,12 +32,15 @@
  * headers. This TU edits no header.
  */
 
+#include "rocke/helper_rocke.helpers.attention.h" /* rocke_pv32_v_load_paired */
 #include "rocke/helper_rocke.helpers.layouts.h" /* pv_tr_reader row/col  */
 #include "rocke/helper_rocke.helpers.mfma_attention.h" /* 32x32x16_for_dtype    */
 #include "rocke/instance_gfx950_attention_tiled_2d.h" /* mfma_32x32_c_row/_col */
 #include "rocke/instance_gfx950_attention_tiled_2d_internal.h"
+#include "rocke/instance_lse_store_internal.h" /* rocke_lse_store / row_has_mass */
 
 #include <assert.h>
+#include <stdio.h>
 
 /* ============================================================ *
  *  Local dtype-dispatch wrappers mirroring the Python module aliases
@@ -80,56 +83,6 @@ static rocke_value_t* rocke__attn2d_mfma_16x16x32(rocke_ir_builder_t* b,
 #define MFMA_N_CONST 16 /* Python module constant MFMA_N = 16 */
 
 /* ============================================================ *
- *  rocke_pv32_v_load_paired   (helpers/attention.py:794-857)
- *
- *  Promoted 32x32x16 PV V-load reached on the TRANSPOSED_HALF_LOCAL_PV branch:
- *  two paired ds_read_tr16_b64 transpose reads + vec_concat -> <8 x dtype> per
- *  lane. Faithful port of the Python helper (gfx942 twin has an identical port
- *  at instances/gfx942/attention_tiled_2d_kv_body_pv.cpp).
- *
- *  Every sub-expression is bound in Python source (left-to-right) order so C's
- *  unspecified arg-eval order does not shuffle the SSA value numbering.
- * ============================================================ */
-static rocke_value_t* rocke_pv32_v_load_paired(rocke_ir_builder_t* b,
-                                               rocke_value_t* V_lds,
-                                               rocke_value_t* v_buf,
-                                               int n,
-                                               int k,
-                                               rocke_value_t* lane_half32,
-                                               rocke_value_t* lane_col32,
-                                               const rocke_type_t* dtype)
-{
-    /* col_group16 = (lane_col32 / 16) * 16. Python emits the div (with its const
-     * 16) BEFORE the mul's const 16; bind the div first. */
-    rocke_value_t* col_div16 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 16));
-    rocke_value_t* col_group16 = rocke_b_mul(b, col_div16, rocke_b_const_i32(b, 16));
-    /* tr_col32 = col_group16 + (lane_col32 % 4) * 4. Bind the mod first. */
-    rocke_value_t* tr_col_mod = rocke_b_mod(b, lane_col32, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_col_rhs = rocke_b_mul(b, tr_col_mod, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_col32 = rocke_b_add(b, col_group16, tr_col_rhs);
-    /* tr_row_base32 = (k*16 + lane_half32*4) + ((lane_col32 / 4) % 4). Python
-     * evaluates the inner add (const(k*16), mul(lane_half32,4)) BEFORE the mod. */
-    rocke_value_t* tr_row_k = rocke_b_const_i32(b, (int64_t)(k * 16));
-    rocke_value_t* tr_row_inner
-        = rocke_b_add(b, tr_row_k, rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4)));
-    rocke_value_t* tr_row_div4 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_row_mod = rocke_b_mod(b, tr_row_div4, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_row_base32 = rocke_b_add(b, tr_row_inner, tr_row_mod);
-
-    /* Python computes col = add(const(n*32), tr_col32) INLINE inside EACH
-     * ds_read call (helpers/attention.py 844-846, 851-853), so it is emitted
-     * TWICE -- once per read. Mirror that (do NOT hoist) for value numbering. */
-    rocke_value_t* col0 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
-    rocke_value_t* idx0[3] = {v_buf, tr_row_base32, col0};
-    rocke_value_t* A_r0 = rocke_b_ds_read_tr16_b64(b, V_lds, idx0, 3, dtype);
-    rocke_value_t* row1 = rocke_b_add(b, tr_row_base32, rocke_b_const_i32(b, 8));
-    rocke_value_t* col1 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
-    rocke_value_t* idx1[3] = {v_buf, row1, col1};
-    rocke_value_t* A_r1 = rocke_b_ds_read_tr16_b64(b, V_lds, idx1, 3, dtype);
-    return rocke_b_vec_concat(b, A_r0, A_r1);
-}
-
-/* ============================================================ *
  *  rocke_gfx950_attn2d_apply_transposed_pv_regs   (Python lines 3234-3314)
  *
  *  Transposed PV via registers: O^T = V^T @ P^T. For each K=16 sub-tile,
@@ -139,8 +92,9 @@ static rocke_value_t* rocke_pv32_v_load_paired(rocke_ir_builder_t* b,
  *
  *  ``p_regs`` is the flat [p_tile * RPL + reg] array (RPL = REGS_PER_LANE for
  *  the 32x32 path == 16); ``p_count`` is its length. The TRANSPOSED_HALF_LOCAL_PV
- *  branch (Python 3361-3391) uses pv32_v_load_paired (ported above) for the
- *  half-local K orientation; both branches are byte-faithful to Python.
+ *  branch (Python 3361-3391) uses rocke_pv32_v_load_paired in
+ *  platform/cpp/helpers/attention.cpp for the half-local K orientation;
+ *  both branches are byte-faithful to Python.
  * ============================================================ */
 rocke_value_t* rocke_gfx950_attn2d_apply_transposed_pv_regs(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                                             rocke_value_t* acc32,
@@ -245,8 +199,9 @@ rocke_value_t* rocke_gfx950_attn2d_apply_transposed_pv_regs(rocke_gfx950_attn2d_
  *  rocke_gfx950_attn2d_emit_pv_bucket   (Python lines 3174-3572)
  *
  *  The PV back half of _emit_kv_body. Consumes the softmax-derived state from
- *  ``in`` (alpha_regs, new_l_vals, m_new, PT32 register groups, register-P
- *  groups, GROUPED_KV2 re-issue inputs), computes acc *= alpha; acc += P @ V,
+ *  ``in`` (alpha_regs, new_l_vals, m_carry = the raw running max, PT32
+ *  register groups, register-P groups, GROUPED_KV2 re-issue inputs), computes
+ *  acc *= alpha; acc += P @ V,
  *  and emits the scf_yield carry.
  * ============================================================ */
 void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
@@ -275,6 +230,14 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
     else if(ctx->KV_FP8)
     {
         rocke_b_s_waitcnt(b, 0, 0, -1);
+        rocke_b_sync(b);
+    }
+    else if(ctx->V_DOUBLE_BUF)
+    {
+        /* V[i] (cur_buf) is the oldest pending stream in both V double-buffer
+         * schedules (or already drained at iter start); leave this iter's
+         * K[i+1] + V[i+1] prefetches in flight. */
+        rocke_b_s_waitcnt(b, 2 * kv_calls_per_tile, 2 * kv_calls_per_tile, -1);
         rocke_b_sync(b);
     }
     else if(ctx->K_SINGLE_BUFFER)
@@ -307,7 +270,7 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
             /* Transposed PV: O^T = V^T @ P^T via register P^T (Python 3221-3341).
              * v_buf and use_hi are emitted ONCE here (Python 3231-3232), before
              * the per-N acc-scale + apply loop, and reused by every apply call. */
-            ctx->pv_v_buf_v = rocke_b_const_i32(b, 0);
+            ctx->pv_v_buf_v = ctx->V_DOUBLE_BUF ? ctx->cur_buf : rocke_b_const_i32(b, 0);
             ctx->pv_use_hi_v = rocke_b_cmp_eq(b, ctx->lane_half32_v, rocke_b_const_i32(b, 1));
             for(n = 0; n < ctx->ACC_N_TILES; ++n)
             {
@@ -349,7 +312,7 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
         else
         {
             /* Transitional 32x32 PV from the P_lds bridge (Python 3342-3412). */
-            rocke_value_t* v_buf = rocke_b_const_i32(b, 0);
+            rocke_value_t* v_buf = ctx->V_DOUBLE_BUF ? ctx->cur_buf : rocke_b_const_i32(b, 0);
             for(n = 0; n < ctx->ACC_N_TILES; ++n)
             {
                 rocke_value_t* scaled[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];
@@ -459,7 +422,7 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
                 rocke_value_t* ncb_16 = rocke_b_const_i32(b, 16);
                 n_col_base = rocke_b_add(b, rocke_b_mul(b, ncb_n, ncb_16), ctx->pv_tr_reader->col);
             }
-            v_buf = rocke_b_const_i32(b, 0);
+            v_buf = ctx->V_DOUBLE_BUF ? ctx->cur_buf : rocke_b_const_i32(b, 0);
 
             for(k = 0; k < ctx->PV_K_ITERS; ++k)
             {
@@ -649,13 +612,23 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
     yc = 0;
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
     {
-        yields[yc++] = in->m_new[r];
+        yields[yc++] = in->m_carry[r];
         yields[yc++] = in->new_l_vals[r];
     }
     for(n = 0; n < ctx->ACC_N_TILES; ++n)
         for(atom = 0; atom < ctx->ACC_M_ATOMS; ++atom)
             yields[yc++] = new_acc[n * ctx->ACC_M_ATOMS + atom];
-    yields[yc++] = ctx->GROUPED_KV2 ? in->cur_buf : ctx->nxt_buf_v;
+    if(ctx->RING3)
+        yields[yc++] = ctx->ring_next_cur_v;
+    else
+        yields[yc++] = ctx->GROUPED_KV2 ? in->cur_buf : ctx->nxt_buf_v;
+    if(rocke_gfx950_attn2d_page_prefetch(ctx))
+    {
+        for(i = 0; i < ctx->N_BLOCKS_PER_TILE; ++i)
+            yields[yc++] = ctx->page_next[i];
+        for(i = 0; i < ctx->N_BLOCKS_PER_TILE; ++i)
+            yields[yc++] = ctx->page_after_next[i];
+    }
 
     /* Record the rewritten carry for callers that thread phases (the driver's
      * single-phase path reads this back via the loop results). */
@@ -675,14 +648,65 @@ void rocke_gfx950_attn2d_emit_pv_bucket(rocke_gfx950_attn2d_build_ctx_t* ctx,
  *  emitter, then leave. Returns the loop handle; the epilogue reads the
  *  rewritten carry from kvloop.op->results.
  * ============================================================ */
+/* One scf_for_iter phase over [lo, hi): enter the body, unpack the carry the
+ * way the Python body does (lines 2495-2508), run the full body emitter with the
+ * given skip_mask, then leave. */
+static rocke_for_t drive_kv_phase(rocke_gfx950_attn2d_build_ctx_t* ctx,
+                                  rocke_value_t* lo,
+                                  rocke_value_t* hi,
+                                  const rocke_iter_arg_t* iter_args,
+                                  const char* iv_name,
+                                  bool skip_mask)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    int ml = ctx->ml_count;
+    int num_accs = ctx->ACC_N_TILES * ctx->ACC_M_ATOMS;
+    int i;
+    rocke_for_t loop = rocke_b_scf_for_iter(
+        b, lo, hi, ctx->kv_step, iter_args, ctx->iter_args_count, iv_name, false, true);
+
+    rocke_b_region_enter(b, loop.body);
+    ctx->kv_tile_iv = loop.iv;
+    for(i = 0; i < ctx->SOFTMAX_STATE_SLOTS; ++i)
+    {
+        ctx->m_cur[i] = loop.iter_vars[2 * i];
+        ctx->l_cur[i] = loop.iter_vars[2 * i + 1];
+    }
+    for(i = 0; i < num_accs; ++i)
+        ctx->acc_cur[i] = loop.iter_vars[ml + i];
+    ctx->cur_buf = loop.iter_vars[ml + num_accs];
+    if(rocke_gfx950_attn2d_page_prefetch(ctx))
+    {
+        for(i = 0; i < ctx->N_BLOCKS_PER_TILE; ++i)
+        {
+            ctx->page_cur[i] = loop.iter_vars[ml + num_accs + 1 + i];
+            ctx->page_next[i] = loop.iter_vars[ml + num_accs + 1 + ctx->N_BLOCKS_PER_TILE + i];
+        }
+        ctx->page_cur_tile = loop.iv;
+    }
+    ctx->skip_mask = skip_mask;
+
+    rocke_gfx950_attn2d_emit_kv_body(ctx);
+
+    rocke_b_region_leave(b);
+    return loop;
+}
+
+/* ============================================================ *
+ *  rocke_gfx950_attn2d_drive_kv_loop   (Python lines 4442-4486)
+ *
+ *  scf_for_iter over [tile_start, tile_end) step kv_step with the named
+ *  iter_args carry. With the mask phase split (no-SW transposed mask-limit
+ *  path) the range splits at the first tile that needs causal / prefix
+ *  masking: a mask-free full-tile loop, then the masked boundary loop, with the
+ *  carry threaded through. Returns the last loop; the epilogue reads the
+ *  rewritten carry from its results.
+ * ============================================================ */
 rocke_for_t rocke_gfx950_attn2d_drive_kv_loop(rocke_gfx950_attn2d_build_ctx_t* ctx)
 {
     rocke_ir_builder_t* b = ctx->b;
     rocke_iter_arg_t iter_args[ROCKE_GFX950_ATTN2D_MAX_ITER_ARGS];
-    rocke_for_t kvloop;
     int i;
-    int ml = ctx->ml_count;
-    int num_accs = ctx->ACC_N_TILES * ctx->ACC_M_ATOMS;
 
     for(i = 0; i < ctx->iter_args_count; ++i)
     {
@@ -690,33 +714,54 @@ rocke_for_t rocke_gfx950_attn2d_drive_kv_loop(rocke_gfx950_attn2d_build_ctx_t* c
         iter_args[i].init = ctx->iter_args[i];
     }
 
-    kvloop = rocke_b_scf_for_iter(b,
-                                  ctx->tile_start,
-                                  ctx->tile_end,
-                                  ctx->kv_step,
-                                  iter_args,
-                                  ctx->iter_args_count,
-                                  "kv_tile",
-                                  false,
-                                  true);
+    if(!(ctx->spec->use_mask_phase_split && ctx->TRANSPOSED_MASK_LIMIT && ctx->SLIDING_WINDOW == 0))
+        return drive_kv_phase(ctx, ctx->tile_start, ctx->tile_end, iter_args, "kv_tile", false);
 
-    rocke_b_region_enter(b, kvloop.body);
-    ctx->kv_tile_iv = kvloop.iv;
-    /* Unpack the carry the same way the Python body does (lines 2495-2508). */
-    for(i = 0; i < ctx->SOFTMAX_STATE_SLOTS; ++i)
+    /* A tile needs no masking iff its last key is within the causal bound of
+     * the block's first query row and below max_seq_prefix_len, so the first
+     * masked tile is min((context_len + qb_start_pos + right_bound + 1) / T,
+     * max_seq_prefix_len / T), clamped into [tile_start, tile_end]. With no
+     * upper bound only the prefix ends a full tile. */
+    const int RIGHT = ctx->spec->right_bound;
+    rocke_value_t* split_raw;
+    if(RIGHT < 0)
     {
-        ctx->m_cur[i] = kvloop.iter_vars[2 * i];
-        ctx->l_cur[i] = kvloop.iter_vars[2 * i + 1];
+        split_raw = rocke_b_div(b, ctx->max_seq_prefix_len_v, rocke_b_const_i32(b, ctx->T));
     }
-    for(i = 0; i < num_accs; ++i)
-        ctx->acc_cur[i] = kvloop.iter_vars[ml + i];
-    ctx->cur_buf = kvloop.iter_vars[ml + num_accs];
-    ctx->skip_mask = false;
+    else
+    {
+        rocke_value_t* min_causal_lim = rocke_b_add(b, ctx->context_len, ctx->qb_start_pos);
+        if(RIGHT > 0)
+            min_causal_lim = rocke_b_add(b, min_causal_lim, rocke_b_const_i32(b, RIGHT));
+        rocke_value_t* causal_p1 = rocke_b_add(b, min_causal_lim, rocke_b_const_i32(b, 1));
+        rocke_value_t* full_by_causal = rocke_b_div(b, causal_p1, rocke_b_const_i32(b, ctx->T));
+        rocke_value_t* full_by_prefix
+            = rocke_b_div(b, ctx->max_seq_prefix_len_v, rocke_b_const_i32(b, ctx->T));
+        split_raw = rocke_b_select(
+            b, rocke_b_cmp_lt(b, full_by_causal, full_by_prefix), full_by_causal, full_by_prefix);
+    }
+    rocke_value_t* split_lo = rocke_b_select(
+        b, rocke_b_cmp_lt(b, split_raw, ctx->tile_start), ctx->tile_start, split_raw);
+    rocke_value_t* split
+        = rocke_b_select(b, rocke_b_cmp_lt(b, split_lo, ctx->tile_end), split_lo, ctx->tile_end);
 
-    rocke_gfx950_attn2d_emit_kv_body(ctx);
+    /* Its tiles lie inside the sequence: V needs no tail handling there
+     * unless the body also loads the next tile's V. */
+    ctx->v_no_tail = !(ctx->GROUPED_KV2 || ctx->V_DOUBLE_BUF);
+    rocke_for_t loop1 = drive_kv_phase(ctx, ctx->tile_start, split, iter_args, "kv_tile_f", true);
+    ctx->v_no_tail = false;
 
-    rocke_b_region_leave(b);
-    return kvloop;
+    /* The iter-arg names seed the loop's SSA names, so the second loop's must
+     * differ from the first's. */
+    rocke_iter_arg_t iter_args2[ROCKE_GFX950_ATTN2D_MAX_ITER_ARGS];
+    for(i = 0; i < ctx->iter_args_count; ++i)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "%s_b", ctx->iter_args_names[i]);
+        iter_args2[i].name = rocke_arena_strdup(&b->arena, name);
+        iter_args2[i].init = loop1.op->results[i];
+    }
+    return drive_kv_phase(ctx, split, ctx->tile_end, iter_args2, "kv_tile_b", false);
 }
 
 /* ============================================================ *
@@ -750,17 +795,22 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
      * The driver stashed kvloop.op->results into ctx->out_carry. */
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
         ctx->l_final[r] = ctx->out_carry[2 * r + 1];
+    /* emit_lse: m is in log2 units (scores carry scale*log2e); no IR. */
+    if(ctx->spec->emit_lse)
+        for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
+            ctx->m_final[r] = ctx->out_carry[2 * r];
     for(n = 0; n < ctx->ACC_N_TILES; ++n)
         for(atom = 0; atom < ctx->ACC_M_ATOMS; ++atom)
             ctx->acc_final[n * ctx->ACC_M_ATOMS + atom]
                 = ctx->out_carry[ml_count_final + n * ctx->ACC_M_ATOMS + atom];
 
-    /* Per-row reciprocal of L and the nonzero predicate (Python 3609-3610).
-     * Python emits ALL rcps first (list comp), THEN all fcmps -- two loops. */
+    /* Per-row reciprocal of L and the exact-zero predicate (only an exact-zero
+     * L marks a keyless row, stored as 0; a NaN L stays NaN in O). Python emits
+     * ALL rcps first (list comp), THEN all fcmps -- two loops. */
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
         ctx->rcp_l[r] = rocke_b_rcp(b, ctx->l_final[r]);
     for(r = 0; r < ctx->SOFTMAX_STATE_SLOTS; ++r)
-        ctx->l_nonzero[r] = rocke_b_fcmp(b, "ogt", ctx->l_final[r], ctx->zero_f);
+        ctx->l_zero[r] = rocke_b_fcmp(b, "oeq", ctx->l_final[r], ctx->zero_f);
 
     if(ctx->USE_MFMA_32X32)
     {
@@ -778,8 +828,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             rocke_value_t* op_qh_mod = rocke_b_mod(b, q_row_t, rocke_b_const_i32(b, ctx->NQK));
             rocke_value_t* op_qh_t = rocke_b_add(b, op_qh_mul, op_qh_mod);
             rocke_value_t* op_mask_pos = rocke_b_cmp_lt(b, op_pos_t, ctx->cur_batch_q_len);
-            rocke_value_t* op_mask_qh
-                = rocke_b_cmp_lt(b, op_qh_t, rocke_b_const_i32(b, ctx->NUM_QH));
+            rocke_value_t* op_mask_qh = rocke_b_cmp_lt(b, op_qh_t, ctx->num_qh_p);
             rocke_value_t* op_mask_inner = rocke_b_land(b, op_mask_pos, op_mask_qh);
             rocke_value_t* op_mask_t;
             if(ctx->VALID_ROWS < ctx->BLOCK_M)
@@ -794,7 +843,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             }
             rocke_value_t* out_base_t = NULL;
             rocke_value_t* inv_l_t;
-            rocke_value_t* l_nonzero_t;
+            rocke_value_t* l_zero_t;
             const char* in_names[3];
             rocke_value_t* in_values[3];
 
@@ -809,7 +858,29 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
                 return NULL;
 
             inv_l_t = rocke_b_rcp(b, ctx->l_final[0]);
-            l_nonzero_t = rocke_b_fcmp(b, "ogt", ctx->l_final[0], ctx->zero_f);
+            l_zero_t = rocke_b_fcmp(b, "oeq", ctx->l_final[0], ctx->zero_f);
+            if(ctx->spec->emit_lse)
+            {
+                /* One row per lane; lanes l and l^32 hold the same (m, l), so only
+                 * the low half writes. Emitted once, outside the n-loop. */
+                rocke_value_t* zero_i = rocke_b_const_i32(b, 0);
+                rocke_value_t* low_half = rocke_b_cmp_eq(b, ctx->lane_half32_v, zero_i);
+                rocke_value_t* writer = rocke_b_land(b, op_mask_t, low_half);
+                rocke_if_t lse_if = rocke_b_scf_if(b, writer);
+                rocke_b_region_enter(b, lse_if.then_region);
+                {
+                    rocke_value_t* off = rocke_unified_lse_offset(b,
+                                                                  ctx->spec->lse_head_major,
+                                                                  ctx->cu_q_start,
+                                                                  ctx->cur_batch_q_len,
+                                                                  op_pos_t,
+                                                                  op_qh_t,
+                                                                  ctx->num_qh_p);
+                    rocke_value_t* has_mass = rocke_lse_row_has_mass(b, ctx->l_final[0]);
+                    rocke_lse_store(b, ctx->lse, off, ctx->m_final[0], ctx->l_final[0], has_mass);
+                }
+                rocke_b_region_leave(b);
+            }
             for(n = 0; n < ctx->ACC_N_TILES; ++n)
             {
                 rocke_value_t* acc32 = rocke_gfx950_attn2d_acc_final_get(ctx, n, 0);
@@ -824,7 +895,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
                     rocke_value_t* v = rocke_b_vec_extract(b, acc32, r);
                     rocke_value_t* normalized = rocke_b_fmul(b, v, inv_l_t);
                     rocke_value_t* final_h = rocke_b_cast_f32_to(
-                        b, rocke_b_select(b, l_nonzero_t, normalized, ctx->zero_f), dtype);
+                        b, rocke_b_select(b, l_zero_t, ctx->zero_f, normalized), dtype);
                     rocke_if_t iff = rocke_b_scf_if(b, op_mask_t);
                     rocke_b_region_enter(b, iff.then_region);
                     rocke_b_global_store(
@@ -875,8 +946,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             }
             {
                 rocke_value_t* mask_pos = rocke_b_cmp_lt(b, op_pos32_base, ctx->cur_batch_q_len);
-                rocke_value_t* mask_qh
-                    = rocke_b_cmp_lt(b, op_qh32_base, rocke_b_const_i32(b, ctx->NUM_QH));
+                rocke_value_t* mask_qh = rocke_b_cmp_lt(b, op_qh32_base, ctx->num_qh_p);
                 rocke_value_t* mask_inner = rocke_b_land(b, mask_pos, mask_qh);
                 if(ctx->VALID_ROWS < ctx->BLOCK_M)
                 {
@@ -898,6 +968,32 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             if(!rocke_transforms_descriptor_offset(
                    b, ctx->q_desc, in_names, in_values, 3, &out_base32_base, NULL))
                 return NULL;
+            if(ctx->spec->emit_lse)
+            {
+                /* Slot r's row is wave_row_base + _mfma_32x32_c_row(lane, r); all 32
+                 * lanes of a half agree, lane_col32 == 0 (lanes 0 and 32) writes. */
+                rocke_value_t* zero_i = rocke_b_const_i32(b, 0);
+                rocke_value_t* writer32 = rocke_b_cmp_eq(b, ctx->lane_col32_v, zero_i);
+                for(r = 0; r < ctx->REGS_PER_LANE; ++r)
+                {
+                    rocke_value_t* guard = rocke_b_land(b, writer32, ctx->hoist_row_mask[r]);
+                    rocke_if_t lse_if = rocke_b_scf_if(b, guard);
+                    rocke_b_region_enter(b, lse_if.then_region);
+                    {
+                        rocke_value_t* off = rocke_unified_lse_offset(b,
+                                                                      ctx->spec->lse_head_major,
+                                                                      ctx->cu_q_start,
+                                                                      ctx->cur_batch_q_len,
+                                                                      ctx->hoist_q_pos[r],
+                                                                      ctx->hoist_qh_r[r],
+                                                                      ctx->num_qh_p);
+                        rocke_value_t* has_mass = rocke_lse_row_has_mass(b, ctx->l_final[r]);
+                        rocke_lse_store(
+                            b, ctx->lse, off, ctx->m_final[r], ctx->l_final[r], has_mass);
+                    }
+                    rocke_b_region_leave(b);
+                }
+            }
 
             for(n = 0; n < ctx->ACC_N_TILES; ++n)
             {
@@ -912,7 +1008,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
                     rocke_value_t* v = rocke_b_vec_extract(b, acc32, r);
                     rocke_value_t* normalized = rocke_b_fmul(b, v, ctx->rcp_l[r]);
                     rocke_value_t* final_h = rocke_b_cast_f32_to(
-                        b, rocke_b_select(b, ctx->l_nonzero[r], normalized, ctx->zero_f), dtype);
+                        b, rocke_b_select(b, ctx->l_zero[r], ctx->zero_f, normalized), dtype);
                     rocke_value_t* sidx[2];
                     sidx[0] = row;
                     sidx[1] = col_in_stripe;
@@ -994,7 +1090,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
         }
         {
             rocke_value_t* mask_pos = rocke_b_cmp_lt(b, op_pos, ctx->cur_batch_q_len);
-            rocke_value_t* mask_qh = rocke_b_cmp_lt(b, op_qh, rocke_b_const_i32(b, ctx->NUM_QH));
+            rocke_value_t* mask_qh = rocke_b_cmp_lt(b, op_qh, ctx->num_qh_p);
             rocke_value_t* mask_inner = rocke_b_land(b, mask_pos, mask_qh);
             if(ctx->VALID_ROWS < ctx->BLOCK_M)
             {
@@ -1016,7 +1112,6 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
         if(!rocke_transforms_descriptor_offset(
                b, ctx->q_desc, in_names, in_values, 3, &out_base, NULL))
             return NULL;
-
         for(stripe = 0; stripe < ctx->OUT_STRIPES; ++stripe)
         {
             int n_start = stripe * N_TILES_PER_STRIPE;
@@ -1042,7 +1137,7 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
                         b, rocke_gfx950_attn2d_acc_final_get(ctx, n, atom), r % 4);
                     normalized = rocke_b_fmul(b, v, ctx->rcp_l[r]);
                     final_h = rocke_b_cast_f32_to(
-                        b, rocke_b_select(b, ctx->l_nonzero[r], normalized, ctx->zero_f), dtype);
+                        b, rocke_b_select(b, ctx->l_zero[r], ctx->zero_f, normalized), dtype);
                     sidx[0] = row;
                     sidx[1] = col_in_stripe;
                     rocke_b_smem_store_vN(b, ctx->Acc_lds, sidx, 2, final_h, 1);
@@ -1072,6 +1167,36 @@ rocke_kernel_def_t* rocke_gfx950_attn2d_emit_epilogue(rocke_gfx950_attn2d_build_
             }
             if(stripe + 1 < ctx->OUT_STRIPES)
                 rocke_b_sync(b);
+        }
+        if(ctx->spec->emit_lse)
+        {
+            /* After the O stripes, not before: emitted ahead of them, the LSE
+             * store let LLVM fuse the O multiply and FP16 convert into
+             * v_fma_mixlo_f16 (one rounding; LSE-off rounds twice), moving FP16
+             * O by 1 ulp versus LSE-off on gfx942 / gfx950 (ROCm 10). Here the O
+             * ISA matches LSE-off. Slot r's row is wave_row_base +
+             * _in_warp_row(r); the 16 lanes of a row group agree, lane_col == 0
+             * (one per lane_rg) writes. */
+            rocke_value_t* zero_i = rocke_b_const_i32(b, 0);
+            rocke_value_t* writer16 = rocke_b_cmp_eq(b, ctx->lane_col_v, zero_i);
+            for(r = 0; r < ctx->REGS_PER_LANE; ++r)
+            {
+                rocke_value_t* guard = rocke_b_land(b, writer16, ctx->hoist_row_mask[r]);
+                rocke_if_t lse_if = rocke_b_scf_if(b, guard);
+                rocke_b_region_enter(b, lse_if.then_region);
+                {
+                    rocke_value_t* off = rocke_unified_lse_offset(b,
+                                                                  ctx->spec->lse_head_major,
+                                                                  ctx->cu_q_start,
+                                                                  ctx->cur_batch_q_len,
+                                                                  ctx->hoist_q_pos[r],
+                                                                  ctx->hoist_qh_r[r],
+                                                                  ctx->num_qh_p);
+                    rocke_value_t* has_mass = rocke_lse_row_has_mass(b, ctx->l_final[r]);
+                    rocke_lse_store(b, ctx->lse, off, ctx->m_final[r], ctx->l_final[r], has_mass);
+                }
+                rocke_b_region_leave(b);
+            }
         }
     }
 

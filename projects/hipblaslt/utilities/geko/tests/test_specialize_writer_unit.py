@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from tests.specialize_test_support import (
+    DATA,
     MANIFEST_COLUMNS, RECIPES, assert_directories_preserved, command, configured, effective_solution,
     generated, held_directories, identity, input_fixture, invoke, one_solution, outputs, readme_specialize_examples,
     recipe_key, row, specialize, write_rows,
@@ -36,6 +37,10 @@ def test_identical_solutions_share_one_file_in_both_insertion_orders(tmp_path, m
     assert len(a["manifest"]["calls"]) == len(b["manifest"]["calls"]) == 3
     assert len(a["logic"]) == len(b["logic"]) == 2
     assert a["logic"] == b["logic"]
+    # Two solutions with one SolutionUID, or with their stock recipe's, fail the library build.
+    stock = yaml.safe_load((DATA / "stock" / RECIPES["dp"]["logic_file"]).read_text())
+    uids = [logic["Solutions"][0]["SolutionUID"] for logic in a["logic"].values()]
+    assert len({*uids, stock["Solutions"][0]["SolutionUID"]}) == 3
     assert mapping(a) == mapping(b)
     amap = mapping(a)
     assert amap[json.dumps(identity(first), sort_keys=True)] == amap[json.dumps(identity(second), sort_keys=True)]

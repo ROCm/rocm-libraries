@@ -26,20 +26,14 @@
 #  pragma system_header
 #endif // no system header
 #include <thrust/copy.h>
-#include <thrust/detail/libcxx_wrapper/std/__functional/identity.h>
 #include <thrust/functional.h>
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/iterator/permutation_iterator.h>
 #include <thrust/system/detail/generic/scatter.h>
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy, typename InputIterator1, typename InputIterator2, typename RandomAccessIterator>
 THRUST_HOST_DEVICE void
 scatter(thrust::execution_policy<DerivedPolicy>& exec,
@@ -64,7 +58,7 @@ THRUST_HOST_DEVICE void scatter_if(
   InputIterator3 stencil,
   RandomAccessIterator output)
 {
-  thrust::scatter_if(exec, first, last, map, stencil, output, ::internal::identity{});
+  thrust::scatter_if(exec, first, last, map, stencil, output, _THRUST_STD::identity{});
 } // end scatter_if()
 
 template <typename DerivedPolicy,
@@ -83,10 +77,7 @@ THRUST_HOST_DEVICE void scatter_if(
   Predicate pred)
 {
   thrust::transform_if(
-    exec, first, last, stencil, thrust::make_permutation_iterator(output, map), ::internal::identity{}, pred);
+    exec, first, last, stencil, thrust::make_permutation_iterator(output, map), _THRUST_STD::identity{}, pred);
 } // end scatter_if()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END
