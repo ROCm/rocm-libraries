@@ -108,6 +108,8 @@ float decodeSmallFloat(uint32_t code) noexcept {
     const uint32_t magnitude = code & format.magnitudeMask;
     if constexpr (format.nonFinite == NonFiniteCodes::Ieee) {
         if (magnitude > format.infinityMagnitude) return std::numeric_limits<float>::quiet_NaN();
+        // BF16 uses the upper 16 bits of binary32, including for subnormals and signed zero.
+        if constexpr (Type == ScalarType::BFloat16) return std::bit_cast<float>(code << 16);
         if (magnitude == format.infinityMagnitude)
             return negative ? -std::numeric_limits<float>::infinity()
                             : std::numeric_limits<float>::infinity();

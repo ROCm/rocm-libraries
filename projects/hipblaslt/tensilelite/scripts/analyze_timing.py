@@ -199,8 +199,8 @@ TIMING_HIERARCHY = {
                     "pre_solution_mx_copy_inputs_d2d_after_regen": {},
                     "pre_solution_mx_copy_inputs_d2d_no_regen": {},
                     "pre_solution_mx_cpu_sync_after_regen": {},
+                    # Older logs (before the regen split, or before the sync ran only on regen).
                     "pre_solution_mx_cpu_sync_no_regen": {},
-                    # Older logs (before the regen split).
                     "pre_solution_mx_copy_valid_to_gpu": {},
                     "pre_solution_mx_copy_inputs_d2d": {},
                     "pre_solution_mx_cpu_sync": {},

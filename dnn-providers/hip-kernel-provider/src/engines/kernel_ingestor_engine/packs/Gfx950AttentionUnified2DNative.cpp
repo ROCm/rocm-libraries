@@ -212,6 +212,13 @@ bool headsMatch(const AttentionUnified2DCandidate& candidate, const SdpaShape& p
            && candidate.numKvHeads == problem.numKvHeads;
 }
 
+/// Unified3D's split-KV kernel builds at every head size this catalog ships; only the head
+/// pair decides the decode handoff.
+bool decodeHandedOff(int64_t /*headSize*/, int64_t numQueryHeads, int64_t numKvHeads)
+{
+    return gfx950Unified3DServesGqaGroup(numQueryHeads, numKvHeads);
+}
+
 /// This engine's rules and records, for the shared graph match, kernel match and dispatch.
 /// All three mask kinds are served, each by its own kernel: top-left and bottom-right coincide
 /// only at Sq == Skv, but they are distinct kernel bodies and the catalog carries both. Decode
@@ -223,7 +230,7 @@ constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
      GFX950_ATTENTION_UNIFIED_2D_ENGINE_NAME,
      &GFX950_UNIFIED_ATTENTION_TRAITS,
      tokenNames(),
-     &gfx950Unified3DServesGqaGroup,
+     &decodeHandedOff,
      "Unified3D",
      /*bottomRightOnly=*/false,
      /*shippedGqaRatios=*/nullptr,

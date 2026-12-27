@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -12,6 +13,17 @@ import yaml
 from geko.bench.log import ADAPTIVE_ROW_KEYS
 from geko.library import Library, LibraryCollection
 from geko.library.library import SUPPORTED_INITIALIZATIONS
+
+
+@pytest.fixture(autouse=True)
+def _tensilelite_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the parameter-based trim key even if an earlier test imported TensileLite."""
+    for mod in (
+        "tensilelite.Common.GlobalParameters",
+        "tensilelite.ExecutionPolicy",
+        "tensilelite.SolutionStructs.Naming",
+    ):
+        monkeypatch.setitem(sys.modules, mod, None)
 
 
 def _mk_lib(problem_overrides=None, sizes=None, solutions=None, name="lib.yaml") -> Library:
@@ -181,6 +193,82 @@ def test_add_epilogues_i8_name_update_is_idempotent() -> None:
     once = lib.solutions[0]["BaseName"]
     lib.add_epilogues()
     assert lib.solutions[0]["BaseName"] == once
+
+
+def test_add_epilogues_switches_activation_func_call_off() -> None:
+    names = {
+        key: f"Cijk_BBS_BH_UserArgs_MT64x64_LDSB0_AFC1_AG0_{key}"
+        for key in ("BaseName", "KernelNameMin", "SolutionNameMin")
+    }
+    solutions = [{"SolutionIndex": 0, "StaggerU": 0, "ActivationFuncCall": True, **names}]
+    lib = _mk_lib(problem_overrides={"DataType": 7, "DestDataType": 7}, solutions=solutions)
+    lib.add_epilogues()
+    sol = lib.solutions[0]
+    assert sol["ActivationFuncCall"] is False
+    for key in names:
+        assert "_AFC0_" in sol[key] and "_AFC1_" not in sol[key]
+
+
+# BBS ProblemType as TensileLite writes it when tuned with the epilogues geko adds.
+_BBS_WITH_EPILOGUES = {
+    "DataType": 7,
+    "DestDataType": 7,
+    "Activation": True,
+    "ActivationType": "hipblaslt_all",
+    "UseBias": 1,
+    "BiasDataTypeList": [0, 7],
+    "UseScaleAlphaVec": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        pytest.param({"DataType": 7, "DestDataType": 7}, id="tuned-without-epilogues"),
+        pytest.param({**_BBS_WITH_EPILOGUES, "BiasDataTypeList": [7]}, id="different-bias-list"),
+        pytest.param({**_BBS_WITH_EPILOGUES, "UseScaleAlphaVec": 0}, id="no-scale-alpha-vec"),
+    ],
+)
+def test_add_epilogues_blanks_generated_custom_kernel_name_when_problem_changes(problem) -> None:
+    generated = {"name": "Cijk_BBS_BH_UserArgs_MT64x64_LDSB0_AFC1_AG0_", "generated": True, "args": []}
+    handwritten = {"name": "Cijk_HandwrittenKernel"}
+    solutions = [
+        {"SolutionIndex": 0, "StaggerU": 0, "BaseName": "a_UserArgs", "CustomKernel": deepcopy(generated)},
+        {"SolutionIndex": 1, "StaggerU": 0, "BaseName": "b_UserArgs", "CustomKernel": deepcopy(handwritten)},
+    ]
+    lib = _mk_lib(problem_overrides=problem, solutions=solutions)
+    lib.add_epilogues()
+    assert lib.solutions[0]["CustomKernel"] == {**generated, "name": ""}
+    assert lib.solutions[1]["CustomKernel"] == handwritten
+
+
+def test_add_epilogues_keeps_generated_custom_kernel_when_problem_unchanged() -> None:
+    generated = {
+        "name": "Cijk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT64x64_LDSB0_AFC1_AG0_",
+        "generated": True,
+        "args": [],
+        "grid": "PersistentWithBatch",
+    }
+    handwritten = {"name": "Cijk_HandwrittenKernel_AFC1_"}
+    solutions = [
+        {"SolutionIndex": 0, "StaggerU": 0, "BaseName": "a_UserArgs", "CustomKernel": deepcopy(generated)},
+        {"SolutionIndex": 1, "StaggerU": 0, "BaseName": "b_UserArgs", "CustomKernel": deepcopy(handwritten)},
+    ]
+    lib = _mk_lib(problem_overrides=_BBS_WITH_EPILOGUES, solutions=solutions)
+    lib.add_epilogues()
+    assert lib.solutions[0]["CustomKernel"] == {
+        **generated,
+        "name": "Cijk_BBS_BH_Bias_HA_S_SAV_UserArgs_MT64x64_LDSB0_AFC0_AG0_",
+    }
+    assert lib.solutions[1]["CustomKernel"] == handwritten
+
+
+@pytest.mark.parametrize("placeholder", [-1, None])
+def test_add_epilogues_keeps_non_dict_custom_kernel(placeholder) -> None:
+    solutions = [{"SolutionIndex": 0, "StaggerU": 0, "BaseName": "a_UserArgs", "CustomKernel": placeholder}]
+    lib = _mk_lib(problem_overrides={"DataType": 7, "DestDataType": 7}, solutions=solutions)
+    lib.add_epilogues()
+    assert lib.solutions[0]["CustomKernel"] == placeholder
 
 
 def test_create_bench_input_i8_forces_rand_int(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

@@ -1418,36 +1418,24 @@ bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
             return prob.handle->tryHipBLASLt();
         }
 
-        // gfx942: the set of types defaulting to hipBLASLt depends on the device.
-        //   MI300X (304 CUs) and MI300A (228 CUs):  fp16/bf16/fp64/fp32/int8
-        //   228-CU MI300A only:                     complex-fp64, complex-fp32
+        // gfx942: every input type defaults to hipBLASLt, but only on the whole-device
+        // configurations.
+        //   MI300X (304 CUs) and MI300A (228 CUs):  all types
         //   every other gfx942 configuration:       nothing, Tensile remains the default
         // The CU count is the one reported for the visible device, so a partitioned
         // MI300A or MI300X does not match 228 or 304 and keeps the Tensile default.
+        //
+        // "All types" covers every Ti this template is instantiated for: rocblas_half,
+        // float, double, rocblas_float_complex, rocblas_double_complex, rocblas_bfloat16
+        // and int8_t (see the explicit instantiations at the end of this file). int32_t
+        // is never an input type -- it appears only as To/Tc of the int8 GEMM
+        // <int8_t, int32_t, int32_t> (I8II), which hipBLASLt supports here and on
+        // gfx950 -- so a Ti == int32_t exclusion would match nothing and is not needed.
         if(arch == 942)
         {
-            constexpr bool MI300A_or_MI300X = sizeof(Ti) == 2 || std::is_same<Ti, double>::value
-                                              || std::is_same<Ti, float>::value
-                                              || std::is_same<Ti, int8_t>::value;
-
-            constexpr bool only_MI300A = std::is_same<Ti, rocblas_double_complex>::value
-                                         || std::is_same<Ti, rocblas_float_complex>::value;
-
-            if constexpr(only_MI300A)
-            {
-                if(prob.handle->device_properties.multiProcessorCount != 228)
-                    return false;
-            }
-            else if constexpr(MI300A_or_MI300X)
-            {
-                const int cu_count = prob.handle->device_properties.multiProcessorCount;
-                if(cu_count != 228 && cu_count != 304)
-                    return false;
-            }
-            else
-            {
+            const int cu_count = prob.handle->device_properties.multiProcessorCount;
+            if(cu_count != 228 && cu_count != 304)
                 return false;
-            }
         }
     }
 

@@ -110,10 +110,10 @@ the sweep cannot express it yet).
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F1 | Rank | 3, 4, 5 (1D, 2D, 3D spatial). Also rank 2 (`[N, C]`, no spatial) and rank 6 (4D spatial): the API accepts both, so either support or a clean rejection must be shown. | ranks 3–5: ready. Ranks 2 and 6: CPU reference only; the GPU reference's plan builder accepts them and the reference then throws `std::invalid_argument` (ranks 3 to 5 only) instead of declining (§6) | Q (3–5), PR (2, 6) |
+| F1 | Rank | 3, 4, 5 (1D, 2D, 3D spatial). Also rank 2 (`[N, C]`, no spatial) and rank 6 (4D spatial): the API accepts both, so either support or a clean rejection must be shown. | ranks 3–5: ready. Ranks 2 and 6: CPU reference only; the GPU reference declines them in `isApplicable` (ranks 3 to 5 only, §6) | Q (3–5), PR (2, 6) |
 | F2 | Batch N | 1, 2 (default), odd (3), 4, 8, 32, 64 | ready | PR (quick holds the defaults only) |
 | F3 | Channels C | 1, 3, odd prime (13), 15, 17, 18, 31, 33, 45, 63, 65, 96, 256, 2048 | ready | PR (quick holds the defaults only) |
-| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112, 512); long 1D (1024, 2048, 1,048,576); a plane above the GPU reference's launch grid (4501²) | ready, except the 4501² plane (X6): the GPU reference cannot launch it (grid Y above 65,535), so the case sets `no_gpu_reference` and runs on the CPU reference (§6) | PR (quick holds the defaults only) |
+| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112, 512); long 1D (1024, 2048, 1,048,576); a plane above the device's grid-Y limit (4501²) | ready. The 4501² plane (X6) needs 79,137 blocks on grid Y, above the device's grid-Y limit of 65,535, so it covers the reference's grid-stride loop (§6) | PR (quick holds the defaults only) |
 | F5 | One element per channel | `N × spatial == 1` (`1 × 256 × 1 × 1`): legal for inference, not for training | ready | PR |
 | F6 | Output shape | y dims and strides explicit vs inferred. **Inferred outputs are not a bundle case:** the graph JSON loader requires `dims` on every tensor (`hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp`). They stay a frontend C++ test. | explicit: ready | Q (explicit, tagged on the core cells) |
 
@@ -122,10 +122,10 @@ the sweep cannot express it yet).
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
 | F7 | Layout | channels-first and channels-last for each rank: NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | ready | Q |
-| F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | ready | PR |
-| F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last); `np_batch` pads C by 16, so a channels-first x is a channel slice of a wider tensor. On x only: `np_overlap` gives the two fastest dims strides 2 and 3, so elements overlap. On mean and inv_variance: `np_stats` doubles their strides. | ready (stride-based) | PR |
+| F8 | Mixed layouts | x channels-first with y channels-last (the statistic tensors have no layout) | CPU reference only, unless y's dims are layout-agnostic; the GPU reference declines a y whose stride order differs from x's in `isApplicable` (§6) | PR |
+| F9 | Non-packed strides | on x and y: `np_row` pads the fastest dim by 3 (the rows of channels-first, the channel vector of channels-last); `np_chan` pads the outermost spatial dim by 1 (the channel stride of channels-first, the batch stride of channels-last); `np_batch` pads C by 16, so a channels-first x is a channel slice of a wider tensor. On x only: `np_overlap` gives the two fastest dims strides 2 and 3, so elements overlap. On mean and inv_variance: `np_stats` doubles their strides. | CPU reference only (stride-based); the GPU reference declines non-packed strides in `isApplicable` (§6) | PR |
 | F10 | Alignment | x and y placed 1, 2 or 4 bytes past a 256-byte boundary (`start_offsets`), each declaring that alignment (below the default 16), as in the convolution plan (F17 there) | ready (the references read the tensors at aligned addresses) | PR |
-| F11 | 64-bit indexing | x with more than 2³¹ elements: X3 (N 1, C 1) and X5 (N 3, C 45, every stride below 2³¹) | X5: both references (grid Y 62,500). X3: CPU reference only; its grid Y is above 65,535, so it sets `no_gpu_reference` (§6) | F |
+| F11 | 64-bit indexing | x with more than 2³¹ elements: X3 (N 1, C 1) and X5 (N 3, C 45, every stride below 2³¹) | Both references. X5 fits the GPU reference's grid (grid Y 62,500); X3 needs 8,388,627 blocks on grid Y, so it runs through the grid-stride loop (§6) | F |
 | F12 | Statistic rank below x rank | `[1, C]` tensors with a rank-4 x: all four, scale and bias only, or mean and inv_variance only. Legal: the frontend checks `dims[0]`, `dims[1]` and the later dims, not the rank. | ready: the GPU reference unit test `AcceptsAffineBroadcast` runs `[1, C]` statistics with a rank-4 x, and the CPU reference reads the statistics at `(0, c)` | PR |
 
 **Tensor kind.** All six tensors are device tensors in every case. A constant or runtime
@@ -231,7 +231,7 @@ without the frontend check, so the sweep holds one per-activation probe (F24, §
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F24 | Per-activation statistics | scale, bias, mean and inv_variance at `[1, C, spatial…]` on S1 2D, fp32 | none: the GPU reference throws `std::invalid_argument` on non-unit spatial dims in the statistics, and the CPU reference reads them at `(0, c)` only | PR (probe) |
+| F24 | Per-activation statistics | scale, bias, mean and inv_variance at `[1, C, spatial…]` on S1 2D, fp32 | none: the GPU reference declines non-unit spatial dims in the statistics, and the CPU reference reads them at `(0, c)` only | PR (probe) |
 
 ## 3. Shape catalog
 
@@ -330,7 +330,7 @@ widths, odd spatial extents, and batch sizes that real models use.
 | X3 | N 1, C 1, 46341² (2,147,488,281 elements > 2³¹); fp16 and bf16 | F11 |
 | X4 | 1D, N 1, C 16, 1,048,576 (16.8M elements) | F4 |
 | X5 | N 3, C 45, 4000² (2,160,000,000 elements > 2³¹, batch and channel strides below 2³¹); fp16 and bf16 | F11 |
-| X6 | N 1, C 2, 4501² (40.5M elements), fp32: a plane above the GPU reference's launch grid | F4 |
+| X6 | N 1, C 2, 4501² (40.5M elements), fp32: a plane above the device's grid-Y limit | F4 |
 
 ## 4. Building the sweep
 
@@ -491,7 +491,7 @@ assigned. The case counts in the table are estimates, except T6 (13 H shapes × 
 | Estimate | Value |
 |---|---|
 | Elements per case | quick ≤ 16K; PR ≤ 262K (M7, M14, H10); nightly ≤ 6.4M (M1, M2); full ≤ 40.5M (X6), plus X3 and X5 at about 2.1G |
-| Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes. X3 and X6 exceed the GPU reference's launch grid, so they set `no_gpu_reference` and run on the CPU reference until the grid-stride fix (§6). |
+| Oracle | GPU reference first. The CPU reference is parallel but costs seconds on M and X shapes. |
 | Compile | Paid once per distinct graph (shape, layout, data types, topology) on a cold cache by `hipkernel:BatchnormInference`; measured per level on gfx1030 only (§4.5). |
 | Device memory | X3's x and y are about 8.6 GB in fp16, X5's about 8.6 GB. The generator sets `minimum_vram_mb` to twice the tensor bytes on every case whose tensors exceed 1 GiB, as the convolution generator does, so both skip on 16 GB cards. On a GPU that shares system memory (gfx1151) the guard does not skip them. |
 
@@ -624,8 +624,8 @@ Fifteen cases, inside the 6–20 range of RFC 0022 §12.2.
 `auto` order: golden, GPU reference, CPU reference. See
 [Verification modes](../running-tests.md#verification-modes).
 
-- **GPU reference:** BatchNorm Forward Inference, stride-based, the data types of `acceptsBatchnormInference` (§2.3), ranks 3 to 5 only (its plan builder has no rank check, and the reference throws `std::invalid_argument` on other ranks instead of declining); Pointwise `RELU_FWD` takes the lower clip, upper clip and slope ([OperationSupport-GpuReferenceImpl.md](../OperationSupport-GpuReferenceImpl.md), `GpuPointwisePlan.hpp`). Its element offsets are 64-bit, but its launch grid puts the spatial positions on grid Y, limited to 65,535 blocks, so it cannot launch a plane of more than about 16.8M positions (channels-first; fewer channels-last). `isApplicable` does not check the grid, so the generator sets `no_gpu_reference` on those cases (X3 and X6) and they run on the CPU reference.
-- **CPU reference:** BatchNorm Forward Inference, the same data types as the GPU reference (§2.3); the plan builder checks rank ≥ 2 only, while [OperationSupport-ReferenceImpl.md](../../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md) lists NCHW, NHWC, NCDHW and NDHWC. Pointwise `RELU_FWD` takes all three fields (`ReferencePointwiseBase.hpp`).
+- **GPU reference:** BatchNorm Forward Inference, the data types of `acceptsBatchnormInference` (§2.3), ranks 3 to 5 with packed channel-first or channel-last strides, y in the stride order of x (unless y's dims are layout-agnostic) and channel-only statistics; its plan builder declines any other shape in `isApplicable` (ALMIOPEN-3657), so those cases fall to the CPU reference; Pointwise `RELU_FWD` takes the lower clip, upper clip and slope ([OperationSupport-GpuReferenceImpl.md](../OperationSupport-GpuReferenceImpl.md), `GpuPointwisePlan.hpp`). Its element offsets are 64-bit. Its launch grid puts the spatial positions on grid Y, capped at the device's limit (65,535 blocks; HIP reports that grid-Y limit on every AMD GPU), and each thread loops over the positions past it (ALMIOPEN-3806); X3 and X6 are above the limit and cover that loop.
+- **CPU reference:** BatchNorm Forward Inference, the same data types as the GPU reference (§2.3); any rank ≥ 2 and any strides, as [OperationSupport-ReferenceImpl.md](../../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md) lists; it reads the statistics at `(0, c)`. Pointwise `RELU_FWD` takes all three fields (`ReferencePointwiseBase.hpp`).
 
 | Item | Rule |
 |---|---|
@@ -640,9 +640,6 @@ ids are those of RFC 0022 §15.
 
 | Feature | Gap | Needed | RFC 0022 §15 |
 |---|---|---|---|
-| F1 rank 2 and rank 6 on the GPU reference | No rank check in `GpuBatchnormFwdInfPlanBuilder::isApplicable`: the reference throws `std::invalid_argument` for any rank outside 3 to 5. The engines decline first today, so the fault appears only when an engine claims rank 2 or 6. | Decline ranks outside 3 to 5 in `isApplicable`. | I6 |
-| F1 rank 3 and rank 6 on the CPU reference | The document lists 4D and 5D layouts only; the plan builder accepts any rank ≥ 2 and indexes the statistics by `(0, c)`. | Confirm on a 1D bundle, then fix the document or the builder. | I6 |
-| F4 and F11 on the GPU reference | The launch grid cannot hold X3 and X6 (grid Y above 65,535) and `isApplicable` does not check it, so both set `no_gpu_reference` and run on the CPU reference at about 10 s per case. X5 (grid Y 62,500) runs on the GPU reference. | A grid-stride loop on the spatial axis of the launcher, as the batch axis has, then drop `no_gpu_reference`. | I6 |
 | F4 X6 on gfx1201 | Both engines fail `x6_2d_i4501x4501_n1c2_fp32_cf` on gfx1201 and pass it on every other architecture. The validator (`CpuFpReferenceValidation::allClose`) fails while the diff report shows 0 mismatched elements and a largest difference of 0. That points to a NaN or Inf in the output, most likely an element left unwritten: the harness fills outputs with a quiet-NaN sentinel, `allClose` rejects NaN and Inf, and `TensorDiff` counts neither, because a NaN difference never exceeds the threshold. Valid arithmetic cannot overflow here (fp32, \|y\| ≤ 2.65). The `NaN or Inf detected` error line is not in the CI logs, which run without `HIPDNN_LOG_LEVEL`. X6 is unclaimed on gfx1201. | Rerun on gfx1201 with `HIPDNN_LOG_LEVEL=error` to find the elements, then fix the engines or the launch; make `TensorDiff` count NaN and Inf mismatches. | — |
 | F11 on `hipkernel:BatchnormInference` | It declines X3 cleanly ("does not support this graph"). | 64-bit indexing in the engine would make X3 and X5 claims there. | — |
 | F18 NaN / Inf | The fill recipes cannot place special values, and the default comparison treats NaN as a mismatch. | I4, plus `allclose_matching_infinities` on those cases. | I4 |

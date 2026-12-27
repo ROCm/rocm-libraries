@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import pytest
 import rocisa
 from copy import deepcopy
 import pickle
@@ -27,6 +28,11 @@ import os
 import shutil
 
 isa = (9,0,10)
+
+
+@pytest.fixture(autouse=True)
+def _gfx90a_isa(use_isa):
+    use_isa(isa, 64)
 
 def fastdeepcopy(x):
     # Note: Some object can't be pickled
@@ -42,8 +48,10 @@ def test_rocisa():
     rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
     global_isa = rocisa.rocIsa.getInstance()
     search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
+        os.path.join(prefix, sub)
+        for prefix in rocm_path.split(os.pathsep)
+        if prefix
+        for sub in (os.path.join("lib", "llvm", "bin"), "bin")
     ])
     assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
     global_isa.init(isa, assembler, False)
@@ -120,7 +128,8 @@ def test_functions():
     print("GLC:", rocisa.getGlcBitName())
     print("SLC:", rocisa.getSlcBitName())
 
-test_rocisa()
-test_item()
-test_copy()
-test_functions()
+if __name__ == "__main__":
+    test_rocisa()
+    test_item()
+    test_copy()
+    test_functions()

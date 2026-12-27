@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1057,6 +1058,34 @@ TEST_F(TestSlotProgramBenchmarkStallRestart,
     });
 }
 #endif
+
+TEST(TestSlotProgramBenchmark, ServedProgramRetainsSavedGraphWhenSerializationNoteIsPresent)
+{
+    const auto note
+        = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+    FakeClock clock;
+    SlottedEngineFixture fixture(defaultSlotKernels(), clock.timer(), {}, {}, {note}, true);
+    clock.attach(fixture.log());
+
+    const TestGraph graph(makeGraphId(0x55));
+    flatbuffers::FlatBufferBuilder builder;
+    const auto config
+        = makeIntKnobsEngineConfig(builder, {{hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, 1}});
+    const auto context = fixture.planFor(graph, config);
+    const auto* benchmark = static_cast<const SlotProgramBenchmark<StubHandle>*>(&context.plan());
+    EXPECT_EQ(benchmark->servedProgram(), nullptr);
+
+    std::vector<char> workspace(WORKSPACE_BYTES);
+    const StubHandle handle;
+    context.plan().execute(handle, nullptr, 0, workspace.data());
+
+    const auto* served = benchmark->servedProgram();
+    ASSERT_NE(served, nullptr);
+    ASSERT_NE(served->savedGraph(), nullptr);
+    const auto expected = graph.bytes();
+    ASSERT_EQ(served->savedGraph()->size(), expected.size);
+    EXPECT_EQ(std::memcmp(served->savedGraph()->data(), expected.data, expected.size), 0);
+}
 
 } // namespace
 

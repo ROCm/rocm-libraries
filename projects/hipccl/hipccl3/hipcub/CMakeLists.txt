@@ -171,7 +171,7 @@ check_fetch_method(LIBHIPCXX_FETCH_METHOD LIBHIPCXX_FETCH_METHOD_OPTIONS)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # Set a default build type if none was specified
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES AND NOT HIPCUB_ENABLE_COVERAGE)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "Setting build type to 'Release' as none was specified.")
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "" "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
@@ -258,7 +258,13 @@ if(BUILD_OFFLOAD_COMPRESS)
   # Detect capability and add flag.
   hip_check_compiler_flag("--offload-compress" HIP_COMPILER_SUPPORTS_OFFLOAD_COMPRESS)
   if(HIP_COMPILER_SUPPORTS_OFFLOAD_COMPRESS)
-    add_compile_options($<$<COMPILE_LANGUAGE:HIP>:--offload-compress>)
+    # Device code is compiled as HIP with USE_HIPCXX and as CXX (with -x hip)
+    # without it, so pass the flag to the language that compiles device code.
+    if(USE_HIPCXX)
+      add_compile_options($<$<COMPILE_LANGUAGE:HIP>:--offload-compress>)
+    else()
+      add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--offload-compress>)
+    endif()
   else()
     message(WARNING "BUILD_OFFLOAD_COMPRESS=ON but flag not supported by compiler. Ignoring option.")
   endif()
@@ -329,7 +335,6 @@ endif()
 
 if(HIPCUB_ENABLE_COVERAGE)
   add_compile_options(
-    $<$<COMPILE_LANGUAGE:CXX>:-O0>
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fprofile-instr-generate>"
     "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_host -fcoverage-mapping>"
   )
