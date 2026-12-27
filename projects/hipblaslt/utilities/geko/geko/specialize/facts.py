@@ -24,7 +24,8 @@ DTYPES = {"bf16": 7, "f16": 4, "f32": 0}  # TensileLite DataType enum values
 ACTIVATIONS = {"none": "none", "gelu": "gelu", "relu": "relu", "silu": "silu",
                "swish": "silu", "clamp": "clamp"}  # logged name -> TensileLite
 GRADIENT_ACTIVATIONS = {"dgelu", "drelu", "bgrada", "bgradb"}
-BIAS_HAS_M = {1, 3}  # UseBias / UseScaleAlphaVec: 1 = M, 2 = N, 3 = both
+BIAS_HAS_M = {1, 3}  # UseBias: 1 = M, 2 = N, 3 = both
+SAV_M = 1  # UseScaleAlphaVec bits: 1 = M vector, 2 = N vector, 4 = device scalar
 STOCK_FORWARD_DOMAIN = {"Gradient": False, "UseE": False, "OutputAmaxD": False, "UseScaleAB": "",
                         "UseScaleCD": False, "Sparse": 0, "UseGateResidual": False,
                         "GroupedGemm": False, "FusedA2A": "Disabled", "FusedGemmA2A": False,
@@ -188,11 +189,12 @@ def check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool 
             mismatch(f"M-axis bias on UseBias={stock_pt.get('UseBias', 0)}")
         if call["bias_type"] is not UNKNOWN and DTYPES[call["bias_type"]] not in stock_pt.get("BiasDataTypeList", []):
             mismatch(f"bias_type {call['bias_type']} not in BiasDataTypeList {stock_pt.get('BiasDataTypeList')}")
-    if call["sav"] == 1 and stock_pt.get("UseScaleAlphaVec", 0) not in BIAS_HAS_M:
+    has_m_vector = stock_pt.get("UseScaleAlphaVec", 0) & SAV_M
+    if call["sav"] == 1 and not has_m_vector:
         mismatch(f"scale-alpha vector on UseScaleAlphaVec={stock_pt.get('UseScaleAlphaVec', 0)}")
     # A non-host pointer mode passes alpha as a device vector of M values (the SAV
     # path); a recipe without UseScaleAlphaVec cannot serve it.
-    if call["pointer_raw"] not in (0, UNKNOWN) and stock_pt.get("UseScaleAlphaVec", 0) not in BIAS_HAS_M:
+    if call["pointer_raw"] not in (0, UNKNOWN) and not has_m_vector:
         raise Refused("pointer-mode-sav", "recipe cannot serve device pointer mode (no SAV): pointer_mode "
                       f"{call['pointer_raw']}, stock UseScaleAlphaVec={stock_pt.get('UseScaleAlphaVec', 0)}")
     if keep_beta and not stock_pt.get("UseBeta", True):

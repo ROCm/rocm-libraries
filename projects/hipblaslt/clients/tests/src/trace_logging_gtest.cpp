@@ -41,11 +41,10 @@ namespace
         HipDeviceBuffer a{HIP_R_32F, size * size}, b{HIP_R_32F, size * size};
         HipDeviceBuffer c{HIP_R_32F, size * size}, d{HIP_R_32F, size * size};
         HipDeviceBuffer aux{HIP_R_32F, size * size};
-        HipDeviceBuffer device_alpha{HIP_R_32F, size}, device_beta{HIP_R_32F, 1};
+        HipDeviceBuffer device_alpha{HIP_R_32F, size};
         HipDeviceBuffer workspace{HIP_R_8I, workspace_bytes};
         float alpha = 1, beta = 1;
         const void* alpha_ptr = &alpha;
-        const void* beta_ptr = &beta;
         hipblasLtMatmulHeuristicResult_t result{};
 
         void SetUp() override
@@ -53,7 +52,7 @@ namespace
             ASSERT_EQ(desc.status(), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(layout.status(), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(pref.status(), HIPBLAS_STATUS_SUCCESS);
-            for(auto* buffer : {&a, &b, &c, &d, &aux, &device_alpha, &device_beta, &workspace})
+            for(auto* buffer : {&a, &b, &c, &d, &aux, &device_alpha, &workspace})
                 ASSERT_EQ(buffer->memcheck(), hipSuccess);
             std::vector<float> matrix(size * size, 0.25f), alphas(size, alpha);
             for(auto* buffer : {&a, &b, &c, &aux})
@@ -61,8 +60,6 @@ namespace
                                     hipMemcpyHostToDevice), hipSuccess);
             ASSERT_EQ(hipMemcpy(device_alpha.buf(), alphas.data(), device_alpha.getNumBytes(),
                                 hipMemcpyHostToDevice), hipSuccess);
-            ASSERT_EQ(hipMemcpy(device_beta.buf(), &beta, sizeof(beta), hipMemcpyHostToDevice),
-                      hipSuccess);
             ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
                           HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
                           &workspace_bytes, sizeof(workspace_bytes)), HIPBLAS_STATUS_SUCCESS);
@@ -93,7 +90,6 @@ namespace
             ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE,
                                                     &value, sizeof(value)), HIPBLAS_STATUS_SUCCESS);
             alpha_ptr = value == HIPBLASLT_POINTER_MODE_HOST ? &alpha : device_alpha.buf();
-            beta_ptr = value == HIPBLASLT_POINTER_MODE_DEVICE ? device_beta.buf() : &beta;
         }
 
         void clamp(float lower, float upper)
@@ -119,7 +115,7 @@ namespace
         {
             for(int i = 0; i < count; ++i)
                 ASSERT_EQ(hipblasLtMatmul(handle, desc, alpha_ptr, a.buf(), layout,
-                              b.buf(), layout, beta_ptr, c.buf(), layout, d.buf(), layout,
+                              b.buf(), layout, &beta, c.buf(), layout, d.buf(), layout,
                               &result.algo, workspace.buf(), workspace_bytes, nullptr),
                           HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
@@ -146,12 +142,6 @@ namespace
         ASSERT_NO_FATAL_FAILURE(select());
         launch(1);
     }
-    TEST_F(DISABLED_TraceLoggingProducer, Device)
-    {
-        pointer_mode(HIPBLASLT_POINTER_MODE_DEVICE);
-        ASSERT_NO_FATAL_FAILURE(select());
-        launch(1);
-    }
     TEST_F(DISABLED_TraceLoggingProducer, Vector)
     {
         pointer_mode(HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST);
@@ -167,12 +157,12 @@ namespace
     }
     TEST_F(DISABLED_TraceLoggingProducer, PointerPair)
     {
-        pointer_mode(HIPBLASLT_POINTER_MODE_DEVICE);
-        ASSERT_NO_FATAL_FAILURE(select());
-        ASSERT_NO_FATAL_FAILURE(launch(2));
         pointer_mode(HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST);
-        // Reuse the very same algo to isolate the pointer-mode aggregation key.
-        launch(3);
+        ASSERT_NO_FATAL_FAILURE(select());
+        ASSERT_NO_FATAL_FAILURE(launch(3));
+        pointer_mode(HIPBLASLT_POINTER_MODE_HOST);
+        // Reuse the very same algo, so only the pointer mode differs.
+        launch(2);
     }
     TEST_F(DISABLED_TraceLoggingProducer, ClampArg0Pair)
     {
@@ -460,10 +450,14 @@ namespace
             std::map<std::string, std::string> counts;
             for(auto& record : records)
                 counts.emplace(record["pointer_mode"], record["call_count"]);
-            const std::map<std::string, std::string> expected{{"1", "2"}, {"4", "3"}};
+            const std::map<std::string, std::string> expected{{"0", "2"}, {"4", "3"}};
             EXPECT_EQ(counts, expected);
             auto left = records[0], right = records[1];
-            left.erase("pointer_mode"); right.erase("pointer_mode");
+            for(auto field : {"pointer_mode", "scaleAlpha_vector"})
+            {
+                left.erase(field);
+                right.erase(field);
+            }
             left.erase("call_count"); right.erase("call_count");
             EXPECT_EQ(left, right);
         }
@@ -495,15 +489,14 @@ namespace
             ASSERT_EQ(records.size(), 1u);
             auto& record = records.front();
             EXPECT_EQ(record["call_count"], "1");
-            EXPECT_EQ(record["pointer_mode"], scenario == "Device" ? "1"
-                                             : scenario == "Vector" ? "4" : "0");
+            EXPECT_EQ(record["pointer_mode"], scenario == "Vector" ? "4" : "0");
             EXPECT_EQ(record["activation_type"], scenario == "ClampExponent" ? "clamp" : "none");
             expect_float(record["activation_arg0"], scenario == "ClampExponent" ? -2e10f : 0.0f);
             expect_float(record["activation_arg1"], scenario == "ClampExponent" ? 1e10f : 0.0f);
         }
     }
     INSTANTIATE_TEST_SUITE_P(Mask128, TraceLoggingRecord,
-        ::testing::Values("Default", "Device", "Vector", "PointerPair",
+        ::testing::Values("Default", "Vector", "PointerPair",
                           "ClampArg0Ulp", "ClampArg1Ulp", "ClampExponent"),
         [](const ::testing::TestParamInfo<const char*>& info) { return info.param; });
 

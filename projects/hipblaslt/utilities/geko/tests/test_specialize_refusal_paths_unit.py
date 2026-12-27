@@ -56,6 +56,20 @@ def test_stock_validator_refuses_each_incompatible_recipe(
     assert reason.lower() in caught.value.reason.lower()
 
 
+# UseScaleAlphaVec is a bit mask. Pass: every value with the M-vector bit serves a scale-alpha
+# vector call. Break: accept only the values 1 and 3, or a mask without that bit.
+@pytest.mark.parametrize("modes,served", [(1, True), (2, False), (3, True), (5, True), (6, False), (7, True)])
+def test_scale_alpha_vector_calls_need_the_m_vector_bit(modes, served, tmp_path):
+    record = row(scaleAlpha_vector=True, pointer_mode=4)
+    call = facts.call_facts(next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [record])))))
+    stock = {**stock_logic()["ProblemType"], "UseScaleAlphaVec": modes}
+    if served:
+        facts.check_stock(call, stock)
+    else:
+        with pytest.raises(recipe.Refused, match="scale-alpha"):
+            facts.check_stock(call, stock)
+
+
 # Pass: raw invalid identity facts fail the real fact producer with their reason.
 # Break: coerce an unknown transpose/type, or permit unlike C/D or unsupported bias.
 @pytest.mark.parametrize("changes,removed,code,reason", [
