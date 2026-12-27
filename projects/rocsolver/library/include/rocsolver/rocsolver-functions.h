@@ -2788,6 +2788,9 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zunm2r(rocblas_handle handle,
     of order ``m`` if applying from the left, or ``n`` if applying from the right. Q is never stored. It is
     calculated from the Householder vectors and scalars returned by the QR factorization \ref rocsolver_sgeqrf "GEQRF".
 
+    \see rocsolver_sgeqrf "GEQRF" regarding selecting the algorithm mode for the
+    faster trsm-based method.
+
     @param[in]
     handle      rocblas_handle.
     @param[in]
@@ -2876,6 +2879,9 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dormqr(rocblas_handle handle,
 
     of order ``m`` if applying from the left or ``n`` if applying from the right. Q is never stored. It is
     calculated from the Householder vectors and scalars returned by the QR factorization \ref rocsolver_sgeqrf "GEQRF".
+
+    \see rocsolver_sgeqrf "GEQRF" regarding selecting the algorithm mode for the
+    faster trsm-based method.
 
     @param[in]
     handle      rocblas_handle.
@@ -7598,6 +7604,25 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgelq2_strided_batched(rocblas_handle 
 
     where the first i-1 elements of the Householder vector \f$v_i\f$ are zero, and \f$v_i[i] = 1\f$.
 
+    \parblock
+    \note
+    ROCm 7.2 introduced a new larfb method that improves geqrf and or/unmqr
+    performance. However, it is not 100% LAPACK-complaint. For a QR factor with
+    degenerate Householder reflectors, such as a matrix with leading columns
+    that are already upper triangular, LAPACK sets tau = 0, creating a singular
+    T matrix; this works for trmm but is unsuitable for trsm, so the new
+    method requires setting tau = 2 in these cases.
+    Use \ref rocsolver_set_alg_mode to enable the faster trsm-based method:
+
+        rocsolver_set_alg_mode( handle, rocsolver_function_geqrf, rocsolver_alg_mode_qr_trsm );
+
+    Available modes are:
+    Mode                        |  Description
+    ----------------------------|-----------------------------------------
+    rocsolver_alg_mode_qr_trmm  |  LAPACK-complaint mode using trmm (default)
+    rocsolver_alg_mode_qr_trsm  |  Faster mode using trsm
+    \endparblock
+
     @param[in]
     handle      rocblas_handle.
     @param[in]
@@ -7707,6 +7732,9 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgeqrf_64(rocblas_handle handle,
     \f]
 
     where the first i-1 elements of Householder vector \f$v_{l_i}\f$ are zero, and \f$v_{l_i}[i] = 1\f$.
+
+    \see rocsolver_sgeqrf "GEQRF" regarding selecting the algorithm mode for the
+    faster trsm-based method.
 
     @param[in]
     handle      rocblas_handle.
@@ -7841,6 +7869,9 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgeqrf_batched_64(rocblas_handle handl
     \f]
 
     where the first i-1 elements of Householder vector \f$v_{l_i}\f$ are zero, and \f$v_{l_i}[i] = 1\f$.
+
+    \see rocsolver_sgeqrf "GEQRF" regarding selecting the algorithm mode for the
+    faster trsm-based method.
 
     @param[in]
     handle      rocblas_handle.
