@@ -27,8 +27,10 @@ Each subcommand prints terse results and exits non-zero with a one-line reason.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -41,12 +43,17 @@ import ledger  # noqa: E402
 import reviewlib as rl  # noqa: E402
 
 PIN_VARS = "SKILL|EVIDENCE|SCRATCH|CLONE|KEY|TARGET|TARGET_TIP|HEAD|HEAD_SHORT|BASE|REPO|REPO_BASE|KNOWLEDGE"
+PATH_VARS = "SKILL|EVIDENCE|SCRATCH|CLONE|REPO|REPO_BASE|KNOWLEDGE"
 
 # Loads PIN.md values as quoted exports; eval-based, so it works in a persistent shell.
+# Path variables normalize backslashes to forward slashes so Windows PIN.md paths work
+# safely in POSIX shells (Git Bash) and awk without backslash-escape corruption.
 ENV_SH = (
     r"""eval "$(awk '/^("""
     + PIN_VARS
-    + r"""):/{v=$0; sub(/^[A-Z_]+: */,"",v); k=$1; sub(/:$/,"",k); gsub(/\047/,"\047\\\047\047",v); print "export " k "=\047" v "\047"}' "$(dirname "${BASH_SOURCE[0]}")/PIN.md")"
+    + r"""):/{v=$0; sub(/^[A-Z_]+: */,"",v); k=$1; sub(/:$/,"",k); if (k ~ /^("""
+    + PATH_VARS
+    + r""")$/) gsub(/\\/,"/",v); gsub(/\047/,"\047\\\047\047",v); print "export " k "=\047" v "\047"}' "$(dirname "${BASH_SOURCE[0]}")/PIN.md")"
 GREP="$(command -v ggrep || echo /usr/bin/grep)"; export GREP
 # fullclone <dir> <sha>: a full checkout of <sha> that never writes to $CLONE. $CLONE is blobless, so the copy keeps its objects
 # by alternates and fetches missing blobs from the real origin; an existing <dir> is reused and moved to <sha>.
@@ -704,14 +711,62 @@ def read_pin(rdir):
     return pin
 
 
+def _win_long_path(path):
+    """Add the Windows extended-length prefix so file APIs handle paths over 260 chars."""
+    p = ntpath.abspath(str(path))
+    if p.startswith("\\\\?\\"):
+        return p
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
 def remove_tree(path):
-    """rmtree that also removes read-only git object files (Windows)."""
+    """Remove a directory tree, including read-only git object files (fast path on Windows)."""
+    if sys.platform == "win32":
+        rm_target = _win_long_path(path)
+        if not os.path.lexists(rm_target):
+            return
+        # Native rmdir /s /q is far faster than Python shutil.rmtree or MinGW
+        # `git worktree remove` over large sparse trees on NTFS. Pass the target
+        # via an env var with /d /s /v:off so cmd.exe never runs AutoRun hooks,
+        # expands %VAR%/!VAR! sequences in the path, or splits on metacharacters
+        # like `&`. Fall through to shutil.rmtree below if read-only files remain.
+        if '"' not in rm_target:
+            env = os.environ.copy()
+            env["_HIPDNN_RMDIR_TARGET"] = rm_target
+            comspec = (os.environ.get("ComSpec") or "cmd.exe").strip('"')
+            subprocess.run(
+                f'"{comspec}" /d /s /v:off /c "rmdir /s /q "%_HIPDNN_RMDIR_TARGET%""',
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            if not os.path.lexists(rm_target):
+                return
+    else:
+        rm_target = str(path)
+        if not os.path.lexists(rm_target):
+            return
+
+    root_parent = os.path.normcase(os.path.dirname(os.path.abspath(rm_target)))
 
     def writable(func, p, _exc):
-        os.chmod(p, 0o700)
+        parent = os.path.dirname(os.path.abspath(p))
+        if (
+            parent
+            and os.path.normcase(parent) != root_parent
+            and os.path.exists(parent)
+        ):
+            try:
+                os.chmod(parent, os.stat(parent).st_mode | 0o700)
+            except OSError:
+                pass
+        if not os.path.islink(p):
+            os.chmod(p, 0o700)
         func(p)
 
-    shutil.rmtree(path, onerror=writable)
+    shutil.rmtree(rm_target, onerror=writable)
 
 
 def same_path(text):
@@ -725,21 +780,39 @@ def cmd_cleanup(args):
     pin = read_pin(Path(args.evidence) / f"r{args.round}")
     clone, key = pin["CLONE"], pin["KEY"]
     clone_path, scratch_path = same_path(clone), same_path(pin["SCRATCH"])
-    n = 0
-    for rel in ("RUN/head", "RUN/base", "ROCK/src", "DRIFT/merge"):
-        if (scratch_path / rel).is_dir():
-            remove_tree(scratch_path / rel)
-            n += 1
+    dirs_to_remove = [
+        scratch_path / rel
+        for rel in ("RUN/head", "RUN/base", "ROCK/src", "DRIFT/merge")
+        if (scratch_path / rel).is_dir()
+    ]
+    n = len(dirs_to_remove)
     if not Path(clone).is_dir():
+        if dirs_to_remove:
+            with ThreadPoolExecutor(max_workers=min(8, len(dirs_to_remove))) as pool:
+                list(pool.map(remove_tree, dirs_to_remove))
         print(f"removed {n} worktrees, 0 refs (no clone)")
         return
+    git_worktrees = []
     for line in git(clone, "worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
             w = line[len("worktree ") :]
             wp = same_path(w)
             if wp != clone_path and wp.is_relative_to(scratch_path):
-                git(clone, "worktree", "remove", "--force", w)
+                git_worktrees.append((w, wp))
                 n += 1
+    if sys.platform == "win32":
+        all_dirs = dirs_to_remove + [wp for _, wp in git_worktrees]
+        if all_dirs:
+            with ThreadPoolExecutor(max_workers=min(8, len(all_dirs))) as pool:
+                list(pool.map(remove_tree, all_dirs))
+        if git_worktrees:
+            git(clone, "worktree", "prune")
+    else:
+        if dirs_to_remove:
+            with ThreadPoolExecutor(max_workers=min(8, len(dirs_to_remove))) as pool:
+                list(pool.map(remove_tree, dirs_to_remove))
+        for w, _ in git_worktrees:
+            git(clone, "worktree", "remove", "--force", w)
     refs = git(
         clone, "for-each-ref", "--format=%(refname)", f"refs/review/{key}/"
     ).splitlines()

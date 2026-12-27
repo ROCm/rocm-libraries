@@ -414,6 +414,8 @@ void CC1DNode::AssignParams_internal()
             }
             auto c2c_layout = data_set_t::full_range(
                 col2colPlan->length, col2col_strides, col2colPlan->batch, tmp);
+            c2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
+            c2c_layout.set_precision(precision);
             for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
                 col2colPlan->blue->set_conv_buffer_layout(io, c2c_layout);
         }
@@ -449,8 +451,11 @@ void CC1DNode::AssignParams_internal()
                     row2col_strides[i] = tmp;
                     tmp *= lens[i];
                 }
-                row2colPlan->blue->set_conv_buffer_layout(
-                    io, data_set_t::full_range(lens, row2col_strides, row2colPlan->batch, tmp));
+                auto r2c_layout
+                    = data_set_t::full_range(lens, row2col_strides, row2colPlan->batch, tmp);
+                r2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
+                r2c_layout.set_precision(precision);
+                row2colPlan->blue->set_conv_buffer_layout(io, std::move(r2c_layout));
             }
         }
     }
@@ -803,17 +808,12 @@ void CRT1DNode::AssignParams_internal()
  *****************************************************/
 void Stockham1DNode::SetupGridParam_internal(GridParam& gp)
 {
-    // get working group size and number of transforms
-    size_t batch_accum = batch;
-    for(size_t j = 1; j < length.size(); j++)
-        batch_accum *= length[j];
-
     auto kernel = GetKernel();
 
-    bwd      = kernel.transforms_per_block;
-    wgs      = kernel.workgroup_size;
-    gp.b_x   = (batch_accum + bwd - 1) / bwd;
-    gp.wgs_x = wgs;
+    bwd = kernel.transforms_per_block;
+    wgs = kernel.workgroup_size;
+
+    SetStockhamGrid(gp);
 
     // we don't even need lds (kernel_1,2,3,4,5,6,7,10,11,13,17) since we don't use them at all
     // TODO: we can even use swizzle to do the butterfly shuffle if threads_per_transform[0] <= warpSize
@@ -827,6 +827,14 @@ void Stockham1DNode::SetupGridParam_internal(GridParam& gp)
 
         lds = (length[0] + lds_padding) * bwd;
     }
+}
+
+std::pair<size_t, unsigned int> Stockham1DNode::StockhamLaunchSize() const
+{
+    const auto kernel = GetKernel();
+    return {DivRoundingUp<size_t>(product(length.begin() + 1, length.end()) * batch,
+                                  kernel.transforms_per_block),
+            kernel.workgroup_size};
 }
 
 bool Stockham1DNode::CreateDeviceResources()
@@ -852,17 +860,13 @@ std::vector<size_t> Stockham1DNode::CollapsibleDims()
  *****************************************************/
 void StockhamPP1DNode::SetupGridParam_internal(GridParam& gp)
 {
-    // get working group size and number of transforms
-    size_t batch_accum = batch;
-    for(size_t j = 1; j < length.size(); j++)
-        batch_accum *= length[j];
-
     auto kernel = GetKernel();
 
-    bwd      = kernel.transforms_per_block;
-    wgs      = kernel.workgroup_size;
-    gp.b_x   = (batch_accum + bwd - 1) / bwd;
-    gp.wgs_x = wgs;
+    bwd = kernel.transforms_per_block;
+    wgs = kernel.workgroup_size;
+
+    // same launch size as Stockham1DNode
+    SetStockhamGrid(gp);
 
     const auto lds_padding = ebtype != EmbeddedType::NONE ? 1 : 0;
 
@@ -1034,9 +1038,15 @@ void SBCCNode::SetupGridParam_internal(GridParam& gp)
 
     lds = length[0] * bwd;
 
-    gp.b_x = ((length[1]) - 1) / bwd + 1;
-    gp.b_x *= product(length.begin() + 2, length.end()) * batch;
-    gp.wgs_x = wgs;
+    SetStockhamGrid(gp);
+}
+
+std::pair<size_t, unsigned int> SBCCNode::StockhamLaunchSize() const
+{
+    const auto kernel = GetKernel();
+    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block)
+                * product(length.begin() + 2, length.end()) * batch,
+            kernel.workgroup_size};
 }
 
 std::vector<size_t> SBCCNode::CollapsibleDims()
@@ -1064,18 +1074,21 @@ void SBCCPPNode::SetupGridParam_internal(GridParam& gp)
 
     lds = length[0] * bwd;
 
-    gp.b_x = ((length[1]) - 1) / bwd + 1;
-    gp.b_x *= product(length.begin() + 2, length.end()) * batch;
-    gp.wgs_x = wgs;
-
     // Grid arrangement is different than regular SBCC
     // for improved global memory access patterns.  A block covers every
     // off-dimension point that this kernel's partial pass transforms.
-    auto factor = product(kernelFactorsPP.begin(), kernelFactorsPP.end());
+    lds *= product(kernelFactorsPP.begin(), kernelFactorsPP.end());
 
-    gp.b_x /= factor;
-    gp.wgs_x *= factor;
-    lds *= factor;
+    SetStockhamGrid(gp);
+}
+
+std::pair<size_t, unsigned int> SBCCPPNode::StockhamLaunchSize() const
+{
+    const auto kernel = GetKernel();
+    const auto factor = product(kernelFactorsPP.begin(), kernelFactorsPP.end());
+    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block)
+                * product(length.begin() + 2, length.end()) * batch / factor,
+            static_cast<unsigned int>(kernel.workgroup_size * factor)};
 }
 
 bool SBCCPPNode::CreateDeviceResources()
@@ -1187,9 +1200,15 @@ void SBRCNode::SetupGridParam_internal(GridParam& gp)
     bwd         = kernel.transforms_per_block;
     wgs         = kernel.workgroup_size;
     lds         = length[0] * bwd;
-    gp.b_x      = (length[1] - 1) / bwd + 1;
-    gp.b_x *= product(length.begin() + 2, length.end()) * batch;
-    gp.wgs_x = wgs;
+    SetStockhamGrid(gp);
+}
+
+std::pair<size_t, unsigned int> SBRCNode::StockhamLaunchSize() const
+{
+    const auto kernel = pool.get_kernel(GetKernelKey());
+    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block)
+                * product(length.begin() + 2, length.end()) * batch,
+            kernel.workgroup_size};
 }
 
 SBRC_TRANSPOSE_TYPE SBRCNode::sbrc_transpose_type(unsigned int blockWidth) const
@@ -1305,12 +1324,16 @@ void SBCRNode::SetupGridParam_internal(GridParam& gp)
 
     const auto lds_padding = ebtype != EmbeddedType::NONE ? 1 : 0;
 
-    lds    = (length[0] + lds_padding) * bwd;
-    gp.b_x = ((length[1]) - 1) / bwd + 1;
-    gp.b_x *= product(length.begin() + 2, length.end()) * batch;
-    gp.wgs_x = wgs;
+    lds = (length[0] + lds_padding) * bwd;
+    SetStockhamGrid(gp);
+}
 
-    return;
+std::pair<size_t, unsigned int> SBCRNode::StockhamLaunchSize() const
+{
+    const auto kernel = pool.get_kernel(GetKernelKey());
+    return {DivRoundingUp<size_t>(length[1], kernel.transforms_per_block)
+                * product(length.begin() + 2, length.end()) * batch,
+            kernel.workgroup_size};
 }
 
 bool SBCRNode::CreateDeviceResources()

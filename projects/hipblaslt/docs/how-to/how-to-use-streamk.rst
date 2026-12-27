@@ -76,6 +76,8 @@ For an already selected Hybrid kernel, ``hipblaslt-bench --hybrid_assignment_pol
 case-sensitive values ``Default``, ``DynamicWorkQueue``, and ``Auto``. ``Default`` preserves existing
 behavior, including heuristic mode selection when ``--sm_count_target`` is positive.
 ``DynamicWorkQueue`` forces dynamic assignment; ``Auto`` always asks the Origami heuristic to choose the mode.
+Without a positive ``--sm_count_target``, ``Auto`` assumes other work may share the device and lets
+the heuristic judge all CUs, where ``Default`` keeps static assignment.
 These settings control how the selected kernel assigns work; they do not select the kernel family.
 
 The legacy option ``--streamk_tile_scheduling`` accepts ``off|0``, ``on|1``, and ``auto|2``
@@ -142,8 +144,9 @@ Adaptive mode applies to a ``hipblasLtMatmul`` call when all of the following ar
 *  The call uses the C API (``hipblasLtMatmul``). The hipBLASLtExt API, grouped GEMM, rocRoller, and
    launches during stream capture are not adapted.
 *  ``HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT`` is set to ``HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO``
-   or ``HIPBLASLT_STREAMK_TILE_SCHEDULING_ON``. Under ``ON`` the dynamic grid ignores the hint,
-   but solution selection still uses it.
+   or ``HIPBLASLT_STREAMK_TILE_SCHEDULING_ON``. Under ``ON`` the dynamic grid of whole tiles
+   ignores the hint, but the hint still sets how many parts split tiles get, and solution
+   selection still uses it.
 *  Neither ``HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET`` nor ``hipblasLtSetSmCountTarget`` sets a positive value.
 *  ``HIPBLASLT_ADAPTIVE_SM_COUNT=1`` is set.
 

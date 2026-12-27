@@ -2,12 +2,8 @@
 """
 Baseline unit tests for pr_merge_sync_patches.py.
 
-These tests document the CURRENT behavior of every testable function,
-including known-buggy behavior. Tests that capture a known bug are decorated
-with @pytest.mark.xfail(strict=True) and assert the DESIRED behavior.
-When a bug is fixed:
-  1. Remove the @pytest.mark.xfail decorator.
-  2. Run the suite — the test should now pass.
+These tests cover the mirror worker's destination validation, patch application,
+source metadata, provenance, and publication behavior.
 """
 
 import os
@@ -19,15 +15,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
-import pytest
-
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 import pr_merge_sync_patches as sut
 from repo_config_model import RepoEntry
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -112,147 +103,63 @@ class GetSubtreeInfoTest(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].name, "tensile")
 
-    @pytest.mark.xfail(
-        reason="BUG: when no subtrees match the config the caller silently exits 0 — no error is surfaced; after the fix this should raise or trigger a non-zero exit",
-        strict=True,
-    )
-    def test_unmatched_subtree_returns_empty_list(self):
-        with self.assertRaises(SystemExit):
+    def test_unmatched_subtree_fails_with_its_name(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/doesnotexist"):
             sut.get_subtree_info(self.config, ["projects/doesnotexist"])
 
-    def test_unmatched_subtree_logs_warning(self):
-        with self.assertLogs("pr_merge_sync_patches", level="WARNING") as cm:
-            sut.get_subtree_info(self.config, ["projects/doesnotexist"])
-        self.assertTrue(any("doesnotexist" in msg for msg in cm.output))
-
-    def test_mix_of_matched_and_unmatched(self):
-        result = sut.get_subtree_info(
-            self.config, ["projects/rocblas", "projects/doesnotexist"]
-        )
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0].name, "rocblas")
+    def test_mix_of_matched_and_unmatched_fails_before_returning_matches(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/doesnotexist"):
+            sut.get_subtree_info(
+                self.config, ["projects/rocblas", "projects/doesnotexist"]
+            )
 
     def test_empty_subtrees_list_returns_empty(self):
         result = sut.get_subtree_info(self.config, [])
         self.assertEqual(result, [])
 
-    def test_empty_config_returns_empty(self):
-        result = sut.get_subtree_info([], ["projects/rocblas"])
-        self.assertEqual(result, [])
+    def test_empty_config_rejects_requested_subtree(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/rocblas"):
+            sut.get_subtree_info([], ["projects/rocblas"])
 
 
 # ---------------------------------------------------------------------------
-# _extract_commit_message_from_patch
+# _read_source_commit_message
 # ---------------------------------------------------------------------------
 
 
-class ExtractCommitMessageTest(unittest.TestCase):
-    """
-    Tests for _extract_commit_message_from_patch(patch_path: Path) -> str.
+class ReadSourceCommitMessageTest(unittest.TestCase):
 
-    Each test documents current behavior. Tests marked BUG capture
-    known bugs in commit-message extraction.
-
-    Fixtures (tests/fixtures/):
-      simple.patch          - clean [PATCH] prefix + (#42) PR ref, multi-line body,
-                              full diff section. The baseline happy-path input.
-      no_pr_ref.patch       - [PATCH] prefix with no (#NN) suffix. Confirms the
-                              PR-ref regex doesn't corrupt clean subjects.
-      multi_part.patch      - [PATCH 2/5] prefix. Exposes BUG: only the bare
-                              "[PATCH]" token is stripped; "[PATCH N/M]" leaks through.
-      mime_encoded.patch    - Subject encoded as =?UTF-8?q?...?=. Exposes BUG:
-                              no MIME decoding is performed.
-      folded_subject.patch  - Long subject folded across two lines (RFC 2822).
-                              Exposes BUG: only the first line is captured.
-      body_with_dashes.patch - Commit body contains a "---...---" visual separator.
-                              Exposes BUG: any line starting with "---" stops
-                              extraction, truncating the rest of the body.
-    """
-
-    def test_simple_patch_subject_and_body_are_present(self):
-        # Checks overall shape: subject is clean, body text is preserved.
-        # Individual properties (prefix stripping, PR-ref stripping, diff exclusion)
-        # are each covered by their own dedicated tests below.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertTrue(result.startswith("Fix the off-by-one error"))
-        self.assertIn("loop bounds", result)
-        self.assertIn("Signed-off-by", result)
-
-    def test_simple_patch_does_not_include_diff_lines(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertNotIn("diff --git", result)
-        self.assertNotIn("@@", result)
-
-    def test_pr_ref_is_stripped_from_subject(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertNotIn("(#42)", result)
-
-    def test_patch_prefix_stripped_for_single_patch(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertFalse(result.startswith("[PATCH]"))
-
-    def test_no_pr_ref_leaves_subject_unchanged(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "no_pr_ref.patch")
-        self.assertTrue(result.startswith("Fix the thing without a PR ref"))
-
-    @pytest.mark.xfail(
-        reason="BUG: [PATCH N/M] prefixes are not stripped; only the literal '[PATCH]' token is matched so '[PATCH 2/5]' leaks through",
-        strict=True,
-    )
-    def test_multi_part_patch_prefix_is_NOT_stripped(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "multi_part.patch")
-        self.assertFalse(result.startswith("[PATCH"))
-
-    @pytest.mark.xfail(
-        reason="BUG: MIME-encoded words (=?UTF-8?q?...?=) in the Subject line are left as raw encoded text; the current code performs no MIME decoding",
-        strict=True,
-    )
-    def test_mime_encoded_subject_is_NOT_decoded(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "mime_encoded.patch")
-        self.assertNotIn("=?UTF-8?q?", result)
-        self.assertIn("mémoire", result)
-
-    @pytest.mark.xfail(
-        reason="BUG: when git folds a long Subject across multiple lines (RFC 2822) the current code reads only the first line; the continuation is picked up as body text instead of being joined into the subject",
-        strict=True,
-    )
-    def test_folded_subject_continuation_is_included_verbatim(self):
-        result = sut._extract_commit_message_from_patch(
-            FIXTURES / "folded_subject.patch"
-        )
-        self.assertIn("across two lines", result.splitlines()[0])
-
-    def test_body_stops_at_patch_separator(self):
-        # The "---" line that separates the commit message from the stat/diff
-        # should NOT appear in the extracted message.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        # The separator itself should not appear.
-        self.assertNotIn("\n---\n", result)
-
-    @pytest.mark.xfail(
-        reason="BUG: any line starting with '---' is treated as the patch separator and stops extraction, truncating legitimate body content that contains visual separator lines",
-        strict=True,
-    )
-    def test_body_stops_at_first_line_starting_with_dashes(self):
-        result = sut._extract_commit_message_from_patch(
-            FIXTURES / "body_with_dashes.patch"
-        )
-        self.assertIn("second paragraph", result)
-
-    def test_patch_with_no_subject_line_returns_empty_string(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".patch", delete=False) as f:
-            f.write(
-                "From: Someone <s@example.com>\nDate: Mon, 18 Aug 2026 10:00:00 -0400\n\nBody\n---\n"
+    def test_reads_lossless_message_and_strips_only_trailing_pr_reference(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            make_git_repo(repo)
+            message = (
+                "feat: preserve a deliberately long naïve source subject without "
+                "mail-header folding or MIME encoding (#42)\n\n"
+                "First paragraph.\n\n"
+                "--- visual separator ---\n\n"
+                "Second paragraph.\n\n"
+                "Co-authored-by: Contributor <contributor@example.com>\n"
             )
-            tmp = Path(f.name)
-        self.addCleanup(tmp.unlink)
-        result = sut._extract_commit_message_from_patch(tmp)
-        self.assertEqual(result, "")
+            self.assertGreater(len(message.splitlines()[0]), 76)
+            message_file = repo / "message.txt"
+            message_file.write_text(message, encoding="utf-8")
+            _git(["commit", "--allow-empty", "-F", str(message_file)], cwd=repo)
+            merge_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
 
-    def test_returns_stripped_string(self):
-        # Leading/trailing whitespace should be stripped from the final result.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertEqual(result, result.strip())
+            result = sut._read_source_commit_message(merge_sha, repo)
+
+        self.assertEqual(
+            result,
+            message.replace(" (#42)\n", "\n", 1).rstrip(),
+        )
+
+    def test_subject_without_pr_reference_is_unchanged(self):
+        with patch.object(sut.mirror_git, "run_git", return_value="subject\n\nbody"):
+            result = sut._read_source_commit_message("abc1234")
+        self.assertEqual(result, "subject\n\nbody")
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +187,6 @@ class FormatCommitMessageTest(unittest.TestCase):
             "ROCm/rocm-libraries", 1, "a" * 40, "My message"
         )
         lines = result.splitlines()
-        # annotation line, blank line, original message
         self.assertEqual(lines[1], "")
         self.assertEqual(lines[2], "My message")
 
@@ -297,6 +203,20 @@ class FormatCommitMessageTest(unittest.TestCase):
             "ROCm/rocm-libraries", 1234, "a" * 40, "msg"
         )
         self.assertIn("#1234", result)
+
+
+class AuthenticatedRemoteTest(unittest.TestCase):
+
+    def test_missing_token_has_actionable_error(self):
+        env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            sut.mirror_git, "run_git"
+        ) as run_git:
+            with self.assertRaisesRegex(RuntimeError, "GH_TOKEN.*not set"):
+                sut.mirror_git.set_authenticated_remote(
+                    Path("/tmp/repo"), "ROCm/rocblas"
+                )
+        run_git.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -398,14 +318,14 @@ class ResolvePatchAuthorTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _stage_changes — git-level behavior
+# mirror_git.stage_changes — git-level behavior
 # ---------------------------------------------------------------------------
 
 
 class StageChangesTest(unittest.TestCase):
     """
-    Tests for _stage_changes(repo_path). These use a real local git repo
-    to exercise the actual git invocation rather than mocking _run_git.
+    Tests for mirror_git.stage_changes(repo_path). These use a real local Git
+    repository to exercise the invocation rather than mocking run_git.
     """
 
     def setUp(self):
@@ -429,12 +349,12 @@ class StageChangesTest(unittest.TestCase):
 
     def test_new_file_is_staged(self):
         (self.repo / "new_file.cpp").write_text("int main() {}")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
         self.assertIn("new_file.cpp", self._staged_files())
 
     def test_modified_tracked_file_is_staged(self):
         (self.repo / "README.md").write_text("modified content")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
         self.assertIn("README.md", self._staged_files())
 
     def test_gitignored_file_is_staged(self):
@@ -443,7 +363,7 @@ class StageChangesTest(unittest.TestCase):
         _git(["commit", "-m", "add gitignore"], cwd=self.repo)
 
         (self.repo / "output.log").write_text("some log content")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         self.assertIn("output.log", self._staged_files())
 
@@ -462,7 +382,7 @@ class StageChangesTest(unittest.TestCase):
         _git(["commit", "-m", "force-add generated file"], cwd=self.repo)
 
         (gen_dir / "output.h").write_text("// updated generated")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         # Modifications to already-tracked files ARE staged even under .gitignore.
         self.assertIn("generated/output.h", self._staged_files())
@@ -477,7 +397,7 @@ class StageChangesTest(unittest.TestCase):
         gen_dir.mkdir()
         (gen_dir / "new_output.h").write_text("// brand new generated file")
 
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         self.assertIn("generated/new_output.h", self._staged_files())
 
@@ -494,7 +414,7 @@ class StageChangesTest(unittest.TestCase):
         (heuristics / "README.md").write_text("# allowlisted")
         (heuristics / "HEURISTIC_REPORT.md").write_text("# not allowlisted")
 
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         staged = self._staged_files()
         self.assertIn("heuristics/README.md", staged)
@@ -548,7 +468,9 @@ class ApplyPatchTest(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_clean_patch_applied_successfully(self):
-        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
+        with patch.object(
+            sut.mirror_git, "run_git", wraps=sut.mirror_git.run_git
+        ) as run_git:
             sut._apply_patch(self.repo, self.patch_file)
 
         expected = "".join(
@@ -570,7 +492,9 @@ class ApplyPatchTest(unittest.TestCase):
         _git(["add", "file.txt"], cwd=self.repo)
         _git(["commit", "-m", "drift patch context"], cwd=self.repo)
 
-        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
+        with patch.object(
+            sut.mirror_git, "run_git", wraps=sut.mirror_git.run_git
+        ) as run_git:
             sut._apply_patch(self.repo, self.patch_file)
 
         expected = drifted_content.replace("line5\n", "line5 modified\n")
@@ -585,16 +509,16 @@ class ApplyPatchTest(unittest.TestCase):
 
     def test_already_present_patch_records_empty_provenance_commit(self):
         sut._apply_patch(self.repo, self.patch_file)
-        sut._stage_changes(self.repo)
-        sut._commit_changes(
+        sut.mirror_git.stage_changes(self.repo)
+        sut.mirror_git.commit_changes(
             self.repo, "first sync", "Original Author", "author@example.com"
         )
 
         sut._apply_patch(self.repo, self.patch_file)
-        sut._stage_changes(self.repo)
-        self.assertFalse(sut._has_staged_changes(self.repo))
+        sut.mirror_git.stage_changes(self.repo)
+        self.assertFalse(sut.mirror_git.has_staged_changes(self.repo))
 
-        sut._commit_changes(
+        sut.mirror_git.commit_changes(
             self.repo,
             "provenance for existing content",
             "Original Author",
@@ -695,7 +619,7 @@ class AlreadySyncedTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _push_changes — behavior on failure
+# mirror_git.push_changes — behavior on failure
 # ---------------------------------------------------------------------------
 
 
@@ -703,9 +627,9 @@ FAKE_SHA = "abc1234def5678901234567890123456789abcdef"
 
 
 class PushChangesTest(unittest.TestCase):
-    """Tests for _push_changes(repo_path, branch).
+    """Tests for mirror_git.push_changes(repo_path, branch).
 
-    _run_git is always mocked. The call sequence for a clean push is:
+    run_git is always mocked. The call sequence for a clean push is:
       1. rev-parse HEAD          -> local SHA
       2. push origin <branch>    -> ""
       3. ls-remote origin <ref>  -> "<sha>\trefs/heads/<branch>"
@@ -737,8 +661,8 @@ class PushChangesTest(unittest.TestCase):
             calls.append((args, kwargs))
             return self._make_git_mock()(args, **kwargs)
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/repo"), "develop")
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
         push_call = next(((args, kw) for args, kw in calls if args[0] == "push"), None)
         self.assertIsNotNone(push_call, "expected a push call but none was made")
@@ -758,11 +682,13 @@ class PushChangesTest(unittest.TestCase):
             return ""
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ), patch.object(time, "sleep"):
-            sut._push_changes(Path("/tmp/fake"), "develop")  # should not raise
+            sut.mirror_git.push_changes(
+                Path("/tmp/fake"), "develop"
+            )  # should not raise
 
         self.assertEqual(len(push_calls), 2)
 
@@ -773,12 +699,14 @@ class PushChangesTest(unittest.TestCase):
             )
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ), patch.object(time, "sleep"):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop", max_attempts=1)
+                sut.mirror_git.push_changes(
+                    Path("/tmp/fake"), "develop", max_attempts=1
+                )
 
     def test_non_fast_forward_triggers_rebase_and_retry(self):
         push_calls = []
@@ -800,8 +728,10 @@ class PushChangesTest(unittest.TestCase):
                 extra_calls.append(args[0])
             return result
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/fake"), "develop")  # should not raise
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(
+                Path("/tmp/fake"), "develop"
+            )  # should not raise
 
         self.assertEqual(len(push_calls), 2)
         self.assertEqual(extra_calls, ["fetch", "rebase"])
@@ -813,12 +743,14 @@ class PushChangesTest(unittest.TestCase):
             )
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop", max_attempts=1)
+                sut.mirror_git.push_changes(
+                    Path("/tmp/fake"), "develop", max_attempts=1
+                )
 
     def test_auth_failure_propagates_immediately(self):
         push_calls = []
@@ -828,12 +760,12 @@ class PushChangesTest(unittest.TestCase):
             raise RuntimeError("Git command failed: push\nerror: authentication failed")
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/fake"), "develop")
 
         self.assertEqual(len(push_calls), 1)  # no retry on auth failure
 
@@ -844,8 +776,8 @@ class PushChangesTest(unittest.TestCase):
             calls.append(args[0])
             return self._make_git_mock()(args, **kwargs)
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/repo"), "develop")
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
         self.assertIn("ls-remote", calls)
 
@@ -861,9 +793,9 @@ class PushChangesTest(unittest.TestCase):
                 return f"{wrong_sha}\trefs/heads/develop"
             return ""
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/repo"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
     def test_ls_remote_empty_output_raises(self):
         def side_effect(args, **kwargs):
@@ -875,9 +807,9 @@ class PushChangesTest(unittest.TestCase):
                 return ""  # branch not found on remote
             return ""
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/repo"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
 
 # ---------------------------------------------------------------------------
@@ -888,21 +820,22 @@ class PushChangesTest(unittest.TestCase):
 class ApplyPatchToSubrepoTest(unittest.TestCase):
 
     def test_dry_run_inspects_provenance_then_skips_mutating_git_operations(self):
-        with patch.object(sut, "_clone_subrepo") as mock_clone, patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo") as mock_clone, patch.object(
             sut, "_is_already_synced", return_value=False
         ) as already_synced, patch.object(
             sut, "_apply_patch"
         ) as mock_apply, patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=1,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=True,
             )
         mock_clone.assert_called_once()
@@ -911,23 +844,24 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
         mock_push.assert_not_called()
 
     def test_already_synced_pr_skips_apply_commit_and_push(self):
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=True
         ) as already_synced, patch.object(
             sut, "_apply_patch"
         ) as mock_apply, patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=99,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=False,
             )
 
@@ -939,29 +873,30 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
         mock_push.assert_not_called()
 
     def test_content_without_provenance_records_empty_commit(self):
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=False
-        ), patch.object(sut, "_configure_git_user"), patch.object(
+        ), patch.object(sut.mirror_git, "configure_git_user"), patch.object(
             sut, "_apply_patch"
         ), patch.object(
-            sut, "_stage_changes"
+            sut.mirror_git, "stage_changes"
         ), patch.object(
-            sut, "_has_staged_changes", return_value=False
+            sut.mirror_git, "has_staged_changes", return_value=False
         ), patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_set_authenticated_remote"
+            sut.mirror_git, "set_authenticated_remote"
         ), patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ):
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=99,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=False,
             )
 
@@ -969,34 +904,80 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
 
     def test_non_dry_run_commits_and_pushes(self):
         """The full pipeline runs commit and push exactly once."""
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=False
-        ), patch.object(sut, "_configure_git_user"), patch.object(
+        ), patch.object(sut.mirror_git, "configure_git_user"), patch.object(
             sut, "_apply_patch"
         ), patch.object(
-            sut, "_stage_changes"
+            sut.mirror_git, "stage_changes"
         ), patch.object(
-            sut, "_has_staged_changes", return_value=True
+            sut.mirror_git, "has_staged_changes", return_value=True
         ), patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_set_authenticated_remote"
+            sut.mirror_git, "set_authenticated_remote"
         ), patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=99,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=False,
             )
         mock_commit.assert_called_once()
         self.assertFalse(mock_commit.call_args.kwargs["allow_empty"])
         mock_push.assert_called_once()
+
+
+class SyncPullRequestTest(unittest.TestCase):
+
+    def test_rejects_commit_that_does_not_match_planned_push_sha(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "actual"
+        with self.assertRaisesRegex(RuntimeError, "expected expected"):
+            sut.sync_pull_request(
+                client,
+                [make_entry("rocblas")],
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas"],
+                expected_merge_sha="expected",
+            )
+
+    def test_resolves_author_once_then_processes_requested_subtrees(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "abc1234"
+        config = [make_entry("rocblas"), make_entry("hipcub")]
+        with patch.object(
+            sut, "_read_source_commit_message", return_value="Original source message"
+        ) as source_message, patch.object(
+            sut, "resolve_patch_author", return_value=("Author", "author@example.com")
+        ) as author, patch.object(
+            sut, "generate_patch"
+        ), patch.object(
+            sut, "apply_patch_to_subrepo"
+        ) as apply:
+            sut.sync_pull_request(
+                client,
+                config,
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas", "projects/hipcub"],
+                expected_merge_sha="abc1234",
+                dry_run=True,
+            )
+
+        source_message.assert_called_once_with("abc1234")
+        author.assert_called_once_with(client, "ROCm/rocm-libraries", 42)
+        self.assertEqual(apply.call_count, 2)
+        for call in apply.call_args_list:
+            self.assertEqual(call.args[-2], "Original source message")
 
 
 if __name__ == "__main__":

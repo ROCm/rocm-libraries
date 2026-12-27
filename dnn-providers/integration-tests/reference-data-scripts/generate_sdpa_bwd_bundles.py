@@ -18,6 +18,7 @@ sweep per topology under ``integration-test-bundles/<level>/SdpaBackward/``:
     Philox              + Seed, Offset
     Padding             + SeqLenQ, SeqLenKv
     Ragged              + ragged offsets of Q, K, V, O
+    Sink                + Sink, dSink (attention sink in FLOAT or the IO dtype, and its gradient)
     FwdBwdChained       SdpaFwd -> SdpaBackward (O and Stats virtual)
 
 A directory is written only for a topology with a runnable case. Each gets
@@ -92,6 +93,7 @@ TENSOR_NAME = {
     "DropoutScaleInv": "dropout_scale_inv", "dBias": "SdpaBwd_0::dBias", "Scale": "attn_scale",
     "Seed": "seed", "Offset": "offset", "RaggedOffsetQ": "ragged_offset_q", "RaggedOffsetK": "ragged_offset_k",
     "RaggedOffsetV": "ragged_offset_v", "RaggedOffsetO": "ragged_offset_o",
+    "Sink": "sink", "dSink": "SdpaBwd_0::dSink",
 }
 # fmt: on
 RAGGED_OF = {
@@ -159,6 +161,11 @@ def _bwd_node(names, topo):
         "dq_tensor_uid": P.UID["dQ"],
         "dv_tensor_uid": P.UID["dV"],
     }
+    if "Sink" in names:  # only the Sink topology writes the sink keys
+        inputs["sink_token_tensor_uid"] = P.UID["Sink"]
+        outputs["dsink_token_tensor_uid"] = P.UID["dSink"]
+        inputs = dict(sorted(inputs.items()))
+        outputs = dict(sorted(outputs.items()))
     return {
         "compute_data_type": attr("compute_data_type"),
         "inputs": inputs,
@@ -346,9 +353,8 @@ def notes(c):
         parts.append("regression of " + c["regression_of"])
     if c.get("hf"):
         h = c["hf"]
-        parts.append(
-            f"HF census {h['census_id']}: {h['n_models']} models, e.g. {', '.join(h['models'])}"
-        )
+        examples = f", e.g. {', '.join(h['models'])}" if h["models"] else ""
+        parts.append(f"HF census {h['census_id']}: {h['n_models']} models{examples}")
     if c.get("expected"):
         parts.append("expected: " + c["expected"])
     if c.get("repeat"):
@@ -462,6 +468,8 @@ def extras(c):
         )
     if c.get("dbias"):
         ex.append("dbias")
+    if c.get("sink"):
+        ex.append("sink" + c["sink"]["dtype"])
     at = c.get("attrs") or {}
     if at.get("alibi_mask"):
         ex.append("alibi")
@@ -715,6 +723,39 @@ def quick_variant_items():
     return out
 
 
+def sink_items():
+    """PR: the attention sink and its gradient (T25, T26) on the Sink topology, with
+    the sink in FLOAT and in the IO dtype, MHA and GQA. Graph-only cases whose oracle is the
+    CPU and GPU references; no in-tree engine serves a sink yet, so they are probes. They
+    are small on purpose: the PR budget (§3) is shared with the census, and Sq, Skv, B and Hq
+    all exceed 1 so dSink's sum over batch and rows and its per-query-head indexing are live.
+    Ragged and dropout are not Sink-topology cases (the Ragged and Philox topologies have
+    no sink); the golden generator covers a ragged sink bundle."""
+    base = dict(B=2, Hq=2, Hk=2, Hv=2, Sq=16, Skv=24, Dqk=64, Dv=64)
+    gqa = dict(base, Hq=4)
+    rows = (
+        ("SK01", base, "bf16", "float", {}, []),
+        ("SK02", base, "fp16", "io", {}, []),
+        ("SK03", gqa, "fp16", "float", dict(R=0), ["G3"]),
+        ("SK04", gqa, "bf16", "io", dict(R=0, align="BR"), ["G3"]),
+    )
+    return [
+        P.new(
+            id=id_,
+            level="pr",
+            purpose="probe",
+            items=["T25", "T26"] + extra,
+            dtypes=(dt,),
+            topology="Sink",
+            sink={"dtype": sink},
+            inputs={"sink": P.sink_logit_range(geom["Skv"])},
+            **geom,
+            **band,
+        )
+        for id_, geom, dt, sink, band, extra in rows
+    ]
+
+
 # fmt: off
 # Catalog placement (§3, §4.1): level -> shapes. A shape carried by another
 # plan item is in MERGED instead (the carrier lists the shape id).
@@ -735,7 +776,7 @@ MERGED = {  # carrier: the shapes it carries
     "REG-01": "S33 S35", "REG-02b": "S34", "REG-04": "S36", "CLM-S1": "S39", "PRB-L03": "S45", "PRB-B01": "S48",
     "REG-07a": "S49", "PRB-B12": "S50", "PRB-M04": "S51", "PRB-P02": "S52", "PRB-R04": "S53", "PRB-R03": "S54",
     "PRB-P06": "S55", "REG-08": "S56", "GL-01": "H01", "PRB-G01": "H13", "DEF-03a": "H14 H15", "DEF-03d": "H16",
-    "REG-05c": "H48", "DEF-01a": "H51", "DEF-01b": "H52", "DEF-01i": "H53", "DEF-02a": "H54", "DEF-02c": "H55",
+    "REG-05c": "H48", "DEF-02a": "H54", "DEF-02c": "H55",
     "DEF-02b": "H56", "DEF-02d": "H57", "DEF-05": "H59", "REG-13c": "H63", "REG-13a": "H64", "REG-13d": "H70",
     "REG-14": "H79", "PRB-B11": "H80", "DEF-06a": "H81", "DEF-06c": "H82",
 }
@@ -888,7 +929,6 @@ def l_items():
 # case is written once its gate is recorded here.
 _DECLINE = "companion engine PR: ASM_SDPA_ENGINE declines "
 DEFECT_GATE = {
-    "DEF-01": _DECLINE + "a head-dim stride != 1 (asm-sdpa-bwd-decline-strides)",
     "DEF-02": _DECLINE + "non-packed Stats (asm-sdpa-bwd-decline-strides)",
     "DEF-04": _DECLINE + "V, dK, dV dims != K's (asm-sdpa-bwd-decline-strides)",
     "DEF-05": _DECLINE + "odd-element sequence strides (asm-sdpa-bwd-decline-strides)",
@@ -953,12 +993,6 @@ def regression_and_defect_items():
              regression_of="#14358 6be2472f007",
              expected="dead row: dQ row 0 exactly; dead key: dK = dV = 0; all finite"),
         # open engine defects (gfx942 pilots); a defect does not depend on the shape (§4.2 shrink rule)
-        *[item(f"DEF-01{sfx}", "pr", "probe", "T19 IVP12 " + extra, (1, 1, 1, 1, 64, 64),
-               tensor_layout={t: "dstride2"}, defect="DEF-01", expected=E_ANY)
-          for t, sfx, extra in (("Q", "a", "H51"), ("dQ", "b", "H52"), ("K", "c", ""), ("V", "d", ""), ("O", "e", ""),
-                                ("dO", "f", ""), ("dK", "g", ""), ("dV", "h", ""))],
-        item("DEF-01i", "pr", "probe", "T19 H53", (1, 2, 2, 2, 72, 120), "fp16", tensor_layout={"Q": "sd_transposed"},
-             defect="DEF-01", expected=E_ANY),
         item("DEF-02a", "pr", "probe", "T20 H54", (1, 2, 2, 2, 128, 128), stats="headpad64", defect="DEF-02",
              repeat=3, expected=E_ANY),
         item("DEF-02b", "pr", "probe", "T20 H56", (1, 2, 2, 2, 72, 120), stats="bsh", defect="DEF-02", expected=E_ANY),
@@ -1125,9 +1159,6 @@ def probe_items():
         item("H100", "pr", "claim", "G5 A2 A3", (1, 2, 2, 2, 16, 256), align="BR", R=0, expected="correct accept"),
         item("H101", "nightly", "probe", "T10 G11", (1, 2, 2, 2, 72, 120), "fp16",
              bias=dict(P.bias_spec("11"), stride="rowpad8"), expected=E_OR, **bias),
-        item("H102", "nightly", "probe", "T10 G11", (1, 2, 2, 2, 72, 120),
-             bias=dict(P.bias_spec("11"), stride="transposed"),
-             expected=E_OR, **bias),
         item("H96", "nightly", "claim", "V9", (1, 2, 2, 2, 72, 120), "fp16", inputs={"do": [-1e-4, 1e-4]},
              no_scale=True,
              expected="gradients within the dtype rounding"),
@@ -1269,6 +1300,7 @@ def plan_items():
     items = (
         core_items()
         + quick_variant_items()
+        + sink_items()
         + catalog_items()
         + model_items()
         + l_items()
@@ -1782,6 +1814,7 @@ def record(c):
         "dropout",
         "padding",
         "ragged",
+        "sink",
         "dtype_over",
         "dims_over",
     ):

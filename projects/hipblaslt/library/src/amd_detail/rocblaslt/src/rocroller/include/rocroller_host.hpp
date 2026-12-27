@@ -24,6 +24,8 @@ void rocroller_destroy_handle(void* handle);
 
 void rocroller_create_handle(void** handle);
 
+bool rocRollerUsesOcpFp8(rocblaslt_handle handle);
+
 rocblaslt_status
     getRocRollerBestSolutions(rocblaslt_handle                   handle,
                               const RocblasltContractionProblem& prob,

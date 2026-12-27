@@ -28,7 +28,10 @@
 
 #include "efficiency_monitor.hpp"
 #include "hipblaslt_arguments.hpp"
+#include "hipblaslt_bench_options.hpp"
+#include "solution_uid.hpp"
 #include "uniform_check.hpp"
+#include <cstdint>
 #include <fstream>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
 #include <string>
@@ -36,6 +39,26 @@
 namespace ArgumentLogging
 {
     const double NA_value = -1.0; // invalid for time, GFlop, GB
+
+    inline std::string format_solution_uid(uint64_t solution_uid)
+    {
+        return hipblaslt_client::format_solution_uid(solution_uid);
+    }
+
+    // A zero UID means the library has no UID for the solution, so no UID line is written.
+    template <typename Stream>
+    void log_solution_identity(Stream&            str,
+                               int32_t            solution_index,
+                               uint64_t           solution_uid,
+                               const std::string& solution_name,
+                               const std::string& kernel_name)
+    {
+        str << "    --Solution index: " << solution_index << "\n";
+        if(solution_uid != 0)
+            str << "    --Solution UID:   " << format_solution_uid(solution_uid) << "\n";
+        str << "    --Solution name:  " << solution_name << "\n"
+            << "    --kernel name:    " << kernel_name << std::endl;
+    }
 }
 
 void ArgumentModel_set_log_function_name(bool f);
@@ -164,6 +187,7 @@ public:
                   hipblaslt_internal_ostream& str,
                   size_t                      index,
                   int32_t                     solution_index,
+                  uint64_t                    solution_uid,
                   std::string&                solution_name,
                   std::string&                kernel_name,
                   std::string&                archName,
@@ -244,6 +268,10 @@ public:
         // Printing use_gpu_timer even if it is set to default value
         print("use_gpu_timer", arg.use_gpu_timer);
 
+        // Only with code object rotation on, so the columns of other runs do not change.
+        if(hipblaslt_bench_options::icache_rotate() > 0)
+            print("icache_rotate", hipblaslt_bench_options::icache_rotate());
+
         if(arg.timing)
             log_perf(name_list,
                      value_list,
@@ -320,10 +348,7 @@ public:
         str << name_list << "\n" << value_list << std::endl;
 
         if(solution_name != "")
-        {
-            str << "    --Solution index: " << solution_index << "\n"
-                << "    --Solution name:  " << solution_name << "\n"
-                << "    --kernel name:    " << kernel_name << std::endl;
-        }
+            ArgumentLogging::log_solution_identity(
+                str, solution_index, solution_uid, solution_name, kernel_name);
     }
 };

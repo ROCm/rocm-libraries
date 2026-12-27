@@ -9,8 +9,12 @@
 #include <gtest/gtest.h>
 
 #include "CudnnShimTestSupport.hpp"
+#include "fake_backend/MockBackendFixture.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -335,6 +339,163 @@ TEST(TestCudnnShimGraph, ConstSerializeDoesNotLowerTheNativeGraph)
     EXPECT_TRUE(data.empty());
 
     EXPECT_EQ(constGraph.print(), "{}");
+}
+
+using ::testing::_;
+
+// A lowered graph reaches the backend; hipdnnBackendGetSerializedJsonGraph_ext refuses JSON export
+// of a graph holding a NaN or infinity with HIPDNN_STATUS_NOT_SUPPORTED, so print() falls back
+// to "{}". The fixture's JSON serializer mirrors that refusal for any non-finite float the
+// lowering sent it, so a graph that never lowered its value cannot reach the fallback.
+class TestCudnnShimGraphPrint : public hipdnn_shim_test::ShimMockBackendFixture
+{
+protected:
+    static constexpr const char* K_BACKEND_JSON = R"({"nodes":[{"type":"pointwise"}]})";
+
+    bool _nonFiniteLowered = false;
+    int _jsonRequests = 0;
+    int _jsonRefusals = 0;
+
+    void SetUp() override
+    {
+        ShimMockBackendFixture::SetUp();
+
+        ON_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
+            .WillByDefault([this](hipdnnBackendDescriptor_t,
+                                  hipdnnBackendAttributeName_t name,
+                                  hipdnnBackendAttributeType_t type,
+                                  int64_t elementCount,
+                                  const void* elements) {
+                const bool isClip = name == HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP
+                                    && type == HIPDNN_TYPE_FLOAT && elementCount == 1;
+                const bool isTensorValue = name == HIPDNN_ATTR_TENSOR_VALUE_EXT
+                                           && type == HIPDNN_TYPE_CHAR
+                                           && elementCount == static_cast<int64_t>(sizeof(float));
+                if(isClip || isTensorValue)
+                {
+                    float value = 0.0F;
+                    std::memcpy(&value, elements, sizeof(value));
+                    _nonFiniteLowered = _nonFiniteLowered || !std::isfinite(value);
+                }
+                return HIPDNN_STATUS_SUCCESS;
+            });
+
+        ON_CALL(*_mockBackend, backendGetSerializedJsonGraphExt(_, _, _, _))
+            .WillByDefault([this](hipdnnBackendDescriptor_t,
+                                  size_t requestedByteSize,
+                                  size_t* graphByteSize,
+                                  char* serializedJsonGraph) {
+                ++_jsonRequests;
+                if(_nonFiniteLowered)
+                {
+                    ++_jsonRefusals;
+                    return HIPDNN_STATUS_NOT_SUPPORTED;
+                }
+                const std::string json = K_BACKEND_JSON;
+                *graphByteSize = json.size() + 1;
+                if(serializedJsonGraph != nullptr)
+                {
+                    if(requestedByteSize < json.size() + 1)
+                    {
+                        return HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT;
+                    }
+                    std::memcpy(serializedJsonGraph, json.c_str(), json.size() + 1);
+                }
+                return HIPDNN_STATUS_SUCCESS;
+            });
+    }
+
+    void resetCounters()
+    {
+        _nonFiniteLowered = false;
+        _jsonRequests = 0;
+        _jsonRefusals = 0;
+    }
+
+    // Builds a one-node graph carrying `value` either as a compile-time scalar operand of a binary
+    // ADD (lowered as a tensor value) or as the lower clip of a unary RELU_FWD (lowered as a
+    // node attribute).
+    static void buildGraphHolding(fe::graph::Graph& graph, bool scalarTensor, float value)
+    {
+        graph.set_io_data_type(fe::DataType_t::FLOAT).set_compute_data_type(fe::DataType_t::FLOAT);
+        const auto input = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
+
+        std::shared_ptr<fe::graph::Tensor_attributes> output;
+        if(scalarTensor)
+        {
+            const auto scalar = graph.tensor(value, fe::graph::ScalarType::COMPILE_TIME_CONST);
+            scalar->set_dim({1, 1}).set_stride({1, 1});
+            output = graph.pointwise(
+                input,
+                scalar,
+                fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD));
+        }
+        else
+        {
+            output = graph.pointwise(input,
+                                     fe::graph::Pointwise_attributes{}
+                                         .set_mode(fe::PointwiseMode_t::RELU_FWD)
+                                         .set_relu_lower_clip(value));
+        }
+        ASSERT_NE(output, nullptr);
+        output->set_output(true).set_uid(3);
+    }
+};
+
+TEST_F(TestCudnnShimGraphPrint, LoweredGraphHoldingNonFiniteValueFallsBackToEmptyObject)
+{
+    constexpr auto K_INFINITY = std::numeric_limits<float>::infinity();
+    constexpr auto K_NAN = std::numeric_limits<float>::quiet_NaN();
+
+    for(const bool scalarTensor : {true, false})
+    {
+        SCOPED_TRACE(scalarTensor ? "scalar tensor operand" : "relu lower clip");
+        for(const float value : {K_NAN, K_INFINITY, -K_INFINITY})
+        {
+            SCOPED_TRACE(value);
+            resetCounters();
+
+            fe::graph::Graph graph;
+            ASSERT_NO_FATAL_FAILURE(buildGraphHolding(graph, scalarTensor, value));
+            const auto buildError = graph.build_operation_graph(_handle);
+            ASSERT_TRUE(buildError.is_good()) << buildError.get_message();
+            ASSERT_TRUE(_nonFiniteLowered) << "the non-finite value never reached the backend";
+
+            EXPECT_EQ(graph.print(), "{}");
+            EXPECT_EQ(_jsonRequests, 1);
+            EXPECT_EQ(_jsonRefusals, 1);
+
+            std::ostringstream stream;
+            stream << graph;
+            EXPECT_EQ(stream.str(), "{}");
+            EXPECT_EQ(_jsonRefusals, 2);
+        }
+    }
+}
+
+// Positive control for the test above: the same graphs with a finite value print the backend's
+// JSON, so a lowering that silently failed cannot make the fallback test pass.
+TEST_F(TestCudnnShimGraphPrint, LoweredGraphHoldingFiniteValuePrintsBackendJson)
+{
+    constexpr float K_FINITE = 0.5F;
+
+    for(const bool scalarTensor : {true, false})
+    {
+        SCOPED_TRACE(scalarTensor ? "scalar tensor operand" : "relu lower clip");
+        resetCounters();
+
+        fe::graph::Graph graph;
+        ASSERT_NO_FATAL_FAILURE(buildGraphHolding(graph, scalarTensor, K_FINITE));
+        const auto buildError = graph.build_operation_graph(_handle);
+        ASSERT_TRUE(buildError.is_good()) << buildError.get_message();
+        EXPECT_FALSE(_nonFiniteLowered);
+
+        const auto json = graph.print();
+        EXPECT_EQ(json, K_BACKEND_JSON);
+        EXPECT_NE(json, "{}");
+        EXPECT_EQ(_jsonRequests, 2);
+        EXPECT_EQ(_jsonRefusals, 0);
+    }
 }
 
 TEST(TestCudnnShimGraph, AutotuneWorkspaceSizeIsZeroWithoutPlans)

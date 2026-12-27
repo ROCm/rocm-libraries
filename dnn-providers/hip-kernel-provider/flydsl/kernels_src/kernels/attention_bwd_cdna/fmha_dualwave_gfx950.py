@@ -55,6 +55,7 @@ from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
+from kernels.attention_bwd_cdna.flyc_polyfill import _if_then
 from kernels.attention_bwd_cdna.fmha_common_gfx1201 import MaskedAxis
 from kernels.attention_bwd_cdna.fmha_traits_gfx950 import BF16_BYTES as _ELEM_BYTES
 from kernels.attention_bwd_cdna.fmha_traits_gfx950 import DMA_BYTES as _ACCESS_BYTES
@@ -67,6 +68,7 @@ from flydsl.expr import arith, const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr.typing import T
 from flydsl.expr.typing import Vector as Vec
 from flydsl.expr.utils.arith import _to_raw as as_mlir_value
+from flydsl._mlir.dialects import scf as _scf
 from flydsl._mlir.dialects import vector
 from flydsl.expr import math as fmath
 
@@ -137,10 +139,11 @@ def pin_index(value):
     return fx.Index(fx.Int64(pin_sgpr(fx.Int64(value))))
 
 
-# Elements touched by one D-axis access. Every load and store on that axis is
+# Elements touched by one D-axis access. Every load on that axis is
 # `DMA_BYTES` wide, which is the whole content of the 8xD input contract
 # (`_check_8x_d_contract` states it in the same two numbers); `_slab_span_elems`
-# is the one place that has to agree with it.
+# is the one place that has to agree with it. Output stores are element-exact
+# (`store_o_chunk_exact`) and never touch a column past `hdim`.
 _D_ACCESS_ELEMS = _ACCESS_BYTES // _ELEM_BYTES
 
 __all__ = [
@@ -153,6 +156,8 @@ __all__ = [
     "ParityStoreHelper",
     "pin_index",
     "pin_sgpr",
+    "store_o_chunk_exact",
+    "store_run_exact",
     "traits_cache_key",
     "wire_ptr",
     "wire_view",
@@ -684,7 +689,7 @@ def _slab_span_elems(rows, stride_seq, hdim):
 
     **The row is `ceil8(hdim)` wide, not `hdim`; no axis but D rounds.** That is
     not a softening of the bound above, it is what the bound above is measuring.
-    Every D-axis load and store is one `DMA_BYTES` chunk, and the 8xD input
+    Every D-axis *load* is one `DMA_BYTES` chunk, and the 8xD input
     contract is the promise that makes that legal: `t[b, h, s, :]` is
     `ceil8(hdim)` contiguous elements for *every* `(b, h, s)`, the last one
     included, and nothing else is contiguous on any axis -- a caller may put a
@@ -715,8 +720,8 @@ def _slab_span_elems(rows, stride_seq, hdim):
 
     **`stride_seq` is not clamped against, and must not be.** That equality is
     the one thing tempting you to: `q_row_slab`'s `oob_off` is
-    `rows * stride_seq`, and `ParityStoreHelper._final_o_global` suppresses the
-    D-tail chunks by redirecting their store to it and relying on the hardware
+    `rows * stride_seq`, and `store_o_chunk_exact` suppresses a store that is not
+    wholly live by redirecting it to that offset and relying on the hardware
     to drop anything at or past `num_records`, so a span *above* `oob_off` would
     put the sentinel back inside the buffer and make every suppressed tail store
     live. But the ordering already holds, and holds for the right reason: the
@@ -1427,6 +1432,7 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
                 self.window_right_arg,
                 fx.Int32(self.seqlen_q_v),
                 self.seqlen_kv_i32,
+                self.varlen_bits_arg,
             )
             self.window_left_i32 = fx.Int32(left)
             self.delta_i32 = fx.Int32(right)
@@ -1696,11 +1702,17 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
             # wider than the row. A row-broadcast bias (row stride 0) is one
             # row, so a padded row reads the real bias; the dK/dV
             # `probabilities` clamp keeps `P <= 1` there.
+            q_rem = (self.seqlen_q_v > self.q_start).select(
+                self.seqlen_q_v - self.q_start, fx.Index(0)
+            )
+            tile_q_rows = (q_rem < fx.Index(traits.BLOCK_M)).select(
+                q_rem, fx.Index(traits.BLOCK_M)
+            )
             self.bias_rsrc = buffer_ops.create_buffer_resource(
                 self.Bias,
                 max_size=False,
                 num_records_bytes=_bias_slab_num_records_bytes(
-                    self.seqlen_q_v,
+                    tile_q_rows,
                     self.seqlen_kv_v,
                     self.stride_b_seq_q,
                     self.bias_elem_bytes,
@@ -1712,6 +1724,9 @@ class ParityKernelContext(_ParityKvStaging, dualwave.DualwaveKernelContext):
                         self.q_head_idx,
                         self.bias_elem_bytes,
                     )
+                    + self.q_start
+                    * fx.Index(self.stride_b_seq_q)
+                    * fx.Index(self.bias_elem_bytes)
                 ),
             )
         self.q_div = self._slab_view(
@@ -2140,7 +2155,7 @@ class ParitySoftmaxHelper(dualwave.DualwaveSoftmaxHelper):
         lane_n_off = 8 if traits.KV_VECTORIZED else 4
         # The row is this lane's, and the descriptor already holds (batch,
         # head, row origin), so what is left is `row * pitch + column`.
-        row_base = ctx.q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (ctx.q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         col_base = fx.Index(tile_idx * traits.BLOCK_N) + self.lane_div_32 * fx.Index(
             lane_n_off
         )
@@ -2461,38 +2476,118 @@ class ParitySoftmaxHelper(dualwave.DualwaveSoftmaxHelper):
         return v_o, m_new, l_row
 
 
+def store_o_chunk_exact(
+    pack, *, div, off, col, hdim, oob_off, elem_dtype, reg_128, atom_128
+):
+    """One 8-column 16-bit output chunk of a padded head, written element-exact.
+
+    `pack` is the chunk's four i32 dwords, `off` its element offset in `div`,
+    `col` the column of its first element. Three cases, by where `col` sits
+    against `hdim`:
+
+    - `col + 8 <= hdim`: one 16-byte store.
+    - `col < hdim < col + 8`: only the `hdim - col` live elements, each a 2-byte
+      store. A 16-byte store is all-or-nothing, so the straddling chunk cannot
+      use it without writing columns the tensor does not have.
+    - `col >= hdim`: nothing.
+
+    The 16-byte store is suppressed *by address*: a chunk that is not wholly
+    live has its offset moved to `oob_off`, at or past the descriptor's
+    `num_records`, and the hardware drops it. That costs one select on a
+    lane-varying value instead of an `scf.if` around the store. The element
+    stores are one `scf.if` on the straddle (reached by at most one chunk per
+    lane), inside which each element is address-suppressed the same way.
+    """
+    cols = MaskedAxis(fx.Index(hdim))
+    last = fx.Index(_D_ACCESS_ELEMS - 1)
+    whole = cols.valid(col + last)
+    dualwave._buffer_store_128(
+        pack,
+        fx.Index(whole.select(fx.Index(off), oob_off)),
+        _o_store_reg_128=reg_128,
+        _store_atom_128=atom_128,
+        o_div=div,
+    )
+    straddle = cols.valid(col) & (fx.Int64(col + last) >= fx.Int64(hdim))
+    with _if_then(_scf.IfOp(fx.as_ir_value(straddle))):
+        elems = Vec(as_mlir_value(pack), (4,), fx.Int32).bitcast(elem_dtype)
+        atom = fx.make_copy_atom(fx.rocdl.BufferCopy16b(), 16)
+        for j in range_constexpr(_D_ACCESS_ELEMS - 1):
+            live = cols.valid(col + fx.Index(j))
+            elem_off = live.select(fx.Index(off) + fx.Index(j), oob_off)
+            reg = fx.make_rmem_tensor(1, elem_dtype)
+            fx.memref_store_vec(Vec.from_elements([elems[j]], elem_dtype), reg)
+            fx.copy(atom, reg, fx.slice(div, (None, fx.Int32(fx.Index(elem_off)))))
+
+
+def store_run_exact(packed, rsrc, off, col, hdim, oob_off, run, row_live=None):
+    """One `run`-column 16-bit output run of a padded head, written element-exact.
+
+    The buffer-resource spelling of `store_o_chunk_exact`, for the 16-row
+    family's 4-column runs: `col + run <= hdim` is one `run * 2`-byte store,
+    `col < hdim < col + run` stores only the live elements, `col >= hdim`
+    nothing. `row_live` (an `fx.Boolean`, or None) additionally gates the row.
+    Suppression is by address, to `oob_off`, as there.
+    """
+    cols = MaskedAxis(fx.Index(hdim))
+    last = fx.Index(run - 1)
+    whole = cols.valid(col + last)
+    if row_live is not None:
+        whole = whole & row_live
+    buffer_ops.buffer_store(
+        as_mlir_value(packed),
+        rsrc,
+        as_mlir_value(fx.Int32(fx.Index(whole.select(fx.Index(off), oob_off)))),
+    )
+    straddle = cols.valid(col) & (fx.Int64(col + last) >= fx.Int64(hdim))
+    if row_live is not None:
+        straddle = straddle & row_live
+    with _if_then(_scf.IfOp(fx.as_ir_value(straddle))):
+        for j in range_constexpr(run - 1):
+            live = cols.valid(col + fx.Index(j))
+            elem_off = live.select(fx.Index(off) + fx.Index(j), oob_off)
+            buffer_ops.buffer_store(
+                as_mlir_value(packed[j]),
+                rsrc,
+                as_mlir_value(fx.Int32(fx.Index(elem_off))),
+            )
+
+
 class ParityStoreHelper(dualwave.DualwaveStoreHelper):
-    """O stores addressed by O's own strides.
+    """O stores addressed by O's own strides, element-exact on a padded head.
 
     `_final_o_base` is the one place the production code spells O's address,
     and it spells it with *Q's* token stride plus `q_head_idx * HEAD_DIM` --
-    correct only where O and Q share a layout. Overriding this single method is
-    the whole change; the 128-bit store path above it is untouched.
+    correct only where O and Q share a layout, so it is overridden.
+
+    A padded head stores through `store_o_chunk_exact`: a chunk wholly inside
+    `hdim_vo` keeps its 16-byte store, a straddling one writes only its live
+    elements, and nothing is written at or past `hdim_vo`. The contract is
+    element-exact: no output element past the last live column is ever
+    written, on any row, including the last. An unpadded head takes the
+    inherited 16-byte store unchanged.
     """
 
     def _final_o_base(self, q_row):
         return q_row * self.stride_o_seq_v + self.lane_div_32 * 8
 
-    def _final_o_global(self, o_base, dc, g):
-        """The store's element offset, redirected out of the buffer if past `hdim_vo`.
-
-        A 128-bit store is all-or-nothing, so a chunk straddling `hdim_vo`
-        cannot be partially written -- and does not need to be. The D pitch is
-        contractually a multiple of 8 elements, so a chunk that *starts* inside
-        `hdim_vo` ends inside the allocation, and writing its tail into the
-        caller's own padding is exactly what that contract permits. Only
-        chunks starting at or past `hdim_vo` must be suppressed.
-
-        Suppressed by *address*, not by a branch: pushing the offset past the
-        descriptor's `num_records` makes the hardware drop the store, which
-        costs one select on a lane-varying value instead of an `scf.if` around
-        a 128-bit store. `store_lse` uses the same device.
-        """
-        off = super()._final_o_global(o_base, dc, g)
+    def _store_final_o_128(self, v_o, dc, g, o_base):
         if const_expr(not self.PADDED_HEAD):
-            return off
-        col_base = fx.Index(
+            super()._store_final_o_128(v_o, dc, g, o_base)
+            return
+        col = fx.Index(
             dc * self.traits.D_CHUNK + 2 * g * 8
         ) + self.lane_div_32 * fx.Index(8)
-        in_range = MaskedAxis(fx.Index(self.hdim_vo)).valid(col_base)
-        return fx.Index(in_range.select(fx.Index(off), self.o_oob_off))
+        store_o_chunk_exact(
+            dualwave._packed_o_128_vec(
+                self.traits, v_o, dc, g, self.lane_div_32, self.elem_dtype
+            ),
+            div=self.o_div,
+            off=self._final_o_global(o_base, dc, g),
+            col=col,
+            hdim=self.hdim_vo,
+            oob_off=self.o_oob_off,
+            elem_dtype=self.elem_dtype,
+            reg_128=self.o_store_reg_128,
+            atom_128=self.store_atom_128,
+        )
