@@ -16,6 +16,7 @@ from tensilelite.Components.GirFrame import Families
 pytestmark = pytest.mark.unit
 
 _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
+_TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 _OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
 
@@ -94,6 +95,23 @@ def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatc
     # The writer turns the refusal into a warning and an error code.
     assert kernel["err"] != 0
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
+
+
+def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch):
+    """A trip that prefetches two or three sub-iterations of the next one moves its read address
+    once, so all of those reads name one buffer. K6 refuses a kernel whose tokens move again."""
+    from tensilelite.Components.GirFrame import Recorder
+    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
+                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
+    entry = corpus.configEntries(_TDM)[7]
+    seen = set()
+    for base, src, err, kernel in emit_kernels_from_config(
+            entry.config, limit=entry.limit, arch="gfx1250", canonical=False,
+            problem_index=entry.problem, global_overrides=_mode("observe"), with_kernels=True):
+        if Families.classify(kernel) == Families.TDM2_PGR2:
+            assert err == 0 and src, base
+            seen.add(kernel["PrefetchLocalRead"])
+    assert seen == {2, 3}
 
 
 def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_agree(monkeypatch,
