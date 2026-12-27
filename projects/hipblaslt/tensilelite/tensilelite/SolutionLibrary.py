@@ -374,11 +374,16 @@ class PredicateLibrary:
     def merge(self, other):
         assert self.__class__ == other.__class__ and self.tag == other.tag
 
-        rowPreds = [r["predicate"] for r in self.rows]
+        # Rows with one predicate merge, except tables that look up different properties: a fused
+        # all-to-all table also keys on the world size. The host tries every matching row.
+        def rowKey(row):
+            return row["predicate"], getattr(row["library"], "properties", None)
+
+        rowKeys = [rowKey(r) for r in self.rows]
 
         for row in other.rows:
-            if row["predicate"] in rowPreds:
-                myRownum = rowPreds.index(row["predicate"])
+            if rowKey(row) in rowKeys:
+                myRownum = rowKeys.index(rowKey(row))
                 self.rows[myRownum]["library"].merge(row["library"])
             else:
                 self.rows.append(row)

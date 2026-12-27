@@ -185,6 +185,27 @@ def test_predicate_library_merge_predicate_sort():
     assert len(p2["library"].table) == 1
 
 
+@pytest.mark.parametrize("order", ["plain-fused-plain", "fused-plain-plain", "plain-plain-fused"])
+def test_predicate_library_keeps_tables_with_different_keys_apart(order):
+    # A fused all-to-all table also keys on the world size and the shard extent, so it cannot
+    # hold the rows of a plain table. Break: merge every table under one predicate.
+    sols = [FakeSol(0), FakeSol(1)]
+    tables = {"plain": iter([[[[64, 32, 1, 128], [0, 0.5]]], [[[96, 32, 1, 128], [1, 0.5]]]]),
+              "fused": iter([[[[64, 32, 1, 128, 64, 128, 64, 64, 2, 128], [0, 0.5]]]])}
+
+    def library(kind):
+        problem = {"FusedA2A": "A2AGemm" if kind == "fused" else "Disabled", "TotalIndices": 4, "NumIndicesLD": 4}
+        table = M.MatchingLibrary.FromOriginalState(
+            _matching_d("Equality", [2, 3, 0, 1], next(tables[kind])), sols, problem)
+        return M.PredicateLibrary(tag="Problem", rows=[{"predicate": "EqualityMatching", "library": table}])
+
+    first, *rest = map(library, order.split("-"))
+    for other in rest:
+        first.merge(other)
+    keys = {len(row["library"].properties): [entry["key"] for entry in row["library"].table] for row in first.rows}
+    assert keys == {4: [[64, 32, 1, 128], [96, 32, 1, 128]], 6: [[64, 32, 1, 128, 2, 128]]}
+
+
 def test_predicate_library_merge_placeholder_sort_by_name_length():
     a = M.PredicateLibrary(
         tag="Hardware",
