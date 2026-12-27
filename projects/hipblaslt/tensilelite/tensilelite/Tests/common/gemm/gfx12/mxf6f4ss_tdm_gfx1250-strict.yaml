@@ -79,6 +79,7 @@ BenchmarkProblems:
         - SourceSwap: [true]
         - WavefrontSize: [32]
         - TDMInst: [3]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -144,6 +145,7 @@ BenchmarkProblems:
         - SourceSwap: [true]
         - WavefrontSize: [32]
         - TDMInst: [3]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -209,6 +211,7 @@ BenchmarkProblems:
         - SourceSwap: [true]
         - WavefrontSize: [32]
         - TDMInst: [3]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -273,6 +276,7 @@ BenchmarkProblems:
         - SourceSwap: [true]
         - WavefrontSize: [32]
         - TDMInst: [3]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

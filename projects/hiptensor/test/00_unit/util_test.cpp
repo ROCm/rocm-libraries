@@ -76,6 +76,58 @@ TEST(elementSpaceFromLengthsAndStridesTest, UtilTest)
     EXPECT_EQ(hiptensor::elementSpaceFromLengthsAndStrides(V{3, 4}, V{}), 12u);
 }
 
+TEST(elementsAreContiguousTest, UtilTest)
+{
+    using V = std::vector<std::size_t>;
+
+    // Packed strides, in any mode order, and modes of extent 1 with any stride.
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{1, 3, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{20, 5, 1}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 4, 5}, V{4, 1, 12}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{3, 1, 4}, V{1, 100, 3}));
+    EXPECT_TRUE(hiptensor::elementsAreContiguous(V{}, V{}));
+
+    // Padded, strided or overlapping elements.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 10}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{4}, V{2}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 0}));
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{1, 1}));
+
+    // Without matching strides.
+    EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{}));
+}
+
+TEST(hasSameLayoutTest, UtilTest)
+{
+    using M = std::vector<int32_t>;
+    using V = std::vector<std::size_t>;
+
+    // The output has modes a and b, lengths 3 and 4, strides 1 and 3.
+    M const modesOut{'a', 'b'};
+    V const lengthsOut{3, 4};
+    V const stridesOut{1, 3};
+
+    // Each mode of the output has the same stride in the input, in any mode order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{3, 1}, modesOut, lengthsOut, stridesOut));
+    // The same padded strides.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{8, 2}, modesOut, lengthsOut, V{2, 8}));
+    // An input without modes carries the output's modes in the output's order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // The stride of a mode of extent 1 moves no element.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 7}, modesOut, V{3, 1}, stridesOut));
+
+    // A mode with another stride: row-major against column-major.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    // A mode of the output that the input does not have.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'c'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // Modes, lengths and strides that disagree in size.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, V{3}, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, V{1}));
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}
@@ -100,6 +152,20 @@ TEST(alignStridesToModesTest, UtilTest)
     EXPECT_TRUE(hiptensor::alignStridesToModes({'a', 'b'}, {'a', 'b'}, strides).empty());
 }
 
+// Modes that are printable characters show the character and the value; others, such as the
+// small numbers bench configs use, show the value alone.
+TEST(modeNameTest, UtilTest)
+{
+    EXPECT_EQ(hiptensor::modeName('m'), "'m' (109)");
+    EXPECT_EQ(hiptensor::modeName('0'), "'0' (48)");
+    EXPECT_EQ(hiptensor::modeName(0), "0");
+    EXPECT_EQ(hiptensor::modeName(4), "4");
+    EXPECT_EQ(hiptensor::modeName(' '), "32");
+    EXPECT_EQ(hiptensor::modeName(127), "127");
+    EXPECT_EQ(hiptensor::modeName(-1), "-1");
+    EXPECT_EQ(hiptensor::modeName(1000), "1000");
+}
+
 TEST(CheckApiParamsTest, UtilTest)
 {
     using hiptensor::Logger;
@@ -111,7 +177,7 @@ TEST(CheckApiParamsTest, UtilTest)
 
 TEST(hiptensorGetVersionTest, UtilTest)
 {
-    EXPECT_EQ(hiptensorGetVersion(), 2006000);
+    EXPECT_EQ(hiptensorGetVersion(), 2007000);
 }
 
 TEST(logLevelToStringTest, UtilTest)

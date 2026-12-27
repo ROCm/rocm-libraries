@@ -29,7 +29,7 @@
 
 /**
  * @file TestSlottedWinnerRecords.cpp
- * @brief winners.jsonl v3 (slot records and program lines), slot-keyed record adoption, program
+ * @brief winners.jsonl v5 (slot records and program lines), slot-keyed record adoption, program
  *        record validity at read time, and the one-locked-append `recordSlotted` (RFC 0021).
  */
 namespace
@@ -253,10 +253,10 @@ std::unique_ptr<Manager> managerOverShardWith(const TestSlottedWinnerRecordsInMe
 }
 
 // ---------------------------------------------------------------------------
-// The codec: v2 stays byte-identical, v3 carries the slot and program lines
+// The codec: v4 stays byte-identical, v5 carries the slot and program lines
 // ---------------------------------------------------------------------------
 
-TEST(TestSlottedWinnerRecordCodec, ASlotRecordIsAV3LineWithASlotField)
+TEST(TestSlottedWinnerRecordCodec, ASlotRecordIsAV5LineWithASlotField)
 {
     const auto graph = makeGraph();
     const auto properties = testDeviceProperties();
@@ -267,7 +267,7 @@ TEST(TestSlottedWinnerRecordCodec, ASlotRecordIsAV3LineWithASlotField)
     const auto line = encodeWinnerRecordLine(key, record);
 
     nlohmann::json expected;
-    expected["v"] = 3;
+    expected["v"] = 5;
     expected["slot"] = "dkdv";
     expected["graph"] = key.graph.toJson();
     expected["device"] = nlohmann::json::parse(
@@ -284,7 +284,7 @@ TEST(TestSlottedWinnerRecordCodec, ASlotRecordIsAV3LineWithASlotField)
     EXPECT_EQ(decoded->second.front().kernelId, testId(0x23));
 }
 
-TEST(TestSlottedWinnerRecordCodec, AProgramLineIsAV3LineCarryingTheSlotToKernelMap)
+TEST(TestSlottedWinnerRecordCodec, AProgramLineIsAV5LineCarryingTheSlotToKernelMap)
 {
     const auto graph = makeGraph();
     const auto properties = testDeviceProperties();
@@ -293,7 +293,7 @@ TEST(TestSlottedWinnerRecordCodec, AProgramLineIsAV3LineCarryingTheSlotToKernelM
     const auto line = encodeProgramLine(key, goodProgram());
 
     const auto json = nlohmann::json::parse(line);
-    EXPECT_EQ(json.at("v"), 3);
+    EXPECT_EQ(json.at("v"), 5);
     EXPECT_FALSE(json.contains("entries"));
     ASSERT_EQ(json.at("program").size(), 3U);
     EXPECT_EQ(json.at("program")[1].at("slot"), "dkdv");
@@ -313,15 +313,15 @@ TEST(TestSlottedWinnerRecordCodec, AProgramLineIsAV3LineCarryingTheSlotToKernelM
     EXPECT_FALSE(decodeWinnerRecordLine(line).has_value()) << "a program line is not a ranking";
 }
 
-TEST(TestSlottedWinnerRecordCodec, AV3LineThatIsNeitherASlotRecordNorAProgramIsSkipped)
+TEST(TestSlottedWinnerRecordCodec, AV5LineThatIsNeitherASlotRecordNorAProgramIsSkipped)
 {
     const auto graph = makeGraph();
     const auto properties = testDeviceProperties();
     auto slotless = nlohmann::json::parse(
         encodeWinnerRecordLine(baseKeyFor(graph, properties), ranking(DKDV_PACK, {0x21})));
-    slotless["v"] = 3;
+    slotless["v"] = 5;
     EXPECT_FALSE(decodeWinnerLine(slotless.dump()).has_value())
-        << "v3 must never read back as an unslotted record";
+        << "v5 must never read back as an unslotted record";
 
     WinnerKey dkdvKey = baseKeyFor(graph, properties);
     dkdvKey.slot = "dkdv";
@@ -330,7 +330,7 @@ TEST(TestSlottedWinnerRecordCodec, AV3LineThatIsNeitherASlotRecordNorAProgramIsS
     ASSERT_TRUE(decodeWinnerLine(emptySlot.dump()).has_value());
     emptySlot["slot"] = "";
     EXPECT_FALSE(decodeWinnerLine(emptySlot.dump()).has_value())
-        << "a v3 line with an empty slot must never read back as a whole-graph record";
+        << "a v5 line with an empty slot must never read back as a whole-graph record";
 
     auto emptyProgram
         = nlohmann::json::parse(encodeProgramLine(baseKeyFor(graph, properties), goodProgram()));
@@ -339,7 +339,7 @@ TEST(TestSlottedWinnerRecordCodec, AV3LineThatIsNeitherASlotRecordNorAProgramIsS
 
     auto futureVersion
         = nlohmann::json::parse(encodeProgramLine(baseKeyFor(graph, properties), goodProgram()));
-    futureVersion["v"] = 4;
+    futureVersion["v"] = 6;
     EXPECT_FALSE(decodeWinnerLine(futureVersion.dump()).has_value());
 }
 
@@ -362,7 +362,7 @@ TEST(TestSlottedWinnerRecordCodec, AMalformedProgramLineIsSkipped)
         {"empty pick slot", [](nlohmann::json& j) { j["program"][1]["slot"] = ""; }},
         {"program not an array", [](nlohmann::json& j) { j["program"] = "x"; }},
         {"no graph", [](nlohmann::json& j) { j.erase("graph"); }},
-        {"v2 carrying a program", [](nlohmann::json& j) { j["v"] = 2; }},
+        {"v4 carrying a program", [](nlohmann::json& j) { j["v"] = 4; }},
     };
     for(const auto& [name, edit] : edits)
     {
@@ -496,7 +496,7 @@ TEST_F(TestSlottedWinnerRecords, UnreadableLinesAfterAProgramLeaveItStanding)
 
     const auto reader = managerOverShardWith(
         *this,
-        {emptySlot.dump(), noTime.dump(), R"({"v":3,"program":[{"slot":"prep","kernel_id":"1)"});
+        {emptySlot.dump(), noTime.dump(), R"({"v":5,"program":[{"slot":"prep","kernel_id":"1)"});
 
     const auto program = reader->programFor(base);
     ASSERT_TRUE(program.has_value());
@@ -504,7 +504,7 @@ TEST_F(TestSlottedWinnerRecords, UnreadableLinesAfterAProgramLeaveItStanding)
 }
 
 /// A shard is shared by engines of both kinds under one identity: a slotted engine reads the
-/// slot and program lines, never a whole-graph (v2) line.
+/// slot and program lines, never a whole-graph (v4) line.
 TEST_F(TestSlottedWinnerRecords, ASlottedEngineIgnoresAWholeGraphRecordInItsShard)
 {
     const auto reader
@@ -711,7 +711,7 @@ TEST_F(TestSlottedWinnerRecordsInMemory, SlottedAndUnslottedEntryPointsRefuseThe
                  std::invalid_argument)
         << "a program must name every slot, in launch order";
 
-    // A single slot record through the per-record entry point is legal and lands as v3.
+    // A single slot record through the per-record entry point is legal and lands as v5.
     EXPECT_NO_THROW(manager->recordWinner(
         dkdvKey, ranking(DKDV_PACK, {0x23, 0x21, 0x22}), WinnerWriteCause::FRESH_MISS));
     EXPECT_TRUE(manager->winnerFor(dkdvKey).has_value());

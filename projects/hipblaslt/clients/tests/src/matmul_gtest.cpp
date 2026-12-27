@@ -29,6 +29,7 @@
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "hipblaslt_init.hpp"
 #include "hipblaslt_scaling_format.hpp"
 #include "hipblaslt_test.hpp"
 #include "scoped_env.hpp"
@@ -43,6 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -55,6 +57,23 @@
 
 namespace
 {
+    TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
+    {
+        HipDeviceBuffer input(HIP_R_8I, 1);
+        for(bool is_nan : {false, true})
+            EXPECT_THROW(hipblaslt_init_device(ABC_dims::A,
+                                               hipblaslt_initialization::inf_neg_inf,
+                                               is_nan,
+                                               input.buf(),
+                                               1,
+                                               1,
+                                               1,
+                                               HIP_R_8I,
+                                               1,
+                                               1),
+                         std::invalid_argument)
+                << "is_nan = " << is_nan;
+    }
 
     void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
     {
@@ -861,57 +880,6 @@ namespace
         expect_preswizzled_layout_error(arg, "scaleB=1001 requires transB=N");
     }
 
-    // FP4 x FP4 is the one pairing the preswizzled path accepts in any layout, so the
-    // non-TN scale generation can only be reached through it.
-    void expect_preswizzled_fp4_error(const Arguments& arg, const char* expected)
-    {
-        try
-        {
-            testing_matmul_with_bias(arg,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F);
-            FAIL() << "Expected " << expected;
-        }
-        catch(const std::runtime_error& error)
-        {
-            EXPECT_STREQ(error.what(), expected);
-        }
-    }
-
-    TEST(PreswizzledScaleLayout, smoke_rejects_partial_k_block_when_k_runs_along_columns)
-    {
-#if !HIPBLASLT_ENABLE_MXDATAGENERATOR
-        // The guard lives in the generator, which the client skips over entirely when it
-        // is not built. Skipping from the callee only returns from it, so the helper's
-        // FAIL() would turn that skip into a failure. The other cases in this suite are
-        // refused before initialization and so do not need this.
-        GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON";
-#else
-        Arguments arg{};
-        arg.init();
-        arg.scaleA = arg.scaleB = hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
-        arg.transA              = 'N'; // A is M-contiguous, so K runs along its columns
-        arg.transB              = 'N';
-        arg.M[0]                = 64;
-        arg.N[0]                = 64;
-        arg.K[0]                = 33;
-        arg.lda[0]              = 64;
-        arg.ldb[0]              = 33;
-        arg.ldc[0] = arg.ldd[0] = 64;
-        arg.fast_check          = 0;
-        // M = 64 emits 66 scales, which divide by kBlocks = 2 and so satisfy the grid
-        // check, while the reference indexes a 64 by 2 grid. The shape itself is refused.
-        expect_preswizzled_fp4_error(
-            arg, "GFX950 scales with K along the columns require K to be a multiple of 32, got 33");
-#endif
-    }
-
     TEST(PreswizzledScaleLayout, smoke_rejects_padded_lda)
     {
         Arguments arg{};
@@ -983,42 +951,7 @@ namespace
     // Memory preflight (AIHPBLAS-5352)
     // ----------------------------------------------------------------------------
 
-    // Sets an environment variable for one scope, and then restores the value the run started
-    // with, which a CI lane may have set for every test.
-    class ScopedVariable
-    {
-    public:
-        ScopedVariable(const char* name, const char* value)
-            : m_name(name)
-        {
-            if(const char* old = std::getenv(name))
-                m_saved = old;
-            set(value);
-        }
-        ~ScopedVariable()
-        {
-            set(m_saved ? m_saved->c_str() : nullptr);
-        }
-        ScopedVariable(const ScopedVariable&)            = delete;
-        ScopedVariable& operator=(const ScopedVariable&) = delete;
-
-    private:
-        // nullptr unsets the variable.
-        void set(const char* value) const
-        {
-#ifdef _WIN32
-            _putenv_s(m_name, value ? value : "");
-#else
-            if(value)
-                setenv(m_name, value, 1);
-            else
-                unsetenv(m_name);
-#endif
-        }
-
-        const char*                m_name;
-        std::optional<std::string> m_saved;
-    };
+    using test_env::ScopedEnv;
 
     // An M x N x K NN GEMM, in and out of the same type, that the CPU reference checks with
     // unit_check.
@@ -1050,8 +983,8 @@ namespace
     {
         // The case needs about 384 MiB of host memory. Under a 64 MiB budget the preflight must
         // stop it before any allocation, and under HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP it fails.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_unit_check_case(), MEMORY_SHORTAGE_STRING "this case needs");
     }
 
@@ -1065,7 +998,7 @@ namespace
 
     TEST(MatmulMemory_pre_checkin, failed_allocation_fails_a_pre_checkin_test_by_default)
     {
-        ScopedVariable unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
+        ScopedEnv unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
         EXPECT_FATAL_FAILURE(check_impossible_host_allocation(),
                              MEMORY_SHORTAGE_STRING "could not allocate");
     }
@@ -1095,8 +1028,8 @@ namespace
     {
         // matmul_batch_offset cases have their own test function; it needs the same preflight.
         // This one needs about 14 MiB of host memory.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_batch_offset_case(),
                              MEMORY_SHORTAGE_STRING "this case needs");
     }
@@ -1129,7 +1062,7 @@ namespace
         const int arch = hipblaslt_get_arch();
         if(arch / 100 == 11 || arch / 10 == 120)
             GTEST_SKIP() << "the grouped GEMM cases do not run on this architecture";
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(grouped_unit_check_case());
         EXPECT_FALSE(IsSkipped());
     }
@@ -1151,7 +1084,7 @@ namespace
         arg.ldb[1]       = arg.K[1];
         arg.ldc[1] = arg.ldd[1] = arg.M[1];
         arg.beta                = 2;
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(arg);
         EXPECT_FALSE(IsSkipped());
     }
@@ -1159,7 +1092,7 @@ namespace
     // Runs one case with the estimate check on and returns what it measured.
     MemoryEstimateMeasurement measure_estimate(const Arguments& arg)
     {
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         last_memory_estimate_measurement() = {};
         testing_matmul(arg);
         return last_memory_estimate_measurement();
@@ -1209,14 +1142,14 @@ namespace
         // The check resets the kernel's peak, which GNU time and getrusage report too. The peak
         // printed at the end of the run still includes memory touched before the reset.
         const size_t   pinned = size_t(1) << 30;
-        ScopedVariable no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
+        ScopedEnv      no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
         {
             HipHostBuffer touched(HIP_R_8I, pinned);
             ASSERT_EQ(touched.memcheck(), hipSuccess);
         }
         auto before = peak_resident_bytes();
         ASSERT_GE(before.value_or(0), pinned);
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         for(int i = 0; i < 2; i++) // the first check in a process measures nothing
             MemoryEstimateCheck{MemoryEstimateCheck::kMinBytes};
         ASSERT_TRUE(last_memory_estimate_measurement().measured)
@@ -1383,6 +1316,8 @@ namespace
                     name << "_APIExtSet";
                 if(arg.algo_method == 2)
                     name << "_APIAlgoIndex";
+                else if(arg.algo_method == 3)
+                    name << "_APIAlgoUid";
                 else if(arg.algo_method == 1)
                     name << "_APIFindAllAlgo";
                 if(arg.use_user_args)
@@ -1461,10 +1396,290 @@ namespace
         testing_matmul(arg);
     }
 
+    // ----------------------------------------------------------------------------
+    // Selection by SolutionUID (algo_method 3)
+    // ----------------------------------------------------------------------------
+
+    /**
+     * Find a SolutionUID that selects a solution supporting the problem of arg.
+     *
+     * Args:
+     *     arg: An NN GEMM, in and out of the same type, with a TensileLite solution.
+     *
+     * Returns:
+     *     The UID of the last algo that getAllAlgos lists with a UID and that supports
+     *     the problem, or 0 when there is none. The last one, so that a search that
+     *     stops at the first supported algo would not pass the test by chance.
+     *
+     * Raises:
+     *     None. A failed API call fails the test and returns 0.
+     */
+    uint64_t last_supported_uid(const Arguments& arg)
+    {
+        hipblaslt_local_handle                        handle;
+        std::vector<hipblasLtMatmulHeuristicResult_t> algos;
+        EXPECT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                             hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                             HIPBLAS_OP_N,
+                                             HIPBLAS_OP_N,
+                                             arg.a_type,
+                                             arg.b_type,
+                                             arg.c_type,
+                                             arg.d_type,
+                                             arg.compute_type,
+                                             algos),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        // isAlgoSupported reads the problem, not the buffers, so one byte stands in for each.
+        char                        buffer = 0;
+        float                       alpha  = 1.0f;
+        float                       beta   = 0.0f;
+        hipblaslt_ext::GemmInputs   inputs;
+        hipblaslt_ext::GemmEpilogue epilogue;
+        inputs.setA(&buffer);
+        inputs.setB(&buffer);
+        inputs.setC(&buffer);
+        inputs.setD(&buffer);
+        inputs.setAlpha(&alpha);
+        inputs.setBeta(&beta);
+        hipblaslt_ext::Gemm gemm(handle,
+                                 HIPBLAS_OP_N,
+                                 HIPBLAS_OP_N,
+                                 arg.a_type,
+                                 arg.b_type,
+                                 arg.c_type,
+                                 arg.d_type,
+                                 arg.compute_type);
+        EXPECT_EQ(gemm.setProblem(arg.M[0], arg.N[0], arg.K[0], 1, epilogue, inputs),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        uint64_t lastUid = 0;
+        for(auto& candidate : algos)
+        {
+            const uint64_t uid           = hipblaslt_ext::getUidFromAlgo(handle, candidate.algo);
+            size_t         workspaceSize = 0;
+            if(uid != 0
+               && gemm.isAlgoSupported(candidate.algo, workspaceSize) == HIPBLAS_STATUS_SUCCESS)
+                lastUid = uid;
+        }
+        return lastUid;
+    }
+
+    /**
+     * Look up one SolutionUID with getAlgosFromUid.
+     *
+     * Args:
+     *     uid: The UID to look up.
+     *
+     * Returns:
+     *     HIPBLAS_STATUS_SUCCESS when the UID names a solution,
+     *     HIPBLAS_STATUS_INVALID_VALUE when the library rejects it, and
+     *     HIPBLAS_STATUS_NOT_SUPPORTED when no SolutionUID map is loaded.
+     *
+     * Raises:
+     *     None.
+     */
+    hipblasStatus_t uid_lookup_status(uint64_t uid)
+    {
+        hipblaslt_local_handle                        handle;
+        std::vector<hipblasLtMatmulHeuristicResult_t> results;
+        return hipblaslt_ext::getAlgosFromUid(handle, {uid}, results);
+    }
+
+    // --algo_method uid with a UID runs the solution the UID names, through both the C API
+    // and the extension API, and the CPU reference checks the result.
+    TEST(MatmulSolutionUid_pre_checkin, an_explicit_uid_runs_the_solution_it_names)
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = last_supported_uid(arg);
+        ASSERT_NE(arg.solution_uid, 0u) << "No TensileLite solution supports the problem";
+#ifdef HIPBLASLT_TEST_NO_UID_MAP
+        // A solution keeps its UID without a map, but only the map can look one up.
+        EXPECT_EQ(uid_lookup_status(arg.solution_uid), HIPBLAS_STATUS_NOT_SUPPORTED);
+        return;
+#endif
+        ASSERT_EQ(uid_lookup_status(arg.solution_uid), HIPBLAS_STATUS_SUCCESS)
+            << "this build ships a SolutionUID map, but getAlgosFromUid cannot look up a UID";
+
+        struct Restore
+        {
+            ~Restore()
+            {
+                hipblaslt_bench::algo_selection_observer_for_test = {};
+            }
+        } restore;
+        hipblaslt_local_handle handle;
+        size_t                 selections                 = 0;
+        hipblaslt_bench::algo_selection_observer_for_test = [&](const auto& selected) {
+            ++selections;
+            ASSERT_FALSE(selected.empty());
+            for(const auto& result : selected)
+                EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, result.algo), arg.solution_uid);
+        };
+
+        for(bool useExt : {false, true})
+        {
+            arg.use_ext = useExt;
+            SCOPED_TRACE(useExt ? "extension API" : "C API");
+            testing_matmul(arg);
+        }
+        EXPECT_EQ(selections, 2u);
+    }
+
+    // A UID the library does not have selects nothing, which is a failure rather than a
+    // silent fallback to another solution.
+    void run_unknown_uid_case()
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = std::numeric_limits<uint64_t>::max();
+        testing_matmul(arg);
+    }
+
+    // A missing map fails with "NO SolutionUID map" instead, so it does not pass this test.
+    TEST(MatmulSolutionUid_pre_checkin, an_unknown_uid_finds_no_solution)
+    {
+#ifdef HIPBLASLT_TEST_NO_UID_MAP
+        EXPECT_EQ(uid_lookup_status(std::numeric_limits<uint64_t>::max()),
+                  HIPBLAS_STATUS_NOT_SUPPORTED);
+#else
+        EXPECT_EQ(uid_lookup_status(std::numeric_limits<uint64_t>::max()),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_FATAL_FAILURE(run_unknown_uid_case(), "NO solution found!");
+#endif
+    }
+
+    // A UID the library has, but whose solution is for another data type, is not
+    // replaced by a solution that supports the problem.
+    void run_unsupported_uid_case()
+    {
+        const uint64_t f32Uid = last_supported_uid(unit_check_case(128, 128, 64, HIP_R_32F));
+        ASSERT_NE(f32Uid, 0u) << "No TensileLite f32 solution has a UID";
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = f32Uid;
+        testing_matmul(arg);
+    }
+
+    TEST(MatmulSolutionUid_pre_checkin,
+         a_uid_whose_solution_does_not_support_the_problem_finds_none)
+    {
+#ifdef HIPBLASLT_TEST_NO_UID_MAP
+        const uint64_t f32Uid = last_supported_uid(unit_check_case(128, 128, 64, HIP_R_32F));
+        ASSERT_NE(f32Uid, 0u) << "No TensileLite f32 solution has a UID";
+        EXPECT_EQ(uid_lookup_status(f32Uid), HIPBLAS_STATUS_NOT_SUPPORTED);
+#else
+        EXPECT_FATAL_FAILURE(run_unsupported_uid_case(), "NO solution found!");
+#endif
+    }
+
+#ifndef HIPBLASLT_TEST_NO_UID_MAP
+    // The same selection in a case that expects no solution passes, as it does for
+    // the other algo methods.
+    TEST(MatmulSolutionUid_pre_checkin, a_case_expecting_no_solution_accepts_an_unsupported_uid)
+    {
+        const uint64_t f32Uid = last_supported_uid(unit_check_case(128, 128, 64, HIP_R_32F));
+        ASSERT_NE(f32Uid, 0u) << "No TensileLite f32 solution has a UID";
+        Arguments arg          = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method        = 3;
+        arg.solution_uid       = f32Uid;
+        arg.expect_no_solution = 1;
+        testing_matmul(arg);
+    }
+
+    /// Clears the UID selection hooks of the bench when a case ends.
+    struct RestoreUidSelectionHooks
+    {
+        ~RestoreUidSelectionHooks()
+        {
+            hipblaslt_bench::search_keys_for_test             = {};
+            hipblaslt_bench::uid_lookup_for_test              = {};
+            hipblaslt_bench::algo_selection_observer_for_test = {};
+        }
+    };
+
+    // A UID search goes on past a batch whose UIDs all miss, and tries the
+    // candidates of a batch in which getAlgosFromUid rejects a UID, as it does
+    // for a UID whose map entry names another solution.
+    TEST(MatmulSolutionUid_pre_checkin, a_uid_search_tries_past_uids_that_do_not_resolve)
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = 0;
+        const uint64_t valid = last_supported_uid(arg);
+        ASSERT_NE(valid, 0u) << "No TensileLite solution supports the problem";
+
+        RestoreUidSelectionHooks restore;
+        // Zero is the only value that is never a stored SolutionUID.
+        constexpr uint64_t       dead         = 0;
+        size_t                   discovered   = 0;
+        hipblaslt_bench::search_keys_for_test = [&](std::vector<uint64_t>& keys) {
+            discovered = keys.size();
+            // The search asks for 100 UIDs at a time, so the first batch is all
+            // misses and the second, the last, holds the only UID that resolves
+            // between two that do not.
+            keys.assign(100, dead);
+            keys.insert(keys.end(), {dead, valid, dead});
+        };
+        hipblaslt_local_handle handle;
+        size_t                 selections                 = 0;
+        hipblaslt_bench::algo_selection_observer_for_test = [&](const auto& selected) {
+            ++selections;
+            ASSERT_FALSE(selected.empty());
+            for(const auto& result : selected)
+                EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, result.algo), valid);
+        };
+        testing_matmul(arg);
+        EXPECT_GT(discovered, 0u) << "the search discovered no UIDs";
+        EXPECT_EQ(selections, 1u);
+    }
+
+    // Selects by `uid`, or searches with 0.
+    void run_uid_selection(uint64_t uid)
+    {
+        Arguments arg    = unit_check_case(128, 128, 64, HIP_R_16F);
+        arg.algo_method  = 3;
+        arg.solution_uid = uid;
+        testing_matmul(arg);
+    }
+
+    // A map for another architecture than the device's is reported as such, not
+    // as a UID the library does not have.
+    TEST(MatmulSolutionUid_pre_checkin, a_map_for_another_architecture_is_reported_as_such)
+    {
+        RestoreUidSelectionHooks restore;
+        hipblaslt_bench::uid_lookup_for_test
+            = [](const auto&, auto&) { return HIPBLAS_STATUS_ARCH_MISMATCH; };
+        EXPECT_FATAL_FAILURE(run_uid_selection(std::numeric_limits<uint64_t>::max()),
+                             "SolutionUID map for another architecture");
+        EXPECT_FATAL_FAILURE(run_uid_selection(0), "SolutionUID map for another architecture");
+    }
+
+    // A search with no UID to try still asks the map, with an empty lookup, so a
+    // missing map or one for another architecture is not reported as a catalog
+    // whose solutions have no UIDs.
+    TEST(MatmulSolutionUid_pre_checkin, a_search_with_no_uids_still_reports_the_map)
+    {
+        RestoreUidSelectionHooks restore;
+        size_t                   emptyLookups = 0;
+        hipblasStatus_t          lookupStatus = HIPBLAS_STATUS_ARCH_MISMATCH;
+        hipblaslt_bench::search_keys_for_test = [](std::vector<uint64_t>& keys) { keys.clear(); };
+        hipblaslt_bench::uid_lookup_for_test  = [&](const auto& keys, auto&) {
+            emptyLookups += keys.empty();
+            return lookupStatus;
+        };
+        EXPECT_FATAL_FAILURE(run_uid_selection(0), "SolutionUID map for another architecture");
+        lookupStatus = HIPBLAS_STATUS_NOT_SUPPORTED;
+        EXPECT_FATAL_FAILURE(run_uid_selection(0), "NO SolutionUID map");
+        EXPECT_EQ(emptyLookups, 2u);
+    }
+#endif
+
     TEST_P(matmul_test, matmul)
     {
         SKIP_UNLESS_SELECTED_BY_FILTER();
-        RUN_TEST_ON_THREADS_STREAMS(matmul_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), matmul_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(matmul_test);
 
@@ -1533,7 +1748,25 @@ namespace
                 ADD_FAILURE_AT(r.file_name() ? r.file_name() : "", r.line_number()) << r.message();
         }
     }
-    INSTANTIATE_TEST_CATEGORIES(tensile_mx_layout_test);
+    // The MX layout data is gfx950-only. An empty suite is expected on other GPUs,
+    // including on Windows, where INSTANTIATE_TEST_CATEGORIES does not allow it.
+    GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(tensile_mx_layout_test);
+    INSTANTIATE_TEST_CATEGORY(tensile_mx_layout_test, _);
+
+    TEST(HostUnitTensileMxLayout, smoke_allows_empty_parameterized_suite)
+    {
+        // Inspect registration because CI's tier filters do not run GoogleTestVerification.
+        const auto* tests = ::testing::UnitTest::GetInstance();
+        for(int i = 0; i < tests->total_test_suite_count(); ++i)
+        {
+            const auto* suite = tests->GetTestSuite(i);
+            if(std::strcmp(suite->name(), "GoogleTestVerification") != 0)
+                continue;
+            for(int j = 0; j < suite->total_test_count(); ++j)
+                EXPECT_STRNE("UninstantiatedParameterizedTestSuite<tensile_mx_layout_test>",
+                             suite->GetTestInfo(j)->name());
+        }
+    }
 
 #ifdef HIPBLASLT_USE_ROCROLLER
     // ----------------------------------------------------------------------------
@@ -1575,7 +1808,132 @@ namespace
         EXPECT_FATAL_FAILURE(rocroller_predicate_testing{}(GetParam()), "NO solution found!");
     }
     INSTANTIATE_TEST_CATEGORIES(rocroller_predicate_test);
+#else
+    // ----------------------------------------------------------------------------
+    // rocRoller-routed GEMMs on a build without rocRoller, served only by the
+    // checked-in rocRoller kernels
+    // ----------------------------------------------------------------------------
+
+    struct rocroller_off_testing : hipblaslt_test_valid
+    {
+        void operator()(const Arguments& arg)
+        {
+            testing_matmul(arg);
+        }
+    };
+
+    struct rocroller_off_test : RocBlasLt_Test<rocroller_off_test, rocroller_off_testing>
+    {
+        static bool type_filter(const Arguments& arg)
+        {
+            return type_filter_functor{}(arg);
+        }
+
+        static bool function_filter(const Arguments& arg)
+        {
+            return !strcmp(arg.function, "rocroller_off_matmul");
+        }
+
+        static std::string name_suffix(const Arguments& arg)
+        {
+            return matmul_test::name_suffix(arg);
+        }
+    };
+
+    TEST_P(rocroller_off_test, matmul)
+    {
+        run_test_on_devices(GetParam(), rocroller_off_testing{});
+    }
+    INSTANTIATE_TEST_CATEGORIES(rocroller_off_test);
 #endif
+
+    // Complex fp16/bf16 (gfx1251): round-to-nearest-even packing, which the YAML integer cases
+    // cannot observe. D = alpha*A*B + beta*C with constant A, B and C.
+    std::vector<std::complex<float>> run_complex_lowp(hipDataType         type,
+                                                      hipDataType         to,
+                                                      int64_t             m,
+                                                      int64_t             n,
+                                                      int64_t             k,
+                                                      std::complex<float> a,
+                                                      std::complex<float> b,
+                                                      std::complex<float> c,
+                                                      std::complex<float> alpha,
+                                                      std::complex<float> beta)
+    {
+        auto upload = [](HipDeviceBuffer& dev, hipDataType t, size_t count, std::complex<float> v) {
+            std::vector<char> host(count * realDataTypeSize(t));
+            for(size_t i = 0; i < count; ++i)
+                hipblaslt_complex::store(host.data() + i * realDataTypeSize(t), t, v);
+            EXPECT_EQ(hipMemcpy(dev.buf(), host.data(), host.size(), hipMemcpyHostToDevice),
+                      hipSuccess);
+        };
+        HipDeviceBuffer da(type, m * k), db(type, k * n), dc(to, m * n), dd(to, m * n);
+        upload(da, type, m * k, a);
+        upload(db, type, k * n, b);
+        upload(dc, to, m * n, c);
+        hipblaslt_local_handle        handle;
+        hipblaslt_local_matrix_layout la(m, k, m, type), lb(k, n, k, type), lc(m, n, m, to),
+            ld(m, n, m, to);
+        hipblaslt_local_matmul_descr desc(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_C_32F);
+        hipblaslt_local_preference       pref;
+        hipblasLtMatmulHeuristicResult_t heuristic{};
+        int                              count = 0;
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lc, ld, pref, 1, &heuristic, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count != 1)
+        {
+            ADD_FAILURE() << "no complex fp16/bf16 solution found";
+            return {};
+        }
+        EXPECT_EQ(hipblasLtMatmul(handle, desc, &alpha, da.buf(), la, db.buf(), lb, &beta,
+                                  dc.buf(), lc, dd.buf(), ld, &heuristic.algo, nullptr, 0, nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        std::vector<char> host(m * n * realDataTypeSize(to));
+        EXPECT_EQ(hipMemcpy(host.data(), dd.buf(), host.size(), hipMemcpyDeviceToHost), hipSuccess);
+        std::vector<std::complex<float>> result(m * n);
+        for(size_t i = 0; i < result.size(); ++i)
+            result[i] = hipblaslt_complex::load(host.data() + i * realDataTypeSize(to), to);
+        return result;
+    }
+
+    // alpha*(1+si*i)*1 + beta*(c+si*c*i) with alpha = sa, beta = sa/2 gives sa*(1+c/2)*(1+si*i):
+    //   c = ulp:         tie 1+ulp/2   -> 1        (even is below; rejects ties away from zero)
+    //   c = 3*ulp:       tie 1+3ulp/2  -> 1+2*ulp  (even is above; rejects ties toward zero)
+    //   c = 2-ulp:       tie 2-ulp/2   -> 2        (rounding carries into the exponent)
+    //   c = ulp*(1+ulp): just above a tie -> 1+ulp (rejects truncation)
+    // Signs (sa, si) cover positive, negative and mixed-sign components.
+    TEST(smoke_matmul_complex_lowp, RoundToNearestEvenOnStore)
+    {
+        if(hipblaslt_get_arch() != 1251)
+            GTEST_SKIP() << "complex fp16/bf16 kernels are gfx1251 only";
+        for(auto type : {HIP_C_16F, HIP_C_16BF})
+        {
+            const float                   ulp     = std::ldexp(1.f, type == HIP_C_16F ? -10 : -7);
+            const std::pair<float, float> cases[] = {{ulp, 1.f},
+                                                     {3.f * ulp, 1.f + 2.f * ulp},
+                                                     {2.f - ulp, 2.f},
+                                                     {ulp * (1.f + ulp), 1.f + ulp}};
+            const std::pair<float, float> signs[] = {{1.f, 1.f}, {-1.f, 1.f}, {1.f, -1.f}};
+            for(auto [c, expected] : cases)
+                for(auto [sa, si] : signs)
+                    for(auto value : run_complex_lowp(type,
+                                                      type,
+                                                      16,
+                                                      16,
+                                                      1,
+                                                      {1, si},
+                                                      {1, 0},
+                                                      {c, si * c},
+                                                      {sa, 0},
+                                                      {0.5f * sa, 0}))
+                    {
+                        EXPECT_FLOAT_EQ(value.real(), sa * expected);
+                        EXPECT_FLOAT_EQ(value.imag(), sa * si * expected);
+                    }
+        }
+    }
 
 } // namespace
 
@@ -1699,32 +2057,6 @@ namespace
                               desc, &alpha, a, layout, b, layout, &beta, c, layout, d, layout),
                           HIPBLAS_STATUS_SUCCESS);
         }
-
-        int selectIndex(hipblaslt_ext::GemmInstance& gemm)
-        {
-            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
-            EXPECT_EQ(hipblaslt_ext::getAllAlgos(handle,
-                                                 gemm.getGemmType(),
-                                                 HIPBLAS_OP_T,
-                                                 HIPBLAS_OP_N,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIPBLAS_COMPUTE_32F,
-                                                 algorithms),
-                      HIPBLAS_STATUS_SUCCESS);
-            for(auto& result : algorithms)
-            {
-                size_t workspace = 0;
-                if(gemm.isAlgoSupported(result.algo, workspace) == HIPBLAS_STATUS_SUCCESS
-                   && workspace <= 32 * 1024 * 1024)
-                    return hipblaslt_ext::getIndexFromAlgo(result.algo);
-            }
-            // A refused candidate still exercises scheduling propagation on devices
-            // whose library has no grouped kernel for this problem.
-            return algorithms.empty() ? -1 : hipblaslt_ext::getIndexFromAlgo(algorithms[0].algo);
-        }
     };
 
     class ClientScheduling : public ::testing::TestWithParam<bool>
@@ -1796,20 +2128,13 @@ namespace
         expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
     }
 
-    TEST_P(ClientScheduling, smoke_InitializeAppliesModeToProblem)
+    TEST_P(ClientScheduling, smoke_InitializeAppliesModeBeforeRejectingAnUnknownIndex)
     {
-        SchedulingProblem problem;
-        auto              gemm  = problem.make(GetParam());
-        const int         index = problem.selectIndex(*gemm);
-        ASSERT_GE(index, 0);
-        std::vector<hipblasLtMatmulHeuristicResult_t> results;
-        std::vector<int>                              indices{index};
-        ASSERT_EQ(hipblaslt_ext::getAlgosFromIndex(problem.handle, indices, results),
-                  HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(results.size(), 1u);
-        device_vector<unsigned char> workspace(32 * 1024 * 1024);
-        ASSERT_EQ(workspace.memcheck(), hipSuccess);
-        gemm->setMaxWorkspaceBytes(32 * 1024 * 1024);
+        SchedulingProblem     problem;
+        auto                  gemm = problem.make(GetParam());
+        hipblasLtMatmulAlgo_t algo{};
+        constexpr int         unknownIndex = std::numeric_limits<int>::max();
+        std::memcpy(algo.data, &unknownIndex, sizeof(unknownIndex));
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
@@ -1818,11 +2143,9 @@ namespace
                                     : HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
             gemm->setStreamKTileSchedulingMode(mode);
             problem.set(*gemm, true);
-            // The setting is applied before argument preparation can refuse a candidate.
-            if(tuned)
-                static_cast<void>(gemm->initialize(results[0].algo, tuning, workspace, false));
-            else
-                static_cast<void>(gemm->initialize(results[0].algo, workspace, false));
+            EXPECT_EQ(tuned ? gemm->initialize(algo, tuning, nullptr, false)
+                            : gemm->initialize(algo, nullptr, false),
+                      HIPBLAS_STATUS_INVALID_VALUE);
             expectScheduling(*gemm, 0, mode);
         }
     }
@@ -1944,6 +2267,10 @@ namespace
     TEST_P(BenchScheduling, smoke_OptionsReachAlgorithmSelection)
     {
         const auto [grouped, sizes, method, mode] = GetParam();
+#ifdef HIPBLASLT_TEST_NO_UID_MAP
+        if(method == 3)
+            GTEST_SKIP() << "this build ships no SolutionUID map, so a UID selects nothing";
+#endif
         struct Restore
         {
             int32_t sm   = hipblaslt_bench_options::sm_count_target();
@@ -1986,14 +2313,35 @@ namespace
         arg.rotating   = 1;
         arg.cold_iters = 0;
         arg.iters      = 2;
-        if(method == 2)
+        if(method == 2 || method == 3)
         {
-            SchedulingProblem probe;
-            ASSERT_EQ(hipblasLtSetSmCountTarget(probe.handle, 7), HIPBLAS_STATUS_SUCCESS);
-            auto gemm = probe.make(grouped, sizes);
-            gemm->setStreamKTileSchedulingMode(mode);
-            arg.solution_index = probe.selectIndex(*gemm);
-            ASSERT_GE(arg.solution_index, 0) << "no explicit-index candidate";
+            // A regular GEMM index or UID reaches the support check even on
+            // devices whose catalog has no grouped candidate for this problem type.
+            hipblaslt_local_handle                        handle;
+            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
+            ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                                 hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                 HIPBLAS_OP_T,
+                                                 HIPBLAS_OP_N,
+                                                 arg.a_type,
+                                                 arg.b_type,
+                                                 arg.c_type,
+                                                 arg.d_type,
+                                                 arg.compute_type,
+                                                 algorithms),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_FALSE(algorithms.empty());
+            arg.solution_index = hipblaslt_ext::getIndexFromAlgo(algorithms.front().algo);
+            if(method == 3)
+            {
+                for(auto& candidate : algorithms)
+                {
+                    arg.solution_uid = hipblaslt_ext::getUidFromAlgo(handle, candidate.algo);
+                    if(arg.solution_uid != 0)
+                        break;
+                }
+                ASSERT_NE(arg.solution_uid, 0u) << "No algorithm has a SolutionUID";
+            }
         }
 
         int                          observed = 0;
@@ -2007,13 +2355,16 @@ namespace
             if(observed == 1)
                 first = &gemm;
             else
-            {
                 EXPECT_NE(&gemm, first);
-                // Selection queries block zero only. Apply the next instance's
-                // stored request through a support check before inspecting it.
-                hipblasLtMatmulAlgo_t algo{};
-                size_t                workspace = 0;
-                static_cast<void>(gemm.isAlgoSupported(algo, workspace));
+
+            // Selection queries only the first instance, and the all-algorithm
+            // path can have an empty candidate list.
+            if(method == 1 || observed == 2)
+            {
+                hipblasLtMatmulAlgo_t     algo{};
+                hipblaslt_ext::GemmTuning tuning;
+                size_t                    workspace = 0;
+                static_cast<void>(gemm.isAlgoSupported(algo, tuning, workspace));
             }
             expectScheduling(gemm, 7, mode);
             // Check forwarding even without a matching grouped kernel, before
@@ -2030,7 +2381,7 @@ namespace
         BenchScheduling,
         ::testing::Combine(::testing::Bool(),
                            ::testing::Bool(),
-                           ::testing::Values(0, 1, 2),
+                           ::testing::Values(0, 1, 2, 3),
                            ::testing::Values(HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
                                              HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO)));
 }

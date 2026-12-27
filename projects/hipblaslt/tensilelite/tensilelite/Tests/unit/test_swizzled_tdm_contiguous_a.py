@@ -40,6 +40,50 @@ def test_swizzled_contiguous_a_widths(_gp_gfx1250, gfx1250_iim, assembler, dtype
     check_contiguous_reads(params, assembler, gfx1250_iim)
 
 
+@pytest.mark.parametrize("dtype,tile,vwa,source_swap,depth", [
+    pytest.param("f8", 4, 2, True, 256, id="vwa2_iterate"),
+    pytest.param("f16", 8, 4, True, 32, id="vwa4_pad_interval"),
+    pytest.param("mxf4", 8, 4, True, 256, id="vwa4_packed_iterate"),
+    pytest.param("f8", 4, 2, False, 256, id="nss_vwa2"),
+])
+def test_swizzled_contiguous_a_emitted_lane_rows(
+        _gp_gfx1250, gfx1250_iim, assembler, monkeypatch, dtype, tile, vwa, source_swap, depth):
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from test_segment_interleave_policy import _execute_scale_addresses
+
+    lane_bases = []
+    original = KernelWriterAssembly.lraTileAssignmentSwizzledTDM
+
+    def capture_lane_base(writer, kernel, params):
+        module = original(writer, kernel, params)
+        if params["tensorChar"] == "A":
+            lane_bases.append((str(module), params["gpr"]["lro"]))
+        return module
+
+    monkeypatch.setattr(KernelWriterAssembly, "lraTileAssignmentSwizzledTDM", capture_lane_base)
+    params = H.swizzled_params(gfx1250_iim, "A", dtype, wt=(tile, 2), VectorWidthA=vwa,
+                               SourceSwap=source_swap, DepthU=depth, LDSSegmentInterleave=1)
+    sol, _ = check_contiguous_reads(params, assembler, gfx1250_iim)
+    assert sol["VectorWidthA"] == vwa
+    if source_swap:
+        assert sol["StoreVectorWidth"] == vwa
+    assert lane_bases
+
+    # Decode the host's [nO, kO, kM, nI, kI] order directly. The captured
+    # lro excludes padding and the wave component jump, which are applied later.
+    source, lro = lane_bases[0]
+    bpe = sol["ProblemType"]["DataTypeA"].numBytes()
+    row_width = vwa
+    for serial in range(sol["NumThreads"]):
+        lane = serial % sol["WavefrontSize"]
+        k_half, lane_row = divmod(lane, 16)
+        row = lane_row * row_width
+        outer_row, inner_row = divmod(row, 16)
+        expected_bytes = outer_row * 16 * depth * bpe + k_half * 256 + inner_row * 16
+        registers, _ = _execute_scale_addresses(source, serial)
+        assert registers[f"v{lro}"] * bpe == expected_bytes, (serial, row)
+
+
 @pytest.mark.parametrize("side,dtype,fork", [
     pytest.param("A", "f8", {}, id="original_codegen_failure"),
     pytest.param("AB", "f8", {}, id="both_swizzled"),
@@ -64,14 +108,15 @@ def test_swizzled_contiguous_a_variants(_gp_gfx1250, gfx1250_iim, assembler, sid
 
 
 @pytest.mark.parametrize("side", ["", "A"])
-@pytest.mark.parametrize("schedule", ["None", "StreamK", "DataParallel"])
+@pytest.mark.parametrize("schedule", ["None", "StreamK", "DataParallel", "PrefetchAcrossPersistent"])
 def test_contiguous_a_retries_depth_u_when_paired_lds_exceeds_capacity(
     _gp_gfx1250, gfx1250_iim, assembler, side, schedule
 ):
     params = H.swizzled_params(gfx1250_iim, side, "f8", wt=(4, 2),
                                VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1)
-    if schedule == "StreamK":
-        params.update(StreamK=3, GlobalSplitU=0)
+    if schedule in ("StreamK", "PrefetchAcrossPersistent"):
+        # PAP pairs like any other StreamK kernel, so the DepthU search retries it too.
+        params.update(StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=int(schedule != "StreamK"))
     elif schedule == "DataParallel":
         params.pop("StreamK")
         params.update(TileProcessingStrategy=schedule, WorkAssignment="StaticGrid", GlobalSplitU=0)
@@ -89,12 +134,15 @@ def test_contiguous_a_retries_depth_u_when_paired_lds_exceeds_capacity(
     assert automatic["LDSSegInterleaveOffsets"] == fixed["LDSSegInterleaveOffsets"]
 
 
+@pytest.mark.parametrize("pap", [0, 1], ids=["streamk", "pap"])
 def test_contiguous_a_auto_depth_u_does_not_retry_unsupported_pairing(
-    _gp_gfx1250, gfx1250_iim, assembler, capsys
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, pap
 ):
-    params = H.swizzled_params(gfx1250_iim, "A", "f8", wt=(4, 2),
+    # Persistent MX kernels with shadow init skip pairing, which no smaller DepthU changes.
+    params = H.swizzled_params(gfx1250_iim, "A", "mxf8", wt=(4, 2),
                                VectorWidthA=2, DepthU=-1, LDSSegmentInterleave=1,
-                               StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=1)
+                               StreamK=3, GlobalSplitU=0, PrefetchAcrossPersistent=pap,
+                               ForceDisableShadowInit=False)
     sol = H.derive(params, assembler, gfx1250_iim)
     assert not sol["Valid"]
     assert sol["DepthU"] == 1024
