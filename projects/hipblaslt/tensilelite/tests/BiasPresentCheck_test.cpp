@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Bias presence as a narrowed fact of BespokeNarrowing solutions, evaluated by the
 // real collectNarrowedFactPredicate(). A bespoke solution with nonzero UseBias must
-// not serve a no-bias problem (UseBiasCheck alone accepts it); stock solutions keep
-// no narrowed-fact guard. Dropping the bias-presence conjunct fails the first case.
+// not serve a no-bias problem (UseBiasCheck alone accepts it), so its library entry
+// holds BiasPresent; stock solutions keep no narrowed-fact guard. Leaving BiasPresent
+// out of the guard fails the first case, out of the written library the GPU case.
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <Tensile/ContractionProblemPredicates.hpp>
@@ -33,7 +34,8 @@ namespace
         solution.problemType.useBias  = GetParam();
         solution.problemPredicate     = std::make_shared<Predicates::And<ContractionProblemGemm>>(
             std::vector<std::shared_ptr<Pred>>{std::make_shared<PC::ActivationCheck>(ActivationType::None),
-                                               std::make_shared<PC::UseBiasCheck>(GetParam())});
+                                               std::make_shared<PC::UseBiasCheck>(GetParam()),
+                                               std::make_shared<PC::BiasPresentCheck>()});
         solution.collectNarrowedFactPredicate();
         ASSERT_NE(solution.narrowedFactPredicate, nullptr);
         auto gemm = problem();

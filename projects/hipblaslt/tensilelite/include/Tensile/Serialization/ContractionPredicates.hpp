@@ -129,6 +129,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::ActivationNoGuardEqual>(),
                      Base::template Pair<Predicates::Contraction::ActivationEnumWhiteList>(),
                      Base::template Pair<Predicates::Contraction::UseBiasCheck>(),
+                     Base::template Pair<Predicates::Contraction::BiasPresentCheck>(),
                      Base::template Pair<Predicates::Contraction::UseEEqual>(),
                      Base::template Pair<Predicates::Contraction::UseGateResidualCheck>(),
                      Base::template Pair<Predicates::Contraction::DataTypeEEqual>(),
@@ -624,6 +625,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::UseBiasCheck, IO>
             : public AutoMappingTraits<Predicates::Contraction::UseBiasCheck, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::BiasPresentCheck, IO>
+            : public AutoMappingTraits<Predicates::Contraction::BiasPresentCheck, IO>
         {
         };
 

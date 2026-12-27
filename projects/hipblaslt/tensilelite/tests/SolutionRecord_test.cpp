@@ -298,6 +298,9 @@ namespace
         add("problemType.stochasticRounding", jsonBool(problem.stochasticRounding));
 
         add("debugKernel", jsonBool(solution.debugKernel));
+        // Written only when true, as in the library.
+        if(solution.bespokeNarrowing)
+            add("bespokeNarrowing", jsonBool(true));
         add("libraryLogicIndex", jsonNumber(solution.libraryLogicIndex));
         add("index", jsonNumber(solution.index));
         add("solutionUid", jsonNumber(solution.solutionUid));

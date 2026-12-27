@@ -928,6 +928,10 @@ class ProblemPredicate(Properties.Predicate):
         if state['ProblemType'].get('FusedA2A') == 'A2AGemm':
             rv += [cls('A2AGemmShape', value=state['DepthU'] * state['A2ASubRounds'])]
 
+        # UseBias alone accepts a problem without bias; a bespoke kernel always adds it.
+        if bespokeNarrowing(state) and problemType.useBias:
+            rv += [cls('BiasPresent')]
+
         return rv
 
     @classmethod

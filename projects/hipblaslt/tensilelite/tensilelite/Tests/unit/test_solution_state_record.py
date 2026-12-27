@@ -100,6 +100,8 @@ def library_record(derived):
         "problemType": _problem_type(solution.problemType),
         "customKernel": state(solution.customKernel),
         "debugKernel": solution.debugKernel,
+        # Written only when true, as in the library.
+        **({"bespokeNarrowing": True} if solution.bespokeNarrowing else {}),
         "libraryLogicIndex": solution.libraryLogicIndex,
         "index": index,
         "solutionUid": solution.solutionUid,
@@ -297,6 +299,7 @@ def test_fixtures_cover_the_predicate_families():
         "StrideDEqual",
         "BatchSizeEqual",
         "CDStridesEqual",
+        "BiasPresent",
         "GemmA2AShape",
         "A2AGemmShape",
     ):

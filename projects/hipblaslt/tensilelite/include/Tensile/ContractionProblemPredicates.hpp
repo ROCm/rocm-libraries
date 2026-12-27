@@ -2728,10 +2728,6 @@ namespace TensileLite
                     HasValue = true
                 };
                 ActivationType value;
-                // Set at load by ContractionSolution::collectNarrowedFactPredicate() for a
-                // bespokeNarrowing solution only; never serialized. Unmarked solutions keep
-                // the develop rule for every value.
-                bool bespokeSingleActivation = false;
 
                 ActivationCheck() = default;
                 ActivationCheck(ActivationType value)
@@ -2748,11 +2744,11 @@ namespace TensileLite
                 {
                     if(value == ActivationType::All)
                         return true;
-                    // A bespoke single-activation kernel has no "no activation" path and no
-                    // other activation: it runs only calls asking for exactly this one, directly
-                    // or through All / Hipblaslt_all plus the activation enum (what hipBLASLt
-                    // sends).
-                    if(bespokeSingleActivation)
+                    // Only a bespoke kernel is built for a single activation. It has no "no
+                    // activation" path and no other activation: it runs only calls asking for
+                    // exactly this one, directly or through All / Hipblaslt_all plus the
+                    // activation enum (what hipBLASLt sends).
+                    if(isSingleActivationType(value))
                         return problem.activationType() == value
                                || ((problem.activationType() == ActivationType::All
                                     || problem.activationType() == ActivationType::Hipblaslt_all)
@@ -2775,7 +2771,7 @@ namespace TensileLite
                 virtual bool debugEval(ContractionProblemGemm const& problem,
                                        std::ostream&                 stream) const override
                 {
-                    if(bespokeSingleActivation)
+                    if(isSingleActivationType(value))
                     {
                         // The enum decides the match for All / Hipblaslt_all calls.
                         bool               rv = (*this)(problem);
@@ -2957,9 +2953,9 @@ namespace TensileLite
                 }
             };
 
-            // Host-only requirement of a bespokeNarrowing solution with UseBias != 0: the
-            // problem must use bias. Derived at load by collectNarrowedFactPredicate(); never
-            // serialized, so stock solutions and library files are unchanged.
+            // Requirement of a bespokeNarrowing solution with UseBias != 0: the problem must
+            // use bias (UseBiasCheck alone accepts a problem without it). Written only for
+            // such solutions, so stock library files are unchanged.
             struct BiasPresentCheck : public Predicate_CRTP<BiasPresentCheck, ContractionProblemGemm>
             {
                 enum

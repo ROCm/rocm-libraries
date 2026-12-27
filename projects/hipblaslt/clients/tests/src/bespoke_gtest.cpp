@@ -70,8 +70,9 @@ namespace
     // This path intentionally never asks matmulIsAlgoSupported/isAlgoSupported.
     // The positive and incompatible calls use the exact same build-local index.
     void unchecked(const FixtureCase& test, int index, const std::string& refusal,
-                   bool bias_present = false, bool select = false)
+                   bool bias_present = false, int candidates = 0)
     {
+        // candidates: how many heuristic results may hold the index; 0 pins the index instead.
         const int64_t m = test.m + (refusal == "size" ? 1 : 0), n = test.n, k = test.k;
         const float alpha = 1, beta = refusal == "beta" ? 1 : test.beta;
         std::vector<hip_bfloat16> a(m * k), b(k * n), c(m * n), d(m * n);
@@ -142,19 +143,25 @@ namespace
                                                     &amax, sizeof(amax)), HIPBLAS_STATUS_SUCCESS);
         }
         std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
-        if(select)
+        if(candidates)
         {
             hipblaslt_local_preference preference;
             ASSERT_EQ(preference.status(), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
                           preference, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
                           &workspace_bytes, sizeof(workspace_bytes)), HIPBLAS_STATUS_SUCCESS);
-            algorithms.resize(1);
+            algorithms.resize(candidates);
             int count = 0;
             ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(handle, desc, la, lb, ld, ld,
-                                                    preference, 1, algorithms.data(), &count),
+                                                    preference, candidates, algorithms.data(), &count),
                       HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(count, 1);
+            ASSERT_GE(count, 1);
+            algorithms.resize(count);
+            const auto found = std::find_if(algorithms.begin(), algorithms.end(), [&](auto& result) {
+                return hipblaslt_ext::getIndexFromAlgo(result.algo) == index;
+            });
+            ASSERT_NE(found, algorithms.end()) << "selection does not offer index " << index;
+            std::iter_swap(algorithms.begin(), found);
             ASSERT_EQ(algorithms[0].state, HIPBLAS_STATUS_SUCCESS);
         }
         else
@@ -231,9 +238,9 @@ namespace
             if(name == "bias_absent_pinned")
                 unchecked(bias_case, bespoke, "bias_absent");
             else if(name == "bias_absent_selection")
-                unchecked(bias_case, stock, "", false, true);
+                unchecked(bias_case, stock, "", false, 1);
             else
-                unchecked(bias_case, bespoke, "", true, true);
+                unchecked(bias_case, bespoke, "", true, 1);
             return;
         }
         for(const auto& test : features)
@@ -252,6 +259,14 @@ namespace
                 }
                 return;
             }
+        if(name == "single_gelu_selection")
+        {
+            // The heuristic, not only a pinned index, must reach a single-activation kernel.
+            const int index = fixture_index(root, "single_gelu_bespoke");
+            ASSERT_GE(index, 0);
+            unchecked(features[1], index, "", false, 16);
+            return;
+        }
         const auto refusal = name.substr(std::strlen("refuse_"));
         const auto& control = refusal == "activation" ? features[1]
                               : refusal == "size" ? features[2] : features[0];
@@ -388,7 +403,7 @@ namespace
         }
     }
     INSTANTIATE_TEST_SUITE_P(Bespoke, BespokeFixture,
-                            testing::Values("beta_off_streamk", "single_gelu",
+                            testing::Values("beta_off_streamk", "single_gelu", "single_gelu_selection",
                                             "exact_size160", "edge_removal", "loop_exits",
                                             "refuse_beta", "refuse_activation", "refuse_bias",
                                             "refuse_sav", "refuse_size", "refuse_amax", "bias_absent_pinned",

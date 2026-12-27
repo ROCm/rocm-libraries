@@ -1099,6 +1099,9 @@ namespace TensileLite
             if(isAllActivations(pt.activation))
                 rv.push_back(withValue<ActivationEnumWhiteList>(activationEnumList(
                     r.activationComputeDataType, pt.activation == "all", r.useGradient)));
+            else if(isSingleActivationType(r.activationType))
+                rv.push_back(withValue<ActivationEnumWhiteList>(
+                    std::vector<ActivationType>{r.activationType}));
 
             rv.push_back(withValue<TypesEqual>(std::array<rocisa::DataType, 6>{
                 r.aType, r.bType, r.cType, r.dType, r.computeInputTypeA, r.computeInputTypeB}));
@@ -1483,6 +1486,9 @@ namespace TensileLite
                 rv.push_back(withValue<A2AGemmShape>(state.integer("DepthU")
                                                      * state.integer("A2ASubRounds")));
 
+            if(state.truthy("BespokeNarrowing", false) && problemType.record.useBias)
+                rv.push_back(std::make_shared<BiasPresentCheck>());
+
             return rv;
         }
 
@@ -1836,6 +1842,8 @@ namespace TensileLite
 
         rv->problemPredicate = problemPredicateFromState(d, problemType);
         rv->taskPredicate    = taskPredicateFromState(d);
+        rv->bespokeNarrowing = d.truthy("BespokeNarrowing", false);
+        rv->collectNarrowedFactPredicate();
 
         if(d.has("DebugKernel"))
             rv->debugKernel = d.truthy("DebugKernel");

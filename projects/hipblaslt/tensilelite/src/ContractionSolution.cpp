@@ -5150,7 +5150,8 @@ namespace TensileLite
             return false;
         };
         auto isNarrowed = [&](std::shared_ptr<Pred> const& p) -> bool {
-            if(std::dynamic_pointer_cast<PC::BetaZero>(p) || std::dynamic_pointer_cast<PC::SizeEqual>(p))
+            if(std::dynamic_pointer_cast<PC::BetaZero>(p) || std::dynamic_pointer_cast<PC::SizeEqual>(p)
+               || std::dynamic_pointer_cast<PC::BiasPresentCheck>(p))
                 return true;
             // A caller-supplied index skips selection, so the amax-output state the solution
             // was generated for is checked at launch too.
@@ -5163,11 +5164,7 @@ namespace TensileLite
             if(auto q = std::dynamic_pointer_cast<PC::Free1SizeMultiple>(p))
                 return q->value > 1;
             if(auto q = std::dynamic_pointer_cast<PC::ActivationCheck>(p))
-            {
-                // Only a bespoke solution's single activation has the single-activation rule.
-                q->bespokeSingleActivation = isSingleActivationType(q->value);
                 return q->value != ActivationType::All && q->value != ActivationType::Hipblaslt_all;
-            }
             if(auto q = std::dynamic_pointer_cast<PC::UseBiasCheck>(p))
                 return q->value == 0;
             if(auto q = std::dynamic_pointer_cast<PC::UseScaleAlphaVecCheck>(p))
@@ -5188,16 +5185,6 @@ namespace TensileLite
                 pending.insert(pending.end(), conj->value.rbegin(), conj->value.rend());
             else if(p && isNarrowed(p))
                 leaves.push_back(p);
-        }
-        // A bias kernel narrowed to its traced bias facts must not serve a no-bias problem
-        // (UseBiasCheck accepts that for every UseBias solution). Selection and support
-        // queries apply problemPredicate, caller-supplied indices this guard.
-        if(problemType.useBias != 0)
-        {
-            auto biasPresent = std::make_shared<PC::BiasPresentCheck>();
-            leaves.push_back(biasPresent);
-            problemPredicate = std::make_shared<Predicates::And<Problem>>(
-                std::vector<std::shared_ptr<Pred>>{problemPredicate, biasPresent});
         }
         narrowedFactPredicate
             = leaves.empty() ? nullptr : std::make_shared<Predicates::And<Problem>>(leaves);

@@ -79,7 +79,8 @@ namespace TensileLite
                 if(!iot::outputting(io))
                     s.validatePersistentLoopArgs();
                 iot::mapRequired(io, "problemType", s.problemType);
-                s.collectNarrowedFactPredicate();
+                if(!iot::outputting(io))
+                    s.collectNarrowedFactPredicate();
             }
 
             const static bool flow = false;

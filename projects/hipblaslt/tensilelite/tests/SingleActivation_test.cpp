@@ -1,8 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// Consumer-visible ActivationCheck decisions and helper launch names. A single
-// activation type has its single-activation meaning only for a bespokeNarrowing
-// solution; an unmarked solution keeps the develop matching and helper name.
+// Consumer-visible ActivationCheck decisions and helper launch names. Only a
+// bespokeNarrowing solution is built for a single activation; an unmarked solution
+// keeps the develop helper name.
 #include <gtest/gtest.h>
 #include <array>
 #include <sstream>
@@ -70,14 +70,16 @@ namespace
     }
 }
 
-// Feature: a bespoke single-activation solution matches by enum-aware single-type
-// equality, including refusal of plain calls. Removing that branch, or not enabling it
-// for bespoke solutions, makes both the matching Hipblaslt_all and plain cells fail.
-TEST(SingleActivation, BespokeActivationCheckSingleRowsFullTable)
+// Feature: a single-activation solution matches by enum-aware single-type equality,
+// including refusal of plain calls. The library row above the solution holds the same
+// predicate without a solution around it: if it matched differently, selection would
+// skip the row and never offer the kernel.
+TEST(SingleActivation, ActivationCheckSingleRowsFullTable)
 {
     for(auto value : singles)
     {
-        auto check = loadedActivationCheck(value, true);
+        auto                                     check = loadedActivationCheck(value, true);
+        Predicates::Contraction::ActivationCheck row(value);
         for(auto type : allTypes())
             for(auto activationEnum : allTypes())
             {
@@ -86,6 +88,7 @@ TEST(SingleActivation, BespokeActivationCheckSingleRowsFullTable)
                     || ((type == ActivationType::All || type == ActivationType::Hipblaslt_all)
                         && activationEnum == value);
                 EXPECT_EQ(expected, (*check)(problem)) << describe(value, problem);
+                EXPECT_EQ(expected, row(problem)) << describe(value, problem);
             }
     }
 }
@@ -102,26 +105,6 @@ TEST(SingleActivation, BespokeActivationCheckHipblasltCalls)
     EXPECT_FALSE((*gelu)(makeProblem(ActivationType::None, ActivationType::None)));
     EXPECT_TRUE((*gelu)(makeProblem(ActivationType::Gelu, ActivationType::None)));
     EXPECT_FALSE((*gelu)(makeProblem(ActivationType::Relu, ActivationType::None)));
-}
-
-// Preservation: an unmarked solution (and a bare predicate) with a single activation
-// type keeps the develop rule: the same type or no activation, regardless of the enum.
-// Applying the single-activation rule without the marker fails this test.
-TEST(SingleActivation, StockActivationCheckSingleRowsKeepDevelopRule)
-{
-    for(auto value : singles)
-    {
-        auto                                     loaded = loadedActivationCheck(value, false);
-        Predicates::Contraction::ActivationCheck bare(value);
-        for(auto type : allTypes())
-            for(auto activationEnum : allTypes())
-            {
-                auto problem  = makeProblem(type, activationEnum);
-                bool expected = type == value || type == ActivationType::None;
-                EXPECT_EQ(expected, (*loaded)(problem)) << describe(value, problem);
-                EXPECT_EQ(expected, bare(problem)) << describe(value, problem);
-            }
-    }
 }
 
 // Feature: a bespoke solution's host name matches the generated single-activation
