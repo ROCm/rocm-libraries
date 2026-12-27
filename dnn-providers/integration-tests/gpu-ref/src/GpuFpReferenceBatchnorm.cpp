@@ -26,13 +26,12 @@ namespace
 #include <GpuRefBatchnormArgs.h> // NOLINT(misc-include-cleaner)
 
 std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
-    calculateGrid(int64_t c, int64_t inCstride, int64_t n, bool isLayoutNhwc)
+    calculateGrid(int64_t c, int64_t hw, int64_t n, bool isLayoutNhwc)
 {
     std::array<int64_t, 3> localSize;
     std::array<int64_t, 3> gridSize;
     const unsigned int maxLocalsize = 256;
     const unsigned int cUint = detail::checkedNarrowToUInt(c, "channel count");
-    const unsigned int cStrideUint = detail::checkedNarrowToUInt(inCstride, "channel stride");
     const unsigned int nUint = detail::checkedNarrowToUInt(n, "batch size");
 
     if(isLayoutNhwc)
@@ -46,8 +45,6 @@ std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
         localSize[1] = maxLocalsize;
     }
     gridSize[0] = cUint / localSize[0] + static_cast<unsigned int>(cUint % localSize[0] != 0);
-    gridSize[1]
-        = cStrideUint / localSize[1] + static_cast<unsigned int>(cStrideUint % localSize[1] != 0);
 
     // Check the device limits for grid size
     int deviceId;
@@ -55,6 +52,10 @@ std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
     hipDeviceProp_t deviceProps;
     detail::throwOnHipError(hipGetDeviceProperties(&deviceProps, deviceId),
                             "hipGetDeviceProperties failed");
+
+    // The kernel loops over the spatial positions past the device's grid Y limit.
+    gridSize[1] = std::min((hw + localSize[1] - 1) / localSize[1],
+                           static_cast<int64_t>(deviceProps.maxGridSize[1]));
 
     localSize[2] = 1;
     const uint64_t activeThreadsXy
@@ -125,7 +126,7 @@ BatchnormLaunchGeometry computeFwdInfGeometry(const std::vector<int64_t>& dims,
     else if(dims.size() == 5)
     {
         // For 5D, combine D*H*W into spatial dimension
-        auto d = dims[2];
+        const auto d = dims[2];
         h = d * dims[3];
         w = dims[4];
         wStride = strides[4];
@@ -156,7 +157,7 @@ void GpuFpReferenceBatchnorm::launchFwdInf(const void* inputPtr,
                                            void* outputPtr,
                                            std::vector<std::string>& defines)
 {
-    auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
+    const auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     const auto& kernel
         = compiler.getOrCompile("GpuRefBatchnormFwdInf.cpp", defines, "BatchnormFwdInfRef");
@@ -190,7 +191,7 @@ void GpuFpReferenceBatchnorm::launchFwdInfWithVar(const void* inputPtr,
                                                   double epsilon,
                                                   std::vector<std::string>& defines)
 {
-    auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
+    const auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     const auto& kernel
         = compiler.getOrCompile("GpuRefBatchnormFwdInf.cpp", defines, "BatchnormFwdInfWithVarRef");
@@ -230,8 +231,8 @@ void GpuFpReferenceBatchnorm::launchFwdTrain(const void* inputPtr,
                                              void* nextRunningVariancePtr,
                                              std::vector<std::string>& defines)
 {
-    auto n = inputDims[0];
-    auto c = inputDims[1];
+    const auto n = inputDims[0];
+    const auto c = inputDims[1];
     int64_t h = 0;
     int64_t w = 0;
     if(inputDims.size() == 3)
@@ -247,7 +248,7 @@ void GpuFpReferenceBatchnorm::launchFwdTrain(const void* inputPtr,
     else if(inputDims.size() == 5)
     {
         // For 5D, combine D*H*W into spatial dimension
-        auto d = inputDims[2];
+        const auto d = inputDims[2];
         h = d * inputDims[3];
         w = inputDims[4];
     }

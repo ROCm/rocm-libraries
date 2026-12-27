@@ -31,6 +31,7 @@
 #include <hiptensor/hiptensor_types.h>
 
 #include "common.hpp"
+#include "hiptensor_bench_utils.hpp"
 #include "reduction_resource.hpp"
 #include "reduction_test_params.hpp"
 
@@ -78,6 +79,11 @@ namespace hiptensor
         std::ostream& printHeader(std::ostream& stream) const;
         std::ostream& printKernel(std::ostream& stream) const;
 
+        // Creates the handle and the tensor and operation descriptors of the test's problem.
+        void createOperation();
+        // Destroys what createOperation created.
+        void destroyOperation();
+
         void SetUp() final;
         void TearDown() final;
 
@@ -101,11 +107,21 @@ namespace hiptensor
 
         static bool mHeaderPrinted;
 
+        // The problem, created by SetUp before it allocates the tensors
+        hiptensorHandle_t              mHandle = nullptr;
+        std::vector<int>               mModeA, mModeC, mModeD;
+        std::vector<int64_t>           mExtentA, mExtentCD;
+        hiptensorTensorDescriptor_t    mDescA = nullptr;
+        hiptensorTensorDescriptor_t    mDescC = nullptr;
+        hiptensorTensorDescriptor_t    mDescD = nullptr;
+        hiptensorOperationDescriptor_t mDesc  = nullptr;
+
         // Output buffer
         static std::stringstream sAPILogBuff;
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor

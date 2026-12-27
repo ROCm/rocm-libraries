@@ -116,11 +116,12 @@ sys.path.insert(0, TENSILE_ROOT)
 # register scanning, kernel launch) instead of re-implementing it here. The
 # wave32-specific bits (gfx1250) are passed as args to the wave-size-aware
 # helpers.
+from gpu_detection import detect_gpu_target, gpu_is  # noqa: E402
 from gpu_test_helpers import (  # noqa: E402
-    GFX_TARGET,
     run_on_gpu,
     init_rocisa,
     assemble_kernel,
+    _assembler_target,
     _scan_register_indices,
 )
 
@@ -129,7 +130,6 @@ from gpu_test_helpers import (  # noqa: E402
 # GPU target (this test is gfx1250-only)
 # ---------------------------------------------------------------------------
 TARGET = "gfx1250"
-HAS_GFX1250 = GFX_TARGET == TARGET
 WAVESIZE = 32
 HOST_PAD_K_BYTES = 64   # host K padding of a swizzled-TDM operand (SwizzledTdmGeometry.PAD_K_BYTES)
 GLOBAL_PREFETCH_SIZE = 256
@@ -219,6 +219,8 @@ class GL2Config:
                               # layout reads it (numIter = SizesSum / DepthU), where
                               # k_iters % gsu picks how many groups get an extra
                               # iteration.
+    k_rem: int = 0            # partial-DepthU tail added to SizesSum; numIter floors
+                              # it away, so it must not move any group's start.
     loop_counter: int = None  # LoopCounterL seen by the skipPGR guard; None =>
                               # PGR+1, the smallest count that still skips.
     user_args: bool = False   # SupportUserArgs: a batched kernel that may run with ArgType == 3
@@ -499,8 +501,8 @@ CONFIGS = [
     # address gains startIter*inc and the per-iteration step widens to the chunk
     # stride. The group index is the grid z axis and every group is verified
     # against its own chunk (never aggregated), so a group landing on the wrong
-    # slice of K fails. DepthU stays a power of 2 and the thread count a whole
-    # number of waves (see the asserts in build_kernel).
+    # slice of K fails. The thread count stays a whole number of waves (see the
+    # asserts in build_kernel).
     #
     # Whether a cluster may be paired with GSU depends on the workgroup mapping,
     # so both arrangements are covered. A cluster owns ClusterDim[1] *consecutive
@@ -543,6 +545,15 @@ CONFIGS = [
     # gets q iterations and the select must never take the (q+1) side.
     GL2Config("gsu3_contiguous_exact", [_A(False, 256), _B(False, 256)], cluster=(1, 1),
               gsu=3, gsuc=True, k_iters=9),
+    # Non-POT DepthU (384) under contiguous chunks: numIter = SizesSum / DepthU is
+    # a real divide, not a shift by log2(DepthU) (which would divide by 256 here
+    # and move every group but 0). k_rem leaves a partial DepthU in SizesSum that
+    # the divide must floor away, as the loop counter does. Mixed layouts so the
+    # non-POT K extent is both the coalesced and the perpendicular dim.
+    GL2Config("gsu3_contiguous_npot_du", [_A(True, 256), _B(False, 256)], depth_u=384,
+              cluster=(1, 1), gsu=3, gsuc=True, k_iters=10, k_rem=200),
+    GL2Config("gsu2_contiguous_npot_du_exact", [_A(False, 256), _B(True, 256)], depth_u=640,
+              cluster=(1, 1), gsu=2, gsuc=True, k_iters=6),
     # MX scales under GSU: the chunk offset is startIter * that tensor's own
     # increment, so MXSA/MXSB must shift by SizeFree*(DepthU/MXBlock) per iteration
     # while A/B shift by their (much larger) stride. A shared shift would fail here.
@@ -748,6 +759,7 @@ def _make_kernel(cfg):
     kernel = {
         "ProblemType": {
             "UseScaleAlphaVec": 0,
+            "FusedA2A": "Disabled",
             "Batched": cfg.batched,
             "StridedBatched": cfg.batched,
             "IndicesBatch": [2] if cfg.batched else [],
@@ -817,11 +829,12 @@ def _make_writer(kernel):
         numSgprSizesSum=1,
         a=SimpleNamespace(), b=SimpleNamespace(),
     )
-    # gsuMaskHex/calculateLoopNumIterOffsetGsu back the contiguous-chunk branch of
-    # calculateGSUIterOffset; both come from the real writer so the test cannot
-    # drift from production's chunk arithmetic.
+    # gsuMaskHex/calculateGsuNumIter/calculateLoopNumIterOffsetGsu back the
+    # contiguous-chunk branch of calculateGSUIterOffset; all come from the real
+    # writer so the test cannot drift from production's chunk arithmetic.
     for m in ["strideRef", "allocTmpSgpr", "s_mul_u64_u32",
-              "gsuMaskHex", "calculateLoopNumIterOffsetGsu", "cmpNamedArgTypeEq"]:
+              "gsuMaskHex", "calculateGsuNumIter", "calculateLoopNumIterOffsetGsu",
+              "cmpNamedArgTypeEq"]:
         setattr(w, m, types.MethodType(getattr(KWA, m), w))
     w.sgprPool.checkOut(6)  # reserve hardware sgprs (s0:1 kernarg ptr, etc.)
     return w
@@ -831,11 +844,15 @@ def _make_writer(kernel):
 # Kernel assembly generation
 # ---------------------------------------------------------------------------
 
-def build_kernel(cfg, with_prefetch=False):
+def build_kernel(cfg, with_prefetch=False, target=TARGET):
     """Build a kernel computing GL2 addresses for all of cfg.tensors at once.
 
     with_prefetch also emits each stage's issueLoad and a final clearIncrement,
     for assembling only: the dummy base buffer does not back the whole footprint.
+
+    ``target`` names the assembler target (``gfx1250`` or ``gfx1250-strict``);
+    the ``.amdgcn_target`` directive must match the ``-mcpu`` the kernel is
+    assembled with.
 
     The kernel emits cfg.n_inc+1 "stages": stage 0 is the start address after
     the loop-counter-guarded skipPGR, and each later stage calls incrementAddr
@@ -851,7 +868,7 @@ def build_kernel(cfg, with_prefetch=False):
     from rocisa.instruction import SMovB32, SCmpLeU32, SCBranchSCC1
     from tensilelite.KernelWriterAssembly import GL2PrefetchLoad
 
-    init_rocisa(target=TARGET, wavesize=WAVESIZE)
+    init_rocisa(target=target, wavesize=WAVESIZE)
     kernel = _make_kernel(cfg)
     w = _make_writer(kernel)
     comp = GL2PrefetchLoad()
@@ -866,9 +883,8 @@ def build_kernel(cfg, with_prefetch=False):
         # only correct when every wave is full -- as it always is in production.
         assert cfg.num_threads % WAVESIZE == 0, \
             f"{cfg.name}: GSU needs full waves (num_threads % {WAVESIZE} == 0)"
-        # the contiguous branch derives numIter with a shift, like computeLoadSrd
-        assert cfg.depth_u & (cfg.depth_u - 1) == 0, \
-            f"{cfg.name}: GSU needs a power-of-2 DepthU, got {cfg.depth_u}"
+        assert 0 <= cfg.k_rem < cfg.depth_u, \
+            f"{cfg.name}: k_rem must be a partial DepthU, got {cfg.k_rem}"
 
     subtcs = {t.subtc for t in cfg.tensors}
 
@@ -970,11 +986,11 @@ def build_kernel(cfg, with_prefetch=False):
     # per-iteration increment. ----
     body = Module("body")
     if cfg.gsu_on:
-        with w.allocTmpSgpr(3, tag="gl2_gsu") as tmpSgprRes:
-            gsu_iter_sgpr = tmpSgprRes.idx
+        with w.allocTmpSgpr(3, alignment=2, tag="gl2_gsu") as tmpSgprRes:
+            gsu_iter_sgpr = tmpSgprRes.idx + 2
             body.add(comp.calculateGSUIterOffset(
                 w, kernel, gsu_iter_sgpr,
-                ContinuousRegister(idx=tmpSgprRes.idx + 1, size=2)))
+                ContinuousRegister(idx=tmpSgprRes.idx, size=2)))
             for t, tp in tps:
                 body.add(comp.setIncrement(w, kernel, tp))
                 body.add(comp.calculateStartAddr(w, kernel, tp, gsu_iter_sgpr))
@@ -1033,7 +1049,7 @@ def build_kernel(cfg, with_prefetch=False):
     if cfg.gsu_on:
         # packed GSU kernel argument: group count in the low bits, GSUC in bit 15
         consts += [("GSU", cfg.n_groups | (0x8000 if cfg.gsuc else 0)),
-                   ("SizesSum", cfg.k_iters * cfg.depth_u)]
+                   ("SizesSum", cfg.k_iters * cfg.depth_u + cfg.k_rem)]
     if cfg.user_args:
         consts += [("ArgType", cfg.arg_type)]
         if not cfg.gsu_on:
@@ -1179,7 +1195,7 @@ def build_kernel(cfg, with_prefetch=False):
     args_md = "\n".join(args)
 
     asm = f"""\
-.amdgcn_target "amdgcn-amd-amdhsa--{TARGET}"
+.amdgcn_target "amdgcn-amd-amdhsa--{target}"
 {set_dir}
 .text
 .protected test_kernel
@@ -1432,7 +1448,9 @@ def verify_tensor(offsets, spec, cfg, stage, batch=0, group=0, debug=False):
 
 
 def run_config(cfg, tmp_dir, debug=False):
-    asm, layout, n_out = build_kernel(cfg)
+    # The device's own target: on a gfx1250-strict device assemble_kernel passes
+    # -mcpu=gfx1250-strict, which rejects a gfx1250 directive.
+    asm, layout, n_out = build_kernel(cfg, target=_assembler_target())
     co_path = os.path.join(tmp_dir, f"gl2_{cfg.name}.co")
     if debug:
         with open(os.path.join(tmp_dir, f"gl2_{cfg.name}.s"), "w") as f:
@@ -1490,8 +1508,8 @@ def run_config(cfg, tmp_dir, debug=False):
 # ---------------------------------------------------------------------------
 # Pytest
 # ---------------------------------------------------------------------------
+@pytest.mark.gpu(TARGET)
 @pytest.mark.gfx1250
-@pytest.mark.skipif(not HAS_GFX1250, reason=f"GL2 prefetch tests require gfx1250, found {GFX_TARGET}")
 class TestGL2PrefetchOffset:
 
     @pytest.fixture(params=CONFIGS, ids=lambda c: c.name)
@@ -1505,7 +1523,8 @@ class TestGL2PrefetchOffset:
 
 def _assemble_for_target(asm, obj_path):
     """Assemble for TARGET without a device present. assemble_kernel targets the
-    detected GPU, which a CPU-only runner does not have."""
+    detected GPU, which a CPU-only runner does not have. The caller builds with
+    build_kernel's default target, TARGET, so the directive and -mcpu agree."""
     clang = shutil.which("amdclang++")
     if clang is None:
         pytest.skip("amdclang++ not found")
@@ -1557,8 +1576,9 @@ def _cover_kwa_gl2_hooks(cfg):
     w.states.mxsa = SimpleNamespace()
     w.states.mxsb = SimpleNamespace()
     w.states.m = SimpleNamespace()
-    w.states.rapDropAResidentLoads = False
-    for name in ("allocGL2PrefetchAddrVgprs", "gl2PrefetchClearIncrement", "gl2PrefetchTpList"):
+    w.states.rapDropResidentLoads = False
+    for name in ("allocGL2PrefetchAddrVgprs", "gl2PrefetchClearIncrement", "gl2PrefetchTpList",
+                 "rapSkipsResidentLoads"):
         setattr(w, name, types.MethodType(getattr(KWA, name), w))
 
     # Odd start: a 64-bit vaddr rounds up to an even VGPR, a 32-bit saddr offset does not.
@@ -1621,6 +1641,41 @@ def test_gl2_prefetch_codegen(cfg, tmp_path):
     _cover_kwa_gl2_hooks(cfg)
 
 
+class _StopBeforeLaunch(Exception):
+    """Raised in place of the assembler call, so run_config stops before the launch."""
+
+
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1250-strict"])
+def test_gpu_path_builds_for_the_device_it_runs_on(arch, monkeypatch, tmp_path):
+    """run_config's ``.amdgcn_target`` directive matches the ``-mcpu`` assemble_kernel passes.
+
+    Runs on CPU: the assembler command is captured at ``subprocess.check_call``, and the
+    test stops there. The GPU path itself only runs on gfx1250 hardware, so without this
+    a directive hard-coded back to ``gfx1250`` would go unnoticed until a gfx1250-strict
+    runner, where clang rejects a gfx1250 directive under ``-mcpu=gfx1250-strict``.
+    """
+    import gpu_detection
+
+    monkeypatch.setenv("TENSILE_GPU_TARGET", arch)
+    gpu_detection.detect_gpu_target.cache_clear()
+    captured = {}
+
+    def capture_and_stop(cmd, *args, **kwargs):
+        captured["mcpu"] = next(a for a in cmd if a.startswith("-mcpu="))[len("-mcpu="):]
+        with open(cmd[-1]) as source:  # the .s file; assemble_kernel deletes it afterwards
+            captured["asm"] = source.read()
+        raise _StopBeforeLaunch
+
+    monkeypatch.setattr(subprocess, "check_call", capture_and_stop)
+    try:
+        with pytest.raises(_StopBeforeLaunch):
+            run_config(CONFIGS[0], str(tmp_path))
+    finally:
+        gpu_detection.detect_gpu_target.cache_clear()
+    assert captured["mcpu"] == arch
+    assert f'.amdgcn_target "amdgcn-amd-amdhsa--{arch}"' in captured["asm"]
+
+
 # ---------------------------------------------------------------------------
 # Standalone runner
 # ---------------------------------------------------------------------------
@@ -1630,8 +1685,8 @@ if __name__ == "__main__":
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
-    if not HAS_GFX1250:
-        print(f"SKIP: requires gfx1250, found {GFX_TARGET}")
+    if not gpu_is(TARGET):
+        print(f"SKIP: requires {TARGET}, found {detect_gpu_target()}")
         sys.exit(0)
 
     total = 0

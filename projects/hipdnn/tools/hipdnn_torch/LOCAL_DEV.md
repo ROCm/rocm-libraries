@@ -249,8 +249,10 @@ python -c "import hipdnn_torch; print(hipdnn_torch.provider_ready())"   # -> Tru
 cd "$INJ/projects/hipdnn/tools/hipdnn_torch"
 python -m pytest tests/ -q
 ```
-`tests/test_gates.py` runs on CPU (no GPU/provider needed) and pins the two legitimate
-native-routing stops (non-CUDA tensor, unmappable dtype) plus the pure translation
+`tests/test_gates.py` runs on CPU (no GPU/provider needed) and pins the native-routing
+stops (non-CUDA tensor, SDPA's key/value/mask off the query's device, unmappable dtype,
+and — for every op except SDPA — the grad stop: grad enabled with an operand that
+requires grad) plus the pure translation
 helpers (`_ntuple`/`_resolve_pads` padding math, the `[1,…,1,*ns]` scale-view builder,
 the N-D matmul operand builder, the gelu/silu `_mode` map) — it asserts **no** capability
 declines, because there are none under the pure-passthrough contract.
@@ -258,6 +260,22 @@ declines, because there are none under the pure-passthrough contract.
 that the census shows **`aot>0`** (it routed, not fell back) *and* the result matches
 native within the dtype tolerance, across the newly translated paths (N-D linear, grouped
 conv, `'same'` padding, causal SDPA on permuted views, multi-axis LayerNorm/RMSNorm).
+
+Alongside `test_gates.py` and `test_parity.py`, the suite also has: `tests/test_census.py`
+(CPU, no torch needed) and `tests/test_sdpa_route.py` (host-only: it imports `torch`, so
+`torch` must be importable, any build, but it needs no GPU or provider);
+`tests/test_sdpa_bwd_parity.py`,
+`tests/test_sdpa_bwd_hf.py`, `tests/test_sdpa_autocast.py` and `tests/test_training_gate.py`,
+GPU-only like `test_parity.py`; and the subprocess helper `tests/_sdpa_bwd_subproc.py` (not
+collected directly — the GPU parity tests launch it with `sys.executable`). The GPU
+backward tests read one environment variable to know which build-state expectation to
+assert, since the test process can't otherwise tell which provider build is loaded:
+
+| Variable | Values | Meaning |
+|----------|--------|---------|
+| `HIPDNN_TORCH_TEST_FLYDSL` | `on` / `off` | Whether the FlyDSL engines (`hipkernel:flydsl_*`) are in the build. They need the hip-kernel-provider built with `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`; the kernel ingestor alone does not provide them. Only FlyDSL serves dropout, so a test that needs a served dropout call skips cleanly unless this is `on`. The census-expectation tests, which state per shape whether a call is served or goes native, skip when it is unset: unset is neutral, never read as `on`. |
+
+With `off`, the expectation for the D=64 SDPA backward depends on the architecture, which the tests read from the device's `gcnArchName`; on an architecture they have no measured expectation for, they skip. `pytest -rs` lists every skip, so a run with the variable unset skips these tests rather than checking them.
 
 **(c) The census is the proof-of-hipDNN + the fallback ledger.** Every routed call
 increments an `aot` counter keyed by shape; every fallback increments `native` **with a

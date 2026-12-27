@@ -7,10 +7,12 @@
 
 namespace ck_tile {
 
-template <index_t NumSu>
+// NumMIter is the number of 16-row WMMA row tiles a wave owns: 2 for the M128 tiles, 1 for M64.
+template <index_t NumSu, index_t NumMIter = 2>
 struct FmhaTdmSchedScoreFragmentMappingFor
 {
-    static_assert(NumSu == 2 || NumSu == 4 || NumSu == 8);
+    static_assert(NumSu == 2 || NumSu == 3 || NumSu == 4 || NumSu == 8);
+    static_assert(NumMIter == 1 || NumMIter == 2);
     using Pair = ext_vector_t<float, 2>;
 
     struct Coordinate
@@ -21,9 +23,9 @@ struct FmhaTdmSchedScoreFragmentMappingFor
         index_t element;
     };
 
-    static constexpr index_t kNumMIter         = 2;
+    static constexpr index_t kNumMIter         = NumMIter;
     static constexpr index_t kNumNIter         = NumSu * 2;
-    static constexpr index_t kNumMsb           = 4;
+    static constexpr index_t kNumMsb           = 2 * NumMIter;
     static constexpr index_t kNumSu            = NumSu;
     static constexpr index_t kPairsPerFragment = 4;
     static constexpr index_t kElementsPerPair  = 2;
@@ -154,19 +156,17 @@ struct FmhaTdmSchedScoreFragmentMappingFor
 
 using FmhaTdmSchedScoreFragmentMapping = FmhaTdmSchedScoreFragmentMappingFor<4>;
 static_assert(FmhaTdmSchedScoreFragmentMappingFor<2>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<3>::ValidateBijection());
 static_assert(FmhaTdmSchedScoreFragmentMapping::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<2, 1>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<4, 1>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<8, 1>::ValidateBijection());
 
-template <index_t NumSu>
+template <index_t NumSu, index_t NumMIter = 2>
 struct FmhaTdmSchedSplitSoftmaxFor
 {
-    using Mapping = FmhaTdmSchedScoreFragmentMappingFor<NumSu>;
+    using Mapping = FmhaTdmSchedScoreFragmentMappingFor<NumSu, NumMIter>;
     using Pair    = typename Mapping::Pair;
-
-    struct Part0State
-    {
-        float local_max;
-        float old_max_log2e;
-    };
 
     struct Part1State
     {
@@ -174,24 +174,7 @@ struct FmhaTdmSchedSplitSoftmaxFor
         float delta;
     };
 
-    template <bool UseCompilerMax = false>
-    CK_TILE_DEVICE static float Max3(float x, float y, float z)
-    {
-        if constexpr(UseCompilerMax)
-        {
-            return max(max(x, y), z);
-        }
-        else
-        {
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-            float result;
-            asm volatile("v_max3_num_f32 %0, %1, %2, %3" : "=v"(result) : "v"(x), "v"(y), "v"(z));
-            return result;
-#else
-            return max(max(x, y), z);
-#endif
-        }
-    }
+    CK_TILE_DEVICE static float Max3(float x, float y, float z) { return max(max(x, y), z); }
 
     CK_TILE_DEVICE static float PermuteLaneX16(float value)
     {
@@ -202,42 +185,6 @@ struct FmhaTdmSchedSplitSoftmaxFor
 #else
         return value;
 #endif
-    }
-
-    template <index_t Msb, typename ScoreTensor, bool UseCompilerMax = false>
-    CK_TILE_DEVICE static Part0State
-    RunPart0(const ScoreTensor& score, float old_max, float log2e_scale)
-    {
-        array<float, Mapping::kNumSu> group_max{};
-
-        static_for<0, Mapping::kNumSu, 1>{}([&](auto su) {
-            constexpr index_t pair_base = su * Mapping::kPairsPerFragment;
-            const auto pair0            = Mapping::template LoadPair<Msb, pair_base + 0>(score);
-            const auto pair1            = Mapping::template LoadPair<Msb, pair_base + 1>(score);
-            const auto pair2            = Mapping::template LoadPair<Msb, pair_base + 2>(score);
-            const auto pair3            = Mapping::template LoadPair<Msb, pair_base + 3>(score);
-
-            float value   = Max3<UseCompilerMax>(pair0[0], pair0[1], pair1[0]);
-            value         = Max3<UseCompilerMax>(pair1[1], pair2[0], value);
-            value         = Max3<UseCompilerMax>(pair2[1], pair3[0], value);
-            group_max(su) = Max3<UseCompilerMax>(pair3[1], value, pair0[0]);
-        });
-
-        float lane_max;
-        if constexpr(Mapping::kNumSu == 4)
-        {
-            lane_max = Max3<UseCompilerMax>(
-                group_max[number<0>{}], group_max[number<1>{}], group_max[number<2>{}]);
-            lane_max =
-                Max3<UseCompilerMax>(lane_max, group_max[number<3>{}], group_max[number<1>{}]);
-        }
-        else
-        {
-            lane_max = max(group_max[number<0>{}], group_max[number<1>{}]);
-        }
-        lane_max = Max3<UseCompilerMax>(lane_max, PermuteLaneX16(lane_max), old_max);
-
-        return Part0State{lane_max, old_max * log2e_scale};
     }
 
     template <bool ValidateMax = false>
@@ -261,13 +208,6 @@ struct FmhaTdmSchedSplitSoftmaxFor
 #endif
     }
 
-    CK_TILE_DEVICE static Pair MakeExpPair(Pair score, float row_max, float log2e_scale)
-    {
-        const Pair delta = __builtin_elementwise_fma(
-            score, Broadcast(log2e_scale), -Broadcast(row_max * log2e_scale));
-        return Pair{Exp2(delta[0]), Exp2(delta[1])};
-    }
-
     CK_TILE_DEVICE static Pair AddPair(Pair x, Pair y) { return x + y; }
 
     CK_TILE_DEVICE static Pair MulPair(Pair lhs, Pair rhs) { return lhs * rhs; }
@@ -279,12 +219,31 @@ struct FmhaTdmSchedSplitSoftmaxFor
     RunPart2LocalSum(ScoreTensor& score, float exponent_max, float log2e_scale)
     {
         static_assert(Msb >= 0 && Msb < Mapping::kNumMsb);
+        static_assert(Mapping::kPairsPerMsb % 4 == 0);
         array<Pair, Mapping::kPairsPerMsb> exp_pairs{};
+        const Pair scale_pair     = Broadcast(log2e_scale);
+        const Pair neg_max_scaled = -Broadcast(exponent_max * log2e_scale);
 
-        static_for<0, Mapping::kPairsPerMsb, 1>{}([&](auto pair) {
-            exp_pairs(pair) = MakeExpPair(
-                Mapping::template LoadPair<Msb, pair>(score), exponent_max, log2e_scale);
-            Mapping::template StorePair<Msb, pair>(score, exp_pairs[pair]);
+        // Batch four score pairs before issuing v_exp_f32 so VALU FMA writes do not
+        // immediately overwrite a VGPR read by the transcendental pipe (avoiding v_nop).
+        static_for<0, Mapping::kPairsPerMsb, 4>{}([&](auto base) {
+            constexpr index_t b = decltype(base)::value;
+            const Pair d0       = __builtin_elementwise_fma(
+                Mapping::template LoadPair<Msb, b + 0>(score), scale_pair, neg_max_scaled);
+            const Pair d1 = __builtin_elementwise_fma(
+                Mapping::template LoadPair<Msb, b + 1>(score), scale_pair, neg_max_scaled);
+            const Pair d2 = __builtin_elementwise_fma(
+                Mapping::template LoadPair<Msb, b + 2>(score), scale_pair, neg_max_scaled);
+            const Pair d3 = __builtin_elementwise_fma(
+                Mapping::template LoadPair<Msb, b + 3>(score), scale_pair, neg_max_scaled);
+            exp_pairs(number<b + 0>{}) = Pair{Exp2(d0[0]), Exp2(d0[1])};
+            exp_pairs(number<b + 1>{}) = Pair{Exp2(d1[0]), Exp2(d1[1])};
+            exp_pairs(number<b + 2>{}) = Pair{Exp2(d2[0]), Exp2(d2[1])};
+            exp_pairs(number<b + 3>{}) = Pair{Exp2(d3[0]), Exp2(d3[1])};
+            Mapping::template StorePair<Msb, b + 0>(score, exp_pairs[number<b + 0>{}]);
+            Mapping::template StorePair<Msb, b + 1>(score, exp_pairs[number<b + 1>{}]);
+            Mapping::template StorePair<Msb, b + 2>(score, exp_pairs[number<b + 2>{}]);
+            Mapping::template StorePair<Msb, b + 3>(score, exp_pairs[number<b + 3>{}]);
         });
 
         array<Pair, Mapping::kPairsPerMsb / 2> sum_l0{};
@@ -295,12 +254,27 @@ struct FmhaTdmSchedSplitSoftmaxFor
         static_for<0, Mapping::kPairsPerMsb / 4, 1>{}(
             [&](auto i) { sum_l1(i) = AddPair(sum_l0[2 * i], sum_l0[2 * i + 1]); });
 
-        if constexpr(Mapping::kNumSu == 4)
+        if constexpr(Mapping::kNumSu == 8)
+        {
+            array<Pair, Mapping::kPairsPerMsb / 8> sum_l2{};
+            static_for<0, Mapping::kPairsPerMsb / 8, 1>{}(
+                [&](auto i) { sum_l2(i) = AddPair(sum_l1[2 * i], sum_l1[2 * i + 1]); });
+            array<Pair, Mapping::kPairsPerMsb / 16> sum_l3{};
+            static_for<0, Mapping::kPairsPerMsb / 16, 1>{}(
+                [&](auto i) { sum_l3(i) = AddPair(sum_l2[2 * i], sum_l2[2 * i + 1]); });
+            return HorizontalAdd(AddPair(sum_l3[number<0>{}], sum_l3[number<1>{}]));
+        }
+        else if constexpr(Mapping::kNumSu == 4)
         {
             array<Pair, Mapping::kPairsPerMsb / 8> sum_l2{};
             static_for<0, Mapping::kPairsPerMsb / 8, 1>{}(
                 [&](auto i) { sum_l2(i) = AddPair(sum_l1[2 * i], sum_l1[2 * i + 1]); });
             return HorizontalAdd(AddPair(sum_l2[number<0>{}], sum_l2[number<1>{}]));
+        }
+        else if constexpr(Mapping::kNumSu == 3)
+        {
+            return HorizontalAdd(
+                AddPair(AddPair(sum_l1[number<0>{}], sum_l1[number<1>{}]), sum_l1[number<2>{}]));
         }
         else
         {

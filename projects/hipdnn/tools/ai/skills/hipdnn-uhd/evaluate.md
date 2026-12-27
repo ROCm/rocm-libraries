@@ -31,8 +31,10 @@ supplies the installed-model evidence; this page makes the quality judgement exp
    3. `metrics.problems_scored`;
    4. a **catalog ranker (L2)**: `metrics.top1_regret` (mean, p50, p95, max) against
       `metrics.references.static_order` and `.random`; `metrics.per_regime` against
-      `references.static_order.per_regime`; `metrics.regret_tail`; `metrics.topk_recall`;
-      `metrics.two_stage` for a grouped ranker; `metrics.deterministic_catalog`;
+      `references.static_order.per_regime`; `metrics.per_source` (model-sourced vs sweep
+      shapes) against `references.static_order.per_source`; `metrics.regret_tail`;
+      `metrics.topk_recall`; `metrics.two_stage` for a grouped ranker;
+      `metrics.deterministic_catalog`;
    5. an **engine predictor (L1)**: `metrics.calibration` (mean absolute error, mean
       absolute relative error, signed bias, RMSE in the metric's unit) and
       `metrics.immediate_selection` (regret against the best measured engine, when several
@@ -113,6 +115,7 @@ warning verbatim; the verdict and the rule that decided it.
 |---|---|
 | no `eval_report.json` | the generate run did not finish: [triage.md](triage.md) |
 | `per_regime` null | the rows carry no regime column; the aggregate is the whole report, weaker than §11.2 asks |
+| `per_source` null | the rows carry no `regime.source` (collected without a `hipdnn_corpus_gen` manifest, or before it was carried); model and sweep shapes are scored only together |
 | `NO HELD-OUT SLICE` | scored with eval fraction 1.0 (recall); expected only for a closed shape set |
 | `DEGRADED PROBLEM GROUPING` | rows lack device identity; regret mixes devices, re-collect |
 | regret negative | the objective contradicts `score.metric` (`tflops` is max, `time` is min) |

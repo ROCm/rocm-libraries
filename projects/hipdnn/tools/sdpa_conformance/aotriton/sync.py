@@ -12,10 +12,10 @@ temporary directory and replaces ``vendor/`` only once the copy is complete; the
 last. ``--no-collect`` verifies hashes only and skips the collection counts.
 
 ``--check`` fails when a vendored file's sha256 differs, when ``aotriton_flash.py`` (replaced by
-``shim/aotriton_flash.py``) is present under ``vendor/``, or when ``pytest --collect-only``
-reports a different count than the lock records, for the default collection and for
-``test_forward.py`` at every ``FOR_RELEASE`` level 0-3. Collection imports torch and the vendored
-modules on CPU; it never touches a GPU.
+``shim/aotriton_flash.py``) or any excluded test file is present under ``vendor/``, or when
+``pytest --collect-only`` reports a different count than the lock records, for the default
+collection and for ``test_forward.py`` at every ``FOR_RELEASE`` level 0-3. Collection imports
+torch and the vendored modules on CPU; it never touches a GPU.
 """
 
 import argparse
@@ -35,6 +35,10 @@ TESTS_SRC = "modules/flash/tests"
 PLUGIN_SRC = "python/pytest-gpu-lease/pytest_gpu_lease"
 LICENSE_SRC = "LICENSE"
 REPLACED = "modules/flash/tests/aotriton_flash.py"
+EXCLUDED = (
+    "modules/flash/tests/test_lazy_tensor.py",
+    "modules/flash/tests/test_pyaotriton_binding.py",
+)
 RELEASES = (0, 1, 2, 3)
 TARGETS = {
     "default": FLASH_TESTS,
@@ -59,7 +63,8 @@ def source_files(source):
             if path.is_file() and "__pycache__" not in path.parts:
                 rels.append(path.relative_to(source).as_posix())
     rels.append(LICENSE_SRC)
-    return [r for r in rels if r != REPLACED]
+    skip = {REPLACED, *EXCLUDED}
+    return [r for r in rels if r not in skip]
 
 
 def vendored_files():
@@ -153,6 +158,7 @@ def copy(source):
         lock = {
             "pin": pin,
             "replaced": REPLACED,
+            "excluded": list(EXCLUDED),
             "files": files,
             "collection": collection_counts(),
         }
@@ -172,11 +178,17 @@ def copy(source):
 def check(collect=True):
     lock = json.loads(LOCK.read_text())
     problems = []
+    excluded = set(lock.get("excluded", ())) | set(EXCLUDED)
     if (VENDOR / lock["replaced"]).exists():
         problems.append(f"replaced file present: {lock['replaced']}")
+    for rel in sorted(excluded):
+        if (VENDOR / rel).exists():
+            problems.append(f"excluded file present: {rel}")
     want, have = set(lock["files"]), set(vendored_files())
     problems += [f"missing: {r}" for r in sorted(want - have)]
-    problems += [f"unexpected: {r}" for r in sorted(have - want - {lock["replaced"]})]
+    problems += [
+        f"unexpected: {r}" for r in sorted(have - want - {lock["replaced"]} - excluded)
+    ]
     for rel in sorted(want & have):
         if sha256(VENDOR / rel) != lock["files"][rel]:
             problems.append(f"sha256 differs: {rel}")
