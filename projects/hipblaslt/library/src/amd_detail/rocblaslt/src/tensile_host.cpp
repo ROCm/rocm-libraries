@@ -8673,12 +8673,6 @@ rocblaslt_status runKernelFromDeviceUserArguments(rocblaslt_handle             h
         if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
             auto solution = library->getSolutionByIndex(*hardware, solutionIndex);
-            if(solution && solution->bespokeNarrowing)
-            {
-                // Its narrowed facts cannot be checked against arguments in device memory.
-                log_error(__func__, "a bespoke solution does not support grouped GEMM");
-                return rocblaslt_status_invalid_value;
-            }
             std::shared_ptr<TensileDataGroupedGemm> data
                 = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
             auto kernel = solution->solveGroupedGemmGPU(
