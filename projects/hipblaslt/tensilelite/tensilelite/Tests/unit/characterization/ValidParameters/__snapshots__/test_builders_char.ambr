@@ -1334,6 +1334,7 @@
     'InnerUnroll',
     'InterleaveAlpha',
     'KernelLanguage',
+    'LDSSegmentARotate',
     'LDSSegmentBRotate',
     'LDSSegmentInterleave',
     'LDSTrInst',
@@ -1352,6 +1353,7 @@
     'LocalReadVectorWidthA',
     'LocalReadVectorWidthB',
     'LocalWritePerMfma',
+    'LoopModelAutoSelect',
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
@@ -2013,12 +2015,22 @@
       'len': 1,
       'type': 'list',
     }),
-    'LDSSegmentBRotate': dict({
+    'LDSSegmentARotate': dict({
       'head': list([
+        -1,
         0,
         1,
       ]),
-      'len': 2,
+      'len': 3,
+      'type': 'list',
+    }),
+    'LDSSegmentBRotate': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
       'type': 'list',
     }),
     'LDSSegmentInterleave': dict({
@@ -2171,6 +2183,15 @@
         0.03,
       ]),
       'len': 3200,
+      'type': 'list',
+    }),
+    'LoopModelAutoSelect': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 65,
       'type': 'list',
     }),
     'MIArchVgpr': dict({
@@ -2893,20 +2914,20 @@
     }),
     'TDMSplitA': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'TDMSplitB': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'TDMStoreInst': dict({

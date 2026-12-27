@@ -97,9 +97,9 @@ def test_b_priority_rejects_active_store_remap(derive, remap):
 
 
 @pytest.mark.parametrize("overrides", [
-    {"UseLoopModel": True, "TDMSplitA": 1},
+    {"UseLoopModel": True, "TDMSplitA": 1, "VectorWidthA": 1},
     {"UseLoopModel": True, "TDMSplitB": 1},
-    {"UseLoopModel": True, "TDMSplit": True},
+    {"UseLoopModel": True, "TDMSplit": True, "VectorWidthA": 1},
     {"LDSSegmentBRotate": 1},
     {"StreamK": 3, "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1},
 ])
