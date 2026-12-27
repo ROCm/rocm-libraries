@@ -137,8 +137,7 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
                           Th& hC,
                           std::vector<T>& hW,
                           size_t size_W,
-                          const std::string& matrix = "random",
-                          const int alg_mode = 0)
+                          const std::string& matrix = "random")
 {
     if(CPU)
     {
@@ -148,13 +147,9 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
         {
             // Householder representation of Q=I: upper triangle is R=I,
             // lower triangle is v=0 (no actual reflection), tau=0 (trmm) or 2 (trsm).
-            rocblas_int min_nqk = std::min(nq, k);
             for(int j = 0; j < k; ++j)
                 for(int i = 0; i < nq; ++i)
                     hA[0][i + j * lda] = T(i == j ? 1 : 0);
-            T tau = T(alg_mode == 1 ? 2 : 0);
-            for(int j = 0; j < min_nqk; ++j)
-                hIpiv[0][j] = tau;
             rocblas_init<T>(hC, true);
         }
         else
@@ -215,15 +210,14 @@ void ormxr_unmxr_getError(const rocblas_handle handle,
                           Th& hC,
                           Th& hCr,
                           double* max_err,
-                          const std::string& matrix = "random",
-                          const int alg_mode = 0)
+                          const std::string& matrix = "random")
 {
     size_t size_W = std::max(std::max(m, n), k);
     std::vector<T> hW(size_W);
 
     // initialize data
     ormxr_unmxr_initData<true, true, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                        hIpiv, hC, hW, size_W, matrix, alg_mode);
+                                        hIpiv, hC, hW, size_W, matrix);
 
     // execute computations
     // GPU lapack
@@ -447,7 +441,7 @@ void testing_ormxr_unmxr(Arguments& argus)
     // check computations
     if(argus.unit_check || argus.norm_check)
         ormxr_unmxr_getError<MQR, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                     hIpiv, hC, hCr, &max_error, matrix, argus.alg_mode);
+                                     hIpiv, hC, hCr, &max_error, matrix);
 
     // collect performance data
     if(argus.timing && hot_calls > 0)
