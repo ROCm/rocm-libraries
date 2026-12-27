@@ -2330,6 +2330,26 @@ TEST(ReferenceRuntimeGemm, SupportsEveryConfiguredActivation)
     }
 }
 
+TEST(ReferenceRuntimeGemm, Int32ClampPreservesInRangeValuesAndAppliesBothBounds)
+{
+    auto problem = makePackedProblem(
+        rocisa::DataType::Int8, rocisa::DataType::Int8, rocisa::DataType::Int32, 1, 4, 1);
+    problem.setAlphaType(rocisa::DataType::Int32);
+    problem.setBetaType(rocisa::DataType::Int32);
+    problem.setActivationType(ActivationType::Clamp);
+
+    std::vector<int8_t>  a{1};
+    std::vector<int8_t>  b{-5, 6, 0, 2};
+    std::vector<int32_t> c(4, 0);
+    std::vector<int32_t> d(4, -99);
+
+    ContractionInputs inputs(a.data(), b.data(), c.data(), d.data(), int32_t(1), int32_t(0));
+    inputs.activationArgs = {int32_t(-3), int32_t(4)};
+    executeReferenceGemm(
+        problem, inputs, ReferenceElements::all(), roc::hostnumerics::GemmBackend::Automatic);
+    EXPECT_EQ(d, (std::vector<int32_t>{-3, 4, 0, 2}));
+}
+
 TEST(ReferenceRuntimeGemm, NormalizesExplicitGradientActivations)
 {
     for(const ActivationType activation : {ActivationType::DGelu, ActivationType::DRelu})
