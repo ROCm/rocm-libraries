@@ -13,6 +13,21 @@
 
 using namespace gpu_ref;
 
+// 1 / sqrt(variance + epsilon). In float, half and bfloat16 compute this is the float rsqrtf,
+// as it always was; in double compute the double rsqrt, so the statistic keeps its precision.
+template <typename T>
+__device__ inline auto layernormRsqrt(T variance, double epsilon)
+{
+    if constexpr(__is_same(T, double))
+    {
+        return rsqrt(variance + epsilon);
+    }
+    else
+    {
+        return rsqrtf(variance + epsilon);
+    }
+}
+
 extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
 {
     auto* x = static_cast<const X_TYPE*>(args.x);
@@ -39,7 +54,7 @@ extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
     {
         size_t x_idx = o * INNER_SIZE * STRIDE + i * STRIDE + s;
 
-        auto px = static_cast<COMPUTE_TYPE>(x[x_idx]);
+        auto px = toAccum(x[x_idx]);
         ++pcount;
         auto delta = px - pmean;
         pmean += delta / static_cast<COMPUTE_TYPE>(pcount);
@@ -61,26 +76,28 @@ extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
             unsigned int rightcount = ltmp3[lid + i];
             unsigned int count = leftcount + rightcount;
             auto delta = rightmean - leftmean;
-            ltmp1[lid] = count > 0 ? (leftcount * leftmean + rightcount * rightmean) / count : 0.0f;
+            ltmp1[lid] = count > 0 ? (leftcount * leftmean + rightcount * rightmean) / count
+                                   : static_cast<COMPUTE_TYPE>(0.0);
             ltmp2[lid] += ltmp2[lid + i]
-                          + (count > 0 ? delta * delta * leftcount * rightcount / count : 0.0f);
+                          + (count > 0 ? delta * delta * leftcount * rightcount / count
+                                       : static_cast<COMPUTE_TYPE>(0.0));
             ltmp3[lid] = count;
         }
         __syncthreads();
     }
     pmean = ltmp1[0];
     auto pvar = ltmp2[0] / ltmp3[0];
-    auto prstd = rsqrtf(pvar + epsilon);
+    COMPUTE_TYPE prstd = safeConvert<COMPUTE_TYPE>(layernormRsqrt(pvar, epsilon));
 
     if(lid == 0)
     {
         if(mean)
         {
-            mean[gid] = static_cast<MEAN_RSTD_TYPE>(pmean);
+            mean[gid] = fromAccum<MEAN_RSTD_TYPE>(pmean);
         }
         if(rstd)
         {
-            rstd[gid] = static_cast<MEAN_RSTD_TYPE>(prstd);
+            rstd[gid] = fromAccum<MEAN_RSTD_TYPE>(prstd);
         }
     }
 
@@ -88,10 +105,10 @@ extern "C" __global__ void LayernormFwdRef(LayernormFwdArgs args)
     {
         size_t idx = o * INNER_SIZE * STRIDE + i * STRIDE + s;
 
-        auto pscale = scale ? static_cast<COMPUTE_TYPE>(scale[i]) : static_cast<COMPUTE_TYPE>(1.0);
-        auto pbias = bias ? static_cast<COMPUTE_TYPE>(bias[i]) : static_cast<COMPUTE_TYPE>(0.0);
+        auto pscale = scale ? toAccum(scale[i]) : static_cast<COMPUTE_TYPE>(1.0);
+        auto pbias = bias ? toAccum(bias[i]) : static_cast<COMPUTE_TYPE>(0.0);
 
-        auto val = (static_cast<COMPUTE_TYPE>(x[idx]) - pmean) * prstd * pscale + pbias;
-        y[idx] = static_cast<Y_TYPE>(val);
+        auto val = (toAccum(x[idx]) - pmean) * prstd * pscale + pbias;
+        y[idx] = fromAccum<Y_TYPE>(val);
     }
 }

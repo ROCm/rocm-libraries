@@ -542,6 +542,62 @@ def test_g8_every_shipped_model_binary_is_one_the_engine_loads(bundle):
         pytest.skip(f"shipped model not in this checkout (dvc pull): {unpulled}")
 
 
+def _uncoded_categoricals(uhds: dict, kernels: list, defaults: dict) -> list:
+    """``(UHD, field, value)`` for every string a shipped kernel's metadata (completed with
+    the KMD default) gives a ``$kernel.*`` feature that the UHD's ``categorical_encoding``
+    has no code for. `uhds` maps a name to its document."""
+    uncoded = set()
+    for name, document in uhds.items():
+        for reference, codes in document.get("categorical_encoding", {}).items():
+            if not reference.startswith("$kernel."):
+                continue
+            field = reference[len("$kernel.") :]
+            for kernel in kernels:
+                value = kernel.metadata.get(field, defaults.get(field))
+                if isinstance(value, str) and value not in codes:
+                    uncoded.add((name, field, value))
+    return sorted(uncoded)
+
+
+def test_g8_every_shipped_kernel_is_one_the_bound_models_can_encode(
+    manifest, selection, bundle
+):
+    """FeatureExtractor throws on a categorical value its UHD has no code for, and
+    UhdKernelHeuristic then ranks the whole catalog by priority: a kernel the model was
+    not trained on (a new persist_decode, say) silently disables the model. Needs no model
+    binary. The full enumeration may hold such kernels (gfx942 dense's xcd_local); the
+    selection may not until the model is retrained."""
+    uhds = {
+        str(path.relative_to(bundle)): json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((bundle / "heuristics").rglob("*.uhd.json"))
+    }
+    defaults = {f["name"]: f.get("default_value") for f in manifest["kmd_fields"]}
+    assert not _uncoded_categoricals(uhds, _selection_kernels(selection), defaults)
+
+
+def test_g8_catches_a_kernel_value_the_model_has_no_code_for():
+    """The positive control: a value outside the encoding fails, and so does a KMD default
+    outside it; a `$graph.*` encoding is not the kernel's to satisfy."""
+    uhds = {
+        "m": {
+            "categorical_encoding": {
+                "$kernel.persist_decode": {"auto": 0, "qb_major": 1},
+                "$graph.nodes[0].q.data_type": {"bf16": 0},
+            }
+        }
+    }
+    kernel = dataclasses.make_dataclass("K", ["metadata"])
+    kernels = [kernel({"persist_decode": "qb_major"}), kernel({"block_m": 64})]
+    assert _uncoded_categoricals(uhds, kernels, {"persist_decode": "auto"}) == []
+    kernels.append(kernel({"persist_decode": "xcd_local"}))
+    assert _uncoded_categoricals(uhds, kernels, {"persist_decode": "auto"}) == [
+        ("m", "persist_decode", "xcd_local")
+    ]
+    assert _uncoded_categoricals(uhds, kernels[1:2], {"persist_decode": "new"}) == [
+        ("m", "persist_decode", "new")
+    ]
+
+
 def _full_space(manifest: dict) -> bool:
     decl = manifest["enumerate"]
     return decl.get("space") == "full" or any(
@@ -679,6 +735,46 @@ def test_g5_catches_a_misspelled_and_an_unclaimed_dtype(manifest):
     assert (missing, unclaimed) == ([], ["FP16"])
     with pytest.raises(AssertionError, match="no dtype spellings"):
         _vocabulary_gaps(vocabulary, "// no literals")
+
+
+#: The gfx950 dense pack's one statement of the additive-bias index bound (inclusive).
+_CPP_MAX_BIAS_INDEX = re.compile(
+    r"constexpr int64_t MAX_BIAS_INDEX\s*=\s*std::numeric_limits<(\w+)>::max\(\);"
+)
+_INT_MAX = {"int32_t": 2**31 - 1}
+
+
+def _cpp_max_bias_index(text: str) -> int:
+    found = _CPP_MAX_BIAS_INDEX.findall(text)
+    assert len(found) == 1, f"expected one MAX_BIAS_INDEX definition, found {found}"
+    assert found[0] in _INT_MAX, f"MAX_BIAS_INDEX bound by {found[0]}"
+    return _INT_MAX[found[0]]
+
+
+def test_the_bias_index_bound_is_the_same_in_both_engines():
+    """rocKE's dense kernel indexes the additive bias in i32 and its host validators
+    refuse an element index at ADDITIVE_BIAS_INDEX_LIMIT (exclusive); the hipDNN
+    gfx950 dense pack refuses a bias graph by MAX_BIAS_INDEX (inclusive). Neither
+    side can import the other, so this reads both."""
+    manifest = enumerator.load_manifest(
+        str(_ROOT / "configs" / "gfx950_attention_dense.engine.yaml")
+    )
+    if not _ROCKE_LIBRARY.is_dir():
+        pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")
+    enumerator.bind_provider(manifest.get("provider_root"))
+    bias = importlib.import_module("kernels.common._attention_additive_bias")
+    text = _matcher_source(manifest).read_text()
+    assert _cpp_max_bias_index(text) == bias.ADDITIVE_BIAS_INDEX_LIMIT - 1
+
+
+def test_the_bias_bound_tie_reads_one_definition():
+    """The positive control: a changed width, a missing and a repeated definition
+    each fail rather than reading some other value."""
+    line = "constexpr int64_t MAX_BIAS_INDEX = std::numeric_limits<int32_t>::max();"
+    assert _cpp_max_bias_index(line) == 2**31 - 1
+    for text in (line.replace("int32_t>", "int64_t>"), "// none", line + "\n" + line):
+        with pytest.raises(AssertionError, match="MAX_BIAS_INDEX"):
+            _cpp_max_bias_index(text)
 
 
 def _hydration_failures(manifest: dict, specs: list) -> list:

@@ -4,9 +4,9 @@ Consolidated from the parallel architecture-review buckets (gemm-family +
 helper/transform/launch reviews) and the perf-drift investigation. Findings are
 de-duplicated and grouped by THEME, then ranked impact/effort within each theme.
 
-**Status of local suites (gfx950 / MI355X):**
-- `tests/test_rocke.py` — **245 passed** (2.8s)
-- `tests/instances/test_rocke_multiarch.py` — **26 passed** (0.24s)
+**Status of local suites (gfx950):**
+- `tests/test_rocke.py` — **245 passed**
+- `tests/instances/test_rocke_multiarch.py` — **26 passed**
 
 Both green. None of the items below are regressions; they are maintainability /
 clarity / DRY / perf-enablement opportunities. Effort: **S** ~hours, **M** ~half-day,
@@ -75,27 +75,26 @@ Repeated spec/grid/epilogue code that should be a shared helper.
 
 ## PERF section
 
-### Unified-attention drift (gfx950 / MI355X): ~25-40% slower than README
+### Unified-attention drift (gfx950): slower than README
 - **Status: ENVIRONMENT / BASELINE — not a code regression.** Do not "fix" kernels.
 - **Drift is real & repeatable** (not box noise): with warmup>=10, iters>=30 on
   torch's stream (same HIP-event timer as README), CK latency is rock-stable
-  run-to-run (decode ck-auto 58-61us, std ~1us across 8 repeats).
-- **Triton reproduces the README on this device** (tri-auto decode 53us vs README
-  57.5us; prefill 28us vs 30.4us), but **CK is systematically slower than
-  README's CK** (decode ck-auto 58 vs 45.7us; ck-3d 61 vs 45.1us; prefill ck-3d
-  56.9 vs 43.8us). Every auto lane now loses (0.80-0.91x) where README claims
-  1.17-1.35x wins.
+  run-to-run (decode ck-auto varies little across 8 repeats).
+- **Triton reproduces the README on this device** (tri-auto decode and prefill
+  match it), but **CK is systematically slower than README's CK** (decode
+  ck-auto, decode ck-3d and prefill ck-3d alike). Every auto lane now loses
+  where README claims wins.
 - **Isolated to the 3D split-KV (segment+reduce) path** that decode/auto route to.
-  The forced **2D kernel reproduces the README exactly** (prefill ck-2d 23.2us vs
-  22.0us), and the **3D kernel body/ISA is byte-intact** with every README-credited
+  The forced **2D kernel reproduces the README** (prefill ck-2d matches it),
+  and the **3D kernel body/ISA is byte-intact** with every README-credited
   optimization still present. Conclusion: the slowdown is in the 3D
-  segment/reduce path's environment/baseline (driver/runtime/clocks on this MI355X
+  segment/reduce path's environment/baseline (driver/runtime/clocks on this gfx950
   box), not in kernel source. **No refactor action; track as a baseline note.**
 
 ### Qwen example drift
 - Same class of environment/baseline drift on this gfx950 box; no source
   regression identified. Measure with warmup + multiple iters + medians (box is
-  perf-noisy: Triton swung 62->90us run-to-run). Treat reported deltas as
+  perf-noisy: Triton swung widely run-to-run). Treat reported deltas as
   env-dependent, not as code defects.
 
 **Perf verdict:** drift is real and repeatable but environmental/baseline (3D

@@ -66,7 +66,7 @@ namespace TensileLite
                 m_currentLocation = m_vec_data.size();
                 return;
             }
-            else if(startPos + size < m_dataSize)
+            else if(startPos <= m_dataSize && size <= m_dataSize - startPos)
             {
                 // We don't insert 0 here because we'll copy data later.
                 // Adding this API is to compatible with vector insert.
@@ -128,8 +128,8 @@ namespace TensileLite
     private:
         size_t         m_maxSize         = 0;
         size_t         m_currentLocation = 0;
-        T* m_data            = nullptr;
-        size_t         m_dataSize;
+        T*             m_data            = nullptr;
+        size_t         m_dataSize        = 0;
         std::vector<T> m_vec_data;
     };
 
@@ -138,6 +138,11 @@ namespace TensileLite
     public:
         KernelArguments(bool log = true);
         virtual ~KernelArguments();
+
+        KernelArguments(KernelArguments const&)                = default;
+        KernelArguments& operator=(KernelArguments const&)     = default;
+        KernelArguments(KernelArguments&&) noexcept            = default;
+        KernelArguments& operator=(KernelArguments&&) noexcept = default;
 
         void reserve(size_t bytes, size_t count);
 
@@ -246,38 +251,35 @@ namespace TensileLite
     TENSILELITEHOST_EXPORT KernelArguments::const_iterator begin(KernelArguments const&);
     TENSILELITEHOST_EXPORT KernelArguments::const_iterator end(KernelArguments const&);
 
+    namespace detail
+    {
+        inline rocisa::DataType kernelArgumentType(std::string_view name, rocisa::DataType type)
+        {
+            if(name != "alpha" && name != "beta")
+                return type;
+
+            // These scalar fields occupy at least a dword in the kernel ABI.
+            switch(type)
+            {
+            case rocisa::DataType::Float:
+            case rocisa::DataType::Double:
+            case rocisa::DataType::Int32:
+            case rocisa::DataType::ComplexFloat:
+            case rocisa::DataType::ComplexDouble:
+                return type;
+            case rocisa::DataType::Int8:
+                return rocisa::DataType::Int32;
+            default:
+                return rocisa::DataType::Float;
+            }
+        }
+    } // namespace detail
+
     inline void KernelArguments::append(std::string_view       name,
                                         ConstantVariant const& value,
                                         rocisa::DataType       type)
     {
-        if(name == "alpha" || name == "beta")
-        {
-            // If type is NOT one of the standard 32/64-bit or Complex types, 
-            // it must be a small type (Half, BF16, Int8, Float8, BF8, etc.) 
-            // that causes misalignment. We promote these to 32-bit.
-            bool isStandardType = (type == rocisa::DataType::Float || 
-                                   type == rocisa::DataType::Double ||
-                                   type == rocisa::DataType::Int32 ||
-                                   type == rocisa::DataType::ComplexFloat ||
-                                   type == rocisa::DataType::ComplexDouble);
-
-            if (!isStandardType) 
-            {
-                if(type == rocisa::DataType::Int8)
-                {
-                    // Promote 8-bit int to 32-bit Int
-                    return append(name, value, rocisa::DataType::Int32);
-                }
-                else
-                {
-                    // Promote all small floats (Half, BF16, FP8, BF8, etc.) to 32-bit Float
-                    return append(name, value, rocisa::DataType::Float);
-                }
-            }
-        }
-        // =================================================================================
-
-        switch(type)
+        switch(detail::kernelArgumentType(name, type))
         {
         case rocisa::DataType::Float:
         {
@@ -430,7 +432,6 @@ namespace TensileLite
                 "Type mismatch: variant expected ComplexDouble but holds unsupported type.");
         }
         default:
-            // Fallback for new types (Float8, etc.) if not covered above, though they should be caught by the alpha/beta check.
             throw std::runtime_error("Unsupported ConstantVariant append type.");
         }
     }
@@ -438,28 +439,7 @@ namespace TensileLite
     inline void
         KernelArguments::append(std::string_view name, float const value, rocisa::DataType type)
     {
-        if(name == "alpha" || name == "beta")
-        {
-            bool isStandardType = (type == rocisa::DataType::Float || 
-                                   type == rocisa::DataType::Double ||
-                                   type == rocisa::DataType::Int32 ||
-                                   type == rocisa::DataType::ComplexFloat ||
-                                   type == rocisa::DataType::ComplexDouble);
-
-            if (!isStandardType)
-            {
-                if(type == rocisa::DataType::Int8)
-                {
-                    return append<int32_t>(name, static_cast<int32_t>(value), true);
-                }
-                else
-                {
-                    return append<float>(name, value, true);
-                }
-            }
-        }
-        
-        switch(type)
+        switch(detail::kernelArgumentType(name, type))
         {
         case rocisa::DataType::Float:
             return append<float>(name, value, true);
@@ -752,116 +732,14 @@ namespace TensileLite
         // Dummy function
         void reserve(size_t bytes, size_t count) {}
 
-        inline void
-            append(std::string_view name, ConstantVariant const& value, rocisa::DataType type)
+        void append(std::string_view name, ConstantVariant const&, rocisa::DataType type)
         {
-            if(name == "alpha" || name == "beta")
-            {
-                bool isStandardType = (type == rocisa::DataType::Float || 
-                                       type == rocisa::DataType::Double ||
-                                       type == rocisa::DataType::Int32 ||
-                                       type == rocisa::DataType::ComplexFloat ||
-                                       type == rocisa::DataType::ComplexDouble);
-
-                if (!isStandardType)
-                {
-                    if(type == rocisa::DataType::Int8)
-                    {
-                        return append(name, value, rocisa::DataType::Int32);
-                    }
-                    else
-                    {
-                        return append(name, value, rocisa::DataType::Float);
-                    }
-                }
-            }
-
-            switch(type)
-            {
-            case rocisa::DataType::Float:
-                if(auto* v = std::get_if<float>(&value)) return append<float>(name, *v);
-                if(auto* v = std::get_if<double>(&value)) return append<float>(name, static_cast<float>(*v));
-                if(auto* v = std::get_if<int32_t>(&value)) return append<float>(name, static_cast<float>(*v));
-                if(auto* v = std::get_if<Half>(&value)) return append<float>(name, static_cast<float>(*v));
-                if(auto* v = std::get_if<BFloat16>(&value)) return append<float>(name, static_cast<float>(*v));
-                if(auto* v = std::get_if<std::complex<float>>(&value)) return append<float>(name, v->real());
-                if(auto* v = std::get_if<std::complex<double>>(&value)) return append<float>(name, static_cast<float>(v->real()));
-                return;
-
-            case rocisa::DataType::Double:
-                if(auto* v = std::get_if<double>(&value)) return append<double>(name, *v);
-                if(auto* v = std::get_if<float>(&value)) return append<double>(name, static_cast<double>(*v));
-                if(auto* v = std::get_if<std::complex<double>>(&value)) return append<double>(name, v->real());
-                return;
-
-            case rocisa::DataType::Half:
-                if(auto* v = std::get_if<Half>(&value)) return append<Half>(name, *v);
-                if(auto* v = std::get_if<float>(&value)) return append<Half>(name, static_cast<Half>(*v));
-                return;
-
-            case rocisa::DataType::Int32:
-                if(auto* v = std::get_if<int32_t>(&value)) return append<int32_t>(name, *v);
-                return;
-
-            case rocisa::DataType::BFloat16:
-                if(auto* v = std::get_if<BFloat16>(&value)) return append<BFloat16>(name, *v);
-                if(auto* v = std::get_if<float>(&value)) return append<BFloat16>(name, static_cast<BFloat16>(*v));
-                return;
-
-            case rocisa::DataType::Int8:
-                if(auto* v = std::get_if<int8_t>(&value)) return append<int8_t>(name, *v);
-                return;
-
-            case rocisa::DataType::ComplexFloat:
-                return append<std::complex<float>>(name, std::complex<float>{0,0});
-            case rocisa::DataType::ComplexDouble:
-                return append<std::complex<double>>(name, std::complex<double>{0,0});
-
-            default:
-                throw std::runtime_error("Unsupported ConstantVariant append type in Counter.");
-            }
+            countScalar(name, type);
         }
 
-        inline void append(std::string_view name, float const value, rocisa::DataType type)
+        void append(std::string_view name, float, rocisa::DataType type)
         {
-            if(name == "alpha" || name == "beta")
-            {
-                bool isStandardType = (type == rocisa::DataType::Float || 
-                                       type == rocisa::DataType::Double ||
-                                       type == rocisa::DataType::Int32 ||
-                                       type == rocisa::DataType::ComplexFloat ||
-                                       type == rocisa::DataType::ComplexDouble);
-
-                if (!isStandardType)
-                {
-                    if(type == rocisa::DataType::Int8)
-                    {
-                        return append<int32_t>(name, static_cast<int32_t>(value));
-                    }
-                    else
-                    {
-                        return append<float>(name, value);
-                    }
-                }
-            }
-
-            switch(type)
-            {
-            case rocisa::DataType::Float:
-                return append<float>(name, value);
-            case rocisa::DataType::Double:
-                return append<double>(name, (double const)value);
-            case rocisa::DataType::Half:
-                return append<Half>(name, (Half const)value);
-            case rocisa::DataType::Int32:
-                return append<int32_t>(name, (int32_t const)value);
-            case rocisa::DataType::BFloat16:
-                return append<BFloat16>(name, (BFloat16 const)value);
-            case rocisa::DataType::Int8:
-                return append<int8_t>(name, (int8_t const)value);
-            default:
-                throw std::runtime_error("Unsupported ConstantVariant append type.");
-            }
+            countScalar(name, type);
         }
 
         template <typename T>
@@ -896,6 +774,33 @@ namespace TensileLite
         }
 
     private:
+        void countScalar(std::string_view name, rocisa::DataType type)
+        {
+            // Sizing often runs with placeholder values. Only the ABI type determines
+            // the slot width; the serializer validates and converts the real value.
+            switch(detail::kernelArgumentType(name, type))
+            {
+            case rocisa::DataType::Float:
+                return append<float>(name, {});
+            case rocisa::DataType::Double:
+                return append<double>(name, {});
+            case rocisa::DataType::Half:
+                return append<Half>(name, {});
+            case rocisa::DataType::Int32:
+                return append<int32_t>(name, {});
+            case rocisa::DataType::BFloat16:
+                return append<BFloat16>(name, {});
+            case rocisa::DataType::Int8:
+                return append<int8_t>(name, {});
+            case rocisa::DataType::ComplexFloat:
+                return append<std::complex<float>>(name, {});
+            case rocisa::DataType::ComplexDouble:
+                return append<std::complex<double>>(name, {});
+            default:
+                throw std::runtime_error("Unsupported ConstantVariant append type in Counter.");
+            }
+        }
+
         size_t counter = 0;
     };
 } // namespace TensileLite

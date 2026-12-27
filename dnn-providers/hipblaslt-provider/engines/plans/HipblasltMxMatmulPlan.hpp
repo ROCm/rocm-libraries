@@ -181,17 +181,33 @@ private:
     MxScalePrep _bScalePrep;
     size_t _bScalePrepOffset = 0;
     size_t _matmulWorkspaceOffset = 0;
-
+    size_t _totalWorkspaceSize = 0;
     static constexpr float ALPHA = 1.f;
     static constexpr float BETA = 0.f;
 };
 
-// The scale format to build the plan in: `scaleFormat` when hipBLASLt has a usable
-// kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and both
-// scales can be prepared in the format that kernel reads). SWIZZLED_GFX950 without
+// Plan-selection result from resolveMxPlanScaleFormat(): the kernel's resolved scale
+// format (after any #14286 _MXSFNS -> NATURAL adjustment or SWIZZLED_GFX950 fallback),
+// the hipBLASLt heuristic workspace size, and both scale operands in hipBLAS's frame.
+struct MxResolvedPlanConfig
+{
+    MxScaleFormat scaleFormat = MxScaleFormat::NATURAL;
+    size_t matmulWorkspaceBytes = 0;
+    MxScaleOperand aScale;
+    MxScaleOperand bScale;
+};
+
+// Total workspace bytes for a resolved MX plan configuration (A_SCALE prep +
+// B_SCALE prep + hipBLASLt matmul workspace), with overflow checking; compiles nothing.
+size_t mxMatmulWorkspaceSize(const MxResolvedPlanConfig& config);
+
+// The plan configuration to build the plan in: `scaleFormat` when hipBLASLt has a
+// usable kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and
+// both scales can be prepared in the format that kernel reads). SWIZZLED_GFX950 without
 // one falls back to rocRoller (NATURAL); other formats have no fallback and throw.
-// Compiles nothing.
-MxScaleFormat resolveMxPlanScaleFormat(
+// Returns MxResolvedPlanConfig (resolved scale format, heuristic workspace size, and
+// scale operands); compiles nothing.
+MxResolvedPlanConfig resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,

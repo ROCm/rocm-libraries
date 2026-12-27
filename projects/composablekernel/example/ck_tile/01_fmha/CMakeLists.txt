@@ -86,6 +86,17 @@ if(FMHA_BWD_OPTDIM STREQUAL "")
   endif()
 endif()
 
+# gfx125x does not build the pagedkv_prefill API by default; paged KV then goes through
+# split-KV. The pagedkv pipeline gtests are built either way.
+option(FMHA_FWD_GFX125_PAGEDKV_PREFILL "Build the pagedkv_prefill API for gfx125x" OFF)
+if(FMHA_FWD_HAS_GFX125 AND NOT FMHA_FWD_GFX125_PAGEDKV_PREFILL)
+  if("pagedkv_prefill" IN_LIST FMHA_FWD_ENABLE_APIS)
+    message(STATUS "CK Tile FMHA FWD: pagedkv_prefill is not built for gfx125x "
+                   "(set FMHA_FWD_GFX125_PAGEDKV_PREFILL=ON to build it)")
+  endif()
+  list(REMOVE_ITEM FMHA_FWD_ENABLE_APIS "pagedkv_prefill")
+endif()
+
 string(REPLACE ";" "," FMHA_FWD_APIS "${FMHA_FWD_ENABLE_APIS}")
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/fmha_fwd_source_flags.cmake)
 set(FMHA_FWD_CODEGEN_RECEIPT 0 CACHE STRING "Codegen receipt for FMHA forward instances")
@@ -234,6 +245,17 @@ else()
   list(APPEND FMHA_FWD_PRIVATE_COMPILE_OPTIONS -DCK_TILE_FMHA_FWD_FAST_EXP2=0)
 endif()
 list(APPEND FMHA_BWD_PRIVATE_COMPILE_OPTIONS -fgpu-flush-denormals-to-zero)
+
+# The gfx1250 entries of the split-KV decode instances that combine in the kernel take the
+# arguments their prologue reads first as leading scalars (FmhaFwdSplitKVKernel::PreloadKargs):
+# preload them into SGPRs. Kernel entries whose first argument is a struct are not affected.
+if("gfx1250" IN_LIST INST_TARGETS)
+  check_cxx_compiler_flag("-mllvm -amdgpu-kernarg-preload-count=15" HAS_KERNARG_PRELOAD_COUNT)
+  if(HAS_KERNARG_PRELOAD_COUNT)
+    list(APPEND FMHA_FWD_PRIVATE_COMPILE_OPTIONS
+      "SHELL: -mllvm -amdgpu-kernarg-preload-count=15")
+  endif()
+endif()
 
 # Post-RA scheduling is off library-wide (see the top-level CMakeLists). The
 # gfx12 backward kernel wants it on, so enable it here and only here -- no other

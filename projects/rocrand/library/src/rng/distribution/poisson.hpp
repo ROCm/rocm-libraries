@@ -225,15 +225,15 @@ public:
     poisson_distribution_manager(const poisson_distribution_manager&) = delete;
 
     poisson_distribution_manager(poisson_distribution_manager&& other)
-        : m_initialized(std::exchange(other.m_initialized, false))
-        , m_is_host_func_blocking(other.m_is_host_func_blocking)
-        , m_stream(other.m_stream)
-        , m_probability(std::exchange(other.m_probability, nullptr))
+        : m_probability(std::exchange(other.m_probability, nullptr))
         , m_alias(std::exchange(other.m_alias, nullptr))
         , m_cdf(std::exchange(other.m_cdf, nullptr))
+        , m_distribution(std::exchange(other.m_distribution, {}))
+        , m_initialized(std::exchange(other.m_initialized, false))
+        , m_is_host_func_blocking(other.m_is_host_func_blocking)
+        , m_stream(other.m_stream)
         , m_enqueued_lambda(other.m_enqueued_lambda)
         , m_is_cache_disabled(other.m_is_cache_disabled)
-        , m_distribution(std::exchange(other.m_distribution, {}))
     {}
 
     poisson_distribution_manager& operator=(const poisson_distribution_manager&) = delete;
@@ -364,7 +364,7 @@ public:
             // Lambda must be positive, so 0 never matches until the update is fully enqueued.
             m_enqueued_lambda = 0;
             auto arg          = std::make_unique<update_discrete_distribution_arg>(
-                update_discrete_distribution_arg{lambda, this});
+                update_discrete_distribution_arg{lambda, this, !m_is_host_func_blocking});
             const rocrand_status status
                 = System::launch_host_func(m_stream, update_discrete_distribution, arg.release());
             if(status != ROCRAND_STATUS_SUCCESS)
@@ -415,22 +415,32 @@ public:
     }
 
 private:
-    bool          m_initialized           = false;
-    bool          m_is_host_func_blocking = true;
-    hipStream_t   m_stream                = 0;
-    std::mutex    m_mutex;
-    double*       m_probability = nullptr;
-    unsigned int* m_alias       = nullptr;
-    double*       m_cdf         = nullptr;
-    // Only accessed from the API thread, never from the host function.
-    double                           m_enqueued_lambda   = 0;
-    bool                             m_is_cache_disabled = false;
-    rocrand_discrete_distribution_st m_distribution      = {};
+    // These members (the pointers, not the table contents they point to) don't change after
+    // init(), so they can be used by update_discrete_distribution, which can run later on
+    // a HIP runtime thread via System::launch_host_func.
+    std::mutex                       m_mutex;
+    double*                          m_probability  = nullptr;
+    unsigned int*                    m_alias        = nullptr;
+    double*                          m_cdf          = nullptr;
+    rocrand_discrete_distribution_st m_distribution = {};
+    // Only used on the thread that calls the rocRAND API. Most of these change after init()
+    // (in set_stream and get_distribution), so update_discrete_distribution must not use them.
+    bool        m_initialized           = false;
+    bool        m_is_host_func_blocking = true;
+    hipStream_t m_stream                = 0;
+    double      m_enqueued_lambda       = 0;
+    bool        m_is_cache_disabled     = false;
 
+    // update_discrete_distribution may only use this argument and the members above that
+    // don't change after init(). Copy any other value it needs into this argument when the
+    // update is enqueued.
     struct update_discrete_distribution_arg
     {
         double                        lambda;
         poisson_distribution_manager* manager;
+        // Copy of !m_is_host_func_blocking for the stream this update was enqueued on:
+        // set_stream can change m_is_host_func_blocking while this update is still pending.
+        bool use_lock;
     };
 
     static void update_discrete_distribution(void* user_data)
@@ -438,7 +448,7 @@ private:
         std::unique_ptr<update_discrete_distribution_arg> arg(
             reinterpret_cast<update_discrete_distribution_arg*>(user_data));
         std::unique_lock lock(arg->manager->m_mutex, std::defer_lock_t{});
-        if(!arg->manager->m_is_host_func_blocking)
+        if(arg->use_lock)
         {
             lock.lock();
         }

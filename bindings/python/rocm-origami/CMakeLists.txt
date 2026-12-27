@@ -10,7 +10,11 @@ find_package(origami CONFIG REQUIRED)
 option(ORIGAMI_BUILD_TESTING "Enable Python tests." OFF)
 option(ORIGAMI_PYTHON_ENABLE_WARNINGS "Enable compiler warnings." OFF)
 
-find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
+find_package(Python 3.11 COMPONENTS Interpreter Development.Module REQUIRED)
+if(Python_VERSION VERSION_GREATER_EQUAL "3.12")
+    find_package(Python COMPONENTS Development.SABIModule REQUIRED)
+    set(_origami_abi STABLE_ABI)
+endif()
 
 find_package(hip REQUIRED)
 
@@ -33,7 +37,7 @@ else()
     )
 endif()
 
-nanobind_add_module(_pyorigami STABLE_ABI "${CMAKE_CURRENT_SOURCE_DIR}/csrc/bindings.cpp")
+nanobind_add_module(_pyorigami ${_origami_abi} "${CMAKE_CURRENT_SOURCE_DIR}/csrc/bindings.cpp")
 
 set_target_properties(_pyorigami PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/origami"
