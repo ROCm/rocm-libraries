@@ -14,13 +14,10 @@
           "hf022x1_b2h16k1v1_1024x1024_d128_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf025x1_b2h12k1v1_1024x1024_d256_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf027x1_b2h2k2v2_1024x1024_d128_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
-          "hf030x1_b2h8k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf031x1_b2h2k2v2_1024x1024_d64_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf032x1_b2h2k2v2_1024x1024_d256_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf039x1_b2h6k1v1_1024x1024_d128_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf040x1_b2h2k2v2_1024x1024_d192v128_bfp16_none_bshd_s0p135234_biasm4to0_bias2x1x1024x1024io_told",
-          "hf044x1_b2h16k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
-          "hf050x1_b2h4k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf051x1_b2h7k1v1_1024x1024_d64_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf057x1_b2h8k1v1_1024x1024_d64_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf059x1_b2h2k2v2_1024x1024_d192v128_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
@@ -68,6 +65,21 @@
           "hf325x1_b2h2k2v2_1024x1024_d72_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf339x1_b2h4k1v1_1024x1024_d96_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
           "hf343x1_b2h2k1v1_1024x1024_d128_bfp16_none_bshd_s0p083333_biasm4to0_bias2x1x1024x1024io_told"
+        ],
+        "support": {
+          "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "hf030x1_b2h8k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
+          "hf044x1_b2h16k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told",
+          "hf050x1_b2h4k1v1_1024x1024_d512_bfp16_none_bshd_biasm4to0_bias2x1x1024x1024io_told"
         ],
         "support": {
           "gfx1201": [

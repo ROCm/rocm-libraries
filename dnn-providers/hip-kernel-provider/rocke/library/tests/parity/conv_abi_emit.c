@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.instances.common.deep_fused_conv_pool.h"
 #include "rocke/instance_conv_abi.h"
@@ -55,6 +56,7 @@ static int print_deep_signature(void)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll]\n", argv[0]);

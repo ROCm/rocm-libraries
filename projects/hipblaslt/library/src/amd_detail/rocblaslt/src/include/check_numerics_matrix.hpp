@@ -417,10 +417,10 @@ inline rocblaslt_status hipblaslt_check_numerics_scan_D(rocblaslt_handle handle,
     // it with a plain store plus threadfence_system; a miss (mirror not
     // allocated, or the store not yet host-visible) just means the next
     // explicit drain or handle teardown observes the device flag instead.
-    if(handle->check_numerics_stop_on_first && handle->check_numerics_flag_host)
+    if(handle->check_numerics_stop_on_first && handle->check_numerics_flag_host.get())
     {
         const uint32_t h_flag
-            = __atomic_load_n(handle->check_numerics_flag_host, __ATOMIC_RELAXED);
+            = __atomic_load_n(handle->check_numerics_flag_host.get<uint32_t>(), __ATOMIC_RELAXED);
         if(h_flag != 0u)
         {
             // CAS-elect a single logger thread. The winner emits the
@@ -453,16 +453,22 @@ inline rocblaslt_status hipblaslt_check_numerics_scan_D(rocblaslt_handle handle,
     }
 
     return hipblaslt_check_numerics_output_D(stream,
-                                             m, n, batch, type_d,
-                                             D, ldd, stride_d, row_major,
-                                             handle->check_numerics_flag,
+                                             m,
+                                             n,
+                                             batch,
+                                             type_d,
+                                             D,
+                                             ldd,
+                                             stride_d,
+                                             row_major,
+                                             handle->check_numerics_flag.get<uint32_t>(),
                                              call_id,
                                              handle->check_numerics_scan_every,
                                              handle->check_numerics_scan_from,
                                              handle->check_numerics_scan_until,
                                              ptr_array,
                                              offset_d,
-                                             handle->check_numerics_flag_host_dev);
+                                             handle->check_numerics_flag_host.mapped<uint32_t>());
 }
 
 // Public on-demand drain (hipblasLtCheckNumericsDrain). Forces sync+read+reset
@@ -470,7 +476,7 @@ inline rocblaslt_status hipblaslt_check_numerics_scan_D(rocblaslt_handle handle,
 // (0 = none).
 inline uint32_t hipblaslt_check_numerics_drain_handle(rocblaslt_handle handle)
 {
-    if(!handle || !handle->check_numerics_flag)
+    if(!handle || !handle->check_numerics_flag.get())
         return 0u;
     const uint32_t window_hi
         = handle->check_numerics_call_id.load(std::memory_order_relaxed);
@@ -478,15 +484,17 @@ inline uint32_t hipblaslt_check_numerics_drain_handle(rocblaslt_handle handle)
     static_cast<void>(hipGetDevice(&prev_device));
     if(prev_device != handle->device)
         static_cast<void>(hipSetDevice(handle->device));
-    const uint32_t result = hipblaslt_drain_check_numerics_window(
-        handle->check_numerics_flag, handle->check_numerics,
-        1u, window_hi,
-        handle->check_numerics_scan_every,
-        handle->check_numerics_scan_from,
-        handle->check_numerics_scan_until,
-        "on-demand drain",
-        handle->check_numerics_stop_on_first,
-        &handle->check_numerics_short_circuit);
+    const uint32_t result
+        = hipblaslt_drain_check_numerics_window(handle->check_numerics_flag.get<uint32_t>(),
+                                                handle->check_numerics,
+                                                1u,
+                                                window_hi,
+                                                handle->check_numerics_scan_every,
+                                                handle->check_numerics_scan_from,
+                                                handle->check_numerics_scan_until,
+                                                "on-demand drain",
+                                                handle->check_numerics_stop_on_first,
+                                                &handle->check_numerics_short_circuit);
     if(prev_device != -1 && prev_device != handle->device)
         static_cast<void>(hipSetDevice(prev_device));
     return result;

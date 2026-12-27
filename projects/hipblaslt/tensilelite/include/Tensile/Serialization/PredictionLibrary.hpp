@@ -31,7 +31,7 @@
 #include <Tensile/PredictionLibrary.hpp>
 
 #include <Tensile/Debug.hpp>
-#if ORIGAMI_ENABLE_NN
+#if ORIGAMI_ENABLE_NN || ORIGAMI_ENABLE_OLC
 #include <origami/nn/nn.hpp>
 #endif
 #include <cstdio>
@@ -51,7 +51,7 @@ namespace TensileLite
             using Library = ProblemPredictionLibrary<MyProblem, MySolution>;
             using iot     = IOTraits<IO>;
 
-#if ORIGAMI_ENABLE_NN
+#if ORIGAMI_ENABLE_NN || ORIGAMI_ENABLE_OLC
             static std::string logic_stem_from_path(const std::string& path)
             {
                 std::string stem     = path;
@@ -130,6 +130,13 @@ namespace TensileLite
                             }
                             origami::config_t origami_config
                                 = makeOrigamiConfig(*solution, local_index);
+                            // The partial-tile size is the kernel's own, as at launch (the
+                            // per-call workspace is not known here and stays unbounded), and
+                            // so is how the kernel hands out a tile's extra iterations.
+                            origami_config.workspace_size_per_elem_c
+                                = solution->sizeMapping.workspaceSizePerElemC;
+                            origami_config.tensile().stream_k_per_tile_extra_iters
+                                = solution->internalArgsSupport.perTileExtraIters;
 
                             lib.origami_config_list.emplace_back(origami_config);
                         }
@@ -141,6 +148,21 @@ namespace TensileLite
                     // Weights load on first use (see LazyNnModels), not here.
                     lib.nn_models.logicStem  = logic_stem_from_path(ctx->filename);
                     lib.nn_models.weightsDir = directory_from_path(ctx->filename);
+#endif
+#if ORIGAMI_ENABLE_OLC
+                    if(auto const* observe = Library::deserializeObserver)
+                        (*observe)(lib);
+
+                    // Not while a library manifest is collected (OrigamiOLC::libraryManifest).
+                    if(OrigamiOLC::enabled() && !Library::deserializeObserver)
+                    {
+                        lib.olc_model
+                            = OrigamiOLC::loadForLogic(logic_stem_from_path(ctx->filename),
+                                                       directory_from_path(ctx->filename));
+                        if(lib.olc_model >= 0)
+                            lib.solution_name_ids
+                                = OrigamiOLC::solutionNameIds(lib.solution_list);
+                    }
 #endif
                 }
             }

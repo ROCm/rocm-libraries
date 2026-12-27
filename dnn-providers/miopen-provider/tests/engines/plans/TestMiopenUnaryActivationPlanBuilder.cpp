@@ -625,6 +625,33 @@ TEST_F(TestMiopenUnaryActivationPlanBuilder,
 }
 
 // ============================================================================
+// Abs and Identity (flat view; the applicability matrix is in TestMiopenUnaryActivationChecks)
+// ============================================================================
+
+TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForAbsAndIdentityRankFourGraph)
+{
+    for(const auto mode : {PointwiseMode::ABS, PointwiseMode::IDENTITY})
+    {
+        for(const auto dataType : {DataType::FLOAT, DataType::HALF})
+        {
+            const auto builder
+                = createPointwiseGraph(PointwiseGraphSpec::unary(mode,
+                                                                 {2, 3, 4, 4},
+                                                                 std::vector<int64_t>{48, 1, 12, 3},
+                                                                 {2, 3, 4, 4},
+                                                                 std::vector<int64_t>{48, 1, 12, 3},
+                                                                 dataType));
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+            ASSERT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
+            HipdnnMiopenContext ctx;
+            EXPECT_NO_THROW(_planBuilder.buildPlan(*_dummyHandle, graph, _mockEngineConfig, ctx));
+            EXPECT_EQ(ctx.plan().getWorkspaceSize(*_dummyHandle), 0u);
+        }
+    }
+}
+
+// ============================================================================
 // Binary-node hardening (see MiopenBinaryPointwiseChecks.cpp for the counterpart)
 // ============================================================================
 

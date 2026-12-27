@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "a017908e-e411-524d-ad46-3e1e05e2453d",
+  "name": "flydsl sdpa_bwd_decode selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_bwd_decode.score"
+  }
+}

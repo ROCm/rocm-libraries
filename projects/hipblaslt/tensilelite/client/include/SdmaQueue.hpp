@@ -14,11 +14,14 @@
 
 #include <hip/hip_runtime.h>
 
+#include "FusedA2ATopology.hpp"
+
 #include "hsa/hsa.h"
 #include "hsa/hsa_ext_amd.h"
 #include "hsakmt/hsakmt.h"
 #include "hsakmt/hsakmttypes.h"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -114,15 +117,20 @@ namespace TensileLite
                     CHK_KMT(hsaKmtAcquireSystemProperties(&props));
 
                     // Reindex HSA's enumeration into HIP device order, keyed on
-                    // PCI domain+bus+device so the result does not depend on how
-                    // either runtime filters. Agents HIP cannot see are dropped.
+                    // PCI domain+bus+device+function so the result does not depend
+                    // on how either runtime filters. Agents HIP cannot see are dropped.
                     int hipCount = 0;
                     CHK_HIP(hipGetDeviceCount(&hipCount));
                     gGpuAgentsByHipDevice.reserve(hipCount);
                     for(int d = 0; d < hipCount; ++d)
                     {
-                        hipDeviceProp_t prop{};
-                        CHK_HIP(hipGetDeviceProperties(&prop, d));
+                        char busId[64] = {};
+                        CHK_HIP(hipDeviceGetPCIBusId(busId, sizeof(busId), d));
+                        PciBusId pci;
+                        if(!parsePciBusId(busId, pci))
+                            throw std::runtime_error("ensureHsaKfd: cannot parse PCI bus id '"
+                                                     + std::string(busId) + "' of HIP device "
+                                                     + std::to_string(d));
 
                         const hsa_agent_t* match = nullptr;
                         for(const hsa_agent_t& agent : hsaOrder)
@@ -132,10 +140,7 @@ namespace TensileLite
                                 agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_BDFID, &bdfid));
                             CHK_HSA(hsa_agent_get_info(
                                 agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &domain));
-                            // BDFID packs bus into [15:8] and device into [7:3].
-                            if((int)domain == prop.pciDomainID
-                               && (int)((bdfid >> 8) & 0xFF) == prop.pciBusID
-                               && (int)((bdfid >> 3) & 0x1F) == prop.pciDeviceID)
+                            if(domain == pci.domain && bdfid == pciBdfId(pci))
                             {
                                 match = &agent;
                                 break;
@@ -144,10 +149,7 @@ namespace TensileLite
                         if(!match)
                             throw std::runtime_error(
                                 "ensureHsaKfd: no HSA GPU agent matches HIP device "
-                                + std::to_string(d) + " at PCI domain "
-                                + std::to_string(prop.pciDomainID) + " bus "
-                                + std::to_string(prop.pciBusID) + " device "
-                                + std::to_string(prop.pciDeviceID) + " ("
+                                + std::to_string(d) + " at PCI " + busId + " ("
                                 + std::to_string(hsaOrder.size()) + " GPU agents visible to HSA)");
                         gGpuAgentsByHipDevice.push_back(*match);
                     }
@@ -235,15 +237,7 @@ namespace TensileLite
         {
             if(mask & ~1u)
                 mask &= ~1u;
-            if(mask == 0)
-                return 0;
-            size_t engines = 0;
-            for(uint32_t b = 0; b < 32; ++b)
-                engines += (mask >> b) & 1u;
-            k %= engines;
-            for(uint32_t b = 0;; ++b)
-                if((mask & (1u << b)) && k-- == 0)
-                    return b;
+            return sdmaMaskEngine(mask, k);
         }
 
         // Engine of the `remote`-th remote peer queue of a node with target `gfx`, given
@@ -274,6 +268,26 @@ namespace TensileLite
                                     props.NumSdmaXgmiEngines,
                                     remote,
                                     rotate);
+        }
+
+        // Engine for the sdmaQueuePlan entry `q` of srcNode's queue to dstNode.
+        inline uint32_t
+            sdmaPlanEngine(uint32_t srcNode, uint32_t dstNode, SdmaQueuePlan const& q, int rotate)
+        {
+            return q.spread ? sdmaMaskEngine(sdmaRecommendedEngineMask(srcNode, dstNode), q.k)
+                            : sdmaQueueEngine(srcNode, dstNode, q.k, rotate);
+        }
+
+        // The `engines` of sdmaQueuePlan for HIP device `device`: the engines in the union of
+        // KFD's recommended masks for its links to the other devices of `peers`.
+        inline size_t sdmaRecommendedEngineCount(int device, std::vector<int> const& peers)
+        {
+            const uint32_t node = sdmaNodeIdForDevice(device);
+            uint32_t       mask = 0;
+            for(int peer : peers)
+                if(peer != device)
+                    mask |= sdmaRecommendedEngineMask(node, sdmaNodeIdForDevice(peer));
+            return std::bitset<32>(mask).count();
         }
 
         // One SDMA queue: owns a 256KB Uncached ring and the KFD queue resource.

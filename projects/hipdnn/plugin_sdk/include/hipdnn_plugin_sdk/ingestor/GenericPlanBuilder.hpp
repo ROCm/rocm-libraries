@@ -32,10 +32,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphContentKey.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/RankingMetric.hpp>
 #include <hipdnn_plugin_sdk/ingestor/BenchmarkPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
@@ -1151,7 +1153,7 @@ private:
     /// Only consulted when @p shortlistLimit is set: without a limit, a record that
     /// covers the request is already reflected in the catalog's own measuredRecord
     /// (sortedCatalog/measuredCatalog), and one that does not cover it is ignored rather
-    /// than partially trusted -- see WinnerCache.hpp's recordCovers.
+    /// than partially trusted -- see WinnerCache.hpp's orderIfFullyCovered.
     std::optional<WinnerRecord>
         perGraphRecordOrderingShortlist(const std::vector<const KernelDefinition*>& filtered,
                                         const std::optional<size_t>& shortlistLimit,
@@ -1489,6 +1491,20 @@ private:
         return stages;
     }
 
+    std::shared_ptr<const std::vector<uint8_t>> graphForSlotSerialization(const IGraph& graph) const
+    {
+        if(!_engine.retainGraphForSlotSerialization)
+        {
+            return {};
+        }
+        const auto bytes = graph.bytes();
+        if(bytes.data == nullptr || bytes.size == 0)
+        {
+            return {};
+        }
+        return std::make_shared<const std::vector<uint8_t>>(bytes.data, bytes.data + bytes.size);
+    }
+
     void buildSlottedPlan(const IGraph& opGraph,
                           const MatchContext& context,
                           const IngestorSettings& settings,
@@ -1500,8 +1516,10 @@ private:
         {
             return;
         }
-        executionContext.setPlan(std::make_unique<SlotProgramPlan<THandle>>(
-            buildSlotStages(context, selection), selection.alignedSharedBytes));
+        executionContext.setPlan(
+            std::make_unique<SlotProgramPlan<THandle>>(buildSlotStages(context, selection),
+                                                       selection.alignedSharedBytes,
+                                                       graphForSlotSerialization(opGraph)));
     }
 
     /// Plans the benchmark of a slotted engine's program (RFC 0021 §7) when one is due: some
@@ -1623,7 +1641,8 @@ private:
                                                             _timer,
                                                             std::move(record),
                                                             detail::toHex(baseKey.graph.hash()),
-                                                            detail::toHex(baseKey.device.hash())));
+                                                            detail::toHex(baseKey.device.hash()),
+                                                            graphForSlotSerialization(opGraph)));
         return true;
     }
 
@@ -1725,6 +1744,8 @@ private:
         }
         page.problem_features = problem.dump();
         page.device_features = device.dump();
+        // The revision these features were computed at, so catalog rows record it.
+        page.feature_semantics_revision = heuristics::FEATURE_SEMANTICS_REVISION;
     }
 
     /// A slotted engine's enumeration (RFC 0021 §5): every combination of per-slot kernels, in

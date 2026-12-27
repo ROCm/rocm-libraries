@@ -95,6 +95,9 @@ void init_inst(nb::module_ m)
         .def(nb::init<rocisa::InstType, const std::string&>())
         .def_rw("instType", &rocisa::Instruction::instType)
         .def_rw("comment", &rocisa::Instruction::comment)
+        // gfx1250 logical-IR (stage-2): exp-coeff hex marker set by Python
+        // Activation.MarkExpCoeffForPeephole (see Instruction::hexExpCoeff).
+        .def_rw("hexExpCoeff", &rocisa::Instruction::hexExpCoeff)
         .def_rw("memToken", &rocisa::Instruction::m_memToken)
         // None clears it: the member is a shared_ptr whose absence is meaningful, so a caller that
         // wants no token must be able to say so.

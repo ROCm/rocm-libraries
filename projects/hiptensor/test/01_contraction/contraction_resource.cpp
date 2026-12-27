@@ -112,12 +112,12 @@ namespace hiptensor
         // elements MatrixB = 2d to 12d
         // elements MatrixC = 2d to 12d
         // elements MatrixD = 2d to 12d
-        int aSize = std::accumulate(
-            dimSizes[0].begin(), dimSizes[0].end(), int{1}, std::multiplies<int>());
-        int bSize = std::accumulate(
-            dimSizes[1].begin(), dimSizes[1].end(), int{1}, std::multiplies<int>());
-        int cdSize = std::accumulate(
-            dimSizes[2].begin(), dimSizes[2].end(), int{1}, std::multiplies<int>());
+        int64_t aSize = std::accumulate(
+            dimSizes[0].begin(), dimSizes[0].end(), int64_t{1}, std::multiplies<int64_t>());
+        int64_t bSize = std::accumulate(
+            dimSizes[1].begin(), dimSizes[1].end(), int64_t{1}, std::multiplies<int64_t>());
+        int64_t cdSize = std::accumulate(
+            dimSizes[2].begin(), dimSizes[2].end(), int64_t{1}, std::multiplies<int64_t>());
 
         resizeStorage(std::make_tuple(aSize, bSize, cdSize, cdSize), bytesPerElement);
     }

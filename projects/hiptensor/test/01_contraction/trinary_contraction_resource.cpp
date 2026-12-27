@@ -101,14 +101,14 @@ namespace hiptensor
                                                    ElementBytes       bytesPerElement)
     {
         // dimSizes: [A_lengths, B_lengths, C_lengths, DE_lengths]
-        int aSize = std::accumulate(
-            dimSizes[0].begin(), dimSizes[0].end(), int{1}, std::multiplies<int>());
-        int bSize = std::accumulate(
-            dimSizes[1].begin(), dimSizes[1].end(), int{1}, std::multiplies<int>());
-        int cSize = std::accumulate(
-            dimSizes[2].begin(), dimSizes[2].end(), int{1}, std::multiplies<int>());
-        int deSize = std::accumulate(
-            dimSizes[3].begin(), dimSizes[3].end(), int{1}, std::multiplies<int>());
+        int64_t aSize = std::accumulate(
+            dimSizes[0].begin(), dimSizes[0].end(), int64_t{1}, std::multiplies<int64_t>());
+        int64_t bSize = std::accumulate(
+            dimSizes[1].begin(), dimSizes[1].end(), int64_t{1}, std::multiplies<int64_t>());
+        int64_t cSize = std::accumulate(
+            dimSizes[2].begin(), dimSizes[2].end(), int64_t{1}, std::multiplies<int64_t>());
+        int64_t deSize = std::accumulate(
+            dimSizes[3].begin(), dimSizes[3].end(), int64_t{1}, std::multiplies<int64_t>());
 
         resizeStorage(std::make_tuple(aSize, bSize, cSize, deSize, deSize), bytesPerElement);
     }
