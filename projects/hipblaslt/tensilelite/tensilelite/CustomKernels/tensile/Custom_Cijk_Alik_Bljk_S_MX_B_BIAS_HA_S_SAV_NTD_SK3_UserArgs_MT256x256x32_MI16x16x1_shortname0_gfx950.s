@@ -3438,8 +3438,9 @@ CVT A 24 24 21 \usePLR
 /*  mfmaIndex:188  */
 v_mfma_f32_16x16x32_bf16 acc[248:251], v[vgprValuB_X0_I0+56:vgprValuB_X0_I0+56+3], v[vgprValuA_X0_I0+48:vgprValuA_X0_I0+48+3], acc[248:251] // left value = acc[248+0:251+0]
 .if \useLoop == 1
-s_sub_u32 s[sgprLoopCounterL], s[sgprLoopCounterL], 1 // dec counterLCVT A 24 24 22
+s_sub_u32 s[sgprLoopCounterL], s[sgprLoopCounterL], 1 // dec counterL
 .endif
+CVT A 24 24 22 \usePLR
 CVT A 24 24 23 \usePLR
 s_waitcnt lgkmcnt(0) // Wait for all LR B0 to finish
 .if  \usePLR==1  
