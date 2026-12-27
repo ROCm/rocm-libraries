@@ -6,7 +6,9 @@
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
+#include <cstdint>
 #include <deque>
 #include <optional>
 #include <set>
@@ -56,8 +58,99 @@ std::string describeHazard(const GirFrameHazard& hazard) {
 
 /// Producer occurrences that have executed with no owned publication crossed since.  A physical
 /// pre-existing fence publishes everything; a virtual marker publishes only the hazard kinds it
-/// owns until the complete marker plan is materialized.
-using Live = std::set<size_t>;
+/// owns until the complete marker plan is materialized.  Stored as a bitset of hazard indices and
+/// iterated in ascending order like the `std::set<size_t>` it replaces.
+class Live {
+   public:
+    static constexpr size_t npos = ~size_t{0};
+
+    Live() = default;
+    template <class It>
+    Live(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+
+    struct iterator {
+        const Live* set = nullptr;
+        size_t index = npos;
+
+        size_t operator*() const {
+            return index;
+        }
+        iterator& operator++() {
+            index = set->next(index + 1);
+            return *this;
+        }
+        bool operator==(const iterator& other) const {
+            return index == other.index;
+        }
+        bool operator!=(const iterator& other) const {
+            return index != other.index;
+        }
+    };
+
+    iterator begin() const {
+        return {this, next(0)};
+    }
+    iterator end() const {
+        return {this, npos};
+    }
+
+    void insert(size_t h) {
+        const size_t word = h / 64;
+        if (word >= words_.size()) words_.resize(word + 1, 0);
+        words_[word] |= uint64_t{1} << (h % 64);
+    }
+
+    void unite(const Live& other) {
+        if (other.words_.size() > words_.size()) words_.resize(other.words_.size(), 0);
+        for (size_t k = 0; k < other.words_.size(); ++k) words_[k] |= other.words_[k];
+    }
+
+    bool count(size_t h) const {
+        const size_t word = h / 64;
+        return word < words_.size() && ((words_[word] >> (h % 64)) & 1) != 0;
+    }
+
+    iterator erase(iterator it) {
+        words_[it.index / 64] &= ~(uint64_t{1} << (it.index % 64));
+        return {this, next(it.index + 1)};
+    }
+
+    void clear() {
+        std::fill(words_.begin(), words_.end(), 0);
+    }
+
+    bool empty() const {
+        for (uint64_t word : words_)
+            if (word != 0) return false;
+        return true;
+    }
+
+    bool operator==(const Live& other) const {
+        const size_t n = std::max(words_.size(), other.words_.size());
+        for (size_t k = 0; k < n; ++k) {
+            const uint64_t a = k < words_.size() ? words_[k] : 0;
+            const uint64_t b = k < other.words_.size() ? other.words_[k] : 0;
+            if (a != b) return false;
+        }
+        return true;
+    }
+
+   private:
+    size_t next(size_t i) const {
+        size_t k = i / 64;
+        if (k >= words_.size()) return npos;
+        uint64_t bits = words_[k] & (~uint64_t{0} << (i % 64));
+        while (bits == 0) {
+            if (++k >= words_.size()) return npos;
+            bits = words_[k];
+        }
+        return k * 64 + static_cast<size_t>(std::countr_zero(bits));
+    }
+
+    std::vector<uint64_t> words_;
+};
 
 /// `(block, frame)` is the finite quotient the frame model already repeats to, which is what
 /// bounds this fixpoint exactly as it bounds the wait flow.
@@ -285,7 +378,7 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
         const size_t n = work.front();
         work.pop_front();
         Live merged;
-        for (size_t p : cfg.preds[n]) merged.insert(out[p].begin(), out[p].end());
+        for (size_t p : cfg.preds[n]) merged.unite(out[p]);
         if (merged == in[n] && !out[n].empty()) continue;
         in[n] = merged;
         Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers,
