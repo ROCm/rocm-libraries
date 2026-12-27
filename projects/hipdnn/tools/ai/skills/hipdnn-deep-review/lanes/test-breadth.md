@@ -19,6 +19,8 @@ Map the behavior the change adds or alters to the tests that exercise it, and re
 - Layouts and strides: packed, NHWC/NCHW, non-contiguous, broadcast, zero-size, size one.
 - Shapes: boundaries of every tiling, alignment and workspace threshold the code checks.
 - Attribute combinations the code branches on, and their defaults.
+- Observability and reporting flags: when code branches on a logging, diagnostic or output-reporting flag (such as
+  `--gtest_output`), a test verifies consistent exit status and behavior both with and without the flag.
 - Negative cases: invalid inputs rejected with the right status; unsupported cases declined by applicability, not mis-executed.
 - Architectures: each arch the change touches has a test that executes there ([../policy.md](../policy.md) *Review rules*, green
   is not coverage).

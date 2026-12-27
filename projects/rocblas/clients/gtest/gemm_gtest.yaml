@@ -3669,6 +3669,21 @@ Tests:
   api: [ C_64 ]
   os_flags: LINUX
 
+# ROCM-36211: K = 2^32 truncates to rocblas_int 0 in the device alpha/beta copy, so
+# device alpha is replaced with 0 and D drops the product. Out-of-place, M = N = 1.
+- name: gemm_ex_k_2e32
+  category: stress
+  function:
+    - gemm_ex: *hpa_half_precision
+  arguments:
+    - { transA: N, transB: N, M: 1, N: 1, K: 4294967296, lda: 1, ldb: 4294967296, ldc: 1, ldd: 1 }
+  pointer_mode_host: false
+  alpha: 1
+  beta: 0
+  outofplace: true
+  api: [ C_64 ]
+  os_flags: LINUX
+
 - name: gemm_ex_ldd_ILP64
   category: stress
   function:

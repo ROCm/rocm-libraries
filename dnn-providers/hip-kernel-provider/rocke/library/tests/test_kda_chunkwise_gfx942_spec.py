@@ -5,9 +5,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+import typing
+
 import pytest
 from rocke.tests.comgr import compile_kernel_or_skip
 
+from kernels.gfx942 import kda_chunkwise
+from kernels.common._family_lowering import lower_spec_family
 from kernels.gfx942.kda_chunkwise import (
     LDS_LIMIT,
     KdaChunkFusedSpec,
@@ -127,6 +132,14 @@ class TestScanSpec:
         ok, why = is_valid_scan_spec(KdaChunkScanSpec(tile=_tile(**kwargs)), arch=ARCH)
         assert not ok
         assert "8" in why
+
+    @pytest.mark.parametrize("min_occupancy", [0, -1])
+    def test_non_positive_min_occupancy_rejected(self, min_occupancy):
+        ok, why = is_valid_scan_spec(
+            KdaChunkScanSpec(min_occupancy=min_occupancy), arch=ARCH
+        )
+        assert not ok
+        assert "must be positive" in why
 
 
 @pytest.mark.parametrize(
@@ -253,3 +266,89 @@ def test_grids_scale_with_batch_heads_and_chunks():
     assert kda_chunk_prep_grid(KdaChunkPrepSpec(), num_tiles) == (num_tiles, 1, 1)
     assert kda_chunk_scan_grid(KdaChunkScanSpec(), bh) == (bh, 1, 1)
     assert kda_chunk_fused_grid(KdaChunkFusedSpec(), bh) == (bh, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lower_spec_family,
+        kda_chunkwise.lower_kda_chunk_prep,
+        kda_chunkwise.lower_kda_chunk_fused,
+        kda_chunkwise.lower_kda_chunk_scan,
+    ],
+)
+def test_lowering_annotations_resolve(fn):
+    """``from __future__ import annotations`` defers names, so a missing import
+    (``Optional``) only shows when something resolves the hints."""
+    hints = typing.get_type_hints(fn)
+    assert hints["backend"] == typing.Optional[str]
+
+
+@pytest.mark.parametrize(
+    "head_v, block_size",
+    [(0, 0), (0, 32), (-16, -64)],
+)
+def test_scan_refuses_non_positive_head_v_with_non_positive_waves(head_v, block_size):
+    """``head_v == atom.m * waves`` holds for head_v == 0 with zero waves (and for
+    a negative pair), so the equality alone admitted them and the builders then
+    divided by the block size. The validator refuses them cleanly instead."""
+    spec = KdaChunkScanSpec(head_v=head_v, tile=KdaTileSpec(block_size=block_size))
+    ok, why = is_valid_scan_spec(spec, arch="gfx942")
+    assert not ok
+    assert why == (
+        f"head_v ({head_v}) must be positive; block_size ({block_size}) "
+        "must hold at least one wave of 64 threads"
+    )
+    with pytest.raises(ValueError, match="must be positive; block_size"):
+        build_kda_chunk_scan(spec, arch="gfx942")
+
+
+def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
+    ok, why = is_valid_scan_spec(
+        KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), arch="gfx942"
+    )
+    assert not ok
+    assert why.startswith("head_v (64) must equal scan atom.m * waves (16 * 0 = 0)")
+
+
+@pytest.mark.parametrize("bad", [True, False, 1.0])
+@pytest.mark.parametrize(
+    "make, field",
+    [
+        (lambda v: KdaChunkPrepSpec(head_k=v), "head_k"),
+        (lambda v: KdaChunkFusedSpec(head_v=v), "head_v"),
+        (lambda v: KdaChunkScanSpec(min_occupancy=v), "min_occupancy"),
+        (lambda v: KdaTileSpec(chunk=v), "chunk"),
+    ],
+)
+def test_int_fields_refuse_bool_and_float(make, field, bad):
+    """The strict-int guard (``rocke.helpers.spec.require_int_fields``) is the
+    Python half of the C++ bridge's exact-int rule: a bool or a float for an int
+    field is a TypeError naming the field, without the C++ engine."""
+    with pytest.raises(TypeError, match=f"^{field} must be an int$"):
+        make(bad)
+
+
+@pytest.mark.parametrize("solve_block", [0, -8])
+def test_non_positive_solve_block_is_refused(solve_block):
+    """``chunk % solve_block`` must not divide by zero (or admit a negative
+    block) in the prep or the fused validator."""
+    want = f"solve_block ({solve_block}) must be positive"
+    tile = KdaTileSpec(solve_block=solve_block)
+    assert is_valid_spec(KdaChunkPrepSpec(tile=tile), arch=ARCH) == (False, want)
+    assert is_valid_fused_spec(KdaChunkFusedSpec(tile=tile), arch=ARCH) == (False, want)
+
+
+@pytest.mark.parametrize(
+    ("cls", "to_dict"),
+    [
+        (KdaChunkPrepSpec, kda_chunkwise.kda_chunk_prep_spec_to_dict),
+        (KdaChunkFusedSpec, kda_chunkwise.kda_chunk_fused_spec_to_dict),
+        (KdaChunkScanSpec, kda_chunkwise.kda_chunk_scan_spec_to_dict),
+    ],
+)
+def test_spec_to_dict_has_one_key_per_dataclass_field(cls, to_dict):
+    """A field added to a spec must reach the engine, which refuses unknown keys."""
+    d = to_dict(cls())
+    assert d.keys() == {f.name for f in dataclasses.fields(cls)}
+    assert d["tile"].keys() == {f.name for f in dataclasses.fields(KdaTileSpec)}

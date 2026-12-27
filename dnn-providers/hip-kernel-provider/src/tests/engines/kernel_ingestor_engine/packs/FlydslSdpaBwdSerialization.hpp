@@ -16,6 +16,7 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
@@ -73,8 +74,11 @@ inline void
         ASSERT_NE(dispatch, set.dispatches.end());
         const auto* handler = DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
         ASSERT_NE(handler, nullptr) << dispatch->dispatchSymbol;
-        EXPECT_TRUE(handler->supportsSaving()) << dispatch->dispatchSymbol;
-        EXPECT_TRUE(handler->supportsSavingAllLaunches()) << dispatch->dispatchSymbol;
+        const bool graphAware
+            = dynamic_cast<const ISlottedDispatchSerialization*>(handler) != nullptr;
+        EXPECT_TRUE(graphAware
+                    || (handler->supportsSaving() && handler->supportsSavingAllLaunches()))
+            << dispatch->dispatchSymbol;
     }
 }
 

@@ -858,11 +858,17 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
             tightenRequired(CK_Tensor, tensorWait->tlcnt);
     }
 
+    // A GIR fence's only sources are the LDS tokens of the hazards it discharges, and the frame
+    // counter flow grades those across the rotation. Their SSA producers include the newest
+    // in-flight load of every slot the fence answers for, so following them drains to 0.
+    const bool girGradesSources = girFrameWaits && isBarrier(*inst) && girPlacedFence(*inst);
+
     // For each src dep on counter `c` that appears in some per-pred
     // queue, contribute its (countFrom - 1) wait via tightenRequired.
     // The final required[c] is min over all (dep, pred) hits because
     // the emitted wait must drain on every constrained path.
     for (StinkyInstruction* src : inst->getSources()) {
+        if (girGradesSources) break;
         if (src == nullptr) continue;
 
         if (isPhi(*src)) {

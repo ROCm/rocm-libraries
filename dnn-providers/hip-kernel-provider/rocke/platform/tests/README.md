@@ -336,30 +336,39 @@ for the reusable placement contract.
 
 ## Dense-attention host contracts
 
-The shared dense spec and the concrete gfx950 host spec have native tests because
-validation reasons, kernel identity, LDS admission and launch arguments are not
-all visible in emitted IR:
+The shared dense spec and both concrete architecture specs have native tests:
+admission, resolved layout knobs and launch geometry are not all visible in
+emitted IR.
 
 - `rocke_attention_dense_spec` checks the architecture-neutral spec. Its subclass
   hook fixtures supply recorded answers; they do not implement a gfx950 spec.
 - `rocke_attention_dense_gfx950_spec` calculates the concrete gfx950 answers from
   raw spec fields: validation/support reasons, resolved knobs, runtime fields,
   names, LDS, grids, thread blocks, signatures and runtime scalar values.
+- `rocke_attention_dense_gfx942_spec` checks concrete gfx942 verdicts, resolved
+  knobs, LDS/stride calculations, decode choices, launch geometry, defaults,
+  `tuned_waves_per_eu`, and `v_swizzle_width` from raw fields across the manual,
+  seeded and boundary cases. Refusal wording and full runtime kernarg lists/values
+  are additionally compared live in the optional gfx942 binding lane.
+- `rocke_gfx942_attention_dense_builder_host` checks refusals, bounded native
+  storage, arena lifetime and concurrent builds.
 - `rocke_sha256` checks the digest used in tuned kernel names. For float values
   in those names, the spec uses the same formatter as the IR printer, serializer
   and HIP lowerer; `rocke_float_format` tests that formatter.
 
-The Python drift guard and native tests consume
-`golden/attention_dense_spec_vectors.json` and
-`golden/attention_dense_gfx950_spec_vectors.json`. After an intended Python change,
-regenerate the vectors and update the native implementation in the same change.
+The Python drift guard and native tests consume the three fixtures
+`golden/attention_dense_spec_vectors.json`,
+`golden/attention_dense_gfx950_spec_vectors.json`, and
+`golden/attention_dense_gfx942_spec_vectors.json`. After an intended Python
+contract change, regenerate the affected vectors and update the native
+implementation in the same change.
 From `platform/`:
 
 ```bash
 PYTHONPATH=python:../library python ../library/tests/test_attention_dense_spec_vectors.py --regenerate
 python -m pytest -q ../library/tests/test_attention_dense_spec_vectors.py
-cmake --build <build> --target rocke_attention_dense_spec rocke_attention_dense_gfx950_spec rocke_sha256 rocke_float_format
-ctest --test-dir <build> -R '^(rocke_attention_dense_spec|rocke_attention_dense_gfx950_spec|rocke_sha256|rocke_float_format)$' --output-on-failure
+cmake --build <build> --target rocke_attention_dense_spec rocke_attention_dense_gfx950_spec rocke_attention_dense_gfx942_spec rocke_gfx942_attention_dense_builder_host rocke_sha256 rocke_float_format
+ctest --test-dir <build> -R '^(rocke_attention_dense_spec|rocke_attention_dense_gfx950_spec|rocke_attention_dense_gfx942_spec|rocke_gfx942_attention_dense_builder_host|rocke_sha256|rocke_float_format)$' --output-on-failure
 ```
 
 The native contract binaries embed their vectors and run after relocation without
@@ -396,6 +405,10 @@ persistent kernel from the same spec, without Python. Its returned kernel is
 arena-owned: free the supplied builder after use, even on refusal. The
 optional `rocke_library_engine` exposes `gfx950_attention_dense_serialize_ir`,
 `gfx950_attention_dense_lower_llvm` and `gfx950_attention_dense_verify`.
+Both dense bindings require all integer fields to fit int32, even unused ones.
+On gfx950, out-of-range integers and rejected specs now raise `ValueError` rather
+than `RuntimeError`. The former name the field; the latter report the support
+reason. When multiple fields are invalid, shared scalars precede arch strings.
 The library test `test_attention_dense_gfx950_binding.py` compares all three
 calls with Python on the indexed specs and checks strict input refusals. It
 runs in `rocke_library_engine_parity_pytest` when the module is installed;
@@ -428,6 +441,62 @@ admission, both native bodies guard their fixed storage before emission:
 `block_n > 256` or `head_size > 128` is a `ROCKE_ERR_VALUE`. The host test
 exercises that limit directly, independently of the current spec rules. These
 are host tests of emitted code, not GPU numerical tests.
+
+## gfx942 dense builder parity and paged launch contract
+
+`rocke_library_gfx942_dense_builder_pytest` compares the paired C++/Python
+emitters at every LLVM flavor and canonical IR. Its matrix includes unequal
+query/KV lengths, bottom-right KV splits of 2, 4 and 8, and name-token-only
+`lazy_rescale=False` cases (no gfx942 body change). With the optional binding,
+`rocke_library_engine_parity_pytest` additionally
+builds every gfx942 dense golden spec through `rocke_library_engine`, including
+the specs derived from dispatch, and compares IR and every LLVM flavor with the
+original Python golden builder. Neither is an on-silicon numerical check.
+
+From `platform/`, run the independent emitter gate:
+
+```bash
+python tools/check_byte_identity.py --only attention_dense_gfx942
+cmake --build <build> --target rocke_attention_dense_gfx942_spec rocke_gfx942_attention_dense_builder_host
+ctest --test-dir <build> -R '^(rocke_attention_dense_gfx942_spec|rocke_gfx942_attention_dense_builder_host)$' --output-on-failure
+```
+
+From the rocKE root, re-record an intentional emitter change with
+`python tools/golden.py rerecord differential --only attention_dense_gfx942`.
+The builder-host program checks fixed-storage admission and arena reuse without
+Python; the emitted-code checks do not substitute for numerical GPU validation.
+
+For the launcher's responsibilities, see
+[`rocke_attention_dense_validate_paged_launch`](../cpp/include/rocke/instance_attention_dense_spec.h)
+and its Python counterpart
+[`validate_paged_launch`](../../library/kernels/common/_attention_dense_paged.py).
+The native `rocke_attention_dense_check_additive_bias_reach` uses normalized
+element strides and the actual launch extents, not a cached tuning shape. It
+rejects live indices at or above 2^31 and indices beyond the backing allocation.
+The optional bindings expose
+`<arch>_attention_dense_check_additive_bias_reach(spec, strides, backed_elements)`
+for both architectures, returning `(ok, reason)` without compiling or launching a
+kernel. `strides` is the normalized `(batch, head, row)` tuple; the key stride is
+one, and `backed_elements` counts f32 elements from the tensor's starting offset.
+Native callers remain responsible for Q/output shapes, strides and alignment,
+and optional LSE layout. The C paged contract checks dtype, cache metadata,
+device ordinals and optional host-visible page/length contents in Python order.
+Both optional bindings expose `<arch>_attention_dense_validate_paged_launch`
+through the same array-info protocol and call that native validator; no kernel
+compilation or device launch occurs in the check.
+
+`gfx942_attention_dense_describe` exposes the real native admission, resolved
+layout/LDS policy, geometry, runtime field lists and runtime argument values for
+live binding comparisons alongside the always-built `rocke_attention_dense_gfx942_spec`
+vectors.
+
+The [AMD architecture documentation index](https://gpuopen.com/amd-gpu-architecture-programming-documentation/)
+links the CDNA3 ISA reference: section 9.1.5.1 defines raw-buffer OOB read zero-fill and a range check that
+excludes the SGPR offset. The gfx942 paged body sets SRD NumRecords to
+`num_kv_blocks * block_size * num_kv_heads * head_size * 2` bytes and uses a zero scalar offset.
+Here `2` is bytes per bf16/fp16 element; gfx942 has no FP8 KV format.
+Row/head offsets are in the vector offset. This does not replace page validation:
+a corrupt page id can wrap its int32 vector offset into the valid range.
 
 ## Multi-arch coverage (don't be blindsided by gfx950)
 

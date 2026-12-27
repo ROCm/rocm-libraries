@@ -428,6 +428,24 @@ size_t data_set_t::buffer_size_bytes(data_part part) const
     return buffer_element_count(part) * element_byte_size();
 }
 
+bool data_set_t::has_representable_buffer_size() const
+{
+    if(is_empty())
+        return true;
+    // largest in-buffer index that an element may have in a buffer of representable byte size
+    const size_t max_inbuffer_idx  = std::numeric_limits<size_t>::max() / element_byte_size() - 1;
+    size_t       last_inbuffer_idx = 0;
+    for(size_t dim = 0; dim < get_full_rank(); dim++)
+    {
+        const size_t steps  = (*this)[dim].logical_span() - 1;
+        const size_t stride = (*this)[dim].inbuffer_stride;
+        if(steps != 0 && stride > (max_inbuffer_idx - last_inbuffer_idx) / steps)
+            return false;
+        last_inbuffer_idx += steps * stride;
+    }
+    return true;
+}
+
 data_set_t data_set_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
     if(array_type == rocfft_array_type_unset || new_array_type == rocfft_array_type_unset)

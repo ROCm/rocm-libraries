@@ -178,6 +178,7 @@ def constants_header() -> str:
     parts.append("\n// Limits and numeric constants.\n")
     scalars = [
         ("double", "LOG2E", repr(P.LOG2E)),
+        ("double", "BWD_MAX_ABS_SCALE", repr(P.BWD_MAX_ABS_SCALE)),
         ("int64_t", "I32_FAR", _int(I32_FAR)),
         ("int64_t", "I32_MAX", _int(P.I32_MAX)),
         ("int64_t", "GRID_YZ_MAX", _int(P._GRID_YZ_MAX)),

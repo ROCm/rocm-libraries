@@ -1,0 +1,152 @@
+# Reconcile Content-Verified Mirrors
+# ----------------------------------
+# Scheduled runs retry blocked verified destinations from their last verified
+# cursor. Manual runs may select one verified destination, but this workflow
+# never exposes authoritative tree repair.
+
+name: Reconcile Verified Mirrors
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      subtree:
+        description: Verified category/name destination
+        required: true
+        default: projects/composablekernel
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan verified destinations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Validate manual caller
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          authorized=$(gh api \
+            "repos/$REPOSITORY/collaborators/$ACTOR/permission" \
+            --jq '(.user.permissions.admin // false) or (.user.permissions.maintain // false)')
+          if [[ "$authorized" != "true" ]]; then
+            echo "User $ACTOR is not authorized to reconcile verified mirrors" >&2
+            exit 1
+          fi
+
+      - name: Checkout mirror configuration
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+
+      - name: Plan destinations
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_SUBTREE: ${{ inputs.subtree }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            matrix=$(jq -c --arg subtree "$REQUESTED_SUBTREE" '
+              {include: [
+                .repositories[]
+                | select(.auto_subtree_push == true and .verify_tree_parity == true)
+                | select((.category + "/" + .name) == $subtree)
+                | {
+                    subtree: (.category + "/" + .name),
+                    repository: (.url | split("/")[1])
+                  }
+              ]}
+            ' .github/repos-config.json)
+            if [[ "$(jq '.include | length' <<< "$matrix")" -ne 1 ]]; then
+              echo "$REQUESTED_SUBTREE is not one verified destination" >&2
+              exit 1
+            fi
+          else
+            matrix=$(jq -c '
+              {include: [
+                .repositories[]
+                | select(.auto_subtree_push == true and .verify_tree_parity == true)
+                | {
+                    subtree: (.category + "/" + .name),
+                    repository: (.url | split("/")[1])
+                  }
+              ]}
+            ' .github/repos-config.json)
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  reconcile:
+    name: reconcile / ${{ matrix.subtree }}
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '{"include":[]}' }}
+    concurrency:
+      group: pr-merge-sync-${{ matrix.subtree }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Generate a token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            rocm-libraries
+            ${{ matrix.repository }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      - name: Checkout tooling and source subtree
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github
+          sparse-checkout-cone-mode: true
+          fetch-depth: 0
+          persist-credentials: false
+          ref: develop
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install pydantic requests
+
+      - name: Reconcile verified destination
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          SUBTREE: ${{ matrix.subtree }}
+        run: |
+          git fetch origin develop
+          source_tip=$(git rev-parse origin/develop)
+          args=(
+            --repo "$REPOSITORY"
+            --subtree "$SUBTREE"
+            --source-tip "$source_tip"
+            --config .github/repos-config.json
+            --debug
+          )
+          python .github/scripts/pr_merge_sync_reconcile.py "${args[@]}"

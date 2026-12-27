@@ -117,6 +117,17 @@ static const feature_row_t k_shipped_paged[] = {
 static const feature_row_t k_shipped_paged_gfx11
     = {"fp16", 96, 96, "causal", NULL, "du", "paged", 32, 32, -1};
 
+/* Shipped paged objects with an additive bias (no sinks). */
+static const feature_row_t k_shipped_paged_bias[] = {
+    {"bf16", 128, 128, "causal", "f32", "du", "paged", 16, 32, -1},
+    {"fp16", 64, 64, "causal", "q", "u", "paged", 64, 32, -1},
+    {"bf16", 256, 256, "causal", "q", "du", "paged", 32, 32, -1},
+    {"fp16", 256, 256, "causal", "f32", "u", "paged", 64, 32, -1},
+};
+
+static const feature_row_t k_shipped_paged_bias_gfx11
+    = {"bf16", 96, 96, "causal", "f32", "u", "paged", 64, 32, -1};
+
 static rocke_wmma_fmha_fwd_v2_spec_t feature_spec(const feature_row_t* r)
 {
     rocke_wmma_fmha_fwd_v2_spec_t s = base_spec(r->dtype, r->hd, r->hdv, r->mask, r->bias);
@@ -250,6 +261,12 @@ static void build_table(void)
         for(i = 0; i < (int)(sizeof(k_shipped_paged) / sizeof(k_shipped_paged[0])); ++i)
             push(archs[a], feature_spec(&k_shipped_paged[i]));
     s = feature_spec(&k_shipped_paged_gfx11);
+    s.block_m = 64;
+    push("gfx11-generic", s);
+    for(a = 0; a < 2; ++a)
+        for(i = 0; i < (int)(sizeof(k_shipped_paged_bias) / sizeof(k_shipped_paged_bias[0])); ++i)
+            push(archs[a], feature_spec(&k_shipped_paged_bias[i]));
+    s = feature_spec(&k_shipped_paged_bias_gfx11);
     s.block_m = 64;
     push("gfx11-generic", s);
 }
