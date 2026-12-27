@@ -590,9 +590,10 @@ class TestShippedGeneratedRankers:
         if not kdps:
             pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {bundle}")
         if tool_name in _PENDING_RETRAIN:
-            request.applymarker(
-                pytest.mark.xfail(strict=True, reason=_PENDING_RETRAIN[tool_name])
-            )
+            # allow_skip: hipdnn_strict_skips fails an xfail like any other skip.
+            reason = _PENDING_RETRAIN[tool_name]
+            request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+            request.applymarker(pytest.mark.allow_skip(reason=reason))
         # The engine's packs are shards of one catalog: the ranker ranks all of them.
         shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
         for arch, trained in tool.TRAINED_CATALOG_SHA256.items():

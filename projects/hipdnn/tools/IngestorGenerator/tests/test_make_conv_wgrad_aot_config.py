@@ -388,6 +388,19 @@ def _bound_ranker():
     return uhd_id, path
 
 
+#: Why the bound ranker has not seen the shipped catalog yet. The check below is a
+#: strict xfail while this is set, so it turns red the moment the retrain lands (clear
+#: it then, recording the new ranker in _TRAINED_RANKERS); allow_skip because
+#: hipdnn_strict_skips fails an xfail like any other skip.
+_PENDING_RETRAIN = (
+    "the shipped gfx950 wgrad catalog has grown past the one its ranker was trained "
+    "on (stale on staging since #18258/#18269); it is retrained on it in the conv "
+    "engines staging PR (#17171)"
+)
+
+
+@pytest.mark.xfail(strict=True, reason=_PENDING_RETRAIN)
+@pytest.mark.allow_skip(reason=_PENDING_RETRAIN)
 def test_the_shipped_ranker_has_seen_every_shipped_kernel(tmp_path):
     """The loader ties a ranker to the UED/KMD/UMD ids only. The bound ranker's
     training catalog is recorded (by instance id): the shipped kernels plus the

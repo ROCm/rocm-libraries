@@ -98,7 +98,7 @@ _NATIVE_NCHW_PACKS = {
     "gfx950": (
         [
             f"{kind}{dtype}"
-            for kind in ("", "kcyx_", "kcyx_split_c_")
+            for kind in ("", "kcyx_", "kcyx_split_c_", "dpw_", "split_c_", "tg_")
             for dtype in ("bf16", "fp16")
         ],
         True,
@@ -318,6 +318,8 @@ def test_the_shipped_bundle_is_its_catalog_with_instance_derived_ids(
 _GFX950_DGRAD_ARTIFACT_PACKS = [
     f"gfx950_conv_dgrad_aot_{name}.kdp.json"
     for name in (
+        "c0_bf16",
+        "c0_fp16",
         "fx_bf16",
         "fx_fp16",
         "ig_bf16",
@@ -333,10 +335,12 @@ _GFX950_DGRAD_ARTIFACT_PACKS = [
         "nchw_flex_rtc_fp16",
         "nchw_flex_split_c_bf16",
         "nchw_flex_split_c_fp16",
+        "pn_fp16",
     )
 ]
 #: gfx950's extra bundle files: the fused NCHW tail and the dispatches of the
-#: multi-launch hand-made kernels in git, their packs in artifacts/.
+#: multi-launch hand-made kernels and of the native NCHW ``dpw:`` recipe in git, their
+#: packs in artifacts/.
 _GFX950_DGRAD_EXTRA_FILES = [
     "ConvNchwTail.cpp",
     "ConvNchwTailContract.hpp",
@@ -344,6 +348,7 @@ _GFX950_DGRAD_EXTRA_FILES = [
     "gfx950_conv_dgrad_aot_label_rr.udd.json",
     "gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
     "gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json",
+    "gfx950_conv_dgrad_aot_nchw_dpw.udd.json",
 ] + _GFX950_DGRAD_ARTIFACT_PACKS
 #: The dispatch (``<slug>_<name>.udd.json``) a gfx950 dgrad hand-made pack of each kind
 #: launches through; every other kind launches through the bundle's own UDD.
@@ -441,15 +446,19 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
                 kdp_document["dispatch"] == json.loads((folder / udd).read_text())["id"]
             ), kdp.name
             continue
-        # A native split-C pack launches through the split-C dispatch.
-        split_c = kdp.name.startswith(f"{slug(arch)}_nchw_native_") and (
-            "_split_c_" in kdp.name
-        )
-        dispatch = (
-            json.loads((folder / f"{slug(arch)}_nchw_split_c.udd.json").read_text())
-            if split_c
-            else document(arch, "udd")
-        )
+        # A native split-C pack launches through the split-C dispatch, a native
+        # ``dpw:`` recipe pack through its own.
+        native = kdp.name.startswith(f"{slug(arch)}_nchw_native_")
+        if native and "_split_c_" in kdp.name:
+            dispatch = json.loads(
+                (folder / f"{slug(arch)}_nchw_split_c.udd.json").read_text()
+            )
+        elif native and "_dpw_" in kdp.name:
+            dispatch = json.loads(
+                (folder / f"{slug(arch)}_nchw_dpw.udd.json").read_text()
+            )
+        else:
+            dispatch = document(arch, "udd")
         assert kdp_document["dispatch"] == dispatch["id"]
 
 

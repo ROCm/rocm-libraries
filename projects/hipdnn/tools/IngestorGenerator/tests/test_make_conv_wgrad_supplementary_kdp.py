@@ -58,8 +58,9 @@ def _rocke():
             os.environ["ROCKE_LLVM_FLAVOR"] = flavor
 
 
-#: The bundle's DVC output (``artifacts.dvc``, nfiles: 12): the catalog packs
-#: (direct and implicit per dtype) plus every supplementary pack.
+#: The bundle's DVC output (``artifacts.dvc``, nfiles: 24): the catalog packs
+#: (direct and implicit per dtype), every supplementary pack, and the native NCHW
+#: packs of make_conv_nchw_native_kdp.py (single and one per recipe).
 _EXPECTED_PACKS = frozenset(
     f"{_BUNDLE.name}_{part}.kdp.json"
     for dt in _DTYPES
@@ -70,6 +71,11 @@ _EXPECTED_PACKS = frozenset(
         f"ig_{dt}",
         f"fx_{dt}",
         f"c2b_{dt}",
+        f"nchw_native_{dt}",
+        *(
+            f"nchw_native_{recipe}_{dt}"
+            for recipe in ("fold", "ts", "stemts", "pwts", "pwfts")
+        ),
     )
 )
 
