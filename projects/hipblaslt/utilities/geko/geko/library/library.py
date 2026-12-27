@@ -58,6 +58,28 @@ SUPPORTED_INITIALIZATIONS = ("trig_float", "rand_int", "hpl")
 
 logger = logging.getLogger("GEKO")
 
+def _reorder_dict_solution(state: dict) -> dict:
+    """Match LibraryIO.reorderSolutionDictForDictMerge without importing TensileLite.
+
+    Return a new mapping with naming keys first and other keys alphabetical,
+    including InternalSupportParams. Preserve every field and value.
+
+    Args:
+        state: One dict-format solution entry.
+
+    Returns:
+        New mapping with reordered keys (does not mutate *state*).
+
+    Raises:
+        None.
+    """
+    out = dict(sorted(state.items()))
+    if isinstance(out.get("InternalSupportParams"), dict):
+        out["InternalSupportParams"] = dict(sorted(out["InternalSupportParams"].items()))
+    lead = ("SolutionIndex", "SolutionUID", "KernelNameMin", "SolutionNameMin")
+    names = {key: out.pop(key) for key in lead if key in out}
+    return {**names, **out}
+
 
 try:
     DEFAULT_YAML_DUMPER = yaml.CSafeDumper
@@ -341,6 +363,9 @@ class Library:
 
         # This assumes no epilogues were added before, otherwise this may create inconsistencies
 
+        epilogue_keys = ("Activation", "ActivationType", "UseBias", "BiasDataTypeList", "UseScaleAlphaVec", "UseScaleAB")
+        before = {key: copy.deepcopy(self.problem.get(key)) for key in epilogue_keys}
+
         self.problem["Activation"] = True
         self.problem["ActivationType"] = "hipblaslt_all"
 
@@ -390,12 +415,23 @@ class Library:
             s = left + "_UserArgs" + right
             return s.replace("_UserArgs", suffix)
 
+        # If the epilogues changed the ProblemType a generated stamp's name is stale; blank it
+        # (TensileLite requires the key) and let TensileCreateLibrary re-create the stamp.
+        problem_changed = any(self.problem.get(key) != before[key] for key in epilogue_keys)
 
         for sol in self.solutions:
             sol["ActivationFuncCall"] = False
             for key in ["BaseName", "KernelNameMin", "SolutionNameMin"]:
-                if key in sol and epilogue_suffix not in sol[key]:
-                    sol[key] = update_epilogue_string(sol[key], epilogue_suffix)
+                if key in sol:
+                    if epilogue_suffix not in sol[key]:
+                        sol[key] = update_epilogue_string(sol[key], epilogue_suffix)
+                    sol[key] = sol[key].replace("_AFC1_", "_AFC0_")
+            ck = sol.get("CustomKernel")
+            if isinstance(ck, dict) and ck.get("generated", False) and ck.get("name"):
+                if problem_changed:
+                    ck["name"] = ""
+                else:
+                    ck["name"] = ck["name"].replace("_AFC1_", "_AFC0_")
 
         if epilogue_suffix not in self.name:
             self.name = update_epilogue_string(self.name, epilogue_suffix)
@@ -409,7 +445,7 @@ class Library:
         cold_iters: int = 100,
         rotating: int = 512,
         beta: bool = False,
-        flush: bool = True,
+        flush: bool = False,
         print_kernel_info: bool = True,
         initialization: str = "trig_float",
         adaptive: bool = True,
@@ -432,7 +468,7 @@ class Library:
             beta (bool, optional): Whether to use non-zero beta values.
                 Defaults to False.
             flush (bool, optional): Whether to flush GPU caches.
-                Defaults to True.
+                Defaults to False.
             print_kernel_info (bool, optional): Whether to print solution information.
                 Defaults to True.
             initialization (str, optional): Initialization method (trig_float, rand_int, hpl).
@@ -693,7 +729,7 @@ class Library:
             self.sizes = new_sizes
 
     def dump(self, output_dir, name: str | None = None) -> None:
-        """Write the library data to a YAML file.
+        """Write library data, ordering dict-format keys without changing this library.
 
         Args:
             output_dir (str | Path): Directory to store the YAML file.
@@ -702,9 +738,15 @@ class Library:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         name = name or self.name
-        
+        data = self.data
+        if self.format == "dict":
+            data = {
+                **self.data,
+                "Solutions": [_reorder_dict_solution(solution) for solution in self.solutions],
+            }
+
         with open(output_dir / name, "w") as f:
-            yaml.dump(self.data, f, default_flow_style=None, Dumper=DEFAULT_YAML_DUMPER, sort_keys=False)
+            yaml.dump(data, f, default_flow_style=None, Dumper=DEFAULT_YAML_DUMPER, sort_keys=False)
 
 
 class LibraryCollection:

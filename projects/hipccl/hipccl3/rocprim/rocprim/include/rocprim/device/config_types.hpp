@@ -171,6 +171,7 @@ enum class target_arch : unsigned int
     gfx906  = 906,
     gfx908  = 908,
     gfx90a  = 910,
+    gfx90c  = 912,
     gfx942  = 942,
     gfx950  = 950,
     gfx1010 = 1010,
@@ -197,6 +198,7 @@ enum class target_arch : unsigned int
     gfx1201 = 1201,
     gfx1250 = 1250,
     gfx1250_strict = 1250,
+    gfx1251 = 1251,
     unknown = std::numeric_limits<unsigned int>::max(),
 };
 #endif // DOXYGEN_SHOULD_SKIP_THIS
@@ -249,7 +251,8 @@ constexpr gen gen_from_target_arch(target_arch i)
     {
         case target_arch::gfx803: return gen::gcn3;
         case target_arch::gfx900:
-        case target_arch::gfx906: return gen::gcn5;
+        case target_arch::gfx906: 
+        case target_arch::gfx90c: return gen::gcn5;
         case target_arch::gfx908: return gen::cdna1;
         case target_arch::gfx90a: return gen::cdna2;
         case target_arch::gfx942: return gen::cdna3;
@@ -276,7 +279,8 @@ constexpr gen gen_from_target_arch(target_arch i)
         case target_arch::gfx1171: return gen::rdna3;
         case target_arch::gfx1200:
         case target_arch::gfx1201: return gen::rdna4;
-        case target_arch::gfx1250: return gen::cdna5; // this also covers gfx1250-strict as it also maps to gfx1250
+        case target_arch::gfx1250:
+        case target_arch::gfx1251: return gen::cdna5; // gfx1250-strict maps to gfx1250
         case target_arch::unknown:
         case target_arch::invalid: return gen::unknown;
     }
@@ -339,6 +343,7 @@ constexpr target_arch get_target_arch_from_name(const char* const arch_name, con
     ROCPRIM_RETURN_IF_ARCH(gfx906);
     ROCPRIM_RETURN_IF_ARCH(gfx908);
     ROCPRIM_RETURN_IF_ARCH(gfx90a);
+    ROCPRIM_RETURN_IF_ARCH(gfx90c);
     ROCPRIM_RETURN_IF_ARCH(gfx942);
     ROCPRIM_RETURN_IF_ARCH(gfx950);
     ROCPRIM_RETURN_IF_ARCH(gfx1010);
@@ -365,6 +370,7 @@ constexpr target_arch get_target_arch_from_name(const char* const arch_name, con
     ROCPRIM_RETURN_IF_ARCH(gfx1201);
     ROCPRIM_RETURN_IF_ARCH(gfx1250);
     ROCPRIM_RETURN_IF_ARCH(gfx1250_strict);
+    ROCPRIM_RETURN_IF_ARCH(gfx1251);
 
     return target_arch::unknown;
 }

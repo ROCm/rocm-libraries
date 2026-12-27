@@ -31,6 +31,7 @@
 
 #include "stinkytofu/analysis/asm/AsmVerifierPass.hpp"
 #include "stinkytofu/analysis/asm/HazardGapAnalysisPass.hpp"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/DumpMemTokenIRStructurePass.hpp"
 #include "stinkytofu/ir/DumpStinkyModulePass.hpp"
@@ -51,6 +52,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LongBranchLoweringPass.hpp"
@@ -77,6 +79,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
 #include "stinkytofu/transforms/asm/TieExecMaskedWritesPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationConfig.hpp"
@@ -104,6 +107,7 @@ const std::vector<PassInfo> availablePasses = {
      [](const std::vector<std::string>& args) {
          return createHazardGapAnalysisPass(hasPassArg(args, "verbose"));
      }},
+    {"HazardVerifierPass", [](const auto&) { return createHazardVerifierPass(); }},
     {"StinkyMergeBarrierPass", [](const auto&) { return createStinkyMergeBarrierPass(); }},
     {"SetMatrixReusePass", [](const auto&) { return createSetMatrixReusePass(); }},
     {"TieExecMaskedWritesPass", [](const auto&) { return createTieExecMaskedWritesPass(); }},
@@ -213,8 +217,15 @@ const std::vector<PassInfo> availablePasses = {
     //                       a ceiling, before the free blocks; hold keeps the
     //                       register the producer chose; auto (default) tries
     //                       allocate and falls back to hold
-    //   quadrant=any|prefer — prefer searches the VGPR bank the producer used
-    //                       for each block before the rest of the file
+    //   matrix=pin|accumulators|shape|auto — how matrix operands are placed.
+    //                       pin (default) keeps the producer's registers; shape
+    //                       keeps its grouping and lets the tuples move;
+    //                       accumulators pins the accumulators and moves A and B
+    //                       by shape; auto tries shape and falls back to pin
+    //   quadrant=any|prefer|plan — prefer searches the VGPR bank the producer
+    //                       used for each block before the rest of the file;
+    //                       plan chooses that bank for each block used in a
+    //                       loop, to cut predicted s_set_vgpr_msb
     //   report            — emit the shadow comparison (peak, highest, regionPeak)
     //   emitRegisterMap   — after apply, insert a producer→allocated TEXTBLOCK
     //   emitSymbolBreadcrumbs — after apply, append "// s18 was sgprTmp" comments
@@ -300,6 +311,7 @@ const std::vector<PassInfo> availablePasses = {
     {"InsertVgprMsbPass", [](const auto&) { return createInsertVgprMsbPass(); }},
     {"InsertInitialUnclausedVmemPass",
      [](const auto&) { return createInsertInitialUnclausedVmemPass(); }},
+    {"InsertTensorOpVNopPass", [](const auto&) { return createInsertTensorOpVNopPass(); }},
     {"PrefetchBridgeSubstitutionPass",
      [](const auto&) { return createPrefetchBridgeSubstitutionPass(); }},
     {"LongBranchLoweringPass", [](const auto&) { return createLongBranchLoweringPass(); }},
@@ -314,6 +326,8 @@ const std::vector<PassInfo> availablePasses = {
               hasPassArg(args, "xdlCountFromNextWmma"), hasPassArg(args, "ignoreWaitHide")});
      }},
     {"InsertCoexecHazardPass", [](const auto&) { return createInsertCoexecHazardPass(); }},
+    {"WmmaInPlaceAccumulationCheckPass",
+     [](const auto&) { return createWmmaInPlaceAccumulationCheckPass(); }},
     {"RegionClonePass",
      [](const auto&) {
          return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});

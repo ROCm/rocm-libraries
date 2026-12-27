@@ -109,6 +109,16 @@ target_compile_definitions(hip_kernel_provider_impl PRIVATE
 message(STATUS "hip-kernel-provider: asm_sdpa selector revision ${_asm_sdpa_revision}")
 
 # ============================================================================
+# License notice
+# ============================================================================
+# The packed code objects are AITER's, whose MIT license asks that its notice go with
+# them in object form.
+install(
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/asm/asm_kernels/THIRD_PARTY_LICENSES.md"
+    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/hip-kernel-provider/asm_sdpa"
+)
+
+# ============================================================================
 # Kpack Packing (build-time .co → .kpack)
 # ============================================================================
 #

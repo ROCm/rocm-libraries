@@ -282,8 +282,8 @@ struct MIOPEN_EXPORT Handle : miopenHandle
 private:
     std::string DbBasenameFor(const std::string& db_id) const
     {
-        if(db_id == "gfx1100" || db_id == "gfx1101" || db_id == "gfx1102" || db_id == "gfx1151" ||
-           db_id == "gfx1200" || db_id == "gfx1201")
+        if(db_id == "gfx1100" || db_id == "gfx1101" || db_id == "gfx1102" || db_id == "gfx1150" ||
+           db_id == "gfx1151" || db_id == "gfx1200" || db_id == "gfx1201")
         {
             std::ostringstream ss;
             ss << db_id << std::hex << GetMaxHardwareComputeUnits();

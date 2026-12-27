@@ -73,9 +73,9 @@ binding decides everything below:
   separately.
 - **Operation**: the corpus_gen operation (`projects/hipdnn/tools/corpus_gen/operations/`)
   whose graph the engine serves -- not its name. For a descriptor engine, the one its UED's
-  graph matcher accepts (the native symbol in `graph_match.native`, plus any `scope: graph`
-  UMD); for an opaque engine, those of the plan builders it registers. When unsure, a census
-  run names them ([corpus-facets.md](corpus-facets.md)).
+  graph matcher accepts (its `graph_match`, either a `native` symbol or a `nodes` pattern,
+  plus any `scope: graph` UMD); for an opaque engine, those of the plan builders it
+  registers. When unsure, a census run names them ([corpus-facets.md](corpus-facets.md)).
 - **Closed shape set**: listed `coverage: pack` in
   `projects/hipdnn/tools/corpus_gen/operations/engines.json`.
 
@@ -97,10 +97,27 @@ binding decides everything below:
    <build>/bin/hipdnn_corpus_gen \
      --operation <op> --engine-name <engine> --plugin-dir <abs plugin dir> \
      --output <store>/corpora/<engine>/<device>/<set>/<op> --count <tier count> \
+     [--per-combination 150] [--max-bytes 4294967296] \
      --seed <unused seed> --bench-path <build>/bin/hipdnn_bench \
      [--exclude-corpus <each active set>/<op>/manifest.json ...] [--keep q.<p>=<v> ...] \
-     [--kdp-root <pack or dir>]
+     [--kdp-root <pack or dir>] [--threads <n>]
    ```
+   Run the operations' commands at the same time, one process each: every input above is per
+   operation, so each set is the same as when they run one after another, and the step takes
+   as long as its slowest operation rather than their sum. corpus_gen only asks the engine
+   whether it serves each graph and launches no kernel, so the processes can share the GPU.
+   `--threads <n>` searches on n threads, each with its own hipDNN handle, and makes the same
+   set for any n; give the operations running at once about the host's cores between them.
+   With an engine the gain grows slowly past 8 threads (a FlyDSL `sdpa_fwd` set on gfx1100:
+   3.9 times faster at 8, 4.7 at 16). A search past a minute prints a progress line to stderr
+   once a minute.
+   Pass `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd`: their default first pass is too
+   small to hold every form evenly at `--count 2000` (the backward's `scale_tensor` and `alibi`,
+   declared with one scale and one mask, held 147 and 148 against an even share of about 182 at
+   seed 1; [corpus-facets.md](corpus-facets.md), §2). Pass
+   `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
+   tokens (long-context decode, video DiT attention) and the 32-head head_dim 256 ones are past
+   the default 256 MiB, so a default set holds none of them (video) or few.
    Exclude every active set of this engine and device; take a seed none of them used. A
    descriptor engine's packs are a source (`--kdp-root` with the engine's installed
    directory); a closed shape set requires them and is not searched. Exit 0 is a set (a
@@ -110,7 +127,8 @@ binding decides everything below:
    `--count`; `K of T declared regime combinations not tried (maxSkeleton bound)` means the
    first pass tried `--max-skeleton` (default 512) of the operation's declared combinations,
    which is expected; so are `no declared archetype was admitted for ...; that combination is
-   exploration only` lines ([triage.md](triage.md), "Harmless noise"). Move a set that did
+   exploration only` lines and an `archetype <name> was never admitted` warning whose reason is
+   `--max-bytes` ([triage.md](triage.md), "Harmless noise"). Move a set that did
    not exit 0 to `archive/` ([data.md](data.md)). On exit 2, rerun one operation with
    `HIPDNN_LOG_LEVEL=info --count 1` into a scratch directory, its log to a file, and look for
    the engine's own lines: its plan builders log why they decline a graph (e.g. `isApplicable`
@@ -129,6 +147,15 @@ binding decides everything below:
    ```
    `<stage dir>` is any new directory (scratch will do); the collection moves into the store
    below.
+   Collection measures 100 graphs per `hipdnn_bench` process by default (`--bench-batch`),
+   for an L1 measurement and an L2 sweep alike, so the engine's setup is paid once per
+   batch rather than per graph (MIOpen loading its CK grouped-convolution library costs
+   seconds to minutes per process on gfx1151). Leave it on: a graph the batch fails, the
+   graph it crashed or stalled on, or a sweep that timed no candidate, is measured again
+   alone, and the graphs after a crash go to a fresh batch, so a failure stays pinned to its
+   graph (`uhd_gen` README, `--bench-batch`). Only
+   `--bench-batch 1` runs one process per graph. Point `--plugin-dir` at the engine's
+   plugin library rather than the directory, so the bench loads no other provider.
    `--descriptor-tree` is the ONE tree the engine loads while it is measured
    (`HIPDNN_DESCRIPTOR_DIR`), so it is the tree the build installs for it: a descriptor
    engine's per-arch root; for an opaque engine, the directory its provider's
@@ -231,8 +258,8 @@ was scored (`eval_benchmarks`, `holdout` or `recall`).
 | Symptom | Fix |
 |---|---|
 | engine not listed by `hipdnn_list_engines` | relative `--plugin-dir`, the descriptors were not staged, or the engine is not built for this arch ([triage.md](triage.md)) |
-| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), or the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)) |
-| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/`: use a build of this checkout ([data.md](data.md)) |
+| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)), or it serves an op type no `corpus_gen/operations/` file declares (declare it first: `projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
+| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/` (use a build of this checkout, [data.md](data.md)), or, when the checkout has no file for that operation either, nothing declares it yet (`projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
 | a tool fails to start, `lib...so: cannot open shared object file` | the build was configured at another path: use a build configured at this checkout's path ([data.md](data.md)) |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |
 | `--output-dir must not exist` | each run writes a new directory |

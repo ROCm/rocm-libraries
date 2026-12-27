@@ -200,7 +200,7 @@ TEST_F(TestAsmSdpaEngine, GetDetailsReportsGraphCaptureSupport)
 {
     // getDetails asks the builders whether they serve the graph, so it needs a real
     // graph; the behavior note does not depend on which builder serves it.
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_THAT(
@@ -212,7 +212,7 @@ TEST_F(TestAsmSdpaEngine, GetDetailsLeavesNumericalNotesAbsent)
 {
     // numericalNotes does not depend on which graph is passed in (or on whether any
     // builder claims it), so a device-free batchnorm graph is enough here too.
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_EQ(details(graph).numericalNotes(), std::nullopt);
@@ -221,7 +221,7 @@ TEST_F(TestAsmSdpaEngine, GetDetailsLeavesNumericalNotesAbsent)
 TEST_F(TestAsmSdpaEngine, IsApplicableReturnsFalseForNonSdpaGraph)
 {
     // Create a batchnorm inference graph - this does not use SDPA attributes
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -239,7 +239,7 @@ TEST_F(TestAsmSdpaEngine, IsApplicableReturnsTrueForSdpaGraph)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaFwdGraph();
+    const auto builder = createSdpaFwdGraph();
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_TRUE(_engine.isApplicable(_handle, graphWrapper));
@@ -257,7 +257,7 @@ TEST_F(TestAsmSdpaEngine, IsApplicableReturnsTrueForRaggedSdpaGraph)
 
     const std::vector<int64_t> dims{4, 8, 256, 128};
     const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims, {3, 1, 2, 0});
-    auto builder
+    const auto builder
         = sdpa::withRaggedTensors(hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(
                                       dims,
                                       strides,
@@ -281,7 +281,7 @@ TEST_F(TestAsmSdpaEngine, IsApplicableReturnsTrueForRaggedSdpaGraph)
 /// than throwing, whether or not a descriptor tree exists.
 TEST_F(TestAsmSdpaEngine, ReportsNoEstimateWhenNoDeclaredModelIsDeployed)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper config(nullptr, 0);
@@ -350,10 +350,10 @@ TEST(TestAsmSdpaEngineDeclaration, ShippedL1ModelsRecordTheRevisionThisBuildComp
 /// must carry the requested metric.
 TEST_F(TestAsmSdpaEngine, ConfigurationDeclineCarriesTheRequestedMetric)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const GraphWrapper graph(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    auto configBuilder = engineConfigNaming("time");
+    const auto configBuilder = engineConfigNaming("time");
     const EngineConfigWrapper timeConfig(configBuilder.GetBufferPointer(), configBuilder.GetSize());
     const auto inTime = _engine.getPrediction(
         _handle, graph, timeConfig, HIPDNN_ENGINE_PREDICTION_CONFIGURATION, true);
@@ -375,9 +375,9 @@ TEST_F(TestAsmSdpaEngine, NoModelForTheRequestedMetricIsUnavailableNotSubstitute
 {
     SKIP_IF_NO_DEVICES();
 
-    auto graphBuilder = createSdpaFwdGraph();
+    const auto graphBuilder = createSdpaFwdGraph();
     const GraphWrapper graph(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    auto configBuilder = engineConfigNaming("time");
+    const auto configBuilder = engineConfigNaming("time");
     const EngineConfigWrapper config(configBuilder.GetBufferPointer(), configBuilder.GetSize());
 
     const auto prediction
@@ -390,9 +390,9 @@ TEST_F(TestAsmSdpaEngine, NoModelForTheRequestedMetricIsUnavailableNotSubstitute
 /// returning UNAVAILABLE.
 TEST_F(TestAsmSdpaEngine, UnregisteredMetricIsABadRequest)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const GraphWrapper graph(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    auto configBuilder = engineConfigNaming("bandwidth");
+    const auto configBuilder = engineConfigNaming("bandwidth");
     const EngineConfigWrapper config(configBuilder.GetBufferPointer(), configBuilder.GetSize());
 
     EXPECT_THROW(static_cast<void>(_engine.getPrediction(
@@ -496,17 +496,23 @@ TEST_F(TestAsmSdpaEngine, GetPredictionDeclinesAGraphNoBuilderServes)
 #ifdef HIPKERNELPROVIDER_ASM_SDPA_DESCRIPTOR_RELDIR
 /// A device as the shipped models' training rows recorded it: an MI300X for gfx942, an
 /// MI355X for gfx950, in the properties UHD device features read.
-hipDeviceProp_t trainingDevice(const std::string& arch)
+hipdnn_plugin_sdk::PredictionDevice trainingDevice(const std::string& arch)
 {
-    hipDeviceProp_t device{};
-    std::snprintf(device.gcnArchName, sizeof(device.gcnArchName), "%s", arch.c_str());
-    device.warpSize = 64;
-    device.memoryBusWidth = 8192;
+    hipdnn_plugin_sdk::PredictionDevice device{};
+    std::snprintf(
+        device.properties.gcnArchName, sizeof(device.properties.gcnArchName), "%s", arch.c_str());
+    device.properties.warpSize = 64;
+    device.properties.memoryBusWidth = 8192;
     const bool mi300x = arch == "gfx942";
-    device.multiProcessorCount = mi300x ? 304 : 256;
-    device.memoryClockRate = mi300x ? 1300000 : 2000000;
-    device.sharedMemPerBlock = mi300x ? 65536 : 163840;
-    device.totalGlobalMem = mi300x ? 206141652992 : 309220868096;
+    device.properties.multiProcessorCount = mi300x ? 304 : 256;
+    device.properties.memoryClockRate = mi300x ? 1300000 : 2000000;
+    device.properties.sharedMemPerBlock = mi300x ? 65536 : 163840;
+    device.properties.totalGlobalMem = mi300x ? 206141652992 : 309220868096;
+    device.properties.clockRate = mi300x ? 2100000 : 2200000;
+    device.properties.l2CacheSize = 4194304;
+    device.properties.regsPerBlock = 65536;
+    device.xcdCount = 8;
+    device.physicalMultiProcessorCount = device.properties.multiProcessorCount;
     return device;
 }
 
@@ -635,13 +641,13 @@ TEST_F(TestAsmSdpaEngine, EachDeclaredModelEstimatesOnItsArchitecture)
         {
             SCOPED_TRACE(name);
             const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-            const auto estimate
-                = engine.getPredictionOn(_handle,
-                                         graph,
-                                         config,
-                                         HIPDNN_ENGINE_PREDICTION_ENGINE,
-                                         true,
-                                         [&device]() -> const hipDeviceProp_t& { return device; });
+            const auto estimate = engine.getPredictionOn(
+                _handle,
+                graph,
+                config,
+                HIPDNN_ENGINE_PREDICTION_ENGINE,
+                true,
+                [&device]() -> const hipdnn_plugin_sdk::PredictionDevice& { return device; });
             ASSERT_EQ(estimate.status, PredictionStatus::AVAILABLE) << estimate.reason;
             EXPECT_EQ(estimate.metric, "tflops");
 
@@ -761,7 +767,7 @@ TEST_F(TestAsmSdpaEngine, GetDetailsAdvertisesAccumulatorKnobForBwdGraph)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaBwdGraph();
+    const auto builder = createSdpaBwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const auto engineDetails = details(graph);
 
@@ -777,7 +783,7 @@ TEST_F(TestAsmSdpaEngine, GetDetailsAdvertisesNoKnobsForFwdGraph)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaFwdGraph();
+    const auto builder = createSdpaFwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     ASSERT_TRUE(_engine.isApplicable(_handle, graph));
 
@@ -792,7 +798,7 @@ TEST_F(TestAsmSdpaEngine, MaxWorkspaceSizeFollowsAccumulatorKnob)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaBwdGraph();
+    const auto builder = createSdpaBwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const auto noKnobs = createEngineConfigWithoutKnobs();
     const auto a32 = createAccumulatorKnobConfig("a32");
@@ -820,7 +826,7 @@ TEST_F(TestAsmSdpaEngine, InvalidAccumulatorKnobIsRejected)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaBwdGraph();
+    const auto builder = createSdpaBwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     for(const auto& configBuilder :
@@ -838,7 +844,7 @@ TEST_F(TestAsmSdpaEngine, InvalidAccumulatorKnobIsRejected)
 TEST_F(TestAsmSdpaEngine, InitializeExecutionContextThrowsInternalErrorIfNoBuilderApplies)
 {
     // A graph no builder accepts must not yield a context that has no plan.
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     Context context;
@@ -857,7 +863,7 @@ TEST_F(TestAsmSdpaEngine, InitializeExecutionContextThrowsInternalErrorIfNoBuild
 
 TEST_F(TestAsmSdpaEngine, GetMaxWorkspaceSizeThrowsInternalErrorIfNoBuilderApplies)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     const hipdnn_test_sdk::utilities::MockEngineConfig engineConfig;

@@ -11,6 +11,50 @@ namespace miopen_plugin
 
 namespace
 {
+void validateNbDims(size_t nbDims, int64_t uid)
+{
+    if(nbDims > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Number of tensor dimensions (" + std::to_string(nbDims)
+                + ") exceeds int range for tensor UID: " + std::to_string(uid));
+    }
+}
+
+struct ScopedMiopenTensorDescriptor
+{
+    miopenTensorDescriptor_t desc{nullptr};
+
+    ScopedMiopenTensorDescriptor()
+    {
+        THROW_ON_MIOPEN_FAILURE(miopenCreateTensorDescriptor(&desc));
+    }
+
+    ScopedMiopenTensorDescriptor(const ScopedMiopenTensorDescriptor&) = delete;
+    ScopedMiopenTensorDescriptor& operator=(const ScopedMiopenTensorDescriptor&) = delete;
+
+    ~ScopedMiopenTensorDescriptor()
+    {
+        if(desc != nullptr)
+        {
+            miopenDestroyTensorDescriptor(desc);
+        }
+    }
+
+    miopenTensorDescriptor_t get() const noexcept
+    {
+        return desc;
+    }
+
+    miopenTensorDescriptor_t release() noexcept
+    {
+        auto released = desc;
+        desc = nullptr;
+        return released;
+    }
+};
+
 template <typename Container>
 miopenTensorDescriptor_t
     createTensorDescriptor(int64_t uid,
@@ -29,13 +73,7 @@ miopenTensorDescriptor_t
     }
 
     // Validate number of dimensions fits in int (miopenSetTensorDescriptorV2 nbDims parameter is int)
-    if(inputDims.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            "Number of tensor dimensions (" + std::to_string(inputDims.size())
-                + ") exceeds int range for tensor UID: " + std::to_string(uid));
-    }
+    validateNbDims(inputDims.size(), uid);
 
     // Convert int64_t dims/strides to size_t for miopenSetTensorDescriptorV2
     std::vector<size_t> dims;
@@ -67,24 +105,14 @@ miopenTensorDescriptor_t
     }
 
     // Create and configure the descriptor
-    miopenTensorDescriptor_t descriptor;
-    THROW_ON_MIOPEN_FAILURE(miopenCreateTensorDescriptor(&descriptor));
-
-    try
-    {
-        THROW_ON_MIOPEN_FAILURE(
-            miopenSetTensorDescriptorV2(descriptor,
-                                        miopen_utils::tensorDataTypeToMiopenDataType(dataType),
-                                        static_cast<int>(dims.size()),
-                                        dims.data(),
-                                        strides.data()));
-        return descriptor;
-    }
-    catch(...)
-    {
-        miopenDestroyTensorDescriptor(descriptor);
-        throw;
-    }
+    ScopedMiopenTensorDescriptor descriptor;
+    THROW_ON_MIOPEN_FAILURE(
+        miopenSetTensorDescriptorV2(descriptor.get(),
+                                    miopen_utils::tensorDataTypeToMiopenDataType(dataType),
+                                    static_cast<int>(dims.size()),
+                                    dims.data(),
+                                    strides.data()));
+    return descriptor.release();
 }
 } // namespace
 
@@ -109,6 +137,50 @@ MiopenTensor::MiopenTensor(int64_t uid,
     : _uid(uid)
     , _descriptor(createTensorDescriptor(uid, dataType, inputDims, inputStrides))
 {
+}
+
+MiopenTensor::MiopenTensor(int64_t uid, miopenTensorDescriptor_t descriptor)
+    : _uid(uid)
+    , _descriptor(descriptor)
+{
+}
+
+MiopenTensor MiopenTensor::createWithLayout(int64_t uid,
+                                            hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                                            miopenTensorLayout_t layout,
+                                            const std::vector<int64_t>& inputDims)
+{
+    if(inputDims.empty())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Tensor dims must not be empty for tensor UID: " + std::to_string(uid));
+    }
+
+    validateNbDims(inputDims.size(), uid);
+
+    std::vector<int> dims;
+    dims.reserve(inputDims.size());
+    for(auto d : inputDims)
+    {
+        if(d <= 0 || d > std::numeric_limits<int>::max())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "Tensor dimension value " + std::to_string(d)
+                    + " is out of positive int range for tensor UID: " + std::to_string(uid));
+        }
+        dims.push_back(static_cast<int>(d));
+    }
+
+    ScopedMiopenTensorDescriptor descriptor;
+    THROW_ON_MIOPEN_FAILURE(miopenSetNdTensorDescriptorWithLayout(
+        descriptor.get(),
+        miopen_utils::tensorDataTypeToMiopenDataType(dataType),
+        layout,
+        dims.data(),
+        static_cast<int>(dims.size())));
+    return {uid, descriptor.release()};
 }
 
 MiopenTensor::MiopenTensor(MiopenTensor&& other) noexcept

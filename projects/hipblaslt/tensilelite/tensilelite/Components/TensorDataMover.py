@@ -4,9 +4,14 @@ from ..Common import INDEX_CHARS
 from .TDMFuse import tdmWaveComponents
 from typing import Mapping, Optional
 from rocisa.code import Module, Label
-from rocisa.instruction import SMovB32, SMovB64, SOrB32, SAndB32, SLShiftLeftB32, SLShiftLeftB64, \
+# Instructions are imported via the ir facade (see ../ir.py): a pure passthrough
+# to rocisa except for names in ir._MIGRATED, which become call-time dispatchers
+# so the TDM address/descriptor block can build logical-IR leaves inside a
+# logical_region() on gfx1250. Non-migrated names here stay the real rocisa class.
+from ..ir import SMovB32, SMovB64, SOrB32, SAndB32, SLShiftLeftB32, \
     SLShiftRightB32, SAddU32, SAddCU32, SMulI32, SBranch, SCBranchSCC1, SCSelectB32, TensorLoadToLds, \
     TensorStoreFromLds, VReadfirstlaneB32, SSubU32
+from ..ir import logical_region, maybe_logical_leaf
 from rocisa.container import sgpr, vgpr, RegisterContainer, ContinuousRegister, MemTokenData, TENSORModifiers
 from rocisa.functions import scalarMultiply64Bpe
 from math import log2, ceil, prod
@@ -59,21 +64,11 @@ class TensorDataMoverLoad(TensorDataMover):
         mod.add(SMovB32(sgpr(dstSgpr), sgpr("GSUSumIdx"), "gsuIterOffset = GSUSumIdx"))
         mod.add(SBranch(gsucLabelEnd.getLabelName()))
         mod.add(gsucLabel)
-        with writer.allocTmpSgpr(3, tag="TDM_gsuIterOffset") as tmpSgprRes:
+        with writer.allocTmpSgpr(3, alignment=2, tag="TDM_gsuIterOffset") as tmpSgprRes:
             numIterSgpr = tmpSgprRes.idx + 2
-            if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
-                # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
-                mod.add(SAddU32(dst=sgpr(numIterSgpr), src0=sgpr("SizesSum"), src1=kernel["DepthU"] - 1, \
-                    comment="TailFolding: SizesSum + DepthU - 1"))
-                mod.add(SLShiftRightB32(dst=sgpr(numIterSgpr), src=sgpr(numIterSgpr), \
-                    shiftHex=int(log2(kernel["DepthU"])), \
-                    comment="TailFolding: numIterL = ceil(SizesSum / DepthU(%u))"%kernel["DepthU"]))
-            else:
-                mod.add(SLShiftRightB32(dst=sgpr(numIterSgpr), src=sgpr("SizesSum"), \
-                    shiftHex=int(log2(kernel["DepthU"])), \
-                    comment="numIterL = SizesSum / DepthU(%u)"%kernel["DepthU"]))
-            mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, numIterSgpr, \
-                ContinuousRegister(idx=tmpSgprRes.idx, size=2)))
+            tmpPair = ContinuousRegister(idx=tmpSgprRes.idx, size=2)
+            mod.add(writer.calculateGsuNumIter(kernel, numIterSgpr, tmpPair))
+            mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, numIterSgpr, tmpPair))
             mod.add(SMovB32(sgpr(dstSgpr), sgpr(tmpSgprRes.idx), \
                 "gsuIterOffset = accumulatedNumOfLoopCounterL"))
         mod.add(gsucLabelEnd)
@@ -118,9 +113,10 @@ class TensorDataMoverLoad(TensorDataMover):
         numWaves: int = kernel["NumWaves"]
         wavelen: int = kernel["WavefrontSize"]
         mt: int = kernel["MacroTile0"] if tIdx == 0 else kernel["MacroTile1"]
-        # Metadata is never split (only the A/B data tensors are); Sparse implies
-        # this function may be called with the Metadata tp (tdmGlobalOffset).
-        tdmSplit: int = 2 if (kernel["TDMSplit"] and not ("MXS" in tc) and not tp["isM"]) else 1
+        # The wave offset shrinks only when the split cuts the wave's axis.
+        _geo = writer.tdmSplitGeometry(kernel, tp)
+        tdmSplit: int = _geo.factor
+        waveSplitDiv: int = _geo.rowCountDivisor
         du: int = kernel["DepthU"]
         if "MXS" in tc:
             subTc0 = tc[3]
@@ -167,7 +163,7 @@ class TensorDataMoverLoad(TensorDataMover):
                     mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), round(du * bpe // 2 // metaNumWaves), "woffset = wCompId * du * bpe / 2 (sparse) // metaNumWaves"))
                     mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), sgpr(sgprStrideName), f"woffset *= stride"))
             else:
-                mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr("WaveIdx"), round(mt // numWaves * bpe // tdmSplit), "woffset = wId * mt // numWaves * bpe // tdmSplit"))
+                mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr("WaveIdx"), round(mt // numWaves * bpe // waveSplitDiv), f"woffset = wId * mt // numWaves * bpe // {waveSplitDiv}"))
                 mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), tdmSeparateStride, f"woffset *= stride"))
             mod.add(SAddU32(sgpr(tmpSgprIdx), sgpr(tmpSgprIdx), sgpr(waveOffsetSgprIdx), "+= woffset"))
             mod.add(SAddCU32(sgpr(tmpSgprIdx+1), sgpr(tmpSgprIdx+1), 0, "+= woffset carry"))
@@ -216,6 +212,14 @@ class TensorDataMoverLoad(TensorDataMover):
         return mod
 
     def calculateStartAddrWaveSeparated(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, sgprAddr: int | str, dstGroup0: str = None, waveIdxSgpr: int | str = "WaveIdx") -> Module:
+        """The start address for one member of a descriptor set, over its own wave share.
+
+        `tdmWaveComponents` answers how many waves cooperate on this member and which right-shift
+        of WaveIdx numbers them: the default row's two-member set takes `waveIdx >> 1` over
+        `NumWaves // 2`, while a block row's uneven share can take WaveIdx itself or no shift at
+        all.  `A_MX` gives A two waves and each scale one, because A is ~32x the bytes of a scale
+        at MXBlock 32 and an equal split would leave half the waves nearly idle.
+        """
         mod = Module()
         tc: str = tp["tensorChar"]
         tIdx: int = tp["idx"]
@@ -234,7 +238,11 @@ class TensorDataMoverLoad(TensorDataMover):
         mt: int = kernel["MacroTile0"] if tc.endswith("A") else kernel["MacroTile1"]
         du: int = kernel["DepthU"]
         tile1Size: int = du if tlu else mt
-        tdmSplit: int = 2 if (kernel["TDMSplit"] and not ("MXS" in tc)) else 1
+        # See `calculateStartAddr`: the wave offset shrinks with the split only when the split
+        # cuts dim1, i.e. when the geometry put the divisor there.
+        _geo = writer.tdmSplitGeometry(kernel, tp)
+        tdmSplit: int = _geo.factor
+        waveSplitDiv: int = _geo.rowCountDivisor
         if tlu and ((kernel["ProblemType"]["Sparse"] == 1 and tp["isA"]) or (kernel["ProblemType"]["Sparse"] == 2 and tp["isB"])):
             tile1Size = tile1Size // 2
         if ("MXS" in tc):
@@ -253,7 +261,9 @@ class TensorDataMoverLoad(TensorDataMover):
         mod.addComment(f"TDM wave separated calc start addr of {tc}")
 
         with writer.allocTmpSgpr(3, tag="TensorDataMoverLoadWaveSeparated_tmpSgprRes") as tmpSgprRes:
+            # numComp = how many waves cooperate on THIS member; the slice index runs 0..numComp-1.
             numComp, compShift, compOffset = tdmWaveComponents(kernel, tc)
+            assert numComp >= 1, "numComp must be >= 1"
             tmpSgprIdx = tmpSgprRes.idx
             waveOffsetSgprIdx = tmpSgprRes.idx + 2
             mod.add(SMovB64(sgpr(tmpSgprIdx, 2), 0))
@@ -317,7 +327,7 @@ class TensorDataMoverLoad(TensorDataMover):
                     mod.add(SMulI32(sgpr(pk), sgpr(pk), round(swzMiN * rowsPerComp * bpe), f"stride0*rowsPerComp*bpe = MI_N*paddedK*{rowsPerComp}*{bpe}"))
                     mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), sgpr(pk), "woffset = wCompId * rowsPerComp * MI_N*paddedK*bpe"))
             else:
-                mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), round(tile1Size // numComp * bpe // tdmSplit), f"woffset = wCompId * mt // numComp({numComp}) * bpe({bpe}) // tdmSplit({tdmSplit})"))
+                mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), round(tile1Size // numComp * bpe // waveSplitDiv), f"woffset = wCompId * tile1({tile1Size}) // numComp({numComp}) * bpe({bpe}) // {waveSplitDiv}"))
                 mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), tdmSeparateStride, f"woffset *= tdmSeparateStride"))
             mod.add(SAddU32(sgpr(tmpSgprIdx), sgpr(tmpSgprIdx), sgpr(waveOffsetSgprIdx), "+= woffset"))
             mod.add(SAddCU32(sgpr(tmpSgprIdx+1), sgpr(tmpSgprIdx+1), 0, "+= woffset carry"))
@@ -395,6 +405,19 @@ class TensorDataMoverLoad(TensorDataMover):
 
         if self.mem_token is not None:
             tensorLoadToLds.setMemToken(MemTokenData(self.mem_token))
+
+        # logical-IR migration (Phase 3 Slice: global-read): the TDM
+        # tensor_load_to_lds IS the gfx1250 global-read instruction. Lower it to a
+        # LogicalLeaf (trial-gated) so global read joins local read/write on
+        # logical IR. The mem token set above is captured by the eager lowering.
+        # The in-path _splitTdmLoad pass routes it via sched_is_tensor_load_to_lds
+        # (the seam, leaf-aware), not getParams(), so it keeps working. The C++
+        # converter's prefetch-region grouping (itemContainsPrefetchLoad) is also
+        # leaf-aware so the loopWithPrefetch boundary -- hence software-pipeline
+        # placement -- is unchanged. Tight region keeps the blast radius to
+        # exactly this instruction.
+        with logical_region("globalReadTdmLoad"):
+            tensorLoadToLds = maybe_logical_leaf(tensorLoadToLds)
 
         mod.add(tensorLoadToLds)
         return mod
@@ -721,10 +744,11 @@ class TensorDataMoverStore:
 
     Not a Component: TensorDataMoverLoad already matches TDMInst/HasTDM, and a second match would
     make Component.find() raise. The descriptor layout is the one tensor_load_to_lds uses; for the
-    tile of D or C, tile_dim0 = MacroTile0 (contiguous), tile_dim1 = the columns of one wave and
-    tensor_dim0_stride = StrideD or StrideC, with tile_dim0 and the stride in data_size units: elements,
-    except complex double, whose element is two 8-byte units.
-    Elements outside tensor_dim0/tensor_dim1 are neither written nor read, which is what clamps an edge tile.
+    tile of D or C, tile_dim0 = the pitch of the staged tile, MacroTile0 + _TDMStoreLdsPad (contiguous), tile_dim1 =
+    the columns of one wave and tensor_dim0_stride = StrideD or StrideC, with tile_dim0 and the stride in data_size
+    units: elements, except complex double, whose element is two 8-byte units.
+    A store drops the elements outside tensor_dim0/tensor_dim1 and a load writes zeros for them, which is what clamps
+    an edge tile and keeps the pad rows of _TDMStoreLdsPad out of D.
     mem_token is the LDS memory token of the tile the instruction reads or writes.
     """
     GROUP0_NUM_SGPR = 4

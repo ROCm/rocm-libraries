@@ -9,11 +9,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_backward_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/SdpaRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -100,18 +101,20 @@ struct SdpaBwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutMaskTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutScaleTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutScaleInvTensor;
+    // Philox dropout checked through RNG_DUMP: dropoutMaskTensor is the rng_dump tensor, and these
+    // are 1 / (1 - p) and (1 - p).
+    std::optional<float> philoxDropoutScale;
+    std::optional<float> philoxDropoutScaleInv;
+    // Attention sink (input) and its gradient (output): FLOAT or the Q dtype [1, H, 1, 1].
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> sinkTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dSinkTensor;
     bool alibi = false;
 };
 
-template <typename QDataType,
-          typename KDataType,
-          typename VDataType,
-          typename ODataType,
-          typename DODataType,
-          typename DQDataType,
-          typename DKDataType,
-          typename DVDataType,
-          typename Mask = float>
+// The Q/K/V/O/dO/dQ/dK/dV and mask data types are read at run time. SDPA computes in FLOAT: the
+// inputs and the mask are loaded into float copies (an operand already stored as FLOAT is used in
+// place), the reference runs on those, and dQ, dK, dV and dBias are stored back in their own
+// types.
 class SdpaBwdPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -128,29 +131,35 @@ public:
         {
             ids.push_back(_params.dBiasTensor->uid);
         }
+        if(_params.dSinkTensor.has_value())
+        {
+            ids.push_back(_params.dSinkTensor->uid);
+        }
         return ids;
     }
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowQTensor
-            = createShallowTensor<QDataType>(_params.qTensor, variantPack.at(_params.qTensor.uid));
-        auto shallowKTensor
-            = createShallowTensor<KDataType>(_params.kTensor, variantPack.at(_params.kTensor.uid));
-        auto shallowVTensor
-            = createShallowTensor<VDataType>(_params.vTensor, variantPack.at(_params.vTensor.uid));
-        auto shallowOTensor
-            = createShallowTensor<ODataType>(_params.oTensor, variantPack.at(_params.oTensor.uid));
-        auto shallowDOTensor = createShallowTensor<DODataType>(
-            _params.doTensor, variantPack.at(_params.doTensor.uid));
-        auto shallowStatsTensor = createShallowTensor<float>(
+        using FloatTensor = ComputeTypeTensor<float>;
+        const auto load
+            = [&variantPack](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& attrs) {
+                  return FloatTensor::load(attrs, variantPack.at(attrs.uid));
+              };
+        const auto output
+            = [&variantPack](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& attrs) {
+                  return FloatTensor::output(attrs, variantPack.at(attrs.uid));
+              };
+        auto q = load(_params.qTensor);
+        auto k = load(_params.kTensor);
+        auto v = load(_params.vTensor);
+        auto o = load(_params.oTensor);
+        auto dO = load(_params.doTensor);
+        auto dQ = output(_params.dqTensor);
+        auto dK = output(_params.dkTensor);
+        auto dV = output(_params.dvTensor);
+
+        const auto shallowStatsTensor = createShallowTensor<float>(
             _params.statsTensor, variantPack.at(_params.statsTensor.uid));
-        auto shallowDQTensor = createShallowTensor<DQDataType>(
-            _params.dqTensor, variantPack.at(_params.dqTensor.uid));
-        auto shallowDKTensor = createShallowTensor<DKDataType>(
-            _params.dkTensor, variantPack.at(_params.dkTensor.uid));
-        auto shallowDVTensor = createShallowTensor<DVDataType>(
-            _params.dvTensor, variantPack.at(_params.dvTensor.uid));
 
         // Padding lengths (INT32, one per batch). Applicability guarantees both or neither.
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowSeqLenQ;
@@ -166,7 +175,14 @@ public:
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowDropoutMask;
         std::optional<float> dropoutScale;
         std::optional<float> dropoutScaleInv;
-        if(_params.dropoutMaskTensor.has_value() && _params.dropoutScaleTensor.has_value())
+        if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
+        {
+            shallowDropoutMask = createShallowTensor<float>(
+                *_params.dropoutMaskTensor, variantPack.at(_params.dropoutMaskTensor->uid));
+            dropoutScale = _params.philoxDropoutScale;
+            dropoutScaleInv = _params.philoxDropoutScaleInv;
+        }
+        else if(_params.dropoutMaskTensor.has_value() && _params.dropoutScaleTensor.has_value())
         {
             shallowDropoutMask = createShallowTensor<float>(
                 *_params.dropoutMaskTensor, variantPack.at(_params.dropoutMaskTensor->uid));
@@ -179,17 +195,30 @@ public:
                 *_params.dropoutScaleInvTensor, variantPack, "SDPA dropout scale inverse");
         }
 
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<Mask>> shallowAttnMaskTensor;
+        // The additive mask is read as float; the bias gradient is written as float and stored
+        // back in its own type (the mask's, by the rule).
+        std::optional<FloatTensor> attnMask;
         if(_params.attnMaskTensor.has_value())
         {
-            shallowAttnMaskTensor = createShallowTensor<Mask>(
-                *_params.attnMaskTensor, variantPack.at(_params.attnMaskTensor->uid));
+            attnMask.emplace(load(*_params.attnMaskTensor));
         }
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<Mask>> shallowDBiasTensor;
+        std::optional<FloatTensor> dBias;
         if(_params.dBiasTensor.has_value())
         {
-            shallowDBiasTensor = createShallowTensor<Mask>(
-                *_params.dBiasTensor, variantPack.at(_params.dBiasTensor->uid));
+            dBias.emplace(output(*_params.dBiasTensor));
+        }
+
+        // Attention sink and its gradient: FLOAT or the Q dtype, read and written as float; a
+        // sink gradient stored in the Q dtype is rounded once, at store.
+        std::optional<FloatTensor> sink;
+        if(_params.sinkTensor.has_value())
+        {
+            sink.emplace(load(*_params.sinkTensor));
+        }
+        std::optional<FloatTensor> dSink;
+        if(_params.dSinkTensor.has_value())
+        {
+            dSink.emplace(output(*_params.dSinkTensor));
         }
 
         std::optional<float> effectiveScale;
@@ -199,86 +228,66 @@ public:
                 = readHostFloatOperand(_params.scaleTensor.value(), variantPack, "SDPA scale");
         }
 
-        utilities::CpuFpReferenceSdpa::backward<QDataType,
-                                                KDataType,
-                                                VDataType,
-                                                ODataType,
-                                                DODataType,
-                                                DQDataType,
-                                                DKDataType,
-                                                DVDataType,
-                                                float,
-                                                Mask>(
-            *shallowQTensor,
-            *shallowKTensor,
-            *shallowVTensor,
-            *shallowOTensor,
-            *shallowDOTensor,
-            *shallowDQTensor,
-            *shallowDKTensor,
-            *shallowDVTensor,
-            utilities::SdpaBwdOptions<Mask>{}
-                .setScale(effectiveScale)
-                .setLse(rawPointer(shallowStatsTensor))
-                .setMask(rawPointer(shallowAttnMaskTensor))
-                .setDBias(rawPointer(shallowDBiasTensor))
-                .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
-                .setSeqLens(rawPointer(shallowSeqLenQ), rawPointer(shallowSeqLenKv))
-                .setDropout(rawPointer(shallowDropoutMask), dropoutScale, dropoutScaleInv)
-                .setAlibi(_params.alibi));
+        utilities::CpuFpReferenceSdpa::
+            backward<float, float, float, float, float, float, float, float, float, float>(
+                q.tensor(),
+                k.tensor(),
+                v.tensor(),
+                o.tensor(),
+                dO.tensor(),
+                dQ.tensor(),
+                dK.tensor(),
+                dV.tensor(),
+                utilities::SdpaBwdOptions<float>{}
+                    .setScale(effectiveScale)
+                    .setLse(rawPointer(shallowStatsTensor))
+                    .setMask(attnMask.has_value() ? &attnMask->tensor() : nullptr)
+                    .setDBias(dBias.has_value() ? &dBias->tensor() : nullptr)
+                    .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
+                    .setSeqLens(rawPointer(shallowSeqLenQ), rawPointer(shallowSeqLenKv))
+                    .setDropout(rawPointer(shallowDropoutMask), dropoutScale, dropoutScaleInv)
+                    .setSink(sink.has_value() ? &sink->tensor() : nullptr,
+                             dSink.has_value() ? &dSink->tensor() : nullptr)
+                    .setAlibi(_params.alibi));
+
+        dQ.store(_params.dqTensor, variantPack.at(_params.dqTensor.uid));
+        dK.store(_params.dkTensor, variantPack.at(_params.dkTensor.uid));
+        dV.store(_params.dvTensor, variantPack.at(_params.dvTensor.uid));
+        if(dBias.has_value())
+        {
+            dBias->store(_params.dBiasTensor.value(), variantPack.at(_params.dBiasTensor->uid));
+        }
+        if(dSink.has_value())
+        {
+            dSink->store(_params.dSinkTensor.value(), variantPack.at(_params.dSinkTensor->uid));
+        }
     }
 
 private:
     SdpaBwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType QDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType KDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType VDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ODataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DODataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DQDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DKDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DVDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MaskDataTypeEnum
-          = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET>
+// Applicability is the shared data-type rule (reference_rules::acceptsSdpaBwd) plus the shared
+// structural gate (isSupportedSdpaBwdNode), which GpuSdpaBwdPlanBuilder also uses.
 class SdpaBwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using QDataType = utilities::DataTypeToNative<QDataTypeEnum>;
-    using KDataType = utilities::DataTypeToNative<KDataTypeEnum>;
-    using VDataType = utilities::DataTypeToNative<VDataTypeEnum>;
-    using ODataType = utilities::DataTypeToNative<ODataTypeEnum>;
-    using DODataType = utilities::DataTypeToNative<DODataTypeEnum>;
-    using DQDataType = utilities::DataTypeToNative<DQDataTypeEnum>;
-    using DKDataType = utilities::DataTypeToNative<DKDataTypeEnum>;
-    using DVDataType = utilities::DataTypeToNative<DVDataTypeEnum>;
-    using MaskType = utilities::MaskDataTypeToNative<MaskDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        // The dense gate is shared with the GPU reference (isSupportedSdpaBwdNode).
         const auto* nodeAttributes = node.attributes_as_SdpaBackwardAttributes();
         if(nodeAttributes == nullptr
-           || !isSupportedSdpaBwdNode(*nodeAttributes, tensorMap, MaskDataTypeEnum))
+           || !utilities::reference_rules::sdpaBwdTensorsPresent(*nodeAttributes, tensorMap))
         {
             return false;
         }
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->q_tensor_uid(), QDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->k_tensor_uid(), KDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->v_tensor_uid(), VDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->o_tensor_uid(), ODataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->do_tensor_uid(), DODataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dq_tensor_uid(), DQDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dk_tensor_uid(), DKDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dv_tensor_uid(), DVDataTypeEnum);
-
-        return true;
+        const auto types = utilities::reference_rules::sdpaBwdDataTypes(node, tensorMap);
+        return utilities::reference_rules::acceptsSdpaBwd(types)
+               && isSupportedSdpaBwdNode(*nodeAttributes, tensorMap, types.mask);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>
@@ -346,16 +355,27 @@ public:
                 *field = unpackTensorAttributes(*tensorMap.at(uid.value()));
             }
         }
+        // Philox dropout checked through the engine's backward RNG_DUMP: the dump is the explicit
+        // mask, with scale 1 / (1 - p) and scale_inv (1 - p) (cuDNN's composition).
+        if(isSdpaBwdPhiloxDropoutWithDump(*nodeAttributes, tensorMap))
+        {
+            const auto keep = 1.0F - nodeAttributes->dropout_probability().value();
+            params.dropoutMaskTensor = unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->rng_dump_tensor_uid().value()));
+            params.philoxDropoutScale = 1.0F / keep;
+            params.philoxDropoutScaleInv = keep;
+        }
+        for(auto [uid, field] :
+            {std::pair{nodeAttributes->sink_token_tensor_uid(), &params.sinkTensor},
+             std::pair{nodeAttributes->dsink_token_tensor_uid(), &params.dSinkTensor}})
+        {
+            if(uid.has_value())
+            {
+                *field = unpackTensorAttributes(*tensorMap.at(uid.value()));
+            }
+        }
 
-        return std::make_unique<SdpaBwdPlan<QDataType,
-                                            KDataType,
-                                            VDataType,
-                                            ODataType,
-                                            DODataType,
-                                            DQDataType,
-                                            DKDataType,
-                                            DVDataType,
-                                            MaskType>>(std::move(params));
+        return std::make_unique<SdpaBwdPlan>(std::move(params));
     }
 };
 

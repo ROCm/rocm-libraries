@@ -14,10 +14,14 @@ test_categories:
     description: "All hipDNN tests in the current default tier"
     test_patterns:
       - ".*"
+    # Past the quick tier's per-case budget (seconds per case); in standard instead.
+    exclude_tests:
+      - "hipdnn_corpus_gen_standard_tests"
 
   standard:
     description: "Standard hipDNN validation tier"
     test_patterns:
+      - "hipdnn_corpus_gen_standard_tests"
 
   comprehensive:
     description: "Comprehensive hipDNN validation tier"
@@ -37,6 +41,8 @@ test_categories:
     exclude_tests:
       - "hipdnn_backend_tests"
       - "hipdnn_public_frontend_tests"
+      # Not in quick, which this tier mirrors.
+      - "hipdnn_corpus_gen_standard_tests"
     labels:
       - "ffm-full"
 
@@ -60,6 +66,7 @@ test_categories:
       - "hipdnn_bench_tests"
       - "hipdnn_corpus_gen_tests"
       - "hipdnn_corpus_gen_frontend_tests"
+      - "hipdnn_corpus_gen_standard_tests"
       # Build tree only: pytest suites registered by tools/CMakeLists.txt with the
       # kernel ingestor, absent from the installed CTestTestfile.cmake.
       - "uhd_gen_tests"
