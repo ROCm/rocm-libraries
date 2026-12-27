@@ -149,8 +149,9 @@ TEST(MlaDecodePlan, SplitsFillTheDevice)
         EXPECT_EQ(plan.rows_per_tile, rows_per_tile);
         EXPECT_EQ(plan.num_splits, num_splits);
     };
-    // few rows: 64 heads are 4 small tiles
-    expect_plan(make_args(1, 64, 1, 32768), 16, 64);
+    // few rows: 64 heads are 4 small tiles, or 2 for more KV
+    expect_plan(make_args(1, 64, 1, 8192), 16, 64);
+    expect_plan(make_args(1, 64, 1, 32768), 32, 128);
     expect_plan(make_args(1, 16, 1, 1 << 20), 16, 256);
     // as many rows a tile as leave a cluster of splits to each
     expect_plan(make_args(16, 16, 1, 8192), 16, 16);
@@ -162,9 +163,26 @@ TEST(MlaDecodePlan, SplitsFillTheDevice)
     expect_plan(make_args(128, 128, 1, 8192), 128, 2);
     expect_plan(make_args(128, 128, 1, 4096), 64, 1);
     expect_plan(make_args(32, 128, 1, 8192), 64, 4);
+    // a long context, which low tiles would read several times
+    expect_plan(make_args(1, 96, 1, 1 << 20), 128, 256);
+    expect_plan(make_args(1, 32, 1, 1 << 18), 32, 256);
+    // a second round for the tiles past the number of CUs takes as long as the first
+    expect_plan(make_args(150, 64, 1, 4096), 64, 1);
     // never more than there are
     expect_plan(make_args(128, 16, 1, 8192), 16, 2);
     expect_plan(make_args(128, 32, 1, 8192), 32, 2);
+}
+
+// A group of 16 CUs holds one cluster of 9 to 16 splits, two of 6 to 8, three of 5.
+TEST(MlaDecodePlan, ClustersOfAllTilesFitTheGroups)
+{
+    for(int batch = 1; batch <= 256; ++batch)
+    {
+        const auto plan = mla_decode_get_plan(make_args(batch, 16, 1, 8192), kFullDevice);
+        if(!plan.balanced && plan.num_splits <= 16)
+            EXPECT_GE(16 * (16 / plan.num_splits), batch) << plan.num_splits;
+    }
+    EXPECT_EQ(mla_decode_get_plan(make_args(24, 16, 1, 8192), kFullDevice).num_splits, 8);
 }
 
 TEST(MlaDecodePlan, ShortSequencesAreCutLess)

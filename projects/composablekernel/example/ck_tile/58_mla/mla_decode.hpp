@@ -81,10 +81,6 @@ struct mla_decode_plan
 inline constexpr ck_tile::index_t kMlaBalanced = -1;
 
 inline constexpr ck_tile::index_t kMlaMinTokensPerSplit = 64;
-// KV tokens per CU, counted for tiles of 64 rows, from which on tiles of 128 are faster.
-inline constexpr ck_tile::index_t kMlaMinTokensOfTallTile = 6144;
-// What the combine of a balanced plan takes longer, in tokens of a workgroup.
-inline constexpr ck_tile::index_t kMlaBalanceCost = 1000;
 // A tile's splits form one cluster, or up to kMlaMaxClusters clusters of kMlaClusterSplits.
 inline constexpr ck_tile::index_t kMlaClusterSplits = 16;
 inline constexpr ck_tile::index_t kMlaMaxClusters   = 16;
@@ -108,9 +104,49 @@ mla_decode_legal_num_splits(ck_tile::index_t n, ck_tile::index_t max_cluster, in
     return std::min(n / kMlaClusterSplits, kMlaMaxClusters) * kMlaClusterSplits;
 }
 
-// One workgroup per CU, as far as the sequences are long enough to cut. A tile of many rows reads
-// the KV less often, one of few rows leaves more CUs to the splits: the tile is the smallest whose
-// splits fill a cluster, for the cost of combining a cluster hardly depends on how many it has.
+// What a workgroup takes, fitted to timings of launches of many shapes. Only the ratios matter.
+struct mla_tile_cost
+{
+    ck_tile::index_t rows_per_tile;
+    int64_t start; // of a launch, up to the combined result
+    int64_t token; // of the workgroup's KV
+};
+inline constexpr mla_tile_cost kMlaTileCosts[] = {
+    {16, 58000, 142}, {32, 75000, 156}, {64, 120000, 185}, {128, 280000, 300}};
+// more for combining several clusters, and for a balanced plan
+inline constexpr int64_t kMlaClustersCost = 25000;
+inline constexpr int64_t kMlaBalanceCost  = 100000;
+
+inline mla_tile_cost mla_decode_tile_cost(ck_tile::index_t rows_per_tile)
+{
+    for(const auto& cost : kMlaTileCosts)
+        if(cost.rows_per_tile >= rows_per_tile)
+            return cost;
+    return kMlaTileCosts[3];
+}
+
+// Splits for sequences of that many tokens: one workgroup per CU, as far as there is enough to cut.
+inline ck_tile::index_t
+mla_decode_choose_num_splits(int64_t tokens, int64_t num_tiles, const mla_decode_limits& limits)
+{
+    int64_t n = std::min<int64_t>(tokens / kMlaMinTokensPerSplit, limits.num_cu / num_tiles);
+    // combining several clusters takes longer than the second token tile of a split
+    if(tokens <= 2 * kMlaMinTokensPerSplit * kMlaClusterSplits)
+        n = std::min<int64_t>(n, kMlaClusterSplits);
+    const auto splits = mla_decode_legal_num_splits(
+        static_cast<ck_tile::index_t>(n), limits.max_cluster_size, num_tiles);
+    if(splits > limits.max_cluster_size)
+        return splits;
+    // A group of max_cluster_size CUs takes whole clusters only. One split less can make room for
+    // another tile, which would otherwise wait for a CU.
+    const int64_t groups   = std::max(limits.num_cu / limits.max_cluster_size, 1);
+    const int64_t in_group = ck_tile::integer_divide_ceil(num_tiles, groups);
+    return static_cast<ck_tile::index_t>(
+        std::clamp<int64_t>(limits.max_cluster_size / in_group, 1, splits));
+}
+
+// A tile of many rows reads the KV less often, one of few rows starts faster and leaves more CUs to
+// the splits: the plan is the one that takes least by kMlaTileCosts.
 inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
                                            const mla_decode_limits& limits)
 {
@@ -122,24 +158,6 @@ inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
     const auto tiles_of = [&](int64_t rows_per_tile) {
         return std::max<int64_t>(a.batch * ck_tile::integer_divide_ceil(rows, rows_per_tile), 1);
     };
-
-    mla_decode_plan plan{a.rows_per_tile, a.num_kv_splits, a.num_kv_splits == kMlaBalanced};
-    if(plan.rows_per_tile <= 0)
-    {
-        plan.rows_per_tile = 16;
-        while(plan.rows_per_tile < 64 && plan.rows_per_tile < rows &&
-              tiles_of(plan.rows_per_tile) * kMlaClusterSplits > limits.num_cu)
-            plan.rows_per_tile *= 2;
-
-        // The tile of 128 rows reads the KV from memory once where two of 64 read it twice, but
-        // takes longer to start and to end: for CUs with much KV to go through.
-        const int64_t tokens = a.max_seqlen_k > 0
-                                   ? a.max_seqlen_k
-                                   : static_cast<int64_t>(a.num_kv_indices) * a.page_size / a.batch;
-        if(plan.rows_per_tile == 64 && rows > 64 &&
-           tokens * tiles_of(64) >= int64_t{kMlaMinTokensOfTallTile} * limits.num_cu)
-            plan.rows_per_tile = 128;
-    }
 
     // A balanced plan has a share per CU and tile of a sequence's rows. One workgroup combines all
     // rows of a tile of a sequence that shares cut, which takes long for many rows: they have to be
@@ -162,40 +180,56 @@ inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
         std::clamp<int64_t>(max_shares / ck_tile::integer_divide_ceil(rows, balanced_rows),
                             1,
                             std::max<int64_t>(total_k / kMlaMinTokensPerSplit, 1));
-    const auto balance = [&]() {
-        plan.rows_per_tile = balanced_rows;
-        plan.num_splits    = static_cast<ck_tile::index_t>(num_shares);
-        plan.balanced      = true;
-        return plan;
-    };
-    if(plan.balanced)
-        return balance();
+    const mla_decode_plan balanced{balanced_rows, static_cast<ck_tile::index_t>(num_shares), true};
+    if(a.num_kv_splits == kMlaBalanced ||
+       (a.num_kv_splits <= 0 && a.max_seqlen_k <= 0 && a.batch > 1))
+        return balanced;
 
-    const auto legal_splits = [&]() {
-        return mla_decode_legal_num_splits(
-            plan.num_splits, limits.max_cluster_size, tiles_of(plan.rows_per_tile));
-    };
-    if(plan.num_splits <= 0)
+    // of the longest sequence, on average if the caller does not know it
+    const int64_t tokens = a.max_seqlen_k > 0 ? a.max_seqlen_k : total_k / a.batch;
+    mla_decode_plan best{};
+    int64_t best_cost = -1;
+    for(const auto& tile : kMlaTileCosts)
     {
-        if(a.max_seqlen_k <= 0 && a.batch > 1)
-            return balance();
-        const int64_t tokens = a.max_seqlen_k > 0 ? a.max_seqlen_k : total_k;
-        plan.num_splits      = static_cast<ck_tile::index_t>(std::min<int64_t>(
-            tokens / kMlaMinTokensPerSplit, limits.num_cu / tiles_of(plan.rows_per_tile)));
-        // combining several clusters takes longer than the second token tile of a split
-        if(tokens <= 2 * kMlaMinTokensPerSplit * kMlaClusterSplits)
-            plan.num_splits = std::min(plan.num_splits, kMlaClusterSplits);
-
-        // The tokens the longest sequence leaves to a workgroup in either plan. Balancing is worth
-        // it if that saves more than its costlier combine.
-        const int64_t share    = std::max<int64_t>(total_k / num_shares, 1);
-        const int64_t balanced = tokens / std::max<int64_t>(tokens / share, 1);
-        const int64_t even     = tokens / legal_splits();
-        if(a.batch > 1 && even > balanced + kMlaBalanceCost)
-            return balance();
+        if(a.rows_per_tile > 0
+               ? tile.rows_per_tile != mla_decode_tile_cost(a.rows_per_tile).rows_per_tile
+               : tile.rows_per_tile > 16 && tile.rows_per_tile >= 2 * rows)
+            continue;
+        const int64_t num_tiles = tiles_of(tile.rows_per_tile);
+        const auto num_splits =
+            a.num_kv_splits > 0
+                ? mla_decode_legal_num_splits(a.num_kv_splits, limits.max_cluster_size, num_tiles)
+                : mla_decode_choose_num_splits(tokens, num_tiles, limits);
+        // the launch in rounds of a workgroup per CU, all of about the same length
+        const int64_t rounds =
+            ck_tile::integer_divide_ceil(num_tiles * num_splits, int64_t{limits.num_cu});
+        const int64_t work = tokens / num_splits * rounds;
+        const int64_t cost = tile.start + tile.token * work +
+                             (num_splits > kMlaClusterSplits ? kMlaClustersCost : 0);
+        if(best_cost < 0 || cost < best_cost)
+        {
+            best      = {a.rows_per_tile > 0 ? a.rows_per_tile : tile.rows_per_tile, num_splits};
+            best_cost = cost;
+        }
     }
-    plan.num_splits = legal_splits();
-    return plan;
+
+    // Balancing is worth it if it leaves so much less of the longest sequence to a workgroup.
+    if(a.num_kv_splits <= 0 && a.batch > 1)
+    {
+        // The longest sequence is cut into shares. With more sequences than shares some have
+        // several.
+        const int64_t share = std::max<int64_t>(total_k / num_shares, 1);
+        int64_t work        = tokens / std::max<int64_t>(tokens / share, 1);
+        if(a.batch > num_shares)
+            work = std::max(work,
+                            total_k / a.batch *
+                                ck_tile::integer_divide_ceil(int64_t{a.batch}, num_shares));
+        const auto tile    = mla_decode_tile_cost(balanced_rows);
+        const int64_t cost = tile.start + kMlaBalanceCost + tile.token * work;
+        if(cost < best_cost)
+            return balanced;
+    }
+    return best;
 }
 
 // Bytes of workspace the call needs, 0 without splits.
