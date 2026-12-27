@@ -61,6 +61,8 @@ enum class target_arch : unsigned int
     unknown = std::numeric_limits<unsigned int>::max(),
 };
 
+// For the code coverage, when adding an architecture,
+// also add it to test/internal/test_rocrand_config_dispatch.cpp.
 constexpr target_arch target_architectures[] = {
     target_arch::gfx902,
     target_arch::gfx900,

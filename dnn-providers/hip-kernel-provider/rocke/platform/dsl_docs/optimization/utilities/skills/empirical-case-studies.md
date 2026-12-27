@@ -1,6 +1,6 @@
 # Empirical Case Studies - GPU Kernel Optimization
 
-Real-world empirical data from kernel optimization experiments on AMD MI350X/MI355X (gfx950) hardware.
+Real-world empirical data from kernel optimization experiments on gfx950 hardware.
 
 ## Purpose
 
@@ -119,11 +119,11 @@ else:  # 96KB ≤ LDS < 128KB
 
 ### Architecture-Specific LDS Capacities
 
-| Architecture | GPU | LDS per CU | Notes |
-|--------------|-----|------------|-------|
-| gfx90a | MI210 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx940 | MI300 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
-| gfx950 | MI350X/MI355X | 160 KB | Abundant LDS - padding swizzle often wins |
+| Architecture | LDS per CU | Notes |
+|--------------|------------|-------|
+| gfx90a | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx940 / gfx942 | 64 KB | LDS capacity is precious - XOR swizzle preferred |
+| gfx950 | 160 KB | Abundant LDS - padding swizzle often wins |
 
 ### Performance Trade-offs by Architecture
 
@@ -158,9 +158,9 @@ the guidance is not merely "manual hints don't help" — on gfx950 the hints a k
 transcribes from a reference can actively hurt. See **Case Study 7**. Lever:
 `TraitSpec.emit_sched_hints` (default `None` = arch-resolved, hints OFF on gfx950).
 
-### Opcode-Specific Conflict Behavior (gfx950/MI350X)
+### Opcode-Specific Conflict Behavior (gfx950)
 
-From empirical LDS studies on MI350X:
+From empirical LDS studies on gfx950:
 
 **Conflict periods by opcode:**
 - `ds_read_b64`, `ds_read_b128`: **64-dword conflict period**
@@ -178,9 +178,9 @@ From empirical LDS studies on MI350X:
 
 **Critical asymmetry**: Swizzle layouts tuned for reads may not protect the write path. Read and write conflict behavior on the same LDS region can differ and may need separate swizzle strategies.
 
-**For deeper analysis**, see companion documents:
-- **LDS_a.md**: "Four Things to Know About LDS Bank Conflicts on MI350X"
-- **LDS_b.md**: "Empirically Characterizing LDS Bank Conflicts on AMD MI350X"
+**For deeper analysis**, see two out-of-tree articles on gfx950 LDS bank
+conflicts: one on four of their properties, one that characterizes them
+empirically.
 
 ---
 
@@ -302,7 +302,7 @@ neutral/negative on this kernel).
 | compv4 directives removed       | 0.854    | 67.8%    |
 
 Generality: +2.3% fp16, +2.1% bf16 (0.846→0.864), +1.9–2.5% on rectangular shapes.
-Works on the default comgr path (no hipcc).
+Works on the default comgr path (no amdclang++).
 
 ### Why (measured mechanism)
 
@@ -368,6 +368,62 @@ When two dtypes of the "same" instruction cost differently, diff their ISA befor
 model to the difference. Grep for `buffer_wbl2` / `buffer_inv` around atomics: a legacy
 `llvm.amdgcn.*atomic*` intrinsic may be auto-upgraded to `seq_cst` at agent scope; emit
 `atomicrmw` with an explicit ordering and the AMDGPU memory-model metadata instead.
+
+---
+
+## Case Study 9: Paged K/V Copies, Carried Page Ids and a Serialized QK (gfx942)
+
+**Context**: gfx942 tiled 2D paged attention. Under i32 K/V addressing every K/V copy
+(`buffer_load ... lds`, one dword per lane on gfx942) read its own page id from the block
+table and built its own address; i64 addressing already read one page id per page of the
+tile and gave each page its own buffer resource. Decode at D128, page size 16, 64-token
+tiles (four pages per tile) read 192 page ids per loop where 12 suffice.
+
+### Levers
+
+Measured figures for each lever are in the description of the pull request that made
+these changes, with the method and numeric gate; this section records the direction only.
+
+- **One resource per page on i32 too**, with the copies of a page sharing it. Making i32 use
+  the i64 loader unchanged helped less, and a whole-cache resource with the page base in
+  `soffset` (gfx950's i32 design) was slower than per-page resources on gfx942.
+- **Carry the page ids in the loop.** The current and next tile's ids are loop-carried, and
+  the tile after next is read right after the iteration-start `s_waitcnt vmcnt(0)`, so the
+  scalar load has a whole iteration to land. Without the carry the per-page loader waits on
+  its page-id loads before the first copy, and most of the gain on both i32 and i64 is lost.
+- **A copy's own offset goes in `soffset` only for part-row copies.** Putting it in
+  `soffset` for every geometry slowed D128 decode (LLVM rescheduled QK and softmax with
+  more `lgkmcnt` waits); putting it in the lane VGPR for every geometry slowed D256 decode.
+
+### Bug signature (the D64 regression)
+
+With the carry in place, D64 page-64 decode on i64 ran slower than the old loader although
+it issued fewer instructions. A thread trace decoded per instruction put the extra time in
+waits: each of QK's eight K reads from LDS was followed by its own `s_waitcnt lgkmcnt(0)`
+before its MFMA, where the fast variant issued them in batches. The copies' extra loop
+carry changed LLVM's schedule, and LDS accesses through `inttoptr` into one pool carry no
+alias information, so the scheduler could not move reads past each other on its own.
+
+### Lever
+
+Emit every QK K operand read before the first QK MFMA (both engines). LLVM then batches the
+reads under one wait in every variant, D64 decode recovers, and D128 and D256 are
+unchanged. Moving the page copies onto the shared `PagedKVCopies` helper moved register use
+for several dispatched specs but occupancy for none: LDS already limits the one-warp decode
+specs to under one wave per SIMD, and the prefill specs to one. The largest move is D64
+decode at page size 64 on i32, which runs out of VGPRs and spills to AGPRs (D64 page size 32
+on i32 also grows); several D128 and D256 i64 specs stop spilling. Both D64 i32 specs still
+run faster than before the per-page copies. To re-measure a spec's registers, spills and
+occupancy, follow the occupancy step of [ISA inspection](isa-inspection-rocke.md) on its
+compiled code object.
+
+### Lesson
+
+A change that only adds loop-carried scalars can still reorder LDS reads elsewhere in the
+loop. When a kernel gets slower while issuing fewer instructions, count `s_waitcnt
+lgkmcnt(0)` between consecutive `ds_read`s in the hot loop before theorizing about memory
+latency; a thread trace attributes the stall to the wait directly. Emitting operand reads
+ahead of their consumers is a cheap, robust fix when the pool has no alias information.
 
 ---
 

@@ -158,6 +158,7 @@ struct EngineCandidatePageT : public ::flatbuffers::NativeTable {
   std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineCandidateT>> candidates{};
   std::string engine_name{};
   std::string engine_descriptor_id{};
+  int64_t feature_semantics_revision = 0;
   EngineCandidatePageT() = default;
   EngineCandidatePageT(const EngineCandidatePageT &o);
   EngineCandidatePageT(EngineCandidatePageT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -177,7 +178,8 @@ struct EngineCandidatePage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
     VT_OFFSET = 16,
     VT_CANDIDATES = 18,
     VT_ENGINE_NAME = 20,
-    VT_ENGINE_DESCRIPTOR_ID = 22
+    VT_ENGINE_DESCRIPTOR_ID = 22,
+    VT_FEATURE_SEMANTICS_REVISION = 24
   };
   const ::flatbuffers::String *graph_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_GRAPH_ID);
@@ -239,6 +241,12 @@ struct EngineCandidatePage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
   ::flatbuffers::String *mutable_engine_descriptor_id() {
     return GetPointer<::flatbuffers::String *>(VT_ENGINE_DESCRIPTOR_ID);
   }
+  int64_t feature_semantics_revision() const {
+    return GetField<int64_t>(VT_FEATURE_SEMANTICS_REVISION, 0);
+  }
+  bool mutate_feature_semantics_revision(int64_t _feature_semantics_revision = 0) {
+    return SetField<int64_t>(VT_FEATURE_SEMANTICS_REVISION, _feature_semantics_revision, 0);
+  }
   bool Verify(::flatbuffers::Verifier &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffsetRequired(verifier, VT_GRAPH_ID) &&
@@ -260,6 +268,7 @@ struct EngineCandidatePage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
            verifier.VerifyString(engine_name()) &&
            VerifyOffset(verifier, VT_ENGINE_DESCRIPTOR_ID) &&
            verifier.VerifyString(engine_descriptor_id()) &&
+           VerifyField<int64_t>(verifier, VT_FEATURE_SEMANTICS_REVISION, 8) &&
            verifier.EndTable();
   }
   EngineCandidatePageT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -301,6 +310,9 @@ struct EngineCandidatePageBuilder {
   void add_engine_descriptor_id(::flatbuffers::Offset<::flatbuffers::String> engine_descriptor_id) {
     fbb_.AddOffset(EngineCandidatePage::VT_ENGINE_DESCRIPTOR_ID, engine_descriptor_id);
   }
+  void add_feature_semantics_revision(int64_t feature_semantics_revision) {
+    fbb_.AddElement<int64_t>(EngineCandidatePage::VT_FEATURE_SEMANTICS_REVISION, feature_semantics_revision, 0);
+  }
   explicit EngineCandidatePageBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -328,8 +340,10 @@ inline ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePage(
     uint64_t offset = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::EngineCandidate>>> candidates = 0,
     ::flatbuffers::Offset<::flatbuffers::String> engine_name = 0,
-    ::flatbuffers::Offset<::flatbuffers::String> engine_descriptor_id = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> engine_descriptor_id = 0,
+    int64_t feature_semantics_revision = 0) {
   EngineCandidatePageBuilder builder_(_fbb);
+  builder_.add_feature_semantics_revision(feature_semantics_revision);
   builder_.add_offset(offset);
   builder_.add_total_count(total_count);
   builder_.add_engine_descriptor_id(engine_descriptor_id);
@@ -354,7 +368,8 @@ inline ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePageDirec
     uint64_t offset = 0,
     const std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::EngineCandidate>> *candidates = nullptr,
     const char *engine_name = nullptr,
-    const char *engine_descriptor_id = nullptr) {
+    const char *engine_descriptor_id = nullptr,
+    int64_t feature_semantics_revision = 0) {
   auto graph_id__ = graph_id ? _fbb.CreateString(graph_id) : 0;
   auto device_id__ = device_id ? _fbb.CreateString(device_id) : 0;
   auto device_arch__ = device_arch ? _fbb.CreateString(device_arch) : 0;
@@ -374,7 +389,8 @@ inline ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePageDirec
       offset,
       candidates__,
       engine_name__,
-      engine_descriptor_id__);
+      engine_descriptor_id__,
+      feature_semantics_revision);
 }
 
 ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePage(::flatbuffers::FlatBufferBuilder &_fbb, const EngineCandidatePageT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -607,7 +623,8 @@ inline bool operator==(const EngineCandidatePageT &lhs, const EngineCandidatePag
       (lhs.offset == rhs.offset) &&
       (lhs.candidates.size() == rhs.candidates.size() && std::equal(lhs.candidates.cbegin(), lhs.candidates.cend(), rhs.candidates.cbegin(), [](std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineCandidateT> const &a, std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineCandidateT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
       (lhs.engine_name == rhs.engine_name) &&
-      (lhs.engine_descriptor_id == rhs.engine_descriptor_id);
+      (lhs.engine_descriptor_id == rhs.engine_descriptor_id) &&
+      (lhs.feature_semantics_revision == rhs.feature_semantics_revision);
 }
 
 inline bool operator!=(const EngineCandidatePageT &lhs, const EngineCandidatePageT &rhs) {
@@ -624,7 +641,8 @@ inline EngineCandidatePageT::EngineCandidatePageT(const EngineCandidatePageT &o)
         total_count(o.total_count),
         offset(o.offset),
         engine_name(o.engine_name),
-        engine_descriptor_id(o.engine_descriptor_id) {
+        engine_descriptor_id(o.engine_descriptor_id),
+        feature_semantics_revision(o.feature_semantics_revision) {
   candidates.reserve(o.candidates.size());
   for (const auto &candidates_ : o.candidates) { candidates.emplace_back((candidates_) ? new hipdnn_flatbuffers_sdk::data_objects::EngineCandidateT(*candidates_) : nullptr); }
 }
@@ -640,6 +658,7 @@ inline EngineCandidatePageT &EngineCandidatePageT::operator=(EngineCandidatePage
   std::swap(candidates, o.candidates);
   std::swap(engine_name, o.engine_name);
   std::swap(engine_descriptor_id, o.engine_descriptor_id);
+  std::swap(feature_semantics_revision, o.feature_semantics_revision);
   return *this;
 }
 
@@ -662,6 +681,7 @@ inline void EngineCandidatePage::UnPackTo(EngineCandidatePageT *_o, const ::flat
   { auto _e = candidates(); if (_e) { _o->candidates.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->candidates[_i]) { _e->Get(_i)->UnPackTo(_o->candidates[_i].get(), _resolver); } else { _o->candidates[_i] = std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineCandidateT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->candidates.resize(0); } }
   { auto _e = engine_name(); if (_e) _o->engine_name = _e->str(); }
   { auto _e = engine_descriptor_id(); if (_e) _o->engine_descriptor_id = _e->str(); }
+  { auto _e = feature_semantics_revision(); _o->feature_semantics_revision = _e; }
 }
 
 inline ::flatbuffers::Offset<EngineCandidatePage> EngineCandidatePage::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const EngineCandidatePageT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -682,6 +702,7 @@ inline ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePage(::fl
   auto _candidates = _o->candidates.size() ? _fbb.CreateVector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::EngineCandidate>> (_o->candidates.size(), [](size_t i, _VectorArgs *__va) { return CreateEngineCandidate(*__va->__fbb, __va->__o->candidates[i].get(), __va->__rehasher); }, &_va ) : 0;
   auto _engine_name = _o->engine_name.empty() ? 0 : _fbb.CreateString(_o->engine_name);
   auto _engine_descriptor_id = _o->engine_descriptor_id.empty() ? 0 : _fbb.CreateString(_o->engine_descriptor_id);
+  auto _feature_semantics_revision = _o->feature_semantics_revision;
   return hipdnn_flatbuffers_sdk::data_objects::CreateEngineCandidatePage(
       _fbb,
       _graph_id,
@@ -693,7 +714,8 @@ inline ::flatbuffers::Offset<EngineCandidatePage> CreateEngineCandidatePage(::fl
       _offset,
       _candidates,
       _engine_name,
-      _engine_descriptor_id);
+      _engine_descriptor_id,
+      _feature_semantics_revision);
 }
 
 

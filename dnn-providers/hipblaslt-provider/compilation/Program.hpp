@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,27 @@ private:
     std::string _programName;
     std::vector<char> _binary;
     hipModule_t _module = nullptr;
+};
+
+// Monotonic counts of HIPRTC compile attempts and hipModuleLoadData calls in this process.
+uint64_t compileCount() noexcept;
+uint64_t moduleLoadCount() noexcept;
+
+// Forces compileKernelSource() to fail with HIPRTC_ERROR_COMPILATION for the lifetime
+// of this guard (test seam for verifying compile-failure propagation without env vars).
+class ScopedCompileFailureForTesting
+{
+public:
+    ScopedCompileFailureForTesting() noexcept;
+    ~ScopedCompileFailureForTesting() noexcept;
+
+    ScopedCompileFailureForTesting(const ScopedCompileFailureForTesting&) = delete;
+    ScopedCompileFailureForTesting& operator=(const ScopedCompileFailureForTesting&) = delete;
+    ScopedCompileFailureForTesting(ScopedCompileFailureForTesting&&) = delete;
+    ScopedCompileFailureForTesting& operator=(ScopedCompileFailureForTesting&&) = delete;
+
+private:
+    bool _previous = false;
 };
 
 } // namespace hipblaslt_plugin::compilation

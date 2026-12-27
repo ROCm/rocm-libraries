@@ -28,11 +28,10 @@
 #define ROCWMMA_FLOAT8_HPP
 
 // NOTE:
-// We want to define some type traits such as
-// is_arithmetic, and is_floating_point.
-// Need to define them first before the hip f16 header
-// is included, as it instantiates is_floating_point
-// in class definitions.
+// The fp8 types are classified as arithmetic, floating point and signed
+// through rocWMMA's own traits (rocwmma::is_arithmetic etc., see
+// utility/type_traits.hpp). Optional legacy std specializations must also
+// precede any dependent instantiation in subsequently included headers.
 #include "utility/type_traits.hpp"
 
 struct __hip_fp8_e4m3;
@@ -113,9 +112,24 @@ namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 
 } // namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 
+#if !defined(__HIPCC_RTC__) && ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED
+// Temporary compatibility for callers that have not migrated to rocwmma:: traits.
+namespace std
+{
+    ROCWMMA_DETAIL_DECLARE_LEGACY_STD_TRAITS(hip_fp8_e4m3);
+    ROCWMMA_DETAIL_DECLARE_LEGACY_STD_TRAITS(hip_fp8_e5m2);
+    ROCWMMA_DETAIL_DECLARE_LEGACY_STD_TRAITS(hip_fp8_e4m3_fnuz);
+    ROCWMMA_DETAIL_DECLARE_LEGACY_STD_TRAITS(hip_fp8_e5m2_fnuz);
+} // namespace std
+#endif
+
 // Include full implementations for following overrides.
 #include "utility/numeric_limits.hpp"
 #include <hip/hip_fp8.h>
+
+#if !defined(__HIPCC_RTC__)
+#include <ostream>
+#endif // !defined(__HIPCC_RTC__)
 
 // From HIP, device visibility of fp8/bf8 is limited to certain devices.
 // Host has visibility of all fp8/bf8 types
@@ -159,7 +173,7 @@ namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 #define ROCWMMA_ENABLE_FNUZ_HIPRTC 0
 #endif
 
-#if ROCWMMA_FP8_OCP
+#if ROCWMMA_FP8
 #define ROCWMMA_ENABLE_OCP_HIPRTC 1
 #else
 #define ROCWMMA_ENABLE_OCP_HIPRTC 0
@@ -336,7 +350,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e4m3 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a * float(b));
 }
@@ -361,7 +375,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e5m2 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a * float(b));
 }
@@ -398,7 +412,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e4m3 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a / float(b));
 }
@@ -423,7 +437,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e5m2 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a / float(b));
 }

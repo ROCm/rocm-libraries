@@ -48,4 +48,12 @@ namespace hipblaslt_client
     std::variant<Arguments, UnsupportedSolution>
         solutionIndexCase(TensileLite::ContractionSolution const& solution,
                           SolutionCaseOptions const&              options = {});
+
+    // Whether hipblaslt_ext::GroupedGemm::run(deviceUserArgs, stream) matches
+    // the kernel's external-argument layout for a case built from solution.
+    // DeviceUserArguments<float> is the fixed 196-byte non-MX record, so MX
+    // grouped kernels (which read a 228-byte record with scale pointers and
+    // strides), persistent schedules, and non-float activation compute types do
+    // not match it.
+    bool supportsGroupedDeviceUserArgs(TensileLite::ContractionSolution const& solution);
 }

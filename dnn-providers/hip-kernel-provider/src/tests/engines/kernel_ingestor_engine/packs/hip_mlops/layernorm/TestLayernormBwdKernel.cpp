@@ -98,7 +98,7 @@ TEST(TestLayernormBwdParams, IsNotCopyConstructible)
 namespace
 {
 
-/// The CU count the builds below assume: 4 * 1024 * 60 = 245760 work-items keep a device busy.
+/// The CU count the builds below assume: 4 * 256 * 60 = 61440 work-items keep a device busy.
 constexpr int MULTI_PROCESSOR_COUNT = 60;
 
 std::pair<flatbuffers::FlatBufferBuilder, LayernormBwdParams>
@@ -156,11 +156,11 @@ TEST(TestLayernormBwdKernel, WorkspaceSizeParallelIsNonzero)
 {
     // The answer depends on the number of multiprocessors
     constexpr auto PROCESSORS = static_cast<int64_t>(MULTI_PROCESSOR_COUNT);
-    auto [fbb, params] = createParamsFromGraph({3072 * PROCESSORS, 1024 * PROCESSORS, 32, 1},
-                                               {4, 3, 32 * PROCESSORS, 32});
+    auto [fbb, params] = createParamsFromGraph({768 * PROCESSORS, 256 * PROCESSORS, 32, 1},
+                                               {4, 3, 8 * PROCESSORS, 32});
 
-    // The answer is `sizeof(float) * 2 * innerSize * parallelSize` = `4 * 2 * (32 * 32 * 3 * PROCESSORS) * 2` = `49152 * PROCESSORS`
-    EXPECT_EQ(defaultWorkspaceBytes(params), 49152u * PROCESSORS);
+    // The answer is `sizeof(float) * 2 * innerSize * parallelSize` = `4 * 2 * (8 * 32 * 3 * PROCESSORS) * 2` = `12288 * PROCESSORS`
+    EXPECT_EQ(defaultWorkspaceBytes(params), 12288u * PROCESSORS);
 }
 
 TEST(TestLayernormBwdKernel, WorkspaceSizeWithoutOptionalTensorsIsNonzero)
@@ -233,7 +233,7 @@ TEST(TestLayernormBwdKernelFp32, BuildSetsCorrectDefinesParallel)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_MEAN_INV_VARIANCE_TYPE=float"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_INNER_SIZE=768"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_OUTER_SIZE=1024"));
-    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=1024"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=256"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_STRIDE=1"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_PARALLEL_SIZE=32"));
 }
@@ -269,7 +269,7 @@ TEST(TestLayernormBwdKernelFp16, BuildSetsCorrectDefinesParallel)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_MEAN_INV_VARIANCE_TYPE=half"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_INNER_SIZE=768"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_OUTER_SIZE=1024"));
-    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=1024"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=256"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_STRIDE=1"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_PARALLEL_SIZE=32"));
 }
@@ -307,7 +307,7 @@ TEST(TestLayernormBwdKernelBfp16, BuildSetsCorrectDefinesParallel)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_MEAN_INV_VARIANCE_TYPE=__bf16"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_INNER_SIZE=768"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_OUTER_SIZE=1024"));
-    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=1024"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=256"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_STRIDE=1"));
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_PARALLEL_SIZE=32"));
 }
@@ -323,8 +323,8 @@ TEST(TestLayernormBwdKernel, BuildWithUnsupportedDimensionThrows)
 
 TEST(TestLayernormBwdKernel, BuildWithThreadCountAtLimitThrows)
 {
-    // 4194304 blocks of 1024 threads reach 2^32 threads
-    auto [fbb, params] = createParamsFromGraph({4, 1, 1, 1}, {4194304, 4, 1, 1});
+    // 67108864 blocks of 64 threads reach 2^32 threads
+    auto [fbb, params] = createParamsFromGraph({4, 1, 1, 1}, {67108864, 4, 1, 1});
 
     EXPECT_THROW(defaultBuild(params), hipdnn_plugin_sdk::HipdnnPluginException);
 }
@@ -366,13 +366,14 @@ bool hasBuildOption(const LayernormKernelBuild& build, const std::string& option
 
 TEST(TestLayernormBwdKernelConfig, DefaultConfigIsTheHeuristicChoice)
 {
-    // 60 CUs keep 4 * 1024 * 60 = 245760 work-items busy: an inner size of 768 over 1024 rows
-    // splits its reduction, an inner size of 150528 over one row does not
+    // 60 CUs keep 4 * 256 * 60 = 61440 work-items busy: an inner size of 768 over 1024 rows
+    // splits its reduction, an inner size of 150528 over one row does not. The workgroup follows
+    // the row length.
     const auto parallel = createBwdGraph({768, 256, 16, 1}, {1024, 3, 16, 16});
-    EXPECT_EQ(defaultLayernormBwdConfig(parallel.params, 60), (LayernormBwdConfig{true}));
+    EXPECT_EQ(defaultLayernormBwdConfig(parallel.params, 60), (LayernormBwdConfig{true, 256}));
 
     const auto onePass = createBwdGraph({150528, 50176, 224, 1}, {1, 3, 224, 224});
-    EXPECT_EQ(defaultLayernormBwdConfig(onePass.params, 60), (LayernormBwdConfig{false}));
+    EXPECT_EQ(defaultLayernormBwdConfig(onePass.params, 60), (LayernormBwdConfig{false, 1024}));
 }
 
 TEST(TestLayernormBwdKernelConfig, BuildTakesTheReductionOfTheConfig)
@@ -414,8 +415,8 @@ TEST(TestLayernormBwdKernelConfig, ParallelReductionDeclinedWhenItsGridReachesTh
     // launches 4096 blocks as well
     EXPECT_TRUE(isBwdConfigApplicable(graph.params, 60, {true}));
 
-    // On 2^22 CUs a pass keeps 2^34 work-items busy and the parallel size grows to 2048, bounded
-    // by the square root of the row count: 2048 * 2^22 = 2^33 threads
+    // On 2^22 CUs a pass keeps 2^32 work-items busy and the parallel size grows to 1024:
+    // 1024 * 2^22 = 2^32 threads
     EXPECT_TRUE(isBwdConfigApplicable(graph.params, 1 << 22, {false}));
     EXPECT_FALSE(isBwdConfigApplicable(graph.params, 1 << 22, {true}));
     EXPECT_THROW(buildLayernormBwdKernel(graph.params, "gfx942", 1 << 22, {true}),
@@ -430,4 +431,55 @@ TEST(TestLayernormBwdKernelConfig, WorkspaceFollowsTheConfig)
     // `sizeof(float) * 2 * innerSize * parallelSize` = `4 * 2 * 768 * 32` = `196608`
     EXPECT_EQ(layernormBwdWorkspaceBytes(graph.params, 60, {true}), 196608u);
     EXPECT_EQ(layernormBwdWorkspaceBytes(graph.params, 60, {false}), 0u);
+}
+
+TEST(TestLayernormBwdKernelConfig, ParallelThresholdIsSizedForTheParallelWorkgroup)
+{
+    // The scale/bias reduction is sized for 256-thread workgroups whatever the workgroup of the
+    // main kernel: 4 * 256 * 60 = 61440 work-items. 61440 columns over 2 rows is still parallel,
+    // 61441 is not.
+    const auto parallel = createBwdGraph({61440, 1, 1, 1}, {2, 61440, 1, 1});
+    EXPECT_TRUE(defaultLayernormBwdConfig(parallel.params, 60).parallel);
+    const auto onePass = createBwdGraph({61441, 1, 1, 1}, {2, 61441, 1, 1});
+    EXPECT_FALSE(defaultLayernormBwdConfig(onePass.params, 60).parallel);
+}
+
+TEST(TestLayernormBwdKernelConfig, ScaleBiasLaunchesCoverEveryInnerElementForAnyLocalSize)
+{
+    // The scale/bias kernels guard gid >= INNER_SIZE (or INNER_SIZE * PARALLEL_SIZE), so any
+    // local size is safe as long as the grid covers every element, including a partial last
+    // block.
+    for(const int64_t localSize : {8, 64, 128, 256, 1024})
+    {
+        for(const int64_t innerSize : {1, 7, 12, 255, 256, 257, 768, 50176})
+        {
+            const auto serial = layernormBwdLaunchShapes(
+                4, innerSize, 1, localSize, /*isParallel=*/false, /*parallelSize=*/0);
+            ASSERT_EQ(serial.size(), 2u);
+            EXPECT_GE(serial[1].blocks * localSize, innerSize);
+            EXPECT_LT((serial[1].blocks - 1) * localSize, innerSize);
+
+            const int64_t parallelSize = 3;
+            const auto parallel = layernormBwdLaunchShapes(
+                4, innerSize, 1, localSize, /*isParallel=*/true, parallelSize);
+            ASSERT_EQ(parallel.size(), 3u);
+            EXPECT_GE(parallel[1].blocks * localSize, innerSize * parallelSize);
+            EXPECT_GE(parallel[2].blocks * localSize, innerSize);
+        }
+    }
+}
+
+TEST(TestLayernormBwdKernel, BuildPassesOneRowPerWorkgroupAndNoVectors)
+{
+    // The backward kernels never vectorize or share a block between rows, whatever the shape: an
+    // inner size every vector width divides, and a short one.
+    for(const auto& [dims, strides] : {std::pair<std::vector<int64_t>, std::vector<int64_t>>{
+                                           {1, 3, 224, 224}, {150528, 50176, 224, 1}},
+                                       {{1, 2, 4, 4}, {32, 16, 4, 1}}})
+    {
+        auto [fbb, params] = createParamsFromGraph(strides, dims);
+        const auto options = defaultBuild(params).options;
+        EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_BLOCK_Y=1"));
+        EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=1"));
+    }
 }

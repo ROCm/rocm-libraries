@@ -85,3 +85,9 @@ __pycache__/
 *.profraw
 
 .cache
+
+# Generated gfx1250 split-backward descriptors and code objects; see flydsl/REGEN.md.
+/src/engines/kernel_ingestor_engine/descriptors/FlyDSL/sdpa_bwd_prep/gfx1250/
+/src/engines/kernel_ingestor_engine/descriptors/FlyDSL/sdpa_bwd_dkdv/gfx1250/
+/src/engines/kernel_ingestor_engine/descriptors/FlyDSL/sdpa_bwd_dq/gfx1250/
+/src/engines/kernel_ingestor_engine/descriptors/FlyDSL/sdpa_bwd_decode/gfx1250/

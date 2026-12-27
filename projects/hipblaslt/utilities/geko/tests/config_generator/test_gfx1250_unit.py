@@ -99,6 +99,32 @@ def test_gfx1250_ga_profile_branches(combo: dict) -> None:
         params, groups = profile.generate_for_size(size)
         assert isinstance(params, dict)
         assert isinstance(groups, list)
+        assert params["LDSSegmentBRotate"].values == [0, 1]
+        strict = combo["arch"].startswith("gfx1250-strict")
+        assert params["PrefetchGL2SAddr"].values == ([False] if strict else [False, True])
+
+
+_FLAT_CD_SHAPES = [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]]
+
+
+def test_gfx1250_ga_cluster_dim_flat_by_default() -> None:
+    """Default policy emits a fixed flat list, active but not coupled."""
+    profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
+    ctx = SizeContext(M=128, N=128, B=1, K=128)
+    fp = profile.cluster_dim(ctx)
+    assert fp.values == _FLAT_CD_SHAPES
+    assert fp.active
+
+
+def test_gfx1250_ga_cluster_dim_coupled_policy_emits_hardware_shapes() -> None:
+    """Coupled policy emits all hardware-legal shapes, active for coupling."""
+    cfg = _cfg(dt="H")
+    cfg["ClusterDimPolicy"] = "coupled"
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    ctx = SizeContext(M=128, N=128, B=1, K=128)
+    fp = profile.cluster_dim(ctx)
+    assert len(fp.values) == 13  # 16-WGP SE
+    assert fp.active
 
 
 def test_gfx1250_ga_origami_policy_equality_keeps_non_persistent_entry() -> None:
@@ -135,17 +161,6 @@ def _mi_entry(mi: list) -> dict:
     return {"MatrixInstruction": ForkParameter(name="MatrixInstruction", values=mi)}
 
 
-def test_wave_tile_ok_short_mi_is_kept() -> None:
-    assert g1250_pp._wave_tile_ok(_mi_entry([1, 2, 3])) is True
-
-
-def test_wave_tile_ok_checks_both_components() -> None:
-    good = [16, 16, 32, 1, 1, 8, 8, 2, 2]
-    bad = [16, 16, 32, 1, 1, 1, 8, 2, 2]
-    assert g1250_pp._wave_tile_ok(_mi_entry(good)) is True
-    assert g1250_pp._wave_tile_ok(_mi_entry(bad)) is False
-
-
 def test_mi_wave_tile_and_wave_group() -> None:
     mi = [16, 16, 32, 1, 2, 8, 4, 2, 2]
     assert g1250_pp._mi_wave_tile(mi) == (8, 4)
@@ -162,37 +177,6 @@ def test_mis_keeps_only_nine_element_matrix_instructions() -> None:
     good = [16, 16, 32, 1, 1, 8, 8, 2, 2]
     groups = [_mi_entry(good), _mi_entry([1, 2, 3])]
     assert g1250_pp._mis(groups) == [good]
-
-
-# ---------------------------------------------------------------------------
-# _GFX1250WaveTileFilter
-# ---------------------------------------------------------------------------
-
-
-def test_filter_small_wave_tiles_drops_only_bad_entries() -> None:
-    good = _mi_entry([16, 16, 32, 1, 1, 8, 8, 2, 2])
-    bad = _mi_entry([16, 16, 32, 1, 1, 1, 8, 2, 2])
-    groups = [good, bad]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    fork, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept == [good]
-    assert fork == {}
-
-
-def test_filter_small_wave_tiles_keeps_all_when_every_entry_is_bad() -> None:
-    bad = _mi_entry([16, 16, 32, 1, 1, 1, 8, 2, 2])
-    groups = [bad, bad]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    _, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept is groups
-
-
-def test_filter_small_wave_tiles_keeps_all_when_every_entry_is_good() -> None:
-    good = _mi_entry([16, 16, 32, 1, 1, 8, 8, 2, 2])
-    groups = [good, good]
-    f = g1250_pp._GFX1250WaveTileFilter()
-    _, kept = f.filter_small_wave_tiles({}, groups, SizeContext(M=1, N=1, B=1, K=1))
-    assert kept is groups
 
 
 # ---------------------------------------------------------------------------
@@ -307,8 +291,10 @@ def test_drop_mi_group_gsu_dedupes_despite_differing_comment_metadata() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _ga_pp(arch: str = "gfx1250") -> g1250_pp.GFX1250GAPostProcessor:
-    return g1250_pp.GFX1250GAPostProcessor(_cfg(arch=arch, dt="H"))
+def _ga_pp(arch: str = "gfx1250", **overrides) -> g1250_pp.GFX1250GAPostProcessor:
+    cfg = _cfg(arch=arch, dt="H")
+    cfg.update(overrides)
+    return g1250_pp.GFX1250GAPostProcessor(cfg)
 
 
 def test_couple_cluster_dim_noop_without_active_cluster_dim() -> None:
@@ -332,7 +318,7 @@ def test_couple_cluster_dim_noop_without_active_cluster_dim() -> None:
 
 
 def test_couple_cluster_dim_expands_mi_groups_per_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     monkeypatch.setattr(
         base_pp.MIDesign,
         "calculate_mfma_parameters",
@@ -360,8 +346,10 @@ def _mx_f4_cfg(streamk: bool = False) -> dict:
 
 
 def _profile_cluster_shapes() -> list:
-    """The ClusterDim shapes the gfx1250 GA profile offers before coupling."""
-    params, _ = g1250_opt.GFX1250GAParams(_mx_f4_cfg()).generate_for_size(_SIZE_4096X3072)
+    """The ClusterDim shapes the gfx1250 GA profile offers under the coupled policy."""
+    cfg = _mx_f4_cfg()
+    cfg["ClusterDimPolicy"] = "coupled"
+    params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     return [list(s) for s in params["ClusterDim"].values]
 
 
@@ -378,7 +366,7 @@ def _coupled_shapes(mi: list, source_swap=None, entry_source_swap=None) -> list:
     if entry_source_swap is not None:
         entry["SourceSwap"] = entry_source_swap
     ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
-    _, coupled = _ga_pp().couple_cluster_dim(fork, [entry], ctx)
+    _, coupled = _ga_pp(ClusterDimPolicy="coupled").couple_cluster_dim(fork, [entry], ctx)
     return [e["ClusterDim"].values[0] for e in coupled]
 
 
@@ -468,6 +456,7 @@ def test_ga_postprocessor_ranks_each_source_swap_entry_on_its_own_tile(streamk: 
     ClusterDim coupling ranks every entry on the tile it builds, not a union.
     """
     cfg = _mx_f4_cfg(streamk)
+    cfg["ClusterDimPolicy"] = "coupled"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     assert True in params["SourceSwap"].values
     groups = [_mi_entry(_MI_SQUARE), _mi_entry(_MI_32X16)]
@@ -501,6 +490,7 @@ def test_ga_profile_and_postprocessor_offer_the_published_mxfp4_cluster(
     [2, 8] is the least-traffic shape of that cluster size at 4096x3072.
     """
     cfg = _cfg(arch="gfx1250_96cu", dt=dt, streamk=streamk, mx=True)
+    cfg["ClusterDimPolicy"] = "coupled"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     new_fork, groups = pp.apply(params, [_mi_entry(_MI_32X16)], _SIZE_4096X3072)
@@ -582,12 +572,15 @@ def test_ga_profile_leaves_shadow_init_default_for_non_mx(dt: str, streamk: bool
 @pytest.mark.parametrize("streamk", [False, True])
 @pytest.mark.parametrize("dt", ["B", "F8", "H"])
 def test_ga_profile_forks_scale_hints_only_for_mx(dt: str, streamk: bool) -> None:
-    """MX problems fork TemporalHintMXSA/MXSB [0, 1]; other problems emit neither."""
+    """MX problems fork TemporalHintMXSA/MXSB [0, 1]; other problems emit neither (flat policy)."""
     cfg = _cfg(arch="gfx1250_96cu", dt=dt, streamk=streamk, library_type="Equality")
+    cfg["TDMFuseHintPolicy"] = "flat"
     params, groups = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
     assert not {"TemporalHintMXSA", "TemporalHintMXSB"} & set(params)
     assert not any({"TemporalHintMXSA", "TemporalHintMXSB"} & set(e) for g in groups for e in g)
-    mx, _ = g1250_opt.GFX1250GAParams(_mx_f4_cfg(streamk)).generate_for_size(_SIZE_4096X3072)
+    mx_cfg = _mx_f4_cfg(streamk)
+    mx_cfg["TDMFuseHintPolicy"] = "flat"
+    mx, _ = g1250_opt.GFX1250GAParams(mx_cfg).generate_for_size(_SIZE_4096X3072)
     for name in ("TemporalHintMXSA", "TemporalHintMXSB"):
         assert mx[name].values == [0, 1] and mx[name].active
 
@@ -608,6 +601,37 @@ def test_mi_is_square() -> None:
 
 def _cd(values: list, active: bool = True) -> ForkParameter:
     return ForkParameter(name="ClusterDim", values=values, active=active)
+
+
+def test_source_swap_per_mi_splits_non_square_only() -> None:
+    """Non-square MIs get [False] and [True] entries; square MIs keep no SourceSwap."""
+    pp = _ga_pp()
+    fork = {"SourceSwap": _ss([False, True])}
+    square = _mi_entry(_MI_SQUARE)
+    nonsquare = _mi_entry(_MI_32X16)
+    ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
+
+    new_fork, split = pp.pin_source_swap_per_mi(fork, [square, nonsquare], ctx)
+    assert "SourceSwap" not in new_fork
+    # Square MI: 1 entry, no SourceSwap key.
+    square_entries = [e for e in split if e["MatrixInstruction"].values[:2] == [16, 16]]
+    assert len(square_entries) == 1
+    assert "SourceSwap" not in square_entries[0]
+    # Non-square MI: 2 entries with [False] and [True].
+    nonsquare_entries = [e for e in split if e["MatrixInstruction"].values[:2] == [32, 16]]
+    assert len(nonsquare_entries) == 2
+    assert {e["SourceSwap"].values[0] for e in nonsquare_entries} == {False, True}
+
+
+def test_source_swap_per_mi_noop_all_square() -> None:
+    """When all MIs are square, SourceSwap stays flat."""
+    pp = _ga_pp()
+    fork = {"SourceSwap": _ss([False, True])}
+    groups = [_mi_entry(_MI_SQUARE)]
+    ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
+    new_fork, result = pp.pin_source_swap_per_mi(fork, groups, ctx)
+    assert "SourceSwap" in new_fork
+    assert result is groups
 
 
 def test_source_swap_split_noop_cases() -> None:
@@ -647,7 +671,7 @@ def test_source_swap_split_noop_cases() -> None:
 
 
 def test_source_swap_split_gives_every_mi_both_values() -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     fork = {"SourceSwap": _ss([False, True]), "ClusterDim": _cd([[1, 1], [2, 2]])}
     ctx = SizeContext(M=4096, N=3072, B=1, K=65536)
 
@@ -660,7 +684,7 @@ def test_source_swap_split_gives_every_mi_both_values() -> None:
 
 
 def test_ga_post_processor_runs_source_swap_split_before_cluster_dim() -> None:
-    pp = _ga_pp()
+    pp = _ga_pp(ClusterDimPolicy="coupled")
     order = pp._post_process_methods
     assert order.index("narrow_to_mi_geometry") < order.index("narrow_tdm_fuse")
     assert order.index("drop_mi_group_gsu") < order.index("narrow_tdm_fuse")
@@ -685,7 +709,9 @@ def test_ga_post_processor_runs_source_swap_split_before_cluster_dim() -> None:
 
 @pytest.mark.parametrize("combo", _GA_COMBOS)
 def test_gfx1250_ga_profile_offers_flat_tdm_fuse(combo: dict) -> None:
-    profile = g1250_opt.GFX1250GAParams(_cfg(**combo))
+    cfg = _cfg(**combo)
+    cfg["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(cfg)
     ctx = SizeContext(M=128, N=128, B=1, K=128)
     assert profile.tdm_fuse(ctx).values == ([0, 1, 3] if profile._mx_block() else [0, 1])
 
@@ -702,8 +728,10 @@ def test_gfx1250_ga_profile_offers_flat_tdm_fuse(combo: dict) -> None:
     ids=["bf16", "fp16", "fp8", "mxfp8", "mxfp4"],
 )
 def test_gfx1250_ga_profile_offers_tdm_fuse_3_only_for_mx(cfg: dict, expected: list) -> None:
-    """Without MX scales TDMFuse 1-3 issue the same loads, so 3 would only rename 1."""
-    profile = g1250_opt.GFX1250GAParams(_cfg(**cfg))
+    """Without MX scales TDMFuse 1-3 issue the same loads, so 3 would only rename 1 (flat policy)."""
+    c = _cfg(**cfg)
+    c["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(c)
     assert profile.tdm_fuse(SizeContext(M=128, N=128, B=1, K=128)).values == expected
 
 
@@ -759,8 +787,10 @@ def _tdm(values: list, active: bool = True) -> ForkParameter:
     return ForkParameter(name="TDMFuse", values=values, active=active)
 
 
-def _mx_pp() -> g1250_pp.GFX1250GAPostProcessor:
-    return g1250_pp.GFX1250GAPostProcessor(_mx_f4_cfg())
+def _mx_pp(policy: str = "flat") -> g1250_pp.GFX1250GAPostProcessor:
+    cfg = _mx_f4_cfg()
+    cfg["TDMFuseHintPolicy"] = policy
+    return g1250_pp.GFX1250GAPostProcessor(cfg)
 
 
 def _narrowed(pp, groups: list, tdm: list, lsi=None) -> list:
@@ -828,12 +858,16 @@ def test_tdm_fuse_narrowing_noop(fork: dict) -> None:
 
 
 def test_tdm_fuse_stays_flat_through_cluster_dim_coupling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the flat TDMFuse policy, TDMFuse stays flat even when ClusterDim is coupled."""
     monkeypatch.setattr(
         base_pp.MIDesign,
         "calculate_mfma_parameters",
         lambda _mi: MFMAParameters(MT0=256, MT1=352, TT0=1, TT1=1, WG0=1, WG1=1, MIBlockM=1),
     )
-    pp = _ga_pp()
+    cfg = _cfg(arch="gfx1250", dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    cfg["ClusterDimPolicy"] = "coupled"
+    pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     fork = {
         "TDMFuse": _tdm([0, 1]),
         "ClusterDim": ForkParameter(name="ClusterDim", values=[[1, 1], [2, 1], [2, 2]]),
@@ -851,11 +885,11 @@ def test_tdm_fuse_stays_flat_through_cluster_dim_coupling(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("combo", _GA_COMBOS)
-def test_gfx1250_ga_profile_offers_lds_segment_interleave_with_b_rotate_0(combo: dict) -> None:
+def test_gfx1250_ga_profile_offers_lds_segment_interleave_and_b_rotate(combo: dict) -> None:
     profile = g1250_opt.GFX1250GAParams(_cfg(**combo))
     ctx = SizeContext(M=128, N=128, B=1, K=128)
     assert profile.lds_segment_interleave(ctx).values == [0, 1]
-    assert profile.lds_segment_b_rotate(ctx).values == [0]
+    assert profile.lds_segment_b_rotate(ctx).values == [0, 1]
 
 
 @pytest.mark.parametrize("streamk", [False, True])
@@ -876,7 +910,9 @@ def test_interleavable_matches_tensile_mi_wave_groups() -> None:
 
 def test_no_interleavable_mi_narrows_lds_segment_interleave_and_tdm_fuse_0() -> None:
     """Rule C narrows LDSSegmentInterleave to [0]; with no one-wave MI, TDMFuse 0 goes too."""
-    pp = _ga_pp()
+    cfg = _cfg(arch="gfx1250", dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    pp = g1250_pp.GFX1250GAPostProcessor(cfg)
     fork = {"LDSSegmentInterleave": _lsi([0, 1]), "TDMFuse": _tdm([0, 1])}
     groups = [_mi_entry(_MI_NO_INTERLEAVE)]
     f2, g2 = pp.apply(fork, groups, _LSI_SIZE)
@@ -886,14 +922,10 @@ def test_no_interleavable_mi_narrows_lds_segment_interleave_and_tdm_fuse_0() -> 
 
 @pytest.mark.parametrize("streamk", [False, True])
 def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> None:
-    """Profile output through the full GA post-processor, as the generator runs it.
-
-    MatrixInstruction, SourceSwap and ClusterDim stay coupled in the MI groups;
-    TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat, one list each,
-    so the GA can change them without redrawing the MI. TensileLite rejects
-    the combinations that cannot build.
-    """
+    """With flat TDMFuse policy, TDMFuse and hints stay flat through the pipeline."""
     cfg = _cfg(arch="gfx1250_96cu", dt="F4", streamk=streamk, mx=True)
+    cfg["ClusterDimPolicy"] = "coupled"
+    cfg["TDMFuseHintPolicy"] = "flat"
     params, _ = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_LSI_SIZE)
     groups = [_mi_entry(_MI_32X16), _mi_entry(_MI_NO_INTERLEAVE), _mi_entry(_MI_ONE_WAVE)]
     f2, coupled = g1250_pp.GFX1250GAPostProcessor(cfg).apply(params, groups, _LSI_SIZE)
@@ -914,6 +946,64 @@ def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> 
     ]
     assert len(keys) == len(set(keys))
     assert {k[0] for k in keys} == {tuple(_MI_32X16), tuple(_MI_NO_INTERLEAVE), tuple(_MI_ONE_WAVE)}
+
+
+# ---------------------------------------------------------------------------
+# tdm_fuse_hint_group (@group in the profile, grouped policy default)
+# ---------------------------------------------------------------------------
+
+
+def test_tdm_fuse_hint_group_non_mx() -> None:
+    """Non-MX: 3 group entries, THD stays flat. THA=THB=1 excluded."""
+    profile = g1250_opt.GFX1250GAParams(_cfg(dt="H"))
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    assert "TDMFuse" not in params
+    assert "TemporalHintA" not in params and "TemporalHintB" not in params
+    assert params["TemporalHintD"].values == [0, 1]
+    hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
+    assert len(hint_groups) == 1
+    entries = hint_groups[0]
+    assert len(entries) == 3
+    combos = [(e["TDMFuse"].values[0], e["TemporalHintA"].values[0], e["TemporalHintB"].values[0]) for e in entries]
+    assert combos == [(0, 0, 0), (1, 1, 0), (1, 0, 1)]
+    # No entry has both THA and THB non-zero.
+    assert not any(e["TemporalHintA"].values[0] and e["TemporalHintB"].values[0] for e in entries)
+
+
+def test_tdm_fuse_hint_group_mx() -> None:
+    """MX: 11 group entries (TH values 0/3), TDMFuse 0/1/2/3, THD stays flat."""
+    cfg = _cfg(arch="gfx1250_96cu", dt="F4", mx=True)
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    assert "TDMFuse" not in params
+    for name in ("TemporalHintA", "TemporalHintB", "TemporalHintMXSA", "TemporalHintMXSB"):
+        assert name not in params
+    assert params["TemporalHintD"].values == [0, 1]
+    hint_groups = [g for g in groups if g and "TDMFuse" in g[0]]
+    assert len(hint_groups) == 1
+    entries = hint_groups[0]
+    assert len(entries) == 11
+    fuse_values = sorted(set(e["TDMFuse"].values[0] for e in entries))
+    assert fuse_values == [0, 1, 2, 3]
+    # TH values are 0 and 3 (not 1).
+    all_th = set()
+    for e in entries:
+        for name in ("TemporalHintA", "TemporalHintB", "TemporalHintMXSA", "TemporalHintMXSB"):
+            all_th.add(e[name].values[0])
+    assert all_th == {0, 3}
+    # No entry has both THA and THB non-zero.
+    assert not any(e["TemporalHintA"].values[0] and e["TemporalHintB"].values[0] for e in entries)
+
+
+def test_tdm_fuse_hint_group_flat_policy_keeps_flat_params() -> None:
+    """With flat policy, TDMFuse and TH stay as flat fork params."""
+    cfg = _cfg(dt="H")
+    cfg["TDMFuseHintPolicy"] = "flat"
+    profile = g1250_opt.GFX1250GAParams(cfg)
+    params, groups = profile.generate_for_size((128, 128, 1, 128))
+    assert "TDMFuse" in params
+    assert "TemporalHintA" in params and "TemporalHintB" in params
+    assert not any(g for g in groups if g and "TDMFuse" in g[0])
 
 
 # ---------------------------------------------------------------------------

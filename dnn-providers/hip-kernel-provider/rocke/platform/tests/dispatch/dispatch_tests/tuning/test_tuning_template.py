@@ -626,6 +626,59 @@ class TestRouteAuto(unittest.TestCase):
         by_id = candidate.select_spec(ToyRequest(m=1024, tuning_id=mine.tuning_id))
         self.assertEqual(by_id, mine)
 
+    def test_resolve_cache_distinguishes_equal_valued_knob_types(self):
+        # Python treats 2 == 2.0 and 1 == True as equal cache keys; caching a
+        # valid pin must not bypass type refusal for an equal-valued malformed
+        # pin, and caching a refused pin must not poison the valid one.
+        class _IntOnlySpace(ToySpace):
+            def canonicalize(self, base, knobs):
+                if "unroll" in knobs and type(knobs["unroll"]) is not int:
+                    return None, f"unroll={knobs['unroll']!r} must be int"
+                return super().canonicalize(base, knobs)
+
+        candidate = _candidate(
+            64, space_type=_IntOnlySpace, route_auto=lambda req: (True, "ok")
+        )
+        valid = ToyRequest(m=1024, tuning_knobs={"unroll": 2})
+        bad = ToyRequest(m=1024, tuning_knobs={"unroll": 2.0})
+        self.assertTrue(candidate.admits(valid)[0])
+        ok, why = candidate.admits(bad)
+        self.assertFalse(ok)
+        self.assertIn("must be int", why)
+        # Reverse order on a fresh candidate: refused 2.0 must not poison 2.
+        fresh = _candidate(
+            64, space_type=_IntOnlySpace, route_auto=lambda req: (True, "ok")
+        )
+        self.assertFalse(fresh.admits(bad)[0])
+        self.assertTrue(fresh.admits(valid)[0])
+
+    def test_resolve_base_and_knob_types_distinguish_equal_valued_types(self):
+        from rocke.dispatch.tuning.axes import KnobAxis, knob_types, value_type_key
+
+        def strict_base(req: ToyRequest) -> ToyKernel:
+            if type(req.m) is not int or req.m <= 0:
+                raise ValueError(f"m={req.m!r} must be a positive int")
+            return ToyKernel(m=req.m, tile=64)
+
+        cand = _candidate(64, base_fn=strict_base, route_auto=lambda req: (True, "ok"))
+        self.assertTrue(cand.admits(ToyRequest(m=1))[0])
+        ok, why = cand.admits(ToyRequest(m=True))
+        self.assertFalse(ok)
+        self.assertIn("must be a positive int", why)
+        fresh = _candidate(64, base_fn=strict_base, route_auto=lambda req: (True, "ok"))
+        self.assertFalse(fresh.admits(ToyRequest(m=1.0))[0])
+        self.assertTrue(fresh.admits(ToyRequest(m=1))[0])
+
+        bool_axis = (KnobAxis("x", ((), (("x", True),))),)
+        int_axis = (KnobAxis("x", ((), (("x", 1),))),)
+        self.assertEqual(knob_types(bool_axis), {"x": bool})
+        self.assertEqual(knob_types(int_axis), {"x": int})
+        self.assertNotEqual(value_type_key((1, 2)), value_type_key((True, 2.0)))
+        tuple_bool_axis = (KnobAxis("x", ((), (("x", (True,)),))),)
+        tuple_int_axis = (KnobAxis("x", ((), (("x", (1,)),))),)
+        self.assertEqual(knob_types(tuple_bool_axis), {"x": tuple})
+        self.assertEqual(knob_types(tuple_int_axis), {"x": tuple})
+
 
 if __name__ == "__main__":
     unittest.main()
