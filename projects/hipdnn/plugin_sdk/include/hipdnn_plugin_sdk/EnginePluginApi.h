@@ -60,6 +60,10 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnEnginePl
  * @return A value of type `hipdnnPluginStatus_t` indicating the status of the operation.
  *
  * @note The caller is responsible for ensuring that the handle is destroyed properly to avoid resource leaks.
+ *
+ * @note When this function returns an error status and `handle` is non-null, `*handle` is set to
+ *       `NULL` and no handle remains allocated; hipDNN does not call `hipdnnEnginePluginDestroy()`
+ *       after a failed call.
  */
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginCreate(hipdnnEnginePluginHandle_t* handle);
@@ -71,7 +75,9 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
  *
  * @return A value of type `hipdnnPluginStatus_t` indicating the status of the operation.
  *
- * @note The handle becomes invalid after this function is called.
+ * @note The handle becomes invalid and is freed even when this function returns an error status
+ *       (for a non-null `handle`); hipDNN does not retry `hipdnnEnginePluginDestroy()` after a
+ *       failed call.
  */
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginDestroy(hipdnnEnginePluginHandle_t handle);
@@ -217,6 +223,12 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
 
 /**
  * @brief Retrieves the required workspace size for a specific engine configuration and an operation graph.
+ *
+ * The returned size MUST be at least the workspace of any execution context this plugin creates
+ * from the same engine configuration and operation graph. hipDNN filters by this value before it
+ * creates an execution context (deselect_workspace_greater_than()). When a workspace limit is
+ * set, hipDNN rejects a context its call creates over the limit; otherwise it rejects nothing
+ * and logs a WARN when WARN logging is enabled.
  *
  * @param[in] handle The engine plugin handle.
  * @param[in] engine_config A pointer to a structure where the serialized `EngineConfig` from `engine_config.fbs`

@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -24,6 +27,7 @@
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
+#include <hipdnn_plugin_sdk/ingestor/CompiledGraphPattern.hpp>
 
 /// @file Descriptors.hpp
 /// @brief The universal descriptor set, as parsed in-memory data: KMD (kernel
@@ -198,11 +202,22 @@ inline bool operator!=(const MetadataField& lhs, const MetadataField& rhs)
 /// read fields as `$kernel.<field>`.
 struct MetadataSchema
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     std::vector<MetadataField> fields;
     /// Authored semantics; independent of the JSON file-format version.
     hipdnn_data_sdk::utilities::Version revision{1, 0, 0};
+
+    /// The declared field names.
+    std::unordered_set<std::string> fieldNames() const
+    {
+        std::unordered_set<std::string> names;
+        for(const auto& field : fields)
+        {
+            names.insert(field.name);
+        }
+        return names;
+    }
 };
 
 inline bool operator==(const MetadataSchema& lhs, const MetadataSchema& rhs)
@@ -225,6 +240,8 @@ enum class UhdAdapter
     TREE_DATA, ///< GBDT tree table shipped as a data artifact. The default (§7.2).
     TABLE, ///< Bucketed lookup table shipped as a data artifact.
     CUSTOM_LIBRARY, ///< An author-supplied shared library, loaded and called by symbol (§7.3).
+    LINEAR_DATA, ///< Per-config linear ranker (log slowdown vs the best), a data artifact.
+    MLP_DATA, ///< Per-engine MLP ensemble estimating log(metric), a data artifact.
 };
 
 /// What a UHD's score measures, and whether it is comparable across engines (RFC 0019
@@ -253,7 +270,7 @@ inline bool operator!=(const UhdScore& lhs, const UhdScore& rhs)
 /// A semantic dependency, independent of the descriptor file-format version.
 struct DescriptorDependency
 {
-    DescriptorId id;
+    DescriptorId id{};
     hipdnn_data_sdk::utilities::Version revision{1, 0, 0};
 };
 
@@ -267,17 +284,41 @@ inline bool operator!=(const DescriptorDependency& lhs, const DescriptorDependen
     return !(lhs == rhs);
 }
 
+/// A KMD dependency a slotted model names for one slot (`trained_against.kmds`, RFC 0021 §9).
+struct SlotDependency
+{
+    std::string slot;
+    DescriptorDependency kmd;
+};
+
+inline bool operator==(const SlotDependency& lhs, const SlotDependency& rhs)
+{
+    return std::tie(lhs.slot, lhs.kmd) == std::tie(rhs.slot, rhs.kmd);
+}
+
+inline bool operator!=(const SlotDependency& lhs, const SlotDependency& rhs)
+{
+    return !(lhs == rhs);
+}
+
 /// The resolved descriptor definitions used to collect a model's training corpus.
 struct HeuristicProvenance
 {
     DescriptorDependency ued;
-    DescriptorDependency kmd;
+    /// The KMD a model of an unslotted engine, or the ranker of one slot, was trained against.
+    /// Zero-valued when the model names `kmds` instead.
+    DescriptorDependency kmd{};
+    /// The slot a slot ranker's `trained_against.slot` names; empty when it names none.
+    std::string slot;
+    /// A slotted `predict_engine` model's per-slot KMDs; empty for every other model.
+    std::vector<SlotDependency> kmds;
     std::vector<DescriptorDependency> umd;
 };
 
 inline bool operator==(const HeuristicProvenance& lhs, const HeuristicProvenance& rhs)
 {
-    return std::tie(lhs.ued, lhs.kmd, lhs.umd) == std::tie(rhs.ued, rhs.kmd, rhs.umd);
+    return std::tie(lhs.ued, lhs.kmd, lhs.slot, lhs.kmds, lhs.umd)
+           == std::tie(rhs.ued, rhs.kmd, rhs.slot, rhs.kmds, rhs.umd);
 }
 
 inline bool operator!=(const HeuristicProvenance& lhs, const HeuristicProvenance& rhs)
@@ -293,7 +334,7 @@ inline bool operator!=(const HeuristicProvenance& lhs, const HeuristicProvenance
 /// compare equal.
 struct HeuristicDescriptor
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     UhdAdapter adapter = UhdAdapter::STATIC_ORDER;
 
@@ -317,9 +358,9 @@ struct HeuristicDescriptor
 
     /// NATIVE: the symbol the engine registered its scorer under.
     std::string nativeSymbol;
-    /// TREE_DATA / TABLE / CUSTOM_LIBRARY: the artifact path the adapter opens. The loader
-    /// stores it resolved and absolute; a descriptor built in memory may give it relative to
-    /// @ref baseDir. Derived from the file's location; not part of operator==.
+    /// TREE_DATA / TABLE / LINEAR_DATA / MLP_DATA / CUSTOM_LIBRARY: the artifact path it opens.
+    /// The loader stores it resolved and absolute; a descriptor built in memory may give it
+    /// relative to @ref baseDir. Derived from the file's location; not part of operator==.
     std::string modelArtifactPath;
     /// The authored `artifact` (or `library`) value, relative to the declaring `.uhd.json`.
     /// Compared by operator== in place of @ref modelArtifactPath.
@@ -347,6 +388,14 @@ struct HeuristicDescriptor
     /// measured on, for engines with no UED. Empty unless authored. A mismatch is refused, not
     /// warned about, because a stale L1 estimate changes which engine is selected.
     std::string trainedAgainstSelectorRevision;
+    /// RFC 0019 §4.1 `trained_against.codegen_revision` (UHD 1.2): the code objects this model
+    /// was measured on. Empty unless recorded. A mismatch is warned about, not refused: it moves
+    /// when only the compiler changes, which within one LLVM flavor leaves the selector revision
+    /// alone for a code object that carries a packer `identity` (rocKE). A prebuilt (FlyDSL) or HIP-compiled code
+    /// object enters the selector revision by its `sha256`: regenerating a prebuilt one moves
+    /// both, and a HIP-compiled one moves both on every compiler change.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
+    std::string trainedAgainstCodegenRevision;
     /// The role-map entry that resolved this model: backfilled by
     /// DescriptorLoader::resolveRole from the owning UED, never authored in the UHD
     /// (RFC 0019 §3.1). Empty for a model no role map has resolved yet.
@@ -374,6 +423,7 @@ inline bool operator==(const HeuristicDescriptor& lhs, const HeuristicDescriptor
                     lhs.customLibrarySymbol,
                     lhs.trainedAgainst,
                     lhs.trainedAgainstSelectorRevision,
+                    lhs.trainedAgainstCodegenRevision,
                     lhs.trainedAgainstJson)
            == std::tie(rhs.id,
                        rhs.name,
@@ -389,10 +439,84 @@ inline bool operator==(const HeuristicDescriptor& lhs, const HeuristicDescriptor
                        rhs.customLibrarySymbol,
                        rhs.trainedAgainst,
                        rhs.trainedAgainstSelectorRevision,
+                       rhs.trainedAgainstCodegenRevision,
                        rhs.trainedAgainstJson);
 }
 
 inline bool operator!=(const HeuristicDescriptor& lhs, const HeuristicDescriptor& rhs)
+{
+    return !(lhs == rhs);
+}
+
+/// The `native` arm of a UED's `graph_match`: a GraphMatchRegistry symbol. The function it
+/// names decides the graph topology and publishes the binding.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+struct NativeGraphMatch
+{
+    std::string symbol;
+};
+
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline bool operator==(const NativeGraphMatch& lhs, const NativeGraphMatch& rhs)
+{
+    return lhs.symbol == rhs.symbol;
+}
+
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline bool operator!=(const NativeGraphMatch& lhs, const NativeGraphMatch& rhs)
+{
+    return !(lhs == rhs);
+}
+
+/// How an engine binds a graph, as declared by its UED's `graph_match`.
+///  - std::monostate: no `graph_match`. The engine binds nothing, and every graph reaches
+///    the UMDs with an empty binding.
+///  - NativeGraphMatch: the `native` arm, resolved through GraphMatchRegistry.
+///  - CompiledGraphPattern: the declarative `nodes` arm, compiled against the op-schema
+///    registry when the UED is read (see CompiledGraphPattern.hpp). Must not be null.
+///    Immutable and shared by every copy of the descriptor.
+/// engineGraphMatch() builds one from an EngineDescriptor.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+using GraphMatch
+    = std::variant<std::monostate, NativeGraphMatch, std::shared_ptr<const CompiledGraphPattern>>;
+
+namespace detail
+{
+
+/// True when both are null, or both are set and compile the same pattern. A compiled pattern
+/// compares by structure, not by pointer, because every parse of a UED compiles its own
+/// instance.
+inline bool samePattern(const std::shared_ptr<const CompiledGraphPattern>& lhs,
+                        const std::shared_ptr<const CompiledGraphPattern>& rhs)
+{
+    if(lhs == nullptr || rhs == nullptr)
+    {
+        return lhs == rhs;
+    }
+    return *lhs == *rhs;
+}
+
+} // namespace detail
+
+/// RFC 0021 §4: one position of a slotted engine's kernel program. A slot carries the selection
+/// members an unslotted engine carries itself.
+struct SlotDescriptor
+{
+    /// `^[a-z][a-z0-9_]*$`, unique within the engine, never `global`.
+    std::string name;
+    DescriptorId metadataSchemaId{};
+    /// The slot's ranker by arch key. Metric-less (RFC 0021 §7).
+    std::map<std::string, std::vector<DescriptorId>> sortKernelCatalog;
+    std::vector<std::string> knobs;
+};
+
+inline bool operator==(const SlotDescriptor& lhs, const SlotDescriptor& rhs)
+{
+    return std::tie(lhs.name, lhs.metadataSchemaId, lhs.sortKernelCatalog, lhs.knobs)
+           == std::tie(rhs.name, rhs.metadataSchemaId, rhs.sortKernelCatalog, rhs.knobs);
+}
+
+inline bool operator!=(const SlotDescriptor& lhs, const SlotDescriptor& rhs)
 {
     return !(lhs == rhs);
 }
@@ -404,7 +528,7 @@ inline bool operator!=(const HeuristicDescriptor& lhs, const HeuristicDescriptor
 /// fills after parsing.
 struct EngineDescriptor
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     /// The default catalog ranker for the `default` arch key (see DescriptorSet::heuristic).
     /// nullopt when the engine ships no UHD; selection then falls back to the
@@ -414,26 +538,42 @@ struct EngineDescriptor
     std::optional<DescriptorId> heuristicId;
 
     /// RFC 0019 §3.1 role-scoped UHDs, each optional, keyed by `gcnArchName` with an optional
-    /// `default`. The scoring roles list UHDs per arch; the loader indexes them by each UHD's
-    /// own `score.metric` rather than restating the metric here.
+    /// `default`. Every role lists UHDs per arch; the loader indexes the scoring roles by each
+    /// UHD's own `score.metric` rather than restating the metric here. The candidate generators
+    /// (`predict_applicable_kernels`) are a list too, for the JIT spaces that will consume them.
     std::map<std::string, std::vector<DescriptorId>> sortKernelCatalog;
     std::map<std::string, std::vector<DescriptorId>> predictEngine;
-    std::map<std::string, DescriptorId> predictApplicableKernels;
-    DescriptorId metadataSchemaId;
+    std::map<std::string, std::vector<DescriptorId>> predictApplicableKernels;
+    DescriptorId metadataSchemaId{};
     std::vector<std::string> knobs;
     /// `hipdnnBackendBehaviorNote_t` values; int32 so a newer note isn't truncated.
     std::vector<int32_t> behaviorNotes;
     /// Graph schema version this engine understands; a graph below this floor is
     /// declined rather than matched with an ignored field. Baseline by default.
     hipdnn_data_sdk::utilities::Version sdkVersion{K_ENGINE_PLUGIN_API_VERSION_BASELINE};
-    /// RFC 0020 §4.2 numerical notes, held as authored; no hipDNN enum exists for them
-    /// yet, so nothing consumes the strings.
-    std::vector<std::string> numericalNotes;
+    /// `hipdnnBackendNumericalNote_t` values. nullopt means the descriptor authors no
+    /// claim (the backend then reports the engine as nondeterministic); a present
+    /// vector, even an empty one, is the provider's explicit claim.
+    std::optional<std::vector<int32_t>> numericalNotes;
     /// Resolved through GraphMatchRegistry; empty means this engine declares no
-    /// graph-topology match.
+    /// `native` graph_match (none, or a `nodes` pattern in graphMatchPattern).
     std::string graphMatchNativeSymbol;
     /// Authored knob and binding semantics, not the JSON file-format version.
     hipdnn_data_sdk::utilities::Version revision{1, 0, 0};
+    /// RFC 0021 §4 ordered slots; empty for an unslotted engine. When set, @ref
+    /// metadataSchemaId, @ref knobs and @ref sortKernelCatalog are unused: each slot carries its
+    /// own.
+    std::vector<SlotDescriptor> slots;
+    /// RFC 0021 §6 bound token holding the shared workspace region's size; empty when none.
+    std::string sharedWorkspaceToken;
+    /// The UED's `graph_match.nodes` pattern, compiled when the UED is read; null when the
+    /// UED declares none or declares the `native` arm. The loader sets at most one of this
+    /// and graphMatchNativeSymbol. Introduced in hipdnn_plugin_sdk 1.2.0.
+    std::shared_ptr<const CompiledGraphPattern> graphMatchPattern;
+    /// Provider-controlled opt-in: when true, GenericPlanBuilder retains a copy of the
+    /// serialized graph bytes on slotted plans for kind 3 (graph-aware) plan serialization.
+    /// Defaults to false so kind 2 (HKMP) slotted engines incur zero graph-copy overhead.
+    bool retainGraphForSlotSerialization = false;
 };
 
 inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
@@ -449,24 +589,69 @@ inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
                     lhs.sdkVersion,
                     lhs.numericalNotes,
                     lhs.graphMatchNativeSymbol,
-                    lhs.revision)
-           == std::tie(rhs.id,
-                       rhs.name,
-                       rhs.sortKernelCatalog,
-                       rhs.predictEngine,
-                       rhs.predictApplicableKernels,
-                       rhs.metadataSchemaId,
-                       rhs.knobs,
-                       rhs.behaviorNotes,
-                       rhs.sdkVersion,
-                       rhs.numericalNotes,
-                       rhs.graphMatchNativeSymbol,
-                       rhs.revision);
+                    lhs.revision,
+                    lhs.slots,
+                    lhs.sharedWorkspaceToken,
+                    lhs.retainGraphForSlotSerialization)
+               == std::tie(rhs.id,
+                           rhs.name,
+                           rhs.sortKernelCatalog,
+                           rhs.predictEngine,
+                           rhs.predictApplicableKernels,
+                           rhs.metadataSchemaId,
+                           rhs.knobs,
+                           rhs.behaviorNotes,
+                           rhs.sdkVersion,
+                           rhs.numericalNotes,
+                           rhs.graphMatchNativeSymbol,
+                           rhs.revision,
+                           rhs.slots,
+                           rhs.sharedWorkspaceToken,
+                           rhs.retainGraphForSlotSerialization)
+           && detail::samePattern(lhs.graphMatchPattern, rhs.graphMatchPattern);
 }
 
 inline bool operator!=(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
 {
     return !(lhs == rhs);
+}
+
+namespace detail
+{
+
+/// The GraphMatch a native symbol spells: std::monostate for an empty symbol, otherwise the
+/// `native` arm. Backs the overloads that take the symbol as a string.
+inline GraphMatch graphMatchFromNativeSymbol(std::string symbol)
+{
+    if(symbol.empty())
+    {
+        return std::monostate{};
+    }
+    return NativeGraphMatch{std::move(symbol)};
+}
+
+} // namespace detail
+
+/// The engine's graph_match as a GraphMatch: the compiled pattern when graphMatchPattern
+/// is set, otherwise detail::graphMatchFromNativeSymbol(graphMatchNativeSymbol), which is
+/// std::monostate for an empty symbol and NativeGraphMatch{symbol} otherwise. Pass it to a
+/// GraphMatch overload to serve whichever arm the UED declares.
+/// @throws std::invalid_argument when both graphMatchNativeSymbol and graphMatchPattern are set.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+inline GraphMatch engineGraphMatch(const EngineDescriptor& engine)
+{
+    if(engine.graphMatchPattern != nullptr)
+    {
+        if(!engine.graphMatchNativeSymbol.empty())
+        {
+            throw std::invalid_argument(
+                "engine '" + engine.name
+                + "' sets both graphMatchNativeSymbol and graphMatchPattern; a graph_match "
+                  "declares one arm");
+        }
+        return engine.graphMatchPattern;
+    }
+    return detail::graphMatchFromNativeSymbol(engine.graphMatchNativeSymbol);
 }
 
 /// Which inputs a matcher reads, and so what its failure prunes.
@@ -479,7 +664,7 @@ enum class MatchScope
 /// UMD: one applicability check, shared by id across packs.
 struct MatchDescriptor
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     MatchScope scope = MatchScope::GRAPH;
     std::string matchSymbol; ///< Resolved through NativeRegistry.
@@ -500,7 +685,7 @@ inline bool operator!=(const MatchDescriptor& lhs, const MatchDescriptor& rhs)
 /// UDD: how to invoke a kernel, shared by every kernel in a pack.
 struct DispatchDescriptor
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     std::string dispatchSymbol; ///< Resolved through NativeRegistry.
 };
@@ -635,6 +820,12 @@ struct KernelSource
     /// Empty is a kernel that takes no arguments, which is why the parser rejects the key
     /// being absent rather than reading absence as empty.
     std::vector<KernelArgument> signature;
+    /// KPACK, optional (UKD 1.2): a compiler-independent digest of what the packager handed the
+    /// compiler, for a code object it compiled from rocKE IR. It moves when the kernel's code
+    /// changes but not on a compiler bump within one LLVM flavor, so the selector revision
+    /// hashes it in place of @ref sha256 (RFC 0019 §8.1). Empty for a prebuilt or HIP-compiled code object.
+    /// Introduced in hipdnn_plugin_sdk 1.2.0.
+    std::string identity;
 };
 
 inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
@@ -646,7 +837,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                     lhs.tocKey,
                     lhs.symbol,
                     lhs.sha256,
-                    lhs.signature)
+                    lhs.signature,
+                    lhs.identity)
            == std::tie(rhs.kind,
                        rhs.sourceFile,
                        rhs.entryPoint,
@@ -654,7 +846,8 @@ inline bool operator==(const KernelSource& lhs, const KernelSource& rhs)
                        rhs.tocKey,
                        rhs.symbol,
                        rhs.sha256,
-                       rhs.signature);
+                       rhs.signature,
+                       rhs.identity);
 }
 
 inline bool operator!=(const KernelSource& lhs, const KernelSource& rhs)
@@ -684,7 +877,7 @@ inline constexpr bool IS_BRACE_INITIALIZABLE_V = IsBraceInitializable<T, void, A
 
 } // namespace detail
 
-// KernelSource's field count is pinned here: accepting exactly eight initializers and no
+// KernelSource's field count is pinned here: accepting exactly nine initializers and no
 // more makes an inserted field ill-formed at this assertion, rather than silently
 // rebinding every value after it at a positional initialization site. Only the count --
 // two same-typed members swapped past each other still brace-initialize.
@@ -696,7 +889,8 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                std::string,
                                                std::string,
                                                std::string,
-                                               std::vector<KernelArgument>>
+                                               std::vector<KernelArgument>,
+                                               std::string>
                   && !detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        KernelSourceKind,
                                                        std::string,
@@ -706,6 +900,7 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
                                                        std::string,
                                                        std::string,
                                                        std::vector<KernelArgument>,
+                                                       std::string,
                                                        std::string>,
               "KernelSource gained or lost a field; append only, then extend this "
               "assertion.");
@@ -718,7 +913,7 @@ static_assert(detail::IS_BRACE_INITIALIZABLE_V<KernelSource,
 /// numerically across the integer and floating-point alternatives (`1` equals `1.0`).
 struct KernelDescriptor
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     KernelSource source;
     /// RFC 0017 §15.1: the launches of a multi-launch kernel, keyed by launch name, in place
@@ -822,11 +1017,11 @@ bool allLaunchSources(const Kernel& kernel, Predicate predicate)
 /// a vector of child kernels.
 struct KernelDescriptorPack
 {
-    DescriptorId id;
+    DescriptorId id{};
     std::string name;
     std::vector<DescriptorId> matcherIds;
-    DescriptorId engineId;
-    DescriptorId dispatchId;
+    DescriptorId engineId{};
+    DescriptorId dispatchId{};
     /// GFX targets, e.g. `{"gfx942", "gfx950"}`; empty means arch-independent. A concrete
     /// entry is matched exactly against the device's base target id; a generic entry
     /// matches by membership in the generic target table. Part of the pack's catalog identity
@@ -843,6 +1038,27 @@ struct KernelDescriptorPack
     /// resolved truth every consumer reads -- this stays as the authored record. Packs
     /// built in memory leave it empty and fill `kernels` directly.
     std::vector<DescriptorId> kernelIds;
+    /// The slot these kernels serve (RFC 0021 §4). Required for a slotted engine's pack and
+    /// empty for any other.
+    std::string slot;
+};
+
+/// One slot of a slotted engine and everything it resolved to (RFC 0021 §3): the per-slot
+/// counterpart of the selection members an unslotted DescriptorSet holds directly.
+struct SlotDescriptorSet
+{
+    std::string name;
+    MetadataSchema schema;
+    /// The slot's default ranker for the `default` architecture key; see
+    /// DescriptorSet::heuristic. A slot ranker is metric-less, so this is the `""` entry.
+    std::optional<HeuristicDescriptor> heuristic;
+    /// As DescriptorSet::heuristicsByMetric, for this slot's rankers.
+    std::map<std::string, std::map<std::string, HeuristicDescriptor>> heuristicsByMetric;
+    /// As DescriptorSet::unavailableHeuristicArches, for this slot's rankers.
+    std::map<std::string, std::set<std::string>> unavailableHeuristicArches;
+    /// The packs whose `slot` names this one. May be empty: the engine then declines every
+    /// graph (RFC 0021 §8).
+    std::vector<KernelDescriptorPack> packs;
 };
 
 inline bool operator==(const KernelDescriptorPack& lhs, const KernelDescriptorPack& rhs)
@@ -854,7 +1070,8 @@ inline bool operator==(const KernelDescriptorPack& lhs, const KernelDescriptorPa
                     lhs.dispatchId,
                     lhs.arch,
                     lhs.kernels,
-                    lhs.kernelIds)
+                    lhs.kernelIds,
+                    lhs.slot)
            == std::tie(rhs.id,
                        rhs.name,
                        rhs.matcherIds,
@@ -862,7 +1079,8 @@ inline bool operator==(const KernelDescriptorPack& lhs, const KernelDescriptorPa
                        rhs.dispatchId,
                        rhs.arch,
                        rhs.kernels,
-                       rhs.kernelIds);
+                       rhs.kernelIds,
+                       rhs.slot);
 }
 
 inline bool operator!=(const KernelDescriptorPack& lhs, const KernelDescriptorPack& rhs)
@@ -896,6 +1114,12 @@ struct DescriptorSet
     /// architecture's model for the same metric.
     std::map<std::string, std::set<std::string>> unavailableHeuristicArches;
     std::map<std::string, std::set<std::string>> unavailableEnginePredictionArches;
+    /// One entry per `EngineDescriptor::slots`, in declaration order; empty for an unslotted
+    /// engine, whose selection state stays in the members above. For a slotted engine
+    /// @ref schema, @ref heuristic, @ref heuristicsByMetric, @ref unavailableHeuristicArches
+    /// and @ref packs stay empty: that state is per slot. @ref matchers and @ref dispatches
+    /// are the union over every slot's packs, and `predict_engine` models stay engine-level.
+    std::vector<SlotDescriptorSet> slots;
 };
 
 } // namespace hipdnn_plugin_sdk::ingestor

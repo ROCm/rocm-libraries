@@ -1,5 +1,5 @@
 # ########################################################################
-# Copyright 2024-2025 Advanced Micro Devices, Inc.
+# Copyright 2024-2026 Advanced Micro Devices, Inc.
 # ########################################################################
 
 function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
@@ -18,17 +18,16 @@ function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
         set(TEST_TARGET "${TEST}_${TEST_TYPE}.hip")
     endif()
 
+    # Each test calls rocthrust_test::warn_on_xnack_config_mismatch() at the top
+    # of main() (see ../xnack_config_check.hpp), which needs the compiled target list.
     add_executable(${TEST_TARGET} ${TEST_SOURCE})
+    target_compile_definitions(${TEST_TARGET} PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
     target_compile_options(${TEST_TARGET} PRIVATE ${COMPILE_OPTIONS})
     target_compile_options(${TEST_TARGET}
         PRIVATE
             --hipstdpar
             --hipstdpar-path=${HIPSTDPAR_LOCATION}
             --hipstdpar-thrust-path=${THRUST_LOCATION}
-            --hipstdpar-prim-path=${ROCPRIM_LOCATION}
-            # --hipstdpar-thrust-path is not enough because thrust/rocthrust_version.hpp is
-            # generated in the binary directory
-            -idirafter ${THRUST_BINARY_LOCATION}
     )
     if(INTERPOSE_ALLOC)
         target_compile_options(${TEST_TARGET}
@@ -42,10 +41,28 @@ function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
             )
         endif()
     endif()
+    # The compiler driver adds the --hipstdpar-*-path directories with -idirafter,
+    # after the ROCm include directory, so on their own they lose to any thrust/
+    # and rocprim/ headers installed there. Put the in-tree rocThrust headers
+    # first as system include directories instead; the driver's later duplicate
+    # is then dropped. (A plain -I would not work: when a directory is also a
+    # system include directory, clang drops the -I copy.) THRUST_BINARY_LOCATION
+    # holds the generated thrust/rocthrust_version.hpp.
+    target_include_directories(${TEST_TARGET} SYSTEM BEFORE PRIVATE ${THRUST_LOCATION} ${THRUST_BINARY_LOCATION})
+    # The rocThrust headers require libhipcxx. Its include directory can hold
+    # installed copies of thrust/ and rocprim/ too, so it must come after the
+    # in-tree rocThrust headers. Linking libhipcxx::libhipcxx would add it with
+    # -I, which clang searches before every -isystem directory, so add its
+    # include directories as system directories after the one above instead.
+    target_include_directories(${TEST_TARGET} SYSTEM PRIVATE
+        $<TARGET_PROPERTY:libhipcxx::libhipcxx,INTERFACE_INCLUDE_DIRECTORIES>
+    )
     target_link_libraries(${TEST_TARGET}
         PRIVATE
             --hipstdpar
             Threads::Threads
+            # Header-only rocPRIM (no hip::device)
+            roc::rocprim
     )
 
     if(TARGET TBB::tbb OR TARGET tbb)
@@ -111,12 +128,10 @@ set(CMAKE_CXX_STANDARD 17)
 # Dependencies
 find_package(Threads REQUIRED)
 
-# Define where to find rocThrust, rocPRIM and hipstdpar headers
+# Define where to find rocThrust and hipstdpar headers (rocPRIM comes from roc::rocprim)
 set(THRUST_LOCATION ${PROJECT_SOURCE_DIR})
 set(THRUST_BINARY_LOCATION ${PROJECT_BINARY_DIR}/thrust/include)
-set(ROCPRIM_LOCATION ${rocprim_INCLUDE_DIR})
 set(HIPSTDPAR_LOCATION ${THRUST_LOCATION}/thrust/system/hip/hipstdpar)
-set(ROCPRIM_LOCATION ${ROCPRIM_INCLUDE_DIR})
 
 # Add tests
 add_hipstdpar_test("algorithms" "compile" OFF)

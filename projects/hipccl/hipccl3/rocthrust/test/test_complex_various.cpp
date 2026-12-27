@@ -1,6 +1,6 @@
 /*
  *  Copyright 2008-2013 NVIDIA Corporation
- *  Modifications Copyright© 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ *  Modifications Copyright© 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
  */
 
 #include <thrust/complex.h>
+#include _THRUST_STD_INCLUDE(cmath)
 
 #include <cmath>
 #include <complex>
@@ -77,6 +78,8 @@ class VariousComplexTest : public ::testing::Test
 public:
   using T = Type;
 };
+
+TYPED_TEST_SUITE(VariousComplexTest, FloatDouble);
 
 template <typename T, bool SingleParam, class StdFunc, class ThrustFunc>
 void run_rng_test(const StdFunc& sf, const ThrustFunc& tf)
@@ -153,29 +156,20 @@ void run_trig_tests(
 //
 // ===================================================================
 
-TYPED_TEST_SUITE(VariousComplexTest, FloatDouble);
-TYPED_TEST(VariousComplexTest, getInf)
-{
-  using T = typename TestFixture::T;
-
-  T inf = thrust::detail::complex::infinity<T>();
-  ASSERT_TRUE(std::isinf(inf));
-}
-
 #if defined _MSC_VER
 
 TYPED_TEST(VariousComplexTest, isinf)
 {
   using T = typename TestFixture::T;
-  T inf   = thrust::detail::complex::infinity<T>();
-  ASSERT_EQ(std::isinf(inf), thrust::detail::complex::isinf(inf));
+  T inf   = std::numeric_limits<T>::infinity();
+  ASSERT_EQ(std::isinf(inf), _THRUST_STD::isinf(inf));
 
   run_rng_test<T, true>(
     [](const T& x) {
       return std::isinf(x);
     },
     [](const T& x) {
-      return thrust::detail::complex::isinf(x);
+      return _THRUST_STD::isinf(x);
     });
 }
 
@@ -183,14 +177,14 @@ TYPED_TEST(VariousComplexTest, isnan)
 {
   using T = typename TestFixture::T;
   T nan   = std::numeric_limits<T>::quiet_NaN();
-  ASSERT_EQ(std::isnan(nan), thrust::detail::complex::isnan(nan));
+  ASSERT_EQ(std::isnan(nan), _THRUST_STD::isnan(nan));
 
   run_rng_test<T, true>(
     [](const T& x) {
       return std::isnan(x);
     },
     [](const T& x) {
-      return thrust::detail::complex::isnan(x);
+      return _THRUST_STD::isnan(x);
     });
 }
 
@@ -202,7 +196,7 @@ TYPED_TEST(VariousComplexTest, signbit)
       return std::signbit(x);
     },
     [](const T& x) {
-      return thrust::detail::complex::signbit(x);
+      return _THRUST_STD::signbit(x);
     });
 }
 
@@ -214,7 +208,7 @@ TYPED_TEST(VariousComplexTest, isfinite)
       return std::isfinite(x);
     },
     [](const T& x) {
-      return thrust::detail::complex::isfinite(x);
+      return _THRUST_STD::isfinite(x);
     });
 }
 
@@ -225,7 +219,7 @@ TEST(VariousComplexTest, copysign)
       return std::copysign(x, y);
     },
     [](const double& x, const double& y) {
-      return thrust::detail::complex::copysign(x, y);
+      return _THRUST_STD::copysign(x, y);
     });
 }
 
@@ -236,7 +230,7 @@ TEST(VariousComplexTest, copysignf)
       return std::copysignf(x, y);
     },
     [](const float x, const float y) {
-      return thrust::detail::complex::copysignf(x, y);
+      return _THRUST_STD::copysign(x, y);
     });
 }
 
@@ -244,25 +238,23 @@ TEST(VariousComplexTest, copysignf)
 
 TYPED_TEST(VariousComplexTest, log1p)
 {
-  using T = typename TestFixture::T;
-  run_rng_test<T, true>(
-    [](const T& x) {
+  run_rng_test<double, true>(
+    [](const double& x) {
       return std::log1p(x);
     },
-    [](const T& x) {
-      return thrust::detail::complex::log1p(x);
+    [](const double& x) {
+      return _THRUST_STD::log1p(x);
     });
 }
 
-TYPED_TEST(VariousComplexTest, log1pf)
+TEST(VariousComplexTest, log1pf)
 {
-  using T = typename TestFixture::T;
-  run_rng_test<T, true>(
-    [](const T& x) {
+  run_rng_test<float, true>(
+    [](const float& x) {
       return std::log1pf(x);
     },
-    [](const T& x) {
-      return thrust::detail::complex::log1pf(x);
+    [](const float& x) {
+      return _THRUST_STD::log1p(x);
     });
 }
 #  endif
@@ -276,7 +268,7 @@ TEST(VariousComplexTest, hypot)
       return std::hypot(x, y);
     },
     [](const double& x, const double& y) {
-      return thrust::detail::complex::hypot(x, y);
+      return _THRUST_STD::hypot(x, y);
     });
 }
 
@@ -287,7 +279,7 @@ TEST(VariousComplexTest, hypotf)
       return std::hypotf(x, y);
     },
     [](const float& x, const float& y) {
-      return thrust::detail::complex::hypotf(x, y);
+      return _THRUST_STD::hypot(x, y);
     });
 }
 
@@ -703,6 +695,7 @@ TYPED_TEST(VariousComplexTest, catan)
     1000);
 }
 
+#if _CCCL_HAS_LONG_DOUBLE()
 TEST(VariousComplexTest, acos_long_double)
 {
   run_trig_tests<long double>(
@@ -792,6 +785,7 @@ TEST(VariousComplexTest, atanh_long_double)
     0,
     1);
 }
+#endif
 
 // ===================================================================
 //
@@ -804,21 +798,15 @@ TYPED_TEST(VariousComplexTest, cosh)
   using T = typename TestFixture::T;
   run_trig_tests<T>(
     [](std::complex<T>& x) {
-      // cos(a + bi) = cosh(a) * cos(b) + isinh(a) * sin(b)
-      double real = std::cosh((double) x.real()) * std::cos((double) x.imag());
-      double imag = std::sinh((double) x.real()) * std::sin((double) x.imag());
-
-      return std::complex<T>((T) real, (T) imag);
+      return std::cosh(x);
     },
     [](thrust::complex<T>& x) {
       return thrust::cosh(x);
     },
-    -710,
-    710,
-    std::numeric_limits<T>::min(),
-    std::numeric_limits<T>::max());
-  //-710 and 710 since cosh and sinh is quadratic and anything above 710 will result
-  // in out of bounds even for double!
+    -64.0,
+    64.0,
+    -64.0,
+    64.0);
 }
 
 TYPED_TEST(VariousComplexTest, cos)
@@ -826,23 +814,15 @@ TYPED_TEST(VariousComplexTest, cos)
   using T = typename TestFixture::T;
   run_trig_tests<T>(
     [](std::complex<T>& x) {
-      // cos(a + bi) = cos(a) * cosh(b) − isin(a) * sinh(b)
-      double real = std::cos((double) x.real()) * std::cosh((double) x.imag());
-      double imag = std::sin((double) x.real()) * std::sinh((double) x.imag());
-
-      SCOPED_TRACE(testing::Message() << real << " " << imag << std::endl);
-
-      return std::complex<T>((T) real, (T) -imag);
+        return std::cos(x);
     },
     [](thrust::complex<T>& x) {
       return thrust::cos(x);
     },
-    std::numeric_limits<T>::min(),
-    std::numeric_limits<T>::max(),
-    -710,
-    710);
-  //-710 and 710 since cosh and sinh is quadratic and anything above 710 will result
-  // in out of bounds even for double!
+    -64.0,
+    64.0,
+    -64.0,
+    64.0);
 }
 
 // ===================================================================

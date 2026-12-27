@@ -133,8 +133,8 @@ private:
     void addDataTypeAndLayoutOptions(
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensorAttrs)
     {
-        auto inputDataType = tensorAttrs->data_type();
-        auto isLayoutNhwc = core::utils::isChannelLastLayout(tensorAttrs);
+        const auto inputDataType = tensorAttrs->data_type();
+        const auto isLayoutChannelLast = core::utils::isChannelLastLayout(tensorAttrs);
 
         add("HIP_PLUGIN_USE_FP32",
             inputDataType == hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT);
@@ -145,7 +145,13 @@ private:
         add("HIP_PLUGIN_USE_RNE_BFLOAT16", true);
         add("HIP_PLUGIN_USE_FPMIX", false);
         add("HIP_PLUGIN_USE_BFPMIX", false);
-        add("HIP_PLUGIN_LAYOUT_NHWC", isLayoutNhwc);
+        add("HIP_PLUGIN_USE_FPUPCAST", false);
+        add("HIP_PLUGIN_USE_BFPUPCAST", false);
+        add("HIP_PLUGIN_LAYOUT_CHANNEL_LAST", isLayoutChannelLast);
+        // Decision: the DPP/row_bcast inline-asm path stays disabled. Kernel gating uses a per-arch
+        // denylist (batchnorm/Configuration.hpp) and the GFX*X flags below do not cover gfx117x or
+        // gfx125x, so enabling this would compile row_bcast asm on unsupported targets. Before
+        // enabling, gate on __GFX9__ as MIOpen does (MIOpen #12889, #13321, #7587).
         add("HIP_PLUGIN_USE_AMDGCN", 0);
     }
 
@@ -166,7 +172,7 @@ private:
 
     void updateIfExists(const std::string& name, std::string value)
     {
-        auto it = _mutableCompileOptionsMap.find(name);
+        const auto it = _mutableCompileOptionsMap.find(name);
         if(it != _mutableCompileOptionsMap.end())
         {
             it->second = std::move(value);

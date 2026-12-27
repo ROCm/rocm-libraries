@@ -17,8 +17,11 @@ Adding a new architecture involves:
 
 | Architecture | Type | `DEF_ARCH` defaults | Notes |
 |--------------|------|--------------------|-------|
-| **Gfx1250** | RDNA4 | cycle=1, latency=1, VGPR=256, SGPR=102, AGPR=0 | v1 silicon (shipping stepping); what `"all"` builds |
-| **Gfx1250v0** | RDNA4 | same | v0 stepping of the same chip; opt-in, cost-only delta, cannot share a build with Gfx1250 |
+| **Gfx1250** | RDNA4 | cycle=1, latency=1, VGPR=256, SGPR=102, AGPR=0 | v1 silicon (shipping stepping); in `"all"` |
+| **Gfx1250v0** | RDNA4 | same | v0 stepping of the same chip; cost-only delta; in `"all"` |
+| **Gfx1251** | RDNA4 | same, `{12,5,1}` triple | gfx1250 derivative: adds f64 WMMA, higher WMMA costs; shares the gfx1250 pipeline and allocation rules; in `"all"` |
+
+`"all"` (the default `STINKYTOFU_ARCHS_TO_BUILD`) builds Gfx1250, Gfx1250v0 and Gfx1251.
 
 Gfx1250v0 is not a separate ISA: it shares Gfx1250's entire instruction set (same
 mnemonics, opcodes and encodings, same `DEF_ARCH` metadata and `{12,5,0}` triple). It differs
@@ -45,6 +48,7 @@ via `-DSTINKYTOFU_ARCHS_TO_BUILD=...`.
 set(STINKYTOFU_ALL_ARCHS
     Gfx1250
     Gfx1250v0
+    Gfx1251
     GfxYourArch    # <-- Add here (or leave out to keep it opt-in)
 )
 ```
@@ -319,16 +323,23 @@ library was built with, so a v0-only build hands callers v0's cost table transpa
 
 ## Running a tensilelite YAML through stinkytofu
 
-tensilelite reaches stinkytofu through `rocisa`. Two switches drive it:
+tensilelite reaches stinkytofu through native `rocisa`: the rocisa -> logical -> asm lowering
+(`toStinkyTofuModule`) is compiled directly into `_rocisa`, so there is no separate backend shim
+and no per-process redirect to set up. Two things drive it:
 
-- **Per-solution:** set `ScheduleIterAlg: 4` in the solution. `Solution.py` remaps this to
+- **Per-solution opt-in:** set `ScheduleIterAlg: 4` in the solution. `Solution.py` remaps this to
   `_StinkyTofuOptLevel=3` and rejects it if rocisa was built without the stinkytofu backend or
   the ISA has no backend.
-- **Per-process:** `ROCISA_BACKEND=stinkytofu` redirects `import rocisa` to the
-  `rocisa_stinkytofu_adaptor` shim (backed by `_stinkytofu.so`) instead of native `_rocisa`.
+- **Lowering path (module option):** `LowerViaLogicalIR` selects the logical-IR lowering path
+  inside `toStinkyTofuModule` (KernelWriter builds rocisa, which is lowered rocisa -> logical IR
+  -> asm IR). It defaults to on; override it with the `StinkyTofuLowerViaLogicalIR` global
+  parameter or a `StinkyTofuModuleOptions` entry.
 
 ```bash
-export PYTHONPATH=/path/to/shared/stinkytofu/build/lib:$PYTHONPATH
-export ROCISA_BACKEND=stinkytofu
+# rocisa already contains the stinkytofu backend; just run a solution that opts in.
 ../../projects/hipblaslt/tensilelite/tensilelite/bin/Tensile config.yaml ./out    # config.yaml uses ScheduleIterAlg: 4
 ```
+
+> **Removed:** the old `ROCISA_BACKEND=stinkytofu` env switch and the `rocisa_stinkytofu_adaptor`
+> Python shim no longer exist. stinkytofu is linked into `_rocisa` and reached natively; the
+> rocisa -> logical conversion lives in C++ (`src/conversion/rocisa/ToStinkyTofuUtils.cpp`).

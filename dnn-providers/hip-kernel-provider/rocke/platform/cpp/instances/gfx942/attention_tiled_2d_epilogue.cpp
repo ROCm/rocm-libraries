@@ -15,7 +15,7 @@
  * Faithful, byte-identical builder-call port. Reads/writes only ctx (+ the
  * builder it carries) and calls peer phase helpers via the internal header.
  */
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_row */
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_32x32_c_row */
 #include "rocke/helper_rocke.helpers.transforms.h" /* descriptor offset     */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include "rocke/instance_lse_store_internal.h" /* rocke_lse_store / _row_has_mass */
@@ -58,7 +58,7 @@ static void epilogue_store_row_lse(rocke_gfx942_attn2d_build_ctx_t* ctx,
     rocke_value_t* qh_mod = rocke_b_mod(b, row, rocke_b_const_i32(b, ctx->NQK));
     rocke_value_t* qh = rocke_b_add(b, qh_mul, qh_mod);
     rocke_value_t* ok_pos = rocke_b_cmp_lt(b, pos, ctx->cur_batch_q_len);
-    rocke_value_t* ok_qh = rocke_b_cmp_lt(b, qh, rocke_b_const_i32(b, ctx->NUM_QH));
+    rocke_value_t* ok_qh = rocke_b_cmp_lt(b, qh, ctx->num_qh_p);
     rocke_value_t* ok = rocke_b_land(b, ok_pos, ok_qh);
     if(ctx->VALID_ROWS < ctx->BLOCK_M)
     {
@@ -70,7 +70,7 @@ static void epilogue_store_row_lse(rocke_gfx942_attn2d_build_ctx_t* ctx,
     rocke_b_region_enter(b, iff.then_region);
     {
         rocke_value_t* tok = rocke_b_add(b, ctx->cu_q_start, pos);
-        rocke_value_t* tok_mul = rocke_b_mul(b, tok, rocke_b_const_i32(b, ctx->NUM_QH));
+        rocke_value_t* tok_mul = rocke_b_mul(b, tok, ctx->num_qh_p);
         rocke_value_t* offset = rocke_b_add(b, tok_mul, qh);
         rocke_value_t* has_mass = rocke_lse_row_has_mass(b, l_final);
         rocke_lse_store(b, ctx->lse, offset, m_final, l_final, has_mass);
@@ -99,7 +99,6 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
     const int ACC_M_ATOMS = ctx->ACC_M_ATOMS;
     const int REGS_PER_LANE = ctx->REGS_PER_LANE;
     const int NQK = ctx->NQK;
-    const int NUM_QH = ctx->NUM_QH;
     const int BLOCK_M = ctx->BLOCK_M;
     const int THREADS = ctx->THREADS;
     const int MFMA_N = 16; /* module-level constant MFMA_N (attention_tiled_2d.py:81) */
@@ -173,7 +172,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
             rocke_value_t* op_qh_mod = rocke_b_mod(b, q_row_t, rocke_b_const_i32(b, NQK));
             rocke_value_t* op_qh_t = rocke_b_add(b, op_qh_mul, op_qh_mod);
             rocke_value_t* op_ok_pos = rocke_b_cmp_lt(b, op_pos_t, cur_batch_q_len);
-            rocke_value_t* op_ok_qh = rocke_b_cmp_lt(b, op_qh_t, rocke_b_const_i32(b, NUM_QH));
+            rocke_value_t* op_ok_qh = rocke_b_cmp_lt(b, op_qh_t, ctx->num_qh_p);
             rocke_value_t* op_ok_inner = rocke_b_land(b, op_ok_pos, op_ok_qh);
             /* Skip the VALID_ROWS guard when VALID_ROWS == BLOCK_M (NQK divides BLOCK_M). */
             rocke_value_t* op_mask_t;
@@ -208,7 +207,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
                 rocke_b_region_enter(b, lse_if.then_region);
                 {
                     rocke_value_t* tok = rocke_b_add(b, cu_q_start, op_pos_t);
-                    rocke_value_t* tok_mul = rocke_b_mul(b, tok, rocke_b_const_i32(b, NUM_QH));
+                    rocke_value_t* tok_mul = rocke_b_mul(b, tok, ctx->num_qh_p);
                     rocke_value_t* offset = rocke_b_add(b, tok_mul, op_qh_t);
                     rocke_value_t* has_mass = rocke_lse_row_has_mass(b, ctx->l_final[0]);
                     rocke_lse_store(b, ctx->lse, offset, m_final[0], ctx->l_final[0], has_mass);
@@ -225,7 +224,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
                      * (left-to-right); bind it first to keep value numbering. */
                     rocke_value_t* out_col_base = rocke_b_const_i32(b, n * 32);
                     rocke_value_t* out_col_t
-                        = rocke_b_add(b, out_col_base, rocke__mfma_32x32_c_row(b, lane, reg));
+                        = rocke_b_add(b, out_col_base, rocke_mfma_32x32_c_row(b, lane, reg));
                     rocke_value_t* v = rocke_b_vec_extract(b, acc32, reg);
                     rocke_value_t* normalized = rocke_b_fmul(b, v, inv_l_t);
                     rocke_value_t* final_h = rocke_b_cast_f32_to(
@@ -269,7 +268,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
         rocke_value_t* op_qh32_base = rocke_b_add(b, op_qh32_mul, op_qh32_mod);
         /* Python emits the pos cmp BEFORE the qh cmp, then AND's VALID_ROWS; bind in order. */
         rocke_value_t* op_ok_pos32 = rocke_b_cmp_lt(b, op_pos32_base, cur_batch_q_len);
-        rocke_value_t* op_ok_qh32 = rocke_b_cmp_lt(b, op_qh32_base, rocke_b_const_i32(b, NUM_QH));
+        rocke_value_t* op_ok_qh32 = rocke_b_cmp_lt(b, op_qh32_base, ctx->num_qh_p);
         rocke_value_t* op_ok_inner32 = rocke_b_land(b, op_ok_pos32, op_ok_qh32);
         /* Skip the VALID_ROWS guard when VALID_ROWS == BLOCK_M (NQK divides BLOCK_M). */
         rocke_value_t* op_mask32_base;
@@ -297,7 +296,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
             rocke_value_t* writer32 = rocke_b_cmp_eq(b, lane_col32_w, rocke_b_const_i32(b, 0));
             for(r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
             {
-                rocke_value_t* c_row = rocke__mfma_32x32_c_row(b, lane, r);
+                rocke_value_t* c_row = rocke_mfma_32x32_c_row(b, lane, r);
                 rocke_value_t* lse_row = rocke_b_add(b, wave_row_base, c_row);
                 epilogue_store_row_lse(ctx, lse_row, m_final[r], ctx->l_final[r], writer32);
             }
@@ -309,7 +308,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
             for(reg = 0; reg < REGS_PER_LANE; ++reg)
             {
                 rocke_value_t* row
-                    = rocke_b_add(b, wave_row_base, rocke__mfma_32x32_c_row(b, lane, reg));
+                    = rocke_b_add(b, wave_row_base, rocke_mfma_32x32_c_row(b, lane, reg));
                 /* Python's lane_col32 here is the Q32-gather-reassigned value
                  * (gfx950 3504 shadows the prologue one for the whole function). */
                 rocke_value_t* col_in_stripe
@@ -381,7 +380,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
     rocke_value_t* op_qh_mod = rocke_b_mod(b, OUT_ROW_BASE, rocke_b_const_i32(b, NQK));
     rocke_value_t* op_qh = rocke_b_add(b, op_qh_mul, op_qh_mod);
     rocke_value_t* op_mask_pos = rocke_b_cmp_lt(b, op_pos, cur_batch_q_len);
-    rocke_value_t* op_mask_qh = rocke_b_cmp_lt(b, op_qh, rocke_b_const_i32(b, NUM_QH));
+    rocke_value_t* op_mask_qh = rocke_b_cmp_lt(b, op_qh, ctx->num_qh_p);
     rocke_value_t* op_mask_inner = rocke_b_land(b, op_mask_pos, op_mask_qh);
     /* Skip the VALID_ROWS guard when VALID_ROWS == BLOCK_M (NQK divides BLOCK_M). */
     rocke_value_t* op_mask;
@@ -459,7 +458,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
         /* After the O stripes, not before: emitted ahead of them, the LSE store
          * let LLVM fuse the O multiply and FP16 convert into v_fma_mixlo_f16
          * (one rounding; LSE-off rounds twice), moving FP16 O by 1 ulp versus
-         * LSE-off on MI300X/MI355X (ROCm 10). Here the O ISA matches LSE-off.
+         * LSE-off on gfx942 / gfx950 (ROCm 10). Here the O ISA matches LSE-off.
          * Slot r is row wave_row_base + _in_warp_row(r), shared by the 16
          * lane_col lanes; lane_col == 0 (lanes 0/16/32/48) writes. */
         rocke_value_t* writer16 = rocke_b_cmp_eq(b, lane_col, rocke_b_const_i32(b, 0));

@@ -9,8 +9,12 @@
 #include <gtest/gtest.h>
 
 #include "CudnnShimTestSupport.hpp"
+#include "fake_backend/MockBackendFixture.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -21,8 +25,8 @@
 namespace cudnn_frontend = hipdnn_frontend::compatibility::cudnn_frontend;
 
 static_assert(std::is_move_constructible_v<cudnn_frontend::graph::Graph>);
-// Upstream's Graph is copyable and samples rely on it; see the aliasing-copy
-// tests below for what a copy actually shares.
+// Upstream's Graph is copyable and samples rely on it; see the copy tests below
+// for what a copy shares.
 static_assert(std::is_copy_constructible_v<cudnn_frontend::graph::Graph>);
 static_assert(std::is_copy_assignable_v<cudnn_frontend::graph::Graph>);
 static_assert(std::is_same_v<cudnn_frontend::graph::TensorAttributes,
@@ -92,12 +96,12 @@ TEST(TestCudnnShimGraph, ScalarTensorFactoriesCompileAndValidateRuntimeParams)
 TEST(TestCudnnShimGraph, TensorLikeAndQueryByUid)
 {
     fe::graph::Graph graph;
-    auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                   .set_dim({2, 3})
-                                   .set_stride({3, 1})
-                                   .set_data_type(fe::DataType_t::FLOAT)
-                                   .set_uid(7));
-    auto tensorLike = graph.tensor_like(tensor, "copy");
+    const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                         .set_dim({2, 3})
+                                         .set_stride({3, 1})
+                                         .set_data_type(fe::DataType_t::FLOAT)
+                                         .set_uid(7));
+    const auto tensorLike = graph.tensor_like(tensor, "copy");
     tensorLike->set_uid(8);
 
     fe::graph::Tensor_attributes queried;
@@ -154,12 +158,12 @@ TEST(TestCudnnShimGraph, RequiredGraphSurfaceCompiles)
             .is_bad());
     EXPECT_TRUE(graph.execute(nullptr, sortedUserPtrs, 0, nullptr).is_bad());
 
-    auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                   .set_dim({1})
-                                   .set_stride({1})
-                                   .set_data_type(fe::DataType_t::FLOAT)
-                                   .set_uid(10));
-    auto tensorLike = graph.tensor_like(tensor);
+    const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                         .set_dim({1})
+                                         .set_stride({1})
+                                         .set_data_type(fe::DataType_t::FLOAT)
+                                         .set_uid(10));
+    const auto tensorLike = graph.tensor_like(tensor);
     tensorLike->set_uid(11);
     fe::graph::Tensor_attributes queried;
     EXPECT_TRUE(graph.query_tensor_attributes_of_uid(10, queried).is_good());
@@ -319,9 +323,9 @@ TEST(TestCudnnShimGraph, PrintOnGraphWithoutBackendDescriptorYieldsEmptyObject)
 TEST(TestCudnnShimGraph, ConstSerializeDoesNotLowerTheNativeGraph)
 {
     fe::graph::Graph graph;
-    auto a = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
-    auto b = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 2);
-    auto c = graph.pointwise(
+    const auto a = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
+    const auto b = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 2);
+    const auto c = graph.pointwise(
         a, b, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD));
     ASSERT_NE(c, nullptr);
     c->set_output(true).set_uid(3);
@@ -335,6 +339,163 @@ TEST(TestCudnnShimGraph, ConstSerializeDoesNotLowerTheNativeGraph)
     EXPECT_TRUE(data.empty());
 
     EXPECT_EQ(constGraph.print(), "{}");
+}
+
+using ::testing::_;
+
+// A lowered graph reaches the backend; hipdnnBackendGetSerializedJsonGraph_ext refuses JSON export
+// of a graph holding a NaN or infinity with HIPDNN_STATUS_NOT_SUPPORTED, so print() falls back
+// to "{}". The fixture's JSON serializer mirrors that refusal for any non-finite float the
+// lowering sent it, so a graph that never lowered its value cannot reach the fallback.
+class TestCudnnShimGraphPrint : public hipdnn_shim_test::ShimMockBackendFixture
+{
+protected:
+    static constexpr const char* K_BACKEND_JSON = R"({"nodes":[{"type":"pointwise"}]})";
+
+    bool _nonFiniteLowered = false;
+    int _jsonRequests = 0;
+    int _jsonRefusals = 0;
+
+    void SetUp() override
+    {
+        ShimMockBackendFixture::SetUp();
+
+        ON_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
+            .WillByDefault([this](hipdnnBackendDescriptor_t,
+                                  hipdnnBackendAttributeName_t name,
+                                  hipdnnBackendAttributeType_t type,
+                                  int64_t elementCount,
+                                  const void* elements) {
+                const bool isClip = name == HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP
+                                    && type == HIPDNN_TYPE_FLOAT && elementCount == 1;
+                const bool isTensorValue = name == HIPDNN_ATTR_TENSOR_VALUE_EXT
+                                           && type == HIPDNN_TYPE_CHAR
+                                           && elementCount == static_cast<int64_t>(sizeof(float));
+                if(isClip || isTensorValue)
+                {
+                    float value = 0.0F;
+                    std::memcpy(&value, elements, sizeof(value));
+                    _nonFiniteLowered = _nonFiniteLowered || !std::isfinite(value);
+                }
+                return HIPDNN_STATUS_SUCCESS;
+            });
+
+        ON_CALL(*_mockBackend, backendGetSerializedJsonGraphExt(_, _, _, _))
+            .WillByDefault([this](hipdnnBackendDescriptor_t,
+                                  size_t requestedByteSize,
+                                  size_t* graphByteSize,
+                                  char* serializedJsonGraph) {
+                ++_jsonRequests;
+                if(_nonFiniteLowered)
+                {
+                    ++_jsonRefusals;
+                    return HIPDNN_STATUS_NOT_SUPPORTED;
+                }
+                const std::string json = K_BACKEND_JSON;
+                *graphByteSize = json.size() + 1;
+                if(serializedJsonGraph != nullptr)
+                {
+                    if(requestedByteSize < json.size() + 1)
+                    {
+                        return HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT;
+                    }
+                    std::memcpy(serializedJsonGraph, json.c_str(), json.size() + 1);
+                }
+                return HIPDNN_STATUS_SUCCESS;
+            });
+    }
+
+    void resetCounters()
+    {
+        _nonFiniteLowered = false;
+        _jsonRequests = 0;
+        _jsonRefusals = 0;
+    }
+
+    // Builds a one-node graph carrying `value` either as a compile-time scalar operand of a binary
+    // ADD (lowered as a tensor value) or as the lower clip of a unary RELU_FWD (lowered as a
+    // node attribute).
+    static void buildGraphHolding(fe::graph::Graph& graph, bool scalarTensor, float value)
+    {
+        graph.set_io_data_type(fe::DataType_t::FLOAT).set_compute_data_type(fe::DataType_t::FLOAT);
+        const auto input = hipdnn_shim_test::makeTensor(graph, {2, 3}, {3, 1}, 1);
+
+        std::shared_ptr<fe::graph::Tensor_attributes> output;
+        if(scalarTensor)
+        {
+            const auto scalar = graph.tensor(value, fe::graph::ScalarType::COMPILE_TIME_CONST);
+            scalar->set_dim({1, 1}).set_stride({1, 1});
+            output = graph.pointwise(
+                input,
+                scalar,
+                fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD));
+        }
+        else
+        {
+            output = graph.pointwise(input,
+                                     fe::graph::Pointwise_attributes{}
+                                         .set_mode(fe::PointwiseMode_t::RELU_FWD)
+                                         .set_relu_lower_clip(value));
+        }
+        ASSERT_NE(output, nullptr);
+        output->set_output(true).set_uid(3);
+    }
+};
+
+TEST_F(TestCudnnShimGraphPrint, LoweredGraphHoldingNonFiniteValueFallsBackToEmptyObject)
+{
+    constexpr auto K_INFINITY = std::numeric_limits<float>::infinity();
+    constexpr auto K_NAN = std::numeric_limits<float>::quiet_NaN();
+
+    for(const bool scalarTensor : {true, false})
+    {
+        SCOPED_TRACE(scalarTensor ? "scalar tensor operand" : "relu lower clip");
+        for(const float value : {K_NAN, K_INFINITY, -K_INFINITY})
+        {
+            SCOPED_TRACE(value);
+            resetCounters();
+
+            fe::graph::Graph graph;
+            ASSERT_NO_FATAL_FAILURE(buildGraphHolding(graph, scalarTensor, value));
+            const auto buildError = graph.build_operation_graph(_handle);
+            ASSERT_TRUE(buildError.is_good()) << buildError.get_message();
+            ASSERT_TRUE(_nonFiniteLowered) << "the non-finite value never reached the backend";
+
+            EXPECT_EQ(graph.print(), "{}");
+            EXPECT_EQ(_jsonRequests, 1);
+            EXPECT_EQ(_jsonRefusals, 1);
+
+            std::ostringstream stream;
+            stream << graph;
+            EXPECT_EQ(stream.str(), "{}");
+            EXPECT_EQ(_jsonRefusals, 2);
+        }
+    }
+}
+
+// Positive control for the test above: the same graphs with a finite value print the backend's
+// JSON, so a lowering that silently failed cannot make the fallback test pass.
+TEST_F(TestCudnnShimGraphPrint, LoweredGraphHoldingFiniteValuePrintsBackendJson)
+{
+    constexpr float K_FINITE = 0.5F;
+
+    for(const bool scalarTensor : {true, false})
+    {
+        SCOPED_TRACE(scalarTensor ? "scalar tensor operand" : "relu lower clip");
+        resetCounters();
+
+        fe::graph::Graph graph;
+        ASSERT_NO_FATAL_FAILURE(buildGraphHolding(graph, scalarTensor, K_FINITE));
+        const auto buildError = graph.build_operation_graph(_handle);
+        ASSERT_TRUE(buildError.is_good()) << buildError.get_message();
+        EXPECT_FALSE(_nonFiniteLowered);
+
+        const auto json = graph.print();
+        EXPECT_EQ(json, K_BACKEND_JSON);
+        EXPECT_NE(json, "{}");
+        EXPECT_EQ(_jsonRequests, 2);
+        EXPECT_EQ(_jsonRefusals, 0);
+    }
 }
 
 TEST(TestCudnnShimGraph, AutotuneWorkspaceSizeIsZeroWithoutPlans)
@@ -387,13 +548,13 @@ TEST(TestCudnnShimGraph, PopulatedShapeOverridesAreRefusedNotIgnored)
 // a tuple, which copy-constructs it. This is the whole reason Graph is copyable.
 TEST(TestCudnnShimGraph, CopiesOutOfABuilderIntoATuple)
 {
-    auto build = [] {
+    const auto build = [] {
         fe::graph::Graph graph;
-        auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
-                                       .set_dim({1, 2})
-                                       .set_stride({2, 1})
-                                       .set_data_type(fe::DataType_t::FLOAT)
-                                       .set_uid(1));
+        const auto tensor = graph.tensor(fe::graph::Tensor_attributes{}
+                                             .set_dim({1, 2})
+                                             .set_stride({2, 1})
+                                             .set_data_type(fe::DataType_t::FLOAT)
+                                             .set_uid(1));
         return std::make_tuple(graph, tensor);
     };
 
@@ -404,19 +565,12 @@ TEST(TestCudnnShimGraph, CopiesOutOfABuilderIntoATuple)
     EXPECT_EQ(tensor->get_uid(), 1);
 }
 
-// A copy shares the native graph rather than duplicating it. Observable once both
-// sides already hold native state: a node added through the copy is validated by
-// the original. Matches upstream, whose copy shares its nodes and backend
-// descriptors through shared_ptr.
-//
-// Wrapper-side scalars are NOT shared. A copy of a node-less graph still reports
-// Empty after the copy adds its first node, so this test seeds a node before
-// copying. That asymmetry is the documented caveat on Graph's copy constructor,
-// not an accident.
-TEST(TestCudnnShimGraph, CopyOfANativeGraphSharesLaterNodes)
+// As in cuDNN FE, a copy shares the nodes and tensors it was made from, but a node added
+// through the copy is not in the original.
+TEST(TestCudnnShimGraph, NodesAddedToACopyAreNotInTheOriginal)
 {
     constexpr int64_t N = 4;
-    auto squareTensor = [](fe::graph::Graph& g, int64_t uid) {
+    const auto squareTensor = [](fe::graph::Graph& g, int64_t uid) {
         return g.tensor(fe::graph::Tensor_attributes{}
                             .set_dim({N, N, N, N})
                             .set_stride({N * N * N, N * N, N, 1})
@@ -425,24 +579,24 @@ TEST(TestCudnnShimGraph, CopyOfANativeGraphSharesLaterNodes)
 
     fe::graph::Graph original;
     original.set_io_data_type(fe::DataType_t::HALF).set_compute_data_type(fe::DataType_t::FLOAT);
-    auto a = squareTensor(original, 1);
-    auto b = squareTensor(original, 2);
+    const auto a = squareTensor(original, 1);
+    const auto b = squareTensor(original, 2);
     original.pointwise(a, b, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD))
         ->set_output(true)
         .set_uid(3);
     ASSERT_TRUE(original.validate().is_good());
 
-    fe::graph::Graph copy = original; // NOLINT(performance-unnecessary-copy-initialization)
+    fe::graph::Graph copy = original;
 
     // A second output node whose dims cannot be inferred: invalid on whichever
     // graph owns it.
-    auto c = squareTensor(copy, 4);
+    const auto c = squareTensor(copy, 4);
     copy.pointwise(a, c, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD))
         ->set_output(true)
         .set_uid(5);
 
-    // The original now sees it, which is only possible if the native graph is shared.
-    EXPECT_TRUE(original.validate().is_bad());
+    EXPECT_TRUE(copy.validate().is_bad());
+    EXPECT_TRUE(original.validate().is_good());
 }
 
 // Gaps intentionally not tested host-only (documented, not faked):

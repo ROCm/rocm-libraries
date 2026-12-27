@@ -108,7 +108,7 @@ Use the `users/<github-username>/<branch-name>` branch convention and base PRs o
 
 3. **ClientWriter** (`tensilelite/ClientWriter.py`): Wraps the selected kernels in a C++ library and generates the benchmark client. Output: `4_LibraryClient/`.
 
-Entry point: `tensilelite/bin/Tensile` → `tensilelite/Tensile.py:Tensile()` → `executeStepsInConfig()`.
+Entry point: `tensilelite/bin/Tensile` → `tensilelite/run.py:main()` → `executeStepsInConfig()`.
 
 ### Key Python Modules
 
@@ -121,7 +121,7 @@ Entry point: `tensilelite/bin/Tensile` → `tensilelite/Tensile.py:Tensile()` �
 | `tensilelite/LibraryIO.py` | YAML/MsgPack serialization |
 | `tensilelite/Common/` | Global parameters, architecture tables, utilities |
 | `tensilelite/Components/` | Modular kernel building blocks (MAC variants, local/global read/write, scheduling) |
-| `tensilelite/TensileCreateLibrary/Run.py` | Standalone library-creation utility (no benchmarking) |
+| `tensilelite/create_library/` | Standalone library-creation implementation (no benchmarking) |
 
 ### rocisa
 
@@ -141,7 +141,7 @@ invoke rocisa            # editable pip install — picks up Python changes imme
 
 ## Gotchas
 
-- `tox -e unit` skips the client build (hence "fast"); the env itself runs `pip install {toxinidir}/rocisa/` so it does **not** require a prior `invoke build-client` for rocisa to be importable. To run `pytest` directly outside tox, install rocisa once with `invoke rocisa`.
+- `tox -e unit` skips the client build (hence "fast"); the env installs editable rocisa and TensileLite itself, so it does **not** require a prior `invoke build-client`. To run `pytest` directly outside tox, install rocisa once with `invoke rocisa`.
 - `tox -e py3` (the full common-tests env) does invoke `build-client` itself inside its `commands` block — that's where the "long client build" happens. Override its CMake/client args via `TENSILELITE_CLIENT_ARGS`, and parallelism via `TENSILE_NUM_PYTEST_WORKERS` (default 4).
 - Two test trees exist: `tensilelite/Tests/` (YAML kernel tests, run via `tox`/`pytest`) vs `tests/` (C++ host-library gtest, gated by CMake `TENSILELITE_BUILD_TESTING=ON`).
 - `rocisa.egg-info/` and `rocisa/build/` in the working tree are normal (left by editable install / cmake build); don't commit them.

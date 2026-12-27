@@ -10,13 +10,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Mapping, Sequence, Tuple
+from typing import Any, Mapping, Sequence, Tuple
 
 Knobs = Tuple[Tuple[str, object], ...]
 
 
 def sorted_items(values: Mapping[str, object]) -> Knobs:
     return tuple(sorted(values.items()))
+
+
+def value_type_key(value: Any) -> Any:
+    """Recursive type signature so equal-valued objects of distinct types
+    (``4`` vs ``4.0``, ``1`` vs ``True``) never alias in an ``lru_cache``."""
+    if isinstance(value, tuple):
+        return (type(value), tuple(value_type_key(v) for v in value))
+    return type(value)
 
 
 @dataclass(frozen=True)
@@ -87,9 +95,9 @@ def knob_requirements(axes: Tuple[KnobAxis, ...]) -> Mapping[str, str]:
 
 
 @lru_cache(maxsize=None)
-def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
-    """``{knob: type}`` for every knob whose non-``None`` choices on ``axes``
-    share one type."""
+def _knob_types_typed(
+    axes: Tuple[KnobAxis, ...], _choice_types: Tuple
+) -> Mapping[str, type]:
     seen: dict[str, set] = {}
     for axis in axes:
         for choice in axis.choices:
@@ -97,6 +105,13 @@ def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
                 if value is not None:
                     seen.setdefault(name, set()).add(type(value))
     return {name: next(iter(ts)) for name, ts in seen.items() if len(ts) == 1}
+
+
+def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
+    """``{knob: type}`` for every knob whose non-``None`` choices on ``axes``
+    share one type."""
+    choice_types = tuple(value_type_key(axis.choices) for axis in axes)
+    return _knob_types_typed(axes, choice_types)
 
 
 def axis_knob_names(axes: Tuple[KnobAxis, ...]) -> frozenset:

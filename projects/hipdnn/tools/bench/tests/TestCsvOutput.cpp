@@ -101,7 +101,7 @@ TEST(TestCsvOutput, TheHeaderIsTheOneTheDatasetFixtureConverts)
     hipDeviceProp_t properties{};
     std::snprintf(
         properties.gcnArchName, sizeof(properties.gcnArchName), "%s", "gfx942:sramecc+:xnack-");
-    const auto columns = deviceColumns(properties);
+    const auto columns = deviceColumns(devicePropertiesFrom(properties));
     std::vector<std::string> deviceNames;
     deviceNames.reserve(columns.size());
     for(const auto& column : columns)
@@ -118,6 +118,18 @@ TEST(TestCsvOutput, TheHeaderIsTheOneTheDatasetFixtureConverts)
     std::string expected;
     ASSERT_TRUE(std::getline(sample, expected)) << samplePath;
     EXPECT_EQ(csvHeader(deviceNames, {"M"}, {"tile_m"}), expected);
+}
+
+TEST(TestCsvOutput, ASlottedEnginesHeaderCarriesItsSlotColumnsAfterTheKnobs)
+{
+    EXPECT_EQ(csvHeader({"device.cu_count"},
+                        {"seqlen"},
+                        {"prep.tile", "dq.tile"},
+                        {"kernel", "slot_reference"}),
+              "problem,benchmark,device.cu_count,q.seqlen,kernel.prep.tile,kernel.dq.tile,kernel,"
+              "slot_reference,engine,rank,succeeded,is_valid,numerically_valid,validation,"
+              "skip_reason,minTimeMs,avgTimeMs,robustMeanMs,stddevMs,iters,converged,"
+              "workspace_bytes");
 }
 
 TEST(TestCsvOutput, ASweepNamesItsProblemByTheFeaturesTheRuntimeExtracted)

@@ -101,12 +101,18 @@ struct CatalogKey
     /// ranked order is keyed by metric, or a `time` request is served a `tflops` order.
     /// Always a registered name, so it views the registry's static storage.
     std::string_view rankingMetric = hipdnn_data_sdk::utilities::DEFAULT_RANKING_METRIC;
+    /// The slot whose catalog the entry holds (RFC 0021 §5); empty for an unslotted engine's
+    /// catalog and for a slotted engine's engine-wide entries. Explicit init avoids
+    /// -Wmissing-field-initializers on partial CatalogKey{graph, device, version, metric}.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string slot{};
 
     bool operator==(const CatalogKey& other) const
     {
         return deviceId == other.deviceId && graphFields == other.graphFields
                && tensorUids == other.tensorUids && graph == other.graph
-               && engineVersion == other.engineVersion && rankingMetric == other.rankingMetric;
+               && engineVersion == other.engineVersion && rankingMetric == other.rankingMetric
+               && slot == other.slot;
     }
 };
 
@@ -147,6 +153,10 @@ struct CatalogKeyHash
         mix(static_cast<size_t>(key.engineVersion.minor));
         mix(static_cast<size_t>(key.engineVersion.patch));
         mix(std::hash<std::string_view>{}(key.rankingMetric));
+        if(!key.slot.empty())
+        {
+            mix(std::hash<std::string_view>{}(key.slot));
+        }
         return hash;
     }
 };
@@ -154,19 +164,19 @@ struct CatalogKeyHash
 /// Token name to MetadataValue map of what matching resolved for one graph.
 using BoundTokens = std::unordered_map<std::string, MetadataValue>;
 
-inline std::optional<int64_t> tryGetBoundInt(const BoundTokens& bound, std::string_view token)
+/// The bound value of @p token if present and of type T, else nullptr.
+/// Introduced in hipdnn_plugin_sdk 1.2.0.
+template <typename T>
+inline const T* tryGetBoundValue(const BoundTokens& bound, std::string_view token)
 {
     const auto it = bound.find(std::string(token));
-    if(it == bound.end())
-    {
-        return std::nullopt;
-    }
-    const auto* value = std::get_if<int64_t>(&it->second);
-    if(value == nullptr)
-    {
-        return std::nullopt;
-    }
-    return *value;
+    return it == bound.end() ? nullptr : std::get_if<T>(&it->second);
+}
+
+inline std::optional<int64_t> tryGetBoundInt(const BoundTokens& bound, std::string_view token)
+{
+    const auto* value = tryGetBoundValue<int64_t>(bound, token);
+    return value == nullptr ? std::nullopt : std::make_optional(*value);
 }
 
 /// Bound token state a matcher, scorer, or dispatch formula reads. Holds references,

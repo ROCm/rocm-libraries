@@ -152,10 +152,12 @@ def test_apply_defaults_env_overrides_and_invalid_tokens(monkeypatch: pytest.Mon
     monkeypatch.setenv("StreamK", "false")
     monkeypatch.setenv("MI_FILTER", "7")
     monkeypatch.setenv("DUCTILE_VALIDATION_PROFILE", "bad-int")
+    monkeypatch.setenv("AUTO_POP_SIZE", "0")
     apply_input_config_defaults(cfg)
 
     assert cfg["StreamK"] is False
     assert cfg["MI_FILTER"] == 7
+    assert cfg["AUTO_POP_SIZE"] is False
 
 
 def test_gemm_configs_from_dataframe_empty_and_lowercase_cols() -> None:

@@ -30,12 +30,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslRmsNormCommon.hpp"
@@ -262,6 +262,12 @@ std::optional<BoundTokens> flydslRmsNormGraphMatches(const MatchContext& context
     {
         return std::nullopt;
     }
+    // Gamma is one buffer view of its own element type, so its bytes stay within the same
+    // 32-bit offsets.
+    if(columns > MAX_OPERAND_BYTES / elementBytes(scale->data_type()))
+    {
+        return std::nullopt;
+    }
 
     // Epsilon is one scalar: a tensor of more than one element would be read as its first.
     const auto* epsilonTensor = findTensor(context, attributes.epsilon_tensor_uid());
@@ -292,6 +298,11 @@ std::optional<BoundTokens> flydslRmsNormGraphMatches(const MatchContext& context
         const auto* invRms = findTensor(context, *attributes.inv_rms_tensor_uid());
         if(invRms == nullptr || !isDeviceOperand(*invRms) || !hasUsableShape(*invRms, 2)
            || !isPerRowStatistic(*invRms, *x, *split))
+        {
+            return std::nullopt;
+        }
+        // inv_rms is its own buffer view of one f32 per row.
+        if(rows > MAX_OPERAND_BYTES / elementBytes(invRms->data_type()))
         {
             return std::nullopt;
         }
@@ -670,7 +681,7 @@ namespace
 /// compiler and loader it holds) must outlive every Container.
 const FlydslRmsNormDispatchHandler& flydslRmsNormDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslRmsNormKpackModuleCache());
     static const FlydslRmsNormDispatchHandler s_dispatchHandler(s_kernelCompiler, s_kpackLoader);
     return s_dispatchHandler;

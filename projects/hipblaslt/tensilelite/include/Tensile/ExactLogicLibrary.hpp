@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <set>
@@ -63,7 +64,6 @@ namespace TensileLite
     {
         using Row = LibraryRow<MyProblem, MySolution, MyPredicate>;
         std::vector<Row>          rows;
-        mutable std::atomic<bool> lastFindTopRetAll = false;
 
         ExactLogicLibrary() = default;
         ExactLogicLibrary(std::initializer_list<Row> init)
@@ -106,11 +106,16 @@ namespace TensileLite
         {
             std::shared_ptr<MySolution> fallbackRv;
             const bool                  streamK = Debug::Instance().useExperimentalSelection() == 2;
+            const bool predictionOnly           = Debug::Instance().usePredictionLibrary();
 
             // Return exact match immediately; otherwise keep first successful fallback.
             for(auto const& row : rows)
             {
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                    continue;
+
+                // TENSILE_PREDICTION_LIB drops the mesh, whatever TENSILE_USE_MESHBASED says.
+                if(predictionOnly && row.first.value->type() == "MeshBasedMatching")
                     continue;
 
                 if(!row.first(problem, hardware))
@@ -124,6 +129,11 @@ namespace TensileLite
                        && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
                            row.first.value.get()))
                         rv->tag = MySolution::MatchingTag::Equal;
+
+                    if(rv
+                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
+                           row.first.value.get()))
+                        rv->tag = MySolution::MatchingTag::MeshBased;
 
                     if(rv)
                     {
@@ -143,6 +153,11 @@ namespace TensileLite
                        && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
                            row.first.value.get()))
                         fallbackRv->tag = MySolution::MatchingTag::Equal;
+
+                    if(fallbackRv
+                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
+                           row.first.value.get()))
+                        fallbackRv->tag = MySolution::MatchingTag::MeshBased;
                 }
             }
 
@@ -164,26 +179,31 @@ namespace TensileLite
                              = SolutionLibrarySearchType::DEFAULT) const override
         {
             SolutionSet<MySolution> rv;
-            const bool              debug       = Debug::Instance().printPropertyEvaluation();
-            const bool              streamK     = Debug::Instance().useExperimentalSelection() == 2;
-            const auto&             excludedLib = Debug::Instance().excludedLibFromGetAll();
+            const bool              debug   = Debug::Instance().printPropertyEvaluation();
+            const bool              streamK = Debug::Instance().useExperimentalSelection() == 2;
+            const bool              skipRankingLibs = skipsRankingLibraries(searchType);
 
             auto amdGPU             = static_cast<AMDGPU const*>(&hardware);
             bool isStandardCUDevice = amdGPU->isStandardCU();
 
+            const bool meshbasedLib = Debug::Instance().useMeshBasedLibrary();
+
             for(auto const& row : rows)
             {
-                // we want to exclude this lib from getAll. If the Set is not empty,
-                // it means we want to skip searched GridBased, Prediction.
-                // But if this is a non-standard-CU GPU, we still need to search all for CU-Fallback solutions.
-                // In this case, we don't skip the excludedLib.
-                if(!excludedLib.empty() && isStandardCUDevice)
+                // The caller asked for a no-ranking search, so skip GridBased and
+                // Prediction: it has already collected those candidates itself.
+                // But if this is a non-standard-CU GPU, we still need to search all
+                // for CU-Fallback solutions, so the skip does not apply there.
+                if(skipRankingLibs && isStandardCUDevice)
                 {
-                    if(excludedLib.count(row.first.value->type()))
+                    if(isRankingMatchingLibrary(row.first.value->type()))
                         continue;
                 }
 
                 if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                    continue;
+
+                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
                     continue;
 
                 if(row.first.value->type() == "AMDGPU" && !row.first(problem, hardware))
@@ -205,6 +225,12 @@ namespace TensileLite
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::GridBased;
+                    }
+                    else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
+                                row.first.value.get()))
+                    {
+                        for(auto& sol : rowSolutions)
+                            sol->tag = MySolution::MatchingTag::MeshBased;
                     }
                     else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
                                 row.first.value.get()))
@@ -268,13 +294,15 @@ namespace TensileLite
             const bool                 streamK = Debug::Instance().useExperimentalSelection() == 2;
 
             const auto forceDynamic = Debug::Instance().streamK5ForceMode();
-            const bool effectiveDynamic = 
+            const bool effectiveDynamic =
                 (forceDynamic == 1) ||
                 (forceDynamic != 0 && problem.getParams().streamKTileSchedulingMode() != 0);
-            const bool                 predictionLib = Debug::Instance().usePredictionLibrary() || effectiveDynamic;
+            const bool                 predictionOnly = Debug::Instance().usePredictionLibrary();
+            const bool                 predictionLib  = predictionOnly || effectiveDynamic;
 
-            // false in case of early return;
-            lastFindTopRetAll = false;
+            // The mesh supplies at most one kernel per request, even when several mesh rows
+            // match; the libraries after it fill the rest of the list.
+            bool meshSupplied = false;
 
             for(auto const& row : rows)
             {
@@ -286,10 +314,22 @@ namespace TensileLite
                        || (row.first.value->type() == "RangeMatching")))
                     continue;
 
+                // TENSILE_PREDICTION_LIB also drops the mesh from lists, whatever
+                // TENSILE_USE_MESHBASED says.
+                const bool mesh = row.first.value->type() == "MeshBasedMatching";
+                if(mesh && (meshSupplied || predictionOnly))
+                    continue;
+
                 if(row.first(problem, hardware))
                 {
-                    solutions
-                        = row.second->findTopSolutions(problem, hardware, numSolutions - rv.size());
+                    const int wanted = mesh ? std::min<int>(numSolutions - rv.size(), 1)
+                                            : numSolutions - rv.size();
+
+                    solutions = row.second->findTopSolutions(problem, hardware, wanted);
+                    if(mesh && solutions.size() > static_cast<size_t>(wanted))
+                        solutions.resize(wanted);
+                    if(mesh && !solutions.empty())
+                        meshSupplied = true;
 
                     // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
                     if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(
@@ -306,6 +346,12 @@ namespace TensileLite
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::GridBased;
+                        }
+                        else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
+                                    row.first.value.get()))
+                        {
+                            for(auto& sol : solutions)
+                                sol->tag = MySolution::MatchingTag::MeshBased;
                         }
                         else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
                                     row.first.value.get()))
@@ -334,14 +380,7 @@ namespace TensileLite
                 }
             }
 
-            // can't reach the requested number, means findTop already done its best
-            lastFindTopRetAll = (rv.size() < numSolutions);
             return rv;
-        }
-
-        virtual bool lastFindTopAlreadyRetAll() const override
-        {
-            return lastFindTopRetAll;
         }
 
         virtual SolutionVector<MySolution>

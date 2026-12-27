@@ -32,7 +32,6 @@
 THRUST_NAMESPACE_BEGIN
 namespace mr
 {
-
 /*! A \p memory_resource derived class that wraps a pointer type.
  *
  * Wrapping the pointer type allows this class to use either the global (static) memory
@@ -68,7 +67,7 @@ public:
    * \param alignment specifies the alignment for the allocation.
    *  Defaults to THRUST_MR_DEFAULT_ALIGNMENT.
    */
-  THRUST_NODISCARD virtual Pointer
+  [[nodiscard]] virtual Pointer
   do_allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT) override
   {
     return static_cast<Pointer>(m_upstream->do_allocate(bytes, alignment));
@@ -88,6 +87,5 @@ public:
 private:
   Upstream* m_upstream;
 };
-
 } // namespace mr
 THRUST_NAMESPACE_END

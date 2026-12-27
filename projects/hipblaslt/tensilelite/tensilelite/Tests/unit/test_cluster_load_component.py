@@ -20,7 +20,7 @@ import sys
 import pytest
 from contextlib import contextmanager
 from types import SimpleNamespace
-from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+from rocisa_test_state import preserve_rocisa_kernel_state
 
 pytestmark = pytest.mark.unit
 
@@ -55,11 +55,13 @@ class _StubWriter:
     """Minimal writer: capability map for find() + defineSgpr/undefineSgpr sinks."""
 
     def __init__(self, has_tdm=True, tdm_inst=3):
+        from rocisa.label import LabelManager
         self.states = SimpleNamespace(
             asmCaps={"HasTDM": has_tdm},
             archCaps={},
             kernel={"TDMInst": tdm_inst},
         )
+        self.labels = LabelManager()
         self.defined = []
         self.undefined = []
 
@@ -409,9 +411,22 @@ class TestMaskAxisPerGrouping:
             assert ("s_or_b32 s[sgpr%s], s[sgpr%s], s[sgprMulticastMask%s]"
                     % (group1, group1, tc[-1])) in str(mod)
 
-    def test_declined_grouping_keeps_combined_mask(self):
-        # Without MX scales TDMFuse=1 falls back to the MX_AB row.
-        assert _c().usesCombinedMask(_kernel(clusterDim=(2, 4), tdmFuse=1, mx=False))
+    @pytest.mark.parametrize("tdmFuse", [1, 2, 3])
+    def test_rows_without_scales_give_each_data_tensor_its_own_mask(self, tdmFuse):
+        # Without MX scales TDMFuse 1-3 reduce to {A} + {B}, each over every wave, so no parity branch.
+        k = _kernel(clusterDim=(2, 4), tdmFuse=tdmFuse, mx=False)
+        assert _c().usesCombinedMask(k) is False
+        for tc in ("A", "B"):
+            group1 = "tdm%sGroup1" % tc
+            mod = str(_c().applyToDescriptor(_StubWriter(), k, group1, tc, waveSeparated=True))
+            assert ("s_or_b32 s[sgpr%s], s[sgpr%s], s[sgprMulticastMask%s]"
+                    % (group1, group1, tc)) in mod, (tc, mod)
+            assert "OddWave" not in mod, (tc, mod)
+
+    def test_scaleless_pairing_splits_the_mask(self):
+        # With no scale to pair, TDMFuse=1 resolves to the unfused row: A and B hold separate
+        # descriptors, so each needs its own mask rather than one selected by wave parity.
+        assert not _c().usesCombinedMask(_kernel(clusterDim=(2, 4), tdmFuse=1, mx=False))
 
 
 if __name__ == "__main__":

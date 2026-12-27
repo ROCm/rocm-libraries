@@ -68,15 +68,8 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
 {
 #if(!defined(__HIP_DEVICE_COMPILE__) || defined(__gfx11__) || defined(__gfx12__) || \
     defined(__gfx117__))
-#if defined(__gfx11__) || defined(__gfx117__)
-    // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions; split-K partial sums
-    // go to the AccDataType workspace, so only a 16-bit AccDataType has to be excluded.
-    using e_data_type = remove_cvref_t<remove_pointer_t<decltype(karg.p_e_grid)>>;
-    if constexpr(!(CGlobalMemoryDataOperation == InMemoryDataOperationEnum::AtomicAdd &&
-                   (std::is_same_v<e_data_type, ck::half_t> ||
-                    std::is_same_v<e_data_type, ck::bhalf_t>)))
+    if constexpr(GridwiseGemm::template IsValidInstanceDevice<CGlobalMemoryDataOperation>())
     {
-#endif
         using SelectedEpilogue = get_epilogue_t<EpilogueType::CShuffle, GridwiseGemm>;
 
         const auto block_2_ctile_map_ = typename GridwiseGemm::Block2CTileMap{karg.M, karg.N, 4};
@@ -115,9 +108,7 @@ __launch_bounds__(GridwiseGemm::MaxBlockSize, MinimumOccupancy)
                 karg,
                 epilogue_args);
         }
-#if defined(__gfx11__) || defined(__gfx117__)
     }
-#endif
 #else
     ignore = karg;
     ignore = a_grid_desc_ak0_m_ak1;
@@ -1185,6 +1176,12 @@ struct DeviceGroupedConvBwdWeightTwoStage_Wmma_CShuffleV3
                           << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
                           << std::endl;
             }
+            return false;
+        }
+
+        // FP32 not supported on gfx11, gfx117, gfx120
+        if(!GridwiseGemm::CheckValidityFP32Inst())
+        {
             return false;
         }
 

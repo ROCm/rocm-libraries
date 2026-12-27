@@ -2,8 +2,8 @@
 
 - Contributors: Brian Harrison, Daryl Hawkins, Jason Campbell, Brad Pepers
 - **Status**: In progress
-- **Status notes**: The generic kernel ingestor ships behind the default-OFF `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). UMD, UDD, and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`. The declarative `nodes`/`criteria` forms, UDD formulas, `MODEL` UHDs, runtime drop-in, multi-launch, and composition are not built.
-- **Last verified**: 2026-10-15 against `develop` (2501d0b28cc)
+- **Status notes**: The generic kernel ingestor ships behind the `HIPDNN_ENABLE_KERNEL_INGESTOR` CMake option (#10606), ON by default since ALMIOPEN-3077, in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/`, with build-time kpack packaging in `dnn-providers/hip-kernel-provider/descriptor-packaging` (#10820, #11165) and runtime kpack loading (#11144). UMD, UDD, and `NATIVE` UHD logic resolve to C++ symbols through `NativeRegistry`, and the UED `graph_match.native` arm through `GraphMatchRegistry`. The UED `graph_match.nodes` pattern is built (compiled against the generated op-schema registry). The declarative `criteria` forms, UDD formulas, `MODEL` UHDs, runtime drop-in, multi-launch, and composition are not built.
+- **Last verified**: 2026-12-04 against `develop` (a9552b4a3b23)
 
 ## Table of Contents
 
@@ -123,7 +123,7 @@ adapter yet.
 | Capability | This RFC (day-one) | Deferred to a follow-up |
 |---|---|---|
 | Single-kernel path: UKD + UMD + UDD + UED + UHD + KMD, bound by a KDP | Yes | None |
-| Fusion **matching**: one engine's pattern matches a bounded multi-op subgraph that is the entire graph, run as one kernel | Via the pattern's `native` arm, which is what ships; the declarative `nodes` arm is specified but not yet implemented ([RFC 0020 §4.3](0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative)) | matching a fused pattern *inside* a larger graph: JIT |
+| Fusion **matching**: one engine's pattern matches a bounded multi-op subgraph that is the entire graph, run as one kernel | Via the pattern's declarative `nodes` arm, or its `native` arm for a shape `nodes` cannot state ([RFC 0020 §4.3](0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative)) | matching a fused pattern *inside* a larger graph: JIT |
 | Match criteria: dtype, rank, dim value and relation, stride order, packed, divisibility, attribute value and set, optional-operand presence, graph structure, cross-tensor arithmetic, device property, bounded `or` ([RFC 0018 §3](0018_UniversalMatchDescriptor.md#3-criteria-vocabulary)); opcode is the engine's pattern, not a criterion | Yes | None |
 | General matching: N-ary commutative, unbounded chains, optional/variadic operands | None | JIT |
 | Kernel sources | Authored build-time kinds `rocke` (runs the rocKE AOT build), `hip`, and `hsaco` (a prebuilt code object packed as-is); shipped runtime kind `kpack` | new authoring adapters, DSLs |
@@ -472,13 +472,13 @@ each format are specified in that format's follow-up RFC.
   "metadata":    "9ae0b215-32a7-49d1-96df-e9b05e1927ea",  // one KMD: the variant schema this engine's kernels fill
   "graph_match": {        // how this engine matches a graph and binds the symbols every consumer reads
     "nodes": [            // the declarative arm: the graph this engine serves
-      {"kind": "op", "id": "sdpa_fwd", "op": "sdpa_fwd",
+      {"kind": "op", "id": "sdpa", "op": "sdpa",
        "operands": {"q": "$q", "k": "$k", "v": "$v", "attn_mask": "$attn_mask?"},
        "results":  {"o": "$o"}}
     ]
   },
   "behavior_notes":  ["runtime_compilation"],   // hipDNN behavior notes for this engine
-  "numerical_notes": ["tensor_core", "reduced_precision_reduction"],  // hipDNN numerical notes
+  "numerical_notes": ["nondeterministic"],  // any of the ten cuDNN numerical-note names; omit = NONDETERMINISTIC, [] claims determinism
   "knobs": ["split_k", "tile_m"]    // KMD fields this engine lets the user control
 }
 ```
@@ -492,9 +492,8 @@ that table.
 
 It takes one of two forms. The **declarative arm**, `nodes`, is a structural pattern over the op
 DAG: named op nodes and the operand and result edges connecting them to the graph's tensors, each
-mapped to a pattern variable. The **native arm**, `native`, is the escape hatch — a registered
-symbol resolving to C++ that returns the binding or declines the graph — for a match the
-declarative form cannot yet state; it is what ships today. Either way the match is engine-wide: a
+mapped to a pattern variable. The **native arm**, `native`, is a registered symbol resolving to
+C++ that returns the binding or declines the graph. Both arms are supported. Either way the match is engine-wide: a
 UED carries exactly one, so every pack naming that engine matches the same graph shape and
 constrains it differently. An engine may also omit `graph_match` entirely, binding nothing and
 leaving applicability to its packs' criteria.
@@ -600,7 +599,8 @@ kernel dropped, rather than silently admitted into a set where selection cannot 
 between its entries. Uniqueness is engine-wide, not per-pack, because the catalog spans
 every KDP that names the engine. A device sees at most one kernel per tuple: kernels sharing a
 tuple are resolved by arch tier (step 4 of the load flow, below), and only same-tier
-duplicates are errors.
+duplicates are errors. In a slotted engine the key is unique per slot, and a kernel id belongs
+to one slot ([RFC 0021 § 4](0021_KernelSlots.md#4-descriptor-format)).
 
 The remedy when two kernels must coexist is to add the KMD field that distinguishes them,
 so the schema grows to describe the variants the engine spans. This is additive and
@@ -702,7 +702,8 @@ kernel's catalog key and must be unique, by the KMD rule above.
 its one-of-each rationale are in [Section 1](#1-overview)). Every referenced descriptor is
 shared by ID across packs; only the child kernels are unique to this pack. A pack carries its
 own `id` and `name` like every other descriptor: the id is what a diagnostic names when a pack
-fails to load.
+fails to load. A KDP of a slotted engine also carries `slot`, naming the slot its kernels serve
+([RFC 0021 § 4](0021_KernelSlots.md#4-descriptor-format)).
 
 ```jsonc
 {
@@ -810,7 +811,7 @@ five namespaces, and every criteria and dispatch expression draws from the same 
   to `false` and gates a matcher out before its criteria run
   ([RFC 0018 A.1](0018_UniversalMatchDescriptor.md#a1-the-umd-descriptor-object)).
 - **Attributes:** a matched op node's attributes, named by the node's pattern `id`: an SDPA node
-  `{"id": "sdpa_fwd"}` exposes `$sdpa_fwd.attn_scale_value`, a conv node `{"id": "conv"}` exposes `$conv.dilation`.
+  `{"id": "sdpa"}` exposes `$sdpa.attn_scale_value`, a conv node `{"id": "conv"}` exposes `$conv.dilation`.
   Only what the operation's schema declares an attribute is here: head size, batch, and head count
   are tensor extents, read positionally from the Tensor namespace, not attributes.
 - **Kernel metadata:** `$kernel.<field>`, the values a kernel descriptor (UKD) supplies for the fields
@@ -837,9 +838,12 @@ set and the interpreter profile are in the expression-language follow-up
 **A prebuilt match is exact.** A prebuilt kernel solves one complete graph, so a matcher asserts
 `$graph.node_count` to accept only a graph of exactly that size, marking each intermediate tensor
 `virtual`. A single-op kernel checks `node_count == 1`; a fused Conv-Bias-ReLU kernel checks
-`node_count == 3` with its two intermediates `virtual`. Shared checks, like the tile matcher below,
-stay graph-shape-agnostic, so one such matcher composes into packs on either engine. Matching a
-pattern inside a larger graph, with no fixed count, is the looser JIT / general-matching mode
+`node_count == 3` with its two intermediates `virtual`. A `nodes` pattern already declines a graph
+with any node it does not name
+([RFC 0020 § 4.3.1](0020_UniversalEngineDescriptor.md#431-grammar)), so the count criterion is
+needed on a `native` engine and restates the pattern on a `nodes` one. Shared checks, like the tile
+matcher below, stay graph-shape-agnostic, so one such matcher composes into packs on either engine.
+Matching a pattern inside a larger graph, with no fixed count, is the looser JIT / general-matching mode
 ([Section 9.3](#93-future-jit-and-normalized-providers)).
 
 **Exactness runs to the kernel, not just the graph.** Node count and topology pin the *shape of the
@@ -922,8 +926,8 @@ it constrains them:
   "metadata":  "9ae0b215-32a7-49d1-96df-e9b05e1927ea",   // one KMD, supplying $kernel.*
   "graph_match": {
     "nodes": [
-      {"kind": "op", "id": "sdpa_fwd", "op": "sdpa_fwd",
-       "operands": {"Q": "$q", "K": "$k", "V": "$v"}, "results": {"O": "$o"}}
+      {"kind": "op", "id": "sdpa", "op": "sdpa",
+       "operands": {"q": "$q", "k": "$k", "v": "$v"}, "results": {"o": "$o"}}
     ]
   }
 }
@@ -951,15 +955,15 @@ it constrains them:
     {"==":    ["$k.dims[3]", "$q.dims[3]"]},                    // one head size across Q, K, V
     {"==":    ["$v.dims[3]", "$q.dims[3]"]},
     {"==":    ["$q.dims[3]", "$kernel.head_size"]},             // head size is a tensor extent, not an attribute
-    {"!":     ["$sdpa_fwd.causal_mask"]},                       // an unmasked graph, served by a
-    {"!":     ["$sdpa_fwd.causal_mask_bottom_right"]},          // kernel built for no mask mode
+    {"!":     ["$sdpa.causal_mask"]},                       // an unmasked graph, served by a
+    {"!":     ["$sdpa.causal_mask_bottom_right"]},          // kernel built for no mask mode
     {"==":    ["$kernel.mask_mode", "none"]},
     {"==":    ["$graph.node_count", 1]}  // exact: this kernel is the whole graph
   ]}
 }
 ```
 
-Every graph `$`-token the criteria read, the tensors `$q`, `$k`, `$v` and the node `$sdpa_fwd`, is
+Every graph `$`-token the criteria read, the tensors `$q`, `$k`, `$v` and the node `$sdpa`, is
 something the engine's pattern published; that is the whole interface between the two descriptors,
 and the loader checks it. `$kernel.dtype`, `$kernel.head_size`, and `$kernel.mask_mode` are the
 other kind of token, fields the engine's KMD declares and each UKD supplies. They are what makes
@@ -994,12 +998,12 @@ probe into a backing library's own support query whose logic lives in vendor cod
 reduced to schema fields, is written as **native code standing beside the descriptor** rather than
 inside it: the descriptor names a registered symbol, never inline code.
 
-That hatch has **two roles, at two scopes**, and they are not interchangeable:
+Native code beside a descriptor has **two roles, at two scopes**, and they are not interchangeable:
 
 - A **native match** is the engine's, named by its UED's `graph_match.native`
   ([RFC 0020 § 4.5](0020_UniversalEngineDescriptor.md#45-the-native-arm-normative)). It runs at
   stage one, and it *produces* the binding: it either declines the graph or returns the bound
-  tokens. This is the arm that ships today, ahead of the declarative pattern it substitutes for.
+  tokens. It is one of the two `graph_match` arms; the `nodes` pattern is the other.
 - A **native criterion** is a pack's, named by a UMD, and it runs at stage two as one of the
   pack's applicability checks. It *reads* the binding the engine's match produced and returns a
   verdict; it cannot add to the binding.
@@ -1088,18 +1092,20 @@ is definitely true, so the root is true and no unknown reaches it. Without a pre
 first arm cannot be written at all: a bare field check on an absent operand is unknown, the root
 inherits it, and the criterion declines every graph that omits the bias. "Absent, or present and
 constrained" collapses into "present and constrained". Presence is
-also how a pack refuses a feature outright. The worked example later uses exactly this to decline 23
-of the 24 optional operands its kernel does not implement, admitting only the 24th.
+also how a pack refuses a feature outright. The worked example later uses exactly this to decline 19
+of the 20 optional operands its kernel does not implement, admitting only the 20th.
 
 **Out of scope for v1.** General N-ary commutative matching, unbounded variadic operands, and
 unbounded chains are deferred to the JIT follow-up. A prebuilt kernel encodes one fixed graph shape,
 so bounded matching covers it.
 
 **A fused match.** The same pattern form matches several ops as one fusable unit. This
-Conv-Bias-ReLU engine's three-node pattern binds the chain, and its matcher pins the exact graph:
-`$graph.node_count == 3` accepts only these three ops, and `$conv_out` and `$bias_out` are required
-`virtual`, so those intermediates are absorbed into the fused kernel and one UKD serves the whole
-chain as a single kernel.
+Conv-Bias-ReLU engine's three-node pattern binds the chain and pins the exact graph: a match covers
+the whole graph, so only these three ops match
+([RFC 0020 § 4.3.1](0020_UniversalEngineDescriptor.md#431-grammar)). Both trailing nodes are
+`pointwise`, so the matcher fixes their modes through each node's `operation` attribute, and it
+requires `$conv_out` and `$bias_out` to be `virtual`, so those intermediates are absorbed into the
+fused kernel and one UKD serves the whole chain as a single kernel.
 
 ```jsonc
 {
@@ -1110,12 +1116,12 @@ chain as a single kernel.
   "metadata":  "c07e4b31-95a2-4d68-b1fc-3e8a06d25b7c",
   "graph_match": {
     "nodes": [
-      {"kind": "op", "id": "conv", "op": "convolution_fwd",
-       "operands": {"X": "$x", "W": "$w"},           "results": {"Y": "$conv_out"}},
-      {"kind": "op", "id": "bias", "op": "pointwise_add",
-       "operands": {"A": "$conv_out", "B": "$bias"},  "results": {"Y": "$bias_out"}},
-      {"kind": "op", "id": "act",  "op": "pointwise_relu",
-       "operands": {"A": "$bias_out"},                "results": {"Y": "$y"}}
+      {"kind": "op", "id": "conv", "op": "convolution",
+       "operands": {"x": "$x", "w": "$w"},              "results": {"y": "$conv_out"}},
+      {"kind": "op", "id": "bias", "op": "pointwise",
+       "operands": {"in_0": "$conv_out", "in_1": "$b"}, "results": {"out_0": "$bias_out"}},
+      {"kind": "op", "id": "act",  "op": "pointwise",
+       "operands": {"in_0": "$bias_out"},               "results": {"out_0": "$y"}}
     ]
   }
 }
@@ -1133,9 +1139,10 @@ chain as a single kernel.
     {"in":    ["$y.dtype", ["FLOAT16"]]},
     {"==":    ["$y.stride_order", [3, 0, 2, 1]]}, "$y.packed",  // NHWC
     {"==":    ["$y.rank", 4]},                    // (n, out channels, out h, out w)
-    {"==":    ["$bias.rank", 1]},                 // one element per output channel
-    {"==":    ["$bias.dims[0]", "$y.dims[1]"]},
-    {"==":  ["$graph.node_count", 3]},  // exactly these three ops
+    {"==":    ["$b.rank", 1]},                    // one element per output channel
+    {"==":    ["$b.dims[0]", "$y.dims[1]"]},
+    {"==":    ["$bias.operation", "ADD"]},        // the bias node adds
+    {"==":    ["$act.operation", "RELU_FWD"]},    // the activation node is a ReLU
     "$conv_out.virtual",                // internal intermediate, absorbed by the fused kernel
     "$bias_out.virtual"
   ]}
@@ -1162,7 +1169,7 @@ follow-up ([Section 14.2](#142-follow-up-rfcs)), describes grid, block, shared m
 workspace as formulas over the schema's declared fields. A UDD formula draws on the same five
 namespaces as the criteria: tensor fields (a bound
 operand's dims and attributes, `$q.*`), graph facts (`$graph.*`), node attributes (`$conv.*`,
-`$sdpa_fwd.*`), kernel metadata (`$kernel.*`, the values this UKD supplies for fields its engine's
+`$sdpa.*`), kernel metadata (`$kernel.*`, the values this UKD supplies for fields its engine's
 KMD declares), and device properties (`$device.*`). A safe interpreter evaluates each formula,
 failing closed on an undeclared field or invalid operation and never executing arbitrary code, so
 descriptors stay pure data.
@@ -1340,7 +1347,9 @@ asks. A handler that can launch but cannot size its scratch is incomplete. The e
 entry point is left to the UDD follow-up; matching and applicability still happen declaratively
 through the engine's pattern and the pack's matchers, so only the launch itself becomes C++. On
 the drop-in path a custom plan must be a built-in registered handler, subject to the source-trust
-rules for drop-in packages.
+rules for drop-in packages. An engine with kernel slots uses native handlers that read the offset
+tokens, because declarative workspace arguments are not offset past the shared region
+([RFC 0021 § 6](0021_KernelSlots.md#6-shared-workspace-and-arguments)).
 
 ---
 
@@ -1350,7 +1359,10 @@ Authored `hip`, `hsaco`, and `rocke` sources are packed into kpack at build time
 loader (`DescriptorLoader.hpp`) accepts the kinds `embedded_source`, `kpack`, `hsaco_file`, and
 `rocke_builder`. Only `embedded_source` and `kpack` have adapters; the loader rejects the other
 two as not yet implemented. A runtime `kpack` source carries `toc_key`, `sha256`, and the
-packager-read `signature`, in addition to `library` and `symbol`.
+packager-read `signature`, in addition to `library` and `symbol`. A source the packager compiled
+from rocKE IR also carries `identity` (UKD 1.2): a sha256 of what it handed the compiler, which the
+generic engine's selector revision reads in place of `sha256` so that a compiler bump within one
+LLVM flavor does not move it ([RFC 0019 §8.1](0019_UniversalHeuristicDescriptor.md#81-descriptor-versions-and-uhd-coupling)).
 
 A kernel source points at code through a small tagged union, the one piece unique to a UKD,
 and fills a Launch slot in the pack's shared UDD to run. A single-kernel UKD supplies one
@@ -1514,7 +1526,8 @@ state**, the match's binding read alongside the `$kernel.*` and `$device.*` valu
 resolved.
 
 **7. Return.** True if and only if the catalog is non-empty: applicability is whether any kernel
-survived matching.
+survived matching. For an engine with kernel slots, every slot's catalog must be non-empty
+([RFC 0021 § 3](0021_KernelSlots.md#3-the-slot-model)).
 
 ### 8.2 Selection, By hipDNN
 
@@ -1595,7 +1608,8 @@ applicability and every later stage is a read, so there is nothing an engine can
 late. Producing no launchable kernel after accepting is a bug, not a legal outcome. For a multi-launch kernel
 ([§15.1](#151-several-kernels-for-one-operation)) that includes the launch set: a kernel whose
 launch names differ from those its pack's handler declares is dropped when the catalog is built,
-never accepted. The same invariant applies to a composite's mandatory
+never accepted. For an engine with kernel slots, accepting promises a launchable kernel in every
+slot. The same invariant applies to a composite's mandatory
 stage.
 
 The frontend nevertheless tolerates an engine that breaks the promise. The default
@@ -1801,7 +1815,8 @@ The provider surfaces:
   admitted to the engine is logged as an error and dropped, naming both ids and the tuple they
   share. Only the colliding kernel is dropped; the rest of its pack loads. Because the key is
   engine-wide, a collision can span two packs that were each valid alone, so the diagnostic names
-  the pack as well as the kernel.
+  the pack as well as the kernel. In a slotted engine a collision is per slot, and a kernel id
+  belongs to one slot.
 - **Dormant versus ranked kernels**: each kernel in an engine is reported as ranked, meaning the
   engine's heuristic was trained on a catalog containing it, or dormant, meaning it is catalogued
   and measurable but the model cannot yet select it ([Section 16](#16-risks)). Without this an
@@ -1901,6 +1916,11 @@ The two ingestion paths differ only in where a kernel's code comes from:
   descriptors, and a bad one is quarantined on load without failing the rest. JIT kernels compile
   on first use and cache their result. (The concrete enablement and location mechanism is left to
   the delivery follow-up RFC.)
+
+Packaging validation of a slotted engine applies the shape rules of
+[RFC 0021 § 4](0021_KernelSlots.md#4-descriptor-format), and a pack's KMD is the KMD of its slot for
+the packer's compilation completion and desk check
+([RFC 0021 § 8](0021_KernelSlots.md#8-validation)).
 
 Compatibility is gated the same way in both paths: a descriptor whose schema version this runtime
 does not read ([Section 4](#4-descriptor-formats)) is skipped with a warning, and a kernel whose architecture
@@ -2097,8 +2117,9 @@ Four areas are new here:
 
 ### 14.2 Follow-up RFCs
 
-The state of each row is: KDP + AOT packaging is built (kpack). For UED, UMD, and UHD, only the
-native arms are built (`graph_match.native`, `matchSymbol`, `NATIVE`). UDD + dispatch and KMD +
+The state of each row is: KDP + AOT packaging is built (kpack). For the UED, both `graph_match`
+arms are built (`nodes` and `native`). For the UMD and UHD, only the native arms are built
+(`matchSymbol`, `NATIVE`). UDD + dispatch and KMD +
 metadata schema have no RFC yet; the UDD is a native `dispatchSymbol`, and the KMD loads as
 `MetadataSchema`. The expression language has no RFC yet; its `jsonexpr` interpreter exists but
 the loader does not use it. Shape matching, runtime drop-in, adapters, composition, and JIT are
@@ -2111,7 +2132,7 @@ a descriptor format with the subsystem it drives. Together they form the planned
 |---|---|
 | KDP + AOT packaging | The pack format plus the producer, packer, per-architecture manifest, and build-time validation ([§12](#12-packaging-and-delivery)) |
 | Expression language | The shared dialect every descriptor is written in: its grammar, type system, closed operator set, three-valued semantics, safe bounded interpreter, and conformance suite |
-| UED + graph matching ([RFC 0020](0020_UniversalEngineDescriptor.md), landed) | The engine format and the graph-matching specification: the `graph_match` member and both its arms — the `nodes` structural pattern and the native escape hatch that produces an engine's binding — the matching semantics that bind them against a graph, the symbols matching publishes for every other descriptor to read, the op-schema registry that generates those bindings, and the registry that populates the generic engine and its plan builder from descriptor data |
+| UED + graph matching ([RFC 0020](0020_UniversalEngineDescriptor.md), landed) | The engine format and the graph-matching specification: the `graph_match` member and both its arms — the `nodes` structural pattern and the `native` match, either of which produces an engine's binding — the matching semantics that bind them against a graph, the symbols matching publishes for every other descriptor to read, the op-schema registry that generates those bindings, and the registry that populates the generic engine and its plan builder from descriptor data |
 | UMD + applicability ([RFC 0018](0018_UniversalMatchDescriptor.md), landed) | How the expression language is used to decide applicability: the criteria model over the symbols the engine's match published, evaluated per matcher with run-once memoization and fail-prune, the native-criterion escape hatch for a check that needs real C++, and arbitration when several packs match ([§5](#5-matching-the-ueds-pattern-and-the-umds-criteria)) |
 | Shape matching | Variable-rank tensors: how a criterion reasons over `$x.rank` across the ranks one engine serves, whether a dim may be named rather than read by position, and how that relates to variadic operands ([§5](#5-matching-the-ueds-pattern-and-the-umds-criteria)) |
 | UDD + dispatch | The dispatch format plus the symbolic grid, block, shared-memory, workspace, and argument descriptions |
@@ -2257,10 +2278,14 @@ may carry a `sources` map keyed by launch name in place of `kernel_source`:
   `file`. Each launch keeps its own symbol and the signature read from the code object for it. A
   `hip` translation unit may export kernels that no launch names.
 - **Launch set.** All kernels of one pack declare the same launch names, the set the pack's
-  handler declares.
+  handler declares. In a slotted engine the rule holds per slot pack
+  ([RFC 0021 § 4](0021_KernelSlots.md#4-descriptor-format)).
 
 The pack's native dispatch handler launches the entries, in an order it owns, and owns workspace
-and the hand-off between them. Until `launches[]` exists the handler declares the launch names it
+and the hand-off between them. A saved plan holds every launch of a multi-launch kernel, one entry
+for each launch name, if the handler opts in to saving all launches
+([RFC 0009](0009_CompiledPlanSerialization.md#save-rules)). Until `launches[]` exists the handler
+declares the launch names it
 launches (`launchNames()`, provisional), and the plugin SDK's kernel ingestor state manager drops
 a kernel whose launch names differ from that set when it builds its catalog, so an accepted kernel
 is always launchable ([§8.6](#86-the-base-path-invariant)). The default is no names, which is a
@@ -2323,11 +2348,15 @@ composition RFC.
 
 ### 15.3 Intermediate Buffers
 
-Both capabilities share one new data model: **intermediate buffers**. A multi-launch dispatch
-descriptor (or a composite) declares named intermediate regions that exist only across its
-Launches and are never part of the graph, each with a dtype, a symbolic shape drawn from the same
-expression language and bound dims as grid and block, and an optional `align` giving the region's
-byte alignment:
+Kernel slots need neither the deferred `launches[]` program nor intermediate buffers: the native
+graph match publishes the shared region
+([RFC 0021 § 6](0021_KernelSlots.md#6-shared-workspace-and-arguments)).
+
+Multi-launch dispatch (§15.1) and composition (§15.2) share one new data model: **intermediate
+buffers**. A multi-launch dispatch descriptor (or a composite) declares named intermediate regions
+that exist only across its Launches and are never part of the graph, each with a dtype, a symbolic
+shape drawn from the same expression language and bound dims as grid and block, and an optional
+`align` giving the region's byte alignment:
 
 ```jsonc
 "intermediates": [
@@ -2370,9 +2399,10 @@ fails the composite closed **at applicability**: the composite declines and engi
 on, the same free decline any engine gets at that stage. Comparing whole chains never arises,
 since those alternatives are separate engines the existing chain already ranks.
 
-Kernel slots, a separate draft RFC not yet in this tree, are orthogonal to `sources`: a slot
+Kernel slots ([RFC 0021](0021_KernelSlots.md)) are orthogonal to `sources`: a slot
 selects among kernel descriptors, and a kernel descriptor with `sources` is one selection that
-launches several kernels of one multi-stage kernel.
+launches several kernels of one multi-stage kernel. A slot's UKD may carry `sources`, and the
+launch-set check runs per slot pack.
 
 Cross-step correctness is the new surface, validated at build and load: every read of an
 intermediate is preceded by a write with matching dtype and shape, every region is written before
@@ -2440,11 +2470,10 @@ follow-up RFCs.
   mistake, is caught at load, logged, and ignored without taking down the provider. This framing is
   provisional: it does not yet cover an in-place kernel retune, the same id with different compiled
   bytes, which the copy-paste rule as stated would wrongly drop. Whether kernel ids stay mutable
-  (retune keeps the id) or move to content identity (retune mints a new id) depends on how plan
-  serialization for the generic ingestor, a future feature, ends up working. A plan that captures the
-  compiled binary itself makes id mutability irrelevant to it; a plan that captures only which kernel
-  was picked requires strict id immutability and stricter plan versioning, since a mutated id could
-  then resolve to different compiled code on replay. Overlapping matches that are not id collisions
+  (retune keeps the id) or move to content identity (retune mints a new id) is open. A saved ingestor
+  plan ([RFC 0009](0009_CompiledPlanSerialization.md)) captures the compiled binary itself and keeps
+  the kernel id for diagnostics only, so id mutability does not affect it. Overlapping matches that
+  are not id collisions
   are handled by arbitration.
 - **Compatibility and caching.** Each descriptor file type is versioned independently as
   `major.minor`; a descriptor newer than the runtime understands is refused, an older minor within
@@ -2520,9 +2549,8 @@ follow-up RFCs.
   Removing a dropped-in pack is deleting its file: the provider notices the inventory change and
   drops it, along with anything cached from it, on the next query. What that pack contained is not
   hipDNN's to manage, since a drop-in pack is self-contained and its lifecycle belongs to whoever
-  dropped it in. One case is unspecified here: a serialized plan that has baked in a removed id.
-  Plan serialization for the generic ingestor does not exist yet, and how it captures a selected
-  kernel is undecided, so there is nothing yet to keep consistent.
+  dropped it in. A saved ingestor plan ([RFC 0009](0009_CompiledPlanSerialization.md)) holds the compiled
+  code of its kernels and the kernel id for diagnostics only, so removing a pack does not affect it.
 
   The validation tooling flags a metadata change as a retraining event at author time, against the
   classification above, instead of leaving it to be discovered at review or at runtime.
@@ -2612,8 +2640,8 @@ choices; none is a dependency.
   optionally, its role-scoped heuristics (UHDs, arch-keyed); many KDPs may share one engine, and they all inherit its one
   match.
 - **`graph_match`:** the UED member holding stage one, in one of two arms — the declarative
-  **structural pattern** (`nodes`) or the **native match** (`native`), the escape hatch that ships
-  today. Absent means the engine binds nothing and its packs' criteria decide alone.
+  **structural pattern** (`nodes`) or the **native match** (`native`), a registered C++
+  function. Absent means the engine binds nothing and its packs' criteria decide alone.
 - **Structural pattern:** a UED's `graph_match.nodes` block, the op nodes and named operand/result
   edges the engine matches against the graph. It runs at most once per engine per graph, and its
   binding is what a UMD's criteria, a UDD's formulas, and the UHD's features are all written over.
@@ -2684,7 +2712,7 @@ choices; none is a dependency.
   top-ranked kernel.
 - **Behavior / numerical notes:** hipDNN's existing per-engine annotations that a UED carries;
   behavior notes describe execution properties (for example runtime compilation), numerical notes
-  describe precision behavior (for example tensor-core use).
+  describe numerical behavior (for example nondeterminism; see [RFC 0025](./0025_NumericalNotes.md)).
 - **GQA:** grouped-query attention, where several query heads share one key/value head, so
   `num_heads` is a multiple of `num_kv_heads` rather than equal to it.
 - **LDS:** local data share, a GPU workgroup's on-chip scratch memory. A kernel either requests it
@@ -2710,6 +2738,7 @@ choices; none is a dependency.
   adapter in the provider SDK; deferred to its own follow-up RFC.
 - **Escape hatch:** a named, registry-resolved handler for logic the declarative model cannot
   express, carried as a symbol name, never inline code. It stands beside a descriptor, never inside
-  an expression: the operator set is closed and admits no provider hook. Three instances, at three
-  scopes: the **native match** (engine, `graph_match.native` — produces the binding), the **native
-  criterion** (pack, named by a UMD — reads it), and the **custom plan** (dispatch side).
+  an expression: the operator set is closed and admits no provider hook. Two instances, at two
+  scopes: the **native criterion** (pack, named by a UMD — reads the binding) and the **custom
+  plan** (dispatch side). The **native match** (engine, `graph_match.native`) uses the same
+  named-symbol mechanism as one of the two `graph_match` arms.

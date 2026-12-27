@@ -45,12 +45,12 @@
 #  include <thrust/detail/type_traits.h>
 #  include <thrust/functional.h>
 #  include <thrust/system/hip/detail/dispatch.h>
-#  include <thrust/system/hip/detail/par_to_seq.h>
+#  include <thrust/system/hip/detail/execution_policy.h>
 #  include <thrust/system/hip/detail/util.h>
 #  include <thrust/type_traits/is_contiguous_iterator.h>
 #  include <thrust/type_traits/unwrap_contiguous_iterator.h>
 
-#  include _THRUST_STD_INCLUDE(type_traits)
+#  include _THRUST_STD_INCLUDE(__iterator/distance.h)
 
 // rocprim include
 #  include <rocprim/rocprim.hpp>
@@ -117,7 +117,7 @@ template <typename Derived, typename InputIt, typename OutputIt, typename Binary
 OutputIt THRUST_HIP_RUNTIME_FUNCTION
 adjacent_difference(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt result, BinaryOp binary_op)
 {
-  const auto num_items     = static_cast<std::size_t>(thrust::distance(first, last));
+  const auto num_items     = static_cast<std::size_t>(_THRUST_STD::distance(first, last));
   std::size_t storage_size = 0;
   hipStream_t stream       = hip_rocprim::stream(policy);
   bool debug_sync     = THRUST_HIP_DEBUG_SYNC_FLAG;

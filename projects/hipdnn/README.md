@@ -23,6 +23,7 @@ hipDNN is a graph-based deep learning library for AMD GPUs that leverages a flex
 - [API Documentation](#api-documentation)
 - [Contributing](#contributing)
 - [Security](#security)
+- [Acknowledgements](#acknowledgements)
 - [License](#license)
 
 ---
@@ -41,7 +42,7 @@ The fastest way to get started with hipDNN is to follow the [quick start steps i
 - **[How-To](./docs/HowTo.md)** - Using hipDNN components and extending the framework
 - **[Environment Configuration](./docs/Environment.md)** - Runtime configuration and logging setup
 - **[Operation Support](./docs/OperationSupport.md)** - Currently supported operations and their status
-- **[cuDNN Compatibility Shim](./docs/cudnn-shim.md)** - Compile cuDNN frontend v9 source against hipDNN
+- **[cuDNN Compatibility Layer](./docs/cudnn-shim.md)** - Compile cuDNN frontend v9 graph API and v0.x builder source against hipDNN
 - **[Samples](./samples/README.md)** - Frontend usage examples
 - **[API Reference](#api-documentation)** - Doxygen-generated API documentation
 
@@ -131,6 +132,12 @@ For information about contributing to the hipDNN project, please see the [Contri
 ## Security
 
 Please follow [SECURITY.md](./SECURITY.md) for reporting vulnerabilities.
+
+---
+
+## Acknowledgements
+
+hipDNN's hip-kernel-provider builds on the work of the AITER, AOTriton and FlyDSL teams; see its [ACKNOWLEDGEMENTS.md](../../dnn-providers/hip-kernel-provider/ACKNOWLEDGEMENTS.md). hipDNN's SDPA conformance suite (`tools/sdpa_conformance/aotriton/`) is AOTriton's SDPA test suite.
 
 ---
 

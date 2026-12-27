@@ -18,10 +18,13 @@
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/IRBase.hpp"
+#include "stinkytofu/hardware/HwReg.hpp"
+#include "stinkytofu/hardware/HwRegHelpers.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/CFGTraversal.hpp"
 #include "stinkytofu/support/LoopDetection.hpp"
+#include "stinkytofu/transforms/asm/Gfx1250ReplayGroup.hpp"
 #include "stinkytofu/transforms/asm/InstructionSizeCosting.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterBudget.hpp"
 
@@ -30,6 +33,75 @@ using namespace stinkytofu;
 
 /// Grid constants `kSwPrefetchFirstGlobalByte` / `kSwPrefetchSpacingBytes` live in
 /// SwPrefetchRelCommon.hpp (128*255, then every 32*128).
+
+/// XNACK protection: `s_prefetch_*` must issue with XCNT == 0. In the shared
+/// single-VMEM-group model, only an open SMEM group reaching this insertion site
+/// needs an explicit wait.
+/// Gfx1250XnackHazardPass rejects kernels that may enable multi-group replay.
+bool needsSwPrefetchXcntWait(BasicBlock& bb, IRList::iterator insertBefore, bool emitXnackWait) {
+    if (!emitXnackWait) return false;
+    return gfx1250::smemReplayGroupOpenBefore(bb, insertBefore);
+}
+
+/// Gfx1250XnackHazardPass runs before this pass and leaves an `s_set_vgpr_msb` that follows
+/// an open replay group undrained only when a memory instruction comes right after it. A
+/// prefetch between the two would make that setter run before the group drains, so place
+/// it in front of the setter instead: "mem; prefetch; setter; mem". The prefetch then joins
+/// or ends the group as anywhere else, and the setter no longer follows open memory. Only
+/// nodes the hazard pass also treats as adjacency-preserving (`gfx1250::isZeroByteNonLabel`)
+/// may sit between the setter and \p insertBefore, so the move shifts no label and keeps
+/// the byte walk exact. The open group may come from an earlier block: the hazard pass
+/// carries it across fall-through block boundaries, so the search for it does too.
+IRList::iterator swPrefetchInsertPoint(BasicBlock& bb, IRList::iterator insertBefore,
+                                       bool emitXnackWait) {
+    if (!emitXnackWait) return insertBefore;
+    auto realInst = [](IRBase* node) -> StinkyInstruction* {
+        if (node == nullptr || node->getType() != IRBase::IRType::StinkyTofu) return nullptr;
+        return cast<StinkyInstruction>(node);
+    };
+    auto isReplayMemory = [](const StinkyInstruction& inst) {
+        const auto kind = gfx1250::getReplayGroupKind(inst, gfx1250::ReplayMode::SingleGroup);
+        return !gfx1250::isScalarPrefetch(inst) &&
+               (kind == gfx1250::ReplayGroupKind::VMEM || kind == gfx1250::ReplayGroupKind::SMEM);
+    };
+    StinkyInstruction* anchor = realInst(insertBefore.getNodePtr());
+    if (anchor == nullptr ||
+        gfx1250::getReplayGroupKind(*anchor, gfx1250::ReplayMode::SingleGroup) ==
+            gfx1250::ReplayGroupKind::None)
+        return insertBefore;
+    IRBase* node = insertBefore.getNodePtr()->getPrev();
+    while (node != nullptr && gfx1250::isZeroByteNonLabel(*node)) node = node->getPrev();
+    StinkyInstruction* setter = realInst(node);
+    if (setter == nullptr || setter->getUnifiedOpcode() != GFX::s_set_vgpr_msb) return insertBefore;
+    // The hazard pass ignores pseudos and directives when it tracks the open group, and
+    // keeps the group open into the next physical block.
+    IRBase* prev = node->getPrev();
+    for (BasicBlock* block = &bb; block != nullptr;) {
+        for (; prev != nullptr; prev = prev->getPrev()) {
+            StinkyInstruction* p = realInst(prev);
+            if (p == nullptr || isPseudoInst(p)) continue;
+            return isReplayMemory(*p) ? IRList::iterator(node) : insertBefore;
+        }
+        block = block->getPrev();
+        prev = (block != nullptr && block->rbegin() != block->rend()) ? &*block->rbegin() : nullptr;
+    }
+    return insertBefore;
+}
+
+/// A tensor op and the v_nop that must follow it stay together (InsertTensorOpVNopPass):
+/// a prefetch that would go between them goes in front of the tensor op. Neither carries a
+/// literal, so this moves no size and no later offset, like the setter move above.
+IRList::iterator keepTensorOpVNopPair(BasicBlock& bb, IRList::iterator insertBefore) {
+    if (insertBefore == bb.begin() || insertBefore == bb.end()) return insertBefore;
+    IRList::iterator prev = insertBefore;
+    --prev;
+    const auto* anchor = dyn_cast<StinkyInstruction>(insertBefore.getNodePtr());
+    const auto* tensorOp = dyn_cast<StinkyInstruction>(prev.getNodePtr());
+    if (anchor == nullptr || anchor->getUnifiedOpcode() != GFX::v_nop || tensorOp == nullptr ||
+        !isTensorOp(*tensorOp))
+        return insertBefore;
+    return prev;
+}
 
 /// **PC-rel chain after `s_getpc_b64`.**  The instruction records the address
 /// of the *next* in-stream instruction in an SGPR pair.  Downstream scalars
@@ -104,16 +176,16 @@ int64_t insertSwPrefetchInstPcRelBefore(
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return 0;
+    // The prefetch and its wait carry no literal, so moving them over the 4-byte setter
+    // leaves every size and every later offset unchanged.
+    anchorIt = swPrefetchInsertPoint(bb, keepTensorOpVNopPair(bb, anchorIt), emitXnackWait);
+    const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
 
-    // XNACK safety: drain outstanding address translations before the prefetch. Relative hints are
-    // scattered (one per grid point, separated by real code), so a single upstream drain would be
-    // stale by the next hint — hence one s_wait_xcnt 0 per prefetch. Gated by the caller's
-    // emitXnackWait (XNACK replay enabled?) and opcode availability (no-op off gfx1250). Its bytes
-    // MUST join the walk so downstream P(k) placement
-    // and PC-relative literal/label offsets stay aligned with the emitted layout.
+    // XNACK safety: emit a wait only when an SMEM replay group reaches the insertion site.
+    // Its bytes must join the walk so downstream placement and PC-relative offsets stay aligned.
     StinkyInstruction* xcntInst = nullptr;
     int xcntB = 0;
-    if (emitXnackWait) {
+    if (emitXcntWait) {
         if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
             xcntInst = builder.create(xcntMc);
             xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
@@ -839,7 +911,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
         const bool tailInterval = tailLowerLayout < P && P <= blockEndGlobal;
         const bool cfgGate = pathEntered && tailInterval;
         const bool wouldInsert = layoutGate && cfgGate;
-
         if (planOs != nullptr) {
             *planOs << "  [insert-site grid=per_bb_anchor bbAnchor=" << bbGridAnchorGlobal
                     << " localK=" << result.kNext << " P=" << P
@@ -982,8 +1053,7 @@ void appendSwPrefetchInstPcRel(BasicBlock& bb, GfxArchID archId, AsmIRBuilder& b
     const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
     if (pfMc == nullptr) return;
 
-    // XNACK safety: one s_wait_xcnt 0 before the tail-flush prefetch (see insert-before variant).
-    if (emitXnackWait) {
+    if (needsSwPrefetchXcntWait(bb, bb.end(), emitXnackWait)) {
         if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
             StinkyInstruction* xcntInst = builder.create(xcntMc);
             xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
@@ -1284,6 +1354,95 @@ int insertSwPrefetchLabelsDynamicPerBbAnchor(
         asmSetSymbols, archId, emitXnackWait, allowSwPrefetchInsertion, allowSwPrefetchInsertion,
         nullptr, dbgOut, debugPassTag);
     return result.insertCount;
+}
+
+int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t windowBytes,
+                                const std::unordered_map<std::string, int64_t>* asmSetSymbols,
+                                bool emitXnackWait, std::ostream* dbgOut,
+                                const char* debugPassTag) {
+    if (windowBytes <= 0) return 0;
+    const HwInstDesc* pfMc = getMCIDByUOp(GFX::s_prefetch_inst_pc_rel, archId);
+    if (pfMc == nullptr) return 0;
+
+    constexpr int64_t kLineBytes = 128;
+    constexpr int64_t kHintLines = kSwPrefetchSpacingBytes / kLineBytes;
+    SwPrefetchRelPhase1Accum kernelSize;
+    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, kernelSize, nullptr, debugPassTag);
+    const int64_t lines =
+        std::min(windowBytes / kLineBytes, kernelSize.totalLayoutBytes / kLineBytes);
+    if (lines <= 0) return 0;
+
+    if (func.begin() == func.end()) return 0;
+    BasicBlock* target = &*func.begin();
+    IRList::iterator at = target->end();
+    for (IRList::iterator it = target->begin(); it != target->end(); ++it) {
+        IRBase* node = it.getNodePtr();
+        if (node->getType() == IRBase::IRType::StinkyTofu &&
+            getStinkyInst(it).getUnifiedOpcode() != GFX::LABEL) {
+            at = it;
+            break;
+        }
+    }
+
+    const HwReg::SubField prefetchEn = HwReg::modeScalarPrefetchEn(archId);
+    for (BasicBlock& bb : func) {
+        bool hasRealInst = false;
+        for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
+            if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+            const StinkyInstruction& inst = getStinkyInst(it);
+            if (inst.getUnifiedOpcode() == GFX::LABEL) continue;
+            hasRealInst = true;
+            if (HwReg::isSetregTo(inst, HwReg::ID_MODE, prefetchEn)) {
+                target = &bb;
+                at = it;
+                ++at;
+                break;
+            }
+        }
+        if (hasRealInst) break;
+    }
+
+    for (IRList::iterator it = at; it != target->end(); ++it) {
+        if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+        const auto op = getStinkyInst(it).getUnifiedOpcode();
+        if (op == GFX::s_prefetch_inst_pc_rel) return 0;
+        if (op != GFX::s_wait_xcnt && op != GFX::LABEL) break;
+    }
+
+    AsmIRBuilder builder(*target, archId);
+    if (needsSwPrefetchXcntWait(*target, at, emitXnackWait)) {
+        if (const HwInstDesc* xcntMc = getMCIDByUOp(GFX::s_wait_xcnt, archId)) {
+            StinkyInstruction* xcntInst = builder.create(xcntMc);
+            xcntInst->addSrcReg(StinkyRegister(0));  // xcnt = 0
+            target->insertIR(at, xcntInst);
+        }
+    }
+    const int count = static_cast<int>((lines + kHintLines - 1) / kHintLines);
+    std::vector<StinkyInstruction*> hints;
+    for (int k = 0; k < count; ++k) {
+        StinkyInstruction* pf = builder.create(pfMc);
+        addSwPrefetchInstPcRelOperands(*pf);
+        target->insertIR(at, pf);
+        hints.push_back(pf);
+    }
+
+    SwPrefetchRelPhase1Accum layout;
+    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, layout, nullptr, debugPassTag);
+    for (int k = 0; k < count; ++k) {
+        const int64_t pc = layout.layoutGlobal.at(hints[k]);
+        const int64_t koffset =
+            int64_t(k) * kSwPrefetchSpacingBytes - (pc + getEffectiveBaseSizeInBytes(*hints[k]));
+        std::vector<StinkyRegister> src = hints[k]->getSrcRegs();
+        src.at(0) = StinkyRegister(static_cast<int>(koffset));
+        const int64_t hintLines = std::min(kHintLines, lines - int64_t(k) * kHintLines);
+        src.at(2) = StinkyRegister(static_cast<int>(hintLines - 1));
+        hints[k]->setSrcRegs(src);
+        if (dbgOut != nullptr)
+            *dbgOut << "[" << debugPassTag << "] entry-window hint " << k << ": pc=" << pc
+                    << " target=" << int64_t(k) * kSwPrefetchSpacingBytes << " koffset=" << koffset
+                    << "\n";
+    }
+    return count;
 }
 
 void computeSwPrefetchRelPhase1Accum(Function& func,

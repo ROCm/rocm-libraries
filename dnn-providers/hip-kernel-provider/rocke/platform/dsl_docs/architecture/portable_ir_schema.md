@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Implemented; byte-identity gated in CI, numerics gated on device |
 | **Decision** | Ship kernels as structured artifacts the C++ engine replays; no CPython at runtime |
-| **Implementation** | Python: `rocke/core/ir_export.py`, `rocke/portable_ir/`. C++: `cpp/portable_ir/` (`json_dom`, `cbor_dom`, `ir_import_json`, `recipe_vm`, `online`), headers in `cpp/include/rocke/`. |
+| **Implementation** | Python: `rocke/core/ir_export.py`, `rocke/portable_ir/`. C++: `cpp/portable_ir/` (`cbor_dom`, `ir_import_json`, `recipe_vm`, `online`) and `cpp/support/` (`json_dom`, `intexpr`), headers in `cpp/include/rocke/`. |
 | **Scope** | Three wire schemas plus the import/replay path that consumes them |
 
 ---
@@ -129,6 +129,9 @@ paths while staying byte-identical after lowering.
 
 A recipe has a `spec` (the inputs it specializes on), a `kernel_name_fmt`
 interpolated with those inputs, kernel `attrs`, and a `program` of instructions.
+Kernel attrs are typed as in portable IR (`i`, `f`, `b`, `s`, `l`); the VM
+refuses one whose value does not match its tag rather than drop it. Bool, float
+and string kernel attrs need recipe ABI level 5.
 
 ```json
 {
@@ -158,7 +161,7 @@ induction variables and spec-derived integers), and IR-value registers holding
 | `static_if` | `pred: <intexpr>`, `then`, `else?` | compile-time branch |
 | `scf_for` | `iv`, `lo`, `hi`, `step`, `iter`, `results`, `body` | runtime loop |
 | `scf_if` | `cond`, `then` | runtime branch |
-| `scf_if_else` | `cond`, `then`, `else` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3 |
+| `scf_if_else` | `cond`, `then`, `else`, `results?` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3. With `results` (`[{bind, type}]`) each arm ends in an `scf.yield` and the results are the values of the arm that ran; level 5 |
 | `ret` | — | `rocke_b_ret` |
 
 `static_for` and `static_if` are the compile-time layer: they run in the VM and
@@ -169,13 +172,23 @@ control flow.
 
 ```text
 <intexpr> := number
-           | {"spec": NAME} | {"var": NAME} | {"spec_str_eq": [NAME, literal]}
+           | {"spec": NAME} | {"var": NAME} | {"param": NAME}
+           | {"spec_str_eq": [NAME, literal]}
            | {"<OP>": [e, e]}   for OP in add sub mul div mod eq ne lt le gt ge
            | {"<FN>": e}        for FN in magic_multiplier magic_shift
 ```
 
 Note the arity difference: binary ops take a 2-element array, the unary functions
-take the operand directly.
+take the operand directly. `{"param": NAME}` names a kernel parameter's value; a
+recipe binds none, so the VM refuses it as an unknown param.
+
+One evaluator per engine reads this tree: `rocke/core/intexpr.py::eval_intexpr`
+and `cpp/support/intexpr.cpp::rocke_intexpr_eval`. Both compute in int64 and
+refuse, with the same error text, where C and Python could disagree: a number
+that is not an exact integer within +/-(2^53 - 1), a `div` or `mod` by zero or
+with a negative operand (Python floors, C truncates), and an `add`, `sub` or
+`mul` whose result leaves int64. `tests/core/test_intexpr.py` pins the two
+against one case table.
 
 `magic_multiplier` / `magic_shift` return the two operands of a strength-reduced
 unsigned division — `n // d` compiled as `(umul_hi(n, M) + n) >> s`, which is what
@@ -184,7 +197,7 @@ integers are *not* arithmetic on the divisor: the shift is `ceil(log2 d)` and th
 multiplier depends on `d`'s odd part, so a recipe that stays parametric in a
 divisor has to regenerate them rather than carry a formula. The divisor must
 satisfy `1 <= d < 2^31`. Three implementations must agree — the DSL helper that
-emits them, `recipe_expand.py::magic_division_constants`, and `recipe_vm.cpp` —
+emits them, `rocke/core/intexpr.py::magic_division_constants`, and `cpp/support/intexpr.cpp` --
 and tests pin all three.
 
 These reach constant values, integer attr values, and *type size fields* —

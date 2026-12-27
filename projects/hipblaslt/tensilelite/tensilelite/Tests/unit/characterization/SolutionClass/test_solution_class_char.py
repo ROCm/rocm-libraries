@@ -32,9 +32,12 @@ slice 3 (see resistance.md).
 
 import pytest
 
+from copy import deepcopy
+
 # `from ... import Solution` correctly yields the class (the package __init__
 # re-exports it). The module's static methods are reached via the class.
 from tensilelite.SolutionStructs.Solution import Solution
+from tensilelite.SolutionStructs import Naming
 
 pytestmark = pytest.mark.unit
 
@@ -53,13 +56,54 @@ def test_all_solutions_constructed(solutions, snapshot):
     assert {"count": len(solutions), "names": [str(s) for s in solutions]} == snapshot
 
 
+@pytest.mark.parametrize("b_rotate", [0, 1])
+@pytest.mark.parametrize("split_gsu", [False, True])
+@pytest.mark.parametrize("naming", [
+    Naming.getKernelNameMin, Naming.getSolutionNameMin, Naming.getSolutionNameFull,
+    Naming.getKeyNoInternalArgs, Naming.getKernelCompileKey,
+])
+def test_contiguous_a_metadata_does_not_change_names(solution, naming, split_gsu, b_rotate):
+    state = deepcopy(solution._state)
+    state["LDSSegmentBRotate"] = b_rotate
+    assert state["_WaveTileContiguousA"] is False
+    del state["_WaveTileContiguousA"]
+    legacy_state = deepcopy(state)
+    disabled = naming(state, split_gsu)
+    assert "_WTCA" not in disabled
+    assert ("_LDSSBR1" in disabled) == bool(b_rotate)
+    assert state == legacy_state
+
+    state["_WaveTileContiguousA"] = False
+    assert naming(state, split_gsu) == disabled
+    state["_WaveTileContiguousA"] = True
+    assert naming(state, split_gsu) == disabled
+
+
+@pytest.mark.parametrize("naming", [
+    Naming.getKernelNameMin, Naming.getSolutionNameMin, Naming.getSolutionNameFull,
+    Naming.getKeyNoInternalArgs, Naming.getKernelCompileKey,
+])
+@pytest.mark.parametrize("custom", [
+    {"CustomKernelName": "handwritten_kernel"},
+    {"CustomKernel": {"name": "handwritten_kernel"}},
+])
+@pytest.mark.parametrize("contiguous_a", [False, True])
+def test_contiguous_a_preserves_explicit_custom_symbol(solution, naming, custom, contiguous_a):
+    state = deepcopy(solution._state)
+    state.update(custom, _WaveTileContiguousA=contiguous_a)
+    expected = "handwritten_kernel"
+    if naming is Naming.getKeyNoInternalArgs:
+        expected += state.get("codeObjectFile", "") + str(state.get("DeviceNames", ""))
+    assert naming(state, False) == expected
+
+
 # ===========================================================================
 # Mapping interface
 # ===========================================================================
 
 def test_mapping_interface(solution, snapshot):
     summary = {
-        "len": len(solution),
+        "len_matches_keys": len(solution) == len(solution.keys()),
         "iter_matches_keys": sorted(iter(solution)) == sorted(solution.keys()),
         "keys_is_list": isinstance(solution.keys(), list),
         "getitem_kernel_language": solution["KernelLanguage"],

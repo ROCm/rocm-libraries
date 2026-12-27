@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslRmsNormTestGraphs.hpp"
@@ -60,6 +61,8 @@ TEST(TestFlydslSdpaRdnaDecodePacks, IsOnePackWithAGraphMatchAndOneKernelScopedMa
 TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_RDNA_DECODE.engineName);
+    const bool concrete
+        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH") == "gfx1250";
 
     // dtype x head_dim x causal x has_bias x bias_q x head_dim_max x has_sink is the whole
     // instance key, as it is for the prefill engine; each object also names the merge kernel
@@ -94,6 +97,16 @@ TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
                         && hasSink != nullptr && headDimV != nullptr && mergeSymbol != nullptr)
                 << kernel.name;
             EXPECT_FALSE(mergeSymbol->empty()) << kernel.name;
+            if(concrete)
+            {
+                EXPECT_EQ(pack.arch, (std::vector<std::string>{"gfx1250"}));
+                const auto* columns = tryGetMetadataField<int64_t>(kernel.metadata, "block_n");
+                const auto* dvSplit = tryGetMetadataField<int64_t>(kernel.metadata, "dv_split");
+                ASSERT_NE(columns, nullptr) << kernel.name;
+                ASSERT_NE(dvSplit, nullptr) << kernel.name;
+                EXPECT_EQ(*columns, 32) << kernel.name;
+                EXPECT_EQ(*dvSplit, *headDim <= 128 ? 1 : *headDim / 128) << kernel.name;
+            }
             classes.emplace(*dtype, *headDim, *causal, *hasBias, *biasQ, *headDimMax, *hasSink);
             if(*headDimV != *headDim)
             {
@@ -109,6 +122,25 @@ TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
     }
 
     EXPECT_EQ(kernels, classes.size()) << "two objects claim one class";
+    if(concrete)
+    {
+        EXPECT_EQ(kernels, 8U);
+        EXPECT_TRUE(narrowV.empty());
+        for(const char* dtype : {"bf16", "f16"})
+        {
+            for(const int64_t width : {64, 128, 256})
+            {
+                EXPECT_EQ(classes.count({dtype, width, 0, 0, 0, width, 0}), 1U)
+                    << dtype << " width=" << width << " causal=0";
+            }
+        }
+        for(const int64_t width : {128, 256})
+        {
+            EXPECT_EQ(classes.count({"bf16", width, 1, 0, 0, width, 0}), 1U)
+                << "bf16 width=" << width << " causal=1";
+        }
+        return;
+    }
     // Absorbed multi-head latent attention (Q/K 576, V 512), both causal variants.
     EXPECT_EQ(narrowV.size(), 4U);
     for(const char* dtype : {"bf16", "f16"})
@@ -137,22 +169,34 @@ TEST(TestFlydslSdpaRdnaDecodePacks, ShipsEveryDecodeVariantOnce)
                 }
             }
         }
-        // Generic: head_dim read at runtime, no bias, up to 96 and up to 256.
+        // Generic: head_dim read at runtime, up to 96 and up to 256, with and without a bias.
         for(const int64_t headDimMax : {96, 256})
         {
             for(const int64_t causal : {0, 1})
             {
-                EXPECT_EQ(classes.count({dtype, 0, causal, 0, 0, headDimMax, 0}), 1U)
-                    << dtype << " generic up to " << headDimMax << " causal=" << causal;
+                for(const auto& [hasBias, biasQ] :
+                    {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {1, 1}})
+                {
+                    EXPECT_EQ(classes.count({dtype, 0, causal, hasBias, biasQ, headDimMax, 0}), 1U)
+                        << dtype << " generic up to " << headDimMax << " causal=" << causal
+                        << " has_bias=" << hasBias << " bias_q=" << biasQ;
+                }
             }
         }
-        // Attention sinks: gpt-oss's head dims, no bias.
+        // Attention sinks: gpt-oss's head dims, alone and with a bias in f32 or the query's
+        // dtype.
         for(const int64_t headDim : {64, 128})
         {
             for(const int64_t causal : {0, 1})
             {
-                EXPECT_EQ(classes.count({dtype, headDim, causal, 0, 0, headDim, 1}), 1U)
-                    << dtype << " sink head_dim=" << headDim << " causal=" << causal;
+                for(const auto& [hasBias, biasQ] :
+                    {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {1, 1}})
+                {
+                    EXPECT_EQ(classes.count({dtype, headDim, causal, hasBias, biasQ, headDim, 1}),
+                              1U)
+                        << dtype << " sink head_dim=" << headDim << " causal=" << causal
+                        << " has_bias=" << hasBias << " bias_q=" << biasQ;
+                }
             }
         }
     }
@@ -169,7 +213,8 @@ TEST(TestFlydslSdpaRdnaDecodePacks, RanksTheNarrowestServingObjectFirst)
         int64_t headDimMax;
         int64_t priority;
     };
-    std::map<std::tuple<std::string, int64_t, bool>, std::vector<Ranked>> families;
+    std::map<std::tuple<std::string, int64_t, bool, int64_t, int64_t>, std::vector<Ranked>>
+        families;
     size_t checked = 0;
     for(const auto& pack : set.packs)
     {
@@ -183,10 +228,14 @@ TEST(TestFlydslSdpaRdnaDecodePacks, RanksTheNarrowestServingObjectFirst)
                 = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_CAUSAL_FIELD);
             const auto* headDimMax = tryGetMetadataField<int64_t>(
                 kernel.metadata, FLYDSL_SDPA_RDNA_HEAD_DIM_MAX_FIELD);
+            const auto* hasBias
+                = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD);
+            const auto* biasQ
+                = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_BIAS_Q_FIELD);
             ASSERT_TRUE(dtype != nullptr && headDim != nullptr && causal != nullptr
-                        && headDimMax != nullptr)
+                        && headDimMax != nullptr && hasBias != nullptr && biasQ != nullptr)
                 << kernel.name;
-            families[{*dtype, *causal, *headDim == 0}].push_back(
+            families[{*dtype, *causal, *headDim == 0, *hasBias, *biasQ}].push_back(
                 {*headDimMax, static_cast<int64_t>(kernel.priority)});
             ++checked;
         }
@@ -195,7 +244,7 @@ TEST(TestFlydslSdpaRdnaDecodePacks, RanksTheNarrowestServingObjectFirst)
 
     for(const auto& [key, ranked] : families)
     {
-        const auto& [dtype, causal, generic] = key;
+        const auto& [dtype, causal, generic, hasBias, biasQ] = key;
         if(!generic)
         {
             continue;
@@ -210,7 +259,7 @@ TEST(TestFlydslSdpaRdnaDecodePacks, RanksTheNarrowestServingObjectFirst)
                 << dtype << " causal=" << causal << ": the tier up to " << tiers[i - 1].headDimMax
                 << " must outrank the one up to " << tiers[i].headDimMax;
         }
-        const auto exact = families.find({dtype, causal, false});
+        const auto exact = families.find({dtype, causal, false, hasBias, biasQ});
         ASSERT_NE(exact, families.end());
         int64_t lowestExact = std::numeric_limits<int64_t>::max();
         for(const auto& r : exact->second)
@@ -223,17 +272,18 @@ TEST(TestFlydslSdpaRdnaDecodePacks, RanksTheNarrowestServingObjectFirst)
     }
 }
 
-TEST(TestFlydslSdpaRdnaDecodePacks, EveryKernelDeclaresTheFortySlotSignature)
+TEST(TestFlydslSdpaRdnaDecodePacks, EveryKernelDeclaresTheFortyFourSlotSignature)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_RDNA_DECODE.engineName);
 
     // Q, K, V, O, LSE and the split workspace's O and LSE pointers; nine i32 (seq_len_q,
-    // seq_len_kv, num_heads, kv_group, right_bound, left_bound, align_bottom_right, lse_on,
+    // seq_len_kv, num_heads, kv_group, right_bound, left_bound, align_bottom_right, flags,
     // num_splits) and the f32 scale from offset 56; fifteen i64 strides from 96; the bias
     // pointer at 216 and its four i64 strides; the i32 head_dim at 256; the sink pointer at
-    // 264 and its i64 head stride at 272. The merge kernel
+    // 264 and its i64 head stride at 272; the per-batch length and packed-sequence offset
+    // pointers from 280 (kernel modification 26). The merge kernel
     // in the same object is launched by name and checked by the generator.
-    constexpr size_t SLOTS = 40;
+    constexpr size_t SLOTS = 44;
     size_t checked = 0;
     for(const auto& pack : set.packs)
     {
@@ -259,7 +309,7 @@ TEST(TestFlydslSdpaRdnaDecodePacks, EveryKernelDeclaresTheFortySlotSignature)
                 }
                 else
                 {
-                    kind = slot == 32 || slot == 38 ? "global_buffer" : "by_value";
+                    kind = slot == 32 || slot == 38 || slot >= 40 ? "global_buffer" : "by_value";
                     size = slot == 37 ? 4 : 8;
                     offset = static_cast<uint32_t>(96 + 8 * (slot - 17));
                 }
@@ -270,6 +320,16 @@ TEST(TestFlydslSdpaRdnaDecodePacks, EveryKernelDeclaresTheFortySlotSignature)
         }
     }
     EXPECT_GT(checked, 0U);
+}
+
+// The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
+// run-to-run deterministic. An absent key states nothing, so a lost key fails here.
+TEST(TestFlydslSdpaRdnaDecodePacks, DeclaresItsNumericalNotes)
+{
+    const auto& set = loadedSet(FLYDSL_SDPA_RDNA_DECODE.engineName);
+
+    ASSERT_TRUE(set.engine.numericalNotes.has_value());
+    EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
 } // namespace

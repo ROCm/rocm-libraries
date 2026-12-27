@@ -122,12 +122,14 @@ class TestPredicateOrdering:
             Predicate("FreeSizeMatching"),
             Predicate("EqualityMatching"),
             Predicate("GridBasedMatching"),
+            Predicate("MeshBasedMatching"),
             Predicate("PredictionMatching"),
             Predicate("RangeMatching"),
         ]
         assert [p.tag for p in sorted(unordered)] == [
             "EqualityMatching",
             "RangeMatching",
+            "MeshBasedMatching",
             "PredictionMatching",
             "GridBasedMatching",
             "FreeSizeMatching",

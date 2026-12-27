@@ -5,8 +5,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -14,6 +17,7 @@
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
+#include "GraphPatternTestSupport.hpp"
 #include "KernelIngestorTestFixtures.hpp"
 
 /**
@@ -220,7 +224,10 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
         [[maybe_unused]] const auto& [f0, f1] = DescriptorDependency{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2] = HeuristicProvenance{};
+        [[maybe_unused]] const auto& [f0, f1] = SlotDependency{};
+    }
+    {
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4] = HeuristicProvenance{};
     }
     {
         [[maybe_unused]] const auto& [f0,
@@ -243,11 +250,31 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
                                       f17,
                                       f18,
                                       f19,
-                                      f20]
+                                      f20,
+                                      f21]
             = HeuristicDescriptor{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12]
+        [[maybe_unused]] const auto& [f0, f1, f2, f3] = SlotDescriptor{};
+    }
+    {
+        [[maybe_unused]] const auto& [f0,
+                                      f1,
+                                      f2,
+                                      f3,
+                                      f4,
+                                      f5,
+                                      f6,
+                                      f7,
+                                      f8,
+                                      f9,
+                                      f10,
+                                      f11,
+                                      f12,
+                                      f13,
+                                      f14,
+                                      f15,
+                                      f16]
             = EngineDescriptor{};
     }
     {
@@ -260,13 +287,13 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
         [[maybe_unused]] const auto& [f0, f1, f2, f3] = KernelArgument{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7] = KernelSource{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelSource{};
     }
     {
         [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelDescriptor{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7] = KernelDescriptorPack{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelDescriptorPack{};
     }
 }
 
@@ -318,7 +345,21 @@ MetadataField populatedMetadataField()
 
 HeuristicProvenance populatedProvenance()
 {
-    return {populatedDependency(0x21), populatedDependency(0x22), {populatedDependency(0x23)}};
+    return {populatedDependency(0x21),
+            populatedDependency(0x22),
+            "dkdv",
+            {SlotDependency{"dq", populatedDependency(0x24)}},
+            {populatedDependency(0x23)}};
+}
+
+SlotDescriptor populatedSlot()
+{
+    SlotDescriptor slot{};
+    slot.name = "dkdv";
+    slot.metadataSchemaId = testId(0x26);
+    slot.sortKernelCatalog = {{"gfx942", {testId(0x27)}}};
+    slot.knobs = {"block"};
+    return slot;
 }
 
 KernelArgument populatedArgument()
@@ -337,6 +378,7 @@ KernelSource populatedSource()
     source.symbol = "symbol";
     source.sha256 = "0123abcd";
     source.signature = {populatedArgument()};
+    source.identity = "4567cdef";
     return source;
 }
 
@@ -375,6 +417,7 @@ HeuristicDescriptor populatedHeuristic()
     heuristic.treeRoot = "tree";
     heuristic.trainedAgainst = populatedProvenance();
     heuristic.trainedAgainstSelectorRevision = "selector-revision";
+    heuristic.trainedAgainstCodegenRevision = "codegen-revision";
     heuristic.engineName = "engine";
     heuristic.role = "sort_kernel_catalog";
     heuristic.arch = "gfx942";
@@ -390,14 +433,22 @@ EngineDescriptor populatedEngine()
     engine.heuristicId = testId(0x52);
     engine.sortKernelCatalog = {{"gfx942", {testId(0x53)}}};
     engine.predictEngine = {{"gfx942", {testId(0x54)}}};
-    engine.predictApplicableKernels = {{"gfx942", testId(0x55)}};
+    engine.predictApplicableKernels = {{"gfx942", {testId(0x55)}}};
     engine.metadataSchemaId = testId(0x56);
     engine.knobs = {"tile"};
     engine.behaviorNotes = {3};
     engine.sdkVersion = POPULATED_VERSION;
-    engine.numericalNotes = {"fast-math"};
+    engine.numericalNotes = std::vector<int32_t>{4};
     engine.graphMatchNativeSymbol = "graph.match";
     engine.revision = POPULATED_VERSION;
+    engine.slots = {populatedSlot()};
+    engine.sharedWorkspaceToken = "ws.bytes";
+    return engine;
+}
+
+EngineDescriptor withoutNumericalNotes(EngineDescriptor engine)
+{
+    engine.numericalNotes.reset();
     return engine;
 }
 
@@ -453,13 +504,42 @@ std::vector<EqualityCase> allEqualityCases()
                 })});
     }
     {
+        const SlotDependency baseline{"dq", populatedDependency(0x14)};
+        const std::string type = "SlotDependency";
+        append({fieldRow(type, "Slot", true, baseline, [](auto& v) { v.slot += "!"; }),
+                fieldRow(type, "Kmd", true, baseline, [](auto& v) { v.kmd.id = testId(0x15); })});
+    }
+    {
         const auto baseline = populatedProvenance();
         const std::string type = "HeuristicProvenance";
         append({fieldRow(type, "Ued", true, baseline, [](auto& v) { v.ued.id = testId(0x2A); }),
                 fieldRow(type, "Kmd", true, baseline, [](auto& v) { v.kmd.id = testId(0x2B); }),
+                fieldRow(type, "Slot", true, baseline, [](auto& v) { v.slot += "!"; }),
+                fieldRow(type,
+                         "Kmds",
+                         true,
+                         baseline,
+                         [](auto& v) { v.kmds.front().kmd.id = testId(0x2D); }),
                 fieldRow(type, "Umd", true, baseline, [](auto& v) {
                     v.umd.push_back(populatedDependency(0x2C));
                 })});
+    }
+    {
+        const auto baseline = populatedSlot();
+        const std::string type = "SlotDescriptor";
+        append(
+            {fieldRow(type, "Name", true, baseline, [](auto& v) { v.name += "!"; }),
+             fieldRow(type,
+                      "MetadataSchemaId",
+                      true,
+                      baseline,
+                      [](auto& v) { v.metadataSchemaId = testId(0x28); }),
+             fieldRow(type,
+                      "SortKernelCatalog",
+                      true,
+                      baseline,
+                      [](auto& v) { v.sortKernelCatalog["gfx950"] = {testId(0x29)}; }),
+             fieldRow(type, "Knobs", true, baseline, [](auto& v) { v.knobs.push_back("extra"); })});
     }
     {
         const auto baseline = populatedHeuristic();
@@ -511,6 +591,11 @@ std::vector<EqualityCase> allEqualityCases()
                      true,
                      baseline,
                      [](auto& v) { v.trainedAgainstSelectorRevision += "!"; }),
+            fieldRow(type,
+                     "TrainedAgainstCodegenRevision",
+                     true,
+                     baseline,
+                     [](auto& v) { v.trainedAgainstCodegenRevision += "!"; }),
             fieldRow(type, "EngineName", false, baseline, [](auto& v) { v.engineName += "!"; }),
             fieldRow(type, "Role", false, baseline, [](auto& v) { v.role = "predict_engine"; }),
             fieldRow(type, "Arch", false, baseline, [](auto& v) { v.arch = "gfx950"; }),
@@ -546,7 +631,7 @@ std::vector<EqualityCase> allEqualityCases()
                      "PredictApplicableKernels",
                      true,
                      baseline,
-                     [](auto& v) { v.predictApplicableKernels["gfx950"] = testId(0x5E); }),
+                     [](auto& v) { v.predictApplicableKernels["gfx950"] = {testId(0x5E)}; }),
             fieldRow(type,
                      "MetadataSchemaId",
                      true,
@@ -564,13 +649,37 @@ std::vector<EqualityCase> allEqualityCases()
                      "NumericalNotes",
                      true,
                      baseline,
-                     [](auto& v) { v.numericalNotes.push_back("extra"); }),
+                     [](auto& v) { v.numericalNotes = std::vector<int32_t>{}; }),
+            // Absent (a descriptor that makes no claim) is distinct from an empty claim.
+            fieldRow(type,
+                     "NumericalNotesAbsentVsEmpty",
+                     true,
+                     withoutNumericalNotes(baseline),
+                     [](auto& v) { v.numericalNotes = std::vector<int32_t>{}; }),
+            fieldRow(type,
+                     "NumericalNotesAbsentVsPopulated",
+                     true,
+                     withoutNumericalNotes(baseline),
+                     [](auto& v) { v.numericalNotes = std::vector<int32_t>{4}; }),
             fieldRow(type,
                      "GraphMatchNativeSymbol",
                      true,
                      baseline,
                      [](auto& v) { v.graphMatchNativeSymbol += "!"; }),
+            fieldRow(type,
+                     "GraphMatchPattern",
+                     true,
+                     baseline,
+                     [](auto& v) {
+                         v.graphMatchPattern = compilePatternText(BINARY_POINTWISE_PATTERN);
+                     }),
             fieldRow(type, "Revision", true, baseline, [](auto& v) { v.revision = OTHER_VERSION; }),
+            fieldRow(type, "Slots", true, baseline, [](auto& v) { v.slots.front().name += "!"; }),
+            fieldRow(type,
+                     "SharedWorkspaceToken",
+                     true,
+                     baseline,
+                     [](auto& v) { v.sharedWorkspaceToken += "!"; }),
         });
     }
     {
@@ -622,6 +731,7 @@ std::vector<EqualityCase> allEqualityCases()
                      true,
                      baseline,
                      [](auto& v) { v.signature.push_back(KernelArgument{}); }),
+            fieldRow(type, "Identity", true, baseline, [](auto& v) { v.identity += "!"; }),
         });
     }
     {
@@ -661,6 +771,7 @@ std::vector<EqualityCase> allEqualityCases()
         baseline.arch = {"gfx942"};
         baseline.kernels = {populatedKernel()};
         baseline.kernelIds = {testId(0x85)};
+        baseline.slot = "dq";
         const std::string type = "KernelDescriptorPack";
         append({
             fieldRow(type, "Id", true, baseline, [](auto& v) { v.id = testId(0x8A); }),
@@ -681,6 +792,7 @@ std::vector<EqualityCase> allEqualityCases()
                      true,
                      baseline,
                      [](auto& v) { v.kernelIds.push_back(testId(0x8E)); }),
+            fieldRow(type, "Slot", true, baseline, [](auto& v) { v.slot += "!"; }),
         });
     }
     return rows;
@@ -706,6 +818,74 @@ INSTANTIATE_TEST_SUITE_P(EveryField,
                          [](const ::testing::TestParamInfo<EqualityCase>& info) {
                              return info.param.name;
                          });
+
+/// populatedEngine() with its native symbol replaced by @p pattern, as the loader sets at most
+/// one of the two.
+EngineDescriptor patternEngine(std::shared_ptr<const CompiledGraphPattern> pattern)
+{
+    auto engine = populatedEngine();
+    engine.graphMatchNativeSymbol.clear();
+    engine.graphMatchPattern = std::move(pattern);
+    return engine;
+}
+
+// The packer copies a UED into every arch shard, and each parse compiles its own pattern.
+// The copies must compare equal so the loader collapses them rather than dropping the id.
+TEST(TestIngestorDescriptors, SeparatelyCompiledCopiesOfOnePatternAreEqual)
+{
+    const auto lhs = patternEngine(compileGraphPattern(
+        nlohmann::json::parse(BINARY_POINTWISE_PATTERN), "gfx942/engine.ued.json"));
+    const auto rhs = patternEngine(compileGraphPattern(
+        nlohmann::json::parse(BINARY_POINTWISE_PATTERN), "gfx950/engine.ued.json"));
+
+    EXPECT_TRUE(lhs == rhs);
+    EXPECT_FALSE(lhs != rhs);
+}
+
+TEST(TestIngestorDescriptors, PatternsThatBindDifferentEdgesAreNotEqual)
+{
+    const auto base = patternEngine(compilePatternText(R"([{"kind": "op", "id": "pointwise",
+        "op": "pointwise", "operands": {"in_0": "$a", "in_1": "$b"},
+        "results": {"out_0": "$y"}}])"));
+    // The same variables, swapped between the two operand edges.
+    const auto swapped = patternEngine(compilePatternText(R"([{"kind": "op", "id": "pointwise",
+        "op": "pointwise", "operands": {"in_0": "$b", "in_1": "$a"},
+        "results": {"out_0": "$y"}}])"));
+    // The same variables in the same order, with $b bound to a different edge.
+    const auto retargeted = patternEngine(compilePatternText(R"([{"kind": "op", "id": "pointwise",
+        "op": "pointwise", "operands": {"in_0": "$a", "in_2": "$b"},
+        "results": {"out_0": "$y"}}])"));
+
+    EXPECT_FALSE(base == swapped);
+    EXPECT_TRUE(base != swapped);
+    EXPECT_FALSE(base == retargeted);
+    EXPECT_TRUE(base != retargeted);
+}
+
+TEST(TestIngestorDescriptors, EngineGraphMatchReflectsTheDeclaredArm)
+{
+    auto engine = populatedEngine();
+
+    engine.graphMatchNativeSymbol.clear();
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(engineGraphMatch(engine)));
+
+    engine.graphMatchNativeSymbol = "graph.match";
+    const auto native = engineGraphMatch(engine);
+    const auto* nativeArm = std::get_if<NativeGraphMatch>(&native);
+    ASSERT_NE(nativeArm, nullptr);
+    EXPECT_EQ(nativeArm->symbol, "graph.match");
+
+    const auto pattern = compilePatternText(BINARY_POINTWISE_PATTERN);
+    engine.graphMatchNativeSymbol.clear();
+    engine.graphMatchPattern = pattern;
+    const auto compiled = engineGraphMatch(engine);
+    const auto* patternArm = std::get_if<std::shared_ptr<const CompiledGraphPattern>>(&compiled);
+    ASSERT_NE(patternArm, nullptr);
+    EXPECT_EQ(patternArm->get(), pattern.get());
+
+    engine.graphMatchNativeSymbol = "graph.match";
+    EXPECT_THROW(engineGraphMatch(engine), std::invalid_argument);
+}
 
 // Kernel metadata: values are typed by the KMD only at resolve, so an integer and a
 // floating-point spelling of one number are the same authored value.

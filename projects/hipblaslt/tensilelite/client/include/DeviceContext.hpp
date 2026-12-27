@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <Tensile/ContractionProblem_fwd.hpp>
+#include <Tensile/ContractionSolution_fwd.hpp>
+#include <Tensile/FusedA2A.hpp>
+#include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/Tensile_fwd.hpp>
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <Tensile/hip/HipUtils.hpp>
@@ -42,12 +46,16 @@ namespace TensileLite
 
         struct DeviceContext
         {
-            // sdmaPeers: device ids to enable P2P to and open one SDMA queue each for,
-            // indexed by rank; the entry equal to deviceId is a loopback queue.
+            // sdmaPeers: device ids to enable P2P to and open the SDMA queues of sdmaQueuePlan
+            // for, indexed by rank.
+            // sdmaRotate: the `rotate` of sdmaQueueEngine.
+            // fusedA2ADirect: directMask = fusedA2ADirectMask.
             DeviceContext(int                     deviceId,
                           bool                    useDefaultStream,
                           size_t                  commFlagsBytes = 0,
-                          std::vector<int> const& sdmaPeers      = {});
+                          std::vector<int> const& sdmaPeers      = {},
+                          int                     sdmaRotate     = 0,
+                          bool                    fusedA2ADirect = false);
             ~DeviceContext();
 
             DeviceContext(DeviceContext const&)            = delete;
@@ -62,10 +70,17 @@ namespace TensileLite
             size_t                                      commFlagsBytes;
             void*                                       commFlags = nullptr;
             std::vector<std::shared_ptr<SdmaQueue>>     sdmaQueues;
+            // Bit j: sdmaPeers[j] is direct (fusedA2ADirectMask); GemmA2A leaves its queue unused.
+            uint32_t directMask = 0;
 
         private:
             void release();
         };
+
+        constexpr size_t kCommChannels   = 2;
+        constexpr size_t kCommFlagsBytes = kCommChannels * FUSED_A2A_FLAG_BLOCK_BYTES;
+
+        constexpr int kFusedA2ASdmaRotateDefault = -1;
 
         template <typename F>
         void forEachDevice(std::vector<std::shared_ptr<DeviceContext>> const& devices, F&& f)
@@ -74,6 +89,36 @@ namespace TensileLite
             {
                 ScopedDevice guard(ctx->deviceId);
                 f(*ctx);
+            }
+        }
+
+        // devices: the problem's ranks, rank r on devices[r]. These are no-ops unless the
+        // problem is fused.
+        void checkFusedA2ASolution(ContractionProblem const&  problem,
+                                   ContractionSolution const& solution,
+                                   Hardware const&            hardware,
+                                   size_t                     world);
+
+        void resetCommBuffers(ContractionProblem const&                          problem,
+                              std::vector<std::shared_ptr<DeviceContext>> const& devices);
+
+        // Copies devices[rank]'s inputs into scratch and adds the peers of the launch's slot
+        // and channel.
+        ProblemInputs const* rankInputs(ContractionInputs&                                 scratch,
+                                        ContractionProblem const&                          problem,
+                                        std::vector<std::shared_ptr<DeviceContext>> const& devices,
+                                        size_t                                             rank,
+                                        size_t                                             launch);
+
+        // Same as forEachDevice, also passing the device's index in `devices`.
+        template <typename F>
+        void forEachDeviceIndexed(std::vector<std::shared_ptr<DeviceContext>> const& devices,
+                                  F&&                                                f)
+        {
+            for(size_t d = 0; d < devices.size(); d++)
+            {
+                ScopedDevice guard(devices[d]->deviceId);
+                f(*devices[d], d);
             }
         }
     } // namespace Client

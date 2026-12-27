@@ -1,0 +1,27 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# XFAIL
+# RUN: %stinkytofu-opt --arch gfx1250 %s --HazardVerifierPass --print-output 2>&1
+#
+# HazardVerifierPass, rule TensorOpVNop: a tensor op not directly followed by a v_nop is reported
+# with its block and position, and the tool exits non-zero. Here: one followed by another
+# instruction, and one at the end of its block.
+
+# CHECK: [HazardVerifierPass] VIOLATION rule=TensorOpVNop bb=entry inst[0]
+# CHECK-SAME: tensor_load_to_lds
+# CHECK-NEXT: followed by
+# CHECK-SAME: s_mov_b32
+# CHECK: [HazardVerifierPass] VIOLATION rule=TensorOpVNop bb=entry inst[2]
+# CHECK-SAME: tensor_store_from_lds
+# CHECK-NEXT: followed by the end of the block
+# CHECK: [HazardVerifierPass] 2 violation(s)
+st.func @tensor_op_vnop_missing() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  s40 = "st.s_mov_b32"(s41)
+  "st.tensor_store_from_lds"(s[0:3], s[4:11])
+  Successors: ^next
+^next:
+  "st.s_endpgm"()
+}

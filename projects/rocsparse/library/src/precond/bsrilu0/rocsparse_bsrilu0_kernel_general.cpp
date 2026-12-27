@@ -164,7 +164,7 @@ namespace rocsparse
                     if(match)
                     {
                         // Tell all other threads about the matching index
-                        J m = rocsparse::shfl(q, match - 1);
+                        I m = rocsparse::shfl(q, match - 1);
 
                         for(J bi = lid; bi < block_dim; bi += WFSIZE)
                         {
@@ -206,14 +206,12 @@ namespace rocsparse
                             bsr_val[BSR_IND(row_diag, bi, bi, dir)] = diag;
                         }
                     }
-                    else
+
+                    // A pivot that is still zero after the optional boost is a numerical zero.
+                    if(diag == static_cast<T>(0))
                     {
-                        // Check for numeric pivot
-                        if(diag == static_cast<T>(0))
-                        {
-                            pivot = true;
-                            continue;
-                        }
+                        pivot = true;
+                        continue;
                     }
 
                     for(J bk = bi + 1 + lid; bk < block_dim; bk += WFSIZE)

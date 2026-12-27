@@ -107,6 +107,29 @@ def hasHybridAssignment(state):
     return _policy(state).assignment == WorkAssignment.HYBRID
 
 
+def hasDynamicPath(state):
+    """DynamicWorkQueue, or Hybrid (whose sub-mode can be dynamic)."""
+    return hasDynamicAssignment(state) or hasHybridAssignment(state)
+
+
+def usesStreamKArrivalFixup(debugStreamK, hasSAtomic, prefetchAcrossPersistent):
+    """Whether a StreamK kernel fixes the split tiles of its dynamic path up by
+    last arrival. Needs a returning scalar atomic; DebugStreamK keeps per-part
+    ready flags, and PAP keeps the LDS the arrival borrows live. Shared by
+    StreamK.usesArrivalFixup and SupportStreamKArrivalFixup."""
+    return debugStreamK == 0 and bool(hasSAtomic) and not prefetchAcrossPersistent
+
+
+def usesStreamKDynamicParallel(debugStreamK, streamKAtomic, prefetchAcrossPersistent):
+    """Whether a StreamK Hybrid kernel can reduce its dynamic sub-mode's split
+    tiles in parallel (PostGSU) instead of by last arrival. The parts store
+    through the non-atomic static parallel path; PAP's prefetch detects parallel
+    reduction by AddressFlags == 0, which the work queues keep non-zero; and
+    DebugStreamK keeps its debug fixups. Shared by
+    StreamKHybrid.usesDynamicParallel and SupportStreamKDynamicParallel."""
+    return debugStreamK == 0 and not streamKAtomic and not prefetchAcrossPersistent
+
+
 def requiresPartialReduction(state):
     return isStreamK(state) and not state.get("StreamKAtomic", 0)
 

@@ -10,7 +10,10 @@ import unittest
 import kernels.gfx942.attention_tiled_2d as gfx942_2d
 import kernels.gfx942.attention_tiled_3d as gfx942_3d
 import kernels.gfx950.attention_tiled_2d as gfx950_2d
+import kernels.gfx950.attention_tiled_2d_fastkv_regp as fastkv
 import kernels.gfx950.attention_tiled_3d as gfx950_3d
+from kernels.common.attention_unified import UnifiedAttentionProblem
+from rocke.helpers.attention_band import I32_FAR
 
 _PROBLEM = dict(
     block_size=16,
@@ -88,6 +91,121 @@ class TiledSpecWrappers(unittest.TestCase):
                 accepted, reason = wrapper(bad)
                 self.assertFalse(accepted)
                 self.assertIn("head_size", reason)
+
+    def test_every_wrapper_refuses_bad_head_counts_first(self):
+        """The name carries the GQA ratio, so a zero or non-dividing head pair is
+        refused by the wrapper (not a ZeroDivisionError) and by kernel_name()."""
+        seg = {"num_segments": 16}
+        cases = (
+            (gfx942_2d, "2d", {}),
+            (gfx950_2d, "2d", {}),
+            (gfx942_3d, "3d", seg),
+            (gfx950_3d, "3d", seg),
+        )
+        heads = (
+            ((8, 0), "must be > 0"),
+            ((0, 1), "must be > 0"),
+            ((8, 3), "divisible"),
+        )
+        for module, dim, extra in cases:
+            spec_cls = getattr(module, f"UnifiedAttention{dim.upper()}TiledSpec")
+            wrapper = getattr(module, f"supports_tiled_{dim}_spec")
+            for (hq, hkv), reason in heads:
+                with self.subTest(module=module.__name__, hq=hq, hkv=hkv):
+                    problem = {**_PROBLEM, "num_query_heads": hq, "num_kv_heads": hkv}
+                    spec = spec_cls(head_size=128, **problem, **extra)
+                    accepted, why = wrapper(spec)
+                    self.assertFalse(accepted)
+                    self.assertIn(reason, why)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        spec.kernel_name()
+
+    def test_fastkv_register_p_refuses_bad_head_counts(self):
+        spec = gfx950_2d.UnifiedAttention2DTiledSpec(
+            head_size=64, **{**_PROBLEM, "num_query_heads": 64, "num_kv_heads": 0}
+        )
+        accepted, why = fastkv.supports_fastkv_register_p_2d_spec(spec)
+        self.assertFalse(accepted)
+        self.assertIn("must be > 0", why)
+
+    def test_fastkv_register_p_kwargs_predicate_refuses_gfx942(self):
+        """supports_tiled_2d admits gfx942, but the fastKV register-P body is
+        gfx950-only; the kwargs predicate must agree with the spec wrapper."""
+        kwargs = {
+            "head_size": 64,
+            "block_size": 32,
+            "dtype": "bf16",
+            "num_queries_per_kv": 8,
+            "use_alibi": False,
+            "use_qq_bias": False,
+            "use_fp8": False,
+            "q_dtype": "bf16",
+            "num_query_heads": 64,
+            "num_kv_heads": 8,
+        }
+        self.assertEqual(
+            fastkv.supports_fastkv_register_p_2d(**kwargs, arch="gfx950"),
+            (True, "supported"),
+        )
+        accepted, why = fastkv.supports_fastkv_register_p_2d(**kwargs, arch="gfx942")
+        self.assertFalse(accepted)
+        self.assertIn("gfx950 kernel", why)
+
+    def test_band_bounds_capped_below_i32_far(self):
+        """A right bound or window >= 2**30 is past every key and overflows the i32
+        band arithmetic (q + right_bound, the window literal), so the problem and
+        the gfx950 tiled specs refuse either, and the gfx942 tiled specs their
+        window; the unbounded spelling and I32_FAR - 1 stay accepted."""
+        makers = {
+            "problem": lambda **band: UnifiedAttentionProblem(
+                total_q=1,
+                num_seqs=1,
+                num_query_heads=8,
+                num_kv_heads=1,
+                head_size=128,
+                block_size=16,
+                max_seqlen_q=1,
+                max_seqlen_k=16,
+                dtype="bf16",
+                **band,
+            ),
+            "2d": lambda **band: gfx950_2d.UnifiedAttention2DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}
+            ),
+            "3d": lambda **band: gfx950_3d.UnifiedAttention3DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}, num_segments=16
+            ),
+        }
+        bounds = (
+            ("right_bound", "-1 for unbounded", -1),
+            ("sliding_window", "0 for no window", 0),
+        )
+        # The gfx942 tiled specs have no right bound; only their window is capped.
+        window_only = {
+            "gfx942 2d": lambda **band: gfx942_2d.UnifiedAttention2DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}
+            ),
+            "gfx942 3d": lambda **band: gfx942_3d.UnifiedAttention3DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}, num_segments=16
+            ),
+        }
+        cases = [(name, make, bounds) for name, make in makers.items()]
+        cases += [(name, make, bounds[1:]) for name, make in window_only.items()]
+        for name, make, fields in cases:
+            for field, unbounded, unbounded_value in fields:
+                for value in (I32_FAR, 2**31 - 1):
+                    with self.subTest(name=name, **{field: value}):
+                        with self.assertRaises(ValueError) as cm:
+                            make(**{field: value})
+                        self.assertEqual(
+                            str(cm.exception),
+                            f"{field} must be < 1073741824 (2**30): a larger bound "
+                            "is past every key and would overflow the i32 band "
+                            f"arithmetic; use {unbounded}, got {value}",
+                        )
+                for value in (unbounded_value, I32_FAR - 1):
+                    with self.subTest(name=name, **{field: value}):
+                        self.assertEqual(getattr(make(**{field: value}), field), value)
 
 
 if __name__ == "__main__":

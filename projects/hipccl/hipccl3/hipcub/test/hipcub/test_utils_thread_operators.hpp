@@ -117,35 +117,29 @@ struct ExtendedFloatBinOp
             this->operator()(test_utils::native_bfloat16(a), test_utils::native_bfloat16(b)));
     }
 
-    HIPCUB_HOST_DEVICE float operator()(float a, test_utils::half b) const
+    HIPCUB_HOST_DEVICE
+    float operator()(test_utils::half a, float b) const
+    {
+        return this->operator()(float(a), b);
+    }
+
+    HIPCUB_HOST_DEVICE
+    float operator()(test_utils::bfloat16 a, float b) const
+    {
+        return this->operator()(float(a), b);
+    }
+
+    HIPCUB_HOST_DEVICE
+    float operator()(float a, test_utils::half b) const
     {
         return this->operator()(a, float(b));
     }
 
-    HIPCUB_HOST_DEVICE float operator()(float a, test_utils::bfloat16 b) const
+    HIPCUB_HOST_DEVICE
+    float operator()(float a, test_utils::bfloat16 b) const
     {
         return this->operator()(a, float(b));
     }
-};
-
-/**
- * \brief Common type specialization - Because min and max don't work with
- * <float, test_utils::half>.
- */
-template<>
-struct std::common_type<float, test_utils::half>
-{
-    using type = float;
-};
-
-/**
- * \brief Common type specialization - Because min and max don't work with
- * <float, test_utils::bfloat16>.
- */
-template<>
-struct std::common_type<float, test_utils::bfloat16>
-{
-    using type = float;
 };
 
 /**
@@ -195,16 +189,6 @@ struct ArgMin
             return b;
         return a;
     }
-};
-
-/**
- * \brief Common type specialization - Because some thread operators do not work with
- * <custom_test_type<T>, custom_test_type<U>> for different types T and U.
- */
-template<class T, class U>
-struct std::common_type<test_utils::custom_test_type<T>, test_utils::custom_test_type<U>>
-{
-    using type = test_utils::custom_test_type<typename std::common_type<T, U>::type>;
 };
 
 /**

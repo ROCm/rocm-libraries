@@ -86,6 +86,10 @@ const char* hipsparseGetErrorString(hipsparseStatus_t status);
  *  - patch = version % 100
  *  - minor = version / 100 % 1000
  *  - major = version / 100000
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
+ *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p version pointer is invalid.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseGetVersion(hipsparseHandle_t handle, int* version);
@@ -95,6 +99,11 @@ hipsparseStatus_t hipsparseGetVersion(hipsparseHandle_t handle, int* version);
  *
  *  \details
  *  \p hipsparseGetGitRevision gets the hipSPARSE library git commit revision (SHA-1).
+ *  \p rev must point to a buffer of at least 256 bytes.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
+ *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p rev pointer is invalid.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseGetGitRevision(hipsparseHandle_t handle, char* rev);
@@ -127,6 +136,10 @@ hipsparseStatus_t hipsparseGetStream(hipsparseHandle_t handle, hipStream_t* stre
  *  library context and all subsequent function calls. By default, all values are passed
  *  by reference on the host. Valid pointer modes are \ref HIPSPARSE_POINTER_MODE_HOST
  *  or \ref HIPSPARSE_POINTER_MODE_DEVICE.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle is nullptr, or \p mode is not a valid value
+ *          of its enumeration type.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSetPointerMode(hipsparseHandle_t handle, hipsparsePointerMode_t mode);
@@ -179,6 +192,9 @@ hipsparseStatus_t hipsparseCopyMatDescr(hipsparseMatDescr_t dest, const hipspars
  *  matrix types are \ref HIPSPARSE_MATRIX_TYPE_GENERAL,
  *  \ref HIPSPARSE_MATRIX_TYPE_SYMMETRIC, \ref HIPSPARSE_MATRIX_TYPE_HERMITIAN, or
  *  \ref HIPSPARSE_MATRIX_TYPE_TRIANGULAR.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the matrix type was set.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p descrA is nullptr or \p type is not one of the valid matrix types.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSetMatType(hipsparseMatDescr_t descrA, hipsparseMatrixType_t type);
@@ -199,6 +215,9 @@ hipsparseMatrixType_t hipsparseGetMatType(const hipsparseMatDescr_t descrA);
  *  \p hipsparseSetMatFillMode sets the matrix fill mode of a matrix descriptor.
  *  Valid fill modes are \ref HIPSPARSE_FILL_MODE_LOWER or
  *  \ref HIPSPARSE_FILL_MODE_UPPER.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the fill mode was set.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p descrA is nullptr or \p fillMode is not one of the valid fill modes.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSetMatFillMode(hipsparseMatDescr_t descrA, hipsparseFillMode_t fillMode);
@@ -219,6 +238,9 @@ hipsparseFillMode_t hipsparseGetMatFillMode(const hipsparseMatDescr_t descrA);
  *  \p hipsparseSetMatDiagType sets the matrix diagonal type of a matrix
  *  descriptor. Valid diagonal types are \ref HIPSPARSE_DIAG_TYPE_UNIT or
  *  \ref HIPSPARSE_DIAG_TYPE_NON_UNIT.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the diagonal type was set.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p descrA is nullptr or \p diagType is not one of the valid diagonal types.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSetMatDiagType(hipsparseMatDescr_t descrA, hipsparseDiagType_t diagType);
@@ -239,6 +261,9 @@ hipsparseDiagType_t hipsparseGetMatDiagType(const hipsparseMatDescr_t descrA);
  *  \details
  *  \p hipsparseSetMatIndexBase sets the index base of a matrix descriptor. Valid
  *  options are \ref HIPSPARSE_INDEX_BASE_ZERO or \ref HIPSPARSE_INDEX_BASE_ONE.
+ *
+ *  \retval HIPSPARSE_STATUS_SUCCESS the index base was set.
+ *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p descrA is nullptr or \p base is not one of the valid index bases.
  */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSetMatIndexBase(hipsparseMatDescr_t descrA, hipsparseIndexBase_t base);

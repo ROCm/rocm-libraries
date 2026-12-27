@@ -131,6 +131,8 @@ enum struct MxGemmPipelineType
 {
     CompTDMV1,
     CompTDMV2,
+    CompTDMV3,         // comp_tdm_v3 with the TDM epilogue
+    CompTDMV3CShuffle, // comp_tdm_v3 with the CShuffle epilogue (split-K)
     CompAsync,
     CompEightWaves,
     WeightPreshuffle
@@ -155,6 +157,24 @@ struct MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV2, Problem>
     using pipeline      = ck_tile::GemmPipelineAgBgCrCompTDMV2<Problem>;
 
     static constexpr auto GetName() { return "GemmPipelineAgBgCrCompTDMV2"; }
+};
+
+template <typename Problem>
+struct MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV3, Problem>
+{
+    using base_pipeline = ck_tile::BaseGemmPipelineAgBgCrCompTDM<Problem>;
+    using pipeline      = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem>;
+
+    static constexpr auto GetName() { return "GemmPipelineAgBgCrCompTDMV3"; }
+};
+
+template <typename Problem>
+struct MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV3CShuffle, Problem>
+{
+    using base_pipeline = ck_tile::BaseGemmPipelineAgBgCrCompTDM<Problem>;
+    using pipeline      = ck_tile::GemmPipelineAgBgCrCompTDMV3<Problem>;
+
+    static constexpr auto GetName() { return "GemmPipelineAgBgCrCompTDMV3_CShuffle"; }
 };
 
 template <typename Problem>
@@ -199,6 +219,18 @@ template <typename Problem>
 struct MxGemmEpilogueTypeSelector<MxGemmPipelineType::CompTDMV2, Problem, false>
 {
     using epilogue = ck_tile::TdmEpilogue<Problem>;
+};
+
+template <typename Problem>
+struct MxGemmEpilogueTypeSelector<MxGemmPipelineType::CompTDMV3, Problem, false>
+{
+    using epilogue = ck_tile::TdmEpilogue<Problem>;
+};
+
+template <typename Problem>
+struct MxGemmEpilogueTypeSelector<MxGemmPipelineType::CompTDMV3CShuffle, Problem, false>
+{
+    using epilogue = ck_tile::CShuffleEpilogue<Problem>;
 };
 
 template <typename Problem>
@@ -299,8 +331,10 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     static constexpr ck_tile::index_t K_Warp = 1;
 
     protected:
-    template <bool PadM, bool PadN, bool PadK, bool Preshuffle>
-    void invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, 0>& args,
+    // With CheckOnly, returns IsSupportedArgument without launching, so the args may hold null
+    // pointers. Otherwise launches, throwing if the kernel rejects the args, and returns true.
+    template <bool PadM, bool PadN, bool PadK, bool Preshuffle, bool CheckOnly = false>
+    bool invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, 0>& args,
                         const ck_tile::stream_config& s)
     {
         // if cluster launch is enabled, set cluster dim to 2x2x1
@@ -403,30 +437,33 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                                              UniversalGemmProblem::TransposeC,
                                              false, /*FixedVectorSize_*/
                                              1>,    /*VectorSizeC_*/
-            ck_tile::CShuffleEpilogueProblem<ADataType,
-                                             BDataType,
-                                             DsDataType,
-                                             AccDataType,
-                                             CDataType,
-                                             DsLayout,
-                                             CLayout,
-                                             ck_tile::element_wise::PassThrough,
-                                             TilePartitioner::MPerBlock,
-                                             TilePartitioner::NPerBlock,
-                                             M_Warp,
-                                             N_Warp,
-                                             M_Warp_Tile,
-                                             N_Warp_Tile,
-                                             K_Warp_Tile,
-                                             UniversalGemmProblem::TransposeC,
-                                             1,                  /*kNumWaveGroups_*/
-                                             false,              /*FixedVectorSize_*/
-                                             1,                  /*VectorSizeC_*/
-                                             BlockedXDLNPerWarp, /*BlockedXDLN_PerWarp_*/
-                                             DoubleSmemBuffer,   /*DoubleSmemBuffer*/
-                                             AComputeDataType,   /*AComputeDataType_*/
-                                             BComputeDataType,   /*BComputeDataType_*/
-                                             !preshuffle>>;
+            ck_tile::CShuffleEpilogueProblem<
+                ADataType,
+                BDataType,
+                DsDataType,
+                AccDataType,
+                CDataType,
+                DsLayout,
+                CLayout,
+                ck_tile::element_wise::PassThrough,
+                TilePartitioner::MPerBlock,
+                TilePartitioner::NPerBlock,
+                M_Warp,
+                N_Warp,
+                M_Warp_Tile,
+                N_Warp_Tile,
+                K_Warp_Tile,
+                UniversalGemmProblem::TransposeC,
+                1,                  /*kNumWaveGroups_*/
+                false,              /*FixedVectorSize_*/
+                1,                  /*VectorSizeC_*/
+                BlockedXDLNPerWarp, /*BlockedXDLN_PerWarp_*/
+                DoubleSmemBuffer,   /*DoubleSmemBuffer*/
+                AComputeDataType,   /*AComputeDataType_*/
+                BComputeDataType,   /*BComputeDataType_*/
+                // comp_tdm_v3's C tile is not in the packed MX
+                // iteration order (its block GEMM does not pack)
+                !preshuffle && PipelineType != MxGemmPipelineType::CompTDMV3CShuffle>>;
 
         using GemmEpilogue = typename MxGemmEpilogueTypeSelector<PipelineType,
                                                                  GemmEpilogueProblem,
@@ -435,12 +472,20 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         using Kernel = ck_tile::MxGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
         auto kargs   = Kernel::MakeKernelArgs(args);
 
+        if constexpr(CheckOnly)
+        {
+            return Kernel::IsSupportedArgument(kargs);
+        }
+
         const dim3 blocks = Kernel::BlockSize();
         const dim3 grids  = Kernel::GridSize(args.M, args.N, args.k_batch);
 
         if(!Kernel::IsSupportedArgument(kargs))
         {
-            throw std::runtime_error("Wrong! Arguments not supported! Skipping mx_gemm!\n");
+            throw std::runtime_error(
+                "MX GEMM: IsSupportedArgument rejected M=" + std::to_string(args.M) +
+                ", N=" + std::to_string(args.N) + ", K=" + std::to_string(args.K) +
+                ", k_batch=" + std::to_string(args.k_batch));
         }
 
         if(s.log_level_ > 0)
@@ -461,6 +506,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             ck_tile::launch_kernel(
                 s, ck_tile::make_kernel<kBlockPerCu>(Kernel{}, grids, blocks, 0, kargs));
         }
+        return true;
     }
 
     static constexpr bool use_derived_mx_tolerance()
@@ -491,7 +537,9 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                                                 std::is_same_v<AScaleDataType, ck_tile::e8m0_t> &&
                                                 std::is_same_v<BScaleDataType, ck_tile::e8m0_t>;
         if constexpr(PipelineType == MxGemmPipelineType::CompTDMV1 ||
-                     PipelineType == MxGemmPipelineType::CompTDMV2)
+                     PipelineType == MxGemmPipelineType::CompTDMV2 ||
+                     PipelineType == MxGemmPipelineType::CompTDMV3 ||
+                     PipelineType == MxGemmPipelineType::CompTDMV3CShuffle)
         {
             if(!supports_revision_zero && ck_tile::get_device_revision() == 0)
             {
@@ -499,9 +547,11 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                                 "asicRevision=0";
             }
         }
-        // for TDM it's used tdm_epilogue which don't support split-k
+        // for TDM it's used tdm_epilogue which don't support split-k (comp_tdm_v3 with the
+        // CShuffle epilogue does)
         if constexpr(PipelineType == MxGemmPipelineType::CompTDMV1 ||
                      PipelineType == MxGemmPipelineType::CompTDMV2 ||
+                     PipelineType == MxGemmPipelineType::CompTDMV3 ||
                      std::is_same_v<ALayout, ck_tile::tensor_layout::gemm::ColumnMajor> ||
                      std::is_same_v<BLayout, ck_tile::tensor_layout::gemm::RowMajor>)
         {
@@ -540,6 +590,38 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         }
     }
 
+    // Host-only: whether the kernel accepts an M x N x K problem with packed strides. Nothing is
+    // allocated or launched, so it can probe shapes far larger than the device memory.
+    template <bool PadM       = MxGemmPipelineDefaultParams<PipelineType>::PadM,
+              bool PadN       = MxGemmPipelineDefaultParams<PipelineType>::PadN,
+              bool PadK       = MxGemmPipelineDefaultParams<PipelineType>::PadK,
+              bool Preshuffle = MxGemmPipelineDefaultParams<PipelineType>::Preshuffle>
+    bool IsSupported(const int M, const int N, const int K, const int kbatch = 1)
+    {
+        using namespace ck_tile;
+
+        const index_t stride_A = get_default_stride(M, K, 0, is_row_major(ALayout{}));
+        const index_t stride_B = get_default_stride(K, N, 0, is_row_major(BLayout{}));
+        const index_t stride_C = get_default_stride(M, N, 0, is_row_major(CLayout{}));
+
+        const MxGemmHostArgs<1, 1, 0> args({nullptr},
+                                           {nullptr},
+                                           {nullptr},
+                                           {nullptr},
+                                           {},
+                                           nullptr,
+                                           kbatch,
+                                           M,
+                                           N,
+                                           K,
+                                           {stride_A},
+                                           {stride_B},
+                                           {},
+                                           stride_C);
+        return invoke_mx_gemm<PadM, PadN, PadK, Preshuffle, true>(args,
+                                                                  stream_config{nullptr, false});
+    }
+
     template <bool PadM, bool PadN, bool PadK, bool Preshuffle>
     void RunSingle(const int M,
                    const int N,
@@ -551,11 +633,17 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     {
         using namespace ck_tile;
 
-        // K must be a multiple of ScaleBlockSize
+        SCOPED_TRACE(::testing::Message()
+                     << "M=" << M << " N=" << N << " K=" << K << " k_batch=" << kbatch);
+
+#if !defined(CK_USE_GFX1250)
+        // K must be a multiple of ScaleBlockSize. On gfx1250, IsSupportedArgument decides which K
+        // the kernel accepts, and Run throws for a K it rejects.
         if(K % ScaleBlockSize != 0)
         {
             GTEST_SKIP() << "K must be multiple of ScaleBlockSize for MX GEMM";
         }
+#endif
 
         index_t stride_A = get_default_stride(M, K, StrideA, is_row_major(ALayout{}));
         index_t stride_B = get_default_stride(K, N, StrideB, is_row_major(BLayout{}));
@@ -570,9 +658,21 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             host_tensor_descriptor(M, N, stride_C, is_row_major(CLayout{})));
 
         // Create host tensors for scale_a and scale_b
-        // scale_a: (M, K/ScaleBlockSize) row-major
-        // scale_b: (N, K/ScaleBlockSize) col-major
-        const index_t num_scale_k = K / ScaleBlockSize;
+        // scale_a: (scale_padded_M, num_scale_k) row-major
+        // scale_b: (scale_padded_N, num_scale_k) row-major, i.e. B's (K, N) scales col-major
+        // One scale per ScaleBlockSize consecutive elements of K; when K is not a multiple of
+        // ScaleBlockSize, the last block covers only the remaining K % ScaleBlockSize elements.
+        const index_t num_scale_blocks = integer_divide_ceil(K, ScaleBlockSize);
+#if defined(CK_USE_GFX1250)
+        // The gfx1250 scale pre-shuffle packs 4 scales per int32, so the scale tensors are padded
+        // to a whole number of packs. Every padding column covers only K positions at or past K,
+        // where the kernel reads zero A and B values. The fill below also writes the padding
+        // columns, so they hold finite scales (a NaN scale would make those zero products NaN).
+        constexpr index_t ScalePackSize = 4;
+        const index_t num_scale_k       = integer_least_multiple(num_scale_blocks, ScalePackSize);
+#else
+        const index_t num_scale_k = num_scale_blocks;
+#endif
         // Pre-shuffle interleaves 2 K-lanes (MNPack=2) with MPerXdlops=16 stride,
         // so M must be padded to at least MNPack * MPerXdlops = 32.
         constexpr index_t ScaleShuffleAlign = 32;
@@ -610,10 +710,9 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         {
             // The integer filler would write one value into all three words of a 12-byte pack;
             // FP6 is filled through its pk_fp6_t proxy. With |a|, |b| <= 4 and scales <= 2, every
-            // output is bounded by 64 * K, which exceeds the fp16 maximum once K >= 1024 (the
-            // deepest fp16 case is K = 1024). Reaching it needs all K products at the largest
-            // magnitude with the same sign; random signs keep |C| near sqrt(K) times the typical
-            // product.
+            // output is bounded by 64 * K, which exceeds the fp16 maximum once K >= 1024 (the FP6
+            // fp16 cases reach K = 1840). Reaching it needs all K products at the largest magnitude
+            // with the same sign; random signs keep |C| near sqrt(K) times the typical product.
             mx_test::fill_mx_operand(a_m_k, -4.f, 4.f, 11939);
         }
         else
@@ -792,29 +891,29 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         c_m_n_dev_buf.FromDevice(c_m_n_dev_result.data());
 
         // Host reference computation using reference_mx_gemm
-        // reference_mx_gemm expects scale_a(M, K/ScaleBlockSize) and scale_b(K/ScaleBlockSize, N)
-        // We need to create scale_b in (K/ScaleBlockSize, N) format for the reference
+        // reference_mx_gemm reads scale_a as (M, num_scale_blocks) and scale_b as
+        // (num_scale_blocks, N). ScaleBlockSize is passed explicitly because the last block may
+        // be partial.
         HostTensor<BScaleDataType> scale_b_ref(
-            {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(N)},
-            {static_cast<std::size_t>(1), static_cast<std::size_t>(num_scale_k)});
-        // Copy scale_b data (our scale_b is (N, num_scale_k) row-major,
-        // reference expects (num_scale_k, N) col-major, which is the same memory layout)
-        // Truncate scale_a to actual N (not padded)
+            {static_cast<std::size_t>(num_scale_blocks), static_cast<std::size_t>(N)},
+            {static_cast<std::size_t>(1), static_cast<std::size_t>(num_scale_blocks)});
+        // Copy scale_b, stored (scale_padded_N, num_scale_k) row-major, into the reference's
+        // (num_scale_blocks, N) col-major layout, dropping the padding rows and columns.
         for(int n = 0; n < N; ++n)
         {
-            for(int k = 0; k < num_scale_k; ++k)
+            for(int k = 0; k < num_scale_blocks; ++k)
             {
                 scale_b_ref(k, n) = scale_b(n, k);
             }
         }
 
-        // Truncate scale_a to actual M (not padded)
+        // Copy scale_a without its padding rows and columns: (M, num_scale_blocks) row-major.
         HostTensor<AScaleDataType> scale_a_ref(
-            {static_cast<std::size_t>(M), static_cast<std::size_t>(num_scale_k)},
-            {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(1)});
+            {static_cast<std::size_t>(M), static_cast<std::size_t>(num_scale_blocks)},
+            {static_cast<std::size_t>(num_scale_blocks), static_cast<std::size_t>(1)});
         for(int m = 0; m < M; ++m)
         {
-            for(int k = 0; k < num_scale_k; ++k)
+            for(int k = 0; k < num_scale_blocks; ++k)
             {
                 scale_a_ref(m, k) = scale_a(m, k);
             }
@@ -829,7 +928,8 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                           AScaleDataType,
                           BScaleDataType,
                           AccDataType,
-                          CDataType>(a_m_k, b_k_n, c_m_n_host_ref, scale_a_ref, scale_b_ref);
+                          CDataType>(
+            a_m_k, b_k_n, c_m_n_host_ref, scale_a_ref, scale_b_ref, ScaleBlockSize);
 
         const auto rtol_atol = [&] {
             if constexpr(use_derived_mx_tolerance())
@@ -867,6 +967,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     //   - the comparison is done on device by ck::profiler::gpu_verify.
     // Only the tiny e8m0 scales touch the host (for pre-shuffle + an unshuffled copy that the
     // device reference consumes).
+    template <bool PadN = false>
     void RunAllGpu(const int M, const int N, const int K, const int kbatch = 1)
     {
         if constexpr(!Derived::check_data_type())
@@ -933,6 +1034,10 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             << ") for MX GEMM. Pad the scale data.";
         const ck_tile::index_t scale_padded_M = ck_tile::integer_least_multiple(
             static_cast<ck_tile::index_t>(M), static_cast<ck_tile::index_t>(M_Tile));
+        // The last N tile reads whole scale row groups, so pad N as RunSingle does.
+        const ck_tile::index_t scale_padded_N = ck_tile::integer_least_multiple(
+            static_cast<ck_tile::index_t>(N),
+            static_cast<ck_tile::index_t>(ck_tile::max(N_Tile, 32)));
 
         // int32-safety: the property under test for the M-decomposition. The predicate is
         // "largest 0-based element offset fits in a signed 32-bit int", i.e. offset <= INT_MAX.
@@ -955,7 +1060,8 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                       << ") exceeds INT_MAX; if verification fails, byte-offset overflow is the "
                          "prime suspect."
                       << std::endl;
-        ASSERT_LE(B_off, kIntMax) << "B offset exceeds INT_MAX";
+        // B_off may exceed INT_MAX: the kernel shifts a column-major B to its N tile, and
+        // invoke_mx_gemm throws if IsSupportedArgument rejects the shape.
         total_MN += MN;
 
         const long a_bytes = (A_elems + psize - 1) / psize;
@@ -997,7 +1103,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             {static_cast<std::size_t>(scale_padded_M), static_cast<std::size_t>(num_scale_k)},
             {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(1)});
         ck_tile::HostTensor<BScaleDataType> scale_b(
-            {static_cast<std::size_t>(N), static_cast<std::size_t>(num_scale_k)},
+            {static_cast<std::size_t>(scale_padded_N), static_cast<std::size_t>(num_scale_k)},
             {static_cast<std::size_t>(num_scale_k), static_cast<std::size_t>(1)});
         {
             std::mt19937 gen(11941u);
@@ -1032,14 +1138,14 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
              static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2)},
             {static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2), static_cast<std::size_t>(1)});
         ck_tile::HostTensor<BScaleDataType> scale_b_shuffled(
-            {static_cast<std::size_t>(N / NXdlPackEff * 2),
+            {static_cast<std::size_t>(scale_padded_N / NXdlPackEff * 2),
              static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2)},
             {static_cast<std::size_t>(num_scale_k / KXdlPackEff * 2), static_cast<std::size_t>(1)});
 
         ck_tile::preShuffleScaleBuffer_gfx950<MXdlPackEff, KXdlPackEff, XdlMNThread, XdlKThread>(
             scale_a.mData.data(), scale_a_shuffled.mData.data(), scale_padded_M, num_scale_k, true);
         ck_tile::preShuffleScaleBuffer_gfx950<NXdlPackEff, KXdlPackEff, XdlMNThread, XdlKThread>(
-            scale_b.mData.data(), scale_b_shuffled.mData.data(), N, num_scale_k, true);
+            scale_b.mData.data(), scale_b_shuffled.mData.data(), scale_padded_N, num_scale_k, true);
 
         // Device scale buffers: shuffled feed the kernel, unshuffled feed the reference.
         auto scale_a_shuf_dev = std::make_unique<ck_tile::DeviceMem>(
@@ -1073,7 +1179,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             {},
             stride_C);
 
-        invoke_mx_gemm<false, false, false, false>(args, ck_tile::stream_config{nullptr, false});
+        invoke_mx_gemm<false, PadN, false, false>(args, ck_tile::stream_config{nullptr, false});
 
         ck_tile::hip_check_error(hipDeviceSynchronize());
 

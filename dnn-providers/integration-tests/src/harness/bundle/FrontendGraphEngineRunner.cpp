@@ -11,6 +11,7 @@
 
 #include "harness/EngineNotApplicableError.hpp"
 #include "harness/GraphBenchmark.hpp"
+#include "harness/GraphCapture.hpp"
 #include "harness/PlanWorkspace.hpp"
 #include "harness/SharedHandle.hpp"
 #include "harness/bundle/IntegrationTestBundle.hpp"
@@ -30,7 +31,7 @@ GraphSession
     const std::vector<uint8_t> graphBytes(bundle.graphBuffer.data(),
                                           bundle.graphBuffer.data() + bundle.graphBuffer.size());
 
-    if(auto err = session.graph->from_binary(handle, graphBytes); !err.is_good())
+    if(const auto err = session.graph->from_binary(handle, graphBytes); !err.is_good())
     {
         session.buildFailed = true;
         session.buildError = err.get_message();
@@ -130,7 +131,7 @@ EngineOpResult
                 return EngineOpResult::failed(error);
             }
 
-            if(auto status = graph.execute(handle, variantPack, workspace->get());
+            if(const auto status = graph.execute(handle, variantPack, workspace->get());
                !status.is_good())
             {
                 return EngineOpResult::failed(status.get_message());
@@ -158,6 +159,18 @@ hipdnn_frontend::AutotuneResult FrontendGraphEngineRunner::benchmark(
         return failed;
     }
     return benchmarkGraph(*session.graph, getSharedHandle(), variantPack, settings);
+}
+
+CaptureResult FrontendGraphEngineRunner::captureReplay(GraphSession& session,
+                                                       VariantPack& variantPack,
+                                                       const CaptureSettings& settings,
+                                                       const ReplayHooks& hooks)
+{
+    if(session.graph == nullptr)
+    {
+        return CaptureResult::failed("openGraph() produced no graph to capture");
+    }
+    return captureGraph(*session.graph, getSharedHandle(), variantPack, settings, hooks);
 }
 
 } // namespace hipdnn_integration_tests::bundle

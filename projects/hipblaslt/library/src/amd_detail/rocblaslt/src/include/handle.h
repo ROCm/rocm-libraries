@@ -27,16 +27,42 @@
 
 #pragma once
 
+#include "hip_owners.hpp"
 #include "rocblaslt.h"
 #include "rocblaslt_adaptive_sm_controller.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 //#include "rocblaslt_ostream.hpp"
 #include <atomic>
 #include <fstream>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
+
+/** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
+ *  "inherit HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK (default 0x3)".
+ *  Matches the DEFAULT member of cudaEmulationSpecialValuesSupport. */
+constexpr uint32_t HIPBLASLT_EMULATION_SV_SUPPORT_DEFAULT = 0xFFFFu;
+
+/********************************************************************************
+ * \brief Internal definition of the opaque hipblasLtEmulationDescriptor type.
+ * Attached to a matmul descriptor via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
+ * Attaching it does not enable emulation (that is done by the compute type or
+ * the HIPBLAS_EMULATE_{DOUBLE,SINGLE}_PRECISION env var); it only tunes settings.
+ * Use force_off (internal only) to prevent re-entry from the native-GEMM fallback.
+ *******************************************************************************/
+struct hipblasLtEmulationDescriptor
+{
+    rocblaslt_emulation_strategy             emulation_strategy   = rocblaslt_emulation_strategy_default;              /**< DEFAULT = use process-wide env-var default (PERFORMANT unless overridden) */
+    uint32_t emulation_sv_support = HIPBLASLT_EMULATION_SV_SUPPORT_DEFAULT; /**< Special-values bitmask (bit 0 = Inf, bit 1 = NaN; 0 = none; 0xFFFF = DEFAULT = inherit HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK, which defaults to 0x3). Same layout as cudaEmulationSpecialValuesSupport. */
+    int32_t  emulation_fixedpoint_mantissa_control           = 0;       /**< Stored and returned by Get; not used by the emulation yet */
+    int32_t  emulation_fixedpoint_max_mantissa_bits          = 0;       /**< 0 = inherit env var; 1..52 for FP64 (1..23 for FP32) */
+    int32_t  emulation_fixedpoint_mantissa_bit_offset        = 0;       /**< Stored and returned by Get; not used by the emulation yet */
+    int32_t* emulation_fixedpoint_mantissa_bit_count_pointer = nullptr; /**< Stored as-is and returned by Get; never dereferenced */
+    /** Internal use only: set by native_gemm_fallback to prevent recursive re-entry.
+     *  Not accessible via any public API. Must not be set from user code. */
+    bool force_off = false;
+};
 
 struct _rocblaslt_attribute
 {
@@ -71,6 +97,17 @@ private:
     size_t _data_size = 0;
 };
 
+namespace TensileLite
+{
+    struct KernelInvocation;
+}
+
+struct PendingCommWait
+{
+    const void*                                streamKey;
+    std::vector<TensileLite::KernelInvocation> kernels;
+};
+
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
  * It must be initialized using rocblaslt_create_handle()
@@ -78,12 +115,40 @@ private:
  * to all subsequent library function calls.
  * It should be destroyed at the end using rocblaslt_destroy_handle().
  *******************************************************************************/
+// Writes a failed free of a check-numerics buffer where the other
+// HIPBLASLT_CHECK_NUMERICS diagnostics go.
+void rocblaslt_check_numerics_log_release(const char* what, hipError_t err) noexcept;
+
+#ifdef HIPBLASLT_USE_ROCROLLER
+struct rocblaslt_rocroller_deleter
+{
+    void operator()(void* rocroller_handle) const noexcept;
+};
+#endif
+
 struct _rocblaslt_handle
 {
-    // constructor
+    // Acquires the members below in declaration order. If a required step
+    // fails, it throws a rocblaslt_status and the members built so far free
+    // themselves. An optional feature that fails to set up is turned off.
     _rocblaslt_handle();
-    // destructor
+    // Doesn't call release_all(), which rocblaslt_destroy calls first; the
+    // members of a handle deleted without it still free themselves.
     ~_rocblaslt_handle();
+
+    // Releases every resource in reverse order of acquisition and returns the
+    // first error, including a failure to make this handle's device current or
+    // to make the caller's device current again. Every resource is released
+    // whatever the earlier steps returned; one whose free fails is leaked and
+    // logged.
+    hipError_t release_all() noexcept;
+    // release_all()'s check-numerics step: the teardown drain (when `drain`
+    // is set, meaning this handle's device is current), the flag and mirror
+    // frees, and the tail report.
+    hipError_t release_check_numerics(bool drain) noexcept;
+    void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
+
+    void reset_pending_comm_wait(size_t channels);
 
     // device id
     int device;
@@ -96,10 +161,10 @@ struct _rocblaslt_handle
 
     // GSU (MBSK) reduction flags, and the amax reduction counter. Shared across
     // streams, indexed by problem, exactly as before.
-    void* Synchronizer = nullptr;
+    rocblaslt::DeviceBuffer Synchronizer{"Synchronizer"};
     // Stream-K inter-workgroup flags. Private to a (stream, problem) pair; see
     // streamKFlagsForStream below.
-    void* StreamKFlags = nullptr;
+    rocblaslt::DeviceBuffer StreamKFlags{"StreamKFlags"};
     // pointer mode ; default mode is host
     rocblaslt_pointer_mode pointer_mode = rocblaslt_pointer_mode_host;
 
@@ -117,7 +182,7 @@ struct _rocblaslt_handle
     //  1: force that path. 0: Tensile only. Parsed even when rocRoller is not linked.
     int useRocRoller = -1;
 #ifdef HIPBLASLT_USE_ROCROLLER
-    void* rocroller_handle = nullptr;
+    std::unique_ptr<void, rocblaslt_rocroller_deleter> rocroller_handle;
 #endif
 
     // HIPBLASLT_CHECK_NUMERICS state. Read once in the ctor; opt-in via env.
@@ -125,10 +190,17 @@ struct _rocblaslt_handle
     hipblaslt_check_numerics_mode check_numerics = hipblaslt_check_numerics_mode_no_check;
 
     // 4-byte device slot; scanner does atomicCAS(0, call_id) so the slot
-    // holds the FIRST matmul's call_id whose D contained a NaN.
-    uint32_t*             check_numerics_flag       = nullptr;
-    // Host-mapped alias of the flag under STOP_ON_FIRST (null otherwise).
-    uint32_t*             check_numerics_flag_host  = nullptr;
+    // holds the FIRST matmul's call_id whose D contained a NaN. Always a
+    // hipMalloc allocation: a device atomic against mapped host memory is a
+    // PCIe AtomicOp, and root ports without an AtomicOp completer drop it.
+    rocblaslt::DeviceBuffer check_numerics_flag{"check-numerics flag",
+                                                rocblaslt_check_numerics_log_release};
+    // STOP_ON_FIRST host mirror (empty otherwise). The CAS winner publishes
+    // call_id here with a plain store so scan_D can peek without syncing.
+    // get() is the CPU address; mapped() is the device address of the same
+    // allocation passed into the scanner kernel.
+    rocblaslt::PinnedHostBuffer check_numerics_flag_host{"check-numerics host mirror",
+                                                         rocblaslt_check_numerics_log_release};
     // Per-matmul counter; 1-indexed so 0 stays the "no NaN" sentinel.
     std::atomic<uint32_t> check_numerics_call_id{0};
     uint32_t              check_numerics_scan_every = 1u;
@@ -168,9 +240,9 @@ struct _rocblaslt_handle
     // SynchronizerSizeCheck and calculateAutoGSU are what ensure that.
     void* gsuFlagsForProblem(size_t problemIndex) const
     {
-        if(Synchronizer == nullptr || problemIndex >= c_syncGsuSlots)
+        if(Synchronizer.get() == nullptr || problemIndex >= c_syncGsuSlots)
             return nullptr;
-        return static_cast<char*>(Synchronizer) + problemIndex * c_syncGsuSlotBytes;
+        return Synchronizer.get<char>() + problemIndex * c_syncGsuSlotBytes;
     }
 
     // Stream-K indexes its flags by workgroup id (StreamK.py emits "flag offset
@@ -182,6 +254,11 @@ struct _rocblaslt_handle
     // Problem slots inside one stream's block: grouped GEMM does select Stream-K
     // solutions, so each problem in a group needs its own region.
     static constexpr size_t c_syncSkSlotsPerStream = 16;
+    // A single-problem launch has its stream's whole block from slot 0: only
+    // grouped launches use the other slots, and a stream runs its launches in
+    // turn. The TilesKPartials custom kernels keep their counters there.
+    static constexpr size_t c_syncSkStreamBlockElements
+        = c_syncSkSlotsPerStream * c_syncSkSlotElements;
     // Distinct streams one handle can serve. A block is claimed on a stream's
     // first Stream-K matmul and held until the handle is destroyed, so this
     // bounds distinct streams per handle rather than concurrent ones. PyTorch
@@ -208,7 +285,7 @@ struct _rocblaslt_handle
     rocblaslt_status streamKFlagsForStream(hipStream_t stream, size_t problemIndex, void** out)
     {
         *out = nullptr;
-        if(StreamKFlags == nullptr)
+        if(StreamKFlags.get() == nullptr)
             return rocblaslt_status_success;
 
         if(problemIndex >= c_syncSkSlotsPerStream)
@@ -218,33 +295,38 @@ struct _rocblaslt_handle
         if(i < 0)
             return rocblaslt_status_internal_error;
 
-        *out = static_cast<char*>(StreamKFlags)
+        *out = StreamKFlags.get<char>()
                + (i * c_syncSkSlotsPerStream + problemIndex) * c_syncSkSlotBytes;
         return rocblaslt_status_success;
+    }
+
+    // Identifies the stream that `stream` names on the calling thread.
+    static const void* streamKey(hipStream_t stream)
+    {
+        // hipStreamPerThread is a sentinel that resolves to a different stream
+        // for every host thread, so every thread would present the same key.
+        // Key those by thread instead. The legacy null stream is nullptr, which
+        // streamSlot also uses to mean "block free", so it would reserve nothing
+        // and alias whichever stream claims that block next; hipStreamLegacy
+        // names that same stream and shares its key.
+        if(stream == hipStreamPerThread)
+        {
+            static thread_local char perThreadKey;
+            return &perThreadKey;
+        }
+        if(stream == nullptr || stream == hipStreamLegacy)
+        {
+            static char legacyNullKey;
+            return &legacyNullKey;
+        }
+        return static_cast<const void*>(stream);
     }
 
     // Index of the per-stream block owned by `stream`, claiming a free one on
     // first use; -1 once all c_syncSkStreamSlots are taken.
     int streamSlot(hipStream_t stream)
     {
-        // hipStreamPerThread is a sentinel that resolves to a different stream
-        // for every host thread, so every thread would present the same key and
-        // share one block. Key those by thread instead. The legacy null stream
-        // is nullptr, which the loop below also uses to mean "block free", so it
-        // would reserve nothing and alias whichever stream claims that block
-        // next; hipStreamLegacy names that same stream and shares its key.
-        const void* key = static_cast<const void*>(stream);
-        if(stream == hipStreamPerThread)
-        {
-            static thread_local char perThreadKey;
-            key = &perThreadKey;
-        }
-        else if(stream == nullptr || stream == hipStreamLegacy)
-        {
-            static char legacyNullKey;
-            key = &legacyNullKey;
-        }
-
+        const void* key = streamKey(stream);
         for(size_t i = 0; i < c_syncSkStreamSlots; ++i)
         {
             const void* owner = m_skSlotOwner[i].load(std::memory_order_acquire);
@@ -272,8 +354,7 @@ struct _rocblaslt_handle
     // off or its setup failed.
     std::unique_ptr<rocblaslt::adaptive_sm::Controller> adaptive_sm;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // Device communicator, registered once by hipblasLtSetDeviceComm. Every rank
+    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm_v2. Every rank
     // registers on its own handle; the W handles form one communicator, of which
     // this is the local view. A world of zero is the absent one: registration
     // rejects a world below one and publishes it only once it has succeeded, so
@@ -282,16 +363,17 @@ struct _rocblaslt_handle
     uint32_t device_comm_world    = 0;
     uint32_t device_comm_channels = 0;
 
-    // Completion flags: device_comm_channels independent regions per rank, never
-    // passed in nor readable by the caller. device_comm_peer_flags[j] is rank j's
-    // region as addressed from this process, and is one of three kinds. Entry
-    // device_comm_rank is this handle's own allocation, which it frees. A peer in
-    // another process is an IPC mapping this handle owns and closes, which is what
-    // device_comm_peer_flags_mapped[j] marks. A peer in this process is its raw
-    // device pointer, borrowed from the handle that allocated it.
-    void* device_comm_peer_flags[HIPBLASLT_DEVICE_COMM_MAX_WORLD]        = {};
-    bool  device_comm_peer_flags_mapped[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
-#endif
+    // Completion flags: device_comm_channels independent regions per rank.
+    // device_comm_peer_flags[j] is rank j's region as addressed from this
+    // process. The caller allocated and mapped every entry and keeps them alive;
+    // the handle only borrows them.
+    void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // Indexed by channel, sized to device_comm_channels at registration.
+    std::vector<std::optional<PendingCommWait>> pending_comm_wait;
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 };
 
 /********************************************************************************
@@ -427,42 +509,50 @@ struct _rocblaslt_matmul_desc
     bool                    grouped_hints_set = false;
     std::shared_ptr<void>   grouped_launch;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Fused epilogue attached via ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE. Non-owning:
     // the descriptor is the caller's and must outlive every matmul using this desc.
-    const struct hipblasLtFusedEpilogueDescriptor* fused_epilogue = nullptr;
-#endif
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue = nullptr;
+    // Attached via ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE; non-owning, as above.
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue = nullptr;
+
+    /* FP64/FP32 emulation settings attached via HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.
+     * Non-owning: the caller's hipblasLtEmulationDesc_t must outlive every matmul
+     * using this descriptor.  nullptr means "use all env-var / built-in defaults". */
+    const struct hipblasLtEmulationDescriptor* emulation_desc = nullptr;
 
     std::shared_ptr<void> m_data; // Tensile data
+    // Only the original problem data is eligible for recycling.
+    const void* m_data_acquired = nullptr;
+    int         m_data_pool_key = -1;
 
     void copy(const _rocblaslt_matmul_desc& src)
     {
-        this->op_A                    = src.op_A;
-        this->op_B                    = src.op_B;
-        this->epilogue                = src.epilogue;
-        this->bias                    = src.bias;
-        this->scaleA                  = src.scaleA;
-        this->scaleB                  = src.scaleB;
-        this->scaleC                  = src.scaleC;
-        this->scaleD                  = src.scaleD;
-        this->scaleE                  = src.scaleE;
-        this->scaleAType              = src.scaleAType;
-        this->scaleBType              = src.scaleBType;
-        this->pointermode             = src.pointermode;
-        this->amaxD                   = src.amaxD;
-        this->bias_type               = src.bias_type;
-        this->e                       = src.e;
-        this->aux_type                = src.aux_type;
-        this->lde                     = src.lde;
-        this->stride_e                = src.stride_e;
-        this->compute_type            = src.compute_type;
-        this->compute_type_original   = src.compute_type_original;
-        this->compute_input_typeA     = src.compute_input_typeA;
-        this->compute_input_typeB     = src.compute_input_typeB;
-        this->scale_type              = src.scale_type;
-        this->act0                    = src.act0;
-        this->act1                    = src.act1;
-        this->sm_count_target         = src.sm_count_target;
+        this->op_A                        = src.op_A;
+        this->op_B                        = src.op_B;
+        this->epilogue                    = src.epilogue;
+        this->bias                        = src.bias;
+        this->scaleA                      = src.scaleA;
+        this->scaleB                      = src.scaleB;
+        this->scaleC                      = src.scaleC;
+        this->scaleD                      = src.scaleD;
+        this->scaleE                      = src.scaleE;
+        this->scaleAType                  = src.scaleAType;
+        this->scaleBType                  = src.scaleBType;
+        this->pointermode                 = src.pointermode;
+        this->amaxD                       = src.amaxD;
+        this->bias_type                   = src.bias_type;
+        this->e                           = src.e;
+        this->aux_type                    = src.aux_type;
+        this->lde                         = src.lde;
+        this->stride_e                    = src.stride_e;
+        this->compute_type                = src.compute_type;
+        this->compute_type_original       = src.compute_type_original;
+        this->compute_input_typeA         = src.compute_input_typeA;
+        this->compute_input_typeB         = src.compute_input_typeB;
+        this->scale_type                  = src.scale_type;
+        this->act0                        = src.act0;
+        this->act1                        = src.act1;
+        this->sm_count_target             = src.sm_count_target;
         this->streamk_tile_scheduling_ext = src.streamk_tile_scheduling_ext;
         this->uniform_summation_order = src.uniform_summation_order;
         this->int4_encoding_a_ext     = src.int4_encoding_a_ext;
@@ -472,11 +562,19 @@ struct _rocblaslt_matmul_desc
         this->grouped_hints           = src.grouped_hints;
         this->grouped_hints_set       = src.grouped_hints_set;
         this->grouped_launch.reset();
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         this->fused_epilogue          = src.fused_epilogue;
-#endif
+        this->fused_prologue          = src.fused_prologue;
+        this->emulation_desc              = src.emulation_desc;
     }
 };
+
+// Returns false unless desc requests a fused all-to-all.
+inline bool rocblaslt_resolve_fused_a2a(const _rocblaslt_matmul_desc& desc,
+                                        RocblasltFusionInfo&          out)
+{
+    return rocblaslt_resolve_fusion(desc.fused_epilogue, desc.fused_prologue, out)
+           && out.mode != RocblasltFusionInfo::Mode::Disabled;
+}
 
 /********************************************************************************
  * \brief rocblaslt_matmul_preference holds the description of the matrix
