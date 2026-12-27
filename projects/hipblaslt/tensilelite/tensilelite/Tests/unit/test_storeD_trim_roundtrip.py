@@ -65,6 +65,7 @@ def test_subtile_deferred_edge_bodies(trimmed, monkeypatch, tmp_path, mode, defe
     # Only assembly/execution is replaced; notLocalSplitUGlobalWrite and the
     # real deferred modules still run. The returned bytes are not the oracle.
     monkeypatch.setattr(T, "assemble_and_run", capture_assembly)
+    monkeypatch.setenv("TENSILE_GPU_TARGET", "gfx950")  # the source names a target; none need be visible
     trimmed(*_asserts(mode, C128), subtile=True)
     init_rocisa(target="gfx950")
     T._run_storeD(C128, tmp_path, C128.mt_a, C128.mt_b, init_mode="random")

@@ -52,14 +52,18 @@ def built_helpers(tmp_path, label, logic_files, loading=()):
 # The combined build runs with lazy loading (the default; solutions sit in the
 # lazy libraries) and with --no-lazy-library-loading (solutions sit in the
 # master library). The single builds are the default-mode reference.
-@pytest.mark.parametrize("loading", [(), ("--no-lazy-library-loading",)], ids=["lazy", "no-lazy"])
-def test_shared_handwritten_kernel_keeps_each_solutions_helpers(tmp_path, loading):
+@pytest.fixture(scope="module")
+def handwritten(tmp_path_factory):
+    """The general and beta-off logic files, and the helpers each builds alone."""
+    root = tmp_path_factory.mktemp("handwritten")
     general = DATA / RECIPE
-    (tmp_path / "variants").mkdir()
-    beta_off = beta_variant(general, tmp_path / "variants" / "beta_off.yaml", False, bespoke=True)
+    beta_off = beta_variant(general, root / "beta_off.yaml", False, bespoke=True)
+    return general, beta_off, built_helpers(root, "general", [general]), built_helpers(root, "beta_off", [beta_off])
 
-    alone_general = built_helpers(tmp_path, "general", [general])
-    alone_beta_off = built_helpers(tmp_path, "beta_off", [beta_off])
+
+@pytest.mark.parametrize("loading", [(), ("--no-lazy-library-loading",)], ids=["lazy", "no-lazy"])
+def test_shared_handwritten_kernel_keeps_each_solutions_helpers(tmp_path, handwritten, loading):
+    general, beta_off, alone_general, alone_beta_off = handwritten
     assert alone_beta_off and alone_beta_off.isdisjoint(alone_general), \
         "fixture no longer exercises distinct beta-on/off helpers"
 
@@ -88,19 +92,25 @@ def instructions(code):
     return texts
 
 
+@pytest.fixture(scope="module")
+def beta_kept(tmp_path_factory):
+    """Stock and bespoke logic files that keep beta, and the stock helpers built alone."""
+    root = tmp_path_factory.mktemp("beta_kept")
+    problem = {"UseBeta": True, "ActivationType": "none", "UseBias": 0,
+               "BiasDataTypeList": [], "UseScaleAlphaVec": 0}
+    stock, bespoke = (variant("bf16_streamk.yaml", root / f"{name}.yaml", problem=problem,
+                              solution={"BespokeNarrowing": name == "bespoke"}) for name in ("stock", "bespoke"))
+    return stock, bespoke, conversion_code(root, "stock", [stock])
+
+
 @pytest.mark.parametrize("loading", [(), ("--no-lazy-library-loading",)], ids=["lazy", "no-lazy"])
 @pytest.mark.parametrize("bespoke_first", [False, True], ids=["stock-first", "bespoke-first"])
-def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(tmp_path, bespoke_first, loading):
+def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(
+        tmp_path, beta_kept, bespoke_first, loading):
     # Feature: give beta-kept bespoke helpers their own name before name-based
     # dedup. Keeping the shared name either loses the bespoke body (stock first)
     # or replaces the stock helper code (bespoke first).
-    problem = {"UseBeta": True, "ActivationType": "none", "UseBias": 0,
-               "BiasDataTypeList": [], "UseScaleAlphaVec": 0}
-    stock = variant("bf16_streamk.yaml", tmp_path / "stock.yaml", problem=problem,
-                    solution={"BespokeNarrowing": False})
-    bespoke = variant("bf16_streamk.yaml", tmp_path / "bespoke.yaml", problem=problem,
-                      solution={"BespokeNarrowing": True})
-    alone = conversion_code(tmp_path, "stock", [stock])
+    stock, bespoke, alone = beta_kept
     mixed = conversion_code(tmp_path, "mixed", [bespoke, stock] if bespoke_first else [stock, bespoke], loading)
     assert {name: instructions(mixed[name]) for name in alone if name in mixed} == \
         {name: instructions(code) for name, code in alone.items()}, \

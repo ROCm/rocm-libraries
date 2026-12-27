@@ -35,6 +35,7 @@ from ..Common.DataType import DataType
 from ..Common.ScaleAlphaVec import VALID_SCALE_ALPHA_VEC_MODES, scaleAlphaVectorMode
 from ..Common.Utilities import assignParameterWithDefault, printWarning, print2, printExit
 from ..Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS
+from ..ExecutionPolicy import isPersistent
 
 
 class ProblemSizeRange:
@@ -1766,38 +1767,60 @@ def bespokeProblemTypeRefusal(problemType):
 # PackedSize and multi-index sums have no single trip count, so those keep the
 # asserted multiples. The YAML Assert*ElementMultiple values are never changed.
 
-def _exactSizes(state) -> dict:
-  if not bespokeNarrowing(state):
-    return {}
-  exact = state.get("AssertSizeEqual")
-  return {index: size for index, size in exact.items() if size > 0} if isinstance(exact, dict) else {}
+def _exactSize(state, index) -> int:
+  """The size a BespokeNarrowing solution pins index to, or 0."""
+  exact = state.get("AssertSizeEqual") if bespokeNarrowing(state) else None
+  return max(exact.get(index, 0), 0) if isinstance(exact, dict) else 0
 
 def effectiveFreeElementMultiple(state, dim) -> int:
   multiple = state.get("AssertFree%uElementMultiple" % dim, 1)
-  sizes = _exactSizes(state)
-  if not sizes or len(state["PackedC%uIndicesX" % dim]) != 1:
+  if not bespokeNarrowing(state) or len(state["PackedC%uIndicesX" % dim]) != 1:
     return multiple
-  size = sizes.get(state["ProblemType"]["Index%u" % dim], 0)
+  size = _exactSize(state, state["ProblemType"]["Index%u" % dim])
   return size if size and size % state["MacroTile%u" % dim] == 0 else multiple
 
 def effectiveSummationElementMultiple(state) -> int:
   multiple = state.get("AssertSummationElementMultiple", 1)
-  sizes = _exactSizes(state)
-  if not sizes or len(state["ProblemType"]["IndicesSummation"]) != 1:
+  if not bespokeNarrowing(state) or len(state["ProblemType"]["IndicesSummation"]) != 1:
     return multiple
-  size = sizes.get(state["ProblemType"]["IndicesSummation"][0], 0)
+  size = _exactSize(state, state["ProblemType"]["IndicesSummation"][0])
   return size if size and size % state["DepthU"] == 0 else multiple
+
+def evenUnrollTripProof(state) -> bool:
+  """True when every workgroup provably runs an even, nonzero number of unroll
+  iterations: ASEM % (2*DepthU) == 0 makes the whole K loop even, and the
+  per-workgroup K equals the whole K only under a split fixed at codegen.
+  ASEM here is effectiveSummationElementMultiple: an exact single-index K counts
+  as its own multiple.
+  Stream-K splits a tile's K across workgroups at run time, GlobalSplitU != 1
+  divides K by a factor the ASEM bound does not cover, and SupportUserGSU lets
+  the host override GSU at launch, so each of those can leave a workgroup with
+  an odd or single trip. Persistent DataParallel runs whole tiles but is
+  excluded conservatively with the rest of the persistent kernels (derivation
+  gives every persistent kernel GSU 0, so the GSU test rejects them as well).
+  openLoop, closeLoop and the kernel name must all use this one proof."""
+  return effectiveSummationElementMultiple(state) % (state["DepthU"] * 2) == 0 \
+    and not isPersistent(state) \
+    and state["GlobalSplitU"] == 1 \
+    and not state["InternalSupportParams"]["SupportUserGSU"]
+
+def bespokeOmitsStagger(state) -> bool:
+  """A BespokeNarrowing kernel with StaggerU 0 and no host-packed custom StaggerU
+  never staggers at run time, so its stagger code would be dead. Custom main-loop
+  schedules keep it: their tables expect the full stagger (GRInc) sequence."""
+  return bespokeNarrowing(state) and state["StaggerU"] == 0 \
+    and not state["InternalSupportParams"]["SupportCustomStaggerU"] \
+    and not state["UseCustomMainLoopSchedule"]
 
 def exactSizeContradictions(state) -> list:
   """[(key, multiple, index, size)] for every exact size that the asserted
   element multiple of the same index excludes (Free0/Free1SizeMultiple check
   Index0/Index1, BoundSizeMultiple the last summation index): no problem
   satisfies both predicates, and the exact size must not feed codegen."""
-  sizes = _exactSizes(state)
-  if not sizes:
+  if not bespokeNarrowing(state):
     return []
   pt = state["ProblemType"]
   checks = (("AssertFree0ElementMultiple", pt["Index0"]), ("AssertFree1ElementMultiple", pt["Index1"]),
             ("AssertSummationElementMultiple", pt["IndicesSummation"][-1]))
-  return [(key, state.get(key, 1), index, sizes[index]) for key, index in checks
-          if index in sizes and sizes[index] % state.get(key, 1) != 0]
+  return [(key, state.get(key, 1), index, _exactSize(state, index)) for key, index in checks
+          if _exactSize(state, index) % state.get(key, 1) != 0]

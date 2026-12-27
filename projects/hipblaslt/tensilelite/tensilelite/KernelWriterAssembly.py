@@ -110,7 +110,7 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
 from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
-from .SolutionStructs import isPackedIndex, bespokeNarrowing, effectiveFreeElementMultiple, effectiveSummationElementMultiple
+from .SolutionStructs import isPackedIndex, bespokeNarrowing, effectiveFreeElementMultiple, evenUnrollTripProof
 from .SolutionStructs.segment_interleave import a_rotate_mid_group as segARotateMidGroup, \
     b_rotate_mid_group as segBRotateMidGroup, \
   b_rotate_col_bytes as segBRotateColBytes
@@ -328,24 +328,6 @@ class GprInfo:
 class GlobalReadGprRecord:
   a: GprInfo                       = field(default_factory=GprInfo)
   b: GprInfo                       = field(default_factory=GprInfo)
-
-def evenUnrollTripProof(kernel) -> bool:
-  """True when every workgroup provably runs an even, nonzero number of unroll
-  iterations: ASEM % (2*DepthU) == 0 makes the whole K loop even, and the
-  per-workgroup K equals the whole K only under a split fixed at codegen.
-  ASEM here is effectiveSummationElementMultiple: an exact single-index K counts
-  as its own multiple.
-  Stream-K splits a tile's K across workgroups at run time, GlobalSplitU != 1
-  divides K by a factor the ASEM bound does not cover, and SupportUserGSU lets
-  the host override GSU at launch, so each of those can leave a workgroup with
-  an odd or single trip. Persistent DataParallel runs whole tiles but is
-  excluded conservatively with the rest of the persistent kernels (derivation
-  gives every persistent kernel GSU 0, so the GSU test rejects them as well).
-  openLoop and closeLoop must both use this one proof."""
-  return effectiveSummationElementMultiple(kernel) % (kernel["DepthU"] * 2) == 0 \
-    and not isPersistent(kernel) \
-    and kernel["GlobalSplitU"] == 1 \
-    and not kernel["InternalSupportParams"]["SupportUserGSU"]
 
 def balancedStoreBatchStep(kernel) -> int:
   """Element step of balanced store batches, or 0 to keep stock batching.
@@ -23294,13 +23276,11 @@ class KernelWriterAssembly(KernelWriter):
     isEdgeTargetLabel = isEdgeTarget.getLabelName()
     module = Module("checkIsEdge")
     dim = "N (isSize1)" if isSize1 else "M"
-    multiple = effectiveFreeElementMultiple(kernel, int(isSize1))
-    if self.storeEdgeProvablyFull(kernel)[int(isSize1)] and multiple % divisor == 0:
-      if multiple == kernel.get("AssertFree%uElementMultiple" % int(isSize1), 1):
-        module.addComment1("Edge check (%s) elided: AssertFree%uElementMultiple %% %d == 0" % (dim, int(isSize1), divisor))
-      else:
-        module.addComment1("Edge check (%s) elided: AssertSizeEqual size %u %% %d == 0" % (dim, multiple, divisor))
-      return module
+    if self.storeEdgeProvablyFull(kernel)[int(isSize1)]:
+      multiple = effectiveFreeElementMultiple(kernel, int(isSize1))
+      if multiple % divisor == 0:
+        module.addComment1("Edge check (%s) elided: size is a multiple of %u, %% %d == 0" % (dim, multiple, divisor))
+        return module
     module.addComment1("Edge/NonEdge store path check (%s): Size %% %d > 0 -> Edge store; else -> NonEdge store" % (dim, divisor))
     tmpS0  = tmpSgprInfo.idx
     tmpS1  = tmpS0 + 1
@@ -27543,58 +27523,40 @@ class KernelWriterAssembly(KernelWriter):
       loopLabelSkipBegin.append(Label(self.rapLabel("LoopSkipBegin%s_%u%s%s"%(loopChar, l, strNta, strNtb)), "" ))
     loopLabelEnd = Label(self.rapLabel(loop_end_label(loopChar, strNta, strNtb)), "")
 
-    if bespokeNarrowing(kernel):
-      # The temporaries go through allocTmpSgpr, which may grow the SGPR pool up
-      # to MaxSgpr. A plain checkOut uses the pool's preventOverflow default and
-      # fails when the kernel happens to define few SGPRs (e.g. StreamK with
-      # StreamKForceDPOnly drops the workspace/fixup SGPRs, leaving fewer holes
-      # before the main loop). When the checkOut below succeeds, allocTmpSgpr
-      # returns the same registers, so the emitted code is the same.
-      with self.allocTmpSgpr(1, tag="simdSpecDispatch_tmpSgpr") as tmpSgprInfo:
-        tmpSgpr = tmpSgprInfo.idx
-        numbits = 1 if numCodePath == 2 else 2
-        module.add(SGetRegB32(dst=sgpr(tmpSgpr), src="hwreg(HW_REG_HW_ID, 4, %u)"%numbits))
+    # A kernel that defines few SGPRs can have no free ones left at this point. A
+    # BespokeNarrowing kernel may then grow the pool; a stock kernel fails as before.
+    @contextmanager
+    def tmpSgprs(num, alignment, tag):
+      if bespokeNarrowing(kernel):
+        with self.allocTmpSgpr(num, alignment, tag) as info:
+          yield info
+      else:
+        idx = self.sgprPool.checkOutAligned(num, alignment, tag=tag)
+        yield ContinuousRegister(idx, num)
+        self.sgprPool.checkIn(idx)
 
-        with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1") as sgprPC:
-          for l in range(numCodePath):
-            module.addComment0("Branch to code-path %u logic"%l)
-            module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
-            #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
-            module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
-                                        loopLabelSkipBegin[l].getLabelName(), \
-                                        loopLabelBegin[l].getLabelName()))
-    else:
-      tmpSgpr = self.sgprPool.checkOut(1, tag="simdSpecDispatch_tmpSgpr")
+    with tmpSgprs(1, 1, "simdSpecDispatch_tmpSgpr") as tmpSgprInfo:
+      tmpSgpr = tmpSgprInfo.idx
       numbits = 1 if numCodePath == 2 else 2
       module.add(SGetRegB32(dst=sgpr(tmpSgpr), src="hwreg(HW_REG_HW_ID, 4, %u)"%numbits))
 
-      tmpSgpr1 = self.sgprPool.checkOutAligned(3, 2, tag="simdSpecDispatch_tmpSgpr1")
-      sgprPC = ContinuousRegister(tmpSgpr1, 3)
-      for l in range(numCodePath):
-        module.addComment0("Branch to code-path %u logic"%l)
-        module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
-        #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
-        module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
-                                    loopLabelSkipBegin[l].getLabelName(), \
-                                    loopLabelBegin[l].getLabelName()))
-      self.sgprPool.checkIn(tmpSgpr1)
-      self.sgprPool.checkIn(tmpSgpr)
+      with tmpSgprs(3, 2, "simdSpecDispatch_tmpSgpr1") as sgprPC:
+        for l in range(numCodePath):
+          module.addComment0("Branch to code-path %u logic"%l)
+          module.add(SCmpEQU32(src0=sgpr(tmpSgpr), src1=hex(l), comment="" ))
+          #module.add(SCBranchSCC1(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
+          module.add(SCLongBranchScc1(loopLabelBegin[l], sgprPC, \
+                                      loopLabelSkipBegin[l].getLabelName(), \
+                                      loopLabelBegin[l].getLabelName()))
 
     for l in range(numCodePath):
       module.addComment0("SIMD %u code-path"%l)
       module.add(loopLabelBegin[l])
       module.add(MacroInstruction(name="MAINLOOP%s%s"%(strNta, strNtb), args=[l]))
       module.add(SCBranchSCC0(labelName=loopLabelBegin[l].getLabelName(), comment="" ))
-      if bespokeNarrowing(kernel):
-        with self.allocTmpSgpr(3, alignment=2, tag="simdSpecDispatch_tmpSgpr1_2") as sgprPC:
-          #module.add(SBranch(labelName=loopLabelEnd.getLabelName(), comment="" ))
-          module.add(SLongBranchPositive(loopLabelEnd, sgprPC))
-      else:
-        tmpSgpr1 = self.sgprPool.checkOutAligned(3, 2, tag="simdSpecDispatch_tmpSgpr1_2")
-        sgprPC = ContinuousRegister(tmpSgpr1, 3)
+      with tmpSgprs(3, 2, "simdSpecDispatch_tmpSgpr1_2") as sgprPC:
         #module.add(SBranch(labelName=loopLabelEnd.getLabelName(), comment="" ))
         module.add(SLongBranchPositive(loopLabelEnd, sgprPC))
-        self.sgprPool.checkIn(tmpSgpr1)
 
     # close unrolled loop
     endStr = ""

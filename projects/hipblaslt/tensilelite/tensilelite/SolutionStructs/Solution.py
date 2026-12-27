@@ -1826,6 +1826,8 @@ class Solution(collections.abc.Mapping):
       raise RuntimeError("BespokeActivationType %s needs BespokeNarrowing: true"
                          % self._state["ProblemType"]["ActivationType"])
     if bespokeNarrowing(self._state):
+      if tuple(self["ISA"]) != (9, 5, 0):
+        raise RuntimeError("BespokeNarrowing is supported on gfx950 only")
       refusal = bespokeProblemTypeRefusal(self._state["ProblemType"])
       if refusal:
         raise RuntimeError(refusal)

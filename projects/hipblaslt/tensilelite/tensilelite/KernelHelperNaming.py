@@ -156,7 +156,7 @@ def initHelperKernelObjects(solution, kernelHelperType, cxxCompiler, isaInfoMap)
 # checks it).
 HELPER_KERNEL_SOLUTION_FIELDS = ("ProblemType", "GlobalSplitU", "GlobalSplitUAlgorithm",
                                  "StreamKAtomic", "_GlobalAccumulation", "AdaptiveGemmGSUA",
-                                 "ActivationFused", "WavefrontSize", "ISA",
+                                 "ActivationFused", "BespokeNarrowing", "WavefrontSize", "ISA",
                                  "TileProcessingStrategy", "WorkAssignment", "_PersistentLoop",
                                  "StreamK", "StreamKForceDPOnly")
 

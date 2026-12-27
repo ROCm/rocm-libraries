@@ -378,6 +378,17 @@ def test_bespoke_grouped_is_refused(kind, use_beta, harness, tmp_path, monkeypat
         harness.solutions_from_logic(path)
 
 
+def test_bespoke_is_refused_off_gfx950(harness, tmp_path):
+    logic = Path(__file__).parent / "characterization/LibraryIO/data/logic_gfx942_HSS_BH.yaml"
+    assert harness.solutions_from_logic(logic)
+    doc = yaml.safe_load(logic.read_text())
+    doc[5][0]["BespokeNarrowing"] = True  # list-form logic: entry 5 holds the solutions
+    path = tmp_path / "bespoke.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    with pytest.raises(RuntimeError, match="gfx950 only"):
+        harness.solutions_from_logic(path)
+
+
 def test_stock_handwritten_grouped_beta_off_is_accepted(harness, tmp_path, monkeypatch):
     # Preservation: develop builds this handwritten stock solution.
     path = handwritten(variant(tmp_path, "hipblaslt_all"), monkeypatch, GroupedGemm=True, UseBeta=False)

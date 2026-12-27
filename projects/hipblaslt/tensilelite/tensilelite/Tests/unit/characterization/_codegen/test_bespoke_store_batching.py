@@ -12,12 +12,8 @@ The fixtures are unchanged one-solution general recipes. The narrowing facts
 reproduce their keep-beta bespoke siblings (provenance.json). All instructions
 come from production-assembled objects; no GPU, mocks or comment assertions.
 """
-import ast
-import copy
 import hashlib
-import inspect
 import struct
-import textwrap
 import json
 import subprocess
 from pathlib import Path
@@ -213,36 +209,12 @@ def test_stock_store_kernel_compiled_bytes_are_unchanged(compiled_pair, digest):
     assert got == pins[digest], f"{recipe}: stock {digest} changed"
 
 
-@pytest.fixture(scope="module")
-def production_batch_consumer():
-    """Execute the emitter's actual slice/index code, without ISA emission.
-
-    Keeping the consumer prefix from production prevents this test from
-    silently modelling an old fixed-size loop after its slicing is corrected.
-    Only the backend emission is replaced with recording the sliced elements.
-    """
-    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
-
-    method = KernelWriterAssembly.globalWriteElementBatch
-    tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
-    emit = next(node for node in ast.walk(tree)
-                if isinstance(node, ast.FunctionDef) and node.name == "_emit_batch_loop")
-    loop = copy.deepcopy(next(node for node in emit.body if isinstance(node, ast.For)))
-    stop = next(index for index, node in enumerate(loop.body)
-                if isinstance(node, ast.Assign)
-                and any(isinstance(target, ast.Name) and target.id == "elementsThisBatch"
-                        for target in node.targets))
-    loop.body = loop.body[:stop + 1] + ast.parse("captured.append(elementsThisBatch)").body
-    tree = ast.fix_missing_locations(ast.Module(body=[loop], type_ignores=[]))
-    return compile(tree, inspect.getfile(method), "exec"), method.__globals__
-
-
-def refined_store_batches(dtype, budget, n, consumer, *, first_row=None):
-    """Real pools, real occupancy/refinement, and the real consumer slices."""
+def refined_store_batches(dtype, budget, n, *, first_row=None):
+    """Batches of n store elements: real register pools, occupancy, refinement and batch bounds."""
     from rocisa.enum import RegisterType
     from rocisa.register import RegisterPool
     from tensilelite.Common.DataType import DataType
-    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly, storeBatchBounds
 
     writer = object.__new__(KernelWriterAssembly)
     writer.states = SimpleNamespace(
@@ -273,16 +245,13 @@ def refined_store_batches(dtype, budget, n, consumer, *, first_row=None):
     max_vgprs, _ = writer.setOccupancy(kernel)
     batch_size, _, count, num_sgprs = writer.refineOccupancy(
         kernel, first_row is not None, element, 0, 1, max_vgprs, ss)
-    captured = []
-    code, globals_ = consumer
-    exec(code, globals_, {"self": writer, "kernel": kernel, "ss": ss, "element": element,
-                         "numElementsPerBatch": batch_size, "numBatchesCLS": count,
-                         "numBatches": count, "captured": captured})
-    return captured, batch_size, num_sgprs
+    batches = [element[slice(*storeBatchBounds(kernel, len(element), batch_size, count, index))]
+               for index in range(count)]
+    return batches, batch_size, num_sgprs
 
 
 @pytest.mark.parametrize("dtype,step", [("h", 2), ("b", 2), ("s", 1)], ids=["half", "bf16", "f32"])
-def test_bespoke_store_batches_balance_any_element_count(production_batch_consumer, dtype, step):
+def test_bespoke_store_batches_balance_any_element_count(dtype, step):
     # Fix: distribute the remainder across batches, not just one final tail.
     # Break: revert to repeated ceil(n/count), which fails n=128, NEPB=14.
     unbalanced = []
@@ -291,8 +260,7 @@ def test_bespoke_store_batches_balance_any_element_count(production_batch_consum
         # Both bounds use that effective budget.
         budget = input_budget - input_budget % step
         for n in range(1, 257):
-            batches, batch_size, num_sgprs = refined_store_batches(
-                dtype, input_budget, n, production_batch_consumer)
+            batches, batch_size, num_sgprs = refined_store_batches(dtype, input_budget, n)
             sizes = tuple(map(len, batches))
             context = (f"{dtype}: n={n}, NEPB={budget} (input={input_budget}), batches={sizes}, "
                        f"allocated batch_size={batch_size}, numSgprs={num_sgprs}")
@@ -314,12 +282,11 @@ def test_bespoke_store_batches_balance_any_element_count(production_batch_consum
 
 
 @pytest.mark.parametrize("dtype", ["h", "b"], ids=["half", "bf16"])
-def test_odd_atomic_first_row_cap_keeps_fixed_batch_bounds(production_batch_consumer, dtype):
+def test_odd_atomic_first_row_cap_keeps_fixed_batch_bounds(dtype):
     # Preservation: the three-element atomic row cap is applied AFTER even
     # rounding. Rebalancing either allocation or slices despite this odd cap
     # breaks the literal bounds or exceeds the three-element register budget.
-    batches, batch_size, num_sgprs = refined_store_batches(
-        dtype, 14, 8, production_batch_consumer, first_row=3)
+    batches, batch_size, num_sgprs = refined_store_batches(dtype, 14, 8, first_row=3)
     sizes = tuple(map(len, batches))
     assert batch_size == 3 and max(sizes) <= batch_size, (batch_size, sizes)
     assert sizes == (3, 3, 2), sizes

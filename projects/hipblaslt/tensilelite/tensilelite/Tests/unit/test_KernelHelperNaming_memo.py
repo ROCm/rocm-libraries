@@ -60,6 +60,7 @@ _STREAM_K = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid"
 _VARIANTS = {
     "base": ({}, {}),
     "gsu4": ({"GlobalSplitU": 4}, {}),
+    "gsu4Bespoke": ({"GlobalSplitU": 4, "BespokeNarrowing": True}, {}),
     "gsuAuto": ({"GlobalSplitU": -1}, {}),
     "streamKAtomic": ({**_STREAM_K, "StreamKAtomic": 1}, {}),
     "streamKNoAtomic": ({**_STREAM_K, "StreamKAtomic": 0}, {}),
@@ -139,8 +140,9 @@ def test_memo_keeps_helper_list(toolchain, variants, monkeypatch):
     v = variants
     solutions = [v["base"], v["gsu4"], copy.deepcopy(v["base"]), v["base"], v["gradient"],
                  v["gsu4"], v["noBias"], v["streamKAtomic"], v["gradient"], v["gateResidual"],
-                 v["singleBuffer"], v["mbskAdaptive"], v["noActivation"], v["streamKAtomic"]]
-    distinct = 9  # the deep copy of base is equal to base
+                 v["singleBuffer"], v["mbskAdaptive"], v["noActivation"], v["streamKAtomic"],
+                 v["gsu4Bespoke"], v["gsu4"]]
+    distinct = 10  # the deep copy of base is equal to base
 
     expected = _uniqueHelpers(
         solutions,

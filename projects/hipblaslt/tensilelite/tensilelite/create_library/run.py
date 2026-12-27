@@ -2091,13 +2091,14 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     # helpers (UseBeta:false selects the _Beta0 conversion helpers) collapse onto
     # one entry of `solutions` and `kernels`. Other libraries derive them from the
     # kernels.
-    librarySolutions = [
-        sol.originalSolution
-        for masterLibrary in masterLibraries.values()
-        for lib in (masterLibrary, *masterLibrary.lazyLibraries.values())
-        for sol in lib.solutions.values()
-    ]
-    helperSources = librarySolutions if any(bespokeNarrowing(sol) for sol in librarySolutions) else kernels
+    def librarySolutions():
+        for masterLibrary in masterLibraries.values():
+            for lib in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+                yield from lib.solutions.values()
+
+    helperSources = kernels
+    if any(getattr(sol, "bespokeNarrowing", False) for sol in librarySolutions()):
+        helperSources = [sol.originalSolution for sol in librarySolutions()]
     kernelHelperObjs = generateKernelHelperObjects(helperSources, str(asmToolchain.assembler.path), isaInfoMap)
     kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, DebugConfig())
 

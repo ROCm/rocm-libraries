@@ -89,7 +89,7 @@ from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
 from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
 from .SolutionStructs import Solution, isPackedIndex
-from .SolutionStructs.Problem import bespokeNarrowing, isFusedA2A
+from .SolutionStructs.Problem import bespokeNarrowing, bespokeOmitsStagger, isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
   read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup, \
@@ -9357,12 +9357,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
        kernel["PrefetchGL2"] > 0 or \
        kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.staggerUCode = False
-    # A BespokeNarrowing kernel with StaggerU 0 and no host-packed custom StaggerU never
-    # staggers at run time, so the runtime stagger code would be dead. Custom main-loop
-    # schedules keep it: their tables expect the full stagger (GRInc) sequence.
-    if bespokeNarrowing(kernel) and kernel["StaggerU"] == 0 and \
-       not kernel["InternalSupportParams"]["SupportCustomStaggerU"] and \
-       not kernel["UseCustomMainLoopSchedule"]:
+    if bespokeOmitsStagger(kernel):
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1

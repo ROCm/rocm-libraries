@@ -30,7 +30,8 @@ from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAl
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
 from ..Components.LoopModel.Order import FACTOR_PARAM
 
-from .Problem import ProblemType, bespokeNarrowing, effectiveFreeElementMultiple, effectiveSummationElementMultiple
+from .Problem import ProblemType, bespokeNarrowing, bespokeOmitsStagger, effectiveFreeElementMultiple, \
+  effectiveSummationElementMultiple, evenUnrollTripProof
 
 
 def getKernelCompileKey(state, splitGSU: bool) -> str:
@@ -100,6 +101,8 @@ def getKeyNoInternalArgs(state, splitGSU: bool) -> str:
   # Work on the raw dict to avoid Solution.__setitem__ invalidating _name cache
   s = state._state if hasattr(state, '_state') else state
   pt = s["ProblemType"]
+  # Bespoke code depends on GlobalSplitU and StaggerU (see _narrowingToken): keep them.
+  bespoke = bespokeNarrowing(s)
 
   # Save originals
   backups = {k: s[k] for k in _INTERNAL_ARGS}
@@ -113,12 +116,15 @@ def getKeyNoInternalArgs(state, splitGSU: bool) -> str:
   # differ and must keep distinct keys -- preserve the real value in that case.
   if "SupportUserArgs" not in pt or not pt["SupportUserArgs"]:
     pt["GroupedGemm"] = False
-  if splitGSU:
+  if bespoke:
+    pass
+  elif splitGSU:
     s["GlobalSplitU"] = "M" if (gsu_backup > 1 or gsu_backup == -1) else gsu_backup
   elif gsu_backup != 0:
     s["GlobalSplitU"] = "M"
   for k in _INTERNAL_ARGS:
-    s[k] = "M"
+    if not (bespoke and k == "StaggerU"):
+      s[k] = "M"
 
   try:
     key = _getName(s, getRequiredParametersFull(), splitGSU, False)
@@ -198,20 +204,24 @@ def _narrowingToken(state) -> str:
   unchanged. A BespokeNarrowing solution removes code its assertions prove
   unreachable (store edges from AF0EM/AF1EM, exact sizes from AssertSizeEqual
   used as element multiples), so name it with the element multiples codegen
-  uses. Empty without BespokeNarrowing."""
+  uses. Two more removals depend on GlobalSplitU, StaggerU and the host-argument
+  support flags, which stock names leave out: E marks a loop exit checked once
+  per two iterations, NS omitted stagger code. Empty without BespokeNarrowing
+  and for a handwritten kernel, whose name encodes no parameters."""
   if not bespokeNarrowing(state):
     return ""
-  return "BN%ux%ux%u" % (effectiveFreeElementMultiple(state, 0), effectiveFreeElementMultiple(state, 1),
-                         effectiveSummationElementMultiple(state))
+  ck = state.get("CustomKernel")
+  stamped = isinstance(ck, dict) and ck.get("name")
+  if (stamped and not ck.get("generated", False)) or (not stamped and state.get("CustomKernelName", "")):
+    return ""
+  return "BN%ux%ux%u%s%s" % (effectiveFreeElementMultiple(state, 0), effectiveFreeElementMultiple(state, 1),
+                             effectiveSummationElementMultiple(state),
+                             "E" if evenUnrollTripProof(state) else "",
+                             "NS" if bespokeOmitsStagger(state) else "")
 
 
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
   name = _getNameWithoutNarrowing(state, requiredParameters, splitGSU, ignoreInternalArgs)
-  ck = state.get("CustomKernel")
-  if isinstance(ck, dict) and ck.get("name") and not ck.get("generated", False):
-    return name
-  if not (isinstance(ck, dict) and ck.get("name")) and state.get("CustomKernelName", ""):
-    return name
   # Last component, also after a generated kernel's CustomKernel.name stamp:
   # the stamp omits it (getKernelStampName), so a stamped general recipe and
   # its narrowed twin get distinct names whatever the stamp text is.
