@@ -90,15 +90,19 @@ const vector<vector<int>> large_size_range
     = {{100, 100, 100}, {150, 100, 80}, {300, 400, 300}, {1024, 1000, 950}, {1500, 1500, 1000}};
 
 // Identity matrix tests: {{M, N, K}, {lda, ldc, side, trans}}
-// 70x80 size exercises blocked algorithm.
+// 80x70 size exercises blocked algorithm.
 const vector<ormqr_tuple> identity_ormqr_range = {
     {{4, 4, 4}, {0, 0, 0, 0}}, // 4x4, side=L, trans=N
+    {{4, 4, 4}, {0, 0, 0, 1}}, // 4x4, side=L, trans=T
     {{4, 4, 4}, {0, 0, 0, 2}}, // 4x4, side=L, trans=C
     {{4, 4, 4}, {0, 0, 1, 0}}, // 4x4, side=R, trans=N
+    {{4, 4, 4}, {0, 0, 1, 1}}, // 4x4, side=R, trans=T
     {{4, 4, 4}, {0, 0, 1, 2}}, // 4x4, side=R, trans=C
     {{80, 70, 65}, {0, 0, 0, 0}}, // tall C, side=L, trans=N, M >= K
+    {{80, 70, 65}, {0, 0, 0, 1}}, // tall C, side=L, trans=T, M >= K
     {{80, 70, 65}, {0, 0, 0, 2}}, // tall C, side=L, trans=C, M >= K
     {{70, 80, 65}, {0, 0, 1, 0}}, // wide C, side=R, trans=N, N >= K
+    {{70, 80, 65}, {0, 0, 1, 1}}, // wide C, side=R, trans=T, N >= K
     {{70, 80, 65}, {0, 0, 1, 2}}, // wide C, side=R, trans=C, N >= K
 };
 
