@@ -1689,15 +1689,18 @@ _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
 _GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of five LLVM 24 compiler builds: the one CI pinned
+# The llvm-project commits of six LLVM 24 compiler builds: the one CI pinned
 # when most records here were measured, the one CI used after its TheRock
 # update to 38faae63e02b, the one the hipDNN superbuild CI uses since its
 # TheRock update to ed701ce717a4, the one the TheRock test jobs of that pin
-# load, and one a ROCm install ships.
+# load, the one the TheRock Multi-Arch CI test jobs load at its pin
+# aa242fc2daef (the first that build rocKE, HIPKERNELPROVIDER_ENABLE_ROCKE),
+# and one a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
 _LLVM_24_THEROCK_ED701CE_TEST_COMMIT = "79da138facb8"
+_LLVM_24_THEROCK_AA242FC_COMMIT = "a8cc917579af"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
@@ -1714,6 +1717,11 @@ _LLVM_24_THEROCK_ED701CE = Compilers(
         _LLVM_24_THEROCK_ED701CE_COMMIT,
         _LLVM_24_THEROCK_ED701CE_TEST_COMMIT,
     ),
+)
+# The LLVM 24 build the TheRock Multi-Arch CI test jobs load at its TheRock pin
+# aa242fc2daef, whose gfx94X hipkernelprovider shards run rocKE's library tests.
+_LLVM_24_THEROCK_AA242FC = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_AA242FC_COMMIT,)
 )
 # CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
 _LLVM_24_CI_BEFORE_ED701CE = Compilers(
@@ -2014,6 +2022,69 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         _LLVM_24_THEROCK_ED701CE,
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
+    ),
+    # The kernels the gfx94X hipkernelprovider shards of the TheRock Multi-Arch
+    # CI find over their budget on its LLVM 24 build, each with the count that
+    # build measures (the shards build their kernels for gfx942 and gfx950).
+    *_measured(
+        _DENSE_BWD_IR,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
+        "instances: the TheRock Multi-Arch CI's LLVM 24 build (llvm-project "
+        f"{_LLVM_24_THEROCK_AA242FC_COMMIT}) holds them at 256 arch VGPRs and "
+        "spills this many bytes",
+        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 132),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_30433b78db",
+            144,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_b2_bedd9a13a1",
+            132,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_ce08fa13f1",
+            132,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_e1452a710f",
+            128,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_win63x0tl_1db0306f3a",
+            36,
+        ),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_THEROCK_AA242FC,
+        "fp16 d32 band mirror-pairing main kernels of the default configuration "
+        "(gfx942, and gfx950 at edge tiles): the TheRock Multi-Arch CI's LLVM 24 "
+        f"build (llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) spills this many "
+        "SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 2),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_8b161ea010", 2),
+    ),
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: the TheRock Multi-Arch CI's LLVM 24 build "
+        f"(llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) spills this many bytes "
+        "more loading the rows first than late (0 B late)",
+        (
+            "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
+            36,
+        ),
+    ),
+    *_measured(
+        _GDN_DECODE_SPEC,
+        _LLVM_24_THEROCK_AA242FC,
+        "gfx950 unfused decode, f32 state, head_k_dim 192, the tile (1, 2, 2) "
+        "auto dispatch picks there: the TheRock Multi-Arch CI's LLVM 24 build "
+        f"(llvm-project {_LLVM_24_THEROCK_AA242FC_COMMIT}) fills the wave's 512 "
+        "registers and spills this many bytes",
+        ("rocke_gdn_decode_bf16_kh16_vh32_dk192_dv128_w1k2b2_stf32_l2", 60),
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
