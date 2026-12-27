@@ -1,10 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Synchronization contracts for generated multi-wave extension reductions.
+"""Synchronization contracts for generated multi-wave extension kernels.
 
-Both generators below target gfx90a. When this process imported stinkytofu,
-the reduction text is rendered in a native-rocisa worker.
+The AMax and LayerNorm reductions are generated for gfx90a. The Softmax kernel
+is generated for gfx90a and gfx1201 to cover 64- and 32-lane waves.
 """
 
 import os
