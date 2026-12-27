@@ -358,10 +358,11 @@ TEST(ExtOpTest, softmaxSuccessAbove4GiB)
     constexpr uint32_t m     = (uint32_t{1} << 30) / n + 17; // 17 rows past 4 GiB
     constexpr size_t   bytes = size_t{m} * n * sizeof(float);
 
-    size_t freeBytes{}, totalBytes{};
+    constexpr size_t needed = 2 * bytes + (size_t{1} << 30);
+    size_t           freeBytes{}, totalBytes{};
     ASSERT_EQ(hipMemGetInfo(&freeBytes, &totalBytes), hipSuccess);
-    if(freeBytes < 2 * bytes + (size_t{1} << 30))
-        GTEST_SKIP() << "needs " << 2 * bytes << " bytes of free device memory";
+    if(freeBytes < needed)
+        GTEST_SKIP() << "needs " << needed << " bytes of free device memory";
 
     auto allocate = [](size_t size) {
         float* ptr{};

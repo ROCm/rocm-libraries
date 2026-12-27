@@ -325,8 +325,9 @@ hipblasStatus_t hipblasltSoftmaxRun(hipDataType datatype,
     err                   = adapter->initKernel(kernelName);
 
     // The kernel computes the byte size of its tensor and each workgroup's byte offset in
-    // 32 bits. Launch less than 4 GiB of rows at a time, starting each launch on a
-    // workgroup boundary with the pointers rebased to its first row.
+    // 32 bits. maxRows is a whole number of workgroups under 4 GiB, so every offset in a
+    // launch, including those of the unused rows in a partial last workgroup, stays below
+    // 4 GiB. Each launch rebases the pointers to its first row.
     const uint32_t rowBytes = n * elementNumBytes(datatype);
     const uint32_t maxRows  = std::numeric_limits<uint32_t>::max() / rowBytes / tileM * tileM;
     for(uint32_t firstRow = 0; firstRow < m;)
