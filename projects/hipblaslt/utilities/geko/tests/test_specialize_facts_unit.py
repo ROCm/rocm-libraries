@@ -1,13 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Proven request facts, conservative narrowing of unknowns, and the call domain.
+"""Logged request facts, conservative narrowing of unknowns, and the call domain.
 
-facts.py separates generation requirements from narrowing and applies only sourced
+facts.py separates generation requirements from narrowing and applies only logged
 facts; writer.py emits logic matching the independently checked-in oracle.
 Break: default UNKNOWN to host/none/false, ignore route/domain facts, or change fixed
 stock parameters instead of only the expressible narrowing controls.
 """
-import json
 import re
 from pathlib import Path
 
@@ -26,7 +25,7 @@ def checked_stock_error(tmp_path, problem_type, keep_beta=False):
     from geko.specialize.calls import load_calls
     call = next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [row()]))))
     try:
-        facts_api.check_stock(call, problem_type, batched=True, keep_beta=keep_beta)
+        facts_api.check_stock(facts_api.call_facts(call), problem_type, batched=True, keep_beta=keep_beta)
     except facts_api.Refused as caught:
         return caught
     return None
@@ -42,7 +41,7 @@ def stock_problem_type(**changes):
 # over-narrow a stock constraint (independently recorded expected changes).
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("case", list(ORACLE["host_calls"]))
-@pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
+@pytest.mark.parametrize("keep_beta", [False, True], ids=["beta_off", "keep_beta"])
 def test_host_and_boundary_logic_equals_checked_in_oracle(case, keep_beta, tmp_path, monkeypatch):
     record = case_record("host_calls", case)
     result = specialize(tmp_path, [record], monkeypatch, arch=RECIPES[ORACLE["host_calls"][case]["recipe"]]["arch"],
@@ -55,14 +54,14 @@ def test_host_and_boundary_logic_equals_checked_in_oracle(case, keep_beta, tmp_p
     assert len(result["manifest"]["calls"]) == 1
     assert result["manifest"]["calls"][0]["identity"] == identity(record)
     assert result["manifest"]["calls"][0]["keep_beta"] is keep_beta
-    assert result["manifest"]["stage"] == ("keep-beta" if keep_beta else "B")
+    assert result["manifest"]["stage"] == ("keep-beta" if keep_beta else "beta-off")
 
 
 # Beta-off only for typed exact zero and raw host pointer 0. Break: truthiness or
 # string-equality mistakes, dropping negative zero, or narrowing with --keep-beta.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("beta,want_B", [("-0.000000", False), ("0.000000", False), ("1.000000", True)])
-@pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
+@pytest.mark.parametrize("keep_beta", [False, True], ids=["beta_off", "keep_beta"])
 def test_beta_policy_preserves_logged_scalar_text(beta, want_B, keep_beta, tmp_path, monkeypatch):
     result = specialize(tmp_path, [row(beta=beta)], monkeypatch, extra=["--keep-beta"] if keep_beta else [])
     assert one_solution(result)["ProblemType"]["UseBeta"] is (True if keep_beta else want_B)
@@ -73,7 +72,7 @@ def test_beta_policy_preserves_logged_scalar_text(beta, want_B, keep_beta, tmp_p
 # Withhold beta and SAV only for pointer modes 1/4/unknown, not the whole call.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("mode", ["1", "4", "unknown"])
-@pytest.mark.parametrize("keep_beta", [False, True], ids=["B", "keep_beta"])
+@pytest.mark.parametrize("keep_beta", [False, True], ids=["beta_off", "keep_beta"])
 def test_nonhost_and_unknown_pointer_modes_generate_conservatively(mode, keep_beta, tmp_path, monkeypatch):
     result = specialize(tmp_path, [case_record("generation_only", mode)], monkeypatch,
                         extra=["--keep-beta"] if keep_beta else [])
@@ -99,7 +98,7 @@ def test_nonhost_and_unknown_pointer_modes_generate_conservatively(mode, keep_be
 def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monkeypatch):
     bad = row(pointer_mode=mode, call_count=7)
     good = row("duplicate", pointer_mode=mode, beta="-0.000000", call_count=3)
-    logs, facts = configured(tmp_path, [bad, good])
+    logs = configured(tmp_path, [bad, good])
     stock_file = tmp_path / "baseline/source-logic" / RECIPES["dp"]["logic_file"]
     stock = yaml.safe_load(stock_file.read_text())
     stock["ProblemType"]["UseScaleAlphaVec"] = 0
@@ -109,7 +108,7 @@ def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monk
     source_solution = recipe.deriver("gfx950").derive(stock, tmp_path, "non_sav_fixture.yaml")
     bad["solution_Name"], bad["kernel_name"] = recipe.names(source_solution)
     write_rows(logs / "hipblaslt_101.log", [bad, good])
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    result = generated(tmp_path, logs, monkeypatch)
     refusal(result, 7, "recipe cannot serve device pointer mode (no SAV)")
     assert len(result["logic"]) == 1
     assert [c["call_count"] for c in result["manifest"]["calls"]] == [3]
@@ -119,7 +118,8 @@ def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monk
     assert {"UseBeta", "UseScaleAlphaVec"} <= {n["fact"] for n in result["manifest"]["calls"][0]["facts_not_applied"]}
 
 
-# Break: default a missing dimension/type/route, or drop a column globally.
+# Break: default a missing dimension/type/route, or drop a column globally. The route
+# is the record's function.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("field", [
     "a_type", "b_type", "c_type", "d_type", "compute_type", "M", "N", "K", "batch_count",
@@ -127,36 +127,27 @@ def test_nonhost_non_sav_recipe_is_incompatible_not_unknown(mode, tmp_path, monk
 ])
 def test_missing_generation_fact_refuses_only_incomplete_call(field, tmp_path, monkeypatch):
     good, bad = row(call_count=2), row(call_count=3, N=619)
-    if field != "route":
-        del bad[field]
-    logs, facts = configured(tmp_path, [good, bad])
-    if field == "route":
-        document = json.loads(facts.read_text())
-        del document["calls"][1]["call_route"]
-        facts.write_text(json.dumps(document))
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    del bad["function" if field == "route" else field]
+    result = generated(tmp_path, configured(tmp_path, [good, bad]), monkeypatch)
     refusal(result, 3, f"missing generation fact: {field}")
     assert len(result["logic"]) == 1
     assert [c["call_count"] for c in result["manifest"]["calls"]] == [2]
 
 
-# No source means no narrowing; generation needs a proven route.
+# A bias axis the record does not show keeps the bias type list general, with a reason
+# that names the missing logged facts. Break: assume M, or refuse the call.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("fact", ["call_route", "bias_axis", "output_amax"])
-def test_route_fact_without_evidence_is_not_treated_as_proven(fact, tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(bias_vector=True)])
-    document = json.loads(facts.read_text())
-    document["calls"][0]["evidence"][fact] = []
-    facts.write_text(json.dumps(document))
-    result = generated(tmp_path, logs, facts, monkeypatch)
-    if fact == "bias_axis":
-        assert result["code"] == 0
-        assert one_solution(result)["ProblemType"]["BiasDataTypeList"] == [0, 7]
-        notes = result["manifest"]["calls"][0]["facts_not_applied"]
-        assert any("bias" in n["fact"].lower() and n["reason"] for n in notes)
-    else:
-        refusal(result, 2, "missing generation fact: route" if fact == "call_route" else "amax")
-        assert result["logic"] == {}
+@pytest.mark.parametrize("field", ["bias_source", "gradient"])
+def test_unlogged_bias_axis_keeps_the_bias_types_general(field, tmp_path, monkeypatch):
+    record = row(bias_vector=True)
+    del record[field]
+    result = specialize(tmp_path, [record], monkeypatch)
+    assert result["code"] == 0
+    assert one_solution(result)["ProblemType"]["BiasDataTypeList"] == [0, 7]
+    reasons = [n["reason"] for n in result["manifest"]["calls"][0]["facts_not_applied"]
+               if n["fact"] == "BiasDataTypeList"]
+    assert len(reasons) == 1 and "bias_source" in reasons[0] and "route" not in reasons[0]
+    assert result["calls"][0]["bias"] == "unknown"
 
 
 # Break: coerce missing beta to 0, missing bias to none, or missing SAV to false.
@@ -229,18 +220,15 @@ def test_unknown_clamp_arguments_withhold_single_activation(missing, tmp_path, m
                for n in result["manifest"]["calls"][0]["facts_not_applied"])
 
 
-# Narrowing evidence is met across every configuration of one logged identity.
+# One logged identity in two configurations shares one solution; its withheld facts are
+# reported for both. Break: derive per configuration, or drop a configuration's weight.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("proven_cfg", ["first", "second"])
-def test_repeated_identity_uses_conservative_evidence_meet(proven_cfg, tmp_path, monkeypatch):
+def test_repeated_identity_shares_one_solution_across_configurations(tmp_path, monkeypatch):
     record = row(bias_vector=True, call_count=2)
-    logs, facts = configured(tmp_path, [record], cfg="first")
-    _, second = input_fixture(tmp_path, [dict(record, call_count="7")], cfg="second")
-    missing_file = second if proven_cfg == "first" else facts
-    document = json.loads(missing_file.read_text())
-    document["calls"][0]["evidence"]["bias_axis"] = []
-    missing_file.write_text(json.dumps(document))
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    del record["bias_source"]
+    logs = configured(tmp_path, [record], cfg="first")
+    input_fixture(tmp_path, [dict(record, call_count="7")], cfg="second")
+    result = generated(tmp_path, logs, monkeypatch)
     assert result["code"] == 0
     assert len(result["logic"]) == 1, "one identity needs one shared conservatively supported solution"
     assert {c["run_configuration"]: c["call_count"] for c in result["manifest"]["calls"]} == {"first": 2, "second": 7}
@@ -257,37 +245,28 @@ def test_repeated_identity_uses_conservative_evidence_meet(proven_cfg, tmp_path,
         assert not any(n["fact"] == "BiasDataTypeList" for n in call["facts_applied"])
 
 
-def mixed_route_fixture(root, defect):
-    """One identity: two eligible configurations (2+3 calls) and one ineligible (7)."""
+def mixed_route_fixture(root, function):
+    """One identity in two configurations (2+3 calls); a third holds it with FUNCTION
+    instead of matmul (None: not logged, 7 calls)."""
     record = row(bias_vector=True, call_count=2)
-    logs, facts = configured(root, [record], cfg="healthy-first")
-    input_fixture(root, [dict(record, call_count="3")], cfg="healthy-second")
-    _, bad_file = input_fixture(root, [dict(record, call_count="7")], cfg="bad-route")
-    document = json.loads(bad_file.read_text())
-    # The ineligible configuration's missing bias evidence must not weaken the meet.
-    document["calls"][0]["evidence"]["bias_axis"] = []
-    if defect == "missing_entry":
-        document["calls"] = []
-    elif defect == "missing_call_route":
-        del document["calls"][0]["call_route"]
-    elif defect == "unproven_call_route":
-        document["calls"][0]["evidence"]["call_route"] = []
+    bad = dict(record, call_count="7")
+    if function is None:
+        del bad["function"]
     else:
-        document["calls"][0]["call_route"] = "extension matmul API"
-    bad_file.write_text(json.dumps(document))
-    return record, logs, facts
+        bad["function"] = function
+    logs = configured(root, [record], cfg="healthy-first")
+    input_fixture(root, [dict(record, call_count="3")], cfg="healthy-second")
+    input_fixture(root, [bad], cfg="bad-route")
+    return record, bad, logs
 
 
-# Break: merge call_route before eligibility, or let an ineligible configuration's
-# witness into the narrowing meet.
+# Break: refuse the healthy configurations with the bad one, or keep them from narrowing.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("defect,code", [
-    ("missing_entry", "missing-generation-fact"), ("missing_call_route", "missing-generation-fact"),
-    ("unproven_call_route", "missing-generation-fact"), ("nonordinary_route", "route"),
-])
-def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, code, tmp_path, monkeypatch):
-    record, logs, facts = mixed_route_fixture(tmp_path, defect)
-    result = generated(tmp_path, logs, facts, monkeypatch)
+@pytest.mark.parametrize("function,code", [(None, "missing-generation-fact"), ("extension_matmul", "route")],
+                         ids=["not-logged", "not-matmul"])
+def test_route_refusal_is_local_and_only_generated_calls_narrow(function, code, tmp_path, monkeypatch):
+    record, bad, logs = mixed_route_fixture(tmp_path, function)
+    result = generated(tmp_path, logs, monkeypatch)
     assert result["code"] == 1
     assert {c["run_configuration"]: c["call_count"] for c in result["manifest"]["calls"]} == {
         "healthy-first": 2, "healthy-second": 3,
@@ -300,7 +279,7 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     solution = effective_solution(logic)
     assert solution["BespokeNarrowing"] is True
     assert solution["AssertSizeEqual"] == {0: 32, 1: 618, 2: 1, 3: 120}
-    assert logic["ProblemType"]["BiasDataTypeList"] == [7], "ineligible configurations are outside the narrowing meet"
+    assert logic["ProblemType"]["BiasDataTypeList"] == [7], "the healthy calls narrow the bias types"
     assert [(c["run_configuration"], c["call_count"], c["status"]) for c in sorted(
         result["calls"], key=lambda c: c["run_configuration"],
     )] == [("bad-route", "7", "refused"), ("healthy-first", "2", "generated"), ("healthy-second", "3", "generated")]
@@ -308,35 +287,28 @@ def test_route_refusal_is_local_and_only_eligible_configurations_narrow(defect, 
     entry = result["refusals"][0]
     assert entry["run_configurations"] == ["bad-route"]
     assert entry["call_count"] == 7
-    assert entry["identity"] == identity(record)
+    assert entry["identity"] == identity(bad)
     assert entry["code"] == code
     assert "route" in entry["reason"].lower()
 
 
 # Out-of-domain routes and epilogues are counted refusals, never unsafe logic.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("changes,route_changes,reason", [
-    ({"gradient": True}, {}, "gradient"), ({"activation_type": "dgelu"}, {}, "gradient"),
-    ({"use_e": True}, {}, "aux"), ({"scaleC": 1}, {}, "scaled"), ({"scaleD": 1}, {}, "scaled"),
-    ({"scaleA": 1}, {}, "scaleA"), ({"scaleB": 1}, {}, "scaleB"),
-    ({"device_scalar_alpha": True}, {}, "alpha is a device scalar"),
-    ({"bias_vector": True, "bias_source": "a"}, {}, "bias source"),
-    ({"bias_vector": True, "bias_source": "b"}, {}, "bias source"),
-    ({"activation_type": "tanh"}, {}, "activation"),
-    ({"activation_type": "sigmoid"}, {}, "sigmoid epilogue not reported"),
-    ({"activation_type": "sigmoid", "bias_vector": True}, {}, "sigmoid epilogue not reported"),
-    ({}, {"output_amax": True}, "amax"), ({}, {"output_amax": None}, "amax"),
-    ({"bias_vector": True}, {"bias_axis": "N"}, "bias"),
-    ({}, {"call_route": "grouped"}, "grouped"),
-    ({}, {"call_route": "device_args"}, "device"),
-    ({}, {"call_route": "hipblaslt-ext"}, "route"),
-    ({}, {"call_route": "RocRoller"}, "RocRoller"),
+@pytest.mark.parametrize("changes,reason", [
+    ({"gradient": True}, "gradient"), ({"activation_type": "dgelu"}, "gradient"),
+    ({"use_e": True}, "aux"), ({"scaleC": 1}, "scaled"), ({"scaleD": 1}, "scaled"),
+    ({"scaleA": 1}, "scaleA"), ({"scaleB": 1}, "scaleB"),
+    ({"device_scalar_alpha": True}, "alpha is a device scalar"),
+    ({"bias_vector": True, "bias_source": "a"}, "bias source"),
+    ({"bias_vector": True, "bias_source": "b"}, "bias source"),
+    ({"activation_type": "tanh"}, "activation"),
+    ({"activation_type": "sigmoid"}, "sigmoid epilogue not reported"),
+    ({"activation_type": "sigmoid", "bias_vector": True}, "sigmoid epilogue not reported"),
+    ({"function": "extension_matmul"}, "route"),
 ], ids=["gradient", "gradient_activation", "aux", "scaleC", "scaleD", "scaleA", "scaleB", "device_scalar_alpha",
-        "bias_source_a",
-        "bias_source_b", "tanh", "sigmoid", "sigmoid_bias", "amax", "unknown_amax", "bias_N", "grouped", "device_args",
-        "ext", "RocRoller"])
-def test_out_of_domain_calls_are_refused(changes, route_changes, reason, tmp_path, monkeypatch):
-    result = specialize(tmp_path, [row(call_count=7, **changes)], monkeypatch, route_changes=route_changes)
+        "bias_source_a", "bias_source_b", "tanh", "sigmoid", "sigmoid_bias", "ext"])
+def test_out_of_domain_calls_are_refused(changes, reason, tmp_path, monkeypatch):
+    result = specialize(tmp_path, [row(call_count=7, **changes)], monkeypatch)
     refusal(result, 7, reason)
     assert result["logic"] == {}
 

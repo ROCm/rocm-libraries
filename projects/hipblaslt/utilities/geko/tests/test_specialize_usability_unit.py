@@ -1,11 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""geko --specialize usability: public input layouts, unknown facts, and public diagnostics.
+"""geko --specialize usability: public input layouts and public diagnostics.
 
 Pass/break pairs are recorded beside each case. All generation and recipe
 resolution are real; only GPU enumeration is forbidden by the shared helper.
 """
-import json
 import re
 import shutil
 from pathlib import Path
@@ -14,7 +13,7 @@ import pytest
 import yaml
 
 from tests.specialize_test_support import (
-    RECIPES, build_fixture, input_fixture, invoke, outputs, row, specialize, tensilelite_build_env, tree_hash,
+    RECIPES, build_fixture, input_fixture, invoke, outputs, row, tensilelite_build_env,
 )
 from tests.test_specialize_recipe_unit import command
 
@@ -36,7 +35,7 @@ INTERNAL = re.compile(
 @pytest.mark.parametrize("layout", ["source_checkout", "explicit", "explicit_overrides_params", "install"])
 def test_standard_baseline_finds_logic_without_private_build_metadata(layout, tmp_path, monkeypatch):
     build = build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row()])
+    logs = input_fixture(tmp_path, [row()])
     source = build / "source-logic"
     extra = []
     if layout == "source_checkout":
@@ -60,11 +59,8 @@ def test_standard_baseline_finds_logic_without_private_build_metadata(layout, tm
         shutil.copyfile(build / "device-library/MatchTable.yaml", installed / "MatchTable.yaml")
         shutil.rmtree(build / "Tensile")
         shutil.rmtree(build / "device-library")
-        metadata = json.loads((logs / "run.json").read_text())
-        metadata["library_fp"] = tree_hash(installed)
-        (logs / "run.json").write_text(json.dumps(metadata))
     out = tmp_path / "out"
-    result = outputs(out, invoke(command(tmp_path, logs.parent, facts.parent, out, extra=extra), monkeypatch))
+    result = outputs(out, invoke(command(tmp_path, logs.parent, out, extra=extra), monkeypatch))
     assert result["code"] == 0, "a standard baseline with its own MatchTable and discoverable source logic must generate"
     assert len(result["logic"]) == 1
     assert result["manifest"]["calls"][0]["recipe"]["sha256"] == RECIPES["dp"]["source_sha256"]
@@ -75,52 +71,15 @@ def test_standard_baseline_finds_logic_without_private_build_metadata(layout, tm
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_standard_baseline_without_matchtable_names_the_missing_recipe_map(tmp_path, monkeypatch, capsys):
     build = build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row()])
+    logs = input_fixture(tmp_path, [row()])
     (build / "params.txt").unlink()
     (build / "device-library/MatchTable.yaml").unlink()
     out = tmp_path / "out"
-    code = invoke(command(tmp_path, logs.parent, facts.parent, out), monkeypatch)
+    code = invoke(command(tmp_path, logs.parent, out), monkeypatch)
     text = capsys.readouterr()
     assert code == 2
     assert "MatchTable" in text.out + text.err
     assert outputs(out, code)["logic"] == {}
-
-
-# Pass: --route-facts is optional; the trace and the baseline alone specialize an
-# ordinary matmul call. Break: require --route-facts syntactically or refuse without it.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-def test_omitted_route_facts_specializes_from_the_trace_alone(tmp_path, monkeypatch):
-    build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row(call_count=7)], run=False)
-    args = command(tmp_path, logs.parent, facts.parent, tmp_path / "out")
-    index = args.index("--route-facts")
-    del args[index:index + 2]
-    result = outputs(tmp_path / "out", invoke(args, monkeypatch))
-    assert result["code"] == 0, "omitting route facts is valid CLI input, not a usage error"
-    assert result["refusals"] == []
-    assert len(result["logic"]) == 1
-    assert [c["call_count"] for c in result["manifest"]["calls"]] == [7]
-    assert {r["api_path"] for r in result["calls"]} == {"gemm"}
-
-
-# Pass: distinguish unknown values from supported ones with useful alternatives.
-# Break: silently interpret an arbitrary string as false/default/M, or give no
-# supported value in the diagnostic. No full sentence is pinned.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("field,value,accepted", [
-    ("call_route", "mystery-route", "ordinary matmul API"),
-    ("bias_axis", "mystery-axis", "M"),
-    ("output_amax", "mystery-amax", "false"),
-])
-def test_unknown_route_fact_values_are_refused_with_accepted_values(field, value, accepted, tmp_path, monkeypatch):
-    result = specialize(tmp_path, [row(bias_vector=True, call_count=7)], monkeypatch,
-                        route_changes={field: value})
-    assert result["code"] == 1
-    assert result["logic"] == {}, "unknown fact strings must not silently narrow a solution"
-    assert len(result["refusals"]) == 1
-    reason = result["refusals"][0]["reason"]
-    assert value in reason
-    assert re.search(r"\b" + re.escape(accepted) + r"\b", reason, re.I), "diagnostic must name an accepted value"
 
 
 # Pass: public outputs use descriptive statuses, stage labels and reasons (keep-beta).
@@ -130,7 +89,7 @@ def test_user_outputs_do_not_leak_internal_tracking_identifiers(kind, tmp_path, 
     if kind in ("keep_beta", "custom_kernel"):
         request.getfixturevalue("tensilelite_sys_path")
     build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row("custom" if kind == "custom_kernel" else "dp")])
+    logs = input_fixture(tmp_path, [row("custom" if kind == "custom_kernel" else "dp")])
     extra = ["--keep-beta"] if kind == "keep_beta" else []
     if kind == "invalid_jobs":
         extra = ["--jobs", "65"]
@@ -142,7 +101,7 @@ def test_user_outputs_do_not_leak_internal_tracking_identifiers(kind, tmp_path, 
         }]}))
         extra = ["--exclude-controls", str(exclude)]
     out = tmp_path / "out"
-    code = invoke(command(tmp_path, logs.parent, facts.parent, out, extra=extra), monkeypatch)
+    code = invoke(command(tmp_path, logs.parent, out, extra=extra), monkeypatch)
     assert code == (0 if kind == "keep_beta" else 1 if kind == "custom_kernel" else 2)
     captured = capsys.readouterr()
     surfaces = [captured.out, captured.err]
@@ -178,9 +137,9 @@ def test_geko_build_output_is_usable_or_names_a_real_missing_prerequisite(tmp_pa
     from tests.specialize_test_support import write_rows
 
     first = tmp_path / "first"
-    _, logs, facts, records = subset_fixture(first)
+    _, logs, records = subset_fixture(first)
     built = tmp_path / "built"
-    code = invoke(command(first, logs, facts, first / "out", extra=[
+    code = invoke(command(first, logs, first / "out", extra=[
         "--stock-only", "--keep-beta", "--build-library", str(built), "--jobs", "1",
     ]), monkeypatch)
     assert code == 0, "positive-control geko library build must succeed"
@@ -189,15 +148,10 @@ def test_geko_build_output_is_usable_or_names_a_real_missing_prerequisite(tmp_pa
     index = next(i for i, (source, _) in table.items() if source.endswith(RECIPES["dp"]["logic_file"]))
     trace = logs / "fixture-on/hipblaslt_101.log"
     write_rows(trace, [{**record, "solution_index": index} for record in records])
-    run = logs / "fixture-on/run.json"
-    metadata = json.loads(run.read_text())
-    metadata["library_fp"] = tree_hash(built / "library/gfx950")
-    run.write_text(json.dumps(metadata))
     capsys.readouterr()
     out = tmp_path / "reuse"
-    code = invoke(["--specialize", "--workload-log", str(logs), "--route-facts", str(facts),
-                   "--hipblaslt", str(built), "--arch", "gfx950", "--workdir", str(out),
-                   "--keep-beta"], monkeypatch)
+    code = invoke(["--specialize", "--workload-log", str(logs), "--hipblaslt", str(built), "--arch", "gfx950",
+                   "--workdir", str(out), "--keep-beta"], monkeypatch)
     captured = capsys.readouterr()
     if code == 0:
         assert len(outputs(out, code)["manifest"]["calls"]) == 2

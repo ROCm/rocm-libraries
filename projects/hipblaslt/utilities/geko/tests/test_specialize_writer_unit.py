@@ -70,9 +70,9 @@ def test_equal_bespoke_contents_share_across_source_stems(reverse, tmp_path, mon
 # Break: merge corpus counts across configurations or bake the configuration into code IDs.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_same_identity_across_configurations_keeps_rows_and_shares_solution(tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(call_count=2)], cfg="aiter-on")
+    logs = configured(tmp_path, [row(call_count=2)], cfg="aiter-on")
     input_fixture(tmp_path, [row(call_count=5)], cfg="aiter-off")
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    result = generated(tmp_path, logs, monkeypatch)
     assert len(result["calls"]) == 2
     assert {r["run_configuration"]: int(r["call_count"]) for r in result["calls"]} == {"aiter-on": 2, "aiter-off": 5}
     assert len(result["logic"]) == 1
@@ -97,7 +97,6 @@ def test_calls_csv_has_raw_identity_and_replay_columns(tmp_path, monkeypatch):
     assert (got["a_type"], got["b_type"], got["c_type"], got["d_type"], got["compute_type"]) == ("bf16", "bf16", "bf16", "bf16", "f32")
     assert (got["batch"], got["bias"], got["activation"], got["sav"], got["api_path"]) == ("1", "none", "clamp", "0", "gemm")
     assert got["act_args"] == "-1.5;2.25"
-    assert got["model"] == "fixture-model"
     assert got["run_configuration"] == "fixture-on"
     assert got["call_count"] == "2"
     assert got["problem_id"]
@@ -105,16 +104,28 @@ def test_calls_csv_has_raw_identity_and_replay_columns(tmp_path, monkeypatch):
     assert result["manifest"]["calls"][0]["facts_applied"]
 
 
+# A consumer reads calls.csv by its header, which is the same with or without rows.
+# Break: write a shorter header when no call is listed.
+@pytest.mark.usefixtures("tensilelite_sys_path")
+def test_calls_csv_header_is_the_same_without_calls(tmp_path, monkeypatch):
+    full = specialize(tmp_path / "full", [row()], monkeypatch)
+    empty = generated(tmp_path / "empty", configured(tmp_path / "empty", []), monkeypatch)
+    assert full["code"] == 0 and len(full["calls"]) == 1
+    assert empty["code"] == 1 and empty["calls"] == []
+    header = [(result["work"] / "calls.csv").read_text().splitlines()[0] for result in (full, empty)]
+    assert header[1] == header[0]
+
+
 # Break: ingest startup/analysis-2/greedy/performance/acceptance or non-process .log files.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_mixed_directory_uses_only_designated_configuration_trace_files(tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(call_count=2)])
+    logs = configured(tmp_path, [row(call_count=2)])
     write_rows(logs / "hipblaslt_202.log", [row(call_count=3)])
     for name in ("startup", "analysis-2", "analysis-api", "greedy", "performance", "acceptance"):
         write_rows(logs / name / "hipblaslt_999.log", [row(call_count=101, N=619)])
     write_rows(logs / "not-a-process.log", [row(call_count=101, N=619)])
     (logs / "api.log").write_text("rocblaslt_create\nrocblaslt_matmul\n")
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    result = generated(tmp_path, logs, monkeypatch)
     assert len(result["calls"]) == 1
     assert result["calls"][0]["call_count"] == "5"
     assert result["manifest"]["calls"][0]["call_count"] == 5
@@ -231,10 +242,10 @@ def test_unused_exclusions_are_reported_without_discarding_valid_matches(tmp_pat
 # error naming gfx950. Break: accept another arch and write unvalidated output.
 @pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
 def test_specialize_accepts_only_gfx950(arch, tmp_path, monkeypatch, capsys):
-    logs, facts = configured(tmp_path, [row()])
+    logs = configured(tmp_path, [row()])
     out = tmp_path / "out"
     try:
-        code = invoke(command(tmp_path, logs.parent, facts.parent, out, arch=arch), monkeypatch)
+        code = invoke(command(tmp_path, logs.parent, out, arch=arch), monkeypatch)
     except SystemExit as exit_:
         code = exit_.code
     assert code == 2
@@ -246,13 +257,13 @@ def test_specialize_accepts_only_gfx950(arch, tmp_path, monkeypatch, capsys):
 # The README's specialize example runs on the portable fixture and writes the corpus.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_readme_specialize_example_runs_on_portable_fixture(tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row()])
+    logs = configured(tmp_path, [row()])
     out = tmp_path / "out"
     examples = readme_specialize_examples((Path(__file__).parents[1] / "README.md").read_text())
     assert examples, "README must document a runnable --specialize example"
     args = examples[0]
-    replacements = {"--workload-log": str(logs.parent), "--route-facts": str(facts.parent),
-                    "--hipblaslt": str(tmp_path / "baseline"), "--arch": "gfx950", "--workdir": str(out)}
+    replacements = {"--workload-log": str(logs.parent), "--hipblaslt": str(tmp_path / "baseline"),
+                    "--arch": "gfx950", "--workdir": str(out)}
     for flag, value in replacements.items():
         if flag in args:
             args[args.index(flag) + 1] = value
@@ -277,29 +288,29 @@ def seed_user_files(work):
 
 
 def previous_run(root, monkeypatch):
-    logs, facts = configured(root, [row()])
-    before = generated(root, logs, facts, monkeypatch)
+    logs = configured(root, [row()])
+    before = generated(root, logs, monkeypatch)
     assert before["code"] == 0
     assert len(before["calls"]) == len(before["manifest"]["calls"]) == len(before["logic"]) == 1
     assert before["refusals"] == []
-    return logs, facts, before
+    return logs, before
 
 
 # Break: invalidate before a failed path/jobs check, deleting user or previous geko files.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("usage", ["missing_trace", "missing_routes", "jobs"])
+@pytest.mark.parametrize("usage", ["missing_trace", "missing_baseline", "jobs"])
 def test_usage_error_preserves_user_logic_and_previous_specialize_outputs(usage, tmp_path, monkeypatch):
-    logs, facts, _ = previous_run(tmp_path, monkeypatch)
+    logs, _ = previous_run(tmp_path, monkeypatch)
     work = tmp_path / "out"
     snapshots = seed_user_files(work)
     written = [work / name for name in ("calls.csv", "specialize_manifest.json", "refusals.json")]
     written += list((work / "logic/gfx950").glob("gfx950_bespoke__*.yaml"))
     snapshots.update({path: path.read_bytes() for path in written})
-    args = command(tmp_path, logs.parent, facts.parent, work)
+    args = command(tmp_path, logs.parent, work)
     if usage == "jobs":
         args += ["--jobs", "65"]
     else:
-        flag = "--workload-log" if usage == "missing_trace" else "--route-facts"
+        flag = "--workload-log" if usage == "missing_trace" else "--hipblaslt"
         args[args.index(flag) + 1] = str(tmp_path / "nonexistent-input")
     assert invoke(args, monkeypatch) == 2
     for path, content in snapshots.items():
@@ -311,7 +322,7 @@ def test_usage_error_preserves_user_logic_and_previous_specialize_outputs(usage,
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("outcome", ["success", "whole_input"])
 def test_invalidation_removes_only_owned_artifacts_under_user_logic(outcome, tmp_path, monkeypatch):
-    logs, facts, before = previous_run(tmp_path, monkeypatch)
+    logs, before = previous_run(tmp_path, monkeypatch)
     work = tmp_path / "out"
     old_logic = work / "logic/gfx950" / next(iter(before["logic"]))
     user_files = seed_user_files(work)
@@ -320,7 +331,7 @@ def test_invalidation_removes_only_owned_artifacts_under_user_logic(outcome, tmp
         input_fixture(tmp_path, [row(N=620)], cfg=logs.name)
     else:
         trace.write_text("- { broken\n")
-    code = invoke(command(tmp_path, logs.parent, facts.parent, work), monkeypatch)
+    code = invoke(command(tmp_path, logs.parent, work), monkeypatch)
     assert code == (0 if outcome == "success" else 1)
     for path, content in user_files.items():
         assert path.is_file(), f"specialization deleted user logic: {path.relative_to(work)}"
@@ -345,15 +356,15 @@ def test_invalidation_removes_only_owned_artifacts_under_user_logic(outcome, tmp
 
 
 def empty_user_workspace(root, monkeypatch, user_arch):
-    logs, facts = configured(root, [row()])
+    logs = configured(root, [row()])
     # Positive control in a distinct workdir; the tested out/ never held a geko artifact.
-    control = generated(root, logs, facts, monkeypatch, out=root / "control-out")
+    control = generated(root, logs, monkeypatch, out=root / "control-out")
     assert control["code"] == 0
     assert len(control["calls"]) == len(control["manifest"]["calls"]) == len(control["logic"]) == 1
     assert control["refusals"] == []
     work = root / "out"
     (work / "logic" / user_arch).mkdir(parents=True)
-    return logs, facts, work, [work / "logic" / user_arch, work / "logic"]
+    return logs, work, [work / "logic" / user_arch, work / "logic"]
 
 
 # Break: prune every empty arch directory, or remove/recreate the selected one, when
@@ -362,12 +373,12 @@ def empty_user_workspace(root, monkeypatch, user_arch):
 @pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 @pytest.mark.parametrize("outcome", ["success", "whole_input"])
 def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch, tmp_path, monkeypatch):
-    logs, facts, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
+    logs, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
     trace = logs / "hipblaslt_101.log"
     if outcome == "whole_input":
         trace.write_text("- { broken\n")
     with held_directories(directories) as handles:
-        code = invoke(command(tmp_path, logs.parent, facts.parent, work), monkeypatch)
+        code = invoke(command(tmp_path, logs.parent, work), monkeypatch)
         assert code == (0 if outcome == "success" else 1)
         assert_directories_preserved(handles)
     if outcome == "success":
@@ -386,12 +397,12 @@ def test_unowned_empty_logic_directories_survive_valid_usage(outcome, user_arch,
         assert "call_count" not in refusals[0]
 
 
-# Break: invalidate before discovering a missing route-facts input.
+# Break: invalidate before discovering a missing trace input.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("user_arch", ["gfx90a", "gfx950"], ids=["unrelated_arch", "selected_arch"])
 def test_usage_error_preserves_unowned_empty_logic_directories(user_arch, tmp_path, monkeypatch):
-    logs, facts, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
-    args = command(tmp_path, logs.parent, tmp_path / "nonexistent-route-facts", work)
+    _, work, directories = empty_user_workspace(tmp_path, monkeypatch, user_arch)
+    args = command(tmp_path, tmp_path / "nonexistent-traces", work)
     with held_directories(directories) as handles:
         assert invoke(args, monkeypatch) == 2
         assert_directories_preserved(handles)

@@ -15,12 +15,12 @@ MARKDOWN = """## Usage
 ### 4. Specialize
 The user's --specialize call isn't a quoted shell command.
 ```bash
-./bin/geko --specialize --workload-log traces/ --route-facts route_facts/ \\
+./bin/geko --specialize --workload-log traces/ \\
   --hipblaslt baseline --arch gfx950 --workdir first
 ```
 #### More inputs
 ~~~sh
-./bin/geko --specialize --workload-log traces/ --route-facts route_facts/ \\
+./bin/geko --specialize --workload-log traces/ \\
   --hipblaslt baseline --arch gfx950 --workdir second --keep-beta
 ~~~
 ```yaml

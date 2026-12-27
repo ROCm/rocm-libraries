@@ -17,7 +17,6 @@ description. The four top-level modes -- --tune, --search, --bench and
 from __future__ import annotations
 
 import argparse
-import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -74,8 +73,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="GEKO: tune, search, benchmark or specialize a hipBLASLt GEMM workload log.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        epilog="Optional route facts for --specialize: geko route-facts TRACE --api-log API_TRACE --out JSON "
-               "(see 'geko route-facts --help').",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--tune", action="store_true", help="Tuning workflow: configure then optimize")
@@ -280,10 +277,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     specialize = parser.add_argument_group("--specialize options")
-    specialize.add_argument("--route-facts", dest="route_facts", metavar="PATH", default=None,
-                            help="Optional route facts JSON per run configuration (a <cfg>.json directory or one "
-                            "file) from 'geko route-facts'; they prove the runtime route and only make facts "
-                            "stricter. Without them the facts come from the trace and the baseline")
     specialize.add_argument("--logic-root", dest="logic_root", metavar="DIR", default=None,
                             help="Stock logic directory the --hipblaslt library was built from (default: "
                             "params.txt logic=, else the source checkout the MatchTable names)")
@@ -305,7 +298,6 @@ class SpecializeArgs:
     """Normalized --specialize flags (geko.specialize.writer.run keywords)."""
 
     workload_log: str
-    route_facts: str | None
     hipblaslt: str
     arch: str
     workdir: str
@@ -361,7 +353,7 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs | SpecializeArgs:
             parser.error(f"--specialize requires {', '.join(missing)}")
         if ns.arch != "gfx950":
             parser.error(f"--arch {ns.arch}: --specialize is validated on gfx950 only")
-        return SpecializeArgs(ns.workload, ns.route_facts, ns.hipblaslt, ns.arch, ns.workdir, ns.keep_beta,
+        return SpecializeArgs(ns.workload, ns.hipblaslt, ns.arch, ns.workdir, ns.keep_beta,
                               ns.exclude_controls, ns.build_library, ns.stock_only, ns.jobs, ns.logic_root)
     if ns.devices is None:
         parser.error("the following arguments are required: --devices/-d")
@@ -564,16 +556,11 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
 def main(argv: Sequence[str] | None = None, anchor: str | None = None) -> int:
     """Console script entry: parse_cli_args → dispatch; maps SystemExit to int code.
 
-    ``geko route-facts ...`` runs the route-facts producer (geko.specialize.route_facts).
     anchor is forwarded to dispatch for hipBLASLt root auto-detection;
     in-tree launchers (bin/geko) pass their location, the installed console
     script leaves it None and relies on --hipblaslt / the env var.
     """
-    argv = list(argv) if argv is not None else sys.argv[1:]
     try:
-        if argv[:1] == ["route-facts"]:
-            from geko.specialize.route_facts import main as route_facts_main
-            return route_facts_main(argv[1:])
         args = parse_cli_args(argv)
         if isinstance(args, SpecializeArgs):
             from geko.specialize.writer import run as run_specialize

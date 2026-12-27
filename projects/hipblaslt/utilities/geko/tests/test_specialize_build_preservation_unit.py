@@ -23,7 +23,7 @@ from tests.specialize_test_support import RECIPES, command, identity, invoke, ou
 
 # Flags match the cmake build; arch and output agree.
 @pytest.mark.slow
-def test_tcl_options_and_selected_architecture_are_preserved(merged_case):
+def test_build_options_and_selected_architecture_are_preserved(merged_case):
     case = merged_case
     assert case["code"] == 0
     metadata = case["manifest"]["build"]["library"]
@@ -124,7 +124,7 @@ def test_general_and_bespoke_kernel_names_never_collide_in_either_order(bespoke_
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("jobs,expected", [(1, 1), (7, 7), (64, 64), (None, 64)])
 def test_jobs_limit_is_honoured_at_the_tcl_boundary(jobs, expected, tmp_path, monkeypatch):
-    baseline, logs, facts, _ = subset_fixture(tmp_path)
+    baseline, logs, _ = subset_fixture(tmp_path)
     actual_run = subprocess.run
     commands = []
 
@@ -140,7 +140,7 @@ def test_jobs_limit_is_honoured_at_the_tcl_boundary(jobs, expected, tmp_path, mo
     extra = ["--keep-beta", "--build-library", str(tmp_path / "built")]
     if jobs is not None:
         extra.extend(["--jobs", str(jobs)])
-    code = invoke(command(tmp_path, logs, facts, out, extra=extra), monkeypatch)
+    code = invoke(command(tmp_path, logs, out, extra=extra), monkeypatch)
     assert code == 0
     assert len(commands) == 1
     assert [arg for arg in commands[0] if arg.startswith("--jobs=")] == [f"--jobs={expected}"]
@@ -152,7 +152,7 @@ def test_jobs_limit_is_honoured_at_the_tcl_boundary(jobs, expected, tmp_path, mo
 # Break: accept 0 or 65 workers, silently clamp them, or start building anyway.
 @pytest.mark.parametrize("jobs", [0, 65])
 def test_out_of_range_jobs_refuses_before_any_build(jobs, tmp_path, monkeypatch, capsys):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     actual_run = subprocess.run
 
     def forbid_tcl(argv, *args, **kwargs):
@@ -161,7 +161,7 @@ def test_out_of_range_jobs_refuses_before_any_build(jobs, tmp_path, monkeypatch,
 
     monkeypatch.setattr(writer.subprocess, "run", forbid_tcl)
     destination, work = tmp_path / "built", tmp_path / "work"
-    code = invoke(command(tmp_path, logs, facts, work,
+    code = invoke(command(tmp_path, logs, work,
                           extra=["--build-library", str(destination), "--jobs", str(jobs)]), monkeypatch)
     assert code == 2
     assert not destination.exists()

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 """--specialize CLI, baseline build contract and recipe resolution.
 
-recipe.py validates the baseline layout, resolves MatchTable indices, confirms
-TensileLite-derived names and enforces per-configuration build fingerprints.
-Break: select by kernel-name search, reuse an index across builds, or silently
-choose the last observation. All assertions read the CLI's written outputs.
+recipe.py validates the baseline layout, resolves MatchTable indices and confirms
+TensileLite-derived names. Break: select by kernel-name search, reuse an index
+across builds, or silently choose the last observation. All assertions read the
+CLI's written outputs.
 """
 import json
 import shutil
@@ -17,7 +17,7 @@ import yaml
 
 from tests.specialize_test_support import (
     RECIPES, build_fixture, command, configured, generated, identity, input_fixture, invoke,
-    one_solution, outputs, refusal, row, sha, specialize, tensilelite_build_env, tree_hash,
+    one_solution, outputs, refusal, row, sha, specialize, tensilelite_build_env,
 )
 
 
@@ -25,14 +25,11 @@ from tests.specialize_test_support import (
 @pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("form", ["file", "configuration_directories", "stock_only"])
 def test_specialize_cli_needs_no_devices(form, tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row()])
-    if form == "file":
-        logs = logs / "hipblaslt_101.log"
-    else:
-        logs, facts = logs.parent, facts.parent
+    logs = configured(tmp_path, [row()])
+    logs = logs / "hipblaslt_101.log" if form == "file" else logs.parent
     out = tmp_path / "out"
     extra = ["--stock-only"] if form == "stock_only" else []
-    code = invoke(command(tmp_path, logs, facts, out, extra=extra), monkeypatch)
+    code = invoke(command(tmp_path, logs, out, extra=extra), monkeypatch)
     assert code == 0, "valid CPU --specialize must not require --devices"
     assert len(outputs(out, code)["calls"]) == 1
 
@@ -40,13 +37,13 @@ def test_specialize_cli_needs_no_devices(form, tmp_path, monkeypatch):
 # Break: reinterpret a source checkout as a build or ignore a missing map.
 @pytest.mark.parametrize("component", ["device-library/MatchTable.yaml", "Tensile/library/gfx950", "params.txt"])
 def test_missing_baseline_component_is_usage_error(component, tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row()])
+    logs = configured(tmp_path, [row()])
     missing = tmp_path / "baseline" / component
     if missing.is_dir():
         shutil.rmtree(missing)
     else:
         missing.unlink()
-    assert generated(tmp_path, logs, facts, monkeypatch)["code"] == 2, "missing baseline layout must be a usage error"
+    assert generated(tmp_path, logs, monkeypatch)["code"] == 2, "missing baseline layout must be a usage error"
     assert not list((tmp_path / "out/logic").rglob("*.yaml"))
 
 
@@ -55,7 +52,7 @@ def test_missing_baseline_component_is_usage_error(component, tmp_path, monkeypa
 @pytest.mark.usefixtures("tensilelite_build_env")
 @pytest.mark.parametrize("missing", ["source_root", "source_file", "matchtable_position", "matchtable_source", "params_logic"])
 def test_missing_baseline_source_entries_are_usage_errors(missing, tmp_path):
-    logs, facts = configured(tmp_path, [row()])
+    logs = configured(tmp_path, [row()])
     baseline = tmp_path / "baseline"
     stock = baseline / "source-logic" / RECIPES["dp"]["logic_file"]
     table_file = baseline / "device-library/MatchTable.yaml"
@@ -70,7 +67,7 @@ def test_missing_baseline_source_entries_are_usage_errors(missing, tmp_path):
     else:
         (baseline / "params.txt").write_text("src=fixture jobs=1\n")
     out = tmp_path / "out"
-    process = subprocess.run([sys.executable, "-m", "geko.cli", *command(tmp_path, logs.parent, facts.parent, out)],
+    process = subprocess.run([sys.executable, "-m", "geko.cli", *command(tmp_path, logs.parent, out)],
                              capture_output=True, text=True, timeout=90)
     assert process.returncode == 2, "missing baseline source/map/params prerequisites need controlled usage exit 2"
     assert "logic" in process.stderr.lower() or "matchtable" in process.stderr.lower()
@@ -137,91 +134,26 @@ def test_one_identity_with_two_recipes_retains_counts_but_generates_no_logic(tmp
         str(RECIPES["dp"]["baseline_index"]), str(RECIPES["duplicate"]["baseline_index"])}
 
 
-# Each configuration is checked against the selected arch's content tree; run.json
-# without library_fp is not the no-run.json (external, unverified) allowance.
-# Break: compare path/mtime alone, trust a changed build, or treat a missing key as external.
+# A single log is the run configuration of the directory that holds it.
+# Break: name it by the file, or require a configuration directory.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("defect,reason", [("mismatch", "trace/build fingerprint mismatch"),
-                                           ("missing", "trace fingerprint missing in run.json")],
-                         ids=["mismatch", "missing"])
-def test_bad_fingerprint_refuses_only_its_configuration(defect, reason, tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(call_count=2)], cfg="verified")
-    bad, _ = input_fixture(tmp_path, [row(call_count=7)], cfg="bad")
-    input_fixture(tmp_path, [row(call_count=3)], cfg="external", run=False)
-    metadata = json.loads((bad / "run.json").read_text())
-    if defect == "mismatch":
-        metadata["library_fp"] = "f" * 64
-    else:
-        del metadata["library_fp"]
-    (bad / "run.json").write_text(json.dumps(metadata))
-    result = generated(tmp_path, logs, facts, monkeypatch)
-    entry = refusal(result, 7, reason)
-    assert entry["run_configurations"] == ["bad"]
-    assert len(result["logic"]) == 1
-    assert {c["run_configuration"]: c["call_count"] for c in result["manifest"]["calls"]} == {"verified": 2, "external": 3}
-    build = result["manifest"]["build"]
-    assert build["trace_fingerprints"]["verified"] == "verified"
-    assert build["trace_fingerprints"]["external"] == "unverified"
-    assert build["fingerprint"] == tree_hash(tmp_path / "baseline/Tensile/library/gfx950")
-    assert build["fingerprint_algorithm"].startswith("library_fp of the trace run's run.json (sorted walk: ")
-
-
-# Break: perform the proven-zero early return before the fingerprint decision.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("fingerprint", ["missing", "mismatch"])
-@pytest.mark.parametrize("text", ["", "[]\n", "# no matmul records\n"], ids=["empty", "sequence", "comments"])
-def test_proven_zero_configuration_still_requires_its_existing_fingerprint(fingerprint, text, tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(call_count=3)], cfg="healthy")
-    for cfg, run in (("verified-zero", True), ("external-zero", False), ("bad-zero", True)):
-        zero_logs, _ = input_fixture(tmp_path, [], cfg=cfg, run=run)
-        (zero_logs / "hipblaslt_101.log").write_text(text)
-    metadata_file = tmp_path / "traces/bad-zero/run.json"
-    metadata = json.loads(metadata_file.read_text())
-    if fingerprint == "missing":
-        del metadata["library_fp"]
-    else:
-        metadata["library_fp"] = "f" * 64
-    metadata_file.write_text(json.dumps(metadata))
-    result = generated(tmp_path, logs, facts, monkeypatch)
-    # Positive controls in the same run: a real call, a verified zero, an external zero.
-    assert {c["run_configuration"]: c["call_count"] for c in result["manifest"]["calls"]} == {"healthy": 3}
-    assert len(result["logic"]) == 1
-    fingerprints = result["manifest"]["build"]["trace_fingerprints"]
-    assert fingerprints["healthy"] == fingerprints["verified-zero"] == "verified"
-    assert fingerprints["external-zero"] == "unverified"
-    assert fingerprints["bad-zero"] == fingerprint
-    assert result["code"] == 1, "proven zero calls do not authorize a missing or mismatched build fingerprint"
-    assert {c["run_configuration"] for c in result["manifest"]["zero_call_configurations"]} == {"verified-zero", "external-zero"}
-    assert [(c["run_configuration"], c["call_count"], c["status"]) for c in result["calls"]] == [("healthy", "3", "generated")]
-    assert len(result["refusals"]) == 1
-    entry = result["refusals"][0]
-    assert entry["run_configuration"] == "bad-zero"
-    assert entry["call_count"] == 0
-    assert entry["identity"] is None
-    assert entry["code"] == ("fingerprint-missing" if fingerprint == "missing" else "fingerprint")
-    assert entry["reason"]
-    assert [c["run_configuration"] for c in result["manifest"]["configuration_errors"]] == ["bad-zero"]
-
-
-# Break: fabricate a verified fingerprint or demand run.json for an external log.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-def test_single_external_log_without_run_json_records_unverified(tmp_path, monkeypatch):
+def test_single_log_is_the_configuration_of_its_directory(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row()], run=False)
+    logs = input_fixture(tmp_path, [row()])
     out = tmp_path / "out"
-    result = outputs(out, invoke(command(tmp_path, logs / "hipblaslt_101.log", facts, out), monkeypatch))
+    result = outputs(out, invoke(command(tmp_path, logs / "hipblaslt_101.log", out), monkeypatch))
     assert result["code"] == 0
     assert len(result["calls"]) == 1
-    assert "unverified" in json.dumps(result["manifest"]["build"]).lower()
+    assert [c["run_configuration"] for c in result["manifest"]["calls"]] == ["fixture-on"]
     assert len(result["logic"]) == 1
 
 
 # Break: overwrite the second refusal, lose counts, or drop configuration names.
 @pytest.mark.usefixtures("tensilelite_sys_path")
 def test_refused_identity_across_configurations_retains_total_and_attribution(tmp_path, monkeypatch):
-    logs, facts = configured(tmp_path, [row(solution_index=999999, call_count=2)], cfg="first")
+    logs = configured(tmp_path, [row(solution_index=999999, call_count=2)], cfg="first")
     input_fixture(tmp_path, [row(solution_index=999999, call_count=3)], cfg="second")
-    result = generated(tmp_path, logs, facts, monkeypatch)
+    result = generated(tmp_path, logs, monkeypatch)
     entry = refusal(result, 5, "index not in baseline MatchTable")
     assert "first" in json.dumps(entry)
     assert "second" in json.dumps(entry)

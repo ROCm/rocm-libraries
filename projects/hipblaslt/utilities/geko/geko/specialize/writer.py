@@ -3,10 +3,10 @@
 
 """``geko --specialize``: traced calls -> bespoke logic, ``calls.csv``, manifest, refusals.
 
-Per call identity and run configuration: check the trace/build fingerprint,
-resolve the fixed stock recipe (``recipe.py``), check the call's facts
-(``facts.py``), then derive one bespoke single-solution logic with the target
-TensileLite tree and check that its selection facts accept each call it serves.
+Per call identity and run configuration: resolve the fixed stock recipe
+(``recipe.py``), check the call's facts (``facts.py``), then derive one bespoke
+single-solution logic with the target TensileLite tree and check that its
+selection facts accept each call it serves.
 Identical bespoke logic is written once and shared. A refused call is listed in ``refusals.json`` with its
 reason and call count; the other calls are still generated and the exit status
 is 1 whenever anything was refused. Usage errors exit 2 and generate nothing.
@@ -34,7 +34,7 @@ import yaml
 
 from geko.constants import SPECIALIZE_IDENTITY_FIELDS
 from geko.specialize import facts as F
-from geko.specialize.calls import UNKNOWN, CallIdentity, TraceError, configuration_name, load_calls
+from geko.specialize.calls import UNKNOWN, CallIdentity, load_calls
 from geko.specialize.recipe import (
     ARCH_ISA, BaselineBuild, Recipe, Refused, UsageError, deriver, names, single_solution_logic,
     write_logic,
@@ -45,20 +45,19 @@ LOG_NAME = re.compile(r"^hipblaslt_\d+\.log$")
 # the call is listed with this status and reason, never generated.
 CUSTOM_STATUS = "custom-kernel-recipe-unsupported"
 CUSTOM_REASON = "custom-kernel recipe unsupported"
-# A configuration with run.json is specialization input only when its trace run is a complete
-# mask-128 analysis run: startup/greedy/performance, mask-16 API and unfinished runs are refused.
-RUN_JSON_REQUIRED = (("status", "complete"), ("mode", "analysis"))
-# calls.csv columns: the call-manifest format (+ extra_outputs, api_path).
-MANIFEST_COLUMNS = [
-    "problem_id", "tier", "provenance", "source_path", "source_sha256", "source_lines",
-    "model", "run", "derivation", "call_count", "transA", "transB", "M", "N", "K", "batch",
-    "lda", "ldb", "ldc", "ldd", "strides", "a_type", "b_type", "c_type", "d_type",
-    "compute_type", "alpha", "beta", "pointer_mode", "bias", "bias_type", "activation",
-    "act_args", "sav", "recipe_mode", "stock_solution_index", "stock_kernel_name",
-    "stock_logic_file", "stock_logic_index", "refusal_cases", "extra_outputs", "api_path",
-]
 # Identity fields whose calls.csv column has another spelling keep the logged text in <field>_raw.
 RAW_COLUMNS = ("pointer_mode", "a_type", "b_type", "c_type", "d_type", "compute_type", "bias_type")
+# calls.csv columns in order: the call-manifest columns, the run and its outcome, then every
+# logged identity field. An empty table has the same header.
+CSV_COLUMNS = [
+    "problem_id", "source_path", "source_sha256", "call_count", "transA", "transB", "M", "N", "K", "batch",
+    "lda", "ldb", "ldc", "ldd", "strides", "a_type", "b_type", "c_type", "d_type", "compute_type", "alpha",
+    "beta", "pointer_mode", "bias", "bias_type", "activation", "act_args", "sav", "stock_solution_index",
+    "stock_kernel_name", "stock_logic_file", "stock_logic_index", "extra_outputs", "api_path",
+    "run_configuration", "arch", "status", "refusal", "expected_kernel_name", "bespoke_logic_file",
+]
+CSV_COLUMNS += [c for c in (k + "_raw" if k in RAW_COLUMNS else k for k in SPECIALIZE_IDENTITY_FIELDS)
+                if c not in CSV_COLUMNS] + ["stock_solution_name", "stock_logic_sha256"]
 ABSENT = "unknown"  # calls.csv text of a field the record did not log
 ASSERT_KEYS = F.ASSERT_KEYS
 TCL_OPTIONS = ("--no-compress", "--disable-asm-comments")
@@ -73,59 +72,29 @@ BUILD_RECORD = ".geko_specialize_build.json"  # what the last --build-library in
 
 @dataclass
 class Configuration:
+    """One run configuration: its directory name and its process logs."""
+
     name: str
     logs: List[Path]
-    run_json: Optional[Dict[str, Any]]
-    route: Optional[Dict[str, Any]]
-    fingerprint: str = "unverified"  # "verified" | "unverified" | "missing" | "mismatch"
 
 
-def _configurations(workload: Path) -> List[Tuple[str, List[Path], Optional[Path]]]:
-    """(name, process logs, run.json) per run configuration of --workload-log; the name is
-    calls.configuration_name (run.json run_configuration, else the directory name)."""
+def _configurations(workload: Path) -> List[Configuration]:
+    """The run configurations of --workload-log, each named by its directory: the directory
+    given, each run-configuration directory in it, or the directory holding a single log."""
     def logs_in(directory: Path) -> List[Path]:
         return sorted(p for p in directory.iterdir() if p.is_file() and LOG_NAME.match(p.name))
 
     if workload.is_file():
-        run = workload.parent / "run.json"
-        return [(configuration_name(workload.parent), [workload], run if run.is_file() else None)]
+        return [Configuration(workload.parent.name, [workload])]
     if not workload.is_dir():
         raise UsageError(f"--workload-log {workload} does not exist")
     if logs_in(workload):
-        run = workload / "run.json"
-        return [(configuration_name(workload), logs_in(workload), run if run.is_file() else None)]
-    out = []
-    for sub in sorted(p for p in workload.iterdir() if p.is_dir()):
-        run = sub / "run.json"
-        logs = logs_in(sub)
-        if logs or run.is_file():
-            out.append((configuration_name(sub), logs, run if run.is_file() else None))
+        return [Configuration(workload.name, logs_in(workload))]
+    out = [Configuration(sub.name, logs) for sub in sorted(p for p in workload.iterdir() if p.is_dir())
+           if (logs := logs_in(sub))]
     if not out:
         raise UsageError(f"--workload-log {workload} holds no run-configuration directory with hipblaslt_<pid>.log")
-    names = [name for name, _, _ in out]
-    twice = sorted({name for name in names if names.count(name) > 1})
-    if twice:
-        raise UsageError(f"--workload-log {workload}: several directories are run configuration {twice[0]} "
-                         "(run.json run_configuration, else the directory name); give each its own name")
     return out
-
-
-def _route_documents(path: Path) -> Dict[str, Dict[str, Any]]:
-    if path.is_file():
-        files = [path]
-    elif path.is_dir():
-        files = sorted(path.glob("*.json"))
-    else:
-        raise UsageError(f"--route-facts {path} does not exist")
-    docs = {}
-    for file in files:
-        try:
-            doc = json.loads(file.read_text())
-        except json.JSONDecodeError as e:
-            raise UsageError(f"--route-facts {file}: not JSON ({e})") from None
-        if isinstance(doc, dict) and isinstance(doc.get("calls"), list):
-            docs[str(doc.get("run_configuration") or file.stem)] = doc
-    return docs
 
 
 def _identity_key(identity: Dict[str, Any]) -> Tuple[Tuple[str, str], ...]:
@@ -367,7 +336,6 @@ class Unit:
     sources: Dict[Tuple[str, str], int]
     recipes: Dict[Tuple[Any, Any, Any], Any] = field(default_factory=dict)  # observation -> Recipe | Refused
     recipe: Optional[Recipe] = None
-    route: Optional[Dict[str, Any]] = None
     refusal: Optional[Refused] = None
     status: str = "generated"
     bespoke: Optional[Bespoke] = None
@@ -380,7 +348,7 @@ def _text(identity: CallIdentity, field_: str) -> str:
     return ABSENT if value is UNKNOWN else str(value)
 
 
-def _csv_rows(unit: Unit, arch: str, model: str) -> List[Dict[str, str]]:
+def _csv_rows(unit: Unit, arch: str) -> List[Dict[str, str]]:
     ident = unit.identity
     typed = ident.typed
     strides = [_text(ident, f"stride_{x}") for x in "abcd"]
@@ -390,23 +358,16 @@ def _csv_rows(unit: Unit, arch: str, model: str) -> List[Dict[str, str]]:
     elif not bias_on:
         bias = "none"
     else:
-        axis = unit.route.get("bias_axis") if unit.route and F.proven(unit.route, "bias_axis") else None
-        bias = str(axis) if axis else ABSENT
+        axis = F.bias_axis(ident)
+        bias = ABSENT if axis is UNKNOWN else axis
     extra = [name for f_, name in (("use_e", "aux"), ("gradient", "gradient")) if typed(f_) is True]
     if typed("scaleC") not in (0, False, UNKNOWN) or typed("scaleD") not in (0, False, UNKNOWN):
         extra.append("scaled_output")
-    if unit.route and unit.route.get("output_amax") is not False:
-        extra.append("amax")
-    route = str(unit.route.get("call_route")) if unit.route and unit.route.get("call_route") else ABSENT
-    api_path = {F.ORDINARY_ROUTE: "gemm"}.get(route, "grouped" if "grouped" in route.lower()
-                                               else "device_args" if "device" in route.lower() else route)
     act = _text(ident, "activation_type")
     pointer = typed("pointer_mode")
     base = {
-        "tier": "A", "provenance": "traced",
         "source_path": ";".join(sorted(p for p, _ in unit.sources)),
         "source_sha256": ";".join(sha for _, sha in sorted(unit.sources)),
-        "source_lines": "", "model": model, "run": unit.cfg.name, "derivation": "",
         "transA": _text(ident, "transA"), "transB": _text(ident, "transB"),
         "M": _text(ident, "M"), "N": _text(ident, "N"), "K": _text(ident, "K"), "batch": _text(ident, "batch_count"),
         "lda": _text(ident, "lda"), "ldb": _text(ident, "ldb"), "ldc": _text(ident, "ldc"), "ldd": _text(ident, "ldd"),
@@ -419,13 +380,12 @@ def _csv_rows(unit: Unit, arch: str, model: str) -> List[Dict[str, str]]:
         "activation": act,
         "act_args": ";".join(_text(ident, f) for f in ("activation_arg0", "activation_arg1")) if act == "clamp" else "",
         "sav": ABSENT if typed("scaleAlpha_vector") is UNKNOWN else str(int(bool(typed("scaleAlpha_vector")))),
-        "recipe_mode": "pinned-parent", "refusal_cases": "",
-        "extra_outputs": ";".join(extra) or "none", "api_path": api_path,
+        "extra_outputs": ";".join(extra) or "none",
+        "api_path": "gemm" if _text(ident, "function") == "matmul" else ABSENT,
         "run_configuration": unit.cfg.name, "arch": arch,
         "status": unit.status, "refusal": unit.refusal.reason if unit.refusal else "",
         "expected_kernel_name": unit.bespoke.kernel_name if unit.bespoke else "",
         "bespoke_logic_file": unit.logic_file,
-        "trace_fingerprint": unit.cfg.fingerprint,
     }
     for k in ("a_type", "b_type", "c_type", "d_type", "compute_type"):
         base[k] = F.manifest_type(_text(ident, k)) if typed(k) is not UNKNOWN else ABSENT
@@ -581,10 +541,9 @@ def _invalidate(work: Path) -> None:
         (work / "logic").rmdir()
 
 
-def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str, workdir: str,
-        keep_beta: bool = False, exclude_controls: Optional[str] = None,
-        build_library: Optional[str] = None, stock_only: bool = False, jobs: Optional[int] = None,
-        logic_root: Optional[str] = None) -> int:
+def run(workload_log: str, hipblaslt: str, arch: str, workdir: str, keep_beta: bool = False,
+        exclude_controls: Optional[str] = None, build_library: Optional[str] = None, stock_only: bool = False,
+        jobs: Optional[int] = None, logic_root: Optional[str] = None) -> int:
     """Run ``--specialize``; returns the exit status (0 ok, 1 refusals/errors, 2 usage)."""
     start = time.perf_counter()
     work = Path(workdir)
@@ -608,10 +567,7 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
                              "projects/hipblaslt/tensilelite directory and its built rocisa package on "
                              "PYTHONPATH (see the README, Specialize setup)") from None
         build = BaselineBuild(Path(hipblaslt), arch, None, logic_root)
-        configs_in = _configurations(Path(workload_log))
-        # Route facts are optional: without --route-facts every call uses the trace-derived facts;
-        # with it, a configuration without a document is refused as before.
-        routes = _route_documents(Path(route_facts)) if route_facts else None
+        configs = _configurations(Path(workload_log))
     except UsageError as e:
         _error(f"usage: {e}")
         return 2
@@ -621,9 +577,9 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
     with tempfile.TemporaryDirectory(prefix=".specialize_", dir=work) as scratch:
         build.scratch = Path(scratch)
         try:
-            return _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_library, stock_only,
+            return _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock_only,
                         jobs or _default_jobs(), start)
-        except ValueError as e:  # whole-input refusal: a trace or run.json that is not valid input
+        except ValueError as e:  # whole-input refusal: a trace that is not valid input
             _invalidate(work)
             path = getattr(e, "path", None)
             entry = {"code": "whole-input", "reason": f"whole input refused: {e}", "file": str(path) if path else ""}
@@ -633,105 +589,21 @@ def run(workload_log: str, route_facts: Optional[str], hipblaslt: str, arch: str
             return 1
 
 
-def _narrowing_meet(routes: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The narrowing facts of one identity over the configurations in which it is
-    eligible (route and domain already checked per configuration). The bias axis counts only if
-    every such configuration proves M; otherwise it stays unproven."""
-    merged = dict(routes[0], evidence=dict(routes[0].get("evidence") or {}))
-    if all(F.proven(r, "bias_axis") and r.get("bias_axis") == "M" for r in routes):
-        merged["bias_axis"] = "M"
-        merged["evidence"]["bias_axis"] = [e for r in routes for e in r["evidence"]["bias_axis"]]
-    else:
-        merged["bias_axis"] = None
-        merged["evidence"]["bias_axis"] = []
-    return merged
-
-
-def _fingerprint_refusal(cfg: Configuration, build: BaselineBuild) -> Refused:
-    """Refusal of a configuration whose run.json does not bind its trace to this build."""
-    if cfg.fingerprint == "missing":
-        return Refused("fingerprint-missing", "trace fingerprint missing in run.json: no library_fp "
-                       f"to bind the trace to {build.library}")
-    return Refused("fingerprint", "trace/build fingerprint mismatch: run.json library_fp "
-                   f"{cfg.run_json['library_fp']} != {build.fingerprint} of {build.library}")
-
-
-def _run_json_problem(run_path: Optional[Path], run_json: Optional[Dict[str, Any]]) -> Optional[str]:
-    """Why a configuration with run.json is not specialization input (None if it is, or has no run.json)."""
-    if run_json is None:
-        return None
-    wrong = [f"{key} {run_json.get(key)!r} (needs {want!r})" for key, want in RUN_JSON_REQUIRED
-             if run_json.get(key) != want]
-    if not wrong:
-        return None
-    return (f"{run_path}: run.json {' and '.join(wrong)}; only a complete analysis (mask-128) model run is "
-            "specialization input, so this configuration's calls were not read (not counted: call_count null)")
-
-
-def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_library, stock_only, jobs,
-         start) -> int:
-    configs: List[Configuration] = []
+def _run(build, configs, arch, work, keep_beta, exclusions, build_library, stock_only, jobs, start) -> int:
     units: List[Unit] = []
     errors: List[Dict[str, Any]] = []
-    zero: List[Dict[str, Any]] = []
-    for name, logs, run_path in configs_in:
-        run_json = None
-        if run_path:
-            try:
-                run_json = json.loads(run_path.read_text())
-            except (OSError, json.JSONDecodeError) as e:
-                raise TraceError(run_path, f"{run_path}: run.json is not valid JSON ({e})") from None
-            if not isinstance(run_json, dict):
-                raise TraceError(run_path, f"{run_path}: run.json is not a JSON object")
-        cfg = Configuration(name, logs, run_json, routes.get(name) if routes is not None else None)
-        if run_json is not None:
-            cfg.fingerprint = ("missing" if "library_fp" not in run_json
-                               else "verified" if run_json["library_fp"] == build.fingerprint else "mismatch")
-        configs.append(cfg)
-        incomplete = _run_json_problem(run_path, run_json)
-        if incomplete:
-            # Its calls are deliberately not read, so their number is unknown (null), never 0.
-            errors.append({"run_configuration": name, "call_count": None, "code": "run-incomplete",
-                           "reason": incomplete})
-            continue
-        table = load_calls(logs, allow_empty=True)
+    for cfg in configs:
+        table = load_calls(cfg.logs, allow_empty=True)
         if not table:
-            route = cfg.route
-            per_process = (route or {}).get("per_process") or {}
-            if cfg.fingerprint in ("mismatch", "missing"):  # zero calls do not waive the binding
-                refusal = _fingerprint_refusal(cfg, build)
-                errors.append({"run_configuration": name, "call_count": 0, "code": refusal.code,
-                               "reason": refusal.reason})
-            elif route and not ((route.get("runtime_route") or {}).get("proven") is True
-                                and (route.get("runtime_route") or {}).get("evidence")):
-                errors.append({"run_configuration": name, "call_count": 0, "code": "runtime-route-unproven",
-                               "reason": "configuration logged no mask-128 call, but its route facts do not prove "
-                                         "the runtime route (runtime_route.proven with evidence); "
-                                         f"{(route.get('runtime_route') or {}).get('reason') or 'not recorded'}"})
-            elif (route and route.get("zero_verified") is True and route.get("thin") is True
-                    and route.get("matmul_count") == 0
-                    and all(not (p or {}).get("rocblaslt_matmul") for p in per_process.values())):
-                zero.append({"run_configuration": name, "reason": "thin configuration, zero calls proven by "
-                             "route facts (zero_verified)"})
-            else:
-                errors.append({"run_configuration": name, "call_count": 0, "code": "zero-calls-unproven",
-                               "reason": "configuration logged no mask-128 call and its route facts do not "
-                                         "prove zero calls (zero_verified, thin, matmul_count 0)"})
+            errors.append({"run_configuration": cfg.name, "call_count": 0, "code": "no-calls",
+                           "reason": "configuration logged no call: its logs hold no mask-128 call record"})
             continue
-        route_calls = {_identity_key(c.get("identity") or {}): c for c in (cfg.route or {}).get("calls", [])}
-        for identity, entry in table.items():
-            route = (F.trace_route(identity) if routes is None else
-                     F.documented_route(route_calls.get(_identity_key(logged_identity(identity))), identity))
-            units.append(Unit(cfg, identity, entry.call_count, dict(entry.observations), dict(entry.sources),
-                              route=route))
+        units += [Unit(cfg, identity, entry.call_count, dict(entry.observations), dict(entry.sources))
+                  for identity, entry in table.items()]
 
-    # Fingerprints, then every observation through the MatchTable.
+    # Every observation through the MatchTable.
     recipes_of: Dict[CallIdentity, set] = defaultdict(set)
     for unit in units:
-        if unit.cfg.fingerprint in ("mismatch", "missing"):
-            unit.refusal = _fingerprint_refusal(unit.cfg, build)
-            unit.status = "refused"
-            continue
         for observation in unit.observations:
             try:
                 unit.recipes[observation] = build.resolve(observation)
@@ -739,16 +611,11 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
             except Refused as e:
                 unit.recipes[observation] = e
 
-    def refuse(unit, error):
-        unit.refusal = error
-        if unit.status != CUSTOM_STATUS:
-            unit.status = "refused"
-
-    # Recipe, then generation/domain eligibility per configuration with its own route facts.
-    eligible: Dict[CallIdentity, List[Unit]] = defaultdict(list)
+    # Recipe, call facts (from the identity alone, so every configuration of one identity
+    # agrees), stock check, then one bespoke logic per distinct call on its recipe.
+    derived: Dict[Tuple[Any, ...], Bespoke] = {}
+    used_exclusions = set()
     for unit in units:
-        if unit.refusal:
-            continue
         try:
             failed = [r for r in unit.recipes.values() if isinstance(r, Refused)]
             if failed:
@@ -757,26 +624,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
                 raise Refused("two-recipes", "two recipes for one call identity: "
                               f"{sorted(recipes_of[unit.identity])}")
             unit.recipe = next(iter(unit.recipes.values()))
-            stops = (unit.cfg.route or {}).get("stops") or []
-            if unit.route is None and stops:
-                codes = ", ".join(sorted({str(s.get("code")) for s in stops}))
-                raise Refused("route-facts-stopped", f"the route facts of configuration {unit.cfg.name} prove "
-                              f"no call: the route-facts producer stopped ({codes}); see its stops")
-            F.call_facts(unit.identity, unit.route)
-            eligible[unit.identity].append(unit)
-        except Refused as e:
-            refuse(unit, e)
-    # Narrowing facts are decided once per identity over its eligible configurations.
-    for group in eligible.values():
-        merged = _narrowing_meet([u.route for u in group])
-        for unit in group:
-            unit.route = merged
-
-    derived: Dict[Tuple[Any, ...], Bespoke] = {}
-    used_exclusions = set()
-    for unit in (u for group in eligible.values() for u in group):
-        try:
-            call = F.call_facts(unit.identity, unit.route)
+            call = F.call_facts(unit.identity)
             if unit.recipe.custom:
                 unit.status = CUSTOM_STATUS
                 raise Refused("custom-kernel", CUSTOM_REASON)
@@ -799,7 +647,9 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
                               + "; ".join(unreachable))
             unit.bespoke = derived[key]
         except Refused as e:
-            refuse(unit, e)
+            unit.refusal = e
+            if unit.status != CUSTOM_STATUS:
+                unit.status = "refused"
 
     # One logic file per distinct bespoke logic, named by its content only: neither the
     # insertion order nor the recipe's source file renames or duplicates it.
@@ -812,7 +662,7 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
                 write_logic(path, unit.bespoke.logic)
 
     unused = [entry for key, (_, entries) in exclusions.items() if key not in used_exclusions for entry in entries]
-    _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, stock_only, unused)
+    _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused)
     timings = {"parse_specialize": time.perf_counter() - start, "logic_merge": 0.0, "tensile_create_library": 0.0}
     library_failed = False
     manifest_path = work / "specialize_manifest.json"
@@ -840,16 +690,11 @@ def _run(build, configs_in, routes, arch, work, keep_beta, exclusions, build_lib
     return 1 if refused or errors or library_failed else 0
 
 
-def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, stock_only, unused_exclusions):
-    models = {c.name: str(((c.run_json or {}).get("model") or {}).get("slug", "")) for c in configs}
-    rows = [row for unit in units for row in _csv_rows(unit, arch, models[unit.cfg.name])]
-    extra = [c for c in (rows[0] if rows else {}) if c not in MANIFEST_COLUMNS]
-    if not rows:
-        extra = ["run_configuration", "arch", "status", "refusal"]
+def _write_outputs(build, units, errors, arch, work, keep_beta, stock_only, unused_exclusions):
     with open(work / "calls.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=MANIFEST_COLUMNS + extra)
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(row for unit in units for row in _csv_rows(unit, arch))
 
     calls = []
     for unit in sorted(units, key=lambda u: (u.cfg.name, json.dumps(_identity_key(logged_identity(u.identity))))):
@@ -885,15 +730,10 @@ def _write_outputs(build, configs, units, errors, zero, arch, work, keep_beta, s
     refusals += [{"identity": None, **e} for e in errors]
     manifest = {
         "schema": 1, "arch": arch,
-        "stage": "keep-beta" if keep_beta else "B", "stock_only": bool(stock_only),
+        "stage": "keep-beta" if keep_beta else "beta-off", "stock_only": bool(stock_only),
         "build": {"root": str(build.root), "matchtable": str(build.matchtable_path),
-                  "source_logic": str(build.logic_root), "library": str(build.library),
-                  "fingerprint": build.fingerprint,
-                  "fingerprint_algorithm": "library_fp of the trace run's run.json (sorted walk: "
-                                           "rel\\0size\\0sha256\\0, symlink rel\\0L\\0target\\0)",
-                  "trace_fingerprints": {c.name: c.fingerprint for c in configs}},
+                  "source_logic": str(build.logic_root), "library": str(build.library)},
         "calls": calls,
-        "zero_call_configurations": zero,
         "configuration_errors": errors,
         "unused_exclusions": unused_exclusions,
         "refusals": refusals,

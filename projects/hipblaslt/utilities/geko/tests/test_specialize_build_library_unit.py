@@ -21,7 +21,7 @@ from tests.specialize_build_test_support import (
     seed_work, stock_case, subset_fixture, tensilelite_build_env, tree,
 )
 from tests.specialize_test_support import (
-    DATA, RECIPES, assert_directories_preserved, held_directories, identity, route_document, write_rows,
+    DATA, RECIPES, assert_directories_preserved, held_directories, identity, write_rows,
 )
 
 # Every test runs the real TensileCreateLibrary.
@@ -158,9 +158,9 @@ def canonical_map(path):
 # outside OUT/logic and OUT/library survives. Break: keep obsolete leaves or delete it.
 @pytest.mark.parametrize("next_run", ["stock_only", "one_identity"])
 def test_rebuild_matches_fresh_current_library_without_obsolete_bespoke_artifacts(next_run, tmp_path, monkeypatch):
-    _, logs, facts, records = subset_fixture(tmp_path)
+    _, logs, records = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "reused"
-    first = build(tmp_path, logs, facts, work, destination, monkeypatch)
+    first = build(tmp_path, logs, work, destination, monkeypatch)
     assert first["code"] == 0 and len(library_solutions(destination / "library/gfx950")) == 4
     note = destination / "user-notes.txt"
     note.write_bytes(b"not a generated library artifact\n")
@@ -168,15 +168,14 @@ def test_rebuild_matches_fresh_current_library_without_obsolete_bespoke_artifact
     empty.mkdir()
     if next_run == "one_identity":
         write_rows(logs / "fixture-on/hipblaslt_101.log", records[:1])
-        (facts / "fixture-on.json").write_text(json.dumps(route_document(records[:1])))
     stock_only = next_run == "stock_only"
     with held_directories([empty]) as handles:
-        reused = build(tmp_path, logs, facts, work, destination, monkeypatch, stock_only=stock_only)
+        reused = build(tmp_path, logs, work, destination, monkeypatch, stock_only=stock_only)
         assert reused["code"] == 0, "same-OUT current-run rebuild must succeed"
         assert_directories_preserved(handles)
         assert note.is_file() and note.read_bytes() == b"not a generated library artifact\n"
         fresh_out = tmp_path / "fresh"
-        fresh = build(tmp_path, logs, facts, tmp_path / "fresh-work", fresh_out, monkeypatch, stock_only=stock_only)
+        fresh = build(tmp_path, logs, tmp_path / "fresh-work", fresh_out, monkeypatch, stock_only=stock_only)
         assert fresh["code"] == 0
         assert len(library_solutions(fresh_out / "library/gfx950")) == (2 if stock_only else 3)
         assert match_table(fresh_out / "library/MatchTable.yaml"), "fresh-build positive control has no index map"
@@ -193,9 +192,9 @@ def test_rebuild_matches_fresh_current_library_without_obsolete_bespoke_artifact
 # Break: admit pre-existing unrecorded OUT/logic content into TCL, or overwrite it.
 @pytest.mark.parametrize("kind", ["file", "empty_directory"])
 def test_preexisting_user_logic_content_survives_build_or_unchanged_refusal(kind, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     logic = destination / "logic"
     logic.mkdir(parents=True)
     protected = logic / ("notes.txt" if kind == "file" else "user-empty")
@@ -207,7 +206,7 @@ def test_preexisting_user_logic_content_survives_build_or_unchanged_refusal(kind
         directories = [logic, protected]
     before_work, before_destination = tree(work), tree(destination)
     with held_directories(directories) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_directories_preserved(handles)
         if kind == "file":
             assert protected.is_file() and protected.read_bytes() == b"user-authored input notes\x00\xff\n"
@@ -216,9 +215,9 @@ def test_preexisting_user_logic_content_survives_build_or_unchanged_refusal(kind
 
 # Break: rebuild while preserving/admitting user additions made after a recorded build.
 def test_user_additions_between_builds_survive_or_cause_unchanged_refusal(tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
-    first = build(tmp_path, logs, facts, work, destination, monkeypatch)
+    first = build(tmp_path, logs, work, destination, monkeypatch)
     assert first["code"] == 0
     assert len(library_solutions(destination / "library/gfx950")) == 4
     note = destination / "logic/stock/user-notes.txt"
@@ -227,7 +226,7 @@ def test_user_additions_between_builds_survive_or_cause_unchanged_refusal(tmp_pa
     empty.mkdir()
     before_work, before_destination = tree(work), tree(destination)
     with held_directories([empty, empty.parent]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_directories_preserved(handles)
         assert note.is_file(), "rebuild deleted a user addition to generated inputs"
         assert note.read_bytes() == b"added after the first successful build\n"
@@ -238,11 +237,11 @@ def test_user_additions_between_builds_survive_or_cause_unchanged_refusal(tmp_pa
 # library user files through a successful build instead of refusing.
 @pytest.mark.parametrize("unrecorded", ["stock_collision", "unrelated_gfx950_logic", "library_file"])
 def test_unrecorded_exclusive_output_paths_are_refused_before_any_change(unrecorded, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
     # A real build is the positive control; the collision case then uses a fresh OUT.
     control_out = tmp_path / "control" if unrecorded == "stock_collision" else destination
-    control = build(tmp_path, logs, facts, work, control_out, monkeypatch)
+    control = build(tmp_path, logs, work, control_out, monkeypatch)
     assert control["code"] == 0
     assert len(library_solutions(control_out / "library/gfx950")) == 4
     assert len(control["manifest"]["calls"]) == 2
@@ -267,7 +266,7 @@ def test_unrecorded_exclusive_output_paths_are_refused_before_any_change(unrecor
     protected.write_bytes(content)
     before_work, before_destination = tree(work), tree(destination)
     with held_directories([protected.parent]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_unchanged_refusal(result, work, destination, before_work, before_destination)
         assert_directories_preserved(handles)
         assert protected.read_bytes() == content
@@ -276,9 +275,9 @@ def test_unrecorded_exclusive_output_paths_are_refused_before_any_change(unrecor
 # OUT-root user content is preserved; library-directory content is refused unchanged.
 @pytest.mark.parametrize("location", ["output_root", "library_directory"])
 def test_unowned_output_content_is_preserved_or_refused_by_location(location, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     parent = destination if location == "output_root" else destination / "library/gfx950"
     parent.mkdir(parents=True)
     note, empty = parent / "user-notes.txt", parent / "user-empty"
@@ -286,7 +285,7 @@ def test_unowned_output_content_is_preserved_or_refused_by_location(location, tm
     empty.mkdir()
     before_work, before_destination = tree(work), tree(destination)
     with held_directories([parent, empty]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch, stock_only=True)
+        result = build(tmp_path, logs, work, destination, monkeypatch, stock_only=True)
         if location == "library_directory":
             assert_unchanged_refusal(result, work, destination, before_work, before_destination)
         else:
@@ -298,14 +297,14 @@ def test_unowned_output_content_is_preserved_or_refused_by_location(location, tm
 
 # Break: invalidate the work/build output before rejecting invalid jobs.
 def test_usage_refusal_leaves_prior_work_and_build_tree_unchanged(tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
-    assert build(tmp_path, logs, facts, work, destination, monkeypatch)["code"] == 0
+    assert build(tmp_path, logs, work, destination, monkeypatch)["code"] == 0
     empty = destination / "logic/user-empty"
     empty.mkdir()
     before_work, before_destination = tree(work), tree(destination)
     with held_directories([empty]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch, jobs=0)
+        result = build(tmp_path, logs, work, destination, monkeypatch, jobs=0)
         assert result["code"] == 2
         assert tree(work) == before_work, "usage refusal invalidated prior specialization outputs"
         assert tree(destination) == before_destination, "usage refusal changed prior built output"
@@ -315,9 +314,9 @@ def test_usage_refusal_leaves_prior_work_and_build_tree_unchanged(tmp_path, monk
 # Same-tree aliases of the workdir are refused before invalidation.
 @pytest.mark.parametrize("alias", ["identical", "symlink_equivalent"])
 def test_workdir_build_alias_succeeds_or_refuses_without_touching_existing_contents(alias, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work = tmp_path / "work"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     note = work / "logic/user-notes.txt"
     note.write_bytes(b"same output tree belongs to the user too\n")
     empty = work / "logic/user-empty"
@@ -328,7 +327,7 @@ def test_workdir_build_alias_succeeds_or_refuses_without_touching_existing_conte
         destination.symlink_to(work, target_is_directory=True)
     before = tree(work)
     with held_directories([work / "logic", empty]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_unchanged_refusal(result, work, destination, before, before)
         assert_directories_preserved(handles)
         assert note.is_file() and note.read_bytes() == b"same output tree belongs to the user too\n"
@@ -348,12 +347,12 @@ def user_directory(path):
 @pytest.mark.parametrize("target_contents", ["populated", "empty"])
 @pytest.mark.parametrize("exclusive_root", ["logic", "library"])
 def test_symlinked_exclusive_root_refuses_without_changing_external_user_directory(exclusive_root, target_contents, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
-    control = build(tmp_path, logs, facts, tmp_path / "control-work", tmp_path / "control", monkeypatch)
+    _, logs, _ = subset_fixture(tmp_path)
+    control = build(tmp_path, logs, tmp_path / "control-work", tmp_path / "control", monkeypatch)
     assert control["code"] == 0
     assert len(library_solutions(tmp_path / "control/library/gfx950")) == 4
     work, destination = tmp_path / "work", tmp_path / "built"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     destination.mkdir()
     target = tmp_path / "user-target"
     if target_contents == "populated":
@@ -369,7 +368,7 @@ def test_symlinked_exclusive_root_refuses_without_changing_external_user_directo
     link.symlink_to(target, target_is_directory=True)
     before_work, before_destination, before_target = tree(work), tree(destination), tree(target)
     with held_directories([destination, target]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_unchanged_refusal(result, work, destination, before_work, before_destination)
         assert tree(target) == before_target, "refusal changed the external user directory"
         assert_directories_preserved(handles)
@@ -379,9 +378,9 @@ def test_symlinked_exclusive_root_refuses_without_changing_external_user_directo
 # Break: treat an unenumerated file root as empty and fail later, after invalidation.
 @pytest.mark.parametrize("root", ["OUT", "logic", "library"])
 def test_non_directory_output_root_refuses_before_changing_prior_outputs(root, tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work, destination = tmp_path / "work", tmp_path / "built"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     if root == "OUT":
         protected = destination
     else:
@@ -391,7 +390,7 @@ def test_non_directory_output_root_refuses_before_changing_prior_outputs(root, t
     protected.write_bytes(content)
     before_work, before_destination = tree(work), tree(destination)
     with protected.open("rb") as handle:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_unchanged_refusal(result, work, destination, before_work, before_destination)
         assert protected.is_file() and protected.read_bytes() == content
         assert os.path.samestat(protected.stat(), os.fstat(handle.fileno())), "user root file was replaced"
@@ -400,7 +399,7 @@ def test_non_directory_output_root_refuses_before_changing_prior_outputs(root, t
 # An explicit OUT directory alias stays supported. Break: reject OUT aliases, delete
 # root user files, or admit root-level YAML.
 def test_explicit_output_directory_alias_builds_only_the_owned_library(tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     target = user_directory(tmp_path / "chosen-output")
     empty = target / "user-empty"
     empty.mkdir()
@@ -408,7 +407,7 @@ def test_explicit_output_directory_alias_builds_only_the_owned_library(tmp_path,
     destination.symlink_to(target, target_is_directory=True)
     user_bytes = {name: (target / name).read_bytes() for name in ("notes.txt", "gfx950_user_f32.yaml")}
     with held_directories([target, empty]) as handles:
-        result = build(tmp_path, logs, facts, tmp_path / "work", destination, monkeypatch, stock_only=True)
+        result = build(tmp_path, logs, tmp_path / "work", destination, monkeypatch, stock_only=True)
         assert result["code"] == 0, "an explicit OUT directory alias must remain supported"
         assert destination.is_symlink() and os.readlink(destination) == str(target)
         assert_directories_preserved(handles)
@@ -427,9 +426,9 @@ def test_explicit_output_directory_alias_builds_only_the_owned_library(tmp_path,
 
 # Break: skip the exclusive-tree check when OUT is spelled as an alias.
 def test_explicit_output_alias_does_not_bypass_resolved_target_ownership(tmp_path, monkeypatch):
-    _, logs, facts, _ = subset_fixture(tmp_path)
+    _, logs, _ = subset_fixture(tmp_path)
     work = tmp_path / "work"
-    seed_work(tmp_path, logs, facts, work, monkeypatch)
+    seed_work(tmp_path, logs, work, monkeypatch)
     target = user_directory(tmp_path / "chosen-output")
     logic = target / "logic"
     logic.mkdir()
@@ -438,7 +437,7 @@ def test_explicit_output_alias_does_not_bypass_resolved_target_ownership(tmp_pat
     destination.symlink_to(target, target_is_directory=True)
     before_work, before_target = tree(work), tree(target)
     with held_directories([target, logic]) as handles:
-        result = build(tmp_path, logs, facts, work, destination, monkeypatch)
+        result = build(tmp_path, logs, work, destination, monkeypatch)
         assert_unchanged_refusal(result, work, destination, before_work, before_target)
         assert tree(target) == before_target
         assert_directories_preserved(handles)

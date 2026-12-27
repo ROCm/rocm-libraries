@@ -1,23 +1,21 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Per-call facts for ``--specialize``.
+"""Per-call facts for ``--specialize``, from the logged call identity alone.
 
-Generation facts (types, sizes, transposes, leading dimensions, strides, route)
-must be logged or proven; a missing one refuses the call. Narrowing facts
-(beta, activation, bias, scale-alpha vector, pointer mode) that are unknown or
-unproven withhold exactly the narrowing they would enable; the call is still
-generated with the stock capability and the withheld fact is reported, unless the
-retained capability is a selection fact the call does not meet (a kept ``UseBias``
-requires bias presence; the writer then refuses the call). Values always come
-from ``CallIdentity.typed``; nothing is defaulted. Without route facts the route
-facts come from the record and the stock recipe (``trace_route``); route facts,
-when given, only make a fact stricter (``documented_route``).
+Generation facts (types, sizes, transposes, leading dimensions, strides, and the
+route: a record of ``function: matmul``) must be logged; a missing one refuses
+the call. Narrowing facts (beta, activation, bias, scale-alpha vector, pointer
+mode) that are not logged withhold exactly the narrowing they would enable; the
+call is still generated with the stock capability and the withheld fact is
+reported, unless the retained capability is a selection fact the call does not
+meet (a kept ``UseBias`` requires bias presence; the writer then refuses the
+call). Values always come from ``CallIdentity.typed``; nothing is defaulted.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from geko.specialize.calls import UNKNOWN, CallIdentity
 from geko.specialize.recipe import Refused
@@ -37,22 +35,6 @@ STOCK_FORWARD_DOMAIN = {"Gradient": False, "UseE": False, "OutputAmaxD": False, 
 GENERATION_FIELDS = ("a_type", "b_type", "c_type", "d_type", "compute_type", "M", "N", "K",
                      "batch_count", "transA", "transB", "lda", "ldb", "ldc", "ldd",
                      "stride_a", "stride_b", "stride_c", "stride_d")
-ORDINARY_ROUTE = "ordinary matmul API"
-# Runtime route proven by the run metadata: no TunableOp, tuning override or pinned solution index,
-# so the deployed library's heuristic, which the bespoke solution joins, selects the call's solution.
-HEURISTIC_ROUTE = "hipBLASLt heuristic"
-# Runtime route of a call without route facts: a trace cannot show it, so the logged solution
-# (confirmed by name through the baseline MatchTable) is the recipe. A bespoke solution is expected
-# to be correct on every route: it passes its predicates or its launch guard, or is refused.
-TRACE_ROUTE = "logged solution (trace only)"
-# The trace's own proof of a fact, recorded as evidence of the trace-derived route facts.
-TRACE_EVIDENCE = {
-    "call_route": "mask-128 TensileLite record of function matmul: written only by the hipblasLtMatmul "
-                  "path (grouped and RocRoller records are refused separately)",
-    "bias_axis": "bias_source d and gradient false: the host sizes such a bias by M",
-    "output_amax": "stock recipe: its AmaxDCheck problem predicate equals OutputAmaxD, which the stock "
-                   "check requires to be false",
-}
 ASSERT_KEYS = ("AssertFree0ElementMultiple", "AssertFree1ElementMultiple",
                "AssertSummationElementMultiple")
 # --exclude-controls may name these request facts; AssertSizeEqual never.
@@ -66,20 +48,33 @@ def manifest_type(logged: str) -> str:
     return name[:-2] if name.endswith("_r") else name
 
 
-def proven(route: Optional[Mapping[str, Any]], fact: str) -> bool:
-    """A route fact counts only when the route-facts entry lists evidence for it."""
-    return bool(route) and fact in route and bool((route.get("evidence") or {}).get(fact))
-
-
 def _missing(field: str) -> Refused:
     return Refused("missing-generation-fact", f"missing generation fact: {field}")
 
 
-def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str, Any]:
-    """Call facts from the logged identity; unknown narrowing facts stay UNKNOWN."""
+def bias_axis(identity: CallIdentity) -> Any:
+    """M for a record with bias source D and gradient false (the host sizes such a bias by M),
+    else UNKNOWN."""
+    source = identity.typed("bias_source")
+    if source is not UNKNOWN and str(source).lower() == "d" and identity.typed("gradient") is False:
+        return "M"
+    return UNKNOWN
+
+
+def call_facts(identity: CallIdentity) -> Dict[str, Any]:
+    """Generation facts and domain of one call, or Refused with the reason; unknown narrowing
+    facts stay UNKNOWN. The logged solution is the call's recipe: a trace cannot show how the
+    call reached it (heuristic, pinned index, tuning override or TunableOp)."""
     for field in GENERATION_FIELDS:
         if identity.typed(field) is UNKNOWN:
             raise _missing(field)
+    function = identity.typed("function")
+    if function is UNKNOWN:
+        raise Refused("missing-generation-fact",
+                      "missing generation fact: route (the trace record's function is not logged)")
+    if str(function) != "matmul":
+        raise Refused("route", f"non-ordinary route: the trace record's function {identity['function']} is not "
+                      "matmul; only the ordinary matmul API is specialized")
     call: Dict[str, Any] = {}
     for col in ("transA", "transB"):
         value = str(identity[col])
@@ -119,7 +114,7 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
         if source is not UNKNOWN and str(source).lower() != "d":
             raise Refused("bias-axis", f"bias source {identity['bias_source']}: only D-source M-axis bias "
                           "is in the domain")
-        bias = bias_axis
+        bias = bias_axis(identity)
     if act is not UNKNOWN:
         act = str(act).strip().lower()
         if act in GRADIENT_ACTIVATIONS:
@@ -129,9 +124,6 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
         if act not in ACTIVATIONS:
             raise Refused("unsupported-activation",
                           f"activation {act!r} is not one of {sorted(ACTIVATIONS)} (never computed as another)")
-    if bias not in ("none", "M", UNKNOWN):
-        raise Refused("bias-axis", f"bias axis {bias!r}: only M-axis bias is in the domain (accepted values: "
-                      "M; N or both axes are refused)")
     bias_type = UNKNOWN
     if bias == "M" or (bias is UNKNOWN and bias_vector is True):
         logged = identity.typed("bias_type")
@@ -151,93 +143,15 @@ def identity_facts(identity: CallIdentity, bias_axis: Any = UNKNOWN) -> Dict[str
         "act_args": args if act == "clamp" else [],
         "act_args_known": UNKNOWN not in args,
         "sav": UNKNOWN if sav is UNKNOWN else int(bool(sav)),
-        "extra_outputs": "none", "api_path": "gemm",
     })
     return call
 
 
-def trace_route(identity: CallIdentity) -> Dict[str, Any]:
-    """Route facts of one call derived from its mask-128 record and the stock recipe, used when
-    --route-facts is not given. A fact the record does not show stays unproven."""
-    function = identity.typed("function")
-    ordinary = function is not UNKNOWN and str(function) == "matmul"
-    source, gradient = identity.typed("bias_source"), identity.typed("gradient")
-    axis = "M" if source is not UNKNOWN and str(source).lower() == "d" and gradient is False else None
-    evidence = {fact: [TRACE_EVIDENCE[fact]] for fact, known in
-                (("call_route", ordinary), ("bias_axis", axis), ("output_amax", True)) if known}
-    return {"call_route": ORDINARY_ROUTE if ordinary else None, "runtime_route": TRACE_ROUTE,
-            "bias_axis": axis, "output_amax": False, "evidence": evidence,
-            "reason": None if ordinary else "the trace record's function is not logged" if function is UNKNOWN
-            else f"the trace record's function {identity['function']} is not matmul"}
-
-
-def documented_route(entry: Optional[Mapping[str, Any]], identity: CallIdentity) -> Optional[Dict[str, Any]]:
-    """The route-facts entry of one call, made no wider than its trace: an accepted value of a fact
-    the trace leaves unproven (API route, bias axis) is withheld even if the entry proves it, while
-    a documented value that refuses the call is kept; a document's runtime route must be proven (it
-    never takes the trace-only value). None stays None."""
-    if entry is None:
-        return None
-    derived = trace_route(identity)
-    route = dict(entry, evidence=dict(entry.get("evidence") or {}))
-    if route.get("runtime_route") == TRACE_ROUTE:
-        route["runtime_route"] = None
-    for fact, accepted in (("call_route", (ORDINARY_ROUTE,)), ("bias_axis", ("M", "none"))):
-        if derived[fact] is None and proven(route, fact) and route.get(fact) in accepted:
-            route[fact] = None
-            route["evidence"][fact] = []
-            if fact == "call_route":
-                route["reason"] = derived["reason"]
-    return route
-
-
-def route_facts(route: Optional[Mapping[str, Any]]) -> Any:
-    """Check the route facts of one call; returns the proven bias axis (or UNKNOWN).
-
-    Without --route-facts a call has the trace-derived ones (``trace_route``). With it, a
-    configuration without a document, or whose document has no entry with evidence for the
-    call, refuses it; a value outside the documented strings is refused
-    with the accepted values, never read as a default."""
-    if not proven(route, "call_route") or route.get("call_route") is None:
-        why = (route or {}).get("reason") or "no route-facts entry with evidence for this call"
-        raise Refused("missing-generation-fact", f"missing generation fact: route ({why})")
-    value = str(route["call_route"])
-    if value != ORDINARY_ROUTE:
-        low = value.lower()
-        accepted = f"; accepted call_route: {ORDINARY_ROUTE!r}"
-        if "grouped" in low:
-            raise Refused("grouped", f"grouped GEMM route ({value}) is outside the domain{accepted}")
-        if "device" in low:
-            raise Refused("device-args", f"device args route ({value}) is outside the domain{accepted}")
-        if "rocroller" in low:
-            raise Refused("rocroller", f"non-TensileLite route (RocRoller): {value}{accepted}")
-        raise Refused("route", f"non-ordinary route ({value}); only the ordinary matmul API is specialized"
-                      f"{accepted}")
-    # Without route facts (TRACE_ROUTE) the logged solution is the recipe.
-    if route.get("runtime_route") != TRACE_ROUTE and (
-            not proven(route, "runtime_route") or route.get("runtime_route") != HEURISTIC_ROUTE):
-        raise Refused("runtime-route-unproven", f"runtime route {route.get('runtime_route')!r} is not proven "
-                      f"{HEURISTIC_ROUTE!r} (no TunableOp, tuning override or pinned solution index, shown "
-                      "by the run metadata of both traces; see geko route-facts)")
-    amax = route.get("output_amax")
-    if amax is not None and not isinstance(amax, bool):
-        raise Refused("route-fact-value", f"output_amax {amax!r} is not an accepted value (accepted: false = "
-                      "no amax output; true = amax output, which is refused)")
-    if not proven(route, "output_amax") or amax is not False:
-        raise Refused("extra-output", f"amax output {amax!r} (unproven or true) is outside the domain; "
-                      "only output_amax false with evidence is specialized")
-    return route["bias_axis"] if proven(route, "bias_axis") and route.get("bias_axis") is not None else UNKNOWN
-
-
-def call_facts(identity: CallIdentity, route: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Generation facts and domain of one call, or Refused with the reason."""
-    for field in GENERATION_FIELDS:
-        if identity.typed(field) is UNKNOWN:
-            raise _missing(field)
-    return identity_facts(identity, route_facts(route))
-
-
-def _check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], batched: bool, keep_beta: bool) -> None:
+def check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], batched: bool = True,
+                keep_beta: bool = False) -> None:
+    """Refuse a call (its ``call_facts``) the fixed stock recipe cannot compute: types, transposes,
+    epilogue support, out-of-domain recipes (amax output included: the recipe's AmaxDCheck
+    predicate matches only calls with its OutputAmaxD); with ``keep_beta`` a UseBeta: false recipe."""
     def mismatch(what):
         raise Refused("stock-mismatch", f"the stock recipe cannot compute this call: {what}")
 
@@ -288,15 +202,6 @@ def _check_stock(call: Dict[str, Any], stock_pt: Dict[str, Any], batched: bool, 
     if keep_beta and not stock_pt.get("UseBeta", True):
         raise Refused("keep-beta", "--keep-beta needs a beta-on recipe; the stock ProblemType "
                       "has UseBeta: false")
-
-
-def check_stock(call: CallIdentity | Dict[str, Any], stock_pt: Dict[str, Any], batched: bool = True,
-                keep_beta: bool = False) -> None:
-    """Refuse a call the fixed stock recipe cannot compute: types, transposes,
-    epilogue support, out-of-domain recipes; with ``keep_beta`` a UseBeta: false recipe."""
-    if isinstance(call, CallIdentity):
-        call = identity_facts(call)
-    _check_stock(call, stock_pt, batched, keep_beta)
 
 
 def _pointer_reason(call: Dict[str, Any]) -> str:
@@ -354,7 +259,8 @@ def narrowing(call: Dict[str, Any], stock_pt: Dict[str, Any], keep_beta: bool,
             if call["bias_on"] is UNKNOWN:
                 withhold("UseBias", "bias_vector not logged; bias stays general")
             else:
-                withhold("BiasDataTypeList", "bias axis not proven (trace or route facts); bias stays general")
+                withhold("BiasDataTypeList", "bias axis not logged (needs bias_source d and gradient false); "
+                         "bias stays general")
     elif bias == "none":
         if stock_pt.get("UseBias", 0) != 0:
             if "UseBias" in excluded:

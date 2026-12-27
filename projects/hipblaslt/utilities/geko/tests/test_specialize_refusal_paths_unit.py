@@ -16,7 +16,7 @@ from geko.specialize import facts, recipe
 from geko.specialize.calls import load_calls
 from tests.specialize_test_support import (
     DATA, RECIPES, command, configured, effective_solution, generated, identity,
-    invoke, recipe_key, refusal, route_document, row, specialize, write_rows,
+    invoke, recipe_key, refusal, row, specialize, write_rows,
 )
 
 
@@ -46,7 +46,7 @@ def test_stock_validator_refuses_each_incompatible_recipe(
         call_changes, stock_changes, batched, code, reason, tmp_path):
     record = row(**call_changes)
     call_identity = next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [record]))))
-    call = facts.call_facts(call_identity, route_document([record])["calls"][0])
+    call = facts.call_facts(call_identity)
     compatible = stock_logic()["ProblemType"]
     facts.check_stock(call, compatible)
     incompatible = {**compatible, **stock_changes}
@@ -72,7 +72,7 @@ def test_identity_fact_validator_refuses_invalid_generation_facts(
         del record[removed]
     call_identity = next(iter(load_calls(write_rows(tmp_path / "hipblaslt_101.log", [record]))))
     with pytest.raises(recipe.Refused) as caught:
-        facts.identity_facts(call_identity, bias_axis="M")
+        facts.call_facts(call_identity)
     assert caught.value.code == code
     assert reason in caught.value.reason
 
@@ -116,7 +116,7 @@ def test_activation_none_exclusion_is_scoped_and_records_why_it_stays_general(tm
 def test_writer_refuses_call_rejected_by_real_derived_stock(constraint, tmp_path, monkeypatch):
     accepted = row("duplicate", call_count=3)
     rejected = row(N=619, K=119, ldb=119, call_count=7)
-    logs, routes = configured(tmp_path, [accepted, rejected])
+    logs = configured(tmp_path, [accepted, rejected])
     source = tmp_path / "baseline/source-logic" / RECIPES["dp"]["logic_file"]
     logic = yaml.safe_load(source.read_text())
     logic["Solutions"][0].update(constraint)
@@ -124,7 +124,7 @@ def test_writer_refuses_call_rejected_by_real_derived_stock(constraint, tmp_path
     restricted = recipe.deriver("gfx950").derive(logic, tmp_path, "restricted-stock.yaml")
     rejected["solution_Name"], rejected["kernel_name"] = recipe.names(restricted)
     write_rows(logs / "hipblaslt_101.log", [accepted, rejected])
-    result = generated(tmp_path, logs, routes, monkeypatch)
+    result = generated(tmp_path, logs, monkeypatch)
     entry = refusal(result, 7, next(iter(constraint)))
     assert entry["code"] == "stock-rejects-call" and entry["identity"] == identity(rejected)
     assert len(result["logic"]) == 1
@@ -242,9 +242,9 @@ def test_recipe_architecture_mismatch_refuses_only_its_call(tmp_path, monkeypatc
     ("devices", "--devices"),
 ])
 def test_specialize_cli_argument_errors_explain_the_refusal(defect, reason, tmp_path, monkeypatch, capsys):
-    logs, routes = configured(tmp_path, [row()])
+    logs = configured(tmp_path, [row()])
     output = tmp_path / "out"
-    arguments = command(tmp_path, logs, routes, output)
+    arguments = command(tmp_path, logs, output)
     if defect == "architecture":
         arguments[arguments.index("--arch") + 1] = "gfx1250"
     elif defect == "devices":

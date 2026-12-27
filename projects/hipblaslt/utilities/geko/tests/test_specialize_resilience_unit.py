@@ -1,22 +1,17 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""geko --specialize resilience: call aggregation, complete inputs, isolated derivation errors.
+"""geko --specialize resilience: call aggregation and isolated derivation errors.
 
 Injected failures sit at the external TensileLite parser boundary; successful
 calls still use real recipe confirmation, derivation, naming and output writes.
 """
-import json
 from pathlib import Path
 
 import pytest
 import yaml
 
 from geko.specialize import calls
-from tests.specialize_test_support import (
-    DATA, RECIPES, build_fixture, input_fixture, invoke,
-    outputs, row, specialize, write_rows,
-)
-from tests.test_specialize_recipe_unit import command
+from tests.specialize_test_support import DATA, RECIPES, row, specialize, write_rows
 
 
 # Pass: all printed NaN signs canonicalize for activation identity only, while
@@ -32,55 +27,6 @@ def test_nonfinite_activation_arguments_aggregate_without_merging_infinity_signs
     assert sorted(entry.call_count for entry in table.values()) == [10, 18, 30]
     assert all(sum(entry.observations.values()) == entry.call_count for entry in table.values())
     assert all(sum(entry.sources.values()) == entry.call_count for entry in table.values())
-
-
-# Pass: validate metadata before specializing any named input path, including a
-# single log whose run.json is beside it. Break: bind only library_fp and ignore
-# status/mode, so a SIGTERM dump or startup log appears to be a complete corpus.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-@pytest.mark.parametrize("form", ["file", "configuration", "parent"])
-@pytest.mark.parametrize("metadata", [
-    {"status": "running"}, {"status": "failed"}, {"status": None},
-    {"mode": "startup"}, {"mode": "analysis-api"}, {"mode": "performance"},
-    {"mode": "greedy"}, {"mode": None},
-], ids=["running", "failed", "missing-status", "startup", "mask16-mode", "graphs", "greedy", "missing-mode"])
-def test_run_json_inputs_require_complete_analysis_metadata(form, metadata, tmp_path, monkeypatch):
-    build_fixture(tmp_path / "baseline")
-    logs, facts = input_fixture(tmp_path, [row(call_count=7)])
-    run = logs / "run.json"
-    doc = json.loads(run.read_text())
-    for key, value in metadata.items():
-        if value is None:
-            doc.pop(key)
-        else:
-            doc[key] = value
-    run.write_text(json.dumps(doc))
-    workload = {"file": logs / "hipblaslt_101.log", "configuration": logs, "parent": logs.parent}[form]
-    out = tmp_path / "out"
-    result = outputs(out, invoke(command(tmp_path, workload, facts.parent, out), monkeypatch))
-    assert result["code"] == 1, "non-complete or non-analysis trace runs must be refused"
-    assert result["logic"] == {}
-    assert result["refusals"], "invalid run metadata must produce a recorded refusal"
-    reason = json.dumps(result["refusals"]).lower()
-    assert "run.json" in reason
-    assert next(iter(metadata)) in reason
-
-
-# Pass: one bad configuration cannot be hidden by another complete one.
-# Break: check only the first run.json, or mix the bad run's weight into the good.
-@pytest.mark.usefixtures("tensilelite_sys_path")
-def test_every_configuration_is_checked_before_writing_bespoke_logic(tmp_path, monkeypatch):
-    build_fixture(tmp_path / "baseline")
-    good, _ = input_fixture(tmp_path, [row(call_count=3)], cfg="a-complete")
-    bad, _ = input_fixture(tmp_path, [row(N=619, call_count=7)], cfg="z-incomplete")
-    doc = json.loads((bad / "run.json").read_text())
-    doc["status"] = "running"
-    (bad / "run.json").write_text(json.dumps(doc))
-    out = tmp_path / "out"
-    result = outputs(out, invoke(command(tmp_path, good.parent, tmp_path / "route_facts", out), monkeypatch))
-    assert result["code"] == 1
-    assert result["refusals"]
-    assert all(call["run_configuration"] != "z-incomplete" for call in result["manifest"].get("calls", []))
 
 
 # Pass: convert any target RuntimeError into a per-call refusal with its original

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import os
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -58,23 +57,6 @@ class Refused(Exception):
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def library_fp(library: Path) -> str:
-    """Content-tree hash of a library directory (the ``library_fp`` a model-run harness records):
-    sorted walk; per regular file ``rel\\0size\\0sha256\\0``, per symlink ``rel\\0L\\0target\\0``."""
-    digest = hashlib.sha256()
-    library = Path(library)
-    for directory, dirs, names in os.walk(library):
-        dirs.sort()
-        for name in sorted(names):
-            path = Path(directory, name)
-            rel = str(path.relative_to(library))
-            if path.is_symlink():
-                digest.update(f"{rel}\0L\0{os.readlink(path)}\0".encode())
-            else:
-                digest.update(f"{rel}\0{path.stat().st_size}\0{sha256_bytes(path.read_bytes())}\0".encode())
-    return digest.hexdigest()
 
 
 def single_solution_logic(stock: Dict[str, Any], solution: Dict[str, Any], sizes) -> Dict[str, Any]:
@@ -192,7 +174,6 @@ class BaselineBuild:
         self.matchtable_path, self.library = self._layout()
         self.table = self._load_table()
         self.logic_root = self._logic_root(logic_root)
-        self.fingerprint = library_fp(self.library)
         self._stock: Dict[Path, Tuple[Dict[str, Any], str]] = {}
         self._resolved: Dict[Tuple[int, str, str], Recipe] = {}
         self._derived: Dict[Tuple[Path, int], Any] = {}

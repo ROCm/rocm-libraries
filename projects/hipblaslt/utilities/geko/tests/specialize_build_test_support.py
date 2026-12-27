@@ -47,12 +47,11 @@ def subset_fixture(root):
     table = {index: entry for index, entry in table.items() if Path(entry[0]).is_file()}
     table_path.write_text(yaml.safe_dump(table))
     records = [row(activation_type="none", call_count=2), row(activation_type="relu", call_count=3)]
-    logs, facts = input_fixture(root, records)
-    return baseline, logs.parent, facts.parent, records
+    return baseline, input_fixture(root, records).parent, records
 
 
 def build_case(root, monkeypatch, *, stock_only=False):
-    baseline, logs, facts, records = subset_fixture(root)
+    baseline, logs, records = subset_fixture(root)
     before = files(baseline / "source-logic")
     destination = root / "built"
     work = root / "work"
@@ -64,7 +63,7 @@ def build_case(root, monkeypatch, *, stock_only=False):
     if stock_only:
         extra.append("--stock-only")
     start = time.perf_counter()
-    code = invoke(command(root, logs, facts, work, extra=extra), monkeypatch)
+    code = invoke(command(root, logs, work, extra=extra), monkeypatch)
     elapsed = time.perf_counter() - start
     result = outputs(work, code)
     result.update(baseline=baseline, before=before, destination=destination,
@@ -72,20 +71,20 @@ def build_case(root, monkeypatch, *, stock_only=False):
     return result
 
 
-def build(root, logs, facts, work, destination, monkeypatch, *, stock_only=False, jobs=1):
+def build(root, logs, work, destination, monkeypatch, *, stock_only=False, jobs=1):
     extra = ["--keep-beta", "--jobs", str(jobs), "--build-library", str(destination)]
     if stock_only:
         extra.append("--stock-only")
     try:
-        code = invoke(command(root, logs, facts, work, extra=extra), monkeypatch)
+        code = invoke(command(root, logs, work, extra=extra), monkeypatch)
     except OSError as error:
         # Report the public success/clean-refusal contract, not a raw exception.
         return {"code": None, "exception": str(error), "work": work}
     return {**outputs(work, code), "exception": None}
 
 
-def seed_work(root, logs, facts, work, monkeypatch):
-    code = invoke(command(root, logs, facts, work, extra=["--keep-beta"]), monkeypatch)
+def seed_work(root, logs, work, monkeypatch):
+    code = invoke(command(root, logs, work, extra=["--keep-beta"]), monkeypatch)
     result = outputs(work, code)
     assert code == 0 and len(result["manifest"]["calls"]) == 2
     assert len({call["kernel_name"] for call in result["manifest"]["calls"]}) == 2

@@ -25,7 +25,6 @@ alone.
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,20 +40,6 @@ from geko.constants import (
 
 LOG_GLOB = "hipblaslt_*.log"
 _INT_TAG = "tag:yaml.org,2002:int"
-
-
-def configuration_name(directory: Path) -> str:
-    """Run configuration of a trace directory: the ``run_configuration`` its ``run.json``
-    records, else the directory name. The one rule of ``geko route-facts`` and ``--specialize``
-    (a model-run ``.../<run>/out`` directory is named by its run.json, not ``out``). An
-    unreadable run.json is refused where it is read, not here."""
-    run = Path(directory) / "run.json"
-    try:
-        meta = json.loads(run.read_text()) if run.is_file() else {}
-    except (OSError, ValueError):
-        meta = {}
-    name = meta.get("run_configuration") if isinstance(meta, dict) else None
-    return name if isinstance(name, str) and name else Path(directory).name
 
 
 class _Unknown:

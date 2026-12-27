@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from geko.specialize.calls import UNKNOWN, load_calls
-from tests.specialize_test_support import invoke, outputs, route_document, tree_hash
+from tests.specialize_test_support import invoke, outputs
 
 DATA = Path(__file__).parent / "test_data/specialize_calls/real_corpus"
 EXPECTED = json.loads((DATA / "expected.json").read_text())
@@ -69,23 +69,15 @@ def corpus_generation(tmp_path, monkeypatch):
                ((19356, 80), (19360, 84), (19375, 99), (19380, 104))}
     (baseline / "device-library").mkdir()
     (baseline / "device-library/MatchTable.yaml").write_text(yaml.safe_dump(mapping))
-    traces, facts = tmp_path / "traces", tmp_path / "route_facts"
-    facts.mkdir()
+    traces = tmp_path / "traces"
     for name in sorted(EXPECTED):
-        configuration = name[:-5]
-        logdir = traces / configuration
+        logdir = traces / name[:-5]
         logdir.mkdir(parents=True)
         shutil.copyfile(DATA / name, logdir / "hipblaslt_101.log")
-        records = yaml.load((DATA / name).read_text(), Loader=yaml.BaseLoader)
-        (facts / (configuration + ".json")).write_text(json.dumps(route_document(records, configuration)))
-        (logdir / "run.json").write_text(json.dumps({"status": "complete", "mode": "analysis",
-            "model": {"slug": configuration.split("-aiter-")[0]}, "run_configuration": configuration,
-            "library": str(library), "library_fp": tree_hash(library), "env_values": {},
-            "process_inventory": [{"pid": 101, "role": "engine"}]}))
     out = tmp_path / "out"
-    code = invoke(["--specialize", "--workload-log", str(traces), "--route-facts", str(facts),
-                   "--hipblaslt", str(baseline), "--arch", "gfx950", "--workdir", str(out),
-                   "--logic-root", str(baseline / "source-logic"), "--keep-beta"], monkeypatch)
+    code = invoke(["--specialize", "--workload-log", str(traces), "--hipblaslt", str(baseline), "--arch", "gfx950",
+                   "--workdir", str(out), "--logic-root", str(baseline / "source-logic"), "--keep-beta"],
+                  monkeypatch)
     result = outputs(out, code)
     assert code == 0 and result["refusals"] == [], result["refusals"]
     manifest = result["manifest"]
