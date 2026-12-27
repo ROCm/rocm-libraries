@@ -14,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -26,11 +27,13 @@
 #include <nlohmann/json.hpp>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -45,17 +48,17 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 962 dq (369,
- *   368, 225) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
- *   of their own: the twin and the dSink reduce kernel as two launches). The 301
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 954 dq (369,
+ *   368, 217) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
  *   dq row is a multi-launch pack: its `sources` hold the dQ kernel, the dBias reduce kernel
  *   on a dB-storing row (an entry naming the row's own object and the reduce symbol) and the
  *   tail-zero kernel, one of three tail-zero objects shared by dtype.
- * - gfx11-generic (every gfx11 member's shard): 33 prep, 222 dkdv (78, 78, 66) and 230 dq (82,
- *   82, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
- *   and f32-bias rows). The 74 dq rows that serve a dB-storing bias carry `sources` of the dQ
+ * - gfx11-generic (every gfx11 member's shard): 33 prep, 234 dkdv (84, 84, 66) and 242 dq (88,
+ *   88, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
+ *   and f32-bias rows). The 78 dq rows that serve a dB-storing bias carry `sources` of the dQ
  *   kernel, the dBias reduce kernel and the tail-zero kernel as code objects, the reduce one of
  *   three companions shared by dtype; the other dq rows (including the f32-bias rows built
  *   without the dBias store) carry the dQ and tail-zero kernels, the latter one of three
@@ -75,15 +78,21 @@
  *   symbol of their own code object, the 16-bit f32-bias rows the fp32 reduce companion built
  *   from the gfx11 kernel.
  * - gfx942: the gfx90a inventory, every dkdv row launched head-fastest.
+ * - gfx1250: 40 prep, 330 dkdv and 312 dq rows. The base ladder runs through 256 and
+ *   resumes above 384 through 512. The attention slots also carry guarded schedules,
+ *   independent-V-head rows, and FP32-bias rows for 16-bit queries. dK/dV has ordinary,
+ *   independent-V, and producer/merge dispatch; dQ has ordinary, independent-V and dBias
+ *   reduce dispatch. There are no sink twins or packed GQA rows.
  *
  * Two cases hold the gfx11, gfx12, gfx90a and gfx942 shards to their verdict tables
  * (flydsl/tests/data/sdpa_bwd_<arch>_verdicts.csv): every row's graph is run through graph_match
  * and every slot's kernel_match over the installed rows, and the served rows' slot catalogs are
- * checked for unique enrolled knob tuples. A gfx950 entry does not read a table.
+ * checked for unique enrolled knob tuples. The gfx950 and gfx1250 entries do not read a verdict
+ * table; gfx1250 has its own matcher probes below.
  *
- * Every case opens by reading loadedSet(), none skips and none touches a device, so an empty
- * shard fails here instead of passing silently. The seam suite, over rows written in the test,
- * is TestFlydslSdpaBwdSplitEngine.cpp.
+ * The inventory is read through loadedSet(), so an empty shard fails instead of passing
+ * silently. None of the cases touches a device. The seam suite, over rows written in the
+ * test, is TestFlydslSdpaBwdSplitEngine.cpp.
  *
  * Registered with hkp_register_census_tests() in src/tests/CMakeLists.txt, over the
  * architectures the slot ops ship for.
@@ -103,12 +112,17 @@ constexpr const char* SHARED_WORKSPACE_TOKEN = "ws.bytes";
 constexpr const char* DQ_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch";
 constexpr const char* DQ_REDUCE_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch";
 constexpr const char* DQ_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch";
+constexpr const char* DQ_SPLIT_KV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch";
 constexpr const char* DKDV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch";
 constexpr const char* DKDV_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch";
+constexpr const char* DKDV_C2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch";
+constexpr const char* DKDV_SPLIT_Q_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch";
 constexpr const char* DQ_LAUNCH = "dq";
 constexpr const char* DKDV_LAUNCH = "dkdv";
 constexpr const char* DVONLY_LAUNCH = "dvonly";
 constexpr const char* REDUCE_LAUNCH = "dbias_reduce";
+constexpr const char* SPLIT_REDUCE_LAUNCH = "split_reduce";
 constexpr const char* TAILZERO_LAUNCH = "tailzero";
 constexpr const char* PREP_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch";
 constexpr const char* PREP_SINK_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch";
@@ -183,14 +197,14 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 962, 369, 368, 225}}},
+    {{{"prep", 108, 36, 36, 36}, {"dkdv", 1335, 561, 498, 276}, {"dq", 954, 369, 368, 217}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
-    32,
+    54,
     {-1, 1},
     {-1, 1},
-    301,
+    297,
     "fmha_bwd_dbias_reduce_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
@@ -203,14 +217,14 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 33, 11, 11, 11}, {"dkdv", 222, 78, 78, 66}, {"dq", 230, 82, 82, 66}}},
+    {{{"prep", 66, 22, 22, 22}, {"dkdv", 258, 96, 96, 66}, {"dq", 244, 89, 89, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
-    0,
+    33,
+    {0, 1},
     {0},
-    {0},
-    74,
+    78,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -226,12 +240,12 @@ const SplitContent GFX11_CONTENT{
 // dV-only rows (8 per 16-bit dtype, the `dvonly` launch of a dK-only row) not counted as for gfx11. The reduce and
 // tail-zero companions are the RDNA kernels' (the gfx11-named symbols), as the gfx12 tables share the gfx11 builder.
 const SplitContent GFX12_CONTENT{
-    {{{"prep", 42, 15, 15, 12}, {"dkdv", 312, 120, 120, 72}, {"dq", 296, 112, 112, 72}}},
+    {{{"prep", 84, 30, 30, 24}, {"dkdv", 340, 134, 134, 72}, {"dq", 298, 113, 113, 72}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
-    0,
-    {0},
+    42,
+    {0, 1},
     {0},
     96,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -249,14 +263,14 @@ const SplitContent GFX12_CONTENT{
 // dkdv's dV-only rows (16, the `dvonly` launch of a dK-only row) not counted since they carry no descriptor row of
 // their own. The tail-zero companions of the 16-bit rows are the gfx11 kernel's, those of the fp32 rows the gfx950 one.
 const SplitContent GFX90A_CONTENT{
-    {{{"prep", 33, 12, 12, 9}, {"dkdv", 222, 84, 84, 54}, {"dq", 230, 88, 88, 54}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 241, 91, 90, 60}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
-    0,
+    33,
+    {-1, 0, 1},
     {-1, 0},
-    {-1, 0},
-    74,
+    76,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -271,12 +285,12 @@ const SplitContent GFX90A_CONTENT{
 // Row counts of the installed gfx942 content, counted as for gfx90a: the gfx90a inventory with every dkdv row
 // launched head-fastest.
 const SplitContent GFX942_CONTENT{
-    {{{"prep", 33, 12, 12, 9}, {"dkdv", 222, 84, 84, 54}, {"dq", 230, 88, 88, 54}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 236, 91, 91, 54}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
-    0,
-    {-1, 0},
+    33,
+    {-1, 0, 1},
     {-1, 0},
     74,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -289,6 +303,26 @@ const SplitContent GFX942_CONTENT{
     3,
     "fmha_bwd_tailzero_gfx11_kernel_0",
     "fmha_bwd_tailzero_gfx950_kernel_0"};
+
+const SplitContent GFX1250_CONTENT{
+    {{{"prep", 40, 14, 14, 12}, {"dkdv", 330, 131, 111, 88}, {"dq", 312, 118, 107, 87}}},
+    {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 512}, true, true},
+    {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
+    {"bk"},
+    0,
+    {0},
+    {0},
+    88,
+    "fmha_bwd_dbias_reduce_gfx11_kernel_0",
+    "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
+    "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
+    3,
+    {"kvblocks_by_kheads_by_seqs"},
+    nullptr,
+    nullptr,
+    3,
+    "fmha_bwd_tailzero_gfx11_kernel_0",
+    "fmha_bwd_tailzero_gfx11_kernel_0"};
 
 /// The inventory for the architecture the census entry names; the architecture is never read
 /// from the descriptors being counted. nullptr for an architecture the engine has no
@@ -306,6 +340,10 @@ const SplitContent* contentOf(const std::string& arch)
     if(arch == "gfx942")
     {
         return &GFX942_CONTENT;
+    }
+    if(arch == "gfx1250")
+    {
+        return &GFX1250_CONTENT;
     }
     // Every gfx11 member is served by the one gfx11-generic content.
     if(arch.rfind("gfx11", 0) == 0)
@@ -384,6 +422,20 @@ bool isU2Row(const KernelDescriptor& kernel)
     return role != nullptr && *role != "none";
 }
 
+template <typename Kernel>
+bool isSplitQRow(const Kernel& kernel)
+{
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, "split_q");
+    return value != nullptr && *value == 1;
+}
+
+template <typename Kernel>
+bool isSplitKvRow(const Kernel& kernel)
+{
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, "split_kv");
+    return value != nullptr && *value == 1;
+}
+
 size_t kernelCount(const SlotDescriptorSet& slot)
 {
     size_t kernels = 0;
@@ -392,6 +444,18 @@ size_t kernelCount(const SlotDescriptorSet& slot)
         kernels += pack.kernels.size();
     }
     return kernels;
+}
+
+int64_t guardedSchedule(const KernelDescriptor& kernel)
+{
+    constexpr auto FIELD = "bwd_policy";
+    if(kernel.metadata.count(FIELD) == 0)
+    {
+        return 0; // The KMD default is not materialized on the incumbent rows.
+    }
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, FIELD);
+    EXPECT_NE(value, nullptr) << kernel.name;
+    return value == nullptr ? 0 : *value;
 }
 
 TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAKernelMatcherPerSlot)
@@ -436,6 +500,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
         {
             expectedDispatches.insert(DKDV_U2_DISPATCH);
         }
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isSplitQRow<KernelDescriptor>))
+        {
+            expectedDispatches.insert(DKDV_SPLIT_Q_DISPATCH);
+        }
     }
     for(const auto& pack : slotOf(set, "dq").packs)
     {
@@ -443,6 +511,14 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
         {
             expectedDispatches.insert(DQ_U2_DISPATCH);
         }
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isSplitKvRow<KernelDescriptor>))
+        {
+            expectedDispatches.insert(DQ_SPLIT_KV_DISPATCH);
+        }
+    }
+    if(arch() == "gfx1250")
+    {
+        expectedDispatches.insert("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
     }
     std::set<std::string> dispatches;
     for(const auto& dispatch : set.dispatches)
@@ -456,6 +532,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto dispatchSymbols = dispatchSymbolsOf(set);
+    const bool concrete = arch() == "gfx1250";
 
     const std::set<std::string> dtypes{"f16", "bf16", "fp32"};
 
@@ -501,9 +578,29 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         const std::string slotName = expected.slot;
         const auto& slot = slotOf(set, expected.slot);
         std::map<std::string, size_t> perDtype;
+        std::set<std::tuple<std::string,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            int64_t,
+                            std::string,
+                            int64_t>>
+            concreteCells;
+        size_t guardedRows = 0;
+        if(concrete)
+        {
+            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : 3U);
+        }
         size_t kernels = 0;
         for(const auto& pack : slot.packs)
         {
+            if(concrete)
+            {
+                EXPECT_EQ(pack.arch, (std::vector<std::string>{"gfx1250"}));
+            }
             // A pack is wholly single-launch or wholly multi-launch: its dispatch handler
             // reads one or the other.
             const bool multiLaunch = !pack.kernels.empty() && !pack.kernels.front().sources.empty();
@@ -546,6 +643,133 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                 }
                 const bool hasBias = integer("has_bias") == 1;
                 EXPECT_FALSE(hasBias && integer("causal") == 1) << kernel.name;
+                const auto role = slotName == "prep" ? std::string("none") : text("u2_role");
+                const bool c2 = packDispatch == DKDV_C2_DISPATCH;
+                if(concrete)
+                {
+                    SCOPED_TRACE(kernel.name);
+                    EXPECT_EQ(kernel.arch, (std::vector<std::string>{"gfx1250"}));
+                    const auto guarded = guardedSchedule(kernel);
+                    EXPECT_GE(guarded, 0);
+                    if(guarded == 0)
+                    {
+                        EXPECT_EQ(integer("head_dim_v"), headDim);
+                        EXPECT_EQ(integer("padded"), 1);
+                    }
+                    else
+                    {
+                        ++guardedRows;
+                        const bool biasPolicy = guarded == 63 || guarded == 64 || guarded == 65
+                                                || guarded == 1121 || guarded == 1122;
+                        EXPECT_FALSE(hasBias && !biasPolicy);
+                        EXPECT_EQ(integer("has_dropout"), 0);
+                    }
+                    EXPECT_EQ(integer("hints"), 1);
+                    if(guarded > 0 && guarded <= 7)
+                    {
+                        EXPECT_EQ(integer("head_dim_v"), guarded == 5 ? 128 : headDim);
+                        EXPECT_EQ(integer("padded"), guarded == 5 ? 1 : 0);
+                        EXPECT_EQ(dtype, "bf16");
+                        EXPECT_EQ(headDim, guarded == 5 ? 192 : 128);
+                        if(guarded != 5)
+                        {
+                            EXPECT_EQ(integer("causal"), 1);
+                        }
+                        if(guarded == 4 || guarded == 5)
+                        {
+                            EXPECT_EQ(slotName, guarded == 4 ? "dq" : "dkdv");
+                            EXPECT_EQ(integer("block_threads"), 128);
+                        }
+                        if(slotName == "dkdv")
+                        {
+                            EXPECT_EQ(integer("block_q"), 32);
+                            EXPECT_EQ(integer("block_kv"), 64);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(integer("block_m"), 64);
+                            EXPECT_EQ(integer("block_n"), 32);
+                        }
+                    }
+                    EXPECT_TRUE(concreteCells
+                                    .emplace(dtype,
+                                             headDim,
+                                             integer("head_dim_v"),
+                                             integer("causal"),
+                                             integer("has_bias"),
+                                             integer("has_dropout"),
+                                             guarded,
+                                             slotName == "prep" ? 0 : integer("bias_f32"),
+                                             role,
+                                             slotName == "dq" ? integer("store_db") : -1)
+                                    .second);
+                    if(slotName == "prep" || headDim == 512)
+                    {
+                        EXPECT_FALSE(hasBias);
+                        EXPECT_EQ(integer("has_dropout"), 0);
+                    }
+                    if(slotName == "prep")
+                    {
+                        EXPECT_EQ(integer("causal"), 0);
+                        EXPECT_TRUE(kernel.sources.empty());
+                        EXPECT_EQ(packDispatch, "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch");
+                    }
+                    else
+                    {
+                        std::string expectedFloor;
+                        if(headDim == 512)
+                        {
+                            expectedFloor = dtype == "fp32" ? "256" : "384";
+                        }
+                        else if(integer("padded") == 0)
+                        {
+                            expectedFloor = "tail";
+                        }
+                        else
+                        {
+                            expectedFloor = "g1";
+                        }
+                        EXPECT_EQ(floorLabel, expectedFloor);
+                        const auto waves = integer("num_waves");
+                        EXPECT_TRUE(waves == 1 || waves == 2 || waves == 4 || waves == 8
+                                    || waves == 16);
+                        EXPECT_EQ(integer("block_threads"), 32 * waves);
+                    }
+                    // Prep keeps its RDNA symbol; the two attention slots have concrete
+                    // gfx1250 entry points. The companion symbols are checked separately.
+                    ASSERT_TRUE(slotName != "dq" || kernel.sources.count(DQ_LAUNCH) == 1)
+                        << kernel.name;
+                    if(c2)
+                    {
+                        ASSERT_EQ(kernel.sources.count("producer"), 1U);
+                        ASSERT_EQ(kernel.sources.count("merge"), 1U);
+                        EXPECT_EQ(kernel.sources.at("producer").symbol,
+                                  dtype == "fp32" ? "fmha_bwd_dkdv_f32_gfx1250_kernel_0"
+                                                  : "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
+                        EXPECT_EQ(kernel.sources.at("merge").symbol, "fmha_bwd_c2_merge_gfx1250");
+                    }
+                    else if(role == "dk")
+                    {
+                        ASSERT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U);
+                        ASSERT_EQ(kernel.sources.count(DVONLY_LAUNCH), 1U);
+                        EXPECT_EQ(kernel.sources.at(DKDV_LAUNCH).symbol, "bwd_dkdv_u2_kernel_0");
+                        EXPECT_EQ(kernel.sources.at(DVONLY_LAUNCH).symbol, "bwd_dkdv_u2_kernel_0");
+                    }
+                    else if(role == "dq")
+                    {
+                        EXPECT_EQ(kernel.sources.at(DQ_LAUNCH).symbol,
+                                  "fmha_bwd_dq_u2_gfx11_kernel_0");
+                    }
+                    else
+                    {
+                        const auto& primary
+                            = slotName == "dq" ? kernel.sources.at(DQ_LAUNCH) : kernel.source;
+                        const auto symbol = "fmha_bwd_" + slotName + (dtype == "fp32" ? "_f32" : "")
+                                            + (slotName == "prep" ? "_gfx11" : "_gfx1250")
+                                            + "_kernel_0";
+                        EXPECT_EQ(primary.symbol, symbol);
+                    }
+                }
 
                 // C1: the f32-bias flag and the V-head role of dkdv and dq rows. An f32 bias
                 // rides a 16-bit query; a row of V heads of its own has no bias and is not
@@ -555,21 +779,46 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     const auto biasF32 = integer("bias_f32");
                     EXPECT_TRUE(biasF32 == 0 || biasF32 == 1) << kernel.name;
                     EXPECT_FALSE(biasF32 == 1 && (!hasBias || dtype == "fp32")) << kernel.name;
-                    const auto role = text("u2_role");
                     EXPECT_TRUE(role == "none" || role == (slotName == "dkdv" ? "dk" : "dq"))
                         << kernel.name << " u2_role " << role;
                     EXPECT_FALSE(role != "none" && (hasBias || dtype == "fp32")) << kernel.name;
+                    if(concrete && (biasF32 == 1 || role != "none"))
+                    {
+                        EXPECT_TRUE(headDim == 64 || headDim == 128) << kernel.name;
+                        EXPECT_EQ(guardedSchedule(kernel), 0) << kernel.name;
+                    }
                     if(slotName == "dkdv")
                     {
-                        EXPECT_EQ(packDispatch, role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH)
-                            << kernel.name;
-                        // dK-only and dV-only launches exactly on a V-head row.
-                        EXPECT_EQ(!kernel.sources.empty(), role == "dk") << kernel.name;
+                        const bool splitQ = isSplitQRow(kernel);
+                        if(c2)
+                        {
+                            EXPECT_TRUE(concrete);
+                            EXPECT_EQ(role, "none");
+                            EXPECT_GT(guardedSchedule(kernel), 0);
+                            EXPECT_EQ(kernel.sources.size(), 2U);
+                            EXPECT_FALSE(splitQ);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(packDispatch,
+                                      splitQ ? DKDV_SPLIT_Q_DISPATCH
+                                             : (role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH))
+                                << kernel.name;
+                            // dK-only + dV-only on a V-head row; dkdv + split_reduce on a split_q row.
+                            EXPECT_EQ(!kernel.sources.empty(), role == "dk" || splitQ)
+                                << kernel.name;
+                        }
                         if(role == "dk")
                         {
                             EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
                             EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
                             EXPECT_EQ(kernel.sources.count(DVONLY_LAUNCH), 1U) << kernel.name;
+                        }
+                        else if(splitQ)
+                        {
+                            EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(SPLIT_REDUCE_LAUNCH), 1U) << kernel.name;
                         }
                     }
                     else
@@ -577,6 +826,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         if(role == "dq")
                         {
                             EXPECT_EQ(packDispatch, DQ_U2_DISPATCH) << kernel.name;
+                        }
+                        else if(isSplitKvRow(kernel))
+                        {
+                            EXPECT_EQ(packDispatch, DQ_SPLIT_KV_DISPATCH) << kernel.name;
                         }
                         else
                         {
@@ -599,7 +852,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     EXPECT_EQ(!kernel.sources.empty(), twin) << kernel.name;
                     if(twin)
                     {
-                        EXPECT_NE(dtype, "fp32") << kernel.name << ": fp32 has no sink twin";
                         EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
                         EXPECT_EQ(kernel.sources.count(PREP_LAUNCH), 1U) << kernel.name;
                         ASSERT_EQ(kernel.sources.count(DSINK_REDUCE_LAUNCH), 1U) << kernel.name;
@@ -608,7 +860,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     EXPECT_EQ(text("grid"), "qblocks_by_heads_by_seqs") << kernel.name;
                     const auto& rungBelow = dtype == "fp32" ? rungBelowFp32 : rungBelow16Bit;
-                    if(shape.prepFloorIsRungBelow && rungBelow.count(headDim) == 1)
+                    if(concrete && headDim == 512)
+                    {
+                        EXPECT_EQ(floorLabel, dtype == "fp32" ? "256" : "384") << kernel.name;
+                    }
+                    else if(shape.prepFloorIsRungBelow && rungBelow.count(headDim) == 1)
                     {
                         EXPECT_EQ(floorLabel, rungBelow.at(headDim)) << kernel.name;
                     }
@@ -633,7 +889,16 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                                 || resolved == "direct_only" || resolved == "na")
                         << kernel.name << " bias_stage_resolved " << resolved;
                     EXPECT_EQ(resolved == "na", !hasBias) << kernel.name;
-                    if(hasBias)
+                    if(concrete)
+                    {
+                        EXPECT_EQ(resolved, hasBias ? "direct_only" : "na") << kernel.name;
+                        EXPECT_EQ(packDispatch,
+                                  role == "dq"              ? DQ_U2_DISPATCH
+                                  : hasBias && storeDb != 0 ? DQ_REDUCE_DISPATCH
+                                                            : DQ_DISPATCH)
+                            << kernel.name;
+                    }
+                    else if(hasBias)
                     {
                         // Only a 16-bit bias with no f32 flag is staged; every row that cannot
                         // be (gfx11, f32 bias, fp32 query) is direct_only.
@@ -687,7 +952,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         // launch no reduce kernel.
                         if(hasBias)
                         {
-                            EXPECT_TRUE(storeDb == 1 || (storeDb == 0 && integer("bias_f32") == 1))
+                            EXPECT_TRUE(
+                                storeDb == 1
+                                || (storeDb == 0
+                                    && (integer("bias_f32") == 1 || integer("bwd_policy") == 63)))
                                 << kernel.name << " store_db " << storeDb;
                         }
                         else
@@ -706,6 +974,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     {
                         launches.push_back(REDUCE_LAUNCH);
                     }
+                    if(isSplitKvRow(kernel))
+                    {
+                        launches.push_back(SPLIT_REDUCE_LAUNCH);
+                    }
                     ++sourcesRows;
                     EXPECT_EQ(kernel.sources.size(), launches.size()) << kernel.name;
                     EXPECT_EQ(kernel.source.kind, KernelSourceKind::EMBEDDED_SOURCE)
@@ -723,6 +995,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     {
                         const auto& reduceEntry = kernel.sources.at(REDUCE_LAUNCH);
                         EXPECT_EQ(reduceEntry.symbol, reduce) << kernel.name;
+                        if(concrete)
+                        {
+                            EXPECT_NE(reduceEntry.sha256, kernel.sources.at(DQ_LAUNCH).sha256)
+                                << kernel.name;
+                        }
                         if(shape.reduceStandalone)
                         {
                             companions.insert(reduceEntry.sha256);
@@ -759,6 +1036,19 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                 }
             }
         }
+        if(concrete)
+        {
+            size_t expectedGuarded = 52U;
+            if(slotName == "prep")
+            {
+                expectedGuarded = 0U;
+            }
+            else if(slotName == "dkdv")
+            {
+                expectedGuarded = 78U;
+            }
+            EXPECT_EQ(guardedRows, expectedGuarded);
+        }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);
         EXPECT_EQ(perDtype["bf16"], expected.bf16);
@@ -789,11 +1079,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
     EXPECT_EQ(tailzeroByDtype.size(), content().tailzeroEntries);
     if(content().prepSinkRows > 0)
     {
-        // One dSink reduce object per 16-bit dtype, named by every twin of that dtype.
-        EXPECT_EQ(dsinkReduceByDtype.size(), 2U);
+        // One dSink reduce object per dtype (bf16, f16, fp32), named by every twin of that dtype.
+        EXPECT_EQ(dsinkReduceByDtype.size(), 3U);
         for(const auto& [dtype, objects] : dsinkReduceByDtype)
         {
-            EXPECT_NE(dtype, "fp32");
             EXPECT_EQ(objects.size(), 1U) << dtype << ": one dsink_reduce object per dtype";
             EXPECT_EQ(objects.count(std::string()), 0U) << dtype << ": the entry names no object";
         }
@@ -818,6 +1107,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
 TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
 {
     const auto& set = loadedSet(ENGINE_NAME);
+    const auto dispatch = dispatchSymbolsOf(set);
 
     // A run of @p count consecutive arguments of one kind and size.
     struct Run
@@ -885,6 +1175,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTail));
     const auto dq = expand(
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail));
+    auto c2Producer = dkdv;
+    c2Producer.insert(c2Producer.end(), 2, {"global_buffer", 8});
+    const auto c2Merge = expand({{"global_buffer", 8, 4}, {"by_value", 8, 6}, {"by_value", 4, 2}});
+    const auto c2MergeRuntime
+        = expand({{"global_buffer", 8, 4}, {"by_value", 8, 6}, {"by_value", 4, 4}});
     // `_PARAMS["dkdv_u2"]` and `_PARAMS["dq_u2"]`: the same lists with `num_head_v`, one more
     // i32, after `num_head_k`.
     const auto attentionTailU2 = std::vector<Run>{{"by_value", 4, 6},
@@ -900,6 +1195,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTailU2));
     const auto dqU2 = expand(
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTailU2));
+    // `_PARAMS["dkdv_split_q"]` appends (num_splits i32, stride_dk_split i64, stride_dv_split i64);
+    // `_PARAMS["dq_split_kv"]` appends (num_splits i32, stride_dq_split i64);
+    // `_PARAMS["dkdv_split_reduce"]`: 2 pointers, 5 i32 extents, 7 i64 strides.
+    const auto dkdvSplitQ = expand(
+        join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTail),
+             {{"by_value", 4, 1}, {"by_value", 8, 2}}));
+    const auto dqSplitKv = expand(
+        join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail),
+             {{"by_value", 4, 1}, {"by_value", 8, 1}}));
+    const auto splitReduce
+        = expand({{"global_buffer", 8, 2}, {"by_value", 4, 5}, {"by_value", 8, 7}});
     // `_PARAMS["tailzero"]`: the dQ, dK and dV pointers, the two length pointers, seven i32
     // extents, nine i64 strides and the i32 mask. The V-head variant (`PARAMS_HV`) has eight
     // extents, `Hv` after `Hkv`.
@@ -907,6 +1213,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         {{"global_buffer", 8, 5}, {"by_value", 4, 7}, {"by_value", 8, 9}, {"by_value", 4, 1}});
     const auto tailzeroHv = expand(
         {{"global_buffer", 8, 5}, {"by_value", 4, 8}, {"by_value", 8, 9}, {"by_value", 4, 1}});
+
+    const auto reduce = expand({{"global_buffer", 8, 2}, {"by_value", 4, 6}, {"by_value", 8, 6}});
 
     const auto offsetsOf = [](const Signature& slots) {
         std::vector<uint32_t> offsets;
@@ -953,10 +1261,20 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 sinkTwins += twin ? 1 : 0;
                 const auto* role = tryGetMetadataField<std::string>(kernel.metadata, "u2_role");
                 const bool u2 = role != nullptr && *role != "none";
+                const bool splitQ = slotName == "dkdv" && isSplitQRow(kernel);
+                const bool splitKv = slotName == "dq" && isSplitKvRow(kernel);
                 const Signature* expectedSlots = slotName == "dkdv" ? &dkdv : &dq;
                 if(u2)
                 {
                     expectedSlots = slotName == "dkdv" ? &dkdvU2 : &dqU2;
+                }
+                else if(splitQ)
+                {
+                    expectedSlots = &dkdvSplitQ;
+                }
+                else if(splitKv)
+                {
+                    expectedSlots = &dqSplitKv;
                 }
                 if(slotName == "prep")
                 {
@@ -978,6 +1296,35 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
+                    if(dispatch.at(pack.dispatchId) == DKDV_C2_DISPATCH)
+                    {
+                        ASSERT_EQ(kernel.sources.count("producer"), 1U) << kernel.name;
+                        ASSERT_EQ(kernel.sources.count("merge"), 1U) << kernel.name;
+                        const auto* dtype
+                            = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
+                        ASSERT_NE(dtype, nullptr) << kernel.name;
+                        expectSignature(kernel.name + " producer",
+                                        kernel.sources.at("producer"),
+                                        *dtype == "fp32" ? dkdv : c2Producer);
+                        const auto* policy
+                            = tryGetMetadataField<int64_t>(kernel.metadata, "bwd_policy");
+                        const bool usesRuntimeMerge = policy != nullptr
+                                                      && (*policy == 64 || *policy == 65
+                                                          || *policy == 1121 || *policy == 1122);
+                        expectSignature(kernel.name + " merge",
+                                        kernel.sources.at("merge"),
+                                        usesRuntimeMerge ? c2MergeRuntime : c2Merge);
+                        continue;
+                    }
+                    if(splitQ)
+                    {
+                        expectSignature(
+                            kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
+                        expectSignature(kernel.name + " split_reduce",
+                                        kernel.sources.at(SPLIT_REDUCE_LAUNCH),
+                                        splitReduce);
+                        continue;
+                    }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
                     // one list.
                     expectSignature(kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
@@ -986,14 +1333,26 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                     continue;
                 }
                 // A multi-launch kernel: the dQ launch has the dq slot's argument list, the
-                // tail-zero launch the tail-zero kernel's (the V-head one for a dq_u2 row).
+                // tail-zero launch the tail-zero kernel's (the V-head one for a dq_u2 row), and
+                // split_kv rows also launch the split_reduce companion.
                 expectSignature(kernel.name, kernel.sources.at(DQ_LAUNCH), *expectedSlots);
                 expectSignature(kernel.name + " tailzero",
                                 kernel.sources.at(TAILZERO_LAUNCH),
                                 u2 ? tailzeroHv : tailzero);
+                if(splitKv)
+                {
+                    expectSignature(kernel.name + " split_reduce",
+                                    kernel.sources.at(SPLIT_REDUCE_LAUNCH),
+                                    splitReduce);
+                }
                 if(kernel.sources.count(REDUCE_LAUNCH) == 0)
                 {
                     continue;
+                }
+                if(arch() == "gfx1250")
+                {
+                    expectSignature(
+                        kernel.name + " dbias_reduce", kernel.sources.at(REDUCE_LAUNCH), reduce);
                 }
                 std::string shape;
                 for(const auto& argument : kernel.sources.at(REDUCE_LAUNCH).signature)
@@ -1177,8 +1536,10 @@ const KernelDefinition* selectedOf(const std::vector<const KernelDefinition*>& m
 }
 
 /// Why the engine's verdict on @p row disagrees with the table, or nullopt when it agrees.
-std::optional<std::string>
-    verdictDisagreement(const VerdictRow& row, const RowMatch& match, const ManifestHashes& hashes)
+std::optional<std::string> verdictDisagreement(const VerdictRow& row,
+                                               const RowMatch& match,
+                                               const ManifestHashes& hashes,
+                                               const std::string& arch)
 {
     if(row.served)
     {
@@ -1196,8 +1557,85 @@ std::optional<std::string>
             {
                 return slotLabel + " hash " + *expected[slot] + " is not in the manifest";
             }
-            // The expected row must be the one the engine selects, not merely one that matches.
+            // The expected S1 baseline row must be selected among non-split rows; a split_q or
+            // split_kv row may outrank it on small-grid shapes, and must match the same head-dim
+            // rung (verified by FlydslSdpaBwdSplitNative's splitQRungFloor gate).
             const auto* selected = selectedOf(match.matched[slot]);
+            if(selected != nullptr && slotLabel == "dkdv" && isSplitQRow(*selected))
+            {
+                if(row.varlen != "none" || row.dropout != 0 || row.dbias != 0)
+                {
+                    return slotLabel + " selected split_q row " + selected->name
+                           + " despite violated split_q preconditions (varlen=" + row.varlen
+                           + ", dropout=" + std::to_string(row.dropout)
+                           + ", dbias=" + std::to_string(row.dbias) + ")";
+                }
+                const auto* tile = tryGetMetadataField<int64_t>(selected->metadata, "head_dim");
+                const int64_t maxDim = std::max(row.dqk, row.dv);
+                const bool isGfx950 = arch.rfind("gfx950", 0) == 0;
+                const bool isGfx12 = arch.rfind("gfx12", 0) == 0;
+                const int64_t rungFloor = [&]() -> int64_t {
+                    if(tile == nullptr)
+                    {
+                        return -1;
+                    }
+                    if(*tile >= 512)
+                    {
+                        return isGfx12 ? 448 : 256;
+                    }
+                    if(*tile >= 256)
+                    {
+                        return 128;
+                    }
+                    if(*tile >= 128)
+                    {
+                        return 64;
+                    }
+                    if(*tile >= 64)
+                    {
+                        return isGfx950 ? 32 : 16;
+                    }
+                    return 0;
+                }();
+                if(tile == nullptr || maxDim > *tile || maxDim <= rungFloor)
+                {
+                    return slotLabel + " selected split_q row " + selected->name + " with head_dim="
+                           + (tile == nullptr ? std::string("<missing>") : std::to_string(*tile))
+                           + " outside splitQRungFloor (" + std::to_string(rungFloor) + ", "
+                           + (tile == nullptr ? std::string("?") : std::to_string(*tile))
+                           + "] for max(dqk, dv)=" + std::to_string(maxDim);
+                }
+                std::vector<const KernelDefinition*> nonSplit;
+                for(const auto* candidate : match.matched[slot])
+                {
+                    if(!isSplitQRow(*candidate) && !isSplitKvRow(*candidate))
+                    {
+                        nonSplit.push_back(candidate);
+                    }
+                }
+                selected = selectedOf(nonSplit);
+            }
+            else if(selected != nullptr && slotLabel == "dq" && isSplitKvRow(*selected))
+            {
+                const int64_t maxDim = std::max(row.dqk, row.dv);
+                if(row.varlen != "none" || row.dropout != 0 || row.bias != "none"
+                   || row.mask != "none" || maxDim > 16)
+                {
+                    return slotLabel + " selected split_kv row " + selected->name
+                           + " despite violated split_kv preconditions (varlen=" + row.varlen
+                           + ", dropout=" + std::to_string(row.dropout) + ", bias=" + row.bias
+                           + ", mask=" + row.mask + ", max_dim=" + std::to_string(maxDim) + ")";
+                }
+                std::vector<const KernelDefinition*> nonSplit;
+                for(const auto* candidate : match.matched[slot])
+                {
+                    if(!isSplitQRow(*candidate) && !isSplitKvRow(*candidate))
+                    {
+                        nonSplit.push_back(candidate);
+                    }
+                }
+                selected = selectedOf(nonSplit);
+            }
             if(selected == nullptr || selected->name != name->second)
             {
                 return slotLabel + " " + *expected[slot] + " (" + name->second
@@ -1288,7 +1726,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryVerdictRowIsServedOrDeclinedAsTheTableS
         served += row.served ? 1 : 0;
         noRow += (!row.served && row.rule == NO_ROW_RULE) ? 1 : 0;
         declined += (!row.served && row.rule != NO_ROW_RULE) ? 1 : 0;
-        if(const auto why = verdictDisagreement(row, table.matches[index], table.hashes))
+        if(const auto why = verdictDisagreement(row, table.matches[index], table.hashes, arch()))
         {
             failures.push_back(row.id + ": " + *why);
         }
@@ -1514,6 +1952,118 @@ SdpaBwdSpec specOfProbe(const ProbeRow& probe)
     return spec;
 }
 
+/// gfx1250 has no legacy probe table. Pin the selected tiles separately from the inventory,
+/// including the width gap and graphs admitted by graph_match but missing attention rows.
+void expectGfx1250ProbeMatches(const std::array<std::vector<KernelDefinition>, 3>& installed)
+{
+    struct Probe
+    {
+        const char* label;
+        int64_t dim;
+        std::array<int64_t, 3> selectedTiles; // 0: no match in that slot
+        const char* bias = "none";
+        const char* pitch = "aligned";
+        const char* mask = "none";
+        const char* dropout = "0";
+        const char* dbias = "0";
+        const char* valueHeads = "4";
+    };
+    const auto check = [&](const char* dtype, const Probe& probe) {
+        SCOPED_TRACE(::testing::Message() << dtype << ": " << probe.label);
+        const auto width = std::to_string(probe.dim);
+        const ProbeRow row{"gfx1250",
+                           {},
+                           dtype,
+                           {"4",
+                            "4",
+                            probe.valueHeads,
+                            width,
+                            width,
+                            probe.bias,
+                            probe.pitch,
+                            probe.mask,
+                            probe.dropout,
+                            probe.dbias},
+                           {}};
+        DeviceProperties properties;
+        properties.gcnArchName = row.arch;
+        properties.warpSize = 32;
+        const GraphFixture fixture(buildSdpaBwdGraph(specOfProbe(row)), properties);
+        const auto context = fixture.context();
+        const auto bound = matchesGraph(splitSymbols(SLOT_ORDER[0]), context);
+        ASSERT_TRUE(bound.has_value());
+        for(size_t slot = 0; slot < SLOT_ORDER.size(); ++slot)
+        {
+            SCOPED_TRACE(slotName(SLOT_ORDER[slot]));
+            const auto symbols = splitSymbols(SLOT_ORDER[slot]);
+            std::vector<const KernelDefinition*> matched;
+            for(const auto& kernel : installed[slot])
+            {
+                if(matchesKernel(symbols, context, kernel, *bound))
+                {
+                    matched.push_back(&kernel);
+                }
+            }
+            const auto* selected = selectedOf(matched);
+            if(probe.selectedTiles[slot] == 0)
+            {
+                EXPECT_EQ(selected, nullptr);
+            }
+            else
+            {
+                ASSERT_NE(selected, nullptr);
+                const auto* tile = tryGetMetadataField<int64_t>(selected->metadata, "head_dim");
+                ASSERT_NE(tile, nullptr);
+                EXPECT_EQ(*tile, probe.selectedTiles[slot]) << selected->name;
+            }
+        }
+    };
+
+    for(const char* dtype : {"bf16", "f16", "fp32"})
+    {
+        check(dtype, {"causal with dropout", 64, {64, 64, 64}, "none", "aligned", "causal", "1"});
+        check(dtype,
+              {"aligned bias and dBias", 64, {64, 64, 64}, "same", "aligned", "none", "0", "1"});
+        check(dtype, {"last narrow width", 256, {256, 256, 256}});
+        const bool is16Bit = std::string_view(dtype) != "fp32";
+        check(dtype,
+              {"width in the gap",
+               300,
+               is16Bit ? std::array<int64_t, 3>{320, 320, 320}
+                       : std::array<int64_t, 3>{512, 512, 512}});
+        check(dtype,
+              {"exclusive wide floor",
+               384,
+               is16Bit ? std::array<int64_t, 3>{384, 384, 384}
+                       : std::array<int64_t, 3>{512, 512, 512}});
+        check(dtype, {"above wide floor", 392, {512, 512, 512}});
+        check(dtype, {"wide causal", 512, {512, 512, 512}, "none", "aligned", "causal"});
+        check(dtype,
+              {"wide causal with dropout", 512, {512, 0, 0}, "none", "aligned", "causal", "1"});
+        check(dtype, {"wide bias", 512, {512, 0, 0}, "same"});
+    }
+    for(const char* dtype : {"bf16", "f16"})
+    {
+        check(dtype, {"unaligned bias", 64, {64, 64, 64}, "same", "unaligned"});
+        check(dtype, {"f32 bias", 64, {64, 64, 64}, "f32"});
+        check(dtype,
+              {"f32 bias and dBias", 128, {128, 128, 128}, "f32", "aligned", "none", "0", "1"});
+        check(dtype, {"f32 bias past the parity bands", 160, {160, 0, 0}, "f32"});
+        check(dtype,
+              {"independent V heads", 64, {64, 64, 64}, "none", "aligned", "none", "0", "0", "2"});
+        check(dtype,
+              {"independent V heads past the parity bands",
+               160,
+               {160, 0, 0},
+               "none",
+               "aligned",
+               "none",
+               "0",
+               "0",
+               "2"});
+    }
+}
+
 /// The spec hashes of the manifests of @p content, or nothing where the build stages none
 /// for this architecture.
 std::optional<ManifestHashes> tryLoadManifestHashes(const char* content)
@@ -1536,6 +2086,13 @@ std::optional<ManifestHashes> tryLoadManifestHashes(const char* content)
 /// rows whose priorities differ.
 TEST_F(TestFlydslSdpaBwdSplitPacks, EveryProbeGraphIsServedByTheRowsTheModelNames)
 {
+    const auto installed = installedKernels(loadedSet(ENGINE_NAME));
+    if(arch() == "gfx1250")
+    {
+        expectGfx1250ProbeMatches(installed);
+        return;
+    }
+
     const std::string tableArch = [&]() -> std::string {
         if(arch() == "gfx950")
         {
@@ -1552,7 +2109,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryProbeGraphIsServedByTheRowsTheModelName
         return arch();
     }();
     const auto rows = loadProbeRows();
-    const auto installed = installedKernels(loadedSet(ENGINE_NAME));
     const auto hashes = tryLoadManifestHashes(tableArch.c_str());
     const std::array<const char*, 3> kernels{"prep", "dkdv", "dq"};
 
@@ -1903,11 +2459,103 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST_F(TestFlydslSdpaBwdSplitPacks, RefusesPlanSerialization)
+TEST(TestFlydslSdpaBwdGfx1250FixedSchedules, ServesExplicitAlignmentAtItsSchemaFloor)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    const auto packed = [](const SdpaBwdSpec& spec, float scale) {
+        return spec.withEdit([scale](SdpaBwdGraph& graph) {
+            for(const auto* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv"})
+            {
+                auto& tensor = graph.tensor(name);
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+            graph.tensor("q").alignment = 32;
+            graph.attributes.attnScaleValue = scale;
+        });
+    };
+    const auto check = [&](const char* name, const SdpaBwdSpec& spec) {
+        SCOPED_TRACE(name);
+        const auto& set = loadedSet(name);
+        schema_gate::GatedEngine engine(set, "gfx1250");
+        const auto accepted
+            = schema_gate::buildStampedBackwardGraph(spec, schema_gate::stampOf(1, 3));
+        const schema_gate::GraphWrapper acceptedGraph(accepted.GetBufferPointer(),
+                                                      accepted.GetSize());
+        EXPECT_TRUE(engine.applicable(acceptedGraph));
+        EXPECT_TRUE(engine.providerApplicable(acceptedGraph));
+
+        // A higher graph-schema floor must not expose this fixed-schedule engine.
+        const auto newer = schema_gate::buildStampedBackwardGraph(spec, schema_gate::stampOf(1, 4));
+        const schema_gate::GraphWrapper newerGraph(newer.GetBufferPointer(), newer.GetSize());
+        EXPECT_FALSE(engine.applicable(newerGraph));
+        EXPECT_FALSE(engine.providerApplicable(newerGraph));
+    };
+
+    SdpaBwdSpec direct;
+    direct.batch = 4;
+    direct.heads = direct.kvHeads = 6;
+    direct.seqQ = direct.seqKv = 2048;
+    direct.headDimQk = direct.headDimV = 59;
+    check("hipkernel:flydsl_sdpa_bwd_direct", packed(direct, 0.13018891F));
+
+    SdpaBwdSpec selective;
+    selective.dtype = DataType::BFLOAT16;
+    selective.heads = 64;
+    selective.kvHeads = 8;
+    selective.seqQ = selective.seqKv = 16384;
+    selective.headDimQk = selective.headDimV = 128;
+    check("hipkernel:flydsl_sdpa_bwd_selective", packed(selective, 0.08838834764831843F));
+
+    SdpaBwdSpec decode;
+    decode.dtype = DataType::BFLOAT16;
+    decode.batch = 1;
+    decode.heads = 32;
+    decode.kvHeads = 8;
+    decode.seqQ = 1;
+    decode.seqKv = 512;
+    decode.headDimQk = decode.headDimV = 128;
+    check("hipkernel:flydsl_sdpa_bwd_decode", packed(decode, 0.08838834764831843F));
+}
+
+// Pack completeness is required in addition to support from every slot handler.
+TEST_F(TestFlydslSdpaBwdSplitPacks, SerializationRequiresPacksForEverySlot)
+{
+    auto incomplete = loadedSet(ENGINE_NAME);
+    incomplete.slots.back().packs.clear();
+    EXPECT_FALSE(supportsExecutionPlanSerialization(incomplete));
+}
+
+// The engine computes the plan serialization note: every handler of every slot's packs saves
+// and restores every launch.
+TEST_F(TestFlydslSdpaBwdSplitPacks, ReportsThePlanSerializationNote)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+    if(arch() == "gfx1250")
+    {
+        // C2 uses the graph-aware slot contract, not generic saved launch values.
+        EXPECT_TRUE(supportsExecutionPlanSerialization(set));
+        const auto notes = engineWithComputedBehaviorNotes(set).behaviorNotes;
+        EXPECT_NE(std::find(notes.begin(),
+                            notes.end(),
+                            HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION),
+                  notes.end());
+        registerNativeIngestorSymbols();
+        for(const auto& dispatch : set.dispatches)
+        {
+            const auto* handler = DispatchRegistry<Handle>::tryResolve(dispatch.dispatchSymbol);
+            ASSERT_NE(handler, nullptr) << dispatch.dispatchSymbol;
+            const bool generic
+                = dispatch.dispatchSymbol != "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch";
+            EXPECT_EQ(handler->supportsSaving(), generic) << dispatch.dispatchSymbol;
+            EXPECT_EQ(handler->supportsSavingAllLaunches(), generic) << dispatch.dispatchSymbol;
+        }
+    }
+    else
+    {
+        expectEngineReportsPlanSerialization(set);
+    }
 }
 
 // The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
@@ -1919,6 +2567,75 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
 
     ASSERT_TRUE(set.engine.numericalNotes.has_value());
     EXPECT_TRUE(set.engine.numericalNotes->empty());
+}
+
+TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFloatUnequalHeadDimsOnPaddedRows)
+{
+    if(arch() != "gfx942" && arch() != "gfx950")
+    {
+        return;
+    }
+    const auto installed = installedKernels(loadedSet(ENGINE_NAME));
+    DeviceProperties properties;
+    properties.gcnArchName = arch();
+    properties.warpSize = 64;
+
+    struct Case
+    {
+        int64_t qk;
+        int64_t v;
+        int64_t expectedTile;
+    };
+    for(const auto& c : {Case{64, 32, 64}, Case{64, 96, 96}, Case{32, 24, 32}})
+    {
+        SCOPED_TRACE(std::to_string(c.qk) + "/" + std::to_string(c.v));
+        SdpaBwdSpec dense;
+        dense.dtype = DataType::FLOAT;
+        dense.batch = 2;
+        dense.heads = 4;
+        dense.kvHeads = 4;
+        dense.seqQ = 64;
+        dense.seqKv = 64;
+        dense.headDimQk = c.qk;
+        dense.headDimV = c.v;
+
+        const SdpaBwdSpec ragged = raggedOf(dense);
+
+        for(const auto& spec : {dense, ragged})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(spec), properties);
+            const auto context = fixture.context();
+            for(const size_t slotIndex : {size_t{0}, size_t{1}, size_t{2}})
+            {
+                const auto bound = matchesGraph(splitSymbols(SLOT_ORDER[slotIndex]), context);
+                ASSERT_TRUE(bound.has_value()) << slotName(SLOT_ORDER[slotIndex]);
+                bool matchedPadded = false;
+                bool matchedAny = false;
+                for(const auto& kernel : installed[slotIndex])
+                {
+                    if(!matchesKernel(splitSymbols(SLOT_ORDER[slotIndex]), context, kernel, *bound))
+                    {
+                        continue;
+                    }
+                    matchedAny = true;
+                    const auto* dtype = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
+                    const auto* tile = tryGetMetadataField<int64_t>(kernel.metadata, "head_dim");
+                    const auto* padded = tryGetMetadataField<int64_t>(kernel.metadata, "padded");
+                    if(dtype != nullptr && *dtype == "fp32" && tile != nullptr && padded != nullptr
+                       && *padded == 1 && *tile == c.expectedTile)
+                    {
+                        matchedPadded = true;
+                    }
+                }
+                EXPECT_TRUE(matchedAny) << slotName(SLOT_ORDER[slotIndex]);
+                if(slotIndex > 0)
+                {
+                    EXPECT_TRUE(matchedPadded)
+                        << slotName(SLOT_ORDER[slotIndex]) << " tile " << c.expectedTile;
+                }
+            }
+        }
+    }
 }
 
 } // namespace

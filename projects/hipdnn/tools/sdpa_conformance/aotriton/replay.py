@@ -170,10 +170,13 @@ def _reference_inputs(call, tensors):
         pos = {}
         for side in ("q", "kv"):
             if call[f"packed_{side}"]:
-                role = next(
-                    r for r in tensors if r.startswith(f"ragged_offset_{side}_")
-                )
-                pos[side] = tensors[role].reshape(-1) // int(role.rsplit("_", 1)[1])
+                if f"ragged_offset_{side}" in tensors:
+                    pos[side] = tensors[f"ragged_offset_{side}"].reshape(-1)
+                else:
+                    role = next(
+                        r for r in tensors if r.startswith(f"ragged_offset_{side}_")
+                    )
+                    pos[side] = tensors[role].reshape(-1) // int(role.rsplit("_", 1)[1])
         varlen = hipdnn_sdpa.Varlen(
             tensors["seq_len_q"].reshape(-1),
             tensors["seq_len_kv"].reshape(-1),

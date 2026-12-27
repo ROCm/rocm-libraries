@@ -1,0 +1,17 @@
+{
+  "description": "sdk_version rejects a non-alphanumeric tweak after MAJOR.MINOR.PATCH.",
+  "valid": false,
+  "error": "MAJOR.MINOR.PATCH",
+  "ued": {
+    "version": "1.0",
+    "id": "9ba42871-3b34-53ef-aa43-920e53428aa7",
+    "name": "ued_fixture:sdk_version_invalid_tweak",
+    "metadata": "0aed085b-9fff-54ee-96e1-b20c3f2f6524",
+    "sdk_version": "1.0.0.a-b",
+    "graph_match": {
+      "nodes": [
+        {"kind": "op", "id": "pointwise", "op": "pointwise", "operands": {"in_0": "$input_a", "in_1": "$input_b"}, "results": {"out_0": "$output"}}
+      ]
+    }
+  }
+}

@@ -256,10 +256,22 @@
             "linux"
           ]
         }
+      }
+    ],
+    "hipkernel:AttentionGeneralBwd": [
+      {
+        "cases": [
+          "m26f_b32h12k12v12_197x197_d64_bfp16_none_bshd_told"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
       },
       {
         "cases": [
-          "hf325d1_b1h2k2v2_64x64_d72_fp16_tlcausal_bshd_tolp"
+          "x06_b1h1k1v1_64x65536_d128_fp16_none_dom128to128_told"
         ],
         "support": {
           "gfx942": [
@@ -276,7 +288,7 @@
         "cases": [
           "h94_b1h1k1v1_1023x1024_d128_bfp16_none_told",
           "h95_b1h1k1v1_1024x1023_d128_fp16_none_told",
-          "hf324t6_b1h2k2v2_2177x2177_d32_bfp16_tlcausal_bshd_tolp",
+          "hf309t4_b1h5k1v1_2049x2049_d64_bfp16_tlw1024_bshd_qm3to3_km3to3_tolu",
           "hf333t2_b1h2k2v2_1027x1027_d24_bfp16_none_bshd_toldl",
           "m01fc_b1h4k1v1_2048x2048_d128_bfp16_cm_none_bshd_tolp",
           "m03n_b1h16k1v1_32x512_d128_bfp16_brcausal_bshd_told",
@@ -439,6 +451,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx90a": [
@@ -2770,7 +2785,6 @@
           "hf306h1_b1h2k2v2_2048x2048_d112_bfp16_none_toldl",
           "hf306p1_b1h16k16v16_1024x1024_d112_bfp16_none_qkvpk_told",
           "hf306p2_b1h2k2v2_2048x2048_d112_bfp16_none_qkvpk_toldl",
-          "hf306t6_b1h2k2v2_2177x2177_d112_bfp16_none_bshd_toldl",
           "hf306u1_b1h2k2v2_6401x6401_d112_bfp16_none_bshd_toldl",
           "hf306v1_b1h2k2v2_2048x2048_d112_bfp16_none_bshdvneox_toldl",
           "hf308f1_b1h32k16v16_1023x1023_d128_bfp16_tlcausal_bshd_tolp",
@@ -3006,13 +3020,37 @@
         "support": {
           "gfx1201": [
             "linux"
+          ],
+          "gfx1250": [
+            "linux"
           ]
         }
       },
       {
         "cases": [
-          "hf324t6_b1h2k2v2_2177x2177_d32_bfp16_tlcausal_bshd_tolp",
-          "hf325d1_b1h2k2v2_64x64_d72_fp16_tlcausal_bshd_tolp",
+          "hf309t4_b1h5k1v1_2049x2049_d64_bfp16_tlw1024_bshd_qm3to3_km3to3_tolu"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux",
+            "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux"
+          ],
+          "gfx942": [
+            "linux"
+          ],
+          "gfx950": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
           "hf333t2_b1h2k2v2_1027x1027_d24_bfp16_none_bshd_toldl"
         ],
         "support": {
@@ -3021,6 +3059,9 @@
             "windows"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx942": [
@@ -3040,6 +3081,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx90a": [
@@ -3065,6 +3109,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx942": [

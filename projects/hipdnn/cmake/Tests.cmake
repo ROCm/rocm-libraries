@@ -242,7 +242,8 @@ endfunction() # _create_check_targets_internal
 
 
 
-# Registers the schema generators' own unit tests (cache key, node operands) as a ctest test.
+# Registers the schema generators' own unit tests (cache key, node operands, op-schema registry)
+# as a ctest test.
 #
 # The policy under test belongs to the schemas, so this runs regardless of
 # HIPDNN_ENABLE_KERNEL_INGESTOR.
@@ -406,14 +407,19 @@ function(add_hipdnn_test TARGET WORKING_DIR)
 
     # Make test executables prefer the build/install tree next to the executable before any
     # toolchain paths. This prevents stale installed hipDNN libraries in /opt/rocm from shadowing
-    # the freshly built test dependencies.
+    # the freshly built test dependencies. Under TheRock, leave BUILD_WITH_INSTALL_RPATH off so
+    # build-tree binaries retain CMake's BUILD_RPATH while installed binaries receive TheRock's
+    # $ORIGIN-only INSTALL_RPATH (inheriting CMAKE_INSTALL_RPATH_USE_LINK_PATH).
+    set(_hipdnn_test_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_hipdnn_test_build_with_install_rpath TRUE)
+    endif()
     set_target_properties(
         ${TARGET}
         PROPERTIES
             INSTALL_RPATH
             "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/hipdnn_plugins/engines"
-            BUILD_WITH_INSTALL_RPATH TRUE
-            INSTALL_RPATH_USE_LINK_PATH TRUE
+            BUILD_WITH_INSTALL_RPATH ${_hipdnn_test_build_with_install_rpath}
     )
 
     # Install test executables to bin directory

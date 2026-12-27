@@ -90,10 +90,12 @@ either way.
 
 from __future__ import annotations
 
+import math
 from contextlib import nullcontext
-from dataclasses import dataclass
-from typing import Tuple
+from dataclasses import asdict, dataclass
+from typing import Optional, Tuple
 
+from kernels.common._family_lowering import lower_spec_family
 from rocke.core.ir import BF16, F32, I8, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.activations import (
     LN2,
@@ -102,7 +104,13 @@ from rocke.helpers.activations import (
     _sigmoid_via_exp2,
 )
 from rocke.helpers.atoms import MfmaAtom
-from rocke.helpers.spec import SignatureBuilder, kernel_name_join
+from rocke.helpers.reduction import butterfly_allreduce
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    kernel_name_join,
+    require_annotated_bool_fields,
+    require_int_fields,
+)
 
 _RAW_VALUE_SPLITS = (1, 2, 4, 8)
 
@@ -119,7 +127,8 @@ _DTYPE_IR = {"bf16": BF16}
 KDA_DTYPES: Tuple[str, ...] = tuple(sorted(_DTYPE_IR))
 # The only chunk lengths the emitted tile-atom schedules cover.
 KDA_CHUNK_SIZES: Tuple[int, ...] = (16, 32)
-# gfx950 LDS budget per workgroup.
+# gfx950 LDS budget per workgroup: lds_capacity_bytes of the gfx950 row of the engine
+# arch table (platform/python/rocke/core/arch/data/arch_specs.json:128).
 LDS_LIMIT = 160 * 1024
 # The K-packed bf16 atoms, by M/N extent. Both are gfx950 shapes; the K extent
 # is whatever that shape packs, since the scan's contractions are all K-stepped.
@@ -307,6 +316,20 @@ class KdaTileSpec:
     scan_atom_m: int = 0
     waves_per_eu: int = 0  # 0 = leave the occupancy hint off
 
+    def __post_init__(self) -> None:
+        require_int_fields(
+            self,
+            "chunk",
+            "block_size",
+            "pad_dk",
+            "pad_c",
+            "pad_cb",
+            "tile_atom_m",
+            "solve_block",
+            "scan_atom_m",
+            "waves_per_eu",
+        )
+
     @property
     def wave_size(self) -> int:
         return 64
@@ -359,6 +382,15 @@ class KdaChunkPrepSpec:
     # GQA group size: value-heads per key-head. 1 = MHA (KDA). >1 gathers q/k
     # from key-head (head // kv_group); only valid with gate_kind="gdn".
     kv_group: int = 1
+
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+        require_int_fields(self, "head_k", "head_v", "kv_group")
+        # The engine's spec reader takes an int or a float (not a bool) here.
+        if isinstance(self.lower_bound, bool) or not isinstance(
+            self.lower_bound, (int, float)
+        ):
+            raise TypeError("lower_bound must be a float")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -413,7 +445,20 @@ class KdaChunkPrepSpec:
             if self.has_dt_bias:
                 parts.append("db")
             if self.lower_bound != -5.0:
-                parts.append(f"lb{self.lower_bound:g}")
+                short = f"{self.lower_bound:g}"
+                tok = (
+                    short
+                    if (
+                        not math.isnan(self.lower_bound)
+                        and float(short) == self.lower_bound
+                    )
+                    else (
+                        f"{self.lower_bound:.17g}"
+                        if not math.isnan(self.lower_bound)
+                        else "nan"
+                    )
+                )
+                parts.append(f"lb{tok}")
         if self.gate_kind != "kda":
             parts.append(self.gate_kind)
         if self.kv_group != 1:
@@ -453,6 +498,23 @@ def g_elem_dtype(spec) -> str:
 
 def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a prep spec on ``arch``."""
+    ok, why = _check_prep_geometry(spec, arch)
+    if not ok:
+        return False, why
+    # The prep kernel always overlaps Kt with the wave-0 solve on the threads
+    # outside wave 0 (``BLOCK - 64`` workers); a single-wave block has none.
+    # The fused kernel only overlaps at block_size >= 512, so it validates the
+    # geometry alone (``_check_prep_geometry``).
+    if spec.tile.block_size <= 64:
+        return False, (
+            f"block_size ({spec.tile.block_size}) must exceed 64 so the prep "
+            "kernel has threads outside wave 0 to overlap Kt with the solve"
+        )
+    return True, "ok"
+
+
+def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
+    """Tile/LDS geometry rules shared by the prep and fused validators."""
     if arch != "gfx950":
         return False, f"kda_chunk_prep is gfx950-only (got {arch})"
     if spec.dtype not in _DTYPE_IR:
@@ -525,6 +587,15 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
                 "raw_inputs requires at least one fused preprocessing flag "
                 "(fuse_qk_l2norm, fuse_gate, fuse_beta_sigmoid)"
             )
+    if spec.gate_kind == "kda" and spec.fuse_gate:
+        # The KDA gate is ``lower_bound * sigmoid(...)``: a positive bound turns
+        # the decay into growth, and a non-finite one poisons every token.
+        lb = float(spec.lower_bound)
+        if not math.isfinite(lb) or lb >= 0.0:
+            return False, (
+                "lower_bound must be finite negative for the fused KDA gate, "
+                f"got {lb}"
+            )
 
     t = spec.tile
     if t.tile_atom_m not in _SCAN_ATOMS:
@@ -559,7 +630,7 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
     # The cumulative sum gives one thread a whole (row-group, channel) column,
     # so the block has to be a whole number of copies of the channel extent, and
     # the chunk has to split evenly into that many groups.
-    if t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
+    if spec.head_k <= 0 or t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
         return False, (
             f"block_size ({t.block_size}) must be a multiple of head_k "
             f"({spec.head_k}), at least 2x, for the grouped cumulative sum"
@@ -578,6 +649,8 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
             f"cumsum group height ({t.chunk // n_groups}) must be a multiple of "
             f"the group count ({n_groups}) so the fold's offsets stay uniform"
         )
+    if t.solve_block <= 0:
+        return False, f"solve_block ({t.solve_block}) must be positive"
     if t.solve_block % 8 or t.chunk % t.solve_block:
         return False, (
             f"solve_block ({t.solve_block}) must be a multiple of 8 and divide "
@@ -613,16 +686,8 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx950") -> Tuple[bool, s
 def _reduce16_fadd(b: IRBuilder, v):
     """Sum ``v`` across the 16-lane row subgroup (XOR butterfly)."""
     # Every stage stays inside the 16-lane DPP row, so the whole butterfly
-    # rides warp_shuffle_xor_dpp (VALU DPP, no LDS crossbar / no lgkmcnt(0)
-    # wait): masks 1 and 2 as themselves (quad_perm on gfx9), masks 4 and 8
-    # as dpp masks 7 and 15 (row_half_mirror / row_mirror). The stages run in
-    # ascending order, so every lane of a quad (half-row) already holds the
-    # same sum and the i ^ 7 (i ^ 15) partner adds the same value as i ^ 4
-    # (i ^ 8): bitwise identical to the plain xor butterfly.
-    for mask in (1, 2, 4, 8):
-        remote = b.warp_shuffle_xor_dpp(v, mask if mask <= 2 else 2 * mask - 1)
-        v = b.fadd(v, remote)
-    return v
+    # rides DPP (no LDS crossbar / no lgkmcnt(0) wait).
+    return butterfly_allreduce(b, v, b.fadd, stages=4)
 
 
 def _l2norm_scale8(b: IRBuilder, vals8):
@@ -1874,6 +1939,10 @@ class KdaChunkFusedSpec:
     overlay_lds: bool = False
     name: str = "rocke_kda_chunk_fused"
 
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+        require_int_fields(self, "head_k", "head_v")
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The per-chunk tile builder whose emission this kernel reuses."""
@@ -1939,7 +2008,7 @@ def is_valid_fused_spec(
     spec: KdaChunkFusedSpec, arch: str = "gfx950"
 ) -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a fused spec on ``arch``."""
-    ok, why = is_valid_spec(spec.prep, arch=arch)
+    ok, why = _check_prep_geometry(spec.prep, arch)
     if not ok:
         return False, why
 
@@ -2663,6 +2732,10 @@ class KdaChunkScanSpec:
     token_major_io: bool = False
     name: str = "rocke_kda_chunk_scan"
 
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+        require_int_fields(self, "head_k", "head_v", "min_occupancy", "value_splits")
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The tile builder whose output this scan stages.
@@ -2738,6 +2811,8 @@ def is_valid_scan_spec(
         return False, f"unsupported arch {arch}"
     if spec.dtype not in _DTYPE_IR:
         return False, f"unsupported dtype {spec.dtype}"
+    if spec.head_k <= 0:
+        return False, f"head_k ({spec.head_k}) must be positive"
 
     if spec.value_splits not in _RAW_VALUE_SPLITS:
         return False, (
@@ -2778,6 +2853,14 @@ def is_valid_scan_spec(
             f"padded chunk pitch ({t.chunk + t.pad_cb}) must be a multiple of 8 "
             "elements; the staging copies are ds_write_b128"
         )
+    # Zero waves make the v-slice equality hold for head_v == 0, and the slot
+    # checks below take n_slot % block_size: refuse here, with the text of the
+    # final head_v check, rather than divide by zero.
+    if t.block_size == 0:
+        return False, (
+            f"head_v ({spec.head_v}) must be positive; block_size ({t.block_size}) "
+            f"must hold at least one wave of {t.wave_size} threads"
+        )
     for rows, cols in (
         (t.chunk, spec.head_k),
         (t.chunk, t.chunk),
@@ -2809,6 +2892,8 @@ def is_valid_scan_spec(
             f"dec tile ({spec.head_k}) exceeds one guarded pass of "
             f"{4 * t.block_size} elements for block_size ({t.block_size})"
         )
+    if spec.min_occupancy <= 0:
+        return False, f"min_occupancy ({spec.min_occupancy}) must be positive"
 
     lds = spec.lds_bytes()
     budget = LDS_LIMIT // spec.min_occupancy
@@ -2817,6 +2902,14 @@ def is_valid_scan_spec(
             f"LDS request {lds} B exceeds the {budget} B budget for "
             f"{spec.min_occupancy} workgroups per CU; the split path only pays "
             "for its tile traffic if it keeps that occupancy"
+        )
+    # The partition equality holds for head_v == 0 with zero waves (and for a
+    # negative head_v with a negative block_size): no band partition means that.
+    # Last, so every refusal a spec already had keeps its text.
+    if spec.head_v <= 0:
+        return False, (
+            f"head_v ({spec.head_v}) must be positive; block_size ({t.block_size}) "
+            f"must hold at least one wave of {t.wave_size} threads"
         )
     return True, "ok"
 
@@ -3055,6 +3148,82 @@ def kda_chunk_prep_signature(spec: KdaChunkPrepSpec):
     return sb.build()
 
 
+def kda_chunk_prep_spec_to_dict(spec: KdaChunkPrepSpec) -> dict:
+    """Marshal a spec to the dict shape ``rocke_library_engine`` expects.
+
+    One key per dataclass field (the tile nested the same way), so a field
+    added to a spec reaches the engine, which refuses one it does not know.
+    """
+    return asdict(spec)
+
+
+def kda_chunk_fused_spec_to_dict(spec: KdaChunkFusedSpec) -> dict:
+    """See :func:`kda_chunk_prep_spec_to_dict`."""
+    return asdict(spec)
+
+
+def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
+    """See :func:`kda_chunk_prep_spec_to_dict`."""
+    return asdict(spec)
+
+
+def lower_kda_chunk_prep(
+    spec: KdaChunkPrepSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return lower_spec_family(
+        spec,
+        family="gfx950_kda_chunk_prep",
+        builder=build_kda_chunk_prep,
+        spec_to_dict=kda_chunk_prep_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
+def lower_kda_chunk_fused(
+    spec: KdaChunkFusedSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return lower_spec_family(
+        spec,
+        family="gfx950_kda_chunk_fused",
+        builder=build_kda_chunk_fused,
+        spec_to_dict=kda_chunk_fused_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
+def lower_kda_chunk_scan(
+    spec: KdaChunkScanSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return lower_spec_family(
+        spec,
+        family="gfx950_kda_chunk_scan",
+        builder=build_kda_chunk_scan,
+        spec_to_dict=kda_chunk_scan_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
 __all__ = [
     "EXP2_CLAMP",
     "KDA_CHUNK_SIZES",
@@ -3076,4 +3245,10 @@ __all__ = [
     "kda_chunk_prep_signature",
     "kda_chunk_scan_grid",
     "kda_chunk_scan_signature",
+    "kda_chunk_fused_spec_to_dict",
+    "kda_chunk_prep_spec_to_dict",
+    "kda_chunk_scan_spec_to_dict",
+    "lower_kda_chunk_fused",
+    "lower_kda_chunk_prep",
+    "lower_kda_chunk_scan",
 ]

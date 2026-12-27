@@ -12,20 +12,21 @@
   "predict_engine": {
     "default": "d9ea0851-b585-536e-8e0f-8ea0d00971c2",
     "gfx1100": [
-      "986f1d35-0ad1-4b9f-a7f6-2dbae25c4990"
+      "7a9e91ea-a92f-47cc-a6e0-92e47f608296"
     ],
     "gfx1101": [
-      "32772ce9-a75c-4974-ac59-a02eb5403135"
+      "6b80b01d-a809-462e-8792-a6f0321db7f1"
     ],
     "gfx1151": [
-      "f1107ba4-d764-438d-9ad5-1663b5c4786d"
+      "6c171a49-e6e2-4f47-a996-fb5d5122a20a"
     ],
     "gfx1201": [
-      "6343219d-1e25-4bc4-8322-524d9d007e58"
+      "0614499c-5fab-4d58-8a81-8a257d213810"
     ]
   },
   "metadata": "8dc88fc8-9501-5c69-b49c-1a45e312639e",
   "knobs": [
+    "head_dim",
     "block_m",
     "block_n",
     "dv_split"

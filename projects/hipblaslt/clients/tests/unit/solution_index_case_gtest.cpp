@@ -23,6 +23,7 @@ namespace
 {
     using hipblaslt_client::SolutionCaseOptions;
     using hipblaslt_client::solutionIndexCase;
+    using hipblaslt_client::supportsGroupedDeviceUserArgs;
     using hipblaslt_client::UnsupportedSolution;
 
     using Problem        = TensileLite::ContractionProblemGemm;
@@ -384,4 +385,47 @@ TEST(HostUnitSolutionIndexCase, smoke_RequiredEpilogue)
     allowed->value = {TensileLite::ActivationType::Gelu};
     requireSizes(solution, {allowed});
     EXPECT_EQ(unsupported(solution), "required ReLU activation not allowed");
+}
+
+// Grouped device UserArguments requires a non-MX grouped solution whose
+// external-argument record matches DeviceUserArguments<float>.
+TEST(HostUnitSolutionIndexCase, smoke_GroupedDeviceUserArgs)
+{
+    auto supportedWith = [](auto mutate) {
+        TensileLite::ContractionSolution s;
+        makeHalfSolution(s);
+        s.problemType.groupedGemm                = true;
+        s.problemType.supportDeviceUserArguments = true;
+        s.problemType.useBias                    = 1;
+        s.problemType.useScaleAlphaVec           = 5;
+        mutate(s);
+        return supportsGroupedDeviceUserArgs(s);
+    };
+
+    EXPECT_TRUE(supportedWith([](auto&) {}));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.groupedGemm = false; }));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.supportDeviceUserArguments = false; }));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.mxBlockA = 32; }));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.mxBlockB = 32; }));
+    EXPECT_FALSE(supportedWith(
+        [](auto& s) { s.problemType.activationComputeDataType = rocisa::DataType::Half; }));
+    EXPECT_FALSE(
+        supportedWith([](auto& s) { s.problemType.computeType = rocisa::DataType::Double; }));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.useScaleAlphaVec = 3; }));
+    EXPECT_FALSE(supportedWith([](auto& s) { s.problemType.useBias = 3; }));
+    EXPECT_FALSE(supportedWith([](auto& s) {
+        s.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
+    }));
+    EXPECT_FALSE(supportedWith([](auto& s) {
+        s.sizeMapping.globalAccumulation = 2;
+        s.sizeMapping.globalSplitU       = 2;
+    }));
+    EXPECT_TRUE(supportedWith([](auto& s) {
+        s.sizeMapping.globalAccumulation = 3;
+        s.sizeMapping.globalSplitU       = 2;
+    }));
+    EXPECT_TRUE(supportedWith([](auto& s) {
+        s.sizeMapping.globalAccumulation = 2;
+        s.sizeMapping.globalSplitU       = 1;
+    }));
 }

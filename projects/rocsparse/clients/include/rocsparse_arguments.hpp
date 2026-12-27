@@ -123,12 +123,7 @@ struct Arguments
     rocsparse_dense_to_sparse_alg  dense_to_sparse_alg;
     rocsparse_gtsv_interleaved_alg gtsv_interleaved_alg;
     rocsparse_gpsv_interleaved_alg gpsv_interleaved_alg;
-#if defined(ROCSPARSE_WITH_SPSORT)
-    rocsparse_spsort_alg spsort_alg;
-#else
-    // Keeps the layout of Arguments the same without rocsparse_spsort.
-    int spsort_alg;
-#endif
+    rocsparse_spsort_alg           spsort_alg;
 
     rocsparse_matrix_init      matrix;
     rocsparse_matrix_init_kind matrix_init_kind;
@@ -148,6 +143,7 @@ struct Arguments
     rocsparse_int batch_count_B;
     rocsparse_int batch_count_C;
     rocsparse_int batch_stride;
+    rocsparse_int ld_multiplier_A;
     rocsparse_int ld_multiplier_B;
     rocsparse_int ld_multiplier_C;
 
@@ -310,6 +306,7 @@ struct Arguments
         ROCSPARSE_FORMAT_CHECK(batch_count_B);
         ROCSPARSE_FORMAT_CHECK(batch_count_C);
         ROCSPARSE_FORMAT_CHECK(batch_stride);
+        ROCSPARSE_FORMAT_CHECK(ld_multiplier_A);
         ROCSPARSE_FORMAT_CHECK(ld_multiplier_B);
         ROCSPARSE_FORMAT_CHECK(ld_multiplier_C);
         ROCSPARSE_FORMAT_CHECK(algo);
@@ -537,11 +534,7 @@ private:
         print("gtsv_interleaved_alg",
               rocsparse_gtsvinterleavedalg2string(arg.gtsv_interleaved_alg));
         print("gpsv_interleaved_alg", rocsparse_gpsvalg2string(arg.gpsv_interleaved_alg));
-#if defined(ROCSPARSE_WITH_SPSORT)
         print("spsort_alg", rocsparse_spsortalg2string(arg.spsort_alg));
-#else
-        print("spsort_alg", arg.spsort_alg);
-#endif
         print("matrix", rocsparse_matrix2string(arg.matrix));
         print("matrix_init_kind", rocsparse_matrix_init_kind2string(arg.matrix_init_kind));
         print("file", arg.filename);
@@ -581,6 +574,7 @@ private:
         print("batch_count_B", arg.batch_count_B);
         print("batch_count_C", arg.batch_count_C);
         print("batch_stride", arg.batch_stride);
+        print("ld_multiplier_A", arg.ld_multiplier_A);
         print("ld_multiplier_B", arg.ld_multiplier_B);
         print("ld_multiplier_C", arg.ld_multiplier_C);
         print("solve_mode", arg.solve_mode);

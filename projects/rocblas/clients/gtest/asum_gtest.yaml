@@ -47,6 +47,16 @@ Tests:
       - asum_batched: *single_double_precisions_complex_real
       - asum_strided_batched: *single_double_precisions_complex_real
 
+  # A single element reaches the wide-increment reduction without a large allocation.
+  - name: asum_wide_increment_ILP64
+    category: pre_checkin
+    function: asum
+    precision: *single_precision
+    api: C_64
+    os_flags: [ LINUX ]
+    N: 1
+    incx: 2147483649
+
   - name: asum_ILP64
     category: stress
     pointer_mode_host: false

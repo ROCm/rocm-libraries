@@ -45,6 +45,7 @@ def _endCounter(pgr, suppress=False, halfPLR=False, rap=False):
         "PrefetchGlobalRead": pgr,
         "SuppressNoLoadLoop": suppress,
         "HalfPLR": halfPLR,
+        "_HalfPLR": halfPLR,
         "ReuseAcrossPersistent": rap,
     }
     return KernelWriterAssembly.unrollLoopEntryEndCounter(SimpleNamespace(), kernel)
@@ -101,6 +102,7 @@ def test_cluster_barrier_split_wave_loop(halfPLR, clusterBarrier, initCIterWmma,
 
     kernel = {
         "HalfPLR": halfPLR,
+        "_HalfPLR": halfPLR,
         "ClusterBarrier": clusterBarrier,
         "InitCIterWmma": initCIterWmma,
     }

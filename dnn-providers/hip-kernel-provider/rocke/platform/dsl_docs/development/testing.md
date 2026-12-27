@@ -11,8 +11,8 @@ tests/test_rocke.py                  # unit suite: IR/lowering/transforms (most 
 tests/run_all.py                      # pre-merge: guard + byte identity + IR validity + arch domain + pytest + ctest
 python/rocke/examples/               # Python-owned example generators
 ../library/builders/gfx950/attention/prefill/parity_unified_attention.py   # attention parity harness (Triton/AITER vs rocKE)
-../library/builders/gfx942/attention/prefill/parity_unified_attention.py   # attention parity harness (torch reference)
-python/rocke/examples/common/ck_tile_parity.py               # small-op parity harness
+../library/builders/gfx942/attention/prefill/parity_unified_attention.py   # attention parity harness (legacy torch reference)
+python/rocke/examples/common/ck_tile_parity.py               # small-op parity harness (numpy reference)
 tests/instances/differential/run_diff.py    # C++ vs Python engine byte-identity (cross-engine parity)
 tests/CMakeLists.txt                         # stable native-test orchestrator
 tests/cmake/*.cmake                          # concern-owned native-test registrations
@@ -41,30 +41,23 @@ python
 
 The host/pre-merge gates require Python 3.12 and the dependencies from
 `requirements.txt`; NumPy is the only hard runtime dependency. LLVM/COMGR-backed
-checks need the matching ROCm toolchain, but Torch and a GPU are optional: tests
-that require them must identify their skip. This is the environment for static
-units, byte identity, emitted-IR validity, arch-domain checks, and the host parts
-of `tests/run_all.py`.
+checks need the matching ROCm toolchain; a GPU is optional (how a test that needs
+one skips: [`TESTING.md` §5.4](../../../TESTING.md#54-tests-that-do-not-run-normally-one-registry)).
+This is the environment for static units, byte identity, emitted-IR validity,
+arch-domain checks, and the host parts of `tests/run_all.py`.
 
-On-device numerical and parity sections additionally require:
-
-- ROCm 7.x with `libamd_comgr` and `libamdhip64` discoverable by the dynamic linker;
-- Torch built for ROCm when the selected harness uses Torch; and
-- an AMDGPU device visible to HIP for the target under test.
-
-Verify that optional GPU environment before running an on-device section:
+On-device numerical and parity sections additionally require ROCm 7.x with
+`libamd_comgr` and `libamdhip64` discoverable by the dynamic linker, and a GPU of
+the target under test visible to HIP. Print the target HIP launches on:
 
 ```bash
-python - <<'PY'
-import sys
-print("python", sys.version)
-import torch
-print("torch", torch.__version__, "cuda_available", torch.cuda.is_available())
-PY
+PYTHONPATH=python python -c \
+  "from rocke.runtime import hip_module as hip; print(hip.get_device_arch(hip.current_device()))"
 ```
 
-`torch.cuda.is_available() == True` is required only for the Torch-backed
-on-device sections, not for the host/pre-merge gates.
+rocKE adds no new torch uses ([`TESTING.md` §6](../../../TESTING.md#6-invariants--contracts));
+the remaining legacy uses, the harnesses and demos below among them, are listed in
+[`tests/tools/no_torch_allowlist.txt`](../../tests/tools/no_torch_allowlist.txt).
 
 ## Static Unit Tests
 
@@ -155,7 +148,7 @@ PYTHONPATH=python python \
   python/rocke/examples/common/distribution_2d_add_demo.py --H 64 --W 128
 ```
 
-These exercise the distribution-driven `load_tile` / `store_tile` path end-to-end (build HSACO + launch + verify vs torch reference).
+These exercise the distribution-driven `load_tile` / `store_tile` path end-to-end (build HSACO + launch + verify). Both demos check against a torch reference: a legacy use on the no-torch allowlist.
 
 ## Small-Op Parity
 
@@ -164,12 +157,14 @@ PYTHONPATH=python python \
   python/rocke/examples/common/ck_tile_parity.py --op all
 ```
 
-Runs every shipped small-op against a torch reference with per-op tolerance gates. Exit non-zero if any kernel exceeds its tolerance.
+Runs every shipped small-op against a numpy reference with per-op tolerance gates. Exit non-zero if any kernel exceeds its tolerance.
 
 ## Attention Parity
 
 The attention parity harnesses live in the library, one per arch, and run as
-modules:
+modules. Both import torch (the gfx950 one for the AITER inputs and Triton
+lanes, the gfx942 one for its fp32 reference): legacy uses on the no-torch
+allowlist.
 
 ```bash
 # gfx950: Triton (AITER) vs rocKE
@@ -182,7 +177,7 @@ PYTHONPATH=python:../library \
   --set default \
   --report "${OUT_DIR:-$(mktemp -d)}"/parity.json
 
-# gfx942: rocKE vs a fp32 torch reference (no AITER)
+# gfx942: rocKE vs an fp32 torch reference (no AITER)
 PYTHONPATH=python:../library \
   python -m \
   builders.gfx942.attention.prefill.parity_unified_attention \

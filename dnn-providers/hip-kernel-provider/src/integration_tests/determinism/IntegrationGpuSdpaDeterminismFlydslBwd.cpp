@@ -48,8 +48,9 @@
  *  - Split: SPLIT_MATCH_OPTIONS (MatchOptions' acceptFloat, acceptF32Bias, acceptValueHeads), so
  *    fp32, an f32 bias beside a 16-bit Q and Hv != Hk at D 64 and 128 are served within the bands
  *    the shipped rows cover (flydslSdpaBwdSplitGraphMatches, parityBandsOf); kernel_match
- *    flydslSdpaBwdSplitKernelMatches. gfx950, gfx942, gfx90a, gfx11-generic (run on gfx1100) and
- *    gfx12-generic (run on gfx1201); gfx942 and gfx90a fp32 reuse the gfx950 fp32 kernels.
+ *    flydslSdpaBwdSplitKernelMatches. gfx950, gfx942, gfx90a, gfx11-generic (run on gfx1100),
+ *    gfx12-generic (run on gfx1201) and gfx1250; gfx942 and gfx90a fp32 reuse the gfx950 fp32
+ *    kernels.
  *  - Every graph: bias with a causal mask or padding_mask declines, dBias strides are multiples
  *    of 8 elements, and dBias with a row-broadcast bias declines -- a row-broadcast bias with no
  *    dBias is served and rowed below (checkBias); padding_mask needs both lengths (checkVarlen);
@@ -131,6 +132,8 @@ struct BwdCase
     int64_t headSize = 64;
     /// Causal, bottom-right aligned (right bound 0).
     bool causal = false;
+    /// Keep packed BSHD row pitch (headSize) instead of rounding up to a 16-byte vector.
+    bool packedPitch = false;
     std::optional<BiasSpec> bias;
     /// Per-batch lengths of both Q and K with padding_mask; dense when empty.
     std::vector<int32_t> seqLens;
@@ -148,6 +151,12 @@ struct BwdCase
 [[maybe_unused]] BwdCase withCausal(BwdCase graph)
 {
     graph.causal = true;
+    return graph;
+}
+
+[[maybe_unused]] BwdCase withPackedPitch(BwdCase graph)
+{
+    graph.packedPitch = true;
     return graph;
 }
 
@@ -357,7 +366,8 @@ struct BwdCase
     const auto& c = graphCase;
     const int64_t valueHeads = c.valueHeads.value_or(c.kvHeads);
     const int64_t vector = c.dataType == DataType::FLOAT ? 4 : 8;
-    const int64_t pitch = (c.headSize + vector - 1) / vector * vector;
+    const int64_t pitch
+        = c.packedPitch ? c.headSize : (((c.headSize + vector - 1) / vector) * vector);
     const auto tokenMajor = [pitch](int64_t heads, int64_t seq) {
         return std::vector<int64_t>{seq * heads * pitch, pitch, heads * pitch, 1};
     };
@@ -782,9 +792,10 @@ std::vector<DeterminismRow> flydslBackwardRows()
 #ifdef HKP_DETERMINISM_FLYDSL_BWD_SPLIT
     {
         constexpr const char* SPLIT = "hipkernel:flydsl_sdpa_bwd_split";
-        const std::vector<std::string> all = {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201"};
-        // Head size 512 ships for the CDNA targets and gfx12-generic (gfx11-generic stops at 256).
-        const std::vector<std::string> hd512 = {"gfx950", "gfx942", "gfx90a", "gfx1201"};
+        const std::vector<std::string> all
+            = {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201", "gfx1250"};
+        // Head size 512 ships for the CDNA targets, gfx12-generic and gfx1250 (gfx11-generic stops at 256).
+        const std::vector<std::string> hd512 = {"gfx950", "gfx942", "gfx90a", "gfx1201", "gfx1250"};
         const std::vector<std::string> gfx950 = {"gfx950"};
 
         // Plain: prep, dkdv and dq per dtype, causal and not, and the GQA group fold.
@@ -1072,6 +1083,23 @@ std::vector<DeterminismRow> flydslBackwardRows()
                 "Bf16Hd64ValueHeadsPadding",
                 all,
                 withLens(withValueHeads(withHeads(graphOf(BF16, 64), 8, 2), 4), {128, 77}));
+
+        // Concrete gfx1250 split backward routes: D=320 (bf16), fp32 D=300 (257..384),
+        // oddPitchLayout (packed BSHD D=59), and bwd_policy (Sq=Skv=512).
+        const std::vector<std::string> gfx1250 = {"gfx1250"};
+        addCase(rows, SPLIT, "Bf16Hd320", gfx1250, withBatchHeads(graphOf(BF16, 320), 1, 2));
+        addCase(rows, SPLIT, "F32Hd300", gfx1250, withBatchHeads(graphOf(F32, 300), 1, 2));
+        addCase(rows, SPLIT, "Bf16Hd59OddPitch", gfx1250, withPackedPitch(graphOf(BF16, 59)));
+        addCase(rows,
+                SPLIT,
+                "Bf16Hd128LongCausalBshd",
+                gfx1250,
+                withCausal(withHeads(withSeq(graphOf(BF16, 128), 2048, 2048), 28, 4)));
+        addCase(rows,
+                SPLIT,
+                "F32Hd64BiasC2",
+                gfx1250,
+                withBias(withBatchHeads(graphOf(F32, 64), 1, 2), F32, false));
     }
 #endif
     return rows;

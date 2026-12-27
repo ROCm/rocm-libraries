@@ -21,8 +21,6 @@
 #include "RaggedGraphTestUtils.hpp"
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuConvolutionFwdPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuConvolutionFwdSignatureKey.hpp"
-#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_data_sdk::types;
@@ -57,17 +55,11 @@ TEST(TestGpuConvolutionFwdPlanBuilder, PlanConstruction)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuConvolutionFwdPlan<float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuConvolutionFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -98,27 +90,33 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsApplicable)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuConvolutionFwdPlanBuilder patient;
 
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Half builder should not be applicable for a float graph
-    const GpuConvolutionFwdPlanBuilder<DataType::HALF,
-                                       DataType::HALF,
-                                       DataType::HALF,
-                                       DataType::FLOAT>
-        halfPlanBuilder;
-
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    // A FLOAT input written as INT8 is outside acceptsConvolutionFwd.
+    const auto int8OutputGraph = createConvFwdGraph(X_UID,
+                                                    W_UID,
+                                                    Y_UID,
+                                                    xDims,
+                                                    wDims,
+                                                    yDims,
+                                                    generateStrides(xDims),
+                                                    generateStrides(wDims),
+                                                    generateStrides(yDims),
+                                                    {0, 0},
+                                                    {1, 1},
+                                                    {1, 1},
+                                                    DataType::FLOAT,
+                                                    DataType::INT8);
+    const auto int8OutputWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        int8OutputGraph.GetBufferPointer(), int8OutputGraph.GetSize());
+    EXPECT_FALSE(patient.isApplicable(int8OutputWrap.getNode(0), int8OutputWrap.getTensorMap()));
 
     // Missing tensor should return false
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(W_UID);
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 }
 
 // No GPU plan builder reads ragged offsets, so each rejects ragged tensors, not only SDPA.
@@ -146,11 +144,7 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForRaggedTensors)
                                                  {1, 1},
                                                  DataType::FLOAT);
 
-    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuConvolutionFwdPlanBuilder floatPlanBuilder;
 
     const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
@@ -228,7 +222,7 @@ void runPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                    dilation,
                                    ConvMode::CROSS_CORRELATION);
 
-    GpuConvolutionFwdPlan<XType, WType, YType, ComputeType> patient(std::move(params));
+    GpuConvolutionFwdPlan patient(std::move(params));
 
     const auto xCount = elementCount(xDims);
     const auto wCount = elementCount(wDims);
@@ -433,18 +427,38 @@ TEST(TestGpuConvolutionFwdPlanDeviceBfp16, ExecutePlanMixedOutput)
 }
 
 // ============================================================================
-// Rejection test — unregistered signature
+// Rejection test: data types outside the shared rule
 // ============================================================================
 
-TEST(TestGpuConvolutionFwdPlanBuilder, UnregisteredSignatureThrows)
+TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForTypesOutsideRule)
 {
-    GpuPlanBuilderRegistry registry;
+    constexpr int64_t X_UID = 10;
+    constexpr int64_t W_UID = 11;
+    constexpr int64_t Y_UID = 12;
 
-    // INT8 is not in the registered signatures for convolution fwd
-    const GpuConvolutionFwdSignatureKey unregisteredKey{
-        DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
+    const std::vector<int64_t> xDims = {1, 1, 2, 2};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 2, 2};
 
-    EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
+    // INT8 tensors are outside acceptsConvolutionFwd, so the builder declines cleanly.
+    const auto graphBuilder = createConvFwdGraph(X_UID,
+                                                 W_UID,
+                                                 Y_UID,
+                                                 xDims,
+                                                 wDims,
+                                                 yDims,
+                                                 generateStrides(xDims),
+                                                 generateStrides(wDims),
+                                                 generateStrides(yDims),
+                                                 {0, 0},
+                                                 {1, 1},
+                                                 {1, 1},
+                                                 DataType::INT8);
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+
+    const GpuConvolutionFwdPlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
 TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForConvolutionMode)
@@ -476,11 +490,7 @@ TEST(TestGpuConvolutionFwdPlanBuilder, IsNotApplicableForConvolutionMode)
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     // NOLINTEND(misc-const-correctness)
 
-    const GpuConvolutionFwdPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionFwdPlanBuilder patient;
 
     EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
