@@ -2,6 +2,8 @@
 // SPDX-License-Identifier:  MIT
 
 #include "plans/SdpaBwdPlan.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 #include "plans/SdpaBwdArgsBuilder.hpp"
 #include "plans/SdpaBwdLaunchParams.hpp"
 #include "plans/SdpaKernelUtils.hpp"
@@ -54,10 +56,12 @@ namespace asm_sdpa_engine
 SdpaBwdPlan::SdpaBwdPlan(CachedModule odoKernel,
                          CachedModule dqdkdvKernel,
                          std::optional<CachedModule> postKernel,
+                         int deviceOrdinal,
                          SdpaBwdParams params)
     : _odoKernel(std::move(odoKernel))
     , _dqdkdvKernel(std::move(dqdkdvKernel))
     , _postKernel(std::move(postKernel))
+    , _deviceOrdinal(deviceOrdinal)
     , _params(std::move(params))
 {
 }
@@ -145,6 +149,19 @@ void SdpaBwdPlan::execute(const Handle& handle,
     // 6. Launch kernels on the same stream, which orders them without
     // explicit barriers.
     auto stream = handle.getStream();
+
+    // The modules belong to the device the plan was built on; they have to be launched
+    // from there, on a stream of that device.
+    hip_kernel_provider::device::requireLaunchOnPlanDevice(
+        _deviceOrdinal, stream, "SdpaBwdPlan::execute");
+    const hip_kernel_provider::device::ScopedDevice binding(_deviceOrdinal);
+    if(!binding.bound())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       "SdpaBwdPlan::execute: cannot make device "
+                                                           + std::to_string(_deviceOrdinal)
+                                                           + " current to launch SDPA backward");
+    }
 
     // 7a. Build args and launch kernel 1: ODO
     auto odoArgs = buildOdoArgs(mhaArgs);

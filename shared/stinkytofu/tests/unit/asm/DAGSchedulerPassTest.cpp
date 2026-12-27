@@ -37,12 +37,14 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/transforms/asm/BuildDefUseChain.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyMergeBarrierPass.hpp"
+#include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 #include "transforms/asm/dag/RegionDAG.hpp"
 
 using namespace stinkytofu;
@@ -1422,6 +1424,24 @@ TEST_F(DAGSchedulerPassTest, PrefetchLeadKeepsClearOfAnotherMovementsTensorLoad)
     EXPECT_LT(pf, b) << scheduleOrder(*bb);
     EXPECT_LE(pf, a - 2) << "prefetch " << pf << " sits on tensor_load " << a << "\n"
                          << scheduleOrder(*bb);
+}
+
+// PrefetchLeadCycles: windows of the block's first WMMA (after its operand-format override),
+// minus the 2-window placement offset, at least the single-stage threshold 8. Off (0) or a
+// block without WMMAs keeps PrefetchLeadWmmas.
+TEST_F(DAGSchedulerPassTest, PrefetchLeadCyclesUsesFirstWmmaLatency) {
+    dag::StageWmmaCounter f8;
+    f8.add(*createWmmaScaleF8(/*destStart=*/0, /*src0Start=*/100));
+    f8.add(*createWmmaScaleF4(/*destStart=*/8, /*src0Start=*/100));
+    dag::StageWmmaCounter f4;
+    f4.add(*createWmmaScaleF4(/*destStart=*/16, /*src0Start=*/100));
+    const dag::StageWmmaCounter none;
+
+    EXPECT_EQ(f8.requestedLead(25, 0), 25);
+    EXPECT_EQ(f8.requestedLead(25, 401), 49);  // ceil(401 / 8) - 2
+    EXPECT_EQ(f4.requestedLead(25, 401), 99);  // ceil(401 / 4) - 2
+    EXPECT_EQ(f8.requestedLead(25, 40), 8);    // ceil(40 / 8) - 2 = 3, kept multi-stage
+    EXPECT_EQ(none.requestedLead(25, 401), 25);
 }
 
 // Same overlap as above, with DsSpread on. The after barrier lands on the parent WMMA, so the
@@ -3893,6 +3913,83 @@ TEST_F(DAGSchedulerPassTest, DsSpread_SpreadsLoadsOverTheWmmas) {
     EXPECT_GE(shapes[1].find_last_of('d') + 10, shapes[1].size()) << shapes[1];
 }
 
+// NoDsSpreadData (TensileLite's noDsSpread group: the no-load loop runs once and feeds its own
+// WMMAs): a region whose ds_loads all carry it is scheduled as with DsSpread off, the credit queue
+// being the only pacing. One unmarked load keeps the region spread.
+TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionWhoseLoadsAreAllMarkedNoDsSpread) {
+    enum Variant { Off, Spread, AllMarked, OneUnmarked };
+    std::string shapes[4];
+    for (int v = Off; v <= OneUnmarked; ++v) {
+        SetUp();
+        for (int i = 0; i < 8; i++) {
+            StinkyInstruction* ds = createMovableDsLoad(600 + i * 4, 80, i + 1);
+            if (v == AllMarked || (v == OneUnmarked && i != 3))
+                ds->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+        }
+        for (int i = 0; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = v != Off;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+    }
+    EXPECT_NE(shapes[Spread], shapes[Off]) << shapes[Spread];
+    EXPECT_EQ(shapes[AllMarked], shapes[Off]) << shapes[AllMarked];
+    EXPECT_EQ(shapes[OneUnmarked], shapes[Spread]) << shapes[OneUnmarked];
+}
+
+// Logical lowering: ToStinkyAsmPass marks a noDsSpread ds_load_b192 and then splits it (gfx1250
+// has no b192 encoding) into a ds_load_b128 + ds_load_b64. Both halves must keep the mark;
+// otherwise every unmarked half keeps DsSpread on for the whole region.
+TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionOfNoDsSpreadB192LoadsSplitByLogicalLowering) {
+    enum Variant { Off, Spread, Marked };
+    std::string shapes[3];
+    for (int v = Off; v <= Marked; ++v) {
+        SetUp();
+        for (int i = 0; i < 8; i++) {
+            LogicalInstruction* ds =
+                DSLoadB192(StinkyRegister("v", 600 + i * 6, 6), StinkyRegister("v", 80, 1));
+            ds->noDsSpread = v == Marked;
+            bb->appendIR(static_cast<IRBase*>(ds));
+        }
+        for (int i = 0; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        {
+            PassManager pm;
+            pm.setGemmTileConfig(config);
+            pm.addPass(createToStinkyAsmPass());
+            pm.run(*func);
+        }
+        int dsLoads = 0;
+        for (IRBase& ir : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            ASSERT_NE(inst, nullptr) << "logical instruction left after lowering";
+            const std::string m = inst->getHwInstDesc()->mnemonic;
+            if (m.rfind("ds_load", 0) != 0) continue;
+            ASSERT_NE(m, "ds_load_b192");
+            EXPECT_EQ(inst->getModifier<NoDsSpreadData>() != nullptr, v == Marked) << m;
+            inst->addSrcReg(StinkyRegister(RegType::LDS, ++dsLoads, 1));
+        }
+        ASSERT_EQ(dsLoads, 16);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = v != Off;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+    }
+    EXPECT_NE(shapes[Spread], shapes[Off]) << shapes[Spread];
+    EXPECT_EQ(shapes[Marked], shapes[Off]) << shapes[Marked];
+}
+
 // The plan counts WMMA positions in program order, so the scheduler must issue the WMMAs in that
 // order: a WMMA waiting for a load does not let a later, independent WMMA pass it (the ready queue
 // is first come first serve, so without the DAG edge it could).
@@ -4428,6 +4525,51 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(producer, wait));
     EXPECT_TRUE(ordered(signal, consumer));
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
+}
+
+// Reduced from the ULM SIA4 byte-identity failure: the window-edge result must follow program
+// order even when the allocator gives the two split-fence anchors the opposite address order.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowOrderIgnoresAnchorAddresses) {
+    StinkyInstruction* read = createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/100);
+    auto firstAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    auto secondAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    auto lower = std::less<StinkyInstruction*>{}(firstAllocated.first, secondAllocated.first)
+                     ? firstAllocated
+                     : secondAllocated;
+    auto higher = lower == firstAllocated ? secondAllocated : firstAllocated;
+
+    // The supplied order is higher-address pair first. A pointer-keyed map silently reversed it.
+    std::vector<StinkyInstruction*> region{read, higher.first, higher.second, lower.first,
+                                           lower.second};
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    const unsigned readId = regionDag.instToId.at(read);
+    const unsigned higherSignal = regionDag.instToId.at(higher.first);
+    const unsigned higherWait = regionDag.instToId.at(higher.second);
+    const unsigned lowerSignal = regionDag.instToId.at(lower.first);
+    const unsigned lowerWait = regionDag.instToId.at(lower.second);
+    dag::addEdgeById(&regionDag.nodes[higherSignal], &regionDag.nodes[lowerSignal],
+                     regionDag.graph);
+    dag::addEdgeById(&regionDag.nodes[higherWait], &regionDag.nodes[lowerWait], regionDag.graph);
+
+    GirFenceWindowPath path;
+    path.readsBeforeSignal.push_back(read);
+    GirFenceWindowConstraints constraints;
+    constraints.byAnchor[higher.first].push_back(path);
+    constraints.byAnchor[lower.first].push_back(path);
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards.resize(1);
+    hazards.hazards.front().crossAgent = true;
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(1);
+
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage, constraints);
+
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherSignal));
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherWait));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerSignal));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerWait));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerSignal));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerWait));
 }
 
 // A matching WAR relation owned by a neighboring path must not cross this split pair. Exact

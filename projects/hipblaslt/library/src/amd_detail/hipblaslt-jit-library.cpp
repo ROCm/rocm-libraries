@@ -290,7 +290,7 @@ namespace hipblaslt_jit
                 try
                 {
                     auto round = spelling;
-                    if(TensileLite::fromStringCustomArgSemantic(round) != arg.semantic)
+                    if(TensileLite::enumFromString<TensileLite::CustomArgSemantic>(round) != arg.semantic)
                         return false;
                 }
                 catch(const std::exception&)

@@ -31,6 +31,9 @@
 //
 #include "unit_test_device_level2_common.hpp"
 
+#include "rocsparse_mat_info.hpp"
+#include "rocsparse_spmat_descr.hpp"
+
 #include <algorithm>
 
 using namespace level2;
@@ -185,5 +188,286 @@ namespace
                                             return 1 + (i % 61);
                                         }),
               true);
+    }
+
+    // Row offsets in host memory that HIP did not allocate or register, here a std::vector, with
+    // the column indices and values on the device. The CSR-adaptive analysis copies the row
+    // offsets to the host, which HIP rejected for such memory with hipMemcpyDeviceToHost. The
+    // products read the row offsets on the device, so they only run when the device can access
+    // pageable memory, and are compared with the host product.
+    bool pageable_memory_access()
+    {
+        int dev = 0, value = 0;
+        unit_test_throw_hip_error("hipGetDevice", hipGetDevice(&dev));
+        unit_test_throw_hip_error(
+            "hipDeviceGetAttribute",
+            hipDeviceGetAttribute(&value, hipDeviceAttributePageableMemoryAccess, dev));
+        return value != 0;
+    }
+
+    // 1000 rows of 3 entries, which the default algorithm runs with the adaptive kernel.
+    host_csr<float> make_short_rows(int base)
+    {
+        return make_csr_by_length<float>(1000, 1000, base, [](int32_t) { return 3; });
+    }
+
+    // Checks on device row offsets that the default algorithm selects adaptive for A. With
+    // nnz-split the analysis would read host row offsets on the GPU, which faults on a device
+    // without pageable memory access.
+    template <typename I>
+    void expect_default_selects_adaptive(rocsparse_handle handle, const host_csr<float>& A)
+    {
+        const float                   alpha = 1.0f, beta = 0.0f;
+        device_csr<float, I, int32_t> dA(A);
+        device_vector<float> dx(make_vector<float>(A.n, 2)), dy(make_vector<float>(A.m, 9));
+        ASSERT_TRUE(dA.ok() && dx.ptr && dy.ptr);
+
+        spmat_guard mat;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             A.m,
+                                             A.n,
+                                             A.nnz(),
+                                             dA.ptr,
+                                             dA.ind,
+                                             dA.val,
+                                             rocsparse_ut::it_of<I>(),
+                                             rocsparse_indextype_i32,
+                                             to_base(A.base),
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        dnvec_guard vx, vy;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, A.n, dx, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, A.m, dy, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+
+        auto spmv = [&](rocsparse_spmv_stage stage, size_t* bytes, void* buffer) {
+            return rocsparse_spmv(handle,
+                                  rocsparse_operation_none,
+                                  &alpha,
+                                  mat.d,
+                                  vx.d,
+                                  &beta,
+                                  vy.d,
+                                  rocsparse_datatype_f32_r,
+                                  rocsparse_spmv_alg_default,
+                                  stage,
+                                  bytes,
+                                  buffer);
+        };
+        size_t bytes = 0;
+        ASSERT_EQ(spmv(rocsparse_spmv_stage_buffer_size, &bytes, nullptr),
+                  rocsparse_status_success);
+        device_vector<char> dbuf(std::max<size_t>(bytes, 1));
+        ASSERT_TRUE(dbuf.ptr);
+        ASSERT_EQ(spmv(rocsparse_spmv_stage_preprocess, &bytes, dbuf.ptr),
+                  rocsparse_status_success);
+        const rocsparse_csrmv_info info = mat.d->info->get_csrmv_info();
+        ASSERT_NE(info, nullptr);
+        ASSERT_EQ(info->alg, rocsparse::csrmv_alg_adaptive);
+    }
+
+    TEST_F(L2DeviceCsrmvRows, legacy_analysis_with_unregistered_host_row_ptr)
+    {
+        const bool compute = pageable_memory_access();
+        for(const int base : {0, 1})
+        {
+            SCOPED_TRACE(::testing::Message() << "base=" << base);
+            const host_csr<float>    A     = make_short_rows(base);
+            const float              alpha = 1.5f, beta = -0.5f;
+            const std::vector<float> x  = make_vector<float>(A.n, 2);
+            const std::vector<float> y0 = make_vector<float>(A.m, 9);
+            const std::vector<float> want
+                = csr_gemv(A, rocsparse_operation_none, alpha, x, beta, y0);
+
+            std::vector<rocsparse_int> ptr = convert_vector<rocsparse_int>(A.ptr);
+            device_csr<float>          dA(A);
+            device_vector<float>       dx(x), dy(y0);
+            ASSERT_TRUE(dA.ok() && dx.ptr && dy.ptr);
+            mat_descr descr;
+            mat_info  info;
+            ASSERT_TRUE(descr.d && info.d);
+            ASSERT_EQ(rocsparse_set_mat_index_base(descr, to_base(base)), rocsparse_status_success);
+
+            ASSERT_EQ(csrmv_analysis<float>(handle,
+                                            rocsparse_operation_none,
+                                            A.m,
+                                            A.n,
+                                            A.nnz(),
+                                            descr,
+                                            dA.val,
+                                            ptr.data(),
+                                            dA.ind,
+                                            info),
+                      rocsparse_status_success);
+            if(!compute)
+                continue;
+            ASSERT_EQ(csrmv<float>(handle,
+                                   rocsparse_operation_none,
+                                   A.m,
+                                   A.n,
+                                   A.nnz(),
+                                   &alpha,
+                                   descr,
+                                   dA.val,
+                                   ptr.data(),
+                                   dA.ind,
+                                   info.d,
+                                   dx,
+                                   &beta,
+                                   dy),
+                      rocsparse_status_success);
+            EXPECT_TRUE(expect_near(want, to_host(dy), "csrmv y"));
+        }
+    }
+
+    TEST_F(L2DeviceCsrmvRows, v2_spmv_analysis_with_unregistered_host_row_ptr)
+    {
+        const bool compute = pageable_memory_access();
+        for(const auto alg : {rocsparse_spmv_alg_default, rocsparse_spmv_alg_csr_adaptive})
+        {
+            for(const int base : {0, 1})
+            {
+                SCOPED_TRACE(::testing::Message() << "alg=" << alg << " base=" << base);
+                const host_csr<float>    A     = make_short_rows(base);
+                const float              alpha = 1.5f, beta = -0.5f;
+                const std::vector<float> x  = make_vector<float>(A.n, 2);
+                const std::vector<float> y0 = make_vector<float>(A.m, 9);
+                const std::vector<float> want
+                    = csr_gemv(A, rocsparse_operation_none, alpha, x, beta, y0);
+                if(alg == rocsparse_spmv_alg_default)
+                {
+                    expect_default_selects_adaptive<int32_t>(handle, A);
+                    if(HasFatalFailure())
+                        return;
+                }
+
+                std::vector<int32_t>                ptr(A.ptr);
+                device_csr<float, int32_t, int32_t> dA(A);
+                device_vector<float>                dx(x), dy(y0);
+                ASSERT_TRUE(dA.ok() && dx.ptr && dy.ptr);
+
+                spmat_guard mat;
+                ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                                     A.m,
+                                                     A.n,
+                                                     A.nnz(),
+                                                     ptr.data(),
+                                                     dA.ind,
+                                                     dA.val,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_indextype_i32,
+                                                     to_base(base),
+                                                     rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+                dnvec_guard vx, vy;
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, A.n, dx, rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, A.m, dy, rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+                spmv_descr_guard descr;
+                ASSERT_TRUE(descr.d);
+                ASSERT_EQ(set_basic_inputs(handle,
+                                           descr.d,
+                                           alg,
+                                           rocsparse_operation_none,
+                                           rocsparse_datatype_f32_r,
+                                           rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+
+                run_v2_spmv(handle, descr.d, mat.d, vx.d, vy.d, &alpha, &beta, compute);
+                if(HasFatalFailure())
+                    return;
+                if(compute)
+                    EXPECT_TRUE(expect_near(want, to_host(dy), "v2 spmv y"));
+            }
+        }
+    }
+
+    // 32-bit row offsets, and 64-bit ones whose host copy has a different width than the
+    // 32-bit column indices.
+    template <typename I>
+    void spmv_preprocess_with_host_row_ptr(rocsparse_handle handle, bool compute)
+    {
+        for(const auto alg : {rocsparse_spmv_alg_default, rocsparse_spmv_alg_csr_adaptive})
+        {
+            for(const int base : {0, 1})
+            {
+                SCOPED_TRACE(::testing::Message() << "alg=" << alg << " base=" << base
+                                                  << " row offsets=" << sizeof(I) * 8 << " bits");
+                const host_csr<float>    A     = make_short_rows(base);
+                const float              alpha = 1.5f, beta = -0.5f;
+                const std::vector<float> x  = make_vector<float>(A.n, 2);
+                const std::vector<float> y0 = make_vector<float>(A.m, 9);
+                const std::vector<float> want
+                    = csr_gemv(A, rocsparse_operation_none, alpha, x, beta, y0);
+                if(alg == rocsparse_spmv_alg_default)
+                {
+                    expect_default_selects_adaptive<I>(handle, A);
+                    if(::testing::Test::HasFatalFailure())
+                        return;
+                }
+
+                std::vector<I>                      ptr = convert_vector<I>(A.ptr);
+                device_csr<float, int32_t, int32_t> dA(A);
+                device_vector<float>                dx(x), dy(y0);
+                ASSERT_TRUE(dA.ok() && dx.ptr && dy.ptr);
+
+                spmat_guard mat;
+                ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                                     A.m,
+                                                     A.n,
+                                                     A.nnz(),
+                                                     ptr.data(),
+                                                     dA.ind,
+                                                     dA.val,
+                                                     rocsparse_ut::it_of<I>(),
+                                                     rocsparse_indextype_i32,
+                                                     to_base(base),
+                                                     rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+                dnvec_guard vx, vy;
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, A.n, dx, rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+                ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, A.m, dy, rocsparse_datatype_f32_r),
+                          rocsparse_status_success);
+
+                auto spmv = [&](rocsparse_spmv_stage stage, size_t* bytes, void* buffer) {
+                    return rocsparse_spmv(handle,
+                                          rocsparse_operation_none,
+                                          &alpha,
+                                          mat.d,
+                                          vx.d,
+                                          &beta,
+                                          vy.d,
+                                          rocsparse_datatype_f32_r,
+                                          alg,
+                                          stage,
+                                          bytes,
+                                          buffer);
+                };
+                size_t bytes = 0;
+                ASSERT_EQ(spmv(rocsparse_spmv_stage_buffer_size, &bytes, nullptr),
+                          rocsparse_status_success);
+                device_vector<char> dbuf(std::max<size_t>(bytes, 1));
+                ASSERT_TRUE(dbuf.ptr);
+                ASSERT_EQ(spmv(rocsparse_spmv_stage_preprocess, &bytes, dbuf.ptr),
+                          rocsparse_status_success);
+                if(!compute)
+                    continue;
+                ASSERT_EQ(spmv(rocsparse_spmv_stage_compute, &bytes, dbuf.ptr),
+                          rocsparse_status_success);
+                EXPECT_TRUE(expect_near(want, to_host(dy), "spmv y"));
+            }
+        }
+    }
+
+    TEST_F(L2DeviceCsrmvRows, spmv_preprocess_with_unregistered_host_row_ptr)
+    {
+        const bool compute = pageable_memory_access();
+        spmv_preprocess_with_host_row_ptr<int32_t>(handle, compute);
+        if(HasFatalFailure())
+            return;
+        spmv_preprocess_with_host_row_ptr<int64_t>(handle, compute);
     }
 }

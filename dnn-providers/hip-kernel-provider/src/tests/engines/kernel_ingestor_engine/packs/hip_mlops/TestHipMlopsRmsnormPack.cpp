@@ -493,9 +493,14 @@ TEST(TestHipMlopsRmsnormGraphMatch, BackwardDeclinesAnInnerSizeReachingTheThread
 // Knob: one kernel per workgroup size, in each direction
 // ---------------------------------------------------------------------------
 
-/// The workgroup sizes both directions ship a kernel for; the default (RMSnormConfig{}) is 256.
+/// The workgroup sizes backward ships a kernel for; its default (RMSnormConfig{}) is 256.
 const std::set<int64_t> LOCAL_SIZES = {256, 512, 1024};
 constexpr int64_t DEFAULT_LOCAL_SIZE = 256;
+
+/// The workgroup sizes forward ships a kernel for: like backward, but also 64 and 128, so the
+/// default (defaultRMSnormFwdConfig()) can adapt down to a narrow row the way LayernormFwd's
+/// does (see VectorAccess.hpp's rowLocalSize()/defaultFwdLocalSize()).
+const std::set<int64_t> LOCAL_SIZES_FWD = {64, 128, 256, 512, 1024};
 
 const std::vector<std::string> KNOBS = {"local_size"};
 
@@ -511,7 +516,8 @@ TEST(TestHipMlopsRmsnormKnob, EachDirectionShipsAKernelPerWorkgroupSize)
             EXPECT_TRUE(localSizes.insert(kernel.getIntMetadata("local_size")).second)
                 << kernel.name;
         }
-        EXPECT_EQ(localSizes, LOCAL_SIZES);
+        const bool forward = engine == &RMS_NORM_FWD_ENGINE;
+        EXPECT_EQ(localSizes, forward ? LOCAL_SIZES_FWD : LOCAL_SIZES);
     }
 }
 
@@ -530,9 +536,10 @@ TEST(TestHipMlopsRmsnormKnob, TheDefaultWorkgroupRanksFirst)
             const auto kernels = rankedKernels(engineFor(spec), buildRmsnormGraph(spec));
             expectUniqueTuples(kernels, KNOBS);
             const auto offered = knobValues(kernels, "local_size");
-            ASSERT_EQ(offered.size(), LOCAL_SIZES.size());
+            const auto& expectedSizes = backward ? LOCAL_SIZES : LOCAL_SIZES_FWD;
+            ASSERT_EQ(offered.size(), expectedSizes.size());
             EXPECT_EQ(offered.front(), DEFAULT_LOCAL_SIZE);
-            EXPECT_EQ(std::set<int64_t>(offered.begin(), offered.end()), LOCAL_SIZES);
+            EXPECT_EQ(std::set<int64_t>(offered.begin(), offered.end()), expectedSizes);
         }
     }
 }
@@ -545,7 +552,7 @@ TEST(TestHipMlopsRmsnormKnob, PinningAWorkgroupBuildsIt)
         RmsnormGraph spec;
         spec.backward = backward;
         const auto kernels = rankedKernels(engineFor(spec), buildRmsnormGraph(spec));
-        for(const int64_t localSize : LOCAL_SIZES)
+        for(const int64_t localSize : backward ? LOCAL_SIZES : LOCAL_SIZES_FWD)
         {
             EXPECT_EQ(pinnedTuple(kernels, KNOBS, {{"local_size", localSize}}),
                       (KnobSettings{{"local_size", localSize}}));
@@ -554,9 +561,10 @@ TEST(TestHipMlopsRmsnormKnob, PinningAWorkgroupBuildsIt)
 }
 
 // A wider workgroup launches more threads. On the boundary graphs above (a block per row of
-// 16777215 rows, and the backward's scale/bias kernel over one row of 2^32 - 256), only the
-// default workgroup stays below 2^32 threads, so it alone is
-// admitted.
+// 16777215 rows, and the backward's scale/bias kernel over one row of 2^32 - 256), only
+// workgroups of 256 or narrower stay below 2^32 threads. Backward ships none narrower than 256,
+// so its default alone is admitted; forward also ships 64 and 128, which fit too (narrower
+// workgroups need fewer threads for the same launch).
 TEST(TestHipMlopsRmsnormKnob, AWorkgroupReachingTheThreadLimitIsNotAdmitted)
 {
     namespace graphs = hipdnn_test_sdk::utilities;
@@ -566,10 +574,10 @@ TEST(TestHipMlopsRmsnormKnob, AWorkgroupReachingTheThreadLimitIsNotAdmitted)
     const std::vector<int64_t> strides = {2, 1, 1, 1};
     const std::vector<int64_t> dims = {16777215, 2, 1, 1};
     EXPECT_THAT(offered(RMS_NORM_FWD_ENGINE, graphs::createValidRMSNormGraph(strides, dims)),
-                ::testing::ElementsAre(DEFAULT_LOCAL_SIZE));
+                ::testing::UnorderedElementsAre(64, 128, 256));
     EXPECT_THAT(
         offered(RMS_NORM_FWD_ENGINE, graphs::createValidRMSNormActivationGraph(strides, dims)),
-        ::testing::ElementsAre(DEFAULT_LOCAL_SIZE));
+        ::testing::UnorderedElementsAre(64, 128, 256));
     EXPECT_THAT(offered(RMS_NORM_BWD_ENGINE, graphs::createValidRMSNormBwdGraph(strides, dims)),
                 ::testing::ElementsAre(DEFAULT_LOCAL_SIZE));
     EXPECT_THAT(
@@ -899,7 +907,7 @@ TEST(TestHipMlopsRmsnormDevice, TheProviderAdvertisesTheWorkgroupKnob)
         EXPECT_EQ(knobs[0].name, "local_size");
         EXPECT_EQ(knobs[0].defaultValue, DEFAULT_LOCAL_SIZE);
         EXPECT_EQ(std::set<int64_t>(knobs[0].validValues.begin(), knobs[0].validValues.end()),
-                  LOCAL_SIZES);
+                  backward ? LOCAL_SIZES : LOCAL_SIZES_FWD);
     }
 }
 
@@ -912,7 +920,7 @@ TEST(TestHipMlopsRmsnormDevice, EachWorkgroupPinnedThroughTheKnobMatchesTheRefer
     {
         for(const auto activation : {Activation::NONE, Activation::RELU})
         {
-            for(const int64_t localSize : LOCAL_SIZES)
+            for(const int64_t localSize : backward ? LOCAL_SIZES : LOCAL_SIZES_FWD)
             {
                 SCOPED_TRACE(backward ? "backward" : "forward");
                 SCOPED_TRACE(activation == Activation::NONE ? "alone" : "fused");

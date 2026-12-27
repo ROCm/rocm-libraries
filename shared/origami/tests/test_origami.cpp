@@ -427,10 +427,197 @@ TEST_CASE("Origami: select_workgroup_mapping keeps the XCC remap off gfx1250", "
   }
 }
 
+TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
+  using origami::dim3_t;
+  const auto hardware = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  // A BF16 TN kernel as hipBLASLt launches it: static StreamK (3) or non-persistent (0), the
+  // 128 MiB workspace and 4 B per partial-tile element.
+  auto kernel =
+      [](size_t mt_m, size_t mt_n, int prefetch_gl2 = 0, int occupancy = 1, int stream_k = 3) {
+        auto config = make_config(mt_m, mt_n, 64, 16, 16, 32, false, 1, occupancy, 0, 0, stream_k);
+        config.workspace_size            = size_t{128} << 20;
+        config.workspace_size_per_elem_c = 4;
+        config.tensile().prefetch_gl2    = prefetch_gl2;
+        return config;
+      };
+  auto select = [&](const origami::problem_t& problem, const origami::config_t& config) {
+    return origami::select_cluster_dim(problem, hardware, config);
+  };
+
+  SECTION("an aligned 16 x 16 tile grid picks 4x4") {
+    REQUIRE(select(make_problem(4096, 4096, 4096), kernel(256, 256)) == dim3_t{4, 4, 1});
+  }
+
+  SECTION("a padded 17 x 17 tile grid does not pick 4x4") {
+    // Measured: 1x1 is the fastest without PrefetchGL2 (2x2 is 2 % slower, 4x4 43 %); with it
+    // 2x2 is 5 % faster than 1x1.
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256, 0)) == dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256, 2)) == dim3_t{2, 2, 1});
+  }
+
+  SECTION("a lopsided 3 x 32 tile grid clusters along N only") {
+    // A cluster along M would pad the three tile rows to four and lose the K split.
+    REQUIRE(select(make_problem(768, 8192, 4096), kernel(256, 256)) == dim3_t{1, 4, 1});
+    REQUIRE(select(make_problem(8192, 768, 4096), kernel(256, 256)) == dim3_t{4, 1, 1});
+  }
+
+  SECTION("PrefetchGL2 moves the pick to the larger cluster") {
+    // Measured: 4097 x 4097 x 2048 on MT256x256x64 is fastest with 1x1 without the prefetch and
+    // with 2x2 with it.
+    const auto problem = make_problem(4097, 4097, 2048);
+    REQUIRE(select(problem, kernel(256, 256, 0)) == dim3_t{1, 1, 1});
+    REQUIRE(select(problem, kernel(256, 256, 2)) == dim3_t{2, 2, 1});
+    // A config without TensileLite params has no PrefetchGL2.
+    auto plain                      = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+    plain.workspace_size            = size_t{128} << 20;
+    plain.workspace_size_per_elem_c = 4;
+    REQUIRE(!plain.has_tensile_params());
+    REQUIRE(select(problem, plain) == dim3_t{1, 1, 1});
+  }
+
+  SECTION("the launch's workspace decides the K split of the 1x1 candidate") {
+    // 5 x 5 tiles: the idle WGPs split K when the partial tiles fit the workspace.
+    const auto problem = make_problem(1280, 1280, 8192);
+    REQUIRE(select(problem, kernel(256, 256)) == dim3_t{1, 1, 1});
+    // config_t's default workspace (0) takes the K split from 1x1 only, and the pick moves.
+    auto no_workspace           = kernel(256, 256);
+    no_workspace.workspace_size = 0;
+    REQUIRE(select(problem, no_workspace) == dim3_t{1, 2, 1});
+  }
+
+  SECTION("a tree-reduced K split costs per K chunk and moves the pick off 1x1") {
+    // 5 x 5 tiles.  64 K-iterations: parallel reduction, one cost per launch, and 1x1 is picked.
+    REQUIRE(select(make_problem(1280, 1280, 4096), kernel(256, 256)) == dim3_t{1, 1, 1});
+    // 63 K-iterations: tree reduction, and the six K chunks of 1x1 cost five times the two of
+    // 2x2.
+    REQUIRE(select(make_problem(1280, 1280, 4032), kernel(256, 256)) == dim3_t{2, 2, 1});
+    // 3 x 8 tiles, 16 K-iterations: a cluster along M takes the tiles unsplit.
+    REQUIRE(select(make_problem(768, 2048, 1024), kernel(256, 256)) == dim3_t{4, 4, 1});
+  }
+
+  SECTION("two workgroups per WGP: clusters past one wave wait") {
+    // 34 x 17 tiles of MT128x256 at CUOccupancy 2 launch 384 workgroups for every ClusterDim, and
+    // only 128 clusters of 2 or 64 of 4 run at once.  Measured: 2x1 is within 3 % of the fastest
+    // (1x1), 2x4 and 4x4 are 29 % slower.
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(128, 256, 0, 2)) == dim3_t{2, 1, 1});
+  }
+
+  SECTION("a non-persistent kernel runs one cluster per block") {
+    REQUIRE(select(make_problem(4096, 4096, 4096), kernel(256, 256, 0, 1, 0)) == dim3_t{4, 4, 1});
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256, 0, 1, 0)) == dim3_t{2, 2, 1});
+  }
+
+  SECTION("a stride of A and B that is not a multiple of 8 B picks 1x1") {
+    // Default leading dimensions: K is the stride.  Measured at K = 4033: 4x4 is 5 times slower.
+    REQUIRE(select(make_problem(4096, 4096, 4033), kernel(256, 256, 2)) == dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4096, 4096, 4098), kernel(256, 256, 2)) == dim3_t{1, 1, 1});
+    // 8 B and more are scored as aligned strides.
+    REQUIRE(select(make_problem(4096, 4096, 4100), kernel(256, 256, 2)) == dim3_t{4, 4, 1});
+    // Each operand has its own leading dimension: M for A and K for B in NN, K for A and N for B
+    // in TT.
+    using origami::transpose_t;
+    const auto config = kernel(256, 256, 2);
+    REQUIRE(select(make_problem(4098, 4096, 4096, transpose_t::N, transpose_t::N), config) ==
+            dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4096, 4098, 4096, transpose_t::N, transpose_t::N), config) !=
+            dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4096, 4098, 4096, transpose_t::T, transpose_t::T), config) ==
+            dim3_t{1, 1, 1});
+  }
+
+  SECTION("the pick does not read config.cluster_dim") {
+    const auto problem = make_problem(4352, 4352, 4096);
+    auto config        = kernel(128, 256, 0, 2);
+    const auto first   = select(problem, config);
+    config.cluster_dim = {4, 4, 1};
+    REQUIRE(select(problem, config) == first);
+  }
+
+  SECTION("nothing to select: {1, 1, 1}") {
+    const auto problem = make_problem(4096, 4096, 4096);
+    // Only static StreamK (3) and non-persistent kernels (0) are covered.
+    for (int stream_k : {1, 2, 4, 5})
+      REQUIRE(select(problem, kernel(256, 256, 0, 1, stream_k)) == dim3_t{1, 1, 1});
+    // Invalid sizes.
+    REQUIRE(select(make_problem(0, 4096, 4096), kernel(256, 256)) == dim3_t{1, 1, 1});
+    REQUIRE(select(problem, kernel(0, 256)) == dim3_t{1, 1, 1});
+  }
+}
+
+// Kernel times measured on MI450 (256 WGPs, BF16 TN, static StreamK): for each problem and tile
+// below one of the nine ClusterDims was the fastest by 4 % or more, and it is the one picked.
+TEST_CASE("Origami: gfx1250 select_cluster_dim picks the measured fastest ClusterDim",
+          "[origami][cluster_dim]") {
+  using origami::dim3_t;
+  const auto hardware = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  struct measured_t {
+    dim3_t size;
+    size_t batch;
+    dim3_t mt;
+    int prefetch_gl2;
+    int occupancy;
+    dim3_t fastest;
+  };
+  const measured_t cases[] = {
+      {{1100, 1100, 16384}, 1, {128, 128, 128}, 0, 1, {1, 1, 1}},
+      {{6400, 1280, 4096}, 1, {256, 128, 64}, 2, 2, {1, 2, 1}},
+      {{128, 16384, 4096}, 1, {256, 128, 64}, 2, 2, {1, 4, 1}},
+      {{1280, 1280, 8192}, 1, {128, 256, 64}, 2, 2, {2, 1, 1}},
+      {{1100, 1100, 16384}, 1, {128, 384, 64}, 2, 1, {2, 1, 1}},
+      {{6400, 1280, 4096}, 1, {128, 128, 128}, 2, 1, {2, 2, 1}},
+      {{1024, 1024, 131072}, 1, {192, 256, 64}, 2, 2, {2, 4, 1}},
+      {{6400, 1280, 4096}, 1, {64, 256, 64}, 2, 3, {4, 1, 1}},
+      {{9000, 2500, 3072}, 1, {128, 384, 64}, 2, 1, {4, 1, 1}},
+      {{4500, 4500, 8192}, 1, {192, 256, 64}, 2, 2, {4, 2, 1}},
+      {{6144, 6144, 3072}, 1, {64, 256, 64}, 0, 3, {4, 4, 1}},
+      {{6144, 6144, 3072}, 1, {64, 256, 64}, 2, 3, {4, 4, 1}},
+      {{256, 256, 4096}, 256, {256, 256, 64}, 0, 1, {1, 1, 1}},
+      {{512, 512, 4096}, 64, {256, 256, 64}, 2, 1, {2, 2, 1}},
+      {{1024, 1024, 2048}, 64, {256, 256, 64}, 0, 1, {4, 4, 1}},
+  };
+  for (const auto& c : cases) {
+    DYNAMIC_SECTION(c.size.m << " x " << c.size.n << " x " << c.size.k << ", batch " << c.batch
+                             << ", MT" << c.mt.m << "x" << c.mt.n << "x" << c.mt.k
+                             << ", PrefetchGL2 " << c.prefetch_gl2) {
+      auto config = make_config(c.mt.m, c.mt.n, c.mt.k, 16, 16, 32, false, 1, c.occupancy, 0, 0, 3);
+      config.workspace_size            = size_t{128} << 20;
+      config.workspace_size_per_elem_c = 4;
+      config.tensile().prefetch_gl2    = c.prefetch_gl2;
+      const auto problem               = make_problem(
+          c.size.m, c.size.n, c.size.k, origami::transpose_t::T, origami::transpose_t::N, c.batch);
+      REQUIRE(origami::select_cluster_dim(problem, hardware, config) == c.fastest);
+    }
+  }
+}
+
+TEST_CASE("Origami: select_cluster_dim keeps ClusterDim 1x1 off gfx1250",
+          "[origami][cluster_dim]") {
+  for (int gpu_arch : {942, 950}) {
+    DYNAMIC_SECTION("gfx" << gpu_arch) {
+      const auto hardware = make_hardware(gpu_arch);
+      const auto problem  = make_problem(4096, 4096, 4096);
+      auto config         = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+      REQUIRE(origami::select_cluster_dim(problem, hardware, config) == origami::dim3_t{1, 1, 1});
+    }
+  }
+}
+
 TEST_CASE("origami: negative_occupancy", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - test negative occupancy") {
-      auto hardware              = make_hardware(gpu_arch);
+      // gfx1250 with its architecture constants: make_hardware(1250) reuses the gfx950
+      // placeholders, whose bandwidths make the gfx1250 model charge both tiles alike whatever
+      // their M.
+      auto hardware              = gpu_arch == 1250 ? origami::hardware_t::get_hardware_for_arch(
+                                             origami::hardware_t::architecture_t::gfx1250,
+                                             256,
+                                             327680,
+                                             512 * 1024,
+                                             4 << 20,
+                                             2400000)
+                                                    : make_hardware(gpu_arch);
       origami::problem_t problem = {
           .size            = {32, 800000, 16},
           .batch           = 1,
@@ -618,37 +805,51 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> mixed_configs;
-        mixed_configs.push_back(make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0));
 
-        auto lds_invalid = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        // Put the lower-AI rejected config first to verify the rejected tail is ranked by AI.
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        mixed_configs.push_back(heuristic_rejected);
+
+        auto valid_config  = make_config(64, 64, 64, 32, 32, 8, false, 1, 6, 0, 0);
+        valid_config.index = 2;
+        mixed_configs.push_back(valid_config);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
         mixed_configs.push_back(lds_invalid);
-        mixed_configs.push_back(make_heuristic_rejected());
 
         auto mixed_results = origami::rank_configs(small_k_problem, hardware, mixed_configs);
-        // Both the LDS-invalid 512x512x256 and the heuristic-rejected 480x480x32
-        // drop out; only the valid 64x64 tile survives with a finite latency.
-        REQUIRE(mixed_results.size() == 1);
+        REQUIRE(mixed_results.size() == mixed_configs.size());
         REQUIRE(mixed_results.front().latency < std::numeric_limits<double>::max());
-        REQUIRE(mixed_results.front().config.mt.m == 64);
+        REQUIRE(mixed_results.front().config.index == 2);
+        REQUIRE(mixed_results[1].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[1].config.index == 1);
+        REQUIRE(mixed_results[2].latency == std::numeric_limits<double>::max());
+        REQUIRE(mixed_results[2].config.index == 3);
       }
 
-      // Test 2c: Catastrophic fallback when every path rejects (LDS + heuristic)
+      // Test 2c: Every rejected candidate remains available (LDS + heuristic)
       if (gpu_arch == 950) {
         auto small_k_problem = make_problem(1024, 1024, 256);
         std::vector<origami::config_t> all_rejected_configs;
-        all_rejected_configs.push_back(
-            make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0));
-        all_rejected_configs.push_back(make_heuristic_rejected());
+
+        auto heuristic_rejected  = make_heuristic_rejected();
+        heuristic_rejected.index = 3;
+        all_rejected_configs.push_back(heuristic_rejected);
+
+        auto lds_invalid  = make_config(512, 512, 256, 32, 32, 8, false, 1, 6, 0, 0);
+        lds_invalid.index = 1;
+        all_rejected_configs.push_back(lds_invalid);
 
         auto fallback_results =
             origami::rank_configs(small_k_problem, hardware, all_rejected_configs);
-        // Every path rejects (LDS-invalid + heuristic-rejected tile), so the
-        // catastrophic fallback keeps all candidates pegged at max latency rather
-        // than returning an empty set.
         REQUIRE(fallback_results.size() == all_rejected_configs.size());
         for (const auto& result : fallback_results) {
           REQUIRE(result.latency == std::numeric_limits<double>::max());
         }
+        REQUIRE(fallback_results[0].config.index == 1);
+        REQUIRE(fallback_results[1].config.index == 3);
       }
 
       // Test 3: Test tie-breaking with arithmetic intensity (TODO: Find the pair which has same
@@ -752,9 +953,11 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
 
       auto results = origami::rank_configs(problem, hardware, configs);
       if (cdna_hints) {
-        REQUIRE(results.size() == 1);
+        REQUIRE(results.size() == configs.size());
         REQUIRE(results.front().latency < rejected);
         REQUIRE(results.front().config.cache_hints_b == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_b == 0);
       } else {
         // TemporalHint archs have no admission rule: both variants are scored.
         REQUIRE(results.size() == configs.size());
@@ -787,9 +990,11 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
 
       auto results = origami::rank_configs(problem, hardware, configs);
       if (cdna_hints) {
-        REQUIRE(results.size() == 1);
+        REQUIRE(results.size() == configs.size());
         REQUIRE(results.front().latency < rejected);
         REQUIRE(results.front().config.cache_hints_a == 4);
+        REQUIRE(results.back().latency == rejected);
+        REQUIRE(results.back().config.cache_hints_a == 0);
       } else {
         REQUIRE(results.size() == configs.size());
         for (const auto& result : results) REQUIRE(result.latency < rejected);

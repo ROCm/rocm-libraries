@@ -1,14 +1,15 @@
 {
-  "version": "1.0",
-  "id": "6343219d-1e25-4bc4-8322-524d9d007e58",
-  "name": "hipkernel:flydsl_sdpa_rdna_decode (gfx1201, 154 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "0614499c-5fab-4d58-8a81-8a257d213810",
+  "name": "hipkernel:flydsl_sdpa_rdna_decode (gfx1201, 48 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_rdna.align_bottom_right",
     "$flydsl_sdpa_rdna.causal",
     "$flydsl_sdpa_rdna.left_bound",
     "$flydsl_sdpa_rdna.right_bound",
     "$flydsl_sdpa_rdna.scale_source",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
     "$graph.arithmetic_intensity",
     "$graph.flops",
@@ -498,7 +499,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:0dac3d2f54e7ee02",
+  "features_hash": "sha256:4f6444113ad6cdfe",
   "trained_against": {
     "ued": {
       "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
@@ -514,8 +515,9 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/534f31590e303c0cbdc342aea64c1ad6adc62050b49fc122f7bd82b0e703de17",
-    "feature_semantics_revision": 1
+    "selector_revision": "generic-untuned-v1/7883d9c190102f4042c10c15a4f4c38ab55999a6ebfb010fc90b41042b5e86aa",
+    "codegen_revision": "generic-codegen-v1/08e08bd8bc8ba696e29cb09e2f1a65c1dd5afadd5e97c69035bf185face82612",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -523,8 +525,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "781cadeab1d0b100d98894088d8d07a382534fe0daac07d6fbb4215e13e70ccb"
+    "hash": "915c714b514f4f05073c0943b387555e85602b1a82bf87ad17454f8d2c22dac0"
   }
 }

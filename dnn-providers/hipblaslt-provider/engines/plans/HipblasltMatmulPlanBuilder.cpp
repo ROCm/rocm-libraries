@@ -482,7 +482,7 @@ bool HipblasltMatmulPlanBuilder::isApplicable(
     }
     catch(const std::exception& e)
     {
-        HIPDNN_PLUGIN_LOG_INFO(e.what());
+        hipblaslt_utils::logApplicabilityFailure("Matmul plan builder", opGraph, e);
         return false;
     }
 }
