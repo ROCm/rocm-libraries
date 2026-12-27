@@ -361,7 +361,7 @@ class TestTensileRetuneLibrary:
     """Test TensileRetuneLibrary main function"""
 
     @patch('tensilelite.retune_library.LibraryLogic.main')
-    @patch('tensilelite.retune_library.LibraryIO.writeYAML')
+    @patch('tensilelite.retune_library.LibraryIO.writeLogicYAML')
     @patch('tensilelite.retune_library.LibraryIO.read')
     @patch('tensilelite.retune_library.runBenchmarking')
     @patch('tensilelite.retune_library.parseCurrentLibrary')
@@ -405,7 +405,7 @@ class TestTensileRetuneLibrary:
             # Verify output directory was created
             assert os.path.exists(output_path)
 
-    @patch('tensilelite.retune_library.LibraryIO.writeYAML')
+    @patch('tensilelite.retune_library.LibraryIO.writeLogicYAML')
     @patch('tensilelite.retune_library.LibraryIO.read')
     @patch('tensilelite.retune_library.runBenchmarking')
     @patch('tensilelite.retune_library.parseCurrentLibrary')
@@ -448,7 +448,7 @@ class TestTensileRetuneLibrary:
             assert written_data[7] == update_logic
 
     @patch('tensilelite.retune_library.LibraryLogic.main')
-    @patch('tensilelite.retune_library.LibraryIO.writeYAML')
+    @patch('tensilelite.retune_library.LibraryIO.writeLogicYAML')
     @patch('tensilelite.retune_library.LibraryIO.read')
     @patch('tensilelite.retune_library.runBenchmarking')
     @patch('tensilelite.retune_library.parseCurrentLibrary')
@@ -492,7 +492,7 @@ class TestTensileRetuneLibrary:
             assert header_arg["ArchitectureName"] == "gfx950"
             assert header_arg["DeviceNames"] == ["Device 0049"]
 
-    @patch('tensilelite.retune_library.LibraryIO.writeYAML')
+    @patch('tensilelite.retune_library.LibraryIO.writeLogicYAML')
     @patch('tensilelite.retune_library.LibraryIO.read')
     @patch('tensilelite.retune_library.runBenchmarking')
     @patch('tensilelite.retune_library.parseCurrentLibrary')

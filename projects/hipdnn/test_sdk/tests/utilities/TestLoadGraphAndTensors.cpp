@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/types.hpp>
@@ -129,7 +130,7 @@ void touchFile(const std::filesystem::path& p)
 
 TEST(TestScanBundleJsonFiles, NonexistentDirectory)
 {
-    auto results = scanBundleJsonFiles("/tmp/nonexistent_dir_xyzzy_42");
+    const auto results = scanBundleJsonFiles("/tmp/nonexistent_dir_xyzzy_42");
     EXPECT_TRUE(results.empty());
 }
 
@@ -137,7 +138,7 @@ TEST(TestScanBundleJsonFiles, EmptyDirectory)
 {
     const ScopedDirectory dir = claimScratchDirectory("scan_empty");
 
-    auto results = scanBundleJsonFiles(dir.path());
+    const auto results = scanBundleJsonFiles(dir.path());
     EXPECT_TRUE(results.empty());
 }
 
@@ -151,7 +152,7 @@ TEST(TestScanBundleJsonFiles, DiscoversJsonRecursively)
     touchFile(nested / "deep.json");
     touchFile(nested / "data.bin"); // non-json, excluded
 
-    auto results = scanBundleJsonFiles(dir.path());
+    const auto results = scanBundleJsonFiles(dir.path());
     ASSERT_EQ(results.size(), 2u);
 
     std::vector<std::string> filenames;
@@ -237,11 +238,11 @@ TEST(TestLoadGraphAndTensors, Valid)
         EXPECT_EQ(expectedAttributes[uid], tensorPtr->dims());
     }
 
-    auto deviceBuffers = res.deviceBuffers();
+    const auto deviceBuffers = res.deviceBuffers();
     EXPECT_EQ(deviceBuffers.size(), res.tensorMap.size());
-    for(auto db : deviceBuffers)
+    for(const auto db : deviceBuffers)
     {
-        auto& tensorPtr = res.tensorMap.at(db.uid);
+        const auto& tensorPtr = res.tensorMap.at(db.uid);
         EXPECT_EQ(tensorPtr->rawDeviceData(), db.ptr);
     }
 }
@@ -269,11 +270,11 @@ TEST(TestLoadGraphAndTensors, ExtractAndClearOutputTensorData)
     std::unordered_map<int64_t, std::shared_ptr<ITensor>> savedTensorOutputs;
 
     // Save tensor data
-    for(auto id : res.outputTensorUids)
+    for(const auto id : res.outputTensorUids)
     {
         const auto& tensor = res.tensorMap.at(id);
         const size_t bytesInTensor = tensor->elementSpace() * tensor->elementSize();
-        auto& savedTensor = savedTensorOutputs[id]
+        const auto& savedTensor = savedTensorOutputs[id]
             = std::shared_ptr<ITensor>(new Tensor<float>(tensor->dims(), tensor->strides()));
         savedTensor->fillWithData(tensor->rawHostData(), bytesInTensor);
     }
@@ -282,7 +283,7 @@ TEST(TestLoadGraphAndTensors, ExtractAndClearOutputTensorData)
 
     ASSERT_EQ(outputMap.size(), res.outputTensorUids.size());
 
-    for(auto id : res.outputTensorUids)
+    for(const auto id : res.outputTensorUids)
     {
         EXPECT_EQ(outputMap.count(id), 1);
         const TensorView<float> savedTensorView{*savedTensorOutputs[id]};
@@ -297,7 +298,7 @@ TEST(TestLoadGraphAndTensors, ExtractAndClearOutputTensorData)
             EXPECT_EQ(*savedIter, *extractedIter);
         }
 
-        for(auto value : TensorView<float>(*res.tensorMap[id]))
+        for(const auto value : TensorView<float>(*res.tensorMap[id]))
         {
             EXPECT_EQ(value, 0.0);
         }
@@ -678,6 +679,194 @@ TEST(TestLoadGraphAndTensors, RejectsRaggedPayloadSizedToOffsetTail)
     }
 }
 
+namespace
+{
+
+constexpr int64_t BWD_SINK_UID = 20;
+constexpr int64_t BWD_DSINK_UID = 21;
+constexpr int64_t BWD_RNG_DUMP_UID = 22;
+
+std::string bwdTensorJson(int64_t uid)
+{
+    return R"({"name": "", "uid": )" + std::to_string(uid)
+           + R"(, "strides": [1, 1, 1, 1], "dims": [1, 1, 1, 1], "data_type": "float", )"
+             R"("virtual": false})";
+}
+
+// A one-node SdpaBackwardAttributes bundle over [1, 1, 1, 1] float tensors. `newKeys` is the
+// JSON the writer emits today (sink, dSink, rng dump, determinism and sequence-length hints
+// present); without it the node is a bundle written before those fields existed.
+void writeSdpaBwdBundle(const std::filesystem::path& jsonPath, bool newKeys)
+{
+    std::ofstream out(jsonPath);
+    out << R"({"nodes": [{"type": "SdpaBackwardAttributes", "compute_data_type": "float", )"
+           R"("name": "", "inputs": {"q_tensor_uid": 0, "k_tensor_uid": 1, "v_tensor_uid": 2, )"
+           R"("o_tensor_uid": 3, "do_tensor_uid": 4, "stats_tensor_uid": 5, )"
+           R"("scale_tensor_uid": null, "attn_mask_tensor_uid": null, )"
+           R"("seq_len_q_tensor_uid": null, "seq_len_kv_tensor_uid": null, )"
+           R"("seed_tensor_uid": null, "offset_tensor_uid": null, )"
+           R"("dropout_mask_tensor_uid": null, "dropout_scale_tensor_uid": null, )"
+           R"("dropout_scale_inv_tensor_uid": null)";
+    if(newKeys)
+    {
+        out << R"(, "sink_token_tensor_uid": 20)";
+    }
+    out << R"(}, "outputs": {"dq_tensor_uid": 6, "dk_tensor_uid": 7, "dv_tensor_uid": 8, )"
+           R"("dbias_tensor_uid": null)";
+    if(newKeys)
+    {
+        out << R"(, "dsink_token_tensor_uid": 21, "rng_dump_tensor_uid": 22)";
+    }
+    out << R"(}, "parameters": {"alibi_mask": false, "padding_mask": false, )"
+           R"("causal_mask": false, "causal_mask_bottom_right": false, )"
+           R"("dropout_probability": null, "attn_scale_value": 0.5, "left_bound": null, )"
+           R"("right_bound": null, "diagonal_alignment": "TOP_LEFT")";
+    if(newKeys)
+    {
+        out << R"(, "is_deterministic_algorithm": true, "max_total_seq_len_q": 4096, )"
+               R"("max_total_seq_len_kv": 8192)";
+    }
+    out << R"(}}], "tensors": [)";
+
+    std::vector<int64_t> uids{0, 1, 2, 3, 4, 5, 6, 7, 8};
+    if(newKeys)
+    {
+        uids.insert(uids.end(), {BWD_SINK_UID, BWD_DSINK_UID, BWD_RNG_DUMP_UID});
+    }
+    for(size_t i = 0; i < uids.size(); ++i)
+    {
+        out << (i == 0 ? "" : ", ") << bwdTensorJson(uids[i]);
+    }
+    out << R"(], "io_data_type": "float", "compute_data_type": "float", )"
+           R"("intermediate_data_type": "float", "name": ""})";
+    out.close();
+
+    auto basePath = jsonPath;
+    basePath.replace_extension();
+    for(const int64_t uid : uids)
+    {
+        writeVectorToFile(
+            std::filesystem::path(basePath.string() + ".tensor" + std::to_string(uid) + ".bin"),
+            std::vector<float>(1, 1.0f));
+    }
+}
+
+} // namespace
+
+TEST(TestLoadGraphAndTensors, LoadsSdpaBwdBundleWithSinkRngDumpDeterministicAndHints)
+{
+    const ScopedDirectory dir = claimScratchDirectory("load_sdpa_bwd_new_keys");
+    const auto jsonPath = dir.path() / "SdpaBwd.json";
+    writeSdpaBwdBundle(jsonPath, true);
+
+    const auto res = loadGraphAndTensors(jsonPath);
+
+    const auto* attrs = res.graph().nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
+    ASSERT_NE(attrs, nullptr);
+    ASSERT_TRUE(attrs->sink_token_tensor_uid().has_value());
+    EXPECT_EQ(attrs->sink_token_tensor_uid().value(), BWD_SINK_UID);
+    ASSERT_TRUE(attrs->dsink_token_tensor_uid().has_value());
+    EXPECT_EQ(attrs->dsink_token_tensor_uid().value(), BWD_DSINK_UID);
+    ASSERT_TRUE(attrs->rng_dump_tensor_uid().has_value());
+    EXPECT_EQ(attrs->rng_dump_tensor_uid().value(), BWD_RNG_DUMP_UID);
+    EXPECT_TRUE(attrs->is_deterministic_algorithm());
+    ASSERT_TRUE(attrs->max_total_seq_len_q().has_value());
+    EXPECT_EQ(attrs->max_total_seq_len_q().value(), 4096);
+    ASSERT_TRUE(attrs->max_total_seq_len_kv().has_value());
+    EXPECT_EQ(attrs->max_total_seq_len_kv().value(), 8192);
+
+    // dSink and the rng dump are outputs the harness compares or hands off; the sink is an input.
+    const auto& outputs = res.outputTensorUids;
+    EXPECT_NE(std::find(outputs.begin(), outputs.end(), BWD_DSINK_UID), outputs.end());
+    EXPECT_NE(std::find(outputs.begin(), outputs.end(), BWD_RNG_DUMP_UID), outputs.end());
+    EXPECT_EQ(std::find(outputs.begin(), outputs.end(), BWD_SINK_UID), outputs.end());
+}
+
+TEST(TestLoadGraphAndTensors, LoadsSdpaBwdBundleWrittenBeforeTheNewKeys)
+{
+    const ScopedDirectory dir = claimScratchDirectory("load_sdpa_bwd_old_keys");
+    const auto jsonPath = dir.path() / "SdpaBwd.json";
+    writeSdpaBwdBundle(jsonPath, false);
+
+    const auto res = loadGraphAndTensors(jsonPath);
+
+    const auto* attrs = res.graph().nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
+    ASSERT_NE(attrs, nullptr);
+    EXPECT_FALSE(attrs->sink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->dsink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->rng_dump_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->is_deterministic_algorithm());
+    EXPECT_FALSE(attrs->max_total_seq_len_q().has_value());
+    EXPECT_FALSE(attrs->max_total_seq_len_kv().has_value());
+    EXPECT_EQ(res.tensorMap.size(), 9u);
+}
+
 #endif // HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
+
+TEST(TestLoadGraphAndTensors, FindRaggedLengthsMaterializesCumulativeAndValidates)
+{
+    using hipdnn_data_sdk::utilities::ITensor;
+    using hipdnn_data_sdk::utilities::Tensor;
+
+    // Per-sequence tensor (isCumulative = false) returned directly by both overloads.
+    auto seqLen = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{2, 1, 1, 1});
+    seqLen->setHostValue(3, {0, 0, 0, 0});
+    seqLen->setHostValue(5, {1, 0, 0, 0});
+
+    // Cumulative tensor with negative diff and oversized diff to exercise [0, maxSeq] clamping.
+    auto cuSeqLen = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{4, 1, 1, 1});
+    cuSeqLen->setHostValue(2, {0, 0, 0, 0});
+    cuSeqLen->setHostValue(1, {1, 0, 0, 0}); // diff -1 -> clamped to 0
+    cuSeqLen->setHostValue(4, {2, 0, 0, 0}); // diff 3  -> kept as 3
+    cuSeqLen->setHostValue(20, {3, 0, 0, 0}); // diff 16 -> clamped to maxSeq=6
+
+    auto badFloat = std::make_shared<Tensor<float>>(std::vector<int64_t>{3, 1, 1, 1});
+    auto tooShort = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{1, 1, 1, 1});
+
+    const std::unordered_map<int64_t, std::shared_ptr<ITensor>> tensorMap{
+        {10, seqLen},
+        {11, cuSeqLen},
+        {12, badFloat},
+        {13, tooShort},
+    };
+
+    // Backward-compatible int64_t overload.
+    const std::unordered_map<int64_t, int64_t> legacyUids{{1, 10}, {9, 99}};
+    EXPECT_EQ(findRaggedLengths(legacyUids, tensorMap, 1), seqLen);
+    EXPECT_EQ(findRaggedLengths(legacyUids, tensorMap, 2), nullptr);
+    EXPECT_THROW(findRaggedLengths(legacyUids, tensorMap, 9), std::runtime_error);
+
+    // RaggedLengthUid overload: per-sequence, cumulative with/without maxSeq, and error cases.
+    const std::unordered_map<int64_t, RaggedLengthUid> specs{
+        {1, {10, false}},
+        {2, {11, true}},
+        {3, {12, true}},
+        {4, {13, true}},
+        {5, {99, true}},
+    };
+    EXPECT_EQ(findRaggedLengths(specs, tensorMap, 1), seqLen);
+    EXPECT_EQ(findRaggedLengths(specs, tensorMap, 42), nullptr);
+
+    const auto unclamped = findRaggedLengths(specs, tensorMap, 2);
+    ASSERT_NE(unclamped, nullptr);
+    auto* unclampedTyped = dynamic_cast<Tensor<int32_t>*>(unclamped.get());
+    ASSERT_NE(unclampedTyped, nullptr);
+    EXPECT_EQ(unclampedTyped->dims(), (std::vector<int64_t>{3, 1, 1, 1}));
+    EXPECT_EQ(unclampedTyped->getHostValue(0, 0, 0, 0), 0);
+    EXPECT_EQ(unclampedTyped->getHostValue(1, 0, 0, 0), 3);
+    EXPECT_EQ(unclampedTyped->getHostValue(2, 0, 0, 0), 16);
+
+    const auto clamped = findRaggedLengths(specs, tensorMap, 2, int64_t{6});
+    ASSERT_NE(clamped, nullptr);
+    auto* clampedTyped = dynamic_cast<Tensor<int32_t>*>(clamped.get());
+    ASSERT_NE(clampedTyped, nullptr);
+    EXPECT_EQ(clampedTyped->getHostValue(0, 0, 0, 0), 0);
+    EXPECT_EQ(clampedTyped->getHostValue(1, 0, 0, 0), 3);
+    EXPECT_EQ(clampedTyped->getHostValue(2, 0, 0, 0), 6);
+
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 3), std::runtime_error);
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 4), std::runtime_error);
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 5), std::runtime_error);
+}
 
 }

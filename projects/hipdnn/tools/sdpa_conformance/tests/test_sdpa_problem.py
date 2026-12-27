@@ -44,8 +44,8 @@ def bwd(case, views=None, **kw):
         v.dk,
         v.dv,
         case.scale,
-        None,
-        None,
+        kw.get("dbias"),
+        kw.get("bias"),
         kw.get("mask"),
         kw.get("dropout"),
         case.varlen,
@@ -72,13 +72,14 @@ def test_token_major_passes_span_rule_and_is_declared_padded(kind, build):
 
     ragged = prob.tensors[q.ragged]
     assert ragged.dtype == torch.int32 and tuple(ragged.shape) == (B + 1, 1, 1, 1)
-    assert ragged.flatten().tolist() == [p * hq * d for p in case.pos_q]
+    assert ragged.flatten().tolist() == case.pos_q
     kv_ragged = prob.tensors[k.ragged]
-    assert kv_ragged.flatten().tolist() == [p * hk * d for p in case.pos_kv]
-    assert prob.tensors[stats.ragged].flatten().tolist() == [p * hq for p in case.pos_q]
-
-    # every Q-side tensor of one token stride shares one offset tensor
-    assert prob.slots["o"].ragged == q.ragged
+    assert kv_ragged.flatten().tolist() == case.pos_kv
+    assert prob.slots["o"].ragged == stats.ragged == q.ragged
+    assert prob.slots["v"].ragged == k.ragged
+    # Offsets are token indices even when Q and Stats have different pitches.
+    assert ragged[-1].item() * q.strides[2] == case.tok.q.numel()
+    assert ragged[-1].item() * stats.strides[2] == case.tok.stats.numel()
     for role in ("seq_len_q", "seq_len_kv"):
         s = prob.slots[role]
         assert s.dims == (B, 1, 1, 1) and s.dtype == torch.int32 and s.ragged is None
@@ -205,10 +206,26 @@ def test_outputs_and_roles():
         )
 
 
-def test_bias_with_packed_varlen_is_a_contract_violation():
+@pytest.mark.parametrize("build,direction", [(fwd, "fwd"), (bwd, "bwd")])
+def test_bias_with_packed_varlen_declines_with_adapter_reason(build, direction):
     case = make_packed("compact")
-    with pytest.raises(ValueError):
-        fwd(case, bias=torch.zeros(1, 1, 4, 4))
+    with pytest.raises(EngineDeclined) as exc:
+        build(case, bias=torch.zeros(1, 1, 4, 4))
+    assert exc.value.direction == direction
+    assert exc.value.reason == "adapter: bias is not expressible with packed varlen"
+
+
+@pytest.mark.parametrize("build,direction", [(fwd, "fwd"), (bwd, "bwd")])
+def test_bias_with_packed_varlen_declines_before_o_layout_check(build, direction):
+    case = make_packed("compact")
+    head_major_o = torch.zeros(
+        1, case.hq, case.tok.q.shape[0], case.d, dtype=torch.float16
+    )
+    views = type(case.views)(**{**vars(case.views), "o": head_major_o})
+    with pytest.raises(EngineDeclined) as exc:
+        build(case, views, bias=torch.zeros(1, 1, 1, 1))
+    assert exc.value.direction == direction
+    assert exc.value.reason == "adapter: bias is not expressible with packed varlen"
 
 
 def _dense(k=None, scale=0.25, bias=None, mask=None, dropout=None):
@@ -312,19 +329,19 @@ def test_decline_happens_before_hipdnn_is_touched(monkeypatch, entry):
     assert exc.value.direction == entry
 
 
-@pytest.mark.parametrize(
-    ("last_token", "declined"), [(2**21 - 1, False), (2**21, True)]
-)
-def test_a_ragged_offset_past_int32_is_declined_not_wrapped(last_token, declined):
-    """Token stride 1024 (8 heads x 128): offset ``last_token * 1024`` must fit the INT32 tensor."""
+@pytest.mark.parametrize(("last_token", "declined"), [(2**21, False), (2**31, True)])
+def test_token_offset_fits_int32_even_when_element_offset_does_not(
+    last_token, declined
+):
+    """A 1024-element token stride must not narrow an INT32 token offset."""
     heads, feat = 8, 128
     tokens = last_token + 1
     # meta tensors: the layout is under test, not the 4 GiB of data
     base = torch.empty(tokens, heads, feat, device="meta")
     view = base.permute(1, 0, 2).unsqueeze(0)  # [1, H, T, D], token stride H * D
     stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
-    pos = torch.tensor([0, last_token], dtype=torch.int32)
-    lens = torch.tensor([last_token], dtype=torch.int32)
+    pos = torch.tensor([0, last_token], dtype=torch.int64)
+    lens = torch.tensor([min(last_token, 2**31 - 1)], dtype=torch.int32)
     varlen = Varlen(lens, lens.clone(), pos, pos.clone(), last_token, last_token)
 
     def build():
@@ -334,14 +351,93 @@ def test_a_ragged_offset_past_int32_is_declined_not_wrapped(last_token, declined
 
     if not declined:
         prob = build()
-        offsets = prob.tensors["ragged_offset_q_1024"]
+        q = prob.slots["q"]
+        offsets = prob.tensors[q.ragged]
         assert offsets.dtype == torch.int32
-        assert offsets.flatten().tolist() == [0, last_token * 1024]
+        assert offsets.flatten().tolist() == [0, last_token]
+        assert offsets[-1].item() * q.strides[2] == last_token * 1024
         return
     with pytest.raises(EngineDeclined) as error:
         build()
     assert error.value.direction == "fwd"
-    assert error.value.reason.startswith("adapter: ragged offset")
-    assert (
-        str(last_token * 1024) in error.value.reason and "INT32" in error.value.reason
+    assert "token offsets" in error.value.reason and "INT32" in error.value.reason
+
+
+def test_negative_int32_ragged_offset_is_declined():
+    """Negative INT32 ragged offsets must be declined just like negative INT64 offsets."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    pos = torch.tensor([-1, tokens], dtype=torch.int32)
+    lens = torch.tensor([tokens], dtype=torch.int32)
+    varlen = Varlen(lens, lens.clone(), pos, pos.clone(), tokens, tokens)
+
+    with pytest.raises(EngineDeclined) as error:
+        forward_problem(view, view, view, view, stats, 0.5, None, None, None, varlen)
+    assert error.value.direction == "fwd"
+    assert "token offsets" in error.value.reason and "INT32" in error.value.reason
+
+
+def test_meta_int64_ragged_offset_skips_range_check():
+    """Meta-device INT64 ragged offsets must convert to INT32 without reading values."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    pos = torch.empty(2, dtype=torch.int64, device="meta")
+    lens = torch.empty(1, dtype=torch.int32, device="meta")
+    varlen = Varlen(lens, lens.clone(), pos, pos.clone(), tokens, tokens)
+
+    prob = forward_problem(view, view, view, view, stats, 0.5, None, None, None, varlen)
+    offsets = prob.tensors[prob.slots["q"].ragged]
+    assert offsets.dtype == torch.int32
+    assert offsets.device.type == "meta"
+    assert tuple(offsets.shape) == (2, 1, 1, 1)
+
+
+def test_noncontiguous_int32_ragged_offset_is_made_contiguous():
+    """Non-contiguous INT32 ragged offsets (strided 1D or transposed 2D) must not fail view()."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    lens = torch.tensor([tokens], dtype=torch.int32)
+
+    strided_1d = torch.tensor([0, 99, tokens, 99], dtype=torch.int32)[::2]
+    assert not strided_1d.is_contiguous()
+    varlen_1d = Varlen(
+        lens, lens.clone(), strided_1d, strided_1d.clone(), tokens, tokens
     )
+    prob_1d = forward_problem(
+        view, view, view, view, stats, 0.5, None, None, None, varlen_1d
+    )
+    off_1d = prob_1d.tensors[prob_1d.slots["q"].ragged]
+    assert off_1d.is_contiguous()
+    assert off_1d.flatten().tolist() == [0, tokens]
+
+    transposed_2d = torch.tensor([[0, 1], [tokens, 2]], dtype=torch.int32).t()[:1, :]
+    assert not transposed_2d.is_contiguous()
+    varlen_2d = Varlen(
+        lens, lens.clone(), transposed_2d, transposed_2d.clone(), tokens, tokens
+    )
+    prob_2d = forward_problem(
+        view, view, view, view, stats, 0.5, None, None, None, varlen_2d
+    )
+    off_2d = prob_2d.tensors[prob_2d.slots["q"].ragged]
+    assert off_2d.is_contiguous()
+    assert off_2d.flatten().tolist() == [0, tokens]
+
+
+def test_non_integer_ragged_offset_raises_value_error():
+    """Position tables with dtypes other than INT32/INT64 must raise ValueError."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    pos = torch.tensor([0, tokens], dtype=torch.int16)
+    lens = torch.tensor([tokens], dtype=torch.int32)
+    varlen = Varlen(lens, lens.clone(), pos, pos.clone(), tokens, tokens)
+
+    with pytest.raises(ValueError, match="INT32 or INT64"):
+        forward_problem(view, view, view, view, stats, 0.5, None, None, None, varlen)
