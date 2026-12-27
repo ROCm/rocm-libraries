@@ -47,6 +47,7 @@ void removeObservedDsWaitsRedundantWithPlan(Function& function, const WaitInsert
 struct GirPlannerWork {
     size_t simulations = 0;  ///< Whole-function evaluations of a set of wait decisions.
     size_t spanQueries = 0;  ///< Calls of `girFrameIssuesAcrossSpan`.
+    size_t blockScans = 0;   ///< Blocks read instruction by instruction for the span walks.
 };
 STINKYTOFU_EXPORT GirPlannerWork& girPlannerWork();
 
