@@ -30,9 +30,7 @@ inline size_t reduce_tdm_lds_bytes(int partitions_per_pass)
            sizeof(float);
 }
 
-// DwT is float, or the operands' 16-bit type, which the sum is rounded to once.
-template <typename DwT>
-__global__ void conv2d_wgrad_reduce_tdm_cdna5(DwT* __restrict__ dW,
+__global__ void conv2d_wgrad_reduce_tdm_cdna5(float* __restrict__ dW,
                                               const float* __restrict__ partials,
                                               int num_partitions,
                                               unsigned long long dW_total,

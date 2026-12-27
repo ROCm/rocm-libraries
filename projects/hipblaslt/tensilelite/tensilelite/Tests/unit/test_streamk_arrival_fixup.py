@@ -98,7 +98,10 @@ def _writer(hasSAtomic=True, pap=False, useBias=DataDirection.NONE):
             asmCaps={"HasSAtomic": hasSAtomic, "HasScalarStore": True},
             archCaps={"NumXCD": 8, "CacheLineBytes": 128, "HasXCDSplitL2": True,
                       "HasInvWbDevFences": False, "RequiresXCntForVolatileVMEM": False,
-                      "EnableXnackReplay": False},
+                      "EnableXnackReplay": False,
+                      # StreamK.shiftSrd reads this; gfx950 keeps the normal num_records
+                      # encoding (only gfx125x packs it into Srd+1).
+                      "PacksSrdNumRecordsIntoSrd1": False},
             version=(9, 5, 0),
             laneSGPRCount=_KERNEL["WavefrontSize"] // 32,
             useBias=useBias,

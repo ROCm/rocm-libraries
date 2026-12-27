@@ -49,11 +49,6 @@ struct Config
     // Channel-major row stride, padded away from the 64-byte LDS bank period.
     constexpr int main_stride() const { return block_q() + 4; }
     constexpr bool is_tf32() const { return elem_bytes == 4; }
-    // dY rows resident at once, one per tap phase, and the rows the ring prologue loads.
-    constexpr int delta_ring() const { return (kh + stride - 1) / stride; }
-    constexpr int delta_prologue() const { return delta_ring() - (stride == 1 ? 1 : 0); }
-    // Input columns of one phase the taps read: block_q() plus the filter's (kw - 1) / stride.
-    constexpr int real_cols() const { return block_q() + (kw - 1) / stride; }
 };
 
 // Widest q tile and tallest row chunk first; selection takes the first survivor.
