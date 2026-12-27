@@ -124,6 +124,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ExpandPointerSwap: [false]
         - AssertSummationElementMultiple: [ 128 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -205,6 +206,7 @@ BenchmarkProblems:
         # explicitly so the alignment requirement is visible in the config.
         - AssertFree0ElementMultiple: [ 128 ]
         - AssertFree1ElementMultiple: [ 128 ]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

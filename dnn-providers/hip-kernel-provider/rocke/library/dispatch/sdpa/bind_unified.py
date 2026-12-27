@@ -17,7 +17,8 @@ request is declined when the band the unified kernels would compute is not
 the band it asked for, and a request that pins a dispatch choice is declined.
 
 :func:`sdpa_unified_bind` binds an admitted request's tensors to a launch on
-the production route (``run_unified_attention_torch`` with no tuning spec).
+the production route (``run_unified_attention_torch`` with no tuning spec),
+on torch tensors or :class:`rocke.runtime.device_array.DeviceArray` s alike.
 """
 
 from __future__ import annotations
@@ -25,10 +26,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from kernels.common._sdpa_seqlen import validate_lengths
+import numpy as np
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding
-from rocke.runtime.torch_interop import device_tensor, empty_workspace, torch_dtype
+from rocke.runtime.device_array import (
+    ArrayInfo,
+    array_info,
+    copy_elements,
+    dense_strides,
+    device_values,
+    device_workspace,
+    host_values,
+    strided_view,
+    zero_elements,
+)
 
 from dispatch.attention import (
     ATTENTION_ROUTE_REGISTRY,
@@ -38,9 +49,13 @@ from dispatch.attention import (
     attention_problem,
 )
 from dispatch.attention.common import Alignment, AttentionBand
+from kernels.common._attention_additive_bias import ADDITIVE_BIAS_INDEX_LIMIT
+from kernels.common._attention_bias_convert import convert_bias_to_f32
+from kernels.common._sdpa_seqlen import validate_lengths
 
 from .bind_shared import (
-    TORCH_DTYPES,
+    _KERNEL_ALIGNMENT,
+    ELEMENT_TYPES,
     Operand,
     asked_band,
     band_text,
@@ -49,6 +64,7 @@ from .bind_shared import (
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
+    require_one_device,
     to_attention_request,
     value_rejects,
 )
@@ -99,6 +115,8 @@ SDPA_UNIFIED_FEATURES = frozenset(
         "padded",
         "ragged",
         "lse",
+        "bias",
+        "bias_broadcast",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -114,8 +132,6 @@ _DECLINED = declined_table(
         "dtype_mixed",
         "compute_dtype",
         "scale_tensor",
-        "bias",
-        "bias_broadcast",
         "alibi",
         "sinks",
         "dropout",
@@ -183,6 +199,40 @@ def _scale_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     return None
 
 
+_BIAS_DTYPES = ("fp32", "fp16", "bf16")
+
+
+def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
+    """Decline a bias the launch cannot hand the kernels.
+
+    The kernels read an f32 bias at ``seq * batch_stride + head * head_stride +
+    row * sq_stride + key``, so a bias in another float dtype is converted into
+    a workspace, one whose key dim is 1 is expanded into it, and the workspace
+    must stay addressable in i32. A ragged bias has no per-sequence offsets in
+    that formula.
+    """
+    if req.bias is None:
+        return None
+    bias = req.bias.tensor
+    if bias.ragged_offset is not None:
+        return False, (
+            "bias: NOT_YET_IMPLEMENTED: a ragged bias is not carried by the unified "
+            "kernels (their bias address has no per-sequence offset)"
+        )
+    if bias.dtype not in _BIAS_DTYPES:
+        return False, (
+            f"bias: the unified kernels take an f32 bias; {bias.dtype} cannot be "
+            f"converted (supported: {', '.join(_BIAS_DTYPES)})"
+        )
+    b, h, sq, _ = bias.dims
+    if b * h * sq * req.s_kv >= ADDITIVE_BIAS_INDEX_LIMIT:
+        return False, (
+            f"bias: dims {bias.dims} expand to {b * h * sq * req.s_kv} f32 "
+            f"elements, past the kernels' i32 bias addressing (2**31)"
+        )
+    return None
+
+
 def _sdpa_unified_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
     """Return ``(False, reason)`` if this request cannot be served, else ``None``.
 
@@ -204,6 +254,9 @@ def _sdpa_unified_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
         if feature in features:
             return False, reason
 
+    rejected = _bias_reject(req)
+    if rejected is not None:
+        return rejected
     rejected = value_rejects(req, "unified")
     if rejected is not None:
         return rejected
@@ -242,7 +295,9 @@ def sdpa_unified_admits(req: SdpaRequest) -> tuple[bool, str]:
         return rejected
     if _unified_supported(req):
         return True, "ok"
-    path = "LSE " if req.stats is not None else ""
+    path = ("LSE " if req.stats is not None else "") + (
+        "bias " if req.bias is not None else ""
+    )
     return False, (
         f"no unified {path}candidate covers arch={req.arch!r} "
         f"dtype={req.dtype!r} d_qk={req.d_qk} d_v={req.d_v} "
@@ -270,7 +325,7 @@ def _host_lengths(req_tensor, tensors, key: str):
     if req_tensor is None:
         return None
     check_dtype(key, tensors[key], req_tensor)
-    return tensors[key].detach().reshape(-1).cpu().numpy()
+    return host_values(tensors[key]).reshape(-1)
 
 
 def _lengths(given, key: str, operand: Operand, batch: int, extent: int):
@@ -290,26 +345,89 @@ def _lengths(given, key: str, operand: Operand, batch: int, extent: int):
     return values
 
 
+class _BiasPlan:
+    """The f32 additive bias the kernels read, from the request's ``bias``.
+
+    A caller's bias that is already f32 and ``s_kv`` wide is read in place when
+    the kernels accept its layout and its bytes do not meet those of ``out``, the
+    O buffer the kernel writes (the kernel writes O while other workgroups still
+    read the bias); any other is converted on the device each launch, on the
+    launch stream, into a dense f32 workspace, which also expands a key dim of 1
+    (``convert_bias_to_f32``). The kernel arguments come from the
+    tuning binding's ``_tuning_additive_bias``, which owns the stride, i32 and
+    storage rules.
+    """
+
+    def __init__(
+        self, req: SdpaRequest, array: Any, attn: Any, problem: Any, q: Any, out: Any
+    ) -> None:
+        from dispatch.attention.bindings import _tuning_additive_bias
+
+        desc = req.bias.tensor
+        check_dtype("bias", array, desc)
+        info = array_info(array)
+        if len(info.shape) < 4:
+            pad = 4 - len(info.shape)
+            array = strided_view(
+                array, (1,) * pad + info.shape, (0,) * pad + info.strides
+            )
+            info = array_info(array)
+        if info.shape != tuple(desc.dims):
+            raise ValueError(
+                f"bias: array shape {info.shape} is not the request's dims {desc.dims}"
+            )
+        self.src = array
+        self.ws = None
+        self.kwargs = None
+        if (
+            info.dtype == "fp32"
+            and desc.dims[3] == req.s_kv
+            and info.data_ptr % _KERNEL_ALIGNMENT == 0
+            and not info.overlaps(array_info(out))
+        ):
+            try:
+                self.kwargs = _tuning_additive_bias(
+                    attn, problem, {"attn_bias": array, "q": q}
+                )
+            except (ValueError, NotImplementedError):
+                pass  # a layout the kernels refuse: convert it instead
+        if self.kwargs is None:
+            self.expand = (*desc.dims[:3], req.s_kv)
+            self.ws = device_workspace(self.expand, "fp32", like=q)
+            self.kwargs = _tuning_additive_bias(
+                attn, problem, {"attn_bias": self.ws, "q": q}
+            )
+
+    def pack(self, stream: int = 0) -> None:
+        """Convert the caller's bias into the workspace, queued on ``stream``."""
+        if self.ws is None:
+            return
+        convert_bias_to_f32(self.src, self.ws, stream=stream)
+
+    def kernel_args(self) -> dict[str, Any]:
+        return self.kwargs
+
+
 class _LaunchPlan:
     """The unified paged ABI for one bound request.
 
     Lengths are snapshotted and buffers allocated once, at bind time, so the
-    kernel sees the same tensors on every launch (the 2D path replays graphs
+    kernel sees the same arrays on every launch (the 2D path replays graphs
     keyed on them). Each launch copies the caller's current data in and the
     outputs back, except for an operand the kernel reads or writes in place
-    (``q_inplace``, ``o_inplace``, ``k_inplace``, ``v_inplace``).
+    (``q_inplace``, ``o_inplace``, ``k_inplace``, ``v_inplace``). Buffers are
+    of the caller's kind (``device_workspace``); copies are queued on the
+    launch stream.
     """
 
     def __init__(self, req: SdpaRequest, tensors: Mapping[str, Any]) -> None:
         import dataclasses
 
-        dtype = torch_dtype(TORCH_DTYPES[req.dtype])
-        device = tensors["q"].device
-        for name in ("k", "v", "o", "stats"):
-            if name in tensors and tensors[name].device != device:
-                raise ValueError(
-                    f"{name}: expected a tensor on {device}, got {tensors[name].device}"
-                )
+        dtype = ELEMENT_TYPES[req.dtype]
+        like = tensors["q"]
+        if req.bias is not None and "bias" not in tensors:
+            raise ValueError("the request has a bias, but tensors has no 'bias'")
+        require_one_device(tensors)
 
         def offsets(name: str, fallback: str | None = None):
             key = f"ragged_offset_{name}"
@@ -359,14 +477,14 @@ class _LaunchPlan:
         self.q_packed = self.q.packed_view(cu)
         self.q_inplace = self.q_packed is not None
         if not self.q_inplace:
-            self.q_packed = empty_workspace(
-                (cu[-1], req.h_q, req.d_qk), dtype=dtype, device=device
+            self.q_packed = device_workspace(
+                (cu[-1], req.h_q, req.d_qk), dtype, like=like
             )
         self.o_packed = self.o.packed_view(cu)
         self.o_inplace = self.o_packed is not None
         if not self.o_inplace:
-            self.o_packed = empty_workspace(
-                (cu[-1], req.h_q, req.d_v), dtype=dtype, device=device
+            self.o_packed = device_workspace(
+                (cu[-1], req.h_q, req.d_v), dtype, like=like
             )
 
         # Identity page table, exactly ceil(S_kv / block) wide: the scalar
@@ -376,32 +494,43 @@ class _LaunchPlan:
         # 4-warp body) read a KV tile's trailing rows past a sequence's own
         # length, masked but still dereferenced, so they must be finite.
         slots = batch * self.pages
+        bind_stream = launch_stream(None, like.device, "unified")
         self.k_cache = self.k.paged_view(self.kv_len, self.block)
         self.k_inplace = self.k_cache is not None
         if not self.k_inplace:
-            self.k_cache = empty_workspace(
-                (slots, self.block, req.h_k, req.d_qk), dtype=dtype, device=device
-            ).zero_()
+            self.k_cache = device_workspace(
+                (slots, self.block, req.h_k, req.d_qk), dtype, like=like
+            )
+            zero_elements(array_info(self.k_cache), stream=bind_stream)
         self.v_cache = self.v.paged_view(self.kv_len, self.block)
         self.v_inplace = self.v_cache is not None
         if not self.v_inplace:
-            self.v_cache = empty_workspace(
-                (slots, self.block, req.h_v, req.d_v), dtype=dtype, device=device
-            ).zero_()
+            self.v_cache = device_workspace(
+                (slots, self.block, req.h_v, req.d_v), dtype, like=like
+            )
+            zero_elements(array_info(self.v_cache), stream=bind_stream)
 
-        int32 = torch_dtype("int32")
-        self.block_table = device_tensor(range(slots), dtype=int32, device=device).view(
-            batch, self.pages
+        self.block_table = device_values(
+            np.arange(slots, dtype=np.int32).reshape(batch, self.pages), like=like
         )
-        self.cu_seqlens_q = device_tensor(cu, dtype=int32, device=device)
-        self.seqused_k = device_tensor(self.kv_len, dtype=int32, device=device)
-        self.lse = (
+        self.cu_seqlens_q = device_values(np.asarray(cu, np.int32), like=like)
+        self.seqused_k = device_values(np.asarray(self.kv_len, np.int32), like=like)
+        self.bias = (
             None
-            if self.stats is None
-            else empty_workspace(
-                (cu[-1], req.h_q, 1), dtype=torch_dtype("float32"), device=device
+            if req.bias is None
+            else _BiasPlan(
+                req, tensors["bias"], attn, self.problem, self.q_packed, self.o_packed
             )
         )
+        self.lse = None
+        self.neg_inf = None
+        if self.stats is not None:
+            self.lse = device_workspace((cu[-1], req.h_q, 1), "fp32", like=like)
+            # The -inf a padded row's LSE gets, copied from here (a memset
+            # writes bytes, not an FP32 value).
+            self.neg_inf = device_values(
+                np.full(req.h_q * req.s_q, -np.inf, np.float32), like=like
+            )
 
     def kernel_tensors(self) -> dict[str, Any]:
         return {
@@ -414,48 +543,85 @@ class _LaunchPlan:
             "block_table": self.block_table,
         }
 
-    def pack(self) -> None:
+    def pack(self, stream: int = 0) -> None:
+        """Copy the caller's Q, K and V rows into the kernel's buffers, queued
+        on ``stream``."""
         cu = self.cu
+        if self.bias is not None:
+            self.bias.pack(stream)
         if not self.q_inplace:
+            packed = array_info(self.q_packed)
             for b, n in enumerate(self.q_len):
                 if n:
-                    self.q_packed[cu[b] : cu[b] + n].copy_(self.q.rows(b, n))
+                    copy_elements(
+                        _token_rows(packed, cu[b], n), self.q.rows(b, n), stream=stream
+                    )
         span = self.pages * self.block
-        k_rows = self.k_cache.view(-1, span, *self.k_cache.shape[2:])
-        v_rows = self.v_cache.view(-1, span, *self.v_cache.shape[2:])
-        for b, n in enumerate(self.kv_len):
-            if n and not self.k_inplace:
-                k_rows[b, :n].copy_(self.k.rows(b, n))
-            if n and not self.v_inplace:
-                v_rows[b, :n].copy_(self.v.rows(b, n))
+        for operand, cache, inplace in (
+            (self.k, self.k_cache, self.k_inplace),
+            (self.v, self.v_cache, self.v_inplace),
+        ):
+            if inplace:
+                continue
+            # The cache as one run of token rows: batch b's start at b * span.
+            slots, block, *row = array_info(cache).shape
+            shape = (slots * block, *row)
+            tokens = array_info(cache).view(shape, dense_strides(shape))
+            for b, n in enumerate(self.kv_len):
+                if n:
+                    copy_elements(
+                        _token_rows(tokens, b * span, n),
+                        operand.rows(b, n),
+                        stream=stream,
+                    )
 
-    def unpack(self) -> None:
-        """Scatter O and LSE back. Rows past a batch's query length are O = 0
-        and LSE = -inf, as hipDNN's reference writes them."""
+    def unpack(self, stream: int = 0) -> None:
+        """Scatter O and LSE back, queued on ``stream``. Rows past a batch's
+        query length are O = 0 and LSE = -inf, as hipDNN's reference writes
+        them."""
         cu = self.cu
+        packed = array_info(self.o_packed)
+        lse = None if self.lse is None else array_info(self.lse)
         for b, n in enumerate(self.q_len):
             if n and not self.o_inplace:
-                self.o.rows(b, n).copy_(self.o_packed[cu[b] : cu[b] + n])
+                copy_elements(
+                    self.o.rows(b, n), _token_rows(packed, cu[b], n), stream=stream
+                )
             if n < self.o.extent and not self.o.desc.ragged:
-                self.o.tensor[b, :, n:, :].zero_()
+                zero_elements(self.o.tail(b, n), stream=stream)
             if self.stats is None:
                 continue
             if n:
-                self.stats.rows(b, n).copy_(self.lse[cu[b] : cu[b] + n])
+                copy_elements(
+                    self.stats.rows(b, n), _token_rows(lse, cu[b], n), stream=stream
+                )
             if n < self.stats.extent and not self.stats.desc.ragged:
-                self.stats.tensor[b, :, n:, :].fill_(float("-inf"))
+                tail = self.stats.tail(b, n)
+                neg_inf = array_info(self.neg_inf).view(
+                    tail.shape, dense_strides(tail.shape)
+                )
+                copy_elements(tail, neg_inf, stream=stream)
+
+
+def _token_rows(info: ArrayInfo, start: int, n: int) -> ArrayInfo:
+    """Rows ``[start, start + n)`` of a dense ``[tokens, ...]`` buffer."""
+    row = info.strides[0]
+    return info.view((n, *info.shape[1:]), info.strides, offset=start * row)
 
 
 def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBinding:
-    """Bind an admitted request and its device tensors to a unified launch.
+    """Bind an admitted request and its device arrays to a unified launch.
 
     ``tensors`` holds ``q``, ``k``, ``v``, ``o`` and, when the request sets
-    them, ``stats``, ``seq_len_q`` / ``seq_len_kv`` and
+    them, ``bias``, ``stats``, ``seq_len_q`` / ``seq_len_kv`` and
     ``ragged_offset_<operand>`` (V, O and stats fall back to K's, Q's and Q's
-    offsets). A dense operand is its logical BHSD tensor with the request's
-    strides; a ragged one is its contiguous packed buffer. Every tensor's
-    dtype must be the one its request descriptor names. The launch runs on
-    Torch's current stream through the production route
+    offsets): torch tensors or :class:`rocke.runtime.device_array.DeviceArray`
+    s. A bias is read in place when it is already f32 and key-contiguous; any
+    other is converted into an f32 workspace on each launch. A dense operand is
+    its logical BHSD array with the request's strides; a ragged one is its
+    contiguous packed buffer. Every array's element type must be the one its
+    request descriptor names. The launch runs on the current stream (Torch's,
+    or HIP's null stream without torch) through the production route
     (``run_unified_attention_torch`` with no tuning spec, ``backend="auto"``):
     tiled 2D and split-KV (3D) both write LSE on gfx942/gfx950, so the launch
     defers to the kernel's own path selection rather than re-deciding it here.
@@ -476,12 +642,12 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     if plan.problem.total_q:
         validate_tuning_attention_tensors(plan.problem, plan.kernel_tensors())
     scale = float(req.scale)
-    device = plan.q_packed.device
+    device = tensors["q"].device
 
     def launch(*, stream: Any = None) -> None:
-        """Pack, launch and unpack, all on Torch's current stream."""
+        """Pack, launch and unpack, all on the current stream."""
         launch_on = launch_stream(stream, device, "unified")
-        plan.pack()
+        plan.pack(launch_on)
         if plan.problem.total_q:
             run_unified_attention_torch(
                 problem=plan.problem,
@@ -491,7 +657,8 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
                 backend="auto",
                 stream=launch_on,
                 lse=plan.lse,
+                **({} if plan.bias is None else plan.bias.kernel_args()),
             )
-        plan.unpack()
+        plan.unpack(launch_on)
 
     return TorchBinding(launch=launch, grid=(0, 0, 0), block=(0, 0, 0))

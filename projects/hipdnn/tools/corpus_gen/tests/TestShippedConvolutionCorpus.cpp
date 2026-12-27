@@ -14,14 +14,20 @@
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/RegimeFocus.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
+#include <hipdnn_corpus_gen/WorkloadSampling.hpp>
 
 #include "OperationsDir.hpp"
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <variant>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -70,6 +76,55 @@ std::string outsideTheBounds(const ProblemPoint& point)
     return {};
 }
 
+/// A first pass of @p points per unweighted combination under @p seed, with the forms that leave
+/// a problem's geometry alone (mode, compute type, storage, and the fused forward's fusion and
+/// activation) held at their defaults by a keep. These cases judge geometry: what is anchored,
+/// how far the walk reaches, the regime a shape is filed under; rank, layout, padding and dtype
+/// stay free. With every form free the walk spread over 432 combinations of each declaration
+/// (1024 sampled for the fused one), 37-55 s a case.
+ExplorationRequest geometricForms(const OperationMetadata& metadata, int64_t points, uint64_t seed)
+{
+    ExplorationRequest request;
+    request.pointsPerCombination = points;
+    request.seed = seed;
+    const auto defaults = test::withDefaultCategoricals(metadata, {});
+    for(const std::string name : {"conv_mode", "compute", "storage", "fusion", "mode"})
+    {
+        if(metadata.find(name) != nullptr)
+        {
+            request.keep.push_back({name, std::get<std::string>(defaults.at(name))});
+        }
+    }
+    return request;
+}
+
+constexpr std::array<const char*, 4> CONVOLUTION_OPERATIONS{
+    "conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"};
+
+struct SeededConvCorpus
+{
+    const char* operation;
+    OperationMetadata metadata;
+    ProblemCorpus corpus;
+};
+
+const std::vector<SeededConvCorpus>& geometricCorpora20Seed11()
+{
+    static const auto s_corpora = [] {
+        std::vector<SeededConvCorpus> out;
+        out.reserve(CONVOLUTION_OPERATIONS.size());
+        for(const auto* operation : CONVOLUTION_OPERATIONS)
+        {
+            auto metadata = test::shippedOperation(operation);
+            auto corpus = exploreProblemSpace(
+                metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING);
+            out.push_back({operation, std::move(metadata), std::move(corpus)});
+        }
+        return out;
+    }();
+    return s_corpora;
+}
+
 } // namespace
 
 TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNeverThe2dOne)
@@ -80,14 +135,10 @@ TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNever
     // the 2-D archetypes, whose depth is 1, filled the 3-D half of the corpus with the 2-D
     // problem in five-dimensional tensors. Every population is now anchored, and a 3-D problem
     // has a depth or a depth filter above 1.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto& entry : geometricCorpora20Seed11())
     {
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 11;
-        const auto corpus
-            = exploreProblemSpace(test::shippedOperation(operation), request, ACCEPT_EVERYTHING);
+        const std::string operation = entry.operation;
+        const auto& corpus = entry.corpus;
 
         size_t depthwise = 0;
         size_t grouped = 0;
@@ -121,14 +172,11 @@ TEST(TestShippedConvolutionCorpus, ExplorationStaysInsideTheConvolutionBounds)
     // minutes: the pilot's "hung" kernels; and padding past "same" left 82% of a swept MIOpen
     // corpus reading only padding. Anchored draws may pass the bounds (RepLKNet's 31x31 is a
     // real layer); exploration may not.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto* operation : CONVOLUTION_OPERATIONS)
     {
-        ExplorationRequest request;
-        request.pointsPerCombination = 40;
-        request.seed = 17;
+        const auto metadata = test::shippedOperation(operation);
         const auto corpus
-            = exploreProblemSpace(test::shippedOperation(operation), request, ACCEPT_EVERYTHING);
+            = exploreProblemSpace(metadata, geometricForms(metadata, 40, 17), ACCEPT_EVERYTHING);
 
         int64_t explored = 0;
         int64_t outside = 0;
@@ -164,19 +212,16 @@ TEST(TestShippedConvolutionCorpus, EveryProblemCarriesALabelItsDeclarationSpells
     // problem is filed under (manifest.csv's `regime`, which uhd_gen joins onto every collected
     // row) must be one of the declared ones, across anchored and explored problems alike, or a
     // floor asks for a population no row is filed under.
-    for(const std::string operation :
-        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    for(const auto* operation : CONVOLUTION_OPERATIONS)
     {
         const auto metadata = test::shippedOperation(operation);
         const auto declared = declaredRegimeLabels(metadata);
         const std::set<std::string> spelled(declared.begin(), declared.end());
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 23;
 
         std::set<std::string> filed;
         for(const auto& point :
-            exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING).problems())
+            exploreProblemSpace(metadata, geometricForms(metadata, 20, 23), ACCEPT_EVERYTHING)
+                .problems())
         {
             const auto label = regimeLabel(metadata, point);
             EXPECT_EQ(spelled.count(label), 1U)
@@ -185,6 +230,184 @@ TEST(TestShippedConvolutionCorpus, EveryProblemCarriesALabelItsDeclarationSpells
         }
         // Kernel shape, grouping and rank all vary across a convolution corpus.
         EXPECT_GE(filed.size(), 6U) << operation;
+    }
+}
+
+TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesAreAnchored)
+{
+    // A MIOpen-vs-hipkernel bake-off missed the faster engine on grouped, depthwise and 3-D
+    // graphs about twice as often as on dense 2-D ones. The engine models had been trained on
+    // corpora whose generated draws were about 80% dense: four fifths of a combination's draws
+    // follow the archetypes, and no declaration anchored a grouped 3-D or a patch 3-D layer (the
+    // forward and weight-gradient ones only two grouped 2-D layers), while fixed-group channel
+    // perturbation starved grouped and depthwise anchors in the neighbourhood phase. Every one of
+    // these populations must be drawn from real layers, in every direction, and carry their share
+    // through the neighbourhood.
+    size_t allAnchoredTotal = 0;
+    size_t allAnchoredNonDense = 0;
+    size_t allNearbyTotal = 0;
+    size_t allNearbyNonDense = 0;
+    for(const auto& entry : geometricCorpora20Seed11())
+    {
+        const auto& operation = entry.operation;
+        const auto& metadata = entry.metadata;
+        const auto& corpus = entry.corpus;
+
+        std::set<std::string> anchored;
+        size_t anchoredTotal = 0;
+        size_t anchoredNonDense = 0;
+        for(const auto& point : corpus.anchoredPoints())
+        {
+            anchored.insert(regimeLabel(metadata, point));
+            ++anchoredTotal;
+            anchoredNonDense += at(point, "groups") > 1 ? 1U : 0U;
+        }
+        for(const std::string regime : {"pointwise_grouped_2d",
+                                        "pointwise_grouped_3d",
+                                        "small_grouped_2d",
+                                        "small_depthwise_2d",
+                                        "large_depthwise_2d",
+                                        "small_grouped_3d",
+                                        "small_depthwise_3d",
+                                        "patch_dense_3d"})
+        {
+            EXPECT_EQ(anchored.count(regime), 1U) << operation << " anchors nothing in " << regime;
+        }
+
+        // Per combination, the neighbourhood phase must deliver its fair share of non-dense
+        // neighbours proportional to the non-dense anchors drawn (not starve them when dense
+        // anchors have a higher acceptance rate).
+        size_t nearbyTotal = 0;
+        size_t nearbyNonDense = 0;
+        double expectedNearbyNonDense = 0.0;
+        for(const auto& combination : corpus.combinations)
+        {
+            const auto anchorCount = static_cast<size_t>(combination.fromArchetypes);
+            const auto nearbyCount = static_cast<size_t>(combination.fromNeighbourhood);
+            size_t combNonDenseAnchors = 0;
+            for(size_t i = 0; i < anchorCount && i < combination.problems.size(); ++i)
+            {
+                combNonDenseAnchors += at(combination.problems[i], "groups") > 1 ? 1U : 0U;
+            }
+            if(anchorCount > 0)
+            {
+                expectedNearbyNonDense += static_cast<double>(nearbyCount)
+                                          * static_cast<double>(combNonDenseAnchors)
+                                          / static_cast<double>(anchorCount);
+            }
+            const auto end = anchorCount + nearbyCount;
+            for(size_t i = anchorCount; i < end && i < combination.problems.size(); ++i)
+            {
+                ++nearbyTotal;
+                nearbyNonDense += at(combination.problems[i], "groups") > 1 ? 1U : 0U;
+            }
+        }
+        ASSERT_GT(anchoredTotal, 0U) << operation;
+        ASSERT_GT(nearbyTotal, 0U) << operation;
+        EXPECT_GE(static_cast<double>(nearbyNonDense), 0.80 * expectedNearbyNonDense)
+            << operation << " neighbourhood starved non-dense anchors (" << nearbyNonDense
+            << " actual vs " << expectedNearbyNonDense << " fair-share expected)";
+        allAnchoredTotal += anchoredTotal;
+        allAnchoredNonDense += anchoredNonDense;
+        allNearbyTotal += nearbyTotal;
+        allNearbyNonDense += nearbyNonDense;
+        // Deleting the added 2-D grouped, depthwise and patch archetypes must fail: count distinct
+        // admitted archetypes per actual admitted problem's regime via combination.archetypeOf.
+        std::map<std::string, std::set<size_t>> admittedByRegime;
+        for(const auto& combination : corpus.combinations)
+        {
+            for(size_t j = 0; j < combination.archetypeOf.size() && j < combination.problems.size();
+                ++j)
+            {
+                admittedByRegime[regimeLabel(metadata, combination.problems[j])].insert(
+                    combination.archetypeOf[j]);
+            }
+        }
+        EXPECT_GE(admittedByRegime["small_grouped_2d"].size(), 6U) << operation;
+        EXPECT_GE(admittedByRegime["small_depthwise_2d"].size(), 3U) << operation;
+        EXPECT_GE(admittedByRegime["large_depthwise_2d"].size(), 4U) << operation;
+        EXPECT_GE(admittedByRegime["patch_dense_2d"].size(), 5U) << operation;
+    }
+    EXPECT_GE(static_cast<double>(allAnchoredNonDense) / static_cast<double>(allAnchoredTotal),
+              0.22)
+        << "convolution anchored non-dense share fell back toward the old dense skew ("
+        << allAnchoredNonDense << "/" << allAnchoredTotal << ")";
+    EXPECT_GE(static_cast<double>(allNearbyNonDense) / static_cast<double>(allNearbyTotal), 0.20)
+        << "convolution neighbourhood non-dense share fell back toward the old dense skew ("
+        << allNearbyNonDense << "/" << allNearbyTotal << ")";
+}
+
+TEST(TestShippedConvolutionCorpus, NeighbourhoodPreservesDenseGroupedAndDepthwiseRegimes)
+{
+    // Directly exercise the four shipped convolution declarations (reusing the cached parsed
+    // metadata) so removing align_to, keep_above_align, tie_when_equal, or the conditional groups
+    // mirror from any shipped JSON fails immediately.
+    std::mt19937_64 rng(23);
+    for(const auto& entry : geometricCorpora20Seed11())
+    {
+        const auto& operation = entry.operation;
+        const auto& metadata = entry.metadata;
+
+        const ProblemPoint dense{{"N", int64_t{4}},
+                                 {"C", int64_t{64}},
+                                 {"K", int64_t{64}},
+                                 {"groups", int64_t{1}},
+                                 {"H", int64_t{28}},
+                                 {"W", int64_t{28}}};
+        for(int i = 0; i < 60; ++i)
+        {
+            const auto moved = detail::perturbWithinNeighbourhood(metadata, dense, rng);
+            EXPECT_EQ(at(moved, "groups"), 1) << operation;
+            EXPECT_EQ(at(moved, "C") % 8, 0) << operation;
+            EXPECT_EQ(at(moved, "K") % 8, 0) << operation;
+        }
+
+        for(const auto& [anchorC, anchorK, anchorG] :
+            std::vector<std::tuple<int64_t, int64_t, int64_t>>{{128, 128, 32}, {240, 240, 10}})
+        {
+            const ProblemPoint grouped{{"N", int64_t{4}},
+                                       {"C", anchorC},
+                                       {"K", anchorK},
+                                       {"groups", anchorG},
+                                       {"H", int64_t{28}},
+                                       {"W", int64_t{28}}};
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, grouped, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(g, anchorG) << operation;
+                EXPECT_GT(c, g) << operation << " grouped anchor collapsed into depthwise";
+                EXPECT_EQ(c % g, 0) << operation;
+                EXPECT_EQ(k % g, 0) << operation;
+            }
+        }
+
+        for(const int64_t width : {int64_t{16}, int64_t{96}})
+        {
+            const ProblemPoint depthwise{{"N", int64_t{4}},
+                                         {"C", width},
+                                         {"K", width},
+                                         {"groups", width},
+                                         {"H", int64_t{28}},
+                                         {"W", int64_t{28}}};
+            std::set<int64_t> seen;
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, depthwise, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(c % 8, 0) << operation;
+                EXPECT_LE(std::abs(c - width), 32) << operation;
+                EXPECT_EQ(g, c) << operation << " depthwise groups drifted from C";
+                EXPECT_EQ(k, c) << operation << " depthwise K drifted from C";
+                seen.insert(c);
+            }
+            EXPECT_EQ(seen.count(width - 8), 1U) << operation;
+            EXPECT_EQ(seen.count(width + 8), 1U) << operation;
+        }
     }
 }
 

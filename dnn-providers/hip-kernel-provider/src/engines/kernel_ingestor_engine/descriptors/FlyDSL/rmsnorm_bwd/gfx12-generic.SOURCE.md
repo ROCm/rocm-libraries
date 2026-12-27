@@ -22,13 +22,13 @@ instance list is untouched.
 
 | Component | Version |
 | --- | --- |
-| flydsl_version | `0.3.4` |
+| flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `7.13.0` |
+| rocm_version | `10.2.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `82ab92d6941f43cf022337aacd12c14e7b9ed2f1aeba26324f5ed5b3afb1b51c` |
+| inputs_sha256 | `aa7d4ba9f4559764fa8ea93e2966331030657cccb3e18665ce3732340cc4b509` |
 
 ## Instances
 
@@ -37,66 +37,66 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `rmsnorm_bwd_bf16_ngeneric_nmax1024` | 30 | 20 | 64 | `ef33941f35e5a0ba` |
-| `rmsnorm_bwd_bf16_ngeneric_nmax8192` | 20 | 106 | 64 | `b309013b073cf0d8` |
-| `rmsnorm_bwd_bf16_ngeneric_nmax16384` | 10 | 202 | 64 | `a9610f5f6bb247fa` |
-| `rmsnorm_bwd_f16_ngeneric_nmax1024` | 30 | 20 | 64 | `7d3614181fb0b784` |
-| `rmsnorm_bwd_f16_ngeneric_nmax8192` | 20 | 106 | 64 | `29a2429c3a393f0c` |
-| `rmsnorm_bwd_f16_ngeneric_nmax16384` | 10 | 202 | 64 | `603d112d7f7d03c3` |
-| `rmsnorm_bwd_f32_ngeneric_nmax1024` | 30 | 20 | 64 | `6915544030fe2e35` |
-| `rmsnorm_bwd_f32_ngeneric_nmax8192` | 20 | 106 | 64 | `11b929449a93bf62` |
-| `rmsnorm_bwd_f32_ngeneric_nmax16384` | 10 | 202 | 64 | `e4cc482de30153a9` |
-| `rmsnorm_bwd_bf16_n1536` | 100 | 23 | 64 | `629440743cb2491f` |
-| `rmsnorm_bwd_bf16_n2048` | 100 | 27 | 64 | `37aeb4c7c1766633` |
-| `rmsnorm_bwd_bf16_n2560` | 100 | 32 | 64 | `da38eee38da601ae` |
-| `rmsnorm_bwd_bf16_n3072` | 100 | 37 | 64 | `01bbd45232d11edc` |
-| `rmsnorm_bwd_bf16_n3584` | 100 | 42 | 64 | `ddf01ee942264826` |
-| `rmsnorm_bwd_bf16_n4096` | 100 | 58 | 64 | `9120cc04f47c96ad` |
-| `rmsnorm_bwd_bf16_n5120` | 100 | 106 | 64 | `1951140ed01118bc` |
-| `rmsnorm_bwd_bf16_n6144` | 100 | 106 | 64 | `a609531c3fbd723b` |
-| `rmsnorm_bwd_bf16_n7168` | 100 | 106 | 64 | `dc45a4792e54a9df` |
-| `rmsnorm_bwd_bf16_n8192` | 100 | 108 | 64 | `54efeee581b33a58` |
-| `rmsnorm_bwd_bf16_n12288` | 100 | 140 | 64 | `447f70bad260ea1a` |
-| `rmsnorm_bwd_bf16_n16384` | 100 | 187 | 64 | `39aa4909912190da` |
-| `rmsnorm_bwd_f16_n1536` | 100 | 22 | 64 | `caa8f7fe373212e1` |
-| `rmsnorm_bwd_f16_n2048` | 100 | 27 | 64 | `f49d54f779f175d0` |
-| `rmsnorm_bwd_f16_n2560` | 100 | 32 | 64 | `41ca0f38772c5893` |
-| `rmsnorm_bwd_f16_n3072` | 100 | 37 | 64 | `f06abd683298df91` |
-| `rmsnorm_bwd_f16_n3584` | 100 | 42 | 64 | `75541e8a48e17077` |
-| `rmsnorm_bwd_f16_n4096` | 100 | 56 | 64 | `b43824e585adbbb4` |
-| `rmsnorm_bwd_f16_n5120` | 100 | 91 | 64 | `ffc8de3e4f5dbf88` |
-| `rmsnorm_bwd_f16_n6144` | 100 | 91 | 64 | `74fad554e381d71d` |
-| `rmsnorm_bwd_f16_n7168` | 100 | 91 | 64 | `e27a153c3f1b7e1a` |
-| `rmsnorm_bwd_f16_n8192` | 100 | 104 | 64 | `b0b52d9a58967ed9` |
-| `rmsnorm_bwd_f16_n12288` | 100 | 138 | 64 | `81400c3f2aaff8e3` |
-| `rmsnorm_bwd_f16_n16384` | 100 | 182 | 64 | `cbbd7fe05fa88ace` |
-| `rmsnorm_bwd_bf16_ngeneric_nmax1024_f32scale1` | 30 | 22 | 64 | `6feb4ee0e575f86f` |
-| `rmsnorm_bwd_bf16_ngeneric_nmax8192_f32scale1` | 20 | 106 | 64 | `8f60b9d17a9bd135` |
-| `rmsnorm_bwd_bf16_ngeneric_nmax16384_f32scale1` | 10 | 202 | 64 | `812b3912d01fd702` |
-| `rmsnorm_bwd_f16_ngeneric_nmax1024_f32scale1` | 30 | 22 | 64 | `00a7e3f10ba2a6c5` |
-| `rmsnorm_bwd_f16_ngeneric_nmax8192_f32scale1` | 20 | 106 | 64 | `7cdaa8ed49981765` |
-| `rmsnorm_bwd_f16_ngeneric_nmax16384_f32scale1` | 10 | 202 | 64 | `c860c707f5c3b12e` |
-| `rmsnorm_bwd_bf16_n1536_f32scale1` | 100 | 24 | 64 | `eba895f6127d3152` |
-| `rmsnorm_bwd_bf16_n2048_f32scale1` | 100 | 28 | 64 | `382ae83298dbdb45` |
-| `rmsnorm_bwd_bf16_n2560_f32scale1` | 100 | 33 | 64 | `ab4d94ec2b18db48` |
-| `rmsnorm_bwd_bf16_n3072_f32scale1` | 100 | 38 | 64 | `7b55448633e68cee` |
-| `rmsnorm_bwd_bf16_n3584_f32scale1` | 100 | 43 | 64 | `476473954c5fe091` |
-| `rmsnorm_bwd_bf16_n4096_f32scale1` | 100 | 58 | 64 | `419a9a676fb434dc` |
-| `rmsnorm_bwd_bf16_n5120_f32scale1` | 100 | 106 | 64 | `ffb9cf2c7f2e4d8c` |
-| `rmsnorm_bwd_bf16_n6144_f32scale1` | 100 | 106 | 64 | `baddc5a252847648` |
-| `rmsnorm_bwd_bf16_n7168_f32scale1` | 100 | 106 | 64 | `ebcdb94462ad5322` |
-| `rmsnorm_bwd_bf16_n8192_f32scale1` | 100 | 108 | 64 | `297f4af164046cd4` |
-| `rmsnorm_bwd_bf16_n12288_f32scale1` | 100 | 140 | 64 | `0f8e187b799353c2` |
-| `rmsnorm_bwd_bf16_n16384_f32scale1` | 100 | 187 | 64 | `2b9618584f113ea5` |
-| `rmsnorm_bwd_f16_n1536_f32scale1` | 100 | 23 | 64 | `415944be76e553d7` |
-| `rmsnorm_bwd_f16_n2048_f32scale1` | 100 | 28 | 64 | `4709ec0536df0f15` |
-| `rmsnorm_bwd_f16_n2560_f32scale1` | 100 | 33 | 64 | `bf94d990a07a3a58` |
-| `rmsnorm_bwd_f16_n3072_f32scale1` | 100 | 38 | 64 | `492a90b6e84eb7eb` |
-| `rmsnorm_bwd_f16_n3584_f32scale1` | 100 | 43 | 64 | `b13760422c8c4a00` |
-| `rmsnorm_bwd_f16_n4096_f32scale1` | 100 | 56 | 64 | `2f4a975a8fcb93a3` |
-| `rmsnorm_bwd_f16_n5120_f32scale1` | 100 | 91 | 64 | `7c9397746ee6e299` |
-| `rmsnorm_bwd_f16_n6144_f32scale1` | 100 | 91 | 64 | `08cd621845aae432` |
-| `rmsnorm_bwd_f16_n7168_f32scale1` | 100 | 91 | 64 | `0304dbc8b51f935f` |
-| `rmsnorm_bwd_f16_n8192_f32scale1` | 100 | 104 | 64 | `489ca0c0131fd30a` |
-| `rmsnorm_bwd_f16_n12288_f32scale1` | 100 | 138 | 64 | `f618be23e71a8114` |
-| `rmsnorm_bwd_f16_n16384_f32scale1` | 100 | 182 | 64 | `fefa7be27a57e596` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax1024` | 30 | 20 | 64 | `365eaea59e3bcd1d` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax8192` | 20 | 106 | 64 | `cc11a56f86816c53` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax16384` | 10 | 202 | 64 | `61cfd9e7509cc2ad` |
+| `rmsnorm_bwd_f16_ngeneric_nmax1024` | 30 | 20 | 64 | `715caaad39b2cb6e` |
+| `rmsnorm_bwd_f16_ngeneric_nmax8192` | 20 | 106 | 64 | `7033eb8aeb254552` |
+| `rmsnorm_bwd_f16_ngeneric_nmax16384` | 10 | 202 | 64 | `39f706f3384cd159` |
+| `rmsnorm_bwd_f32_ngeneric_nmax1024` | 30 | 20 | 64 | `8fadee3ede99b296` |
+| `rmsnorm_bwd_f32_ngeneric_nmax8192` | 20 | 106 | 64 | `c37d74e977c4892a` |
+| `rmsnorm_bwd_f32_ngeneric_nmax16384` | 10 | 202 | 64 | `b5f1396ddfa3a166` |
+| `rmsnorm_bwd_bf16_n1536` | 100 | 22 | 64 | `0fd53e4a77e530ad` |
+| `rmsnorm_bwd_bf16_n2048` | 100 | 27 | 64 | `afda5fe6a9737e7a` |
+| `rmsnorm_bwd_bf16_n2560` | 100 | 32 | 64 | `abeb930b919c80a8` |
+| `rmsnorm_bwd_bf16_n3072` | 100 | 37 | 64 | `d6585490dc94e3ce` |
+| `rmsnorm_bwd_bf16_n3584` | 100 | 42 | 64 | `25834b863ba56224` |
+| `rmsnorm_bwd_bf16_n4096` | 100 | 56 | 64 | `e74a15b0ecc98e3a` |
+| `rmsnorm_bwd_bf16_n5120` | 100 | 106 | 64 | `f6a189f27401c879` |
+| `rmsnorm_bwd_bf16_n6144` | 100 | 106 | 64 | `f5a7d9b1a2370855` |
+| `rmsnorm_bwd_bf16_n7168` | 100 | 106 | 64 | `841776a87760a6fb` |
+| `rmsnorm_bwd_bf16_n8192` | 100 | 104 | 64 | `077571d1132f9a52` |
+| `rmsnorm_bwd_bf16_n12288` | 100 | 139 | 64 | `66549a26342117e9` |
+| `rmsnorm_bwd_bf16_n16384` | 100 | 183 | 64 | `58f51b833ed3a7b7` |
+| `rmsnorm_bwd_f16_n1536` | 100 | 22 | 64 | `db4507e57b6811ee` |
+| `rmsnorm_bwd_f16_n2048` | 100 | 27 | 64 | `2d63a3ac574d412f` |
+| `rmsnorm_bwd_f16_n2560` | 100 | 32 | 64 | `df0773a18a2342ec` |
+| `rmsnorm_bwd_f16_n3072` | 100 | 37 | 64 | `5e9352c9e66aae73` |
+| `rmsnorm_bwd_f16_n3584` | 100 | 42 | 64 | `090c3c4e3b09d50d` |
+| `rmsnorm_bwd_f16_n4096` | 100 | 56 | 64 | `3cf821b342b6a4f9` |
+| `rmsnorm_bwd_f16_n5120` | 100 | 91 | 64 | `dad87f2d37e61846` |
+| `rmsnorm_bwd_f16_n6144` | 100 | 91 | 64 | `38256d6c3cc14068` |
+| `rmsnorm_bwd_f16_n7168` | 100 | 91 | 64 | `cd710f9fe0f83b3b` |
+| `rmsnorm_bwd_f16_n8192` | 100 | 104 | 64 | `a6cfebef5994f6fd` |
+| `rmsnorm_bwd_f16_n12288` | 100 | 138 | 64 | `53f35b901c8d945f` |
+| `rmsnorm_bwd_f16_n16384` | 100 | 184 | 64 | `7270cff25c484c2c` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax1024_f32scale1` | 30 | 22 | 64 | `e6562ff35cf93667` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax8192_f32scale1` | 20 | 106 | 64 | `aeb36b32661f7c51` |
+| `rmsnorm_bwd_bf16_ngeneric_nmax16384_f32scale1` | 10 | 202 | 64 | `50bb08e4f1840d4a` |
+| `rmsnorm_bwd_f16_ngeneric_nmax1024_f32scale1` | 30 | 22 | 64 | `db83cf4bdaf6d1ed` |
+| `rmsnorm_bwd_f16_ngeneric_nmax8192_f32scale1` | 20 | 106 | 64 | `22b6f656fe29caeb` |
+| `rmsnorm_bwd_f16_ngeneric_nmax16384_f32scale1` | 10 | 202 | 64 | `2346644cea81098b` |
+| `rmsnorm_bwd_bf16_n1536_f32scale1` | 100 | 23 | 64 | `ea6885006a4263c1` |
+| `rmsnorm_bwd_bf16_n2048_f32scale1` | 100 | 28 | 64 | `5e1c444f9f1dff7c` |
+| `rmsnorm_bwd_bf16_n2560_f32scale1` | 100 | 33 | 64 | `8b55a19b064949cd` |
+| `rmsnorm_bwd_bf16_n3072_f32scale1` | 100 | 38 | 64 | `601d466a2d6788a1` |
+| `rmsnorm_bwd_bf16_n3584_f32scale1` | 100 | 43 | 64 | `484584fe61139b31` |
+| `rmsnorm_bwd_bf16_n4096_f32scale1` | 100 | 56 | 64 | `263b1776c311b11f` |
+| `rmsnorm_bwd_bf16_n5120_f32scale1` | 100 | 106 | 64 | `51b0ea7a2e4f3cea` |
+| `rmsnorm_bwd_bf16_n6144_f32scale1` | 100 | 106 | 64 | `dc1f8ac522e51624` |
+| `rmsnorm_bwd_bf16_n7168_f32scale1` | 100 | 106 | 64 | `e2e613eb14bb5277` |
+| `rmsnorm_bwd_bf16_n8192_f32scale1` | 100 | 104 | 64 | `8095dff35d42782c` |
+| `rmsnorm_bwd_bf16_n12288_f32scale1` | 100 | 139 | 64 | `a167a698e3c5e865` |
+| `rmsnorm_bwd_bf16_n16384_f32scale1` | 100 | 183 | 64 | `f7a6e3873031fded` |
+| `rmsnorm_bwd_f16_n1536_f32scale1` | 100 | 23 | 64 | `85ba3dfa6c594ab4` |
+| `rmsnorm_bwd_f16_n2048_f32scale1` | 100 | 28 | 64 | `a05ad40276291d95` |
+| `rmsnorm_bwd_f16_n2560_f32scale1` | 100 | 33 | 64 | `6b98ef1264bcb192` |
+| `rmsnorm_bwd_f16_n3072_f32scale1` | 100 | 38 | 64 | `18c4aa0e08a8fc9c` |
+| `rmsnorm_bwd_f16_n3584_f32scale1` | 100 | 43 | 64 | `0d69610843215ef7` |
+| `rmsnorm_bwd_f16_n4096_f32scale1` | 100 | 56 | 64 | `3a44636cdffa7b35` |
+| `rmsnorm_bwd_f16_n5120_f32scale1` | 100 | 91 | 64 | `b0652222bbcb5f6f` |
+| `rmsnorm_bwd_f16_n6144_f32scale1` | 100 | 91 | 64 | `33b34b668512bb24` |
+| `rmsnorm_bwd_f16_n7168_f32scale1` | 100 | 91 | 64 | `fe7c3febe2e62ae3` |
+| `rmsnorm_bwd_f16_n8192_f32scale1` | 100 | 104 | 64 | `ed3d7a6350230762` |
+| `rmsnorm_bwd_f16_n12288_f32scale1` | 100 | 138 | 64 | `d7b1e047c70381fb` |
+| `rmsnorm_bwd_f16_n16384_f32scale1` | 100 | 184 | 64 | `cbe0054468ddb10a` |

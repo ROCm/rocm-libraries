@@ -49,18 +49,16 @@ extern "C" {
  *  different orders and leading dimensions. When the orders differ, \f$Y\f$ holds the same matrix
  *  as \f$X\f$, stored in the order of \f$Y\f$.
  *
- *  \p alpha is not a plain scalar but a dense vector descriptor, so that a batched copy can use
- *  a different scaling factor for each batch. The factor of batch \f$k\f$ is the single value at
- *  index \f$k\f$ times the batch stride. Values that are not at those indices are not read. For
- *  example, the device values \f$1, 2, 3, 4\f$ with a batch count of 4 and a batch stride of 1
- *  scale the four batches by \f$1\f$, \f$2\f$, \f$3\f$, and \f$4\f$. A batch stride greater than
- *  1 skips the entries between those indices. A batch stride of 0 uses the value at index 0 for
- *  every batch. To scale by a single value, create \p alpha with
- *  \ref rocsparse_dnvec_descr_create_scalar, which records whether the value is in host or device
- *  memory. To scale each batch by its own value, create \p alpha with
- *  \ref rocsparse_create_dnvec_descr over device memory and set its batch count and batch stride
- *  with \ref rocsparse_dnvec_set_strided_batch. The pointer mode of the handle does not apply to
- *  \p alpha.
+ *  \p alpha is a dense vector descriptor, not a scalar, so that a batched copy can scale each
+ *  batch by its own factor. \p alpha must be null or a descriptor created with:
+ *  - \ref rocsparse_dnvec_descr_create_scalar, for one factor in host or device memory, used
+ *    for every batch;
+ *  - \ref rocsparse_create_dnvec_descr, for factors in device memory. Batch \f$k\f$ uses the
+ *    value at index \f$k\f$ times the batch stride set with
+ *    \ref rocsparse_dnvec_set_strided_batch; a batch stride of 0 uses the value at index 0
+ *    for every batch.
+ *
+ *  The pointer mode of the handle does not apply to \p alpha.
  *
  *  \p rocsparse_dnmat_copy_data supports strided batched computation. The number of batches
  *  \f$b\f$ is the batch count of \f$Y\f$, and for \f$k = 0, 1, \ldots, b - 1\f$ there are four
@@ -84,10 +82,9 @@ extern "C" {
  *  <tr><td>\f$Y_k = \alpha \cdot X\f$</td>    <td>\f$1\f$</td>           <td>\f$0\f$</td>            <td>\f$1\f$</td>                 <td>\f$0\f$</td>
  *  </table>
  *
- *  A null \p alpha behaves like a factor of one in every batch. When \p alpha is in host memory
- *  (\ref rocsparse_pointer_mode_host), its first value is used for every batch, regardless of its batch
- *  count, so only the last two modes are available; per-batch factors need \p alpha in device
- *  memory.
+ *  A null \p alpha behaves like a factor of one in every batch. A factor created in host
+ *  memory with \ref rocsparse_dnvec_descr_create_scalar is used for every batch, so it allows
+ *  only the last two modes.
  *
  *  \f$X\f$, \f$Y\f$ and \p alpha must all have the same data type. Mixed precisions are not
  *  supported.
@@ -114,14 +111,14 @@ extern "C" {
  *  @param[in]
  *  handle      handle to the rocSPARSE library context queue.
  *  @param[in]
- *  alpha       optional dense vector containing the scaling factor, or one factor per batch.
- *              Pass null to copy without scaling.
+ *  alpha       optional dense vector descriptor holding the scaling factor (size 1) or
+ *              one factor per batch. Pass null to copy without scaling.
  *  @param[in]
  *  X           source \f$m \times n\f$ dense matrix.
  *  @param[inout]
  *  Y           destination \f$m \times n\f$ dense matrix. Its values are overwritten.
  *  @param[out]
- *  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+ *  p_error      error descriptor, reserved for future use. A null pointer can be passed.
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_handle the library context was not initialized.

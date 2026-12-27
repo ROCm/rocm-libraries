@@ -102,6 +102,7 @@ BenchmarkProblems:
             - StoreRemapVectorWidth: -1
             - VectorWidthA: 1
             - VectorWidthB: 1
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -187,6 +188,7 @@ BenchmarkProblems:
             - StoreRemapVectorWidth: -1
             - VectorWidthA: 1
             - VectorWidthB: 1
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -272,6 +274,7 @@ BenchmarkProblems:
             - StoreRemapVectorWidth: -1
             - VectorWidthA: 1
             - VectorWidthB: 1
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -357,6 +360,7 @@ BenchmarkProblems:
             - StoreRemapVectorWidth: -1
             - VectorWidthA: 1
             - VectorWidthB: 1
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

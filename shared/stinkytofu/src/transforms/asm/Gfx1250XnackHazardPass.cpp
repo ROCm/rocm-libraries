@@ -103,10 +103,10 @@ bool isForeverSleep(const StinkyInstruction& inst) {
 
 bool isImmediateMemorySuccessor(BasicBlock::iterator it, BasicBlock& bb, ReplayMode replayMode) {
     for (auto next = std::next(it); next != bb.end(); ++next) {
+        if (gfx1250::isZeroByteNonLabel(*next)) continue;
+        // A label, or a directive that may emit bytes or select code, ends the adjacency.
         auto* inst = dyn_cast<StinkyInstruction>(next.getNodePtr());
-        if (inst == nullptr || isPseudoInst(inst)) {
-            continue;
-        }
+        if (inst == nullptr || isPseudoInst(inst)) return false;
         // Prefetch does not consume VGPR-MSB state, so adjacency to it cannot
         // make s_set_vgpr_msb safe while a replay group is open.
         if (isScalarPrefetch(*inst)) return false;

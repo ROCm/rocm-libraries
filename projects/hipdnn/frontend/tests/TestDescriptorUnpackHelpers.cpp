@@ -1065,14 +1065,18 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorLinksRaggedOffset)
     EXPECT_EQ(outTensor->get_ragged_offset_multiplier(), K_MULTIPLIER);
 }
 
-// A dense tensor is never asked for a ragged-offset multiplier, which it cannot have.
-TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorNeverAsksADenseTensorForAMultiplier)
+class TestUnpackAndRegisterTensorInvalidRaggedMultiplier : public TestUnpackAndRegisterTensor,
+                                                           public WithParamInterface<int64_t>
+{
+};
+
+TEST_P(TestUnpackAndRegisterTensorInvalidRaggedMultiplier, PreservesMultiplierForValidation)
 {
     expectDescriptorGet(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X);
     expectFullTensorMocks();
-    EXPECT_CALL(*_mockBackend,
-                backendGetAttribute(_, HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, _, _, _, _))
-        .Times(0);
+    const auto multiplier = GetParam();
+    expectInt64Attribute(
+        *_mockBackend, _fakeDesc, HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, multiplier);
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1083,10 +1087,20 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorNeverAsksADenseTensor
     const auto err = unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, tensorMap, outTensor, "conv X");
 
-    EXPECT_TRUE(err.is_good()) << err.get_message();
+    ASSERT_TRUE(err.is_good()) << err.get_message();
     ASSERT_NE(outTensor, nullptr);
     EXPECT_FALSE(outTensor->has_ragged_offset());
+    EXPECT_EQ(outTensor->get_ragged_offset_multiplier(), multiplier);
+    const auto validation = outTensor->validate();
+    EXPECT_EQ(validation.code, ErrorCode::INVALID_VALUE);
+    EXPECT_THAT(validation.get_message(),
+                HasSubstr(multiplier < 1 ? "ragged offset multiplier must be >= 1"
+                                         : "ragged offset multiplier requires a ragged offset"));
 }
+
+INSTANTIATE_TEST_SUITE_P(WithoutRaggedOffset,
+                         TestUnpackAndRegisterTensorInvalidRaggedMultiplier,
+                         Values(int64_t{0}, int64_t{-1}, int64_t{2}));
 
 // A backend of the same major version that does not serve the tensor schema extensions as
 // this frontend reads them: a therock-10.0 backend (0.3.0) types the ragged offset as INT64
@@ -1097,13 +1111,14 @@ class TestUnpackAndRegisterTensorOlderBackend : public TestUnpackAndRegisterTens
 {
 protected:
     /// Lifts the fixture's dense tensor from a backend that answers @p status to the alignment
-    /// and ragged-offset queries; the lift must succeed with the defaults.
+    /// and ragged-offset extension queries; the lift must succeed with the defaults.
     void expectDenseLift(hipdnnStatus_t status)
     {
         expectDescriptorGet(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X);
         expectFullTensorMocks();
         for(const auto& [attr, type] :
             {std::pair{HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT, HIPDNN_TYPE_INT64},
+             std::pair{HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER, HIPDNN_TYPE_INT64},
              std::pair{HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR}})
         {
             EXPECT_CALL(*_mockBackend, backendGetAttribute(_fakeDesc, attr, type, 0, _, nullptr))
@@ -1124,6 +1139,7 @@ protected:
         ASSERT_NE(outTensor, nullptr);
         EXPECT_FALSE(outTensor->has_ragged_offset());
         EXPECT_EQ(outTensor->get_alignment(), TensorAttributes().get_alignment());
+        EXPECT_EQ(outTensor->get_ragged_offset_multiplier(), 1);
     }
 };
 
@@ -1452,6 +1468,114 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringDataFails)
 
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+}
+
+// The data call may report more characters than the buffer the frontend sized from the count
+// query holds; the reported count must never index past that buffer.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsActualCountAboveCapacity)
+{
+    constexpr int64_t K_COUNT = 4;
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, K_COUNT, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT + 1), Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Invalid character count for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// A reported count of zero or less has no terminator to strip.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsNonPositiveActualCount)
+{
+    constexpr int64_t K_COUNT = 4;
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(K_COUNT), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, K_COUNT, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Invalid character count for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// The last reported character must be the terminator; a payload filling the whole count
+// without one is rejected instead of being returned as a string.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringRejectsMissingTerminator)
+{
+    const std::string kUnterminated = "abcd";
+    const auto count = static_cast<int64_t>(kUnterminated.size());
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(count), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, count, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(count),
+                        Invoke([kUnterminated](hipdnnBackendDescriptor_t,
+                                               hipdnnBackendAttributeName_t,
+                                               hipdnnBackendAttributeType_t,
+                                               int64_t,
+                                               int64_t*,
+                                               void* arrayOfElements) {
+                            std::memcpy(
+                                arrayOfElements, kUnterminated.data(), kUnterminated.size());
+                        }),
+                        Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_bad());
+    EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_THAT(err.get_message(), HasSubstr("Missing string terminator for tensor name"));
+    EXPECT_EQ(value, "initial");
+}
+
+// Names keep their bytes across the backend boundary: a name with an embedded NUL comes back
+// at its full counted length, not cut at the first NUL.
+TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringKeepsEmbeddedNul)
+{
+    const std::string kExpected("ab\0cd", 5);
+    // The reported count includes the trailing terminator.
+    const auto count = static_cast<int64_t>(kExpected.size() + 1);
+
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
+        .WillOnce(DoAll(SetArgPointee<4>(count), Return(HIPDNN_STATUS_SUCCESS)));
+    EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, count, _, Ne(nullptr)))
+        .WillOnce(DoAll(SetArgPointee<4>(count),
+                        Invoke([kExpected](hipdnnBackendDescriptor_t,
+                                           hipdnnBackendAttributeName_t,
+                                           hipdnnBackendAttributeType_t,
+                                           int64_t,
+                                           int64_t*,
+                                           void* arrayOfElements) {
+                            std::memcpy(arrayOfElements, kExpected.c_str(), kExpected.size() + 1);
+                        }),
+                        Return(HIPDNN_STATUS_SUCCESS)));
+
+    hipdnnBackendDescriptor_t desc = nullptr;
+    std::string value = "initial";
+    const auto err
+        = getDescriptorAttrString(desc, HIPDNN_ATTR_TENSOR_NAME_EXT, value, "tensor name");
+
+    EXPECT_TRUE(err.is_good()) << err.get_message();
+    EXPECT_EQ(value.size(), size_t{5});
+    EXPECT_EQ(value, kExpected);
 }
 
 // ---------------------------------------------------------------------------

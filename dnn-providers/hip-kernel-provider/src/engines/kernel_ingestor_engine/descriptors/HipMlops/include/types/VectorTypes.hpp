@@ -6,10 +6,20 @@
 #ifndef __HIPCC_RTC__
 #include <hip/hip_fp16.h>
 #endif
-#include <type_traits>
+#include "TypeTraits.hpp"
 
 namespace hip_kernel_provider
 {
+
+/// A vectorized access of N elements of T. Aligned to the access width, capped at 16 bytes: the
+/// applicability checks that gate these kernels only guarantee 16-byte tensor alignment, so a
+/// wider alignas would be alignment UB when N * sizeof(T) exceeds it (for example a mismatched
+/// tensor sharing another tensor's wider VEC_SIZE).
+template <typename T, unsigned int N>
+struct alignas(sizeof(T) * N > 16 ? 16 : sizeof(T) * N) AlignedVec
+{
+    T v[N];
+};
 
 // used by batch norm functions.
 template <typename T, int N>
@@ -107,7 +117,7 @@ namespace detail
 template <typename OutType, typename InType>
 constexpr __forceinline__ __device__ __host__ OutType scalarcast(InType in)
 {
-    if constexpr(std::is_same<OutType, InType>::value)
+    if constexpr(traits::is_same<OutType, InType>::value)
     {
         return in;
     }

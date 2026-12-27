@@ -42,7 +42,7 @@ from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_M,
     mfma_attention_fwd_inner_body,
 )
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 
 # Element size (bytes) for the free-stride per-batch base-pointer rebase.
@@ -76,6 +76,10 @@ class FmhaMfmaSpec:
     # all work. Default False keeps the shipped kernel byte-identical; the
     # free-stride path is Python-only (outside the byte-identity gate) for now.
     free_stride: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         s = self.common.shape

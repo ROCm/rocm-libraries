@@ -451,7 +451,7 @@ B1_WIDE_DKDV = {
     320: (True, 1, 16, 16),
     384: (True, 1, 16, 16),
     448: (True, 2, 24, 16),
-    512: (True, 2, 8, 16),
+    512: (True, 4, 16, 16),
 }
 B1_WIDE_DQ = {320: (4, 8, 16), 384: (4, 8, 16), 448: (4, 8, 16), 512: (4, 12, 16)}
 
@@ -590,14 +590,42 @@ def test_the_dq_scheduler_field_is_optional_validated_and_reaches_the_knob_recor
     dK/dV values (and ``max-memory-clause``) are accepted, ``default`` reads as unset.
     """
     assert TDQ.SCHED_STRATEGIES == ("max-memory-clause", *TDKDV.SCHED_STRATEGIES)
-    # only the dQ 384 row carries the scheduler
-    assert {t for t, row in TDQ.POLICY_GFX12.items() if len(row) > 3} == {384}
+    # only the dQ 384 row carries a non-empty scheduler; dQ 32 carries kt_lds_layout="staged"
+    assert {t for t, row in TDQ.POLICY_GFX12.items() if len(row) > 3 and row[3]} == {
+        384
+    }
     assert TDQ.POLICY_GFX12[384][3] == "max-memory-clause"
-    for arch in ("gfx11-generic", "gfx12-generic", "gfx942"):
+    assert (
+        TDQ.bwd_dq_knobs(
+            "gfx12-generic", "f16", 32, "plain", 0, 1, 32, 32
+        ).kt_lds_layout
+        == "staged"
+    )
+    for arch in ("gfx11-generic", "gfx12-generic", "gfx942", "gfx90a"):
         assert (
             TDQ.bwd_dq_knobs(arch, "f16", 128, "plain", 0, 1, 128, 128).sched_strategy
             == ""
         )
+    for arch in ("gfx942", "gfx90a"):
+        assert (
+            TDQ.bwd_dq_knobs(arch, "f16", 64, "plain", 0, 1, 64, 64).kt_lds_layout
+            == "staged"
+        )
+        for tile in (128, 256):
+            assert (
+                TDQ.bwd_dq_knobs(
+                    arch, "f16", tile, "plain", 0, 1, tile, tile
+                ).kt_lds_layout
+                == "scalar"
+            )
+    for arch in ("gfx11-generic", "gfx12-generic"):
+        for tile in (64, 128, 256):
+            assert (
+                TDQ.bwd_dq_knobs(
+                    arch, "f16", tile, "plain", 0, 1, tile, tile
+                ).kt_lds_layout
+                == "scalar"
+            )
     for value in TDQ.SCHED_STRATEGIES:
         monkeypatch.setitem(TDQ.POLICY_GFX12, 512, (4, 8, 16, value))
         k = TDQ.bwd_dq_knobs("gfx12-generic", "f16", 512, "plain", 0, 1, 512, 512)
@@ -704,9 +732,9 @@ def test_fp32_family_traits_follow_the_arch():
     ):
         fam = common.Family("dq", 512, 16, "ds", 4, arch)
         assert (fam.dma_bytes, fam.lds_limit, fam.halves) == (dma, cap, halves)
-        assert (
-            common.Family("dq", 256, 16, "ds", 4, arch).halves == 1
-        )  # only tile 512 halves
+        assert common.Family("dq", 256, 16, "ds", 4, arch).halves == halves
+        assert common.Family("dq", 128, 16, "ds", 4, arch).halves == halves
+        assert common.Family("dq", 64, 16, "ds", 4, arch).halves == 1
     with pytest.raises(TypeError):
         common.Family("dq", 512, 16, "ds", 4)  # the arch is never defaulted
     with pytest.raises(ValueError):

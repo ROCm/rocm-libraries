@@ -76,7 +76,8 @@ __device__ inline BatchRange batchRange(const SdpaRaggedFwdArgs& args, long long
                             b,
                             args.offsetMultiplierQ,
                             args.qStr.s[2],
-                            args.seqMaxQ),
+                            args.seqMaxQ,
+                            args.seqLenQIsCumulative),
             raggedBatchRows(args.raggedOffsetK,
                             args.offsetStrideK,
                             args.seqLenKv,
@@ -84,7 +85,8 @@ __device__ inline BatchRange batchRange(const SdpaRaggedFwdArgs& args, long long
                             b,
                             args.offsetMultiplierK,
                             args.kStr.s[2],
-                            args.seqMaxKv),
+                            args.seqMaxKv,
+                            args.seqLenKvIsCumulative),
             raggedBatchRows(args.raggedOffsetV,
                             args.offsetStrideV,
                             args.seqLenKv,
@@ -92,7 +94,8 @@ __device__ inline BatchRange batchRange(const SdpaRaggedFwdArgs& args, long long
                             b,
                             args.offsetMultiplierV,
                             args.vStr.s[2],
-                            args.seqMaxKv),
+                            args.seqMaxKv,
+                            args.seqLenKvIsCumulative),
             raggedBatchRows(args.raggedOffsetO,
                             args.offsetStrideO,
                             args.seqLenQ,
@@ -100,7 +103,8 @@ __device__ inline BatchRange batchRange(const SdpaRaggedFwdArgs& args, long long
                             b,
                             args.offsetMultiplierO,
                             args.oStr.s[2],
-                            args.seqMaxQ)};
+                            args.seqMaxQ,
+                            args.seqLenQIsCumulative)};
 }
 
 // Element offset of key/value row skv (batch-relative) in the K and V buffers.
@@ -247,7 +251,8 @@ extern "C" __global__ void sdpaRaggedFwdRef(SdpaRaggedFwdArgs args)
                                                                          b,
                                                                          args.offsetMultiplierLse,
                                                                          args.lseStr.s[2],
-                                                                         args.seqMaxQ)
+                                                                         args.seqMaxQ,
+                                                                         args.seqLenQIsCumulative)
                                              .origin
                                        : b * args.lseStr.s[0];
     long long lseIdx = lseBatchBase + h * args.lseStr.s[1] + sq * args.lseStr.s[2];

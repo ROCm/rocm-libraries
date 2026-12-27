@@ -70,6 +70,27 @@ TEST(IRModuleTest, AddInstructions) {
     EXPECT_EQ(module->getInstructions().size(), 2);
 }
 
+TEST(IRModuleTest, RepeatedLoweringKeepsSourceInstructionsUnchanged) {
+    PyLogicalModule module("repeat_lower");
+    const auto first =
+        module.add(makeLogicalInstructionShared(VMulF32(vgpr(0), StinkyRegister(2.0), vgpr(1))));
+    first->comment = "first multiply";
+    const auto second =
+        module.add(makeLogicalInstructionShared(VMulF32(vgpr(0), StinkyRegister(3.0), vgpr(0))));
+    module.add(makeLogicalInstructionShared(SEndpgm()));
+    const auto firstSources = first->srcs;
+    const auto secondSources = second->srcs;
+
+    const auto firstAssembly = lowerLogicalModuleToAsm(module, {12, 5, 0})->emitAssembly();
+    EXPECT_NE(firstAssembly.find("v_mul_f32 v0, 6.0, v1"), std::string::npos) << firstAssembly;
+    EXPECT_EQ(firstAssembly.find("v_mul_f32 "), firstAssembly.rfind("v_mul_f32 ")) << firstAssembly;
+    EXPECT_EQ(first->srcs, firstSources);
+    EXPECT_EQ(second->srcs, secondSources);
+    EXPECT_EQ(first->comment, "first multiply");
+
+    EXPECT_EQ(lowerLogicalModuleToAsm(module, {12, 5, 0})->emitAssembly(), firstAssembly);
+}
+
 TEST(IRModuleTest, LowersConditionalDirectivesInSourceOrder) {
     PyLogicalModule module("test_kernel");
     module.add(makeLogicalInstructionShared(SEndpgm()));

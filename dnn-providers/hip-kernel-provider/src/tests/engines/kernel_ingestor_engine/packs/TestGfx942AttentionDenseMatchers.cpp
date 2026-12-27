@@ -114,6 +114,8 @@ struct KernelSpec
     int64_t useCfvst = 1;
     int64_t useExp2Fast = 0;
     int64_t ldsKGroupPad = 8;
+    /// The additive bias (an fp32 attn_mask) the candidate adds; its grid is qb_minor.
+    int64_t useAdditiveBias = 0;
 };
 
 KernelDefinition makeKernel(const KernelSpec& spec)
@@ -149,6 +151,7 @@ KernelDefinition makeKernel(const KernelSpec& spec)
         {std::string("use_cfvst"), spec.useCfvst},
         {std::string("use_exp2_fast"), spec.useExp2Fast},
         {std::string("lds_k_group_pad"), spec.ldsKGroupPad},
+        {std::string("use_additive_bias"), spec.useAdditiveBias},
     };
     return kernel;
 }
@@ -230,6 +233,7 @@ struct ScoreGolden
     int64_t useCfvst;
     int64_t useExp2Fast;
     int64_t ldsKGroupPad;
+    int64_t useAdditiveBias;
     bool gridPolicy;
     bool persistentPolicy;
 };
@@ -260,6 +264,7 @@ KernelSpec kernelSpecOf(const ScoreGolden& golden)
     spec.useCfvst = golden.useCfvst;
     spec.useExp2Fast = golden.useExp2Fast;
     spec.ldsKGroupPad = golden.ldsKGroupPad;
+    spec.useAdditiveBias = golden.useAdditiveBias;
     return spec;
 }
 
@@ -381,19 +386,6 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesALeftBoundOfZero)
     EXPECT_FALSE(matchGraph(windowGraph(0)).has_value());
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesARaggedOperand)
-{
-    // A ragged offset tensor packs the sequences back to back; the kernel indexes every
-    // operand as dense (B, S, H, D).
-    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
-    {
-        SCOPED_TRACE(uid);
-        auto spec = baseGraph();
-        spec.raggedUid = uid;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-}
-
 // A window that leaves the last query rows no key is served without a stats output: the
 // kernel zeroes those rows. A graph that binds stats is declined (see
 // KeepsDecliningAWindowThatLeavesRowsNoKeyWithStats; windowLeavesRowsWithoutKeys says why).
@@ -423,38 +415,21 @@ TEST(TestGfx942AttentionDenseGraphMatch, ServesAWindowThatLeavesQueryRowsNoKeyWi
     }
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesSinksADanglingStatsUidMaskTensorAndVarlen)
-{
-    auto sinks = baseGraph();
-    sinks.sinkTokenUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(sinks).has_value());
-
-    auto stats = baseGraph();
-    stats.statsUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(stats).has_value());
-
-    auto attnMask = baseGraph();
-    attnMask.attnMaskUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(attnMask).has_value());
-
-    auto varlen = baseGraph();
-    varlen.seqLenQUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(varlen).has_value());
-
-    // Cumulative lengths, on each side alone. padding_mask stays false, so only the
-    // cu_seq_len decline can reject these.
-    auto cuQ = baseGraph();
-    cuQ.cuSeqLenQUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(cuQ).has_value());
-
-    auto cuKv = baseGraph();
-    cuKv.cuSeqLenKvUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(cuKv).has_value());
-}
-
 // =============================================================================
 // graph_match: the stats (LSE) output
 // =============================================================================
+
+/// This arch serves stats, so a stats uid naming no tensor of the graph is declined for
+/// the dangling uid. gfx950 declines every stats output outright, so the rule only has
+/// meaning here. The features this case used to assert alongside it (sinks, a dangling
+/// attn_mask uid, varlen and cu_seq_len on each side) are shared rules, and now live in
+/// TestAttentionDenseMatchers.cpp where they run on both arches.
+TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAStatsUidNamingNoTensor)
+{
+    auto stats = baseGraph();
+    stats.statsUid = EXTRA_UID;
+    EXPECT_FALSE(matchGraph(stats).has_value());
+}
 
 // The FlyDSL rule: a stats uid is served unless generate_stats is explicitly false, since
 // both references write the LSE whenever the uid is set; generate_stats true without a uid
@@ -647,24 +622,68 @@ TEST(TestGfx942AttentionDenseGraphMatch, LeavesTheGfx950TwinDecliningEveryStatsO
     EXPECT_EQ(bound->count("gfx950_attention_dense.stats.uid"), 0U);
 }
 
-TEST(TestGfx942AttentionDenseGraphMatch, DeclinesAnUnsupportedOperandOrLayout)
+// =============================================================================
+// Strided layouts. The grid and persistent bodies read the twelve stride arguments, so the
+// graph match admits any layout the stride predicate admits (the shared suite pins the
+// predicate's declines on both arches); only the opt-in KDB and VPF pipelines keep packed
+// addressing. The stats tensor stays packed: the kernel writes it without strides.
+// =============================================================================
+
+namespace
 {
-    auto headSize = baseGraph();
-    headSize.headSize = 96;
-    EXPECT_FALSE(matchGraph(headSize).has_value());
 
-    auto fp32 = baseGraph();
-    fp32.dataType = data_objects::DataType::FLOAT;
-    EXPECT_FALSE(matchGraph(fp32).has_value());
+/// The base graph with every operand head-major (BHSD): a layout, not packed BSHD, that the
+/// predicate admits.
+GraphSpec headMajorGraph()
+{
+    auto spec = baseGraph();
+    spec.setEveryLayout(SdpaLayout::BHSD);
+    return spec;
+}
 
-    auto bhsd = baseGraph();
-    bhsd.operand(Q_UID).layout = SdpaLayout::BHSD;
-    EXPECT_FALSE(matchGraph(bhsd).has_value());
+} // namespace
 
-    auto gqa = baseGraph();
-    gqa.numQueryHeads = 12;
-    gqa.numKvHeads = 8;
-    EXPECT_FALSE(matchGraph(gqa).has_value());
+TEST(TestGfx942AttentionDenseGraphMatch, ServesEveryLayoutTheStridePredicateAdmits)
+{
+    // Head-major, row-padded, a padded batch, packed QKV, one operand in each: the graph
+    // match binds them all. The base graph is grouped (32 query heads over 8).
+    ASSERT_TRUE(matchGraph(baseGraph()).has_value());
+    EXPECT_TRUE(matchGraph(headMajorGraph()).has_value());
+
+    auto padded = baseGraph();
+    padded.setEveryLayout(SdpaLayout::PADDED_BSHD);
+    EXPECT_TRUE(matchGraph(padded).has_value());
+
+    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
+    {
+        SCOPED_TRACE(uid);
+        auto one = baseGraph();
+        one.operand(uid).layout = SdpaLayout::BHSD;
+        EXPECT_TRUE(matchGraph(one).has_value());
+    }
+
+    // Q, K and V cut out of one [B, S, 32 + 8 + 8 heads, D] buffer: every token stride spans
+    // all 48 heads.
+    auto qkv = baseGraph();
+    for(const int64_t uid : {Q_UID, K_UID, V_UID})
+    {
+        qkv.operand(uid).strides
+            = std::vector<int64_t>{int64_t{1024} * 48 * 128, 128, int64_t{48} * 128, 1};
+    }
+    EXPECT_TRUE(matchGraph(qkv).has_value());
+}
+
+TEST(TestGfx942AttentionDenseGraphMatch, ServesPackedStatsBesideStridedOperands)
+{
+    ASSERT_TRUE(matchGraph(statsGraph()).has_value());
+    auto strided = statsGraph();
+    strided.setEveryLayout(SdpaLayout::BHSD);
+    EXPECT_TRUE(matchGraph(strided).has_value());
+
+    // The kernel writes the LSE at packed addresses whatever Q, K, V and O look like.
+    auto tokenMajor = strided;
+    tokenMajor.statsTensor->strides = {int64_t{1024} * 32, 1, 32, 1};
+    EXPECT_EQ(loggedDecline(tokenMajor).cause, "stats_layout");
 }
 
 // =============================================================================
@@ -809,6 +828,98 @@ TEST(TestGfx942AttentionDenseKernelMatch, RefusesACandidateWithoutAValidEmitLse)
     }
 }
 
+// A strided graph is served by every body that reads the strides: each block order of the
+// grid, each persistent decode, and the LSE form beside a packed stats tensor.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAStridedGraphFromEveryBodyThatReadsTheStrides)
+{
+    const auto strided = headMajorGraph();
+    for(const char* order : {"qb_minor", "bt_hkv_minor", "hq_minor_swz"})
+    {
+        EXPECT_TRUE(matches(baseGraph(), gridKernel(order))) << order << " (packed control)";
+        EXPECT_TRUE(matches(strided, gridKernel(order))) << order;
+    }
+    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    {
+        EXPECT_TRUE(matches(baseGraph(), persistentKernel(decode))) << decode << " (control)";
+        EXPECT_TRUE(matches(strided, persistentKernel(decode))) << decode;
+    }
+
+    KernelSpec lse;
+    lse.emitLse = 1;
+    auto stridedStats = statsGraph();
+    stridedStats.setEveryLayout(SdpaLayout::BHSD);
+    ASSERT_TRUE(matches(statsGraph(), lse));
+    EXPECT_TRUE(matches(stridedStats, lse));
+}
+
+// The opt-in K double-buffer (KDB) and V-prefetch (VPF) pipelines keep packed addressing and
+// ignore the strides, so a graph whose operands are not packed BSHD is refused through the
+// knob fields that select them, and a packed graph still matches them.
+TEST(TestGfx942AttentionDenseKernelMatch, RefusesAStridedGraphFromAKdbOrVpfBody)
+{
+    KernelSpec kdb;
+    kdb.ldsNumBuffers = 2;
+    KernelSpec vpf;
+    vpf.vRegPrefetch = 1;
+    KernelSpec both;
+    both.ldsNumBuffers = 2;
+    both.vRegPrefetch = 1;
+    KernelSpec persistentVpf = persistentKernel("bt_hkv_minor");
+    persistentVpf.vRegPrefetch = 1;
+
+    for(const auto& [name, kernel] : {std::pair{"KDB", kdb},
+                                      std::pair{"VPF", vpf},
+                                      std::pair{"KDB and VPF", both},
+                                      std::pair{"persistent VPF", persistentVpf}})
+    {
+        SCOPED_TRACE(name);
+        EXPECT_TRUE(matches(baseGraph(), kernel)) << "a packed graph is served";
+        EXPECT_FALSE(matches(headMajorGraph(), kernel)) << "a strided graph is refused";
+
+        // One operand off packed is enough.
+        auto oneOperand = baseGraph();
+        oneOperand.operand(O_UID).layout = SdpaLayout::BHSD;
+        EXPECT_FALSE(matches(oneOperand, kernel));
+    }
+}
+
+// A packed graph with garbage in its exempt axes is still packed once canonicalized, so the
+// packed-only bodies serve it.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAPackedGraphWithGarbageInItsUnitExtentAxes)
+{
+    auto spec = baseGraph();
+    spec.batch = 1;
+    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
+    {
+        auto strides = spec.stridesOf(uid);
+        strides[0] = 12345;
+        spec.operand(uid).strides = strides;
+    }
+    KernelSpec vpf;
+    vpf.vRegPrefetch = 1;
+    EXPECT_TRUE(matches(spec, vpf));
+    EXPECT_TRUE(matches(spec, KernelSpec{}));
+}
+
+// A record whose knob fields are missing or mistyped is not known to read the strides: it
+// serves packed graphs and not strided ones.
+TEST(TestGfx942AttentionDenseKernelMatch, DoesNotAssumeAMalformedRecordReadsTheStrides)
+{
+    for(const char* field : {"lds_num_buffers", "v_reg_prefetch"})
+    {
+        SCOPED_TRACE(field);
+        auto erased = makeKernel(KernelSpec{});
+        erased.metadata.erase(field);
+        EXPECT_TRUE(matches(baseGraph(), erased));
+        EXPECT_FALSE(matches(headMajorGraph(), erased));
+
+        auto mistyped = makeKernel(KernelSpec{});
+        mistyped.metadata[field] = std::string("1");
+        EXPECT_TRUE(matches(baseGraph(), mistyped));
+        EXPECT_FALSE(matches(headMajorGraph(), mistyped));
+    }
+}
+
 // Every grid the catalog carries serves a graph its decode is a bijection for.
 TEST(TestGfx942AttentionDenseKernelMatch, ServesEveryGridWhereItsDecodeIsLegal)
 {
@@ -816,7 +927,7 @@ TEST(TestGfx942AttentionDenseKernelMatch, ServesEveryGridWhereItsDecodeIsLegal)
     {
         EXPECT_TRUE(matches(baseGraph(), gridKernel(order))) << order;
     }
-    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"})
     {
         EXPECT_TRUE(matches(baseGraph(), persistentKernel(decode))) << decode;
     }
@@ -843,6 +954,22 @@ TEST(TestGfx942AttentionDenseKernelMatch, DeclinesHqMinorSwzWhereItIsNotABijecti
     EXPECT_FALSE(matches(oddBlocks, persistentKernel("hq_minor_swz")));
     EXPECT_TRUE(matches(oddBlocks, gridKernel("hq_minor_swz")));
     EXPECT_TRUE(matches(oddBlocks, persistentKernel("qb_major")));
+}
+
+// xcd_local gives each of the 8 XCDs a band of Hq / 8 heads and an eighth of the CTAs: at
+// Hq % 8 != 0 it drops and repeats work items with a success status, so it declines such a
+// graph. Unlike persistent hq_minor_swz it serves an odd query-block count.
+TEST(TestGfx942AttentionDenseKernelMatch, DeclinesXcdLocalWhereItIsNotABijection)
+{
+    EXPECT_FALSE(matches(headsGraph(12, 4), persistentKernel("xcd_local")));
+    EXPECT_TRUE(matches(headsGraph(12, 4), persistentKernel("qb_major")));
+    EXPECT_TRUE(matches(headsGraph(16, 2), persistentKernel("xcd_local")));
+
+    // Sq 768 over 256-row blocks: three query blocks, causal and no window.
+    auto oddBlocks = headsGraph(16, 2);
+    oddBlocks.seqLenQ = 768;
+    oddBlocks.seqLenKv = 768;
+    EXPECT_TRUE(matches(oddBlocks, persistentKernel("xcd_local")));
 }
 
 // bt_hkv_minor divides gqa * t by Hq: with Hq = 32768 over one KV head that dividend reaches
@@ -951,7 +1078,7 @@ TEST(TestGfx942AttentionDenseScore, EveryGridAndPipelineArmScoresDistinctly)
     {
         grids.push_back(gridKernel(order));
     }
-    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"})
     {
         grids.push_back(persistentKernel(decode));
     }
@@ -992,7 +1119,7 @@ TEST(TestGfx942AttentionDenseScore, EveryGridAndPipelineArmScoresDistinctly)
 // qb_major elsewhere.
 TEST(TestGfx942AttentionDenseScore, ThePinnedDecodeLeadsThePersistentArms)
 {
-    for(const char* other : {"qb_major", "hkv_major", "hq_minor_swz"})
+    for(const char* other : {"qb_major", "hkv_major", "hq_minor_swz", "xcd_local"})
     {
         EXPECT_GT(scoreOf(persistentKernel("bt_hkv_minor"), 304),
                   scoreOf(persistentKernel(other), 304))
@@ -1001,7 +1128,7 @@ TEST(TestGfx942AttentionDenseScore, ThePinnedDecodeLeadsThePersistentArms)
     auto unmasked = baseGraph();
     unmasked.leftBound.reset();
     unmasked.rightBound.reset();
-    for(const char* other : {"bt_hkv_minor", "hkv_major", "hq_minor_swz"})
+    for(const char* other : {"bt_hkv_minor", "hkv_major", "hq_minor_swz", "xcd_local"})
     {
         auto pinned = persistentKernel("qb_major");
         pinned.causal = 0;
@@ -1157,7 +1284,8 @@ TEST(TestGfx942AttentionDenseScore, AMalformedBodyLeverScoresZero)
 // E2 over the manifest's full enumeration (SCORE_GOLDENS): in every cell each kernel scores
 // distinctly and positively, and the cell's policy arm scores strictly highest -- the
 // persistent base arm where persistent leads (D128 with no window or one wider than 256 keys,
-// 304 % CUs == 0), the cell default elsewhere.
+// 304 % CUs == 0), the cell default elsewhere. A bias cell ships no persistent kernel (the
+// persistent grid has no bias form), so its cell default leads at every CU count.
 TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumeration)
 {
     const auto score
@@ -1171,7 +1299,7 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
             cells[golden.cell].emplace_back(
                 score(graph.context(), BoundTokens{}, makeKernel(kernelSpecOf(golden))), &golden);
         }
-        EXPECT_EQ(cells.size(), 48U);
+        EXPECT_EQ(cells.size(), 64U);
         for(const auto& [cell, scored] : cells)
         {
             std::set<double> distinct;
@@ -1189,6 +1317,7 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
             }
             EXPECT_EQ(distinct.size(), scored.size()) << "cell " << cell << " CUs " << cus;
             const bool persistentLeads = cus == 304 && best->headSize == 128
+                                         && best->useAdditiveBias == 0
                                          && (best->slidingWindow == 0 || best->slidingWindow > 256);
             EXPECT_TRUE(persistentLeads ? best->persistentPolicy : best->gridPolicy)
                 << "cell " << cell << " CUs " << cus << ": the best arm is block " << best->blockM
