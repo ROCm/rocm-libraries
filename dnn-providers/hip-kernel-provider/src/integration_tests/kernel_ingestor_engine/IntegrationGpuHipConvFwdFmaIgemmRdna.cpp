@@ -49,16 +49,11 @@ constexpr const char* ENGINE_NAME = "hipkernel:hip_conv_fwd_fma_igemm_rdna";
 
 // The targets the bundle declares in configs/hip_conv_fwd_fma_igemm_rdna.yaml;
 // the engine is not offered on any other device.
-constexpr std::array<std::string_view, 10> RDNA_TARGETS{"gfx1100",
-                                                        "gfx1101",
-                                                        "gfx1102",
-                                                        "gfx1103",
-                                                        "gfx1150",
-                                                        "gfx1151",
-                                                        "gfx1152",
-                                                        "gfx1153",
-                                                        "gfx1200",
-                                                        "gfx1201"};
+constexpr std::array<std::string_view, 25> RDNA_TARGETS{
+    "gfx1010", "gfx1011", "gfx1012", "gfx1013", "gfx1030", "gfx1031", "gfx1032",
+    "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102",
+    "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1154", "gfx1170",
+    "gfx1171", "gfx1172", "gfx1200", "gfx1201"};
 
 /// Spatial vectors have one entry per spatial dimension, outermost first.
 struct ConvCase
@@ -247,8 +242,7 @@ protected:
             });
         if(!rdna)
         {
-            GTEST_SKIP() << ENGINE_NAME << " ships for the gfx11 and gfx12 RDNA targets only, not "
-                         << arch;
+            GTEST_SKIP() << ENGINE_NAME << " is not packaged for " << arch;
         }
     }
 

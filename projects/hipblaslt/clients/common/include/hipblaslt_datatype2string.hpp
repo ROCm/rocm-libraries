@@ -53,6 +53,9 @@ enum class hipblaslt_initialization
     // norm_dist with one element overwritten by +inf, -inf, or quiet NaN; index and special kind are
     // deterministic from the fixed seed (NaN uses canonical quiet_NaN, not RNG).
     norm_dist_one_special = 894,
+    // A and C every element +Inf, B every element -Inf: each product is (+Inf)(-Inf) = -Inf, so
+    // a kernel that sums the operand signs instead of multiplying them returns NaN.
+    inf_neg_inf = 895,
     // Uniform random in [-6.0, 6.0] (full FP4 E2M1 range); ~4% zeros vs ~50% for hpl
     uniform_low_precision  = 999,
     // MAF1.0 data init: A = sin(idx), B and C = cos(idx), idx = i + j * rows + batch * rows * cols
@@ -274,13 +277,14 @@ inline size_t blockScaleBufferSize(int64_t                  dataRow,
         return scaleBufferSize(dataRow, dataCol, s);
     }
 
-    size_t const bs        = blockSize(s);
-    size_t const dimk      = 128 / bs;
-    size_t const kDim      = (kAlongRows ? dataRow : dataCol) / bs;
-    size_t const mnDim     = kAlongRows ? dataCol : dataRow;
-    size_t const padDim    = kAlongRows ? kDim : mnDim;
-    size_t const paddedDim = (padDim + dimk - 1) / dimk * dimk;
-    return kAlongRows ? mnDim * paddedDim : kDim * paddedDim;
+    // A partial trailing K block has its own scale. The gfx1250 swizzle groups 128 / block K
+    // blocks per M or N element in either orientation, so K blocks are padded to that.
+    size_t const bs      = blockSize(s);
+    size_t const dimk    = 128 / bs;
+    size_t const kDim    = ((kAlongRows ? dataRow : dataCol) + bs - 1) / bs;
+    size_t const mnDim   = kAlongRows ? dataCol : dataRow;
+    size_t const paddedK = (kDim + dimk - 1) / dimk * dimk;
+    return mnDim * paddedK;
 }
 
 inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,
@@ -345,6 +349,14 @@ inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,
     return os;
 }
 
+// The MAF inits define GEMM A/B/C data (block-scaled operands included), so only the GEMM clients
+// (hipblaslt-bench, hipblaslt-test) support them; the other clients reject them.
+constexpr bool hipblaslt_initialization_is_gemm_only(hipblaslt_initialization init)
+{
+    return init == hipblaslt_initialization::maf1_0 || init == hipblaslt_initialization::maf2_0
+           || init == hipblaslt_initialization::maf2_0_unit_scale;
+}
+
 constexpr auto hipblaslt_initialization2string(hipblaslt_initialization init)
 {
     switch(init)
@@ -377,6 +389,8 @@ constexpr auto hipblaslt_initialization2string(hipblaslt_initialization init)
         return "nan";
     case hipblaslt_initialization::norm_dist_one_special:
         return "norm_dist_one_special";
+    case hipblaslt_initialization::inf_neg_inf:
+        return "inf_neg_inf";
     case hipblaslt_initialization::uniform_low_precision:
         return "uniform_low_precision";
     case hipblaslt_initialization::maf1_0:
@@ -418,6 +432,7 @@ inline std::optional<hipblaslt_initialization>
         value == "neg_inf"    ? hipblaslt_initialization::neg_inf    :
         value == "nan"        ? hipblaslt_initialization::nan        :
         value == "norm_dist_one_special" ? hipblaslt_initialization::norm_dist_one_special :
+        value == "inf_neg_inf" ? hipblaslt_initialization::inf_neg_inf :
         value == "uniform_low_precision" ? hipblaslt_initialization::uniform_low_precision :
         value == "maf1_0"     ? hipblaslt_initialization::maf1_0     :
         value == "maf2_0"     ? hipblaslt_initialization::maf2_0     :

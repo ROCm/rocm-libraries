@@ -42,6 +42,10 @@
 #include <cstdlib>
 #include <limits>
 
+// Startup warning about XNACK / GPU target / address sanitizer combinations
+// that don't fit together; called at the top of main().
+#include "../xnack_config_check.hpp"
+
 namespace
 {
 __attribute__((noinline)) void* runtime_malloc(std::size_t size)
@@ -88,6 +92,8 @@ bool verify(const std::uint8_t* p, std::size_t n)
 
 int main()
 {
+  rocthrust_test::warn_on_xnack_config_mismatch();
+
   try
   {
     // realloc(nullptr, n) must behave like malloc(n).
