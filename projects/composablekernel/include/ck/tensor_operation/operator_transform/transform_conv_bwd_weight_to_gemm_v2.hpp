@@ -9,6 +9,7 @@
 #include "ck/tensor_description/tensor_descriptor_helper.hpp"
 #include "ck/tensor_operation/gpu/device/tensor_layout.hpp"
 #include "ck/tensor_operation/gpu/device/convolution_backward_weight_specialization.hpp"
+#include "ck/tensor_operation/operator_transform/conv_custom_input_descriptor.hpp"
 
 namespace ck {
 namespace tensor_operation {
@@ -29,8 +30,10 @@ template <index_t NDimSpatial,
           index_t K0PerBlock,
           index_t NumGroupsToMerge,
           device::ConvolutionBackwardWeightSpecialization ConvBackwardWeightSpecialization,
-          typename IndexType = index_t,
-          bool UseTdm        = false>
+          typename IndexType            = index_t,
+          bool UseTdmA                  = false,
+          bool CustomTransformBwdWeight = false,
+          bool UseTdmB                  = false>
 struct TransformConvBwdWeightToGemmV2
 {
     // Compile-time contract: divisor GemmK1Number * K0PerBlock * GemmKBatch in
@@ -38,7 +41,8 @@ struct TransformConvBwdWeightToGemmV2
     static_assert(GemmK1Number > 0, "GemmK1Number must be positive");
     static_assert(K0PerBlock > 0, "K0PerBlock must be positive");
 
-    // When UseTdm is enabled, we create 2D tensor descriptors consistent with the TDM transfer
+    // When UseTdmA (matrix A, the output tensor) is enabled, we create 2D tensor descriptors
+    // consistent with the TDM transfer
     //  - N(DH)W is considered packed
     //  - there is no padding because OOB checks are handled by the instructions
     //  - GemmK dimension is reduced in case of splitk hack because the pointer is shifted and
@@ -47,6 +51,163 @@ struct TransformConvBwdWeightToGemmV2
     template <index_t N>
     using NumberType =
         std::conditional_t<std::is_same_v<IndexType, index_t>, Number<N>, LongNumber<N>>;
+
+    // true when the B (input) descriptor is built by ConvFwdDataImplicitGemmInTransform instead of
+    // the pad / embed / merge chain. The B descriptor is the same implicit im2col as the fwd A
+    // descriptor: GemmK = (n, o_0..) plays the role of M and GemmN = (f_0.., c) the role of K.
+    static constexpr bool UseCustomTransformB =
+        CustomTransformBwdWeight &&
+        ConvBackwardWeightSpecialization ==
+            device::ConvolutionBackwardWeightSpecialization::Default &&
+        std::is_same_v<IndexType, index_t> && NumGroupsToMerge == 1;
+
+    // UseTdmB: B is loaded by TDM gather, the B descriptor is the 2D [GemmN, GemmK] descriptor
+    // (GemmK = (n, o_0..) are the gathered rows, GemmN = (f_0.., c) with the channels contiguous),
+    // with the custom B transform or the pad / embed / merge chain: the GEMM padding is reported as
+    // invalid by the descriptor, as the rows of the padding are skipped by the gather.
+
+    // B descriptor of the GEMM from the [GemmKPad, GemmN] one: [BK0, GemmN, BK1], or the 2D [GemmN,
+    // GemmKPad] with UseTdmB
+    template <typename Desc, typename N, typename PadN, typename K0>
+    static auto MakeBDescriptor_BK0_N_BK1(const Desc& in_gemmkpad_gemmn_grid_desc,
+                                          N gemm_n,
+                                          PadN pad_gemm_n,
+                                          K0 gemm_k0)
+    {
+        if constexpr(UseTdmB)
+        {
+            return transform_tensor_descriptor(
+                in_gemmkpad_gemmn_grid_desc,
+                make_tuple(
+                    make_pass_through_transform(in_gemmkpad_gemmn_grid_desc.GetLength(Number<0>{})),
+                    make_right_pad_transform(gemm_n, pad_gemm_n)),
+                make_tuple(Sequence<0>{}, Sequence<1>{}),
+                make_tuple(Sequence<1>{}, Sequence<0>{}));
+        }
+        else
+        {
+            return transform_tensor_descriptor(
+                in_gemmkpad_gemmn_grid_desc,
+                make_tuple(make_unmerge_transform(make_tuple(gemm_k0, GemmK1Number)),
+                           make_right_pad_transform(gemm_n, pad_gemm_n)),
+                make_tuple(Sequence<0>{}, Sequence<1>{}),
+                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+        }
+    }
+
+    // The custom B descriptor needs the first spatial lower coordinates and the offsets of the
+    // poisoned coordinates to stay in range, see IsConvInputTransformRangeSupported. gemm_k_pad and
+    // gemm_n_padded are the padded GemmK and GemmN lengths of the B descriptor.
+    // split_k_hack_batches is the number of K batches when the split-K offset hack is active (1
+    // otherwise): each workgroup then indexes only the first N / split_k_hack_batches batches of
+    // the descriptor, relative to a shifted pointer, so only that part of the coordinate domain is
+    // bounded. The hack requires that N and GemmKPad are divisible by it (no GemmK padding).
+    static bool IsCustomTransformPaddingRangeSupported(
+        const IndexType N,
+        const IndexType C,
+        const std::array<IndexType, NDimSpatial>& input_spatial_lengths,
+        const std::array<IndexType, NDimSpatial>& filter_spatial_lengths,
+        const std::array<IndexType, NDimSpatial>& output_spatial_lengths,
+        const std::array<IndexType, NDimSpatial + 3>& input_strides,
+        const std::array<IndexType, NDimSpatial>& conv_filter_strides,
+        const std::array<IndexType, NDimSpatial>& conv_filter_dilations,
+        const std::array<IndexType, NDimSpatial>& input_left_pads,
+        const IndexType gemm_k_pad,
+        const IndexType gemm_n_padded,
+        const IndexType split_k_hack_batches = 1)
+    {
+        if(split_k_hack_batches > 1 &&
+           (N % split_k_hack_batches != 0 || gemm_k_pad % split_k_hack_batches != 0))
+        {
+            return false;
+        }
+        const auto to_long = [](const std::array<IndexType, NDimSpatial>& a) {
+            Array<long_index_t, NDimSpatial> r{};
+            for(index_t d = 0; d < NDimSpatial; ++d)
+                r(d) = a[d];
+            return r;
+        };
+        Array<long_index_t, NDimSpatial> spatial_stride{};
+        for(index_t d = 0; d < NDimSpatial; ++d)
+            spatial_stride(d) = input_strides[3 + d];
+        return IsConvInputTransformRangeSupported<NDimSpatial>(N / split_k_hack_batches,
+                                                               C,
+                                                               to_long(input_spatial_lengths),
+                                                               to_long(filter_spatial_lengths),
+                                                               to_long(output_spatial_lengths),
+                                                               to_long(conv_filter_strides),
+                                                               to_long(conv_filter_dilations),
+                                                               to_long(input_left_pads),
+                                                               gemm_k_pad / split_k_hack_batches,
+                                                               gemm_n_padded,
+                                                               input_strides[1],
+                                                               spatial_stride,
+                                                               input_strides[2]);
+    }
+
+    // B descriptor [K0, GemmN, K1] (UseCustomTransformB). The GEMM padding (GemmKPad >= N *
+    // prod(O), GemmNPadded >= C * prod(F)) is reported as invalid by the transform itself.
+    static auto MakeBDescriptorWithCustomTransform(
+        const IndexType N,
+        const IndexType C,
+        const std::array<IndexType, NDimSpatial>& input_spatial_lengths,
+        const std::array<IndexType, NDimSpatial>& filter_spatial_lengths,
+        const std::array<IndexType, NDimSpatial>& output_spatial_lengths,
+        const std::array<IndexType, NDimSpatial + 3>& input_strides,
+        const std::array<IndexType, NDimSpatial>& conv_filter_strides,
+        const std::array<IndexType, NDimSpatial>& conv_filter_dilations,
+        const std::array<IndexType, NDimSpatial>& input_left_pads,
+        const IndexType gemm_k_pad,
+        const IndexType gemm_n_padded)
+    {
+        static_assert(UseCustomTransformB);
+        // GemmKPad = gemm_k0 * K1: the K0 of the B descriptor of all the K batches
+        const IndexType gemm_k0 = gemm_k_pad / GemmK1Number;
+
+        const auto to_multi_index = [](const std::array<IndexType, NDimSpatial>& a) {
+            MultiIndex<NDimSpatial> idx;
+            static_for<0, NDimSpatial, 1>{}([&](auto d) { idx(d) = a[d]; });
+            return idx;
+        };
+        MultiIndex<NDimSpatial> spatial_strides;
+        static_for<0, NDimSpatial, 1>{}([&](auto d) { spatial_strides(d) = input_strides[3 + d]; });
+
+        // (N, I_0.., C) with the strides of the input tensor (the group is a pointer offset)
+        const auto in_gemmkpad_gemmn_grid_desc = make_conv_custom_input_m_k_descriptor<NDimSpatial>(
+            N,
+            C,
+            to_multi_index(input_spatial_lengths),
+            to_multi_index(filter_spatial_lengths),
+            to_multi_index(output_spatial_lengths),
+            to_multi_index(conv_filter_strides),
+            to_multi_index(conv_filter_dilations),
+            to_multi_index(input_left_pads),
+            input_strides[1],
+            spatial_strides,
+            input_strides[2],
+            gemm_k_pad,
+            gemm_n_padded);
+
+        if constexpr(UseTdmB)
+        {
+            // [GemmN, GemmK]
+            return transform_tensor_descriptor(
+                in_gemmkpad_gemmn_grid_desc,
+                make_tuple(make_pass_through_transform(gemm_k_pad),
+                           make_pass_through_transform(gemm_n_padded)),
+                make_tuple(Sequence<0>{}, Sequence<1>{}),
+                make_tuple(Sequence<1>{}, Sequence<0>{}));
+        }
+        else
+        {
+            return transform_tensor_descriptor(
+                in_gemmkpad_gemmn_grid_desc,
+                make_tuple(make_unmerge_transform(make_tuple(gemm_k0, GemmK1Number)),
+                           make_pass_through_transform(gemm_n_padded)),
+                make_tuple(Sequence<0>{}, Sequence<1>{}),
+                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+        }
+    }
 
     template <index_t NDim, typename enable_if<NDim == 1, bool>::type = false>
     constexpr static auto
@@ -385,7 +546,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -424,12 +585,8 @@ struct TransformConvBwdWeightToGemmV2
                 make_tuple(Sequence<0>{}, Sequence<1, 2>{}),
                 make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = MakeBDescriptor_BK0_N_BK1(
+                in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =
@@ -447,7 +604,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -477,45 +634,62 @@ struct TransformConvBwdWeightToGemmV2
             const auto out_gemmkbatch_gemmk0_gemmm_gemmk1_grid_desc = get_a_desc();
 
             // B: input tensor
-            const auto in_n_hip_wip_c_grid_desc = transform_tensor_descriptor(
-                in_grid_desc,
-                make_tuple(make_pass_through_transform(N),
-                           make_pad_transform(Wi, InLeftPadW, InRightPadW),
-                           make_pass_through_transform(NumGroupsToMerge),
-                           make_pass_through_transform(C)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}),
-                make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}));
+            const auto get_b_desc = [&]() {
+                if constexpr(UseCustomTransformB)
+                {
+                    return MakeBDescriptorWithCustomTransform(N,
+                                                              C,
+                                                              input_spatial_lengths,
+                                                              filter_spatial_lengths,
+                                                              output_spatial_lengths,
+                                                              input_strides,
+                                                              conv_filter_strides,
+                                                              conv_filter_dilations,
+                                                              input_left_pads,
+                                                              GemmKPad,
+                                                              GemmN + PadGemmN);
+                }
+                else
+                {
+                    const auto in_n_hip_wip_c_grid_desc = transform_tensor_descriptor(
+                        in_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_pad_transform(Wi, InLeftPadW, InRightPadW),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}));
 
-            const auto in_n_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
-                in_n_hip_wip_c_grid_desc,
-                make_tuple(
-                    make_pass_through_transform(N),
-                    make_embed_transform(make_tuple(X, Wo), make_tuple(ConvDilationW, ConvStrideW)),
-                    make_pass_through_transform(NumGroupsToMerge),
-                    make_pass_through_transform(C)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}),
-                make_tuple(Sequence<0>{}, Sequence<1, 2>{}, Sequence<3>{}, Sequence<4>{}));
+                    const auto in_n_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
+                        in_n_hip_wip_c_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_embed_transform(make_tuple(X, Wo),
+                                                        make_tuple(ConvDilationW, ConvStrideW)),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}),
+                        make_tuple(Sequence<0>{}, Sequence<1, 2>{}, Sequence<3>{}, Sequence<4>{}));
 
-            const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
-                in_n_y_ho_x_wo_c_grid_desc,
-                make_tuple(make_merge_transform(make_tuple(X, NumGroupsToMerge, C)),
-                           make_merge_transform(make_tuple(N, Wo))),
-                make_tuple(Sequence<1, 3, 4>{}, Sequence<0, 2>{}),
-                make_tuple(Sequence<1>{}, Sequence<0>{}));
+                    const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_n_y_ho_x_wo_c_grid_desc,
+                        make_tuple(make_merge_transform(make_tuple(X, NumGroupsToMerge, C)),
+                                   make_merge_transform(make_tuple(N, Wo))),
+                        make_tuple(Sequence<1, 3, 4>{}, Sequence<0, 2>{}),
+                        make_tuple(Sequence<1>{}, Sequence<0>{}));
 
-            const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
-                in_gemmktotal_gemmn_grid_desc,
-                make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
-                           make_pass_through_transform(GemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0>{}, Sequence<1>{}));
+                    const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_gemmktotal_gemmn_grid_desc,
+                        make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
+                                   make_pass_through_transform(GemmN)),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+                    return MakeBDescriptor_BK0_N_BK1(
+                        in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
+                }
+            };
+
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = get_b_desc();
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =
@@ -601,7 +775,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -640,12 +814,8 @@ struct TransformConvBwdWeightToGemmV2
                 make_tuple(Sequence<0>{}, Sequence<1, 2>{}),
                 make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = MakeBDescriptor_BK0_N_BK1(
+                in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =
@@ -663,7 +833,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -694,54 +864,81 @@ struct TransformConvBwdWeightToGemmV2
             const auto out_gemmkbatch_gemmk0_gemmm_gemmk1_grid_desc = get_a_desc();
 
             // B: input tensor
-            const auto in_n_hip_wip_c_grid_desc = transform_tensor_descriptor(
-                in_grid_desc,
-                make_tuple(make_pass_through_transform(N),
-                           make_pad_transform(Hi, InLeftPadH, InRightPadH),
-                           make_pad_transform(Wi, InLeftPadW, InRightPadW),
-                           make_pass_through_transform(NumGroupsToMerge),
-                           make_pass_through_transform(C)),
-                make_tuple(
-                    Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}, Sequence<4>{}),
-                make_tuple(
-                    Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}, Sequence<4>{}));
+            const auto get_b_desc = [&]() {
+                if constexpr(UseCustomTransformB)
+                {
+                    return MakeBDescriptorWithCustomTransform(N,
+                                                              C,
+                                                              input_spatial_lengths,
+                                                              filter_spatial_lengths,
+                                                              output_spatial_lengths,
+                                                              input_strides,
+                                                              conv_filter_strides,
+                                                              conv_filter_dilations,
+                                                              input_left_pads,
+                                                              GemmKPad,
+                                                              GemmN + PadGemmN);
+                }
+                else
+                {
+                    const auto in_n_hip_wip_c_grid_desc = transform_tensor_descriptor(
+                        in_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_pad_transform(Hi, InLeftPadH, InRightPadH),
+                                   make_pad_transform(Wi, InLeftPadW, InRightPadW),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{}),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{}));
 
-            const auto in_n_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
-                in_n_hip_wip_c_grid_desc,
-                make_tuple(
-                    make_pass_through_transform(N),
-                    make_embed_transform(make_tuple(Y, Ho), make_tuple(ConvDilationH, ConvStrideH)),
-                    make_embed_transform(make_tuple(X, Wo), make_tuple(ConvDilationW, ConvStrideW)),
-                    make_pass_through_transform(NumGroupsToMerge),
-                    make_pass_through_transform(C)),
-                make_tuple(
-                    Sequence<0>{}, Sequence<1>{}, Sequence<2>{}, Sequence<3>{}, Sequence<4>{}),
-                make_tuple(Sequence<0>{},
-                           Sequence<1, 2>{},
-                           Sequence<3, 4>{},
-                           Sequence<5>{},
-                           Sequence<6>{}));
+                    const auto in_n_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
+                        in_n_hip_wip_c_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_embed_transform(make_tuple(Y, Ho),
+                                                        make_tuple(ConvDilationH, ConvStrideH)),
+                                   make_embed_transform(make_tuple(X, Wo),
+                                                        make_tuple(ConvDilationW, ConvStrideW)),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{}),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1, 2>{},
+                                   Sequence<3, 4>{},
+                                   Sequence<5>{},
+                                   Sequence<6>{}));
 
-            const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
-                in_n_y_ho_x_wo_c_grid_desc,
-                make_tuple(make_merge_transform(make_tuple(Y, X, NumGroupsToMerge, C)),
-                           make_merge_transform(make_tuple(N, Ho, Wo))),
-                make_tuple(Sequence<1, 3, 5, 6>{}, Sequence<0, 2, 4>{}),
-                make_tuple(Sequence<1>{}, Sequence<0>{}));
+                    const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_n_y_ho_x_wo_c_grid_desc,
+                        make_tuple(make_merge_transform(make_tuple(Y, X, NumGroupsToMerge, C)),
+                                   make_merge_transform(make_tuple(N, Ho, Wo))),
+                        make_tuple(Sequence<1, 3, 5, 6>{}, Sequence<0, 2, 4>{}),
+                        make_tuple(Sequence<1>{}, Sequence<0>{}));
 
-            const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
-                in_gemmktotal_gemmn_grid_desc,
-                make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
-                           make_pass_through_transform(GemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0>{}, Sequence<1>{}));
+                    const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_gemmktotal_gemmn_grid_desc,
+                        make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
+                                   make_pass_through_transform(GemmN)),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+                    return MakeBDescriptor_BK0_N_BK1(
+                        in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
+                }
+            };
+
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = get_b_desc();
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =
@@ -833,7 +1030,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -872,12 +1069,8 @@ struct TransformConvBwdWeightToGemmV2
                 make_tuple(Sequence<0>{}, Sequence<1, 2>{}),
                 make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = MakeBDescriptor_BK0_N_BK1(
+                in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =
@@ -895,7 +1088,7 @@ struct TransformConvBwdWeightToGemmV2
         {
             // A: output tensor
             const auto get_a_desc = [&]() {
-                if constexpr(!UseTdm)
+                if constexpr(!UseTdmA)
                 {
                     const auto out_gemmkpad_gemmm_grid_desc = transform_tensor_descriptor(
                         out_grid_desc,
@@ -926,69 +1119,88 @@ struct TransformConvBwdWeightToGemmV2
             const auto out_gemmkbatch_gemmk0_gemmm_gemmk1_grid_desc = get_a_desc();
 
             // B: input tensor
-            const auto in_n_dip_hip_wip_c_grid_desc = transform_tensor_descriptor(
-                in_grid_desc,
-                make_tuple(make_pass_through_transform(N),
-                           make_pad_transform(Di, InLeftPadD, InRightPadD),
-                           make_pad_transform(Hi, InLeftPadH, InRightPadH),
-                           make_pad_transform(Wi, InLeftPadW, InRightPadW),
-                           make_pass_through_transform(NumGroupsToMerge),
-                           make_pass_through_transform(C)),
-                make_tuple(Sequence<0>{},
-                           Sequence<1>{},
-                           Sequence<2>{},
-                           Sequence<3>{},
-                           Sequence<4>{},
-                           Sequence<5>{}),
-                make_tuple(Sequence<0>{},
-                           Sequence<1>{},
-                           Sequence<2>{},
-                           Sequence<3>{},
-                           Sequence<4>{},
-                           Sequence<5>{}));
+            const auto get_b_desc = [&]() {
+                if constexpr(UseCustomTransformB)
+                {
+                    return MakeBDescriptorWithCustomTransform(N,
+                                                              C,
+                                                              input_spatial_lengths,
+                                                              filter_spatial_lengths,
+                                                              output_spatial_lengths,
+                                                              input_strides,
+                                                              conv_filter_strides,
+                                                              conv_filter_dilations,
+                                                              input_left_pads,
+                                                              GemmKPad,
+                                                              GemmN + PadGemmN);
+                }
+                else
+                {
+                    const auto in_n_dip_hip_wip_c_grid_desc = transform_tensor_descriptor(
+                        in_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_pad_transform(Di, InLeftPadD, InRightPadD),
+                                   make_pad_transform(Hi, InLeftPadH, InRightPadH),
+                                   make_pad_transform(Wi, InLeftPadW, InRightPadW),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{},
+                                   Sequence<5>{}),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{},
+                                   Sequence<5>{}));
 
-            const auto in_n_z_do_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
-                in_n_dip_hip_wip_c_grid_desc,
-                make_tuple(
-                    make_pass_through_transform(N),
-                    make_embed_transform(make_tuple(Z, Do), make_tuple(ConvDilationD, ConvStrideD)),
-                    make_embed_transform(make_tuple(Y, Ho), make_tuple(ConvDilationH, ConvStrideH)),
-                    make_embed_transform(make_tuple(X, Wo), make_tuple(ConvDilationW, ConvStrideW)),
-                    make_pass_through_transform(NumGroupsToMerge),
-                    make_pass_through_transform(C)),
-                make_tuple(Sequence<0>{},
-                           Sequence<1>{},
-                           Sequence<2>{},
-                           Sequence<3>{},
-                           Sequence<4>{},
-                           Sequence<5>{}),
-                make_tuple(Sequence<0>{},
-                           Sequence<1, 2>{},
-                           Sequence<3, 4>{},
-                           Sequence<5, 6>{},
-                           Sequence<7>{},
-                           Sequence<8>{}));
+                    const auto in_n_z_do_y_ho_x_wo_c_grid_desc = transform_tensor_descriptor(
+                        in_n_dip_hip_wip_c_grid_desc,
+                        make_tuple(make_pass_through_transform(N),
+                                   make_embed_transform(make_tuple(Z, Do),
+                                                        make_tuple(ConvDilationD, ConvStrideD)),
+                                   make_embed_transform(make_tuple(Y, Ho),
+                                                        make_tuple(ConvDilationH, ConvStrideH)),
+                                   make_embed_transform(make_tuple(X, Wo),
+                                                        make_tuple(ConvDilationW, ConvStrideW)),
+                                   make_pass_through_transform(NumGroupsToMerge),
+                                   make_pass_through_transform(C)),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1>{},
+                                   Sequence<2>{},
+                                   Sequence<3>{},
+                                   Sequence<4>{},
+                                   Sequence<5>{}),
+                        make_tuple(Sequence<0>{},
+                                   Sequence<1, 2>{},
+                                   Sequence<3, 4>{},
+                                   Sequence<5, 6>{},
+                                   Sequence<7>{},
+                                   Sequence<8>{}));
 
-            const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
-                in_n_z_do_y_ho_x_wo_c_grid_desc,
-                make_tuple(make_merge_transform(make_tuple(Z, Y, X, NumGroupsToMerge, C)),
-                           make_merge_transform(make_tuple(N, Do, Ho, Wo))),
-                make_tuple(Sequence<1, 3, 5, 7, 8>{}, Sequence<0, 2, 4, 6>{}),
-                make_tuple(Sequence<1>{}, Sequence<0>{}));
+                    const auto in_gemmktotal_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_n_z_do_y_ho_x_wo_c_grid_desc,
+                        make_tuple(make_merge_transform(make_tuple(Z, Y, X, NumGroupsToMerge, C)),
+                                   make_merge_transform(make_tuple(N, Do, Ho, Wo))),
+                        make_tuple(Sequence<1, 3, 5, 7, 8>{}, Sequence<0, 2, 4, 6>{}),
+                        make_tuple(Sequence<1>{}, Sequence<0>{}));
 
-            const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
-                in_gemmktotal_gemmn_grid_desc,
-                make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
-                           make_pass_through_transform(GemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0>{}, Sequence<1>{}));
+                    const auto in_gemmkpad_gemmn_grid_desc = transform_tensor_descriptor(
+                        in_gemmktotal_gemmn_grid_desc,
+                        make_tuple(make_right_pad_transform(GemmKTotal, GemmKPad - GemmKTotal),
+                                   make_pass_through_transform(GemmN)),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}),
+                        make_tuple(Sequence<0>{}, Sequence<1>{}));
 
-            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = transform_tensor_descriptor(
-                in_gemmkpad_gemmn_grid_desc,
-                make_tuple(make_unmerge_transform(make_tuple(KBatchDim * GemmK0, GemmK1Number)),
-                           make_right_pad_transform(GemmN, PadGemmN)),
-                make_tuple(Sequence<0>{}, Sequence<1>{}),
-                make_tuple(Sequence<0, 2>{}, Sequence<1>{}));
+                    return MakeBDescriptor_BK0_N_BK1(
+                        in_gemmkpad_gemmn_grid_desc, GemmN, PadGemmN, KBatchDim * GemmK0);
+                }
+            };
+
+            const auto in_gemmkbatch_gemmk0_gemmn_gemmk1_grid_desc = get_b_desc();
 
             // Padd
             const auto wei_gemmm_gemmn_pad_grid_desc =

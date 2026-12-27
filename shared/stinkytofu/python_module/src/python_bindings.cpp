@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
@@ -190,7 +191,8 @@ NB_MODULE(_stinkytofu, m) {
         .value("BeforeRegionPasses", PipelineExtensionPoint::BeforeRegionPasses)
         .value("InnerRegionBegin", PipelineExtensionPoint::InnerRegionBegin)
         .value("InnerRegionEnd", PipelineExtensionPoint::InnerRegionEnd)
-        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses);
+        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses)
+        .value("EndOfPipeline", PipelineExtensionPoint::EndOfPipeline);
 
     // ------------------------------------------------------------------------
     // Bind GirFrameContract: the GIR facts that belong to NO instruction -- the generation table,
@@ -237,10 +239,8 @@ NB_MODULE(_stinkytofu, m) {
     // Left-path entry point for KernelWriter-style Python code: build a
     // LogicalModule, then call lower_logical_module(...) to get back a
     // StinkyAsmModule ready for .emitAssembly() / .runOptimizationPipeline().
-    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). The
-    // returned StinkyAsmModule borrows the LogicalInstructions from @p module
-    // for IR-list membership but does NOT own them: keep @p module alive for
-    // as long as the returned asm module is in use.
+    // Mirrors the right path (toStinkyTofuModule for rocisa::Module). Lowering
+    // works on copies of the input LogicalInstructions.
     m.def(
         "lower_logical_module",
         [](PyLogicalModule& module, std::array<int, 3> arch, const nb::object& options_obj) {
@@ -253,6 +253,18 @@ NB_MODULE(_stinkytofu, m) {
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 #define SET_MODULE_OPTION_LLM(name, type) \
     if (options.contains(#name)) nb::try_cast<type>(options[#name], moduleOptions.name);
                 MODULE_OPTIONS_LIST(SET_MODULE_OPTION_LLM)
@@ -267,9 +279,8 @@ NB_MODULE(_stinkytofu, m) {
         "Run the standard logical-IR lowering pipeline on @p module and "
         "return the resulting StinkyAsmModule. @p arch is "
         "[major, minor, stepping] (e.g. [12, 5, 0] for gfx1250) and is used "
-        "to look up the per-arch logical-to-asm mnemonic map. Keep @p module "
-        "alive while using the returned StinkyAsmModule (it borrows "
-        "LogicalInstruction nodes from it for IR-list membership). "
+        "to look up the per-arch logical-to-asm mnemonic map. "
+        "The source module is not modified and need not outlive the result. "
         "Optional @p options dict sets ModuleOptions fields (same keys as "
         "toStinkyTofuModule: CloneList, OptLevel, wavefrontSize, etc.).");
 
@@ -764,12 +775,14 @@ NB_MODULE(_stinkytofu, m) {
             "Set MUBUF modifiers (offen, offset, glc, slc, nt, scope, th, is_store, nv, lds, caps)")
         .def(
             "set_smem",
-            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier) {
-                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier);
+            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier,
+               int scope) {
+                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier,
+                                          static_cast<MUBUFScope>(scope));
             },
             nb::arg("glc") = false, nb::arg("nv") = false, nb::arg("offset") = 0,
-            nb::arg("has_scope_modifier") = false,
-            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier)")
+            nb::arg("has_scope_modifier") = false, nb::arg("scope") = 0,
+            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier, scope)")
         .def(
             "set_tensor",
             [](LogicalInstruction& inst, int scope, int th, bool nv, bool isStore) {
@@ -1028,6 +1041,20 @@ NB_MODULE(_stinkytofu, m) {
         nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
         nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
         "Create a TensorLoadToLds instruction");
+
+    // TensorStoreFromLds - Higher-level tensor store operation
+    m.def(
+        "TensorStoreFromLds",
+        [](const StinkyRegister& group0, const StinkyRegister& group1,
+           std::optional<StinkyRegister> group2, std::optional<StinkyRegister> group3,
+           const std::string& comment) {
+            return makeLogicalInstructionShared(
+                TensorStoreFromLds(group0, group1, group2 ? &(*group2) : nullptr,
+                                   group3 ? &(*group3) : nullptr, comment));
+        },
+        nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
+        nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
+        "Create a TensorStoreFromLds instruction");
 
     // Label - Control flow label
     m.def(

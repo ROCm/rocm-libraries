@@ -108,9 +108,13 @@ def _cases():
 
 @pytest.fixture(scope="module", autouse=True)
 def _gfx942():
-    ri = rocIsa.getInstance()
-    ri.init((9, 4, 2), shutil.which("amdclang++") or "/usr/bin/amdclang++")
-    ri.setKernel((9, 4, 2), 64)
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        ri = rocIsa.getInstance()
+        ri.init((9, 4, 2), shutil.which("amdclang++") or "/usr/bin/amdclang++")
+        ri.setKernel((9, 4, 2), 64)
+        yield
 
 
 # (qReg, dReg, divReg, rReg): distinct registers, and the StreamK form where

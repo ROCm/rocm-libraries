@@ -26,8 +26,9 @@ identity), or `branch:`, `pr-text:`, `pr-comment:`, `pr-inline:`, `path:` plus a
 ```bash
 . ./env.sh; L="$SCRATCH/LEAK"; mkdir -p "$L"; : > "$L/pub.anchor"; : > "$L/pub.content"
 cat > "$L/lib.sh" <<'EOF'
-records() {   # stdin: a -U0 diff or history stream
-  awk -v A="$L/pub.anchor" -v C="$L/pub.content" '
+records() {   # stdin: a -U0 diff or history stream (ENVIRON avoids awk -v backslash escapes on Windows paths)
+  A="$L/pub.anchor" C="$L/pub.content" awk '
+    BEGIN { A = ENVIRON["A"]; C = ENVIRON["C"] }
     /^\001/ { pre = substr($0, 2, 8); mode = "m"; next }
     /^diff --git / { mode = "h"; old = new = ""; next }
     mode == "m" { print "commit " pre "\t-" >> A; print >> C; next }
@@ -38,8 +39,9 @@ records() {   # stdin: a -U0 diff or history stream
                            print substr($0, 2) >> C }'
 }
 meta() {   # stdin: plain lines, anchored LABEL:LINE
-  awk -v lab="$1" -v A="$L/pub.anchor" -v C="$L/pub.content" \
-    '{ print lab ":" NR "\t-" >> A; print >> C }'
+  LAB="$1" A="$L/pub.anchor" C="$L/pub.content" awk '
+    BEGIN { lab = ENVIRON["LAB"]; A = ENVIRON["A"]; C = ENVIRON["C"] }
+    { print lab ":" NR "\t-" >> A; print >> C }'
 }
 history() {
   git -C "$REPO" log -p -U0 --no-color --src-prefix=a/ --dst-prefix=b/ --diff-merges=remerge \
@@ -105,8 +107,8 @@ cat >> "$L/lib.sh" <<'EOF'
 search() {
   [ -s "$2" ] || return 0
   local ci=i; [ "$1" = -E ] && ci=
-  "$GREP" -noa$ci "$1" -f "$2" "$L/pub.content" | awk -v ANCH="$L/pub.anchor" '
-    BEGIN { FS = ":"; while ((getline l < ANCH) > 0) { i++; split(l, p, "\t"); a[i] = p[1]; b[i] = p[2] } }
+  "$GREP" -noa$ci "$1" -f "$2" "$L/pub.content" | ANCH="$L/pub.anchor" awk '
+    BEGIN { FS = ":"; ANCH = ENVIRON["ANCH"]; while ((getline l < ANCH) > 0) { i++; split(l, p, "\t"); a[i] = p[1]; b[i] = p[2] } }
     { n = $1; t = substr($0, length(n) + 2)
       gsub("^[^[:alnum:]~$/-]+", "", t); gsub("[^[:alnum:]_/]+$", "", t)
       if (t != "") print a[n] "\t" b[n] "\t" t }'
@@ -168,22 +170,23 @@ load_output() {
   local RN; RN=$(basename "$PWD")   # the round directory, r<N>
   local R="$EVIDENCE/$RN" K="$KNOWLEDGE/$KEY-$RN" f n=0 miss=0
   for f in "$R/REPORT.md" "$R/COMMENTS.md" "$R/CONTEXT.md" "$EVIDENCE/LEDGER.md"; do
-    if [ -f "$f" ]; then meta "${f#"$EVIDENCE"/}" < "$f"; n=$((n + 1))
+    if [ -f "$f" ]; then meta "${f#"$EVIDENCE"/}" < "$f" || return 1; n=$((n + 1))
     else echo "sweep: missing $f" >&2; miss=1; fi
   done
-  while IFS= read -r f; do meta "${f#"$EVIDENCE"/}" < "$f"; n=$((n + 1))
+  while IFS= read -r f; do meta "${f#"$EVIDENCE"/}" < "$f" || return 1; n=$((n + 1))
   done < <(find "$R/orient" "$R/verify" -type f -name '*.md' -not -path '*-evidence/*' 2>/dev/null | sort)
   if [ -d "$K" ] && [ -n "$(find "$K" -type f -name '*.md' -print -quit)" ]; then
-    while IFS= read -r f; do meta "knowledge/${f#"$KNOWLEDGE"/}" < "$f"; n=$((n + 1))
+    while IFS= read -r f; do meta "knowledge/${f#"$KNOWLEDGE"/}" < "$f" || return 1; n=$((n + 1))
     done < <(find "$K" -type f -name '*.md' | sort)
   else echo "sweep: missing published copy $K" >&2; miss=1; fi
   echo "sweep: read $n files"; return $miss
 }
 : > "$L/pub.anchor"; : > "$L/pub.content"
 load_output || { echo "STOP: sweep input missing, not clean" >&2; exit 1; }
+[ -s "$L/pub.content" ] && [ -s "$L/pub.anchor" ] || { echo "STOP: sweep loaded 0 bytes" >&2; exit 1; }
 sed -i.bak 's#users/[A-Za-z0-9._-]*/#users/#g' "$L/pub.content" && rm "$L/pub.content.bak"   # the expected branch prefix
 cat > "$L/sweep-allow.txt" <<'EOF2'
-^(CORR|TESTQ|TESTB|TIER|AUTH|BUILD|DEPS|API|ROCK|LEAK|DESIGN|DUP|DOCS|RUN|DRIFT|IMPACT|APPL|ORCH|VER|SCOUT|SYNTH)[0-9]*-p?[0-9]+$
+^(CORR|TESTQ|TESTB|TIER|AUTH|BUILD|DEPS|API|ROCK|LEAK|DESIGN|DUP|DOCS|RUN|DRIFT|IMPACT|APPL|EXEC|ORCH|VER|SCOUT|SYNTH)[0-9]*-p?[0-9]+$
 ^(handoffs?|worktrees?)$
 ^https?://(github\.com/ROCm/[A-Za-z0-9._-]+|raw\.githubusercontent\.com/ROCm/[A-Za-z0-9._-]+|rocm\.docs\.amd\.com|docs\.amd\.com|www\.amd\.com|example\.com)([/:?#].*)?$
 EOF2

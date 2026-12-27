@@ -264,6 +264,9 @@ def test_knobs_name_the_problem_column_that_twins_a_slotted_field():
 def test_slot_requires_a_dataset():
     import argparse
 
+    # add_generate_arguments imports uhd_gen's command line, and with it the training stack.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.generate import _check_generate_arguments, add_generate_arguments
 
     parser = argparse.ArgumentParser()
@@ -308,6 +311,8 @@ def test_the_export_command_reports_an_unknown_slot_instead_of_a_traceback(
 
 
 def test_knobs_judges_one_slots_knobs_on_its_reference_rows(tmp_path, capsys):
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     corpus = tmp_path / "corpus.json"
@@ -324,6 +329,8 @@ def test_knobs_judges_one_slots_knobs_on_its_reference_rows(tmp_path, capsys):
 
 
 def test_knobs_names_the_slot_whose_reference_rows_have_no_choice(tmp_path, capsys):
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     # Only the reference program per problem: every slot sees one candidate per problem.

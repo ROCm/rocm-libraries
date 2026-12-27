@@ -162,7 +162,7 @@ namespace rocwmma
             is_same_v<typename Broadcaster::Traits::BroadcastT, typename FragTraits::AccessT>,
             "Broadcast input and fragment access types do not match");
 
-        Broadcaster::exec(frag.mAccess, typename FragTraits::DataT{value});
+        Broadcaster::exec(frag.mAccess, static_cast<typename FragTraits::DataT>(value));
     }
 
     template <typename FragT, typename DataT>

@@ -93,8 +93,6 @@ struct HandleImpl {
     StreamPtr stream = nullptr;
     int device = -1;
     Allocator allocator{};
-    bool enable_profiling = false;
-    float profiling_result = 0.0;
     size_t nBatchSize = 1;
     Rpp32u numThreads = 0;
     RppBackend backend = RppBackend::RPP_HIP_BACKEND;
@@ -143,18 +141,6 @@ struct HandleImpl {
         return StreamPtr{s, null_deleter{}};
     }
 
-    void elapsed_time(hipEvent_t start, hipEvent_t stop) {
-        if (enable_profiling) {
-            auto status = hipEventElapsedTime(&this->profiling_result, start, stop);
-            if (status != hipSuccess) RPP_THROW_HIP_STATUS(status, "hipEventElapsedTime failed");
-        }
-    }
-
-    std::function<void(hipEvent_t, hipEvent_t)> elapsed_time_handler() {
-        return std::bind(&HandleImpl::elapsed_time, this, std::placeholders::_1,
-                         std::placeholders::_2);
-    }
-
     void set_ctx() {
         rpp::set_ctx(this->ctx);
         // rpp::set_device(this->device);
@@ -164,8 +150,8 @@ struct HandleImpl {
 
     void PreInitializeBufferCPU() {
         this->initHandle = new InitHandle();
-        this->initHandle->mem.mcpu.scratchBufferHost =
-            (Rpp32f*)malloc(sizeof(Rpp32f) * 99532800 * this->nBatchSize);  // 7680 * 4320 * 3
+        this->initHandle->mem.mcpu.scratchBufferHost = (Rpp32f*)malloc(
+            sizeof(Rpp32f) * RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE * this->nBatchSize);
     }
 
     void PreInitializeBuffer() {

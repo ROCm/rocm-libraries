@@ -757,7 +757,7 @@ public:
     /// @brief Copies the attributes of the tensor with `uid`; INVALID_VALUE if not found.
     error_t query_tensor_attributes_of_uid(int64_t uid, Tensor_attributes& tensorAttributes) const
     {
-        if(auto tensorPtr = findOwnedTensorByUid(uid))
+        if(const auto tensorPtr = findOwnedTensorByUid(uid))
         {
             tensorAttributes = *tensorPtr;
             return {};
@@ -766,7 +766,7 @@ public:
         if(hasOperationGraphState())
         {
             auto nativeTensors = _graph.getTensorsByUid();
-            auto it = nativeTensors.find(uid);
+            const auto it = nativeTensors.find(uid);
             if(it != nativeTensors.end() && it->second)
             {
                 tensorAttributes = *it->second;
@@ -1548,7 +1548,8 @@ public:
         return _graph.get_autotune_workspace_size();
     }
 
-    /// @brief Returns the lowered graph as hipDNN JSON, or "{}" before build_operation_graph().
+    /// @brief Returns the lowered graph as hipDNN JSON, or "{}" before build_operation_graph() or
+    /// when the graph cannot be written as JSON, such as one holding a NaN or infinity.
     std::string print() const
     {
         if(!hasOperationGraphState())

@@ -24,7 +24,6 @@
  *
  *******************************************************************************/
 #include "utility.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -34,6 +33,8 @@
 #include <unistd.h>
 #endif
 
+#include <cinttypes>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -132,6 +133,10 @@ const char* hipDataType_to_bench_string(hipDataType type)
         return "f32_c";
     case HIP_C_64F:
         return "f64_c";    
+    case HIP_C_16F:
+        return "f16_c";
+    case HIP_C_16BF:
+        return "bf16_c";
     case HIP_R_16F:
         return "f16_r";
     case HIP_R_16BF:
@@ -203,6 +208,10 @@ const char* rocblaslt_compute_type_to_string(rocblaslt_compute_type type)
         return "COMPUTE_32F_8F8BF";
     case rocblaslt_compute_f32_fast_bf8f8:
         return "COMPUTE_32F_8BF8F";
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        return "COMPUTE_64F_EMULATED_FIXEDPOINT";
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        return "COMPUTE_32F_EMULATED_FIXEDPOINT";
     default:
         return "Invalid";
     }
@@ -301,12 +310,12 @@ const char* rocblaslt_matmul_desc_attributes_to_string(rocblaslt_matmul_desc_att
         return "MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT";
     case ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT:
         return "MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT";
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
         return "MATMUL_DESC_FUSED_EPILOGUE";
     case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
         return "MATMUL_DESC_FUSED_PROLOGUE";
-#endif
+    case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+        return "MATMUL_DESC_EMULATION_DESC";
     case ROCBLASLT_MATMUL_DESC_MAX:
         return "MATMUL_DESC_MAX";
     case ROCBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:
@@ -385,6 +394,8 @@ const char* rocblaslt_scaling_format_to_string(RocblasltContractionProblem::Scal
         return "Block_128_F16_ZP";
     case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT:
         return "Block_32_UE8M0_128_4_EXT";
+    case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+        return "Block_128_UE8M0";
     default:
         return "Invalid";
     }
@@ -476,24 +487,28 @@ const char* rocblaslt_epilogue_to_string(rocblaslt_epilogue epilogue)
 
 std::string rocblaslt_matrix_layout_to_string(rocblaslt_matrix_layout mat)
 {
-    std::string             format = mat->batch_count <= 1
-                                         ? "[type=%s rows=%d cols=%d ld=%d]\0"
-                                         : "[type=%s rows=%d cols=%d ld=%d batch_count=%d batch_stride=%d batch_mode=%d]\0";
-    std::unique_ptr<char[]> buf(new char[255]);
+    char buf[255];
     if(mat->batch_count <= 1)
-        std::sprintf(
-            buf.get(), format.c_str(), hipDataType_to_string(mat->type), mat->m, mat->n, mat->ld);
+        std::snprintf(buf,
+                      sizeof(buf),
+                      "[type=%s rows=%" PRIu64 " cols=%" PRIu64 " ld=%" PRId64 "]",
+                      hipDataType_to_string(mat->type),
+                      mat->m,
+                      mat->n,
+                      mat->ld);
     else
-        std::sprintf(buf.get(),
-                     format.c_str(),
-                     hipDataType_to_string(mat->type),
-                     mat->m,
-                     mat->n,
-                     mat->ld,
-                     mat->batch_count,
-                     mat->batch_stride,
-                     mat->batch_mode);
-    return std::string(buf.get());
+        std::snprintf(buf,
+                      sizeof(buf),
+                      "[type=%s rows=%" PRIu64 " cols=%" PRIu64 " ld=%" PRId64
+                      " batch_count=%" PRId32 " batch_stride=%" PRId64 " batch_mode=%d]",
+                      hipDataType_to_string(mat->type),
+                      mat->m,
+                      mat->n,
+                      mat->ld,
+                      mat->batch_count,
+                      mat->batch_stride,
+                      static_cast<int>(mat->batch_mode));
+    return buf;
 }
 std::string rocblaslt_matmul_desc_to_string(rocblaslt_matmul_desc matmul_desc)
 {

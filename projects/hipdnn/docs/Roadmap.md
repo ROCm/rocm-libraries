@@ -152,9 +152,9 @@ This document outlines the development roadmap for hipDNN, a comprehensive graph
 - Close the operation-coverage gap in the hipDNN MIOpen provider ⏳
 
 ### GEMM
-- **MX GEMM in the hipBLASLt provider** ⏳
+- **MX GEMM in the hipBLASLt provider** ✅
   - gfx1250 enablement ✅
-  - Enabled by default ⏳
+  - Enabled by default ✅
 
 ### Convolution
 - Expanded convolution integration from rocKE ⏳

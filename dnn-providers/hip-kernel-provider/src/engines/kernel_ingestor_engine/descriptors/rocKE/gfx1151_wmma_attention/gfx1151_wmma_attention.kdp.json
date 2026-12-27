@@ -6425,6 +6425,4558 @@
         "gfx1152",
         "gfx1153"
       ]
+    },
+    {
+      "version": "1.0",
+      "id": "38c10140-415d-4ba8-8b14-0fd0d5dfc472",
+      "name": "wmma_prefill_paged.fp16_d64v64_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4c6e1afb-588c-4144-b81d-c8e2003db74b",
+      "name": "wmma_prefill_paged.fp16_d64v64_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "813170ee-6bcc-4ae5-ab37-f2f900ef1ddd",
+      "name": "wmma_prefill_paged.fp16_d64v64_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e579d6e0-aebd-4b4b-a563-bff8421fdf3e",
+      "name": "wmma_prefill_paged.fp16_d64v64_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ad5afa37-44f7-428b-be72-324a27d33618",
+      "name": "wmma_prefill_paged.fp16_d64v64_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "cac9a40d-340e-4f89-9f7e-daa5c4d3b0d5",
+      "name": "wmma_prefill_paged.fp16_d64v64_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bb383ea6-7f7e-424e-9ee7-86ec451d2de2",
+      "name": "wmma_prefill_paged.fp16_d64v64_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2199fdc5-d027-4087-bc98-79363f0a3dc6",
+      "name": "wmma_prefill_paged.fp16_d64v64_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "593f4bd2-77f4-4a70-bb37-2e6f02669fd3",
+      "name": "wmma_prefill_paged.fp16_d64v64_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "5ab25abe-3727-4bef-9765-08bce6cf4fdf",
+      "name": "wmma_prefill_paged.fp16_d64v64_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ee2115b7-66f1-48f9-b6f2-8009fef3392e",
+      "name": "wmma_prefill_paged.fp16_d64v64_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1cb4449d-5a60-4588-8d27-d7c6a14c25bf",
+      "name": "wmma_prefill_paged.fp16_d64v64_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4a200340-ac67-4db8-bcb3-5c052fd1ea46",
+      "name": "wmma_prefill_paged.bf16_d64v64_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "40bc6c97-1e8b-4ed3-b657-2dc9d4bea285",
+      "name": "wmma_prefill_paged.bf16_d64v64_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "62e983bf-9a05-4f25-a6e4-4207cb5e016d",
+      "name": "wmma_prefill_paged.bf16_d64v64_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a96ea3de-ad25-458a-9eb9-986885dccaa3",
+      "name": "wmma_prefill_paged.bf16_d64v64_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d724231a-f96c-471a-aa0d-bf4082c77fed",
+      "name": "wmma_prefill_paged.bf16_d64v64_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "85d9f612-f5c3-4d26-b0e8-af9c01e1830a",
+      "name": "wmma_prefill_paged.bf16_d64v64_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "41e4e421-775e-455c-aa42-82c14f00e577",
+      "name": "wmma_prefill_paged.bf16_d64v64_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bd78cde1-e7cc-4475-96a4-b995c96bdbc9",
+      "name": "wmma_prefill_paged.bf16_d64v64_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b31c8fdb-bcca-45f4-8552-94b9a2a12a34",
+      "name": "wmma_prefill_paged.bf16_d64v64_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "789584a2-c471-4250-8637-f3103f94973a",
+      "name": "wmma_prefill_paged.bf16_d64v64_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0f14bb61-36d4-4824-9506-abcb9a284f4a",
+      "name": "wmma_prefill_paged.bf16_d64v64_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0892063e-035b-4660-a5d3-787d11f5d97e",
+      "name": "wmma_prefill_paged.bf16_d64v64_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 64,
+          "head_dim_v": 64,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 64,
+        "head_size_v": 64,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "285cd719-fea8-4091-a296-dc9e5973a8fd",
+      "name": "wmma_prefill_paged.fp16_d128v128_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "eb7c03d4-9d2c-48ae-93d9-8d69e7d5ff5b",
+      "name": "wmma_prefill_paged.fp16_d128v128_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "39074616-176f-4fb9-a9e0-6de62ee50523",
+      "name": "wmma_prefill_paged.fp16_d128v128_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1c1ccb1e-a443-4deb-96fe-01e8cfef00b5",
+      "name": "wmma_prefill_paged.fp16_d128v128_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2d90df03-f837-498c-a49f-cc2d1f59056f",
+      "name": "wmma_prefill_paged.fp16_d128v128_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1eb39570-df83-4ed4-86d0-9ee147051252",
+      "name": "wmma_prefill_paged.fp16_d128v128_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ec38c730-3c02-4bdf-9743-d9af55803032",
+      "name": "wmma_prefill_paged.fp16_d128v128_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "fc70430a-0a3a-4e7b-a9c3-d822ef04474a",
+      "name": "wmma_prefill_paged.fp16_d128v128_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "768a5298-af13-4d2e-82bb-cf7eaff8ca89",
+      "name": "wmma_prefill_paged.fp16_d128v128_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4904be4f-5deb-449e-a8f9-bf34837a66fa",
+      "name": "wmma_prefill_paged.fp16_d128v128_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "800b6491-ab15-4e6a-853b-bad7e722bf2a",
+      "name": "wmma_prefill_paged.fp16_d128v128_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "5cb60fda-b85f-49ca-9435-ca0b865d0083",
+      "name": "wmma_prefill_paged.fp16_d128v128_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3267e610-5e29-4da7-baa6-532963b20247",
+      "name": "wmma_prefill_paged.bf16_d128v128_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7a6ae9b3-2f92-4bc6-a458-1cde75c72c77",
+      "name": "wmma_prefill_paged.bf16_d128v128_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "91ff1a64-fe9c-45c9-8f59-f97b337464ba",
+      "name": "wmma_prefill_paged.bf16_d128v128_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "65737278-0472-4a27-81b0-6e1a03b0abb8",
+      "name": "wmma_prefill_paged.bf16_d128v128_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f0e126ae-44cf-4f34-a598-a6d8c9e5477b",
+      "name": "wmma_prefill_paged.bf16_d128v128_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "776a7e70-d789-431b-9d95-11f1bda82ad0",
+      "name": "wmma_prefill_paged.bf16_d128v128_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "553b0408-7ed2-4fcf-a3fc-e39deecff20f",
+      "name": "wmma_prefill_paged.bf16_d128v128_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e8d3bb43-fea4-4c73-a1a8-34432705e1ea",
+      "name": "wmma_prefill_paged.bf16_d128v128_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "629f459f-915c-4594-9c38-f941adff1398",
+      "name": "wmma_prefill_paged.bf16_d128v128_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0879f380-3df6-46dd-bdd0-3dc9d479fd25",
+      "name": "wmma_prefill_paged.bf16_d128v128_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "be81c0f6-c6a9-4982-9474-abfc5f87ed1b",
+      "name": "wmma_prefill_paged.bf16_d128v128_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "08dcb314-12ba-48b6-932a-fdada532d762",
+      "name": "wmma_prefill_paged.bf16_d128v128_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 128,
+          "head_dim_v": 128,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 128,
+        "head_size_v": 128,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "00795c13-93ff-479a-b741-af2ca3576778",
+      "name": "wmma_prefill_paged.fp16_d256v256_p16_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ecb3112b-9b06-427d-af7c-74c027e7e6dd",
+      "name": "wmma_prefill_paged.fp16_d256v256_p16_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "077141a3-70e4-4d05-96d8-a551d2fa7e8c",
+      "name": "wmma_prefill_paged.fp16_d256v256_p16_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bc0bcf9a-1245-4421-92b2-2ee1f4281804",
+      "name": "wmma_prefill_paged.fp16_d256v256_p16_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7af719ab-f0ba-454c-83a6-a997a1548b39",
+      "name": "wmma_prefill_paged.fp16_d256v256_p32_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b9293f2c-8336-4fbc-80fa-5b33f11c3337",
+      "name": "wmma_prefill_paged.fp16_d256v256_p32_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "5139b25f-c698-4296-9f2d-3e008cbe1552",
+      "name": "wmma_prefill_paged.fp16_d256v256_p32_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2a6223ee-298d-4be4-8433-d805743aef7b",
+      "name": "wmma_prefill_paged.fp16_d256v256_p32_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ab4b64f5-8562-41e7-bbe3-8eed7533cfa2",
+      "name": "wmma_prefill_paged.fp16_d256v256_p64_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e0be5dde-db40-48cc-833f-1ba82a2c3ee4",
+      "name": "wmma_prefill_paged.fp16_d256v256_p64_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b59a479f-8b5f-454c-8857-210349122b30",
+      "name": "wmma_prefill_paged.fp16_d256v256_p64_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f9fc17cc-2623-40a1-bcc1-9e5b165f636e",
+      "name": "wmma_prefill_paged.fp16_d256v256_p64_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "da033bdd-55ac-4b5c-9deb-91fd780d4504",
+      "name": "wmma_prefill_paged.bf16_d256v256_p16_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "54dcc2d9-5e45-49cb-b77a-08ed6ff36502",
+      "name": "wmma_prefill_paged.bf16_d256v256_p16_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b0831d9f-8059-4b7b-ba38-74ba1ec34676",
+      "name": "wmma_prefill_paged.bf16_d256v256_p16_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1e294910-eb1e-47aa-835a-18f364358534",
+      "name": "wmma_prefill_paged.bf16_d256v256_p16_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c3be0864-32cb-4113-9832-2aeb49bcb37d",
+      "name": "wmma_prefill_paged.bf16_d256v256_p32_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f1b730be-7b73-4463-ad49-d633db78a19f",
+      "name": "wmma_prefill_paged.bf16_d256v256_p32_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2aaa5240-fd36-480f-bce5-87c82d391a97",
+      "name": "wmma_prefill_paged.bf16_d256v256_p32_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4288907d-ac3e-4ecc-8e10-22cc08cb6f83",
+      "name": "wmma_prefill_paged.bf16_d256v256_p32_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1e8d3fcb-4080-4244-b924-cbd147a41b26",
+      "name": "wmma_prefill_paged.bf16_d256v256_p64_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f010802b-44f9-44e0-b20f-3de1373ef078",
+      "name": "wmma_prefill_paged.bf16_d256v256_p64_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1078764d-c46c-4182-a8ab-56fcefe5fe78",
+      "name": "wmma_prefill_paged.bf16_d256v256_p64_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f2e0dd11-9711-4360-90bf-cdd925f08491",
+      "name": "wmma_prefill_paged.bf16_d256v256_p64_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 256,
+          "head_dim_v": 256,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 256,
+        "head_size_v": 256,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "10cd8780-7549-4309-9bf7-10c639a590fa",
+      "name": "wmma_prefill_paged.fp16_d96v96_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "181e6ec1-ff15-4015-8151-6e64c9cf05ae",
+      "name": "wmma_prefill_paged.fp16_d96v96_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f41337e5-696b-4a5a-a30f-6ca82ca5093b",
+      "name": "wmma_prefill_paged.fp16_d96v96_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "49825c17-13ec-4ef4-b739-f3c87a2592df",
+      "name": "wmma_prefill_paged.fp16_d96v96_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "cc687bfb-2ff4-47a4-8c32-5576a26514ae",
+      "name": "wmma_prefill_paged.bf16_d96v96_p16_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "19974498-bd9f-486a-b502-b3acf78ed6d6",
+      "name": "wmma_prefill_paged.bf16_d96v96_p16_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2907824b-7a8d-46c5-a729-021a583e6819",
+      "name": "wmma_prefill_paged.bf16_d96v96_p16_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7b6dbd5c-12bb-4d94-b6ad-2d9d7c7e3fac",
+      "name": "wmma_prefill_paged.bf16_d96v96_p16_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 16,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 16,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "afed1914-0594-42a9-a0ff-f398578b3062",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "daffd8db-cf74-4f2d-ac09-bb7280b6becd",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "cbae3e13-c8a0-42d7-9a50-39746ac11c3d",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "a0475212-60d4-45f3-9e67-ace1ef5a5475",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "6a8d6223-98d4-4983-9a1b-3741565230bc",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "585a2e9c-e74e-4118-bf88-fd39fef61545",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "6f7d829d-b157-4a59-819c-63b852e46389",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "321aee06-1172-466f-9f4e-c8e6971c60a7",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "db8bd76f-7cc2-4126-84e4-7d5247afbb8b",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "7a421519-b212-4f6d-bfa4-b59b37e884b2",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "51a8f65c-f017-4ba8-a32a-325aaf7099af",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "f25d14ca-b564-4a5c-abab-ca68179872f4",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "60168d6e-f67c-417f-a317-3f36338e4cbf",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m128_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "27b0cbf4-a7b6-4684-856b-43ec08fb912d",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m128_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "d1e69f2a-aedd-4992-abcc-b53f07b2c240",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m128_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "f512dbc5-9837-4d42-be40-99dfe8f663d3",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m128_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 256,
+        "block_m": 128,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1200",
+        "gfx1201"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "b75bb21c-9b6a-4a08-aee4-e8abc159dfb2",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "3a55e017-d0a0-49d9-81d4-2b0e50469f7e",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "243c206c-99cb-4216-8741-58ccf27923d0",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "6079cb9d-9419-412b-8109-1c8570c1b191",
+      "name": "wmma_prefill_paged.fp16_d96v96_p32_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "f037e104-009d-4a97-b212-47c9aebb82a5",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "ad5784cd-d7a0-4106-ae91-992ac560aafc",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "ddc3dcc5-293d-44c7-a5bc-292197a896d2",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "10511157-8e6c-451c-aaa0-2e5927373ca3",
+      "name": "wmma_prefill_paged.fp16_d96v96_p64_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "fp16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "FP16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "7e1290f8-ada6-4da4-8520-2f7a12586c2a",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "157e109a-e079-41fb-826f-467f10aaf73d",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "7c6f0083-8abc-430f-a16b-49cc3ae10a24",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "dbc4285e-f8b5-4e57-9026-12629626c680",
+      "name": "wmma_prefill_paged.bf16_d96v96_p32_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 32,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 32,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "e031e7d8-dd8b-4208-aa52-bc73d81fee2c",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m64_denseq_used_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "e5b6e5b2-890a-4108-a2c6-189608d2cf84",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m64_denseq_used_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "dense_q": true,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 1,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "998768c2-be6e-4291-82d3-68738006cb46",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m64_raggedq_bias_f32",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "f32",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "f32",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
+    },
+    {
+      "version": "1.0",
+      "id": "b55755b7-9aef-4c26-ba9f-59993db62a3c",
+      "name": "wmma_prefill_paged.bf16_d96v96_p64_m64_raggedq_bias_q",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "kernels/gfx1151/wmma_fmha_fwd_v2.py",
+        "builder": "build_wmma_fmha_fwd_v2",
+        "target": "generic",
+        "spec": {
+          "dtype": "bf16",
+          "head_dim": 96,
+          "head_dim_v": 96,
+          "mask": "causal",
+          "bias": "q",
+          "layout": "paged",
+          "page_block_size": 64,
+          "seqused_q": true,
+          "block_m": 64
+        }
+      },
+      "metadata": {
+        "dtype": "BF16",
+        "kind": "prefill",
+        "head_size": 96,
+        "head_size_v": 96,
+        "mask_mode": "causal",
+        "bias": "q",
+        "block_size": 128,
+        "block_m": 64,
+        "dv_split": 1,
+        "layout": "paged",
+        "page_block_size": 64,
+        "dense_q": 0,
+        "seqused_q": 1,
+        "sinks": 0
+      },
+      "priority": 0,
+      "arch": [
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153"
+      ]
     }
   ],
   "arch": [

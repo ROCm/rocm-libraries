@@ -45,7 +45,7 @@ inline ReplayGroupKind getReplayGroupKind(const StinkyInstruction& inst, ReplayM
         isFLATStore(inst) || isFLATAtomic(inst) || isGLOBALLoad(inst) || isGLOBALStore(inst) ||
         isGLOBALAtomic(inst))
         return ReplayGroupKind::VMEM;
-    if (isTensorLoad(inst))
+    if (isTensorOp(inst))
         return replayMode == ReplayMode::SingleGroup ? ReplayGroupKind::Other
                                                      : ReplayGroupKind::VMEM;
     return ReplayGroupKind::None;
@@ -79,6 +79,23 @@ inline bool isOpaqueCode(const IRBase& node) {
         text.remove_prefix(eol + 1);
     }
     return false;
+}
+
+/// True if \p node emits no bytes and executes nothing, so it does not separate the two
+/// instructions around it: a non-label pseudo instruction, a `.set`, or comment-only text.
+/// This is the one adjacency rule for "s_set_vgpr_msb; memory": Gfx1250XnackHazardPass uses it
+/// to leave such a setter undrained, and the SW prefetch passes use it to find that setter
+/// again. A label is excluded because code can go in front of it only by shifting it, and
+/// every other directive may emit bytes (`.align`) or select code (`.if`, a macro call).
+inline bool isZeroByteNonLabel(const IRBase& node) {
+    if (const auto* inst = dyn_cast<StinkyInstruction>(&node))
+        return isPseudoInst(inst) && inst->getUnifiedOpcode() != GFX::LABEL;
+    const auto* directive = dyn_cast<AsmDirective>(&node);
+    if (directive == nullptr) return false;
+    // The .stir reader leaves the default SET kind on directives it does not know, so check
+    // the name as well.
+    if (directive->kind == AsmDirectiveKind::SET) return directive->name == ".set";
+    return directive->kind == AsmDirectiveKind::TEXTBLOCK && !isOpaqueCode(node);
 }
 
 inline constexpr uint16_t kModeReplayModeBit = 25;

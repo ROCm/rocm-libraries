@@ -21,12 +21,20 @@
 #include "../../shared/hostbuf.h"
 #include "../../shared/params_gen.h"
 #include "../../shared/rocfft_complex.h"
+#include "../../shared/rocfft_object_wrapper.h"
 #include "../../shared/rocfft_params.h"
 
 #include "../../shared/accuracy_test.h"
 #include "../../shared/fftw_transform.h"
 #include "../../shared/rocfft_against_fftw.h"
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <random>
+#include <string>
+#include <vector>
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(change_type);
 
@@ -202,6 +210,108 @@ TEST_P(change_type, short_to_float)
                              params.ooffset);
 
         ASSERT_TRUE(diff.l_inf <= linf_cutoff);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+// load and store callbacks compiled into one module
+static const char* load_store_same_module_jit = R"(
+extern "C"
+__device__ float2 load_scale2(float2* input, size_t offset, void* cbdata, void* sharedMem)
+{
+    return float2{input[offset].x * 2.0f, input[offset].y * 2.0f};
+}
+
+extern "C"
+__device__ void store_scale3(float2* output, size_t offset, float2 element, void* cbdata, void* sharedMem)
+{
+    output[offset] = float2{element.x * 3.0f, element.y * 3.0f};
+}
+)";
+
+// Pass the same module as both load and store callback.  Small lengths
+// run load and store in one kernel, large lengths in separate kernels.
+TEST(callback_jit, same_module_load_and_store)
+{
+    PROB_SKIP_UNITTEST();
+    if(callback_prob_factor == 0)
+        GTEST_SKIP() << "callback tests are disabled";
+
+    std::vector<size_t> lengths = {64, 256, 4096};
+    if(!quick_tests_only)
+        lengths.push_back(1048576);
+
+    try
+    {
+        const auto code = compile_jit_callback(load_store_same_module_jit);
+
+        for(size_t length : lengths)
+        {
+            SCOPED_TRACE("length " + std::to_string(length));
+
+            std::vector<std::complex<float>>      host_in(length);
+            std::mt19937                          gen;
+            std::uniform_real_distribution<float> dis(-1.0f, 1.0f);
+            for(auto& x : host_in)
+                x = {dis(gen), dis(gen)};
+
+            const size_t bytes = length * sizeof(std::complex<float>);
+            gpubuf       gpu_in;
+            gpubuf       gpu_out;
+            ASSERT_EQ(gpu_in.alloc(bytes), hipSuccess);
+            ASSERT_EQ(gpu_out.alloc(bytes), hipSuccess);
+
+            auto run = [&](bool with_callbacks, std::vector<std::complex<float>>& host_out) {
+                rocfft_plan_description_wrapper_t desc;
+                if(with_callbacks)
+                {
+                    ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+                    ASSERT_EQ(rocfft_plan_description_set_load_callback(
+                                  desc, "load_scale2", code.data(), code.size(), 0),
+                              rocfft_status_success);
+                    ASSERT_EQ(rocfft_plan_description_set_store_callback(
+                                  desc, "store_scale3", code.data(), code.size(), 0),
+                              rocfft_status_success);
+                }
+
+                rocfft_plan_wrapper_t plan;
+                ASSERT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                              rocfft_transform_type_complex_forward,
+                                              rocfft_precision_single,
+                                              1,
+                                              &length,
+                                              1,
+                                              desc.get_raw()),
+                          rocfft_status_success);
+
+                ASSERT_EQ(hipMemcpy(gpu_in.data(), host_in.data(), bytes, hipMemcpyHostToDevice),
+                          hipSuccess);
+                void* in_ptr  = gpu_in.data();
+                void* out_ptr = gpu_out.data();
+                ASSERT_EQ(rocfft_execute(plan, &in_ptr, &out_ptr, nullptr), rocfft_status_success);
+
+                host_out.resize(length);
+                ASSERT_EQ(hipMemcpy(host_out.data(), gpu_out.data(), bytes, hipMemcpyDeviceToHost),
+                          hipSuccess);
+            };
+
+            std::vector<std::complex<float>> ref;
+            std::vector<std::complex<float>> out;
+            ASSERT_NO_FATAL_FAILURE(run(false, ref));
+            ASSERT_NO_FATAL_FAILURE(run(true, out));
+
+            // callbacks scale the result by 2 * 3
+            double max_ref  = 0.0;
+            double max_diff = 0.0;
+            for(size_t i = 0; i < length; ++i)
+            {
+                max_ref = std::max(max_ref, static_cast<double>(std::abs(ref[i] * 6.0f)));
+                max_diff
+                    = std::max(max_diff, static_cast<double>(std::abs(out[i] - ref[i] * 6.0f)));
+            }
+            EXPECT_LE(max_diff,
+                      type_epsilon(fft_precision_single) * max_ref * std::log2(double(length)));
+        }
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }

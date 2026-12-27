@@ -36,6 +36,23 @@ else()
     message(STATUS "hipblaslt-provider: MX GEMM support disabled")
 endif()
 
+# Engine config the integration lanes pass as --test-config.
+set(HIPBLASLTPROVIDER_ENGINE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml")
+
+# TODO(ALMIOPEN-2755): delete this block when the option above defaults to ON.
+# With it OFF, HIPBLASLT_ENGINE declines the claimed BlockScaleDequantizeMatmul
+# cases and claim enforcement would fail them as CLAIM_BROKEN instead of skipping.
+if(NOT HIPBLASLTPROVIDER_ENABLE_MX_GEMM)
+    set(HIPBLASLTPROVIDER_ENGINE_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/config/HIPBLASLT_ENGINE.no-mx-gemm.toml")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml" _mx_engine_config)
+    file(WRITE "${HIPBLASLTPROVIDER_ENGINE_CONFIG}" "${_mx_engine_config}")
+    file(APPEND "${HIPBLASLTPROVIDER_ENGINE_CONFIG}"
+"[[test_skips]]
+filters = [\"*BlockScaleDequantizeMatmul*\"]
+reason  = \"MX GEMM is disabled in this build; the case is claimed only for MX-enabled builds\"
+")
+endif()
+
 # Root of the rocm-libraries monorepo (for shared infrastructure like CTest categories).
 # Used by the YAML-based test categorization wiring further down. Guarded with an EXISTS
 # check at the point of use so standalone / sparse checkouts that lack shared/ctest still build.
@@ -55,7 +72,15 @@ include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Disabling link-path appending avoids leaking absolute build-tree paths into shipped artifacts,
+# while standalone and superbuilds keep it ON to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipblaslt_provider_default_rpath_use_link_path FALSE)
+else()
+    set(_hipblaslt_provider_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_hipblaslt_provider_default_rpath_use_link_path}
     CACHE BOOL "Add paths to linker search and installed rpath"
 )
 
@@ -124,7 +149,8 @@ if(NOT TARGET hipdnn_plugin_sdk)
     find_package(hipdnn_plugin_sdk CONFIG REQUIRED)
 endif()
 
-include(ClangTidy)
+# Explicit path: in a superbuild a plain include() would load the shared cmake/modules copy.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ClangTidy.cmake)
 
 # Sanitizer support (Address Sanitizer, etc.)
 include(Sanitizers)
@@ -225,15 +251,26 @@ if(NOT WIN32)
 endif()
 
 target_compile_options(hipblaslt_plugin PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+# Prefer the adjacent install/prefix lib/ directory so plain `cmake --install` trees stay
+# relocatable without hardcoding ${ROCM_PATH}/lib. TheRock overwrites INSTALL_RPATH via its
+# global post-subproject hook.
+set(_hipblaslt_plugin_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipblaslt_plugin_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     hipblaslt_plugin
     PROPERTIES CXX_VISIBILITY_PRESET hidden
                LIBRARY_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                ARCHIVE_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
-               INSTALL_RPATH "${ROCM_PATH}/lib"
-               INSTALL_RPATH_USE_LINK_PATH TRUE
-               BUILD_WITH_INSTALL_RPATH TRUE
+               INSTALL_RPATH "\$ORIGIN/../.."
+               BUILD_WITH_INSTALL_RPATH ${_hipblaslt_plugin_build_with_install_rpath}
+)
+
+# Set RPATH origin for TheRock integration (2 levels below lib/).
+set_target_properties(
+    hipblaslt_plugin PROPERTIES THEROCK_INSTALL_RPATH_ORIGIN "lib/hipdnn_plugins/engines"
 )
 
 if(NOT HIPDNN_SKIP_TESTS)
@@ -350,7 +387,7 @@ if(NOT HIPDNN_SKIP_TESTS)
             PLUGIN_TARGET  hipblaslt_plugin
             ENGINE_NAME    HIPBLASLT_ENGINE
             INSTALL_SUBDIR hipblaslt_plugin
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml
+            TEST_CONFIG    ${HIPBLASLTPROVIDER_ENGINE_CONFIG}
             GTEST_FILTER   "*Matmul*"
             ${_external_category_args}
         )
@@ -375,7 +412,7 @@ if(NOT HIPDNN_SKIP_TESTS)
             PLUGIN_TARGET  hipblaslt_plugin
             ENGINE_NAME    HIPBLASLT_ENGINE
             INSTALL_SUBDIR hipblaslt_plugin
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml
+            TEST_CONFIG    ${HIPBLASLTPROVIDER_ENGINE_CONFIG}
             EXTRA_ARGS     --graph-capture
             GTEST_FILTER   "quick_Matmul_Default.*" "quick_MatmulPointwise_Default.*"
             ENVIRONMENT    ${TEST_ENVIRONMENT}
