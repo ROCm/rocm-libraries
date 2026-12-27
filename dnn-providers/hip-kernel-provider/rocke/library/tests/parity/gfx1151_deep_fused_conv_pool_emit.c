@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * tests/parity/gfx1151_deep_fused_conv_pool_emit.c -- C-side emitter for the
- * gfx1151 (RDNA3.5 / Strix Halo, wave32, WMMA 16x16x16) deep fused
+ * gfx1151 (RDNA3.5, wave32, WMMA 16x16x16) deep fused
  * conv0 -> conv1 -> maxpool parity harness. Selects one of N sampled spec
  * configs by argv[1] (the config index), builds the gfx1151-pinned
  * rocke_gfx1151_deep_fused_conv_pool_spec_t identically to the Python emitter
@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx1151_deep_fused_conv_pool.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -106,6 +107,7 @@ static int make_cfg(int idx, rocke_gfx1151_deep_fused_conv_pool_spec_t* spec, co
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

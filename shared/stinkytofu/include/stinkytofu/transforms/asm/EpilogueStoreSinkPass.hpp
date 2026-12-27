@@ -22,8 +22,14 @@ class Pass;
 /// s_wait_xcnt drain covers a group instead of one per store. An upper bound —
 /// a group ends early when the next store cannot hop what separates it.
 ///
-/// avoidMsbXcntDrain: stop a store before it straddles an s_set_vgpr_msb flip.
-/// Only active when xnack replay is on; without it no drain is emitted.
+/// avoidMsbXcntDrain: land a store only where InsertVgprMsb puts no
+/// s_set_vgpr_msb right behind it (the next instruction is memory, needs no bank
+/// word, or needs the store's), since Gfx1250XnackHazardPass drains XCNT before
+/// such a setter. The sink may cross setters to get there, past targetValu if
+/// its current spot would drain, but never crosses another memory instruction
+/// (grouping still may, as without the guard). The prediction is conservative:
+/// it can miss a clean spot, never claim a wrong one. Only active when xnack
+/// replay is on; without it no drain is emitted.
 struct EpilogueStoreSinkOptions {
     unsigned targetValu = 10;
     unsigned maxStoreGroupSize = 4;

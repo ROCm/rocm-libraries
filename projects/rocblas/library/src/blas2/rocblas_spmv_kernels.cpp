@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -23,6 +23,7 @@
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas.h"
 #include "rocblas_spmv.hpp"
 
@@ -79,8 +80,7 @@ __device__ void rocblas_spmv_kernel_calc(bool        is_upper,
             }
 
             // row, col to packed index
-            size_t index = is_upper ? ((ind_y * (size_t(ind_y) + 1)) / 2) + ind_x
-                                    : ((ind_y * (2 * size_t(n) - ind_y + 1)) / 2) + (ind_x - ind_y);
+            int64_t index = rocblas_packed_triangle_index(is_upper, n, ind_x, ind_y);
 
             res_A += AP[index] * x[col * incx];
         }
@@ -137,6 +137,7 @@ rocblas_spmv_kernel(bool           is_upper,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         auto alpha = load_scalar(alpha_device_host, batch, stride_alpha);
         auto beta  = load_scalar(beta_device_host, batch, stride_beta);

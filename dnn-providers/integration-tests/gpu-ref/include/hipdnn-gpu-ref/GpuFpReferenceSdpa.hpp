@@ -6,6 +6,9 @@
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 
 #include <array>
 #include <cmath>
@@ -29,19 +32,22 @@ enum class SdpaSoftmaxProbabilityMode : int
 namespace detail
 {
 
-template <typename QDataType,
-          typename KDataType,
-          typename VDataType,
-          typename ODataType,
-          typename ComputeDataType>
-inline std::vector<std::string> buildSdpaDefines(SdpaSoftmaxProbabilityMode probabilityMode)
+// The Q/K/V/O/COMPUTE_TYPE and probability-mode defines of the SDPA forward kernels, from graph
+// data types.
+inline std::vector<std::string>
+    buildSdpaDefines(hipdnn_flatbuffers_sdk::data_objects::DataType qType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType kType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType vType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType oType,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                     SdpaSoftmaxProbabilityMode probabilityMode)
 {
     std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DQ_TYPE=") + HipRtcTypeName<QDataType>::VALUE);
-    defines.emplace_back(std::string("-DK_TYPE=") + HipRtcTypeName<KDataType>::VALUE);
-    defines.emplace_back(std::string("-DV_TYPE=") + HipRtcTypeName<VDataType>::VALUE);
-    defines.emplace_back(std::string("-DO_TYPE=") + HipRtcTypeName<ODataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
+    defines.emplace_back(typeDefine("Q_TYPE", qType));
+    defines.emplace_back(typeDefine("K_TYPE", kType));
+    defines.emplace_back(typeDefine("V_TYPE", vType));
+    defines.emplace_back(typeDefine("O_TYPE", oType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
     defines.emplace_back(std::string("-DSDPA_SOFTMAX_PROBABILITY_MODE=")
                          + std::to_string(static_cast<int>(probabilityMode)));
     return defines;
@@ -79,26 +85,34 @@ struct SdpaPagedSide
     int64_t blockSize = 0;
 };
 
-/// Named options for GpuFpReferenceSdpa::fprop, mirroring the CPU reference's SdpaFwdOptions (same
-/// fields and setters) plus the GPU-only probability mode and paged K/V. Every field defaults to
-/// "feature off". Pointers are non-const because uploading a tensor needs deviceData().
-template <class MaskDataType = float>
-struct GpuSdpaFwdOptions
+/// One SDPA tensor as the run-time typed entry points take it: its graph data type, its device
+/// buffer (not owned) and its layout.
+struct SdpaOperand
+{
+    hipdnn_flatbuffers_sdk::data_objects::DataType type
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET;
+    void* data = nullptr;
+    std::vector<int64_t> dims;
+    std::vector<int64_t> strides;
+};
+
+/// The fields of GpuSdpaFwdOptions that do not depend on the mask's data type; the run-time typed
+/// GpuFpReferenceSdpa::fprop takes this, with the mask as a separate operand.
+struct GpuSdpaFwdCommon
 {
     std::optional<float> attnScale;
-    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* attnMask = nullptr;
     int64_t leftBound = -1;
     int64_t rightBound = -1;
     bool topLeftAlignment = true;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr;
+    bool seqLenQIsCumulative = false;
+    bool seqLenKvIsCumulative = false;
     /// Paged K / V (cuDNN): k / v are containers [blocks, H, blockSize, D] addressed through an
     /// INT32 [B, 1, T, 1] page table; pagedMaxSeqKv is the logical key extent. Needs padding.
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* pageTableK = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* pageTableV = nullptr;
     int64_t pagedMaxSeqKv = 0;
-    /// Attention sink [1, H, 1, 1]: FLOAT or the Q dtype (read to fp32 either way).
-    hipdnn_data_sdk::utilities::ITensor* sinkToken = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<float>* dropoutMask = nullptr;
     std::optional<float> dropoutScale;
     std::optional<float> softcap;
@@ -124,6 +138,17 @@ struct GpuSdpaFwdOptions
     std::optional<float> scaleO;
     hipdnn_data_sdk::utilities::TensorBase<float>* amaxS = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<float>* amaxO = nullptr;
+};
+
+/// Named options for GpuFpReferenceSdpa::fprop, mirroring the CPU reference's SdpaFwdOptions (same
+/// fields and setters) plus the GPU-only probability mode and paged K/V. Every field defaults to
+/// "feature off". Pointers are non-const because uploading a tensor needs deviceData().
+template <class MaskDataType = float>
+struct GpuSdpaFwdOptions : GpuSdpaFwdCommon
+{
+    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* attnMask = nullptr;
+    /// Attention sink [1, H, 1, 1]: FLOAT or the Q dtype (read to fp32 either way).
+    hipdnn_data_sdk::utilities::ITensor* sinkToken = nullptr;
 
     GpuSdpaFwdOptions& setScale(std::optional<float> value)
     {
@@ -143,10 +168,14 @@ struct GpuSdpaFwdOptions
         return *this;
     }
     GpuSdpaFwdOptions& setSeqLens(hipdnn_data_sdk::utilities::TensorBase<int32_t>* q,
-                                  hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv)
+                                  hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv,
+                                  bool qCumulative = false,
+                                  bool kvCumulative = false)
     {
         seqLenQ = q;
         seqLenKv = kv;
+        seqLenQIsCumulative = qCumulative;
+        seqLenKvIsCumulative = kvCumulative;
         return *this;
     }
     GpuSdpaFwdOptions& setPaged(hipdnn_data_sdk::utilities::TensorBase<int32_t>* tableK,
@@ -231,29 +260,35 @@ struct GpuSdpaFwdOptions
     }
 };
 
-/// Named options for GpuFpReferenceSdpa::bprop, mirroring the CPU reference's SdpaBwdOptions.
-template <class MaskDataType = float>
-struct GpuSdpaBwdOptions
+/// The fields of GpuSdpaBwdOptions that do not depend on the mask's data type; the run-time typed
+/// GpuFpReferenceSdpa::bprop takes this, with the mask and its gradient as separate operands.
+struct GpuSdpaBwdCommon
 {
     std::optional<float> attnScale;
     /// Forward LSE, rank 3 [B, H, Sq] or rank 4 [B, H, Sq, 1]; null recomputes the softmax.
     hipdnn_data_sdk::utilities::TensorBase<float>* lse = nullptr;
-    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* attnMask = nullptr;
-    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* dBias = nullptr;
     int64_t leftBound = -1;
     int64_t rightBound = -1;
     bool topLeftAlignment = true;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<float>* dropoutMask = nullptr;
-    /// Attention sink [1, H, 1, 1], FLOAT or the Q dtype, and its gradient (same dtype and shape).
-    /// The LSE must then be the sink-inclusive forward LSE.
-    hipdnn_data_sdk::utilities::ITensor* sinkToken = nullptr;
-    hipdnn_data_sdk::utilities::ITensor* dSink = nullptr;
     std::optional<float> dropoutScale;
     std::optional<float> dropoutScaleInv;
     std::optional<float> softcap;
     bool alibi = false;
+};
+
+/// Named options for GpuFpReferenceSdpa::bprop, mirroring the CPU reference's SdpaBwdOptions.
+template <class MaskDataType = float>
+struct GpuSdpaBwdOptions : GpuSdpaBwdCommon
+{
+    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* attnMask = nullptr;
+    hipdnn_data_sdk::utilities::TensorBase<MaskDataType>* dBias = nullptr;
+    /// Attention sink [1, H, 1, 1], FLOAT or the Q dtype, and its gradient (same dtype and shape).
+    /// The LSE must then be the sink-inclusive forward LSE.
+    hipdnn_data_sdk::utilities::ITensor* sinkToken = nullptr;
+    hipdnn_data_sdk::utilities::ITensor* dSink = nullptr;
 
     GpuSdpaBwdOptions& setScale(std::optional<float> value)
     {
@@ -320,6 +355,17 @@ struct GpuSdpaBwdOptions
 class GpuFpReferenceSdpa
 {
 public:
+    /// A tensor as a run-time operand: its element type, device pointer and layout. Takes a
+    /// non-const reference because deviceData() may trigger host→device sync.
+    template <class T>
+    static SdpaOperand deviceOperand(hipdnn_data_sdk::utilities::TensorBase<T>& tensor)
+    {
+        return {hipdnn_test_sdk::utilities::nativeTypeToDataType<T>(),
+                tensor.memory().deviceData(),
+                tensor.dims(),
+                tensor.strides()};
+    }
+
     // --- Forward SDPA (fprop): O = softmax(Q @ K^T * scale + mask) @ V ---
     //
     // By default this mirrors the fp32-softmax numerical contract of
@@ -328,25 +374,23 @@ public:
     // RTNE for AITER BF16 forward where P is rounded before P@V.
     // Supports GQA/MQA: numHeads must be divisible by both numHeadsK and numHeadsV.
     //
-    // Takes non-const references because deviceData() may trigger host→device sync.
-    // attnMask is non-const for the same reason (uploading it needs deviceData()).
-    //
-    // The mask dtype is MaskDataType, independent of ComputeDataType (float, half or
-    // bfloat16; the kernel converts to float on read). It is passed to the kernel as
-    // -DMASK_TYPE after the buildSdpaDefines set (Q/K/V/O/COMPUTE_TYPE/probability mode).
-    // MaskDataType comes from the options type: build GpuSdpaFwdOptions<MaskDataType> for a
-    // non-float mask.
-    template <class QDataType,
-              class KDataType = QDataType,
-              class VDataType = QDataType,
-              class ODataType = QDataType,
-              class ComputeDataType = float,
-              class MaskDataType = ComputeDataType>
-    static void fprop(hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
-                      hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
-                      hipdnn_data_sdk::utilities::TensorBase<VDataType>& v,
-                      hipdnn_data_sdk::utilities::TensorBase<ODataType>& o,
-                      const GpuSdpaFwdOptions<MaskDataType>& options = {})
+    // Raw device operands with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws. The kernels compute in float, so computeType must be FLOAT. `mask` is the additive
+    // attention mask (float, half or bfloat16; the kernel converts to float on read, independent
+    // of the compute type), or null. It is passed to the kernel as -DMASK_TYPE after the
+    // buildSdpaDefines set (Q/K/V/O/COMPUTE_TYPE/probability mode); without a mask that is float.
+    // `sink` is the attention sink [1, H, 1, 1], FLOAT or Q's dtype (the kernel reads either to
+    // float), or null.
+    // The caller marks `o` modified on the device; the tensors in `options` are marked here.
+    static void fprop(hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const SdpaOperand& q,
+                      const SdpaOperand& k,
+                      const SdpaOperand& v,
+                      const SdpaOperand& o,
+                      const SdpaOperand* mask,
+                      const SdpaOperand* sink,
+                      const GpuSdpaFwdCommon& options = {})
     {
         validateSoftcap(options.softcap);
         // Paged K / V (cuDNN): k / v are containers [blocks, H, blockSize, D] addressed through an
@@ -359,28 +403,26 @@ public:
             throw std::invalid_argument("GpuFpReferenceSdpa: paged K/V needs seq_len tensors and a "
                                         "positive max key length");
         }
-        validateInput(
-            q.dims(), k.dims(), v.dims(), o.dims(), pagedK, pagedV, options.pagedMaxSeqKv);
+        validateInput(q.dims, k.dims, v.dims, o.dims, pagedK, pagedV, options.pagedMaxSeqKv);
 
         // fp8 output scaling (cuDNN sdpa_fp8): the pipeline writes a float O_f, then
         // amaxO = max |O_f| and O = O_f * scaleO in O's dtype.
         if(options.scaleO.has_value() || options.amaxO != nullptr)
         {
             auto* amaxO = singleElement(options.amaxO, "amaxO");
-            hipdnn_data_sdk::utilities::Tensor<float> oFloat(o.dims());
+            hipdnn_data_sdk::utilities::Tensor<float> oFloat(o.dims);
             auto inner = options;
             inner.scaleO.reset();
             inner.amaxO = nullptr;
-            fprop<QDataType, KDataType, VDataType, float, ComputeDataType, MaskDataType>(
-                q, k, v, oFloat, inner);
+            fprop(computeType, q, k, v, deviceOperand(oFloat), mask, sink, inner);
+            oFloat.memory().markDeviceModified();
             launchSdpaScaleOut(static_cast<const float*>(oFloat.memory().deviceData()),
-                               o.dims(),
-                               o.strides(),
-                               o.memory().deviceData(),
+                               o.dims,
+                               o.strides,
+                               o.data,
                                options.scaleO.value_or(1.0F),
                                amaxO,
-                               detail::HipRtcTypeName<ODataType>::VALUE);
-            o.memory().markDeviceModified();
+                               detail::hipRtcTypeName(o.type));
             if(options.amaxO != nullptr)
             {
                 options.amaxO->memory().markDeviceModified();
@@ -391,20 +433,16 @@ public:
         if((options.scaleS.has_value() || options.descaleS.has_value())
            && options.pFormat == SdpaFp8Format::NONE)
         {
-            constexpr auto FORMAT = fp8FormatOf<QDataType>();
-            if constexpr(FORMAT == SdpaFp8Format::NONE)
+            const auto format = fp8FormatOf(q.type);
+            if(format == SdpaFp8Format::NONE)
             {
                 throw std::invalid_argument(
                     "GpuFpReferenceSdpa: scaleS / descaleS need fp8 Q (P is stored in Q's format)");
             }
-            else
-            {
-                auto inner = options;
-                inner.pFormat = FORMAT;
-                fprop<QDataType, KDataType, VDataType, ODataType, ComputeDataType, MaskDataType>(
-                    q, k, v, o, inner);
-                return;
-            }
+            auto inner = options;
+            inner.pFormat = format;
+            fprop(computeType, q, k, v, o, mask, sink, inner);
+            return;
         }
         if(options.pFormat != SdpaFp8Format::NONE
            && options.probabilityMode != SdpaSoftmaxProbabilityMode::FLOAT)
@@ -418,87 +456,96 @@ public:
         if(options.descaleQ != nullptr || options.descaleK != nullptr
            || options.descaleV != nullptr)
         {
-            const auto batch = q.dims()[0];
-            const auto headsPerK = q.dims()[1] / k.dims()[1];
+            const auto batch = q.dims[0];
+            const auto headsPerK = q.dims[1] / k.dims[1];
             auto qd = dequantize(q,
                                  options.descaleQ,
                                  batch,
-                                 k.dims()[1],
+                                 k.dims[1],
                                  headsPerK,
                                  options.seqLenQ,
                                  nullptr,
                                  0,
-                                 "Q");
+                                 "Q",
+                                 options.seqLenQIsCumulative);
             auto kd = dequantize(k,
                                  options.descaleK,
                                  batch,
-                                 k.dims()[1],
+                                 k.dims[1],
                                  1,
                                  options.seqLenKv,
                                  options.pageTableK,
                                  options.pagedMaxSeqKv,
-                                 "K");
+                                 "K",
+                                 options.seqLenKvIsCumulative);
             auto vd = dequantize(v,
                                  options.descaleV,
                                  batch,
-                                 v.dims()[1],
+                                 v.dims[1],
                                  1,
                                  options.seqLenKv,
                                  options.pageTableV,
                                  options.pagedMaxSeqKv,
-                                 "V");
+                                 "V",
+                                 options.seqLenKvIsCumulative);
             auto plain = options;
             plain.descaleQ = nullptr;
             plain.descaleK = nullptr;
             plain.descaleV = nullptr;
-            fprop<float, float, float, ODataType, ComputeDataType, MaskDataType>(
-                qd, kd, vd, o, plain);
+            fprop(computeType,
+                  deviceOperand(qd),
+                  deviceOperand(kd),
+                  deviceOperand(vd),
+                  o,
+                  mask,
+                  sink,
+                  plain);
             return;
         }
 
-        const auto batch = q.dims()[0];
-        const auto numHeads = q.dims()[1];
-        const auto seqQ = q.dims()[2];
-        const auto headDim = q.dims()[3];
-        const auto numHeadsK = k.dims()[1];
-        const auto numHeadsV = v.dims()[1];
-        const auto seqKv = (pagedK || pagedV) ? options.pagedMaxSeqKv : k.dims()[2];
+        const auto batch = q.dims[0];
+        const auto numHeads = q.dims[1];
+        const auto seqQ = q.dims[2];
+        const auto headDim = q.dims[3];
+        const auto numHeadsK = k.dims[1];
+        const auto numHeadsV = v.dims[1];
+        const auto seqKv = (pagedK || pagedV) ? options.pagedMaxSeqKv : k.dims[2];
 
         SdpaPagedSide pagedKSide;
         SdpaPagedSide pagedVSide;
         if(pagedK)
         {
-            pagedKSide = pagedSide(*options.pageTableK, k.dims(), batch, seqKv);
+            pagedKSide = pagedSide(*options.pageTableK, k.dims, batch, seqKv);
         }
         if(pagedV)
         {
-            pagedVSide = pagedSide(*options.pageTableV, v.dims(), batch, seqKv);
+            pagedVSide = pagedSide(*options.pageTableV, v.dims, batch, seqKv);
         }
-        const auto headDimV = v.dims()[3];
+        const auto headDimV = v.dims[3];
 
         // An absent scale is 1.0 (no scaling), as in cuDNN.
         const float scale = options.attnScale.value_or(1.0F);
 
-        auto defines
-            = detail::buildSdpaDefines<QDataType, KDataType, VDataType, ODataType, ComputeDataType>(
-                options.probabilityMode);
-        defines.emplace_back(std::string("-DMASK_TYPE=")
-                             + detail::HipRtcTypeName<MaskDataType>::VALUE);
+        auto defines = detail::buildSdpaDefines(
+            q.type, k.type, v.type, o.type, computeType, options.probabilityMode);
+        defines.emplace_back(detail::typeDefine(
+            "MASK_TYPE",
+            mask != nullptr ? mask->type : hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT));
 
         const void* maskPtr = nullptr;
         std::vector<int64_t> maskDims;
         std::vector<int64_t> maskStrides;
-        if(options.attnMask != nullptr)
+        if(mask != nullptr)
         {
             // The kernel right-aligns the mask to [B, H, Sq, Skv] and indexes
             // args.maskDims/maskStr (size 4); a rank>4 mask would read out of bounds.
-            if(options.attnMask->dims().empty() || options.attnMask->dims().size() > 4)
+            if(mask->dims.empty() || mask->dims.size() > 4)
             {
                 throw std::invalid_argument("GpuFpReferenceSdpa: attention mask must be rank 1..4");
             }
-            maskPtr = options.attnMask->memory().deviceData();
-            maskDims = options.attnMask->dims();
-            maskStrides = options.attnMask->strides();
+            maskPtr = mask->data;
+            maskDims = mask->dims;
+            maskStrides = mask->strides;
         }
 
         void* lsePtr = nullptr;
@@ -538,15 +585,26 @@ public:
         int64_t seqLenKvStride = 0;
         if(options.seqLenQ != nullptr)
         {
-            for(auto* len : {options.seqLenQ, options.seqLenKv})
-            {
-                if(static_cast<int64_t>(len->elementCount()) != batch || len->dims().empty()
-                   || len->dims()[0] != batch)
+            const auto checkSeqLen = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>* len,
+                                         bool isCumulative,
+                                         const char* name) {
+                if(isCumulative)
+                {
+                    if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*len, batch))
+                    {
+                        throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
+                                                    + " must be [B + 1, 1, 1, 1] with stride 1");
+                    }
+                }
+                else if(static_cast<int64_t>(len->elementCount()) != batch || len->dims().empty()
+                        || len->dims()[0] != batch)
                 {
                     throw std::invalid_argument(
                         "GpuFpReferenceSdpa: seq_len tensors must hold one value per batch");
                 }
-            }
+            };
+            checkSeqLen(options.seqLenQ, options.seqLenQIsCumulative, "cu_seq_len_q");
+            checkSeqLen(options.seqLenKv, options.seqLenKvIsCumulative, "cu_seq_len_kv");
             seqLenQPtr = static_cast<const int32_t*>(options.seqLenQ->memory().deviceData());
             seqLenKvPtr = static_cast<const int32_t*>(options.seqLenKv->memory().deviceData());
             seqLenQStride = options.seqLenQ->strides()[0];
@@ -554,19 +612,19 @@ public:
         }
 
         // Attention sink (cuDNN): [1, H, 1, 1], one logit per query head, FLOAT or the Q dtype.
-        const auto sink = sinkOperand(options.sinkToken, numHeads, sizeof(QDataType), "sinkToken");
+        const auto sinkArg = sinkLaunch(sink, q.type, numHeads, "sink");
 
         launchSdpaFwd(
-            q.memory().deviceData(),
-            k.memory().deviceData(),
-            v.memory().deviceData(),
+            q.data,
+            k.data,
+            v.data,
             maskPtr,
-            o.memory().deviceData(),
+            o.data,
             lsePtr,
-            q.strides(),
-            k.strides(),
-            v.strides(),
-            o.strides(),
+            q.strides,
+            k.strides,
+            v.strides,
+            o.strides,
             maskStrides,
             maskDims,
             lseStrides,
@@ -589,9 +647,9 @@ public:
             seqLenKvStride,
             pagedKSide,
             pagedVSide,
-            sink.data,
-            sink.stride,
-            sink.isFloat,
+            sinkArg.data,
+            sinkArg.stride,
+            sinkArg.isFloat,
             dropoutMaskPointer(options.dropoutMask, batch, numHeads, seqQ, seqKv),
             dropoutMaskStrides(options.dropoutMask),
             options.dropoutScale.value_or(1.0F),
@@ -606,9 +664,10 @@ public:
                            options.descaleS.value_or(1.0F),
                            singleElement(options.amaxS, "amaxS")},
             blockMaskPointer(options.blockMask, batch, numHeads, seqQ, seqKv),
-            options.blockMask != nullptr ? options.blockMask->strides() : std::vector<int64_t>{});
+            options.blockMask != nullptr ? options.blockMask->strides() : std::vector<int64_t>{},
+            options.seqLenQIsCumulative,
+            options.seqLenKvIsCumulative);
 
-        o.memory().markDeviceModified();
         for(auto* stats : {options.lse, options.rowMax, options.rowSumExp, options.amaxS})
         {
             if(stats != nullptr)
@@ -618,6 +677,41 @@ public:
         }
     }
 
+    // The same, on typed tensors: the data types are the tensors' element types (the mask's comes
+    // from MaskDataType, which the options type carries: build GpuSdpaFwdOptions<MaskDataType>
+    // for a non-float mask). Takes non-const references because deviceData() may trigger
+    // host→device sync; the mask is non-const for the same reason. O is marked modified.
+    template <class QDataType,
+              class KDataType = QDataType,
+              class VDataType = QDataType,
+              class ODataType = QDataType,
+              class ComputeDataType = float,
+              class MaskDataType = ComputeDataType>
+    static void fprop(hipdnn_data_sdk::utilities::TensorBase<QDataType>& q,
+                      hipdnn_data_sdk::utilities::TensorBase<KDataType>& k,
+                      hipdnn_data_sdk::utilities::TensorBase<VDataType>& v,
+                      hipdnn_data_sdk::utilities::TensorBase<ODataType>& o,
+                      const GpuSdpaFwdOptions<MaskDataType>& options = {})
+    {
+        const auto qType = hipdnn_test_sdk::utilities::nativeTypeToDataType<QDataType>();
+        std::optional<SdpaOperand> mask;
+        if(options.attnMask != nullptr)
+        {
+            mask = deviceOperand(*options.attnMask);
+        }
+        const auto sink
+            = typedSinkOperand(options.sinkToken, qType, sizeof(QDataType), "sinkToken");
+        fprop(hipdnn_test_sdk::utilities::nativeTypeToDataType<ComputeDataType>(),
+              deviceOperand(q),
+              deviceOperand(k),
+              deviceOperand(v),
+              deviceOperand(o),
+              mask.has_value() ? &mask.value() : nullptr,
+              sink.has_value() ? &sink.value() : nullptr,
+              options);
+        o.memory().markDeviceModified();
+    }
+
     // --- Backward SDPA (bprop): dQ, dK, dV and optional dBias ---
     //
     // Same options and semantics as CpuFpReferenceSdpa::backward: fp32 accumulation,
@@ -625,6 +719,162 @@ public:
     // softmax recompute when lse is null, additive bias with broadcast and dBias (unscaled dS
     // summed into the bias shape), diagonal band, GQA/MQA with independent K and V heads,
     // Dqk != Dv, and seq_len padding (padded rows and keys get exactly 0 and are never read).
+    //
+    // Raw device operands with run-time data types, as fprop. `mask` and `dBias` are the additive
+    // attention mask and its gradient, `sink` the attention sink and `dSink` its gradient (each
+    // [1, H, 1, 1], FLOAT or Q's dtype, dSink with the sink's), or null. A sink needs the
+    // sink-inclusive forward LSE in options. The caller marks dQ, dK, dV, dBias and dSink
+    // modified.
+    static void bprop(hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const SdpaOperand& q,
+                      const SdpaOperand& k,
+                      const SdpaOperand& v,
+                      const SdpaOperand& o,
+                      const SdpaOperand& dO,
+                      const SdpaOperand& dQ,
+                      const SdpaOperand& dK,
+                      const SdpaOperand& dV,
+                      const SdpaOperand* mask,
+                      const SdpaOperand* dBias,
+                      const SdpaOperand* sink,
+                      const SdpaOperand* dSink,
+                      const GpuSdpaBwdCommon& options = {})
+    {
+        validateSoftcap(options.softcap);
+        validateInput(q.dims, k.dims, v.dims, o.dims);
+        const auto batch = q.dims[0];
+        const auto numHeads = q.dims[1];
+        const auto seqQ = q.dims[2];
+        const auto seqKv = k.dims[2];
+        const auto headDim = q.dims[3];
+        const auto headDimV = v.dims[3];
+        const auto expect = [](bool ok, const char* what) {
+            if(!ok)
+            {
+                throw std::invalid_argument(std::string("GpuFpReferenceSdpa::bprop: ") + what);
+            }
+        };
+        expect(dO.dims == o.dims, "dO must have O's shape");
+        expect(dQ.dims == q.dims, "dQ must have Q's shape");
+        expect(dK.dims == k.dims, "dK must have K's shape");
+        expect(dV.dims == v.dims, "dV must have V's shape");
+        if(options.lse != nullptr)
+        {
+            const auto& ld = options.lse->dims();
+            expect((ld.size() == 3 || (ld.size() == 4 && ld[3] == 1)) && ld[0] == batch
+                       && ld[1] == numHeads && ld[2] == seqQ,
+                   "lse must be [B, H, Sq] or [B, H, Sq, 1]");
+        }
+        std::vector<int64_t> maskDims;
+        if(mask != nullptr)
+        {
+            maskDims = mask->dims;
+            expect(!maskDims.empty() && maskDims.size() <= 4, "attention mask must be rank 1..4");
+            const std::array<int64_t, 4> full = {batch, numHeads, seqQ, seqKv};
+            for(size_t i = 0; i < maskDims.size(); ++i)
+            {
+                const auto ctx = full[4 - maskDims.size() + i];
+                expect(maskDims[i] == 1 || maskDims[i] == ctx,
+                       "each attention mask dim must be 1 or the full size");
+            }
+        }
+        expect(dBias == nullptr || (mask != nullptr && dBias->dims == maskDims),
+               "dBias requires an attention mask of the same shape");
+        expect(sink == nullptr || options.lse != nullptr,
+               "a sink needs the sink-inclusive forward LSE");
+        expect(dSink == nullptr || sink != nullptr, "dSink requires a sink");
+        const auto sinkArg = sinkLaunch(sink, q.type, numHeads, "sink");
+        const auto dSinkArg = sinkLaunch(dSink, q.type, numHeads, "dSink");
+        expect(dSink == nullptr || dSinkArg.isFloat == sinkArg.isFloat,
+               "dSink must have the sink's dtype");
+        expect((options.seqLenQ == nullptr) == (options.seqLenKv == nullptr),
+               "seqLenQ and seqLenKv must be given together");
+        for(auto* len : {options.seqLenQ, options.seqLenKv})
+        {
+            expect(len == nullptr
+                       || (static_cast<int64_t>(len->elementCount()) == batch
+                           && !len->dims().empty() && len->dims()[0] == batch),
+                   "seq_len tensors must hold one value per batch");
+        }
+
+        const std::vector<std::string> defines
+            = {detail::typeDefine("Q_TYPE", q.type),
+               detail::typeDefine("K_TYPE", k.type),
+               detail::typeDefine("V_TYPE", v.type),
+               detail::typeDefine("O_TYPE", o.type),
+               detail::typeDefine("DO_TYPE", dO.type),
+               detail::typeDefine("DQ_TYPE", dQ.type),
+               detail::typeDefine("DK_TYPE", dK.type),
+               detail::typeDefine("DV_TYPE", dV.type),
+               detail::typeDefine("MASK_TYPE",
+                                  mask != nullptr
+                                      ? mask->type
+                                      : hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT),
+               detail::typeDefine("COMPUTE_TYPE", computeType)};
+
+        SdpaBwdLaunch launch;
+        launch.q = q.data;
+        launch.k = k.data;
+        launch.v = v.data;
+        launch.o = o.data;
+        launch.dO = dO.data;
+        launch.dQ = dQ.data;
+        launch.dK = dK.data;
+        launch.dV = dV.data;
+        launch.mask = mask != nullptr ? mask->data : nullptr;
+        launch.dBias = dBias != nullptr ? dBias->data : nullptr;
+        launch.lse = options.lse != nullptr
+                         ? static_cast<const float*>(options.lse->memory().deviceData())
+                         : nullptr;
+        launch.seqLenQ = options.seqLenQ != nullptr
+                             ? static_cast<const int32_t*>(options.seqLenQ->memory().deviceData())
+                             : nullptr;
+        launch.seqLenKv = options.seqLenKv != nullptr
+                              ? static_cast<const int32_t*>(options.seqLenKv->memory().deviceData())
+                              : nullptr;
+        launch.strides = {q.strides,
+                          k.strides,
+                          v.strides,
+                          o.strides,
+                          dO.strides,
+                          dQ.strides,
+                          dK.strides,
+                          dV.strides,
+                          mask != nullptr ? mask->strides : std::vector<int64_t>{},
+                          dBias != nullptr ? dBias->strides : std::vector<int64_t>{},
+                          options.lse != nullptr ? options.lse->strides() : std::vector<int64_t>{}};
+        launch.seqLenQStride = options.seqLenQ != nullptr ? options.seqLenQ->strides()[0] : 0;
+        launch.seqLenKvStride = options.seqLenKv != nullptr ? options.seqLenKv->strides()[0] : 0;
+        launch.maskDims = maskDims;
+        launch.batch = batch;
+        launch.numHeads = numHeads;
+        launch.numHeadsK = k.dims[1];
+        launch.numHeadsV = v.dims[1];
+        launch.seqQ = seqQ;
+        launch.seqKv = seqKv;
+        launch.headDim = headDim;
+        launch.headDimV = headDimV;
+        launch.scale = options.attnScale.value_or(1.0F);
+        launch.leftBound = options.leftBound;
+        launch.rightBound = options.rightBound;
+        launch.topLeftAlignment = options.topLeftAlignment;
+        launch.dropoutMask = dropoutMaskPointer(options.dropoutMask, batch, numHeads, seqQ, seqKv);
+        launch.dropoutMaskStrides = dropoutMaskStrides(options.dropoutMask);
+        launch.dropoutScale = options.dropoutScale.value_or(1.0F);
+        launch.dropoutScaleInv = options.dropoutScaleInv.value_or(1.0F);
+        launch.softcap = options.softcap.value_or(0.0F);
+        launch.alibi = options.alibi;
+        launch.sink = sinkArg.data;
+        launch.sinkStride = sinkArg.stride;
+        launch.sinkIsFloat = sinkArg.isFloat;
+        launch.dSink = dSinkArg.data;
+        launch.dSinkStride = dSinkArg.stride;
+        launch.dSinkIsFloat = dSinkArg.isFloat;
+        launchSdpaBwd(launch, defines);
+    }
+
+    // The same, on typed tensors: the data types are the tensors' element types, and each output
+    // is marked modified on the device.
     template <class QDataType,
               class KDataType = QDataType,
               class VDataType = QDataType,
@@ -645,137 +895,34 @@ public:
                       hipdnn_data_sdk::utilities::TensorBase<DVDataType>& dV,
                       const GpuSdpaBwdOptions<MaskDataType>& options = {})
     {
-        validateSoftcap(options.softcap);
-        validateInput(q.dims(), k.dims(), v.dims(), o.dims());
-        const auto batch = q.dims()[0];
-        const auto numHeads = q.dims()[1];
-        const auto seqQ = q.dims()[2];
-        const auto seqKv = k.dims()[2];
-        const auto headDim = q.dims()[3];
-        const auto headDimV = v.dims()[3];
-        const auto expect = [](bool ok, const char* what) {
-            if(!ok)
-            {
-                throw std::invalid_argument(std::string("GpuFpReferenceSdpa::bprop: ") + what);
-            }
-        };
-        expect(dO.dims() == o.dims(), "dO must have O's shape");
-        expect(dQ.dims() == q.dims(), "dQ must have Q's shape");
-        expect(dK.dims() == k.dims(), "dK must have K's shape");
-        expect(dV.dims() == v.dims(), "dV must have V's shape");
-        if(options.lse != nullptr)
-        {
-            const auto& ld = options.lse->dims();
-            expect((ld.size() == 3 || (ld.size() == 4 && ld[3] == 1)) && ld[0] == batch
-                       && ld[1] == numHeads && ld[2] == seqQ,
-                   "lse must be [B, H, Sq] or [B, H, Sq, 1]");
-        }
-        std::vector<int64_t> maskDims;
+        const auto qType = hipdnn_test_sdk::utilities::nativeTypeToDataType<QDataType>();
+        std::optional<SdpaOperand> mask;
+        std::optional<SdpaOperand> dBias;
         if(options.attnMask != nullptr)
         {
-            maskDims = options.attnMask->dims();
-            expect(!maskDims.empty() && maskDims.size() <= 4, "attention mask must be rank 1..4");
-            const std::array<int64_t, 4> full = {batch, numHeads, seqQ, seqKv};
-            for(size_t i = 0; i < maskDims.size(); ++i)
-            {
-                const auto ctx = full[4 - maskDims.size() + i];
-                expect(maskDims[i] == 1 || maskDims[i] == ctx,
-                       "each attention mask dim must be 1 or the full size");
-            }
+            mask = deviceOperand(*options.attnMask);
         }
-        expect(options.dBias == nullptr
-                   || (options.attnMask != nullptr && options.dBias->dims() == maskDims),
-               "dBias requires an attention mask of the same shape");
-        expect(options.sinkToken == nullptr || options.lse != nullptr,
-               "a sink needs the sink-inclusive forward LSE");
-        expect(options.dSink == nullptr || options.sinkToken != nullptr, "dSink requires a sink");
-        const auto sink = sinkOperand(options.sinkToken, numHeads, sizeof(QDataType), "sinkToken");
-        const auto dSink = sinkOperand(options.dSink, numHeads, sizeof(QDataType), "dSink");
-        expect(options.dSink == nullptr || dSink.isFloat == sink.isFloat,
-               "dSink must have the sink's dtype");
-        expect((options.seqLenQ == nullptr) == (options.seqLenKv == nullptr),
-               "seqLenQ and seqLenKv must be given together");
-        for(auto* len : {options.seqLenQ, options.seqLenKv})
+        if(options.dBias != nullptr)
         {
-            expect(len == nullptr
-                       || (static_cast<int64_t>(len->elementCount()) == batch
-                           && !len->dims().empty() && len->dims()[0] == batch),
-                   "seq_len tensors must hold one value per batch");
+            dBias = deviceOperand(*options.dBias);
         }
-
-        const std::vector<std::string> defines
-            = {std::string("-DQ_TYPE=") + detail::HipRtcTypeName<QDataType>::VALUE,
-               std::string("-DK_TYPE=") + detail::HipRtcTypeName<KDataType>::VALUE,
-               std::string("-DV_TYPE=") + detail::HipRtcTypeName<VDataType>::VALUE,
-               std::string("-DO_TYPE=") + detail::HipRtcTypeName<ODataType>::VALUE,
-               std::string("-DDO_TYPE=") + detail::HipRtcTypeName<DODataType>::VALUE,
-               std::string("-DDQ_TYPE=") + detail::HipRtcTypeName<DQDataType>::VALUE,
-               std::string("-DDK_TYPE=") + detail::HipRtcTypeName<DKDataType>::VALUE,
-               std::string("-DDV_TYPE=") + detail::HipRtcTypeName<DVDataType>::VALUE,
-               std::string("-DMASK_TYPE=") + detail::HipRtcTypeName<MaskDataType>::VALUE,
-               std::string("-DCOMPUTE_TYPE=") + detail::HipRtcTypeName<ComputeDataType>::VALUE};
-
-        SdpaBwdLaunch launch;
-        launch.q = q.memory().deviceData();
-        launch.k = k.memory().deviceData();
-        launch.v = v.memory().deviceData();
-        launch.o = o.memory().deviceData();
-        launch.dO = dO.memory().deviceData();
-        launch.dQ = dQ.memory().deviceData();
-        launch.dK = dK.memory().deviceData();
-        launch.dV = dV.memory().deviceData();
-        launch.mask
-            = options.attnMask != nullptr ? options.attnMask->memory().deviceData() : nullptr;
-        launch.dBias = options.dBias != nullptr ? options.dBias->memory().deviceData() : nullptr;
-        launch.lse = options.lse != nullptr
-                         ? static_cast<const float*>(options.lse->memory().deviceData())
-                         : nullptr;
-        launch.seqLenQ = options.seqLenQ != nullptr
-                             ? static_cast<const int32_t*>(options.seqLenQ->memory().deviceData())
-                             : nullptr;
-        launch.seqLenKv = options.seqLenKv != nullptr
-                              ? static_cast<const int32_t*>(options.seqLenKv->memory().deviceData())
-                              : nullptr;
-        launch.strides
-            = {q.strides(),
-               k.strides(),
-               v.strides(),
-               o.strides(),
-               dO.strides(),
-               dQ.strides(),
-               dK.strides(),
-               dV.strides(),
-               options.attnMask != nullptr ? options.attnMask->strides() : std::vector<int64_t>{},
-               options.dBias != nullptr ? options.dBias->strides() : std::vector<int64_t>{},
-               options.lse != nullptr ? options.lse->strides() : std::vector<int64_t>{}};
-        launch.seqLenQStride = options.seqLenQ != nullptr ? options.seqLenQ->strides()[0] : 0;
-        launch.seqLenKvStride = options.seqLenKv != nullptr ? options.seqLenKv->strides()[0] : 0;
-        launch.maskDims = maskDims;
-        launch.batch = batch;
-        launch.numHeads = numHeads;
-        launch.numHeadsK = k.dims()[1];
-        launch.numHeadsV = v.dims()[1];
-        launch.seqQ = seqQ;
-        launch.seqKv = seqKv;
-        launch.headDim = headDim;
-        launch.headDimV = headDimV;
-        launch.scale = options.attnScale.value_or(1.0F);
-        launch.leftBound = options.leftBound;
-        launch.rightBound = options.rightBound;
-        launch.topLeftAlignment = options.topLeftAlignment;
-        launch.dropoutMask = dropoutMaskPointer(options.dropoutMask, batch, numHeads, seqQ, seqKv);
-        launch.dropoutMaskStrides = dropoutMaskStrides(options.dropoutMask);
-        launch.dropoutScale = options.dropoutScale.value_or(1.0F);
-        launch.dropoutScaleInv = options.dropoutScaleInv.value_or(1.0F);
-        launch.softcap = options.softcap.value_or(0.0F);
-        launch.alibi = options.alibi;
-        launch.sink = sink.data;
-        launch.sinkStride = sink.stride;
-        launch.sinkIsFloat = sink.isFloat;
-        launch.dSink = dSink.data;
-        launch.dSinkStride = dSink.stride;
-        launch.dSinkIsFloat = dSink.isFloat;
-        launchSdpaBwd(launch, defines);
+        const auto sink
+            = typedSinkOperand(options.sinkToken, qType, sizeof(QDataType), "sinkToken");
+        const auto dSink = typedSinkOperand(options.dSink, qType, sizeof(QDataType), "dSink");
+        bprop(hipdnn_test_sdk::utilities::nativeTypeToDataType<ComputeDataType>(),
+              deviceOperand(q),
+              deviceOperand(k),
+              deviceOperand(v),
+              deviceOperand(o),
+              deviceOperand(dO),
+              deviceOperand(dQ),
+              deviceOperand(dK),
+              deviceOperand(dV),
+              mask.has_value() ? &mask.value() : nullptr,
+              dBias.has_value() ? &dBias.value() : nullptr,
+              sink.has_value() ? &sink.value() : nullptr,
+              dSink.has_value() ? &dSink.value() : nullptr,
+              options);
 
         dQ.memory().markDeviceModified();
         dK.memory().markDeviceModified();
@@ -841,38 +988,67 @@ private:
         bool topLeftAlignment = true;
     };
 
-    /// A sink-shaped operand ([1, H, 1, 1]) on the device: pointer, per-head stride, and whether
-    /// its elements are FLOAT (otherwise the Q dtype). Absent (nullptr) yields an empty operand.
-    struct SdpaSinkOperand
+    /// A sink-shaped operand ([1, H, 1, 1]) as the kernels take it: device pointer, per-head
+    /// stride, and whether its elements are FLOAT (otherwise the Q dtype). An absent operand
+    /// (nullptr) yields an empty one.
+    struct SdpaSinkLaunch
     {
         void* data = nullptr;
         int64_t stride = 0;
         bool isFloat = true;
     };
 
-    static SdpaSinkOperand sinkOperand(hipdnn_data_sdk::utilities::ITensor* tensor,
-                                       int64_t numHeads,
-                                       size_t ioElementSize,
-                                       const char* name)
+    static SdpaSinkLaunch sinkLaunch(const SdpaOperand* operand,
+                                     hipdnn_flatbuffers_sdk::data_objects::DataType qType,
+                                     int64_t numHeads,
+                                     const char* name)
     {
-        if(tensor == nullptr)
+        using hipdnn_flatbuffers_sdk::data_objects::DataType;
+        if(operand == nullptr)
         {
             return {};
         }
-        const auto& d = tensor->dims();
-        if(d.size() != 4 || d[0] != 1 || d[1] != numHeads || d[2] != 1 || d[3] != 1)
+        const auto& d = operand->dims;
+        if(d.size() != 4 || operand->strides.size() != 4 || d[0] != 1 || d[1] != numHeads
+           || d[2] != 1 || d[3] != 1)
         {
             throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
                                         + " must be [1, H, 1, 1]");
         }
         // FLOAT or the Q dtype (when Q is float they coincide).
-        const bool isFloat = tensor->elementSize() == sizeof(float);
-        if(!isFloat && tensor->elementSize() != ioElementSize)
+        const bool isFloat = operand->type == DataType::FLOAT;
+        if(!isFloat && operand->type != qType)
         {
             throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
                                         + " must be FLOAT or the Q dtype");
         }
-        return {tensor->rawDeviceData(), tensor->strides()[1], isFloat};
+        return {operand->data, operand->strides[1], isFloat};
+    }
+
+    /// A typed sink or sink gradient as a run-time operand. The tensor does not name its data
+    /// type; it is FLOAT or Q's (the typed options accept no other), so the element size tells
+    /// which.
+    static std::optional<SdpaOperand>
+        typedSinkOperand(hipdnn_data_sdk::utilities::ITensor* tensor,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType qType,
+                         size_t qElementSize,
+                         const char* name)
+    {
+        if(tensor == nullptr)
+        {
+            return std::nullopt;
+        }
+        if(tensor->elementSize() != sizeof(float) && tensor->elementSize() != qElementSize)
+        {
+            throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
+                                        + " must be FLOAT or the Q dtype");
+        }
+        return SdpaOperand{tensor->elementSize() == sizeof(float)
+                               ? hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT
+                               : qType,
+                           tensor->rawDeviceData(),
+                           tensor->dims(),
+                           tensor->strides()};
     }
 
     static void launchSdpaBwd(const SdpaBwdLaunch& launch, const std::vector<std::string>& defines);
@@ -888,7 +1064,8 @@ private:
                                   const int32_t* seqLen,
                                   int64_t seqLenStride,
                                   const SdpaPagedSide& paged,
-                                  const char* inType);
+                                  const char* inType,
+                                  bool seqLenIsCumulative = false);
 
     // fp8 dequantization on the device: a packed float copy of x * descale, with a FLOAT scalar
     // or [B, H_kv, 1, 1] descale; head h of x uses KV head h / headsPerKv. A per-head descale is
@@ -897,9 +1074,8 @@ private:
     // and a paged x (pageTable set; pagedMaxSeq is the logical key extent) is read only at the
     // live rows its table maps, the slots the forward reads. Skipped elements of the copy are
     // zero; the forward never reads them.
-    template <class T>
     static hipdnn_data_sdk::utilities::Tensor<float>
-        dequantize(hipdnn_data_sdk::utilities::TensorBase<T>& x,
+        dequantize(const SdpaOperand& x,
                    hipdnn_data_sdk::utilities::TensorBase<float>* descale,
                    int64_t batch,
                    int64_t numHeadsKv,
@@ -907,7 +1083,8 @@ private:
                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLen,
                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* pageTable,
                    int64_t pagedMaxSeq,
-                   const char* name)
+                   const char* name,
+                   bool seqLenIsCumulative = false)
     {
         const bool paged = pageTable != nullptr;
         const float* descalePtr = nullptr;
@@ -934,8 +1111,16 @@ private:
         int64_t seqLenStride = 0;
         if(seqLen != nullptr)
         {
-            if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
-               || seqLen->dims()[0] != batch)
+            if(seqLenIsCumulative)
+            {
+                if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*seqLen, batch))
+                {
+                    throw std::invalid_argument(std::string("GpuFpReferenceSdpa: cu_seq_len for ")
+                                                + name + " must be [B + 1, 1, 1, 1] with stride 1");
+                }
+            }
+            else if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
+                    || seqLen->dims()[0] != batch)
             {
                 throw std::invalid_argument(
                     "GpuFpReferenceSdpa: seq_len tensors must hold one value per batch");
@@ -945,19 +1130,19 @@ private:
         }
         // The logical [B, H, S, D] the forward addresses: x itself, or a paged container's
         // batches through its table.
-        auto logicalDims = x.dims();
+        auto logicalDims = x.dims;
         SdpaPagedSide pagedSideArgs;
         if(paged)
         {
-            pagedSideArgs = pagedSide(*pageTable, x.dims(), batch, pagedMaxSeq);
-            logicalDims = {batch, x.dims()[1], pagedMaxSeq, x.dims()[3]};
+            pagedSideArgs = pagedSide(*pageTable, x.dims, batch, pagedMaxSeq);
+            logicalDims = {batch, x.dims[1], pagedMaxSeq, x.dims[3]};
         }
-        hipdnn_data_sdk::utilities::Tensor<float> out(x.dims());
+        hipdnn_data_sdk::utilities::Tensor<float> out(x.dims);
         out.fillWithValue(0.0F);
         auto* outPtr = static_cast<float*>(out.memory().deviceData());
-        launchSdpaDequant(x.memory().deviceData(),
+        launchSdpaDequant(x.data,
                           logicalDims,
-                          x.strides(),
+                          x.strides,
                           outPtr,
                           descalePtr,
                           batchStride,
@@ -966,7 +1151,8 @@ private:
                           seqLenPtr,
                           seqLenStride,
                           pagedSideArgs,
-                          detail::HipRtcTypeName<T>::VALUE);
+                          detail::hipRtcTypeName(x.type),
+                          seqLenIsCumulative);
         out.memory().markDeviceModified();
         return out;
     }
@@ -1093,7 +1279,9 @@ private:
                               bool alibi = false,
                               const SdpaFp8Softmax& fp8 = {},
                               const uint8_t* blockMask = nullptr,
-                              const std::vector<int64_t>& blockMaskStrides = {});
+                              const std::vector<int64_t>& blockMaskStrides = {},
+                              bool seqLenQIsCumulative = false,
+                              bool seqLenKvIsCumulative = false);
 
     // cuDNN block-sparse mask on the device, after checking its shape (CpuFpReferenceSdpa's
     // validateBlockMask): UINT8 [B, H, ceil(Sq / 128), ceil(ceil(Skv / 128) / 8)].
@@ -1125,28 +1313,21 @@ private:
                                    float* amax,
                                    const char* outType);
 
-    /// The fp8 format of an fp8 element type, NONE for any other type.
-    template <class T>
-    static constexpr SdpaFp8Format fp8FormatOf()
+    /// The fp8 format of an fp8 data type, NONE for any other type.
+    static SdpaFp8Format fp8FormatOf(hipdnn_flatbuffers_sdk::data_objects::DataType type)
     {
-        if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>)
+        using hipdnn_flatbuffers_sdk::data_objects::DataType;
+        switch(type)
         {
+        case DataType::FP8_E4M3:
             return SdpaFp8Format::E4M3;
-        }
-        else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>)
-        {
+        case DataType::FP8_E4M3_FNUZ:
             return SdpaFp8Format::E4M3_FNUZ;
-        }
-        else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>)
-        {
+        case DataType::FP8_E5M2:
             return SdpaFp8Format::E5M2;
-        }
-        else if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>)
-        {
+        case DataType::FP8_E5M2_FNUZ:
             return SdpaFp8Format::E5M2_FNUZ;
-        }
-        else
-        {
+        default:
             return SdpaFp8Format::NONE;
         }
     }

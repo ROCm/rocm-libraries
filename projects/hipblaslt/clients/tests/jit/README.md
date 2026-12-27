@@ -9,12 +9,15 @@ library, so they need neither Python nor a generator.
 
 ## Build and run from a checkout
 
-Build as in the [JIT build instructions](../../../JIT.md#build), then, from
-the repository root:
+Build as in the [JIT build instructions](../../../JIT.md#build), then run the Linux test commands below from the repository root.
+Use `umask 0002` so a test that creates a group-writable cache root fails locally as it does in CI.
 
 ```bash
-ctest --test-dir "$project_build/clients/tests/jit" -L jit-cpu --output-on-failure
-ctest --test-dir "$project_build/clients/tests/jit" -L jit-gpu --output-on-failure
+(
+  umask 0002
+  ctest --test-dir "$project_build/clients/tests/jit" -L jit-cpu --output-on-failure &&
+    ctest --test-dir "$project_build/clients/tests/jit" -L jit-gpu --output-on-failure
+)
 ```
 
 `-L jit-cpu` runs the tests that need no GPU. `-L jit-gpu` runs the tests that

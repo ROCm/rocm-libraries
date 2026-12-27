@@ -42,7 +42,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import (
     SDPA_BWD_CDNA9_TARGETS,
     SDPA_BWD_GFX11_TARGET,
@@ -200,8 +200,8 @@ def _run_gate(
 def _compile_one(task: tuple[str, str, bool]) -> cdna.Outcome:
     """Compile one object (and gate it on a gated arch, ``_gated``). Never raises for a build failure.
 
-    Cache mode, as every backward object is built: no IR dump is requested, and the object is read back from the one artifact this
-    compile wrote to a fresh cache directory.
+    Compiled in cache mode (no IR dump) with an isolated ``FLYDSL_RUNTIME_CACHE_DIR`` so cache hits do not suppress
+    ``print-after=greedy``; the object is extracted from the compiled artifact.
     """
     arch, dtype, hv = task
     try:
@@ -213,15 +213,18 @@ def _compile_one(task: tuple[str, str, bool]) -> cdna.Outcome:
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(work / "cache")
             greedy = work / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             if _gated(arch):
                 with cdna._stderr_to(greedy):
                     cdna._print_after_greedy()
-                    jf(*cdna.synth_compile_args(jf))
+                    cf = flyc.compile(
+                        jf, *cdna.synth_compile_args(jf), compile_only=True
+                    )
             else:
-                jf(*cdna.synth_compile_args(jf))
-            ((_, artifact),) = jf._mem_cache.items()
-            label = f"{spec_key(arch, dtype, hv)} cache artifact"
-            blob = extract_bin_attr(artifact._ir_text, label)
+                cf = flyc.compile(jf, *cdna.synth_compile_args(jf), compile_only=True)
+            label = f"{spec_key(arch, dtype, hv)} compiled artifact"
+            blob = hsaco_from_compiled(cf, label)
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(f"{label}: the extracted object is not an ELF")
             if _gated(arch):

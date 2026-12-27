@@ -138,3 +138,65 @@ def test_cli_lists_incomplete_and_missing_shards_in_submit_format(tmp_path, caps
 def test_cli_with_a_missing_results_dir_is_a_usage_error(tmp_path, capsys):
     assert completion.main([str(tmp_path / "nope")]) == 2
     assert "no such results dir" in capsys.readouterr().err
+
+
+def test_adversarial_1of1_completion_and_resume_round_trip(tmp_path, capsys):
+    import json
+
+    fwd_id = "adversarial/test_fwd_a.py::f1"
+    bwd_id = "adversarial/test_bwd_b.py::b1"
+    run = tmp_path / "adv_run"
+    shard = run / "adversarial-1of1"
+    write_pass(
+        shard,
+        "",
+        {},
+        [row(fwd_id, fwd="hipdnn:Y", fwd_engines="X;Y")],
+        [fwd_id, bwd_id],
+    )
+    (shard / "run-options.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "hipdnn_prefix": "/opt/rocm",
+                "all_engines": True,
+                "pairs": False,
+                "exhaustive": False,
+                "kernel_ids": False,
+                "layout_mode": "pytorch",
+                "fwd_no_stats": False,
+                "suite": "adversarial",
+                "release": None,
+                "shard": None,
+                "packed_gpu": False,
+            }
+        )
+        + "\n"
+    )
+    assert completion.shard_gaps(shard) == [
+        "main: 1 of 2 cases have no row",
+        "fwd/X: not started (1 cases)",
+    ]
+    assert completion.main([str(run)]) == 0
+    assert capsys.readouterr().out.splitlines() == ["adversarial 1 1"]
+
+    write_pass(
+        shard,
+        "",
+        {},
+        [
+            row(fwd_id, fwd="hipdnn:Y", fwd_engines="X;Y"),
+            row(bwd_id, bwd="hipdnn:Y", bwd_engines="Y"),
+        ],
+        [fwd_id, bwd_id],
+    )
+    write_pass(
+        shard,
+        "all-engines/fwd/X",
+        {"kind": "sweep", "direction": "fwd", "pin_fwd": "X"},
+        [row(fwd_id, fwd="hipdnn:X")],
+        [fwd_id],
+    )
+    assert completion.shard_gaps(shard) == []
+    assert completion.main([str(run)]) == 0
+    assert capsys.readouterr().out == ""
