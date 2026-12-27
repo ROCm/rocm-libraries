@@ -4281,7 +4281,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # GIR owns these reads. Keep the offset and the read count; do not build the modules this walk drops.
     self._recordScaffoldReads = kernel.get("UseLoopModel", False)
 
-    swapReadOnce, readBufferSwapped = GirFrameMode.ownsLegacyLds(kernel), False
+    readBufferSwapped = False
     for uIdx in range(0, kernel["LoopIters"]):
       u = uIdx % kernel["LoopIters"]    #   u: index in compute loop (in contrast to the notion of global read loop)
       isLastLoop = not isNGLL
@@ -4500,11 +4500,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
       if ((hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0)) \
-         and not (swapReadOnce and readBufferSwapped):
-        # Swap the LR buffer token only when the LR buffer actually changes: once per body, however
-        # many sub-iterations the local-read prefetch then reads there. GIR checks the token against
-        # the read address, so a kernel it owns moves it once.
-        # TODO: the other kernels move it at every sub-iteration.
+         and not readBufferSwapped:
+        # The read address moves to the next buffer once per body, however many
+        # sub-iterations the local-read prefetch then reads there.
         recorderOf(self).cursor.swapRead()
         readBufferSwapped = True
       if isOptNLL:
@@ -5258,7 +5256,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # unrolled loop: mac iterations
     ############################################################################
     # double/quadruple the number of compute loop for each DepthU's worth of data read
-    swapReadOnce, readBufferSwapped = GirFrameMode.ownsLegacyLds(kernel), False
+    readBufferSwapped = False
     for uIdx in range(0, kernel["LoopIters"]):
       u = uIdx % kernel["LoopIters"]    #   u: index in compute loop (in contrast to the notion of global read loop)
 
@@ -5407,8 +5405,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
       # Prefetch reads for next loop target LDS1; current iteration reads target LDS0
-      if hasLiveLdsData and doNext and not (swapReadOnce and readBufferSwapped):
-        # Swap the LR buffer, once per body in a kernel GIR owns, as in noLoadLoopBody.
+      if hasLiveLdsData and doNext and not readBufferSwapped:
+        # Swap the LR buffer once per body, as the read address does: every
+        # sub-iteration the prefetch reads for the next trip is in one buffer.
         recorderOf(self).cursor.swapRead()
         readBufferSwapped = True
       if kernel["_HalfPLR"]:

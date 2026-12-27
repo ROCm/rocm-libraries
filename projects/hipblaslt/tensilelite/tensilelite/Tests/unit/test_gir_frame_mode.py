@@ -73,18 +73,6 @@ def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(overrides)
     assert Mode.girFrameMode(dict(TDM2_PGR1, **overrides)) == Mode.OFF
 
 
-@pytest.mark.parametrize("plr, loopIters, mode", [
-    (1, 4, Mode.LOWER), (2, 4, Mode.OFF), (3, 4, Mode.OFF),
-    # The writer reads PrefetchLocalRead modulo LoopIters ahead.
-    (2, 2, Mode.LOWER), (3, 2, Mode.LOWER), (2, 1, Mode.LOWER),
-])
-def test_a_kernel_whose_read_token_moves_twice_a_trip_keeps_it(plr, loopIters, mode):
-    kernel = dict(TDM2_PGR1, PrefetchLocalRead=plr, LoopIters=loopIters)
-    assert Mode.girFrameMode(kernel) == mode
-    if mode == Mode.OFF:
-        assert "PrefetchLocalRead" in Mode.whyNot(kernel, Mode.LOWER)
-
-
 @pytest.mark.parametrize("kernel, mode", [
     (TDM2_PGR1, Mode.OFF), (TDM2_PGR1, Mode.LOWER), (TDM2_PGR2, Mode.OFF), (TDM3, Mode.OWN),
     (LOOP_MODEL, Mode.OWN), (LEGACY, Mode.OFF),

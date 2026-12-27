@@ -65,15 +65,6 @@ def notYetRecorded(kernel):
     return "the fused all-to-all election" if isFusedA2A(kernel["ProblemType"]) else None
 
 
-def _readTokenOutrunsAddress(kernel):
-    """Whether a trip of `kernel` reads two or more sub-iterations of the next one ahead. The read
-    address then moves to the next LDS buffer once, but the writer moves the token at every
-    sub-iteration, so with two buffers the second one names a buffer it does not read. A contract
-    follows the address and cannot give that token."""
-    ahead, iters = kernel.get("PrefetchLocalRead") or 0, kernel.get("LoopIters") or 1
-    return ahead % iters > 1
-
-
 def requestedMode(state):
     """The mode `state`'s GirFrameMode parameter asks for, or None when it leaves the choice (-1)."""
     value = state.get("GirFrameMode", -1)
@@ -96,8 +87,6 @@ def whyNot(state, mode):
         return "GIR cannot order the %s family yet" % family
     if family not in LOWERED_FAMILIES:
         return "the GIR frame recorder does not describe the %s family yet" % family
-    if _readTokenOutrunsAddress(state):
-        return "its read token moves more often than its read address (PrefetchLocalRead)"
     missing = notYetRecorded(state)
     return missing and "the GIR frame recorder does not describe %s yet" % missing
 
