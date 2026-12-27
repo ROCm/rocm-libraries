@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include <roc/hostnumerics/block_dequantization.hpp>
 #include <roc/hostnumerics/mx.hpp>
 
 #include "test_support.hpp"
@@ -16,6 +17,15 @@
 namespace roc::hostnumerics {
 namespace {
 using test::truncateAndWrap;
+
+// Exercise the public decoder in the native, installed and embedded test builds.
+TEST(BlockDequantization, DecodesOneBlock) {
+    Tensor data(ScalarType::UInt4, Shape{1, 1});
+    data.storeFrom({0, 0}, 3, truncateAndWrap);
+    const auto scales = Tensor(2.0f).broadcastTo({1, 1});
+    const auto decoded = dequantizeBlocks(data, scales, 1, 1, ScalarType::Float32);
+    EXPECT_EQ(decoded.loadAs<float>({0, 0}, truncateAndWrap), 6.0f);
+}
 
 // Tutorial. Fill the packed operand and its block scales independently.
 TEST(MxTutorial, SuppliesEncodedValuesAndScales) {

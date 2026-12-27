@@ -169,6 +169,30 @@ TEST_F(MasterSolutionLibraryMappingTest, CompressedUidMappingRetainsFullWidthIde
     EXPECT_EQ(lib.getSolutionByUid(hardware, 0), nullptr);
 }
 
+// A map left from another build of the same architecture can send a UID to an
+// index that now holds another valid solution. That solution is not returned.
+TEST_F(MasterSolutionLibraryMappingTest, UidMapEntryForAnotherSolutionFindsNothing)
+{
+    constexpr uint64_t c_mappedUid = uint64_t{1} << 40;
+    constexpr uint64_t c_storedUid = c_mappedUid + 1;
+    constexpr int      c_index     = 7;
+
+    TestLibrary lib;
+    lib.uidIndexMapping   = {{c_mappedUid, c_index}, {c_storedUid, c_index}};
+    auto solution         = std::make_shared<TensileLite::ContractionSolution>();
+    solution->index       = c_index;
+    solution->solutionUid = c_storedUid;
+    solution->requiredHostWorkspaceSizePerProblem = 0;
+    lib.solutions.emplace(c_index, solution);
+
+    TensileLite::AMDGPU hardware(TensileLite::AMDGPU::Processor::gfx942, 304, "test-device");
+    TensileLite::ContractionProblemGemm problem;
+    EXPECT_EQ(lib.getSolutionByUid(hardware, c_mappedUid), nullptr);
+    EXPECT_EQ(lib.getSolutionByUid(problem, hardware, c_mappedUid), nullptr);
+    EXPECT_EQ(lib.getSolutionByUid(hardware, c_storedUid), solution);
+    EXPECT_EQ(lib.getSolutionByUid(problem, hardware, c_storedUid), solution);
+}
+
 TEST_F(MasterSolutionLibraryMappingTest, UidMappingLoadsOnFirstUidLookup)
 {
     const std::string arch = "gfx9999";

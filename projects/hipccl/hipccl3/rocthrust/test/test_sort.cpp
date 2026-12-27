@@ -19,6 +19,8 @@
 #include <thrust/iterator/retag.h>
 #include <thrust/sort.h>
 
+#include <functional>
+
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
 #include "test_utils.hpp"
@@ -45,7 +47,9 @@ using SortTestsParams =
                    ParamsSort<unsigned short, int, _THRUST_STD::greater<unsigned short>>,
                    ParamsSort<unsigned short, int, custom_compare_less<unsigned short>>,
                    ParamsSort<unsigned short, double>,
-                   ParamsSort<int, long long>>;
+                   ParamsSort<int, long long>,
+                   ParamsSort<int, int, ::std::less<>>,
+                   ParamsSort<int, int, ::std::greater<int>>>;
 
 TYPED_TEST_SUITE(SortTests, SortTestsParams);
 

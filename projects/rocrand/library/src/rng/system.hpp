@@ -363,6 +363,10 @@ struct device_system
                                  hipStream_t       stream,
                                  Args... args)
     {
+        // Clear any error left pending by an earlier, unrelated HIP call, so that the check
+        // after the launch only reports a failure of this launch.
+        (void)hipGetLastError();
+
         bool launched = false;
         host::for_each_arch(
             [&](auto arch_tag)

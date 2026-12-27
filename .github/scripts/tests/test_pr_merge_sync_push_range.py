@@ -13,10 +13,13 @@ from unittest.mock import MagicMock, call, patch
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 import pr_merge_sync_push_range as sut
+from mirror_state import healthy_state
 from repo_config_model import RepoEntry
 
 
-def make_entry(name: str, *, auto_push: bool = True) -> RepoEntry:
+def make_entry(
+    name: str, *, auto_push: bool = True, verified: bool = False
+) -> RepoEntry:
     return RepoEntry(
         name=name,
         url=f"ROCm/{name}",
@@ -25,6 +28,7 @@ def make_entry(name: str, *, auto_push: bool = True) -> RepoEntry:
         auto_subtree_pull=False,
         auto_subtree_push=auto_push,
         monorepo_source_of_truth=True,
+        verify_tree_parity=verified,
     )
 
 
@@ -220,6 +224,34 @@ class DestinationQueueTest(unittest.TestCase):
         self.assertEqual(starts["projects/hipblaslt"], self.SHAS[0])
         self.assertEqual(starts["projects/rocblas"], self.SHAS[1])
 
+    def test_blocked_snapshot_retains_verified_start_for_legacy_rollback(self):
+        client = MagicMock()
+        client.get_workflow_runs.return_value = [{"id": 20, "head_sha": self.SHAS[1]}]
+        client.get_workflow_run_jobs.return_value = [
+            {"name": "Plan destination queues", "conclusion": "success"},
+            self._job("projects/composablekernel", "failure"),
+        ]
+        client.get_workflow_run_artifact_json.return_value = {
+            "include": [
+                {
+                    "subtree": "projects/composablekernel",
+                    "start": self.SHAS[0],
+                    "after": self.SHAS[2],
+                    "mode": "blocked",
+                }
+            ]
+        }
+        with patch.object(sut, "_run_git", return_value="\n".join(reversed(self.SHAS))):
+            starts = sut.find_destination_queue_starts(
+                client,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                ["projects/composablekernel"],
+            )
+        self.assertEqual(starts["projects/composablekernel"], self.SHAS[0])
+
     def test_failed_snapshot_does_not_regress_past_older_success(self):
         client = MagicMock()
         client.get_workflow_runs.return_value = [
@@ -350,16 +382,245 @@ class DestinationQueueTest(unittest.TestCase):
             matrix,
             [
                 sut.DestinationQueue(
-                    "projects/composablekernel", self.SHAS[1], self.SHAS[2]
+                    "projects/composablekernel",
+                    self.SHAS[1],
+                    self.SHAS[2],
+                    repository="composablekernel",
                 ),
-                sut.DestinationQueue("projects/hipblaslt", self.SHAS[0], self.SHAS[2]),
+                sut.DestinationQueue(
+                    "projects/hipblaslt",
+                    self.SHAS[0],
+                    self.SHAS[2],
+                    repository="hipblaslt",
+                ),
             ],
         )
+
+    def test_verified_cursor_replaces_legacy_checkpoint_only_for_ck(self):
+        config = [
+            make_entry("composablekernel", verified=True),
+            make_entry("hipblaslt"),
+        ]
+        state = healthy_state(
+            "ROCm/rocm-libraries",
+            config[0],
+            self.SHAS[1],
+            "a" * 40,
+            "b" * 40,
+            now="now",
+        )
+        state_store = MagicMock()
+        state_store.read.return_value = state
+        with patch.object(sut, "validate_persisted_state"), patch.object(
+            sut,
+            "find_destination_queue_starts",
+            return_value={"projects/hipblaslt": self.SHAS[0]},
+        ) as legacy, patch.object(
+            sut,
+            "list_push_commits",
+            side_effect=lambda start, after: (
+                [self.SHAS[2]]
+                if start == self.SHAS[1]
+                else [self.SHAS[1], self.SHAS[2]]
+            ),
+        ), patch.object(
+            sut,
+            "list_commit_changed_files",
+            side_effect=lambda sha: (
+                ["projects/hipblaslt/README.md"]
+                if sha == self.SHAS[1]
+                else ["projects/composablekernel/README.md"]
+            ),
+        ):
+            matrix = sut.build_destination_matrix(
+                MagicMock(),
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                state_store=state_store,
+            )
+        self.assertEqual(
+            matrix,
+            [
+                sut.DestinationQueue(
+                    "projects/composablekernel",
+                    self.SHAS[1],
+                    self.SHAS[2],
+                    repository="composablekernel",
+                ),
+                sut.DestinationQueue(
+                    "projects/hipblaslt",
+                    self.SHAS[0],
+                    self.SHAS[2],
+                    repository="hipblaslt",
+                ),
+            ],
+        )
+        self.assertEqual(legacy.call_args.args[5], ["projects/hipblaslt"])
+
+    def test_unbootstrapped_verified_destination_schedules_bootstrap(self):
+        config = [make_entry("composablekernel", verified=True)]
+        state_store = MagicMock()
+        state_store.read.return_value = None
+        with patch.object(
+            sut,
+            "find_destination_queue_starts",
+            return_value={"projects/composablekernel": self.SHAS[0]},
+        ) as legacy:
+            matrix = sut.build_destination_matrix(
+                MagicMock(),
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                state_store=state_store,
+            )
+        self.assertEqual(
+            matrix,
+            [
+                sut.DestinationQueue(
+                    "projects/composablekernel",
+                    self.SHAS[0],
+                    self.SHAS[2],
+                    "bootstrap",
+                    "Initialize verified state",
+                    "composablekernel",
+                )
+            ],
+        )
+        self.assertEqual(legacy.call_args.args[5], ["projects/composablekernel"])
+
+    def test_blocked_verified_destination_is_not_retried_automatically(self):
+        config = [make_entry("composablekernel", verified=True)]
+        state_store = MagicMock()
+        state_store.read.return_value = MagicMock(
+            status="blocked",
+            verified_source_cursor=self.SHAS[0],
+            last_error_class="patch_conflict",
+            last_error="cannot apply",
+        )
+        with patch.object(sut, "find_destination_queue_starts") as legacy:
+            matrix = sut.build_destination_matrix(
+                MagicMock(),
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                state_store=state_store,
+            )
+        self.assertEqual(len(matrix), 1)
+        self.assertEqual(matrix[0].mode, "blocked")
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[0])
+        self.assertIn("patch_conflict", matrix[0].message)
+        legacy.assert_not_called()
+
+    def test_verified_state_read_failure_does_not_block_legacy_destination(self):
+        config = [
+            make_entry("composablekernel", verified=True),
+            make_entry("hipblaslt"),
+        ]
+        state_store = MagicMock()
+        state_store.read.side_effect = RuntimeError("state API unavailable")
+        with patch.object(
+            sut,
+            "find_destination_queue_starts",
+            return_value={
+                "projects/composablekernel": self.SHAS[0],
+                "projects/hipblaslt": self.SHAS[2],
+            },
+        ) as legacy:
+            matrix = sut.build_destination_matrix(
+                MagicMock(),
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                state_store=state_store,
+            )
+        self.assertEqual(len(matrix), 1)
+        self.assertEqual(matrix[0].subtree, "projects/composablekernel")
+        self.assertEqual(matrix[0].mode, "state_error")
+        self.assertEqual(
+            matrix[0].message,
+            "Durable state is unavailable; inspect the planner log",
+        )
+        self.assertEqual(
+            legacy.call_args.args[5],
+            ["projects/composablekernel", "projects/hipblaslt"],
+        )
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[0])
+
+    def test_invalid_verified_evidence_becomes_visible_state_error(self):
+        config = [make_entry("composablekernel", verified=True)]
+        state = healthy_state(
+            "ROCm/rocm-libraries",
+            config[0],
+            self.SHAS[1],
+            "a" * 40,
+            "b" * 40,
+            now="now",
+        )
+        state_store = MagicMock()
+        state_store.read.return_value = state
+        with patch.object(
+            sut,
+            "validate_persisted_state",
+            side_effect=RuntimeError("stored tree mismatch"),
+        ):
+            matrix = sut.build_destination_matrix(
+                MagicMock(),
+                config,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                state_store=state_store,
+            )
+        self.assertEqual(matrix[0].mode, "state_error")
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[1])
+        self.assertEqual(
+            matrix[0].message,
+            "Durable state evidence is invalid; inspect the planner log",
+        )
+
+    def test_manifest_preserves_blocked_mode_and_safe_start(self):
+        payload = {
+            "include": [
+                {
+                    "subtree": "projects/composablekernel",
+                    "start": self.SHAS[0],
+                    "after": self.SHAS[2],
+                    "mode": "blocked",
+                }
+            ]
+        }
+        queues = sut._parse_plan_manifest(payload, ["projects/composablekernel"])
+        self.assertEqual(queues["projects/composablekernel"].mode, "blocked")
+        self.assertEqual(
+            queues["projects/composablekernel"].start_exclusive_sha,
+            self.SHAS[0],
+        )
+
+    def test_manifest_ignores_destination_outside_requested_subset(self):
+        payload = self._manifest(
+            ("projects/composablekernel", self.SHAS[0], self.SHAS[2]),
+            ("projects/hipblaslt", self.SHAS[0], self.SHAS[2]),
+        )
+        queues = sut._parse_plan_manifest(payload, ["projects/hipblaslt"])
+        self.assertEqual(list(queues), ["projects/hipblaslt"])
 
     def test_matrix_output_contract(self):
         matrix = [
             sut.DestinationQueue(
-                "projects/composablekernel", self.SHAS[0], self.SHAS[2]
+                "projects/composablekernel",
+                self.SHAS[0],
+                self.SHAS[2],
+                repository="composablekernel",
             )
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -371,7 +632,8 @@ class DestinationQueueTest(unittest.TestCase):
                 )
             expected = (
                 'matrix={"include":[{"subtree":"projects/composablekernel",'
-                f'"start":"{self.SHAS[0]}","after":"{self.SHAS[2]}"}}]}}\n'
+                f'"start":"{self.SHAS[0]}","after":"{self.SHAS[2]}",'
+                '"mode":"sync","message":"","repository":"composablekernel"}]}\n'
             )
             self.assertEqual(output.read_text(), expected)
             self.assertEqual(matrix_file.read_text(), expected.removeprefix("matrix="))
@@ -579,6 +841,114 @@ class PushPlanTest(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_automatic_range_refuses_already_blocked_state(self):
+        entry = make_entry("composablekernel", verified=True)
+        store = MagicMock()
+        store.read.return_value = MagicMock(status="blocked")
+        with patch.object(sut, "build_push_plan") as build:
+            with self.assertRaisesRegex(
+                RuntimeError, "only replay through reconciliation"
+            ):
+                sut.sync_push_range(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    self.SHAS[0],
+                    self.SHAS[1],
+                    subtree="projects/composablekernel",
+                    state_store=store,
+                )
+        build.assert_not_called()
+
+    def test_verified_range_advances_only_after_all_items_sync(self):
+        entry = make_entry("composablekernel", verified=True)
+        client = MagicMock()
+        store = MagicMock()
+        store.read.return_value = None
+        plan = [
+            sut.PushSyncItem(self.SHAS[0], 101, ("projects/composablekernel",)),
+            sut.PushSyncItem(self.SHAS[1], 102, ("projects/composablekernel",)),
+        ]
+        with patch.object(sut, "build_push_plan", return_value=plan), patch.object(
+            sut, "sync_pull_request"
+        ) as sync, patch.object(sut, "verify_and_advance") as verify:
+            sut.sync_push_range(
+                client,
+                [entry],
+                "ROCm/rocm-libraries",
+                "before",
+                self.SHAS[1],
+                subtree="projects/composablekernel",
+                state_store=store,
+            )
+        self.assertEqual(sync.call_count, 2)
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[4], self.SHAS[1])
+
+    def test_verified_failure_retains_cursor_and_records_blocked_state(self):
+        entry = make_entry("composablekernel", verified=True)
+        previous = healthy_state(
+            "ROCm/rocm-libraries",
+            entry,
+            self.SHAS[0],
+            "a" * 40,
+            "b" * 40,
+            now="now",
+        )
+        store = MagicMock()
+        store.read.return_value = previous
+        plan = [sut.PushSyncItem(self.SHAS[1], 102, ("projects/composablekernel",))]
+        failure = RuntimeError("repository lacks the necessary blob")
+        with patch.object(sut, "build_push_plan", return_value=plan), patch.object(
+            sut, "sync_pull_request", side_effect=failure
+        ), patch.object(sut, "record_blocked_failure") as blocked:
+            with self.assertRaisesRegex(RuntimeError, "necessary blob"):
+                sut.sync_push_range(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    self.SHAS[0],
+                    self.SHAS[1],
+                    subtree="projects/composablekernel",
+                    state_store=store,
+                )
+        blocked.assert_called_once()
+        self.assertIs(blocked.call_args.args[5], previous)
+        self.assertIs(blocked.call_args.args[6], failure)
+
+    def test_partial_progress_reports_only_remaining_items(self):
+        entry = make_entry("composablekernel", verified=True)
+        previous = healthy_state(
+            "ROCm/rocm-libraries",
+            entry,
+            self.SHAS[0],
+            "a" * 40,
+            "b" * 40,
+            now="now",
+        )
+        plan = [
+            sut.PushSyncItem(self.SHAS[0], 101, ("projects/composablekernel",)),
+            sut.PushSyncItem(self.SHAS[1], 102, ("projects/composablekernel",)),
+        ]
+        store = MagicMock()
+        store.read.return_value = previous
+        with patch.object(sut, "build_push_plan", return_value=plan), patch.object(
+            sut,
+            "sync_pull_request",
+            side_effect=[None, RuntimeError("second failed")],
+        ), patch.object(sut, "record_blocked_failure") as blocked:
+            with self.assertRaisesRegex(RuntimeError, "second failed"):
+                sut.sync_push_range(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    self.SHAS[0],
+                    self.SHAS[1],
+                    subtree="projects/composablekernel",
+                    state_store=store,
+                )
+        self.assertEqual(blocked.call_args.kwargs["pending_count"], 1)
 
     def test_replayed_range_passes_same_identity_to_idempotent_sync(self):
         client = MagicMock()

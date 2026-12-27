@@ -432,7 +432,8 @@
       "emit_lse": ["bool", "optional"],
       "kv_segments": ["int", "optional"],
       "use_additive_bias": ["bool", "optional"],
-      "use_bias_x4": ["bool | None", "optional"]
+      "use_bias_x4": ["bool | None", "optional"],
+      "kv_storage_dtype": ["str | None", "optional"]
     },
     "kernels.gfx942.attention_tiled_2d.UnifiedAttention2DTiledSpec": {
       "head_size": ["int", "required"],

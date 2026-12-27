@@ -237,8 +237,8 @@ TEST_P(TestFlydslSdpaBwdParityGraphs, IsServedOrDeclinedAsTheMatcherContractStat
 
 INSTANTIATE_TEST_SUITE_P(, TestFlydslSdpaBwdParityGraphs, parityIndices(), parityName);
 
-/// The head dims past 256 only the gfx12 catalog has rungs for (gfx12WideParityCases()): the
-/// suite skips on any other architecture, and its census registration is for the gfx12 members.
+/// The head dims past 256 on the gfx12-generic ladder (gfx12WideParityCases()).
+/// The concrete gfx1250 catalog has its own width probes.
 class TestFlydslSdpaBwdParityGraphsGfx12Wide : public TestFlydslSdpaBwdParityGraphs
 {
 protected:
@@ -249,10 +249,9 @@ protected:
         {
             return;
         }
-        if(arch().rfind("gfx12", 0) != 0)
+        if(arch().rfind("gfx12", 0) != 0 || arch() == "gfx1250")
         {
-            GTEST_SKIP() << "the wide head dim cases follow the gfx12 catalog; " << arch()
-                         << " is not a gfx12 architecture";
+            GTEST_SKIP() << "the wide cases require the gfx12-generic catalog; got " << arch();
         }
     }
 };

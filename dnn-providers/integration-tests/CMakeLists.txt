@@ -16,7 +16,15 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Disabling link-path appending avoids leaking absolute build-tree paths into shipped artifacts,
+# while standalone and superbuilds keep it ON to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_it_default_rpath_use_link_path FALSE)
+else()
+    set(_hipdnn_it_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_hipdnn_it_default_rpath_use_link_path}
     CACHE BOOL "Add paths to linker search and installed rpath"
 )
 
@@ -667,13 +675,19 @@ include(CMakePackageConfigHelpers)
 
 set(HIPDNN_INTEGRATION_TESTS_VERSION "0.1.0")
 
+# Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+# wheel-bundled hipDNN libraries cannot shadow freshly built test dependencies.
+set(_hipdnn_it_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_it_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     ${INTEGRATION_TESTS_EXE}
     PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
         INSTALL_RPATH
         "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/hipdnn_plugins/engines"
-        INSTALL_RPATH_USE_LINK_PATH TRUE
-        BUILD_RPATH_USE_ORIGIN TRUE
+        BUILD_WITH_INSTALL_RPATH ${_hipdnn_it_build_with_install_rpath}
 )
 
 # Install the executables with an export set

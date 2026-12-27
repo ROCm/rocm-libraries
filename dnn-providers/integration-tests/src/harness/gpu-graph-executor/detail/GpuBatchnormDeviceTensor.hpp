@@ -9,6 +9,7 @@
 
 #include <hipdnn-gpu-ref/GpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 
 // The device tensors a batchnorm plan hands to the GPU reference, built from the plan's tensor
 // attributes and the variant pack. Shared by the four batchnorm plans.
@@ -41,6 +42,38 @@ inline const hipdnn_gpu_ref::BatchnormDeviceTensor*
     batchnormOperandPointer(const std::optional<hipdnn_gpu_ref::BatchnormDeviceTensor>& tensor)
 {
     return tensor.has_value() ? &tensor.value() : nullptr;
+}
+
+/// Whether the GPU reference's forward inference accepts the shapes of these tensors, so a plan
+/// builder declines in isApplicable what fwdInference would throw on. Every uid must be in
+/// `tensorMap`. `statisticUid` is the inverse variance or the variance.
+inline bool gpuBatchnormFwdInfAcceptsShapes(
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    int64_t xUid,
+    int64_t scaleUid,
+    int64_t biasUid,
+    int64_t meanUid,
+    int64_t statisticUid,
+    int64_t yUid)
+{
+    const auto unpack = [&](int64_t uid) {
+        return hipdnn_test_sdk::detail::unpackTensorAttributes(*tensorMap.at(uid));
+    };
+    const auto x = unpack(xUid);
+    const auto scale = unpack(scaleUid);
+    const auto bias = unpack(biasUid);
+    const auto mean = unpack(meanUid);
+    const auto statistic = unpack(statisticUid);
+    const auto y = unpack(yUid);
+    return hipdnn_gpu_ref::GpuFpReferenceBatchnorm::supportsFwdInfShapes(
+        {nullptr, x.dims, x.strides},
+        {nullptr, scale.dims, scale.strides},
+        {nullptr, bias.dims, bias.strides},
+        {nullptr, mean.dims, mean.strides},
+        {nullptr, statistic.dims, statistic.strides},
+        {nullptr, y.dims, y.strides});
 }
 
 } // namespace hipdnn_integration_tests::gpu_graph_executor::detail

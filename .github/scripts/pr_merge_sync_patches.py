@@ -30,15 +30,14 @@ Example Usage:
 
 import argparse
 import logging
-import os
 import re
-import subprocess
 import tempfile
-import time
-from typing import Optional, List
 from pathlib import Path
-from github_cli_client import GitHubCLIClient
+from typing import List, Optional
+
+import mirror_git
 from config_loader import load_repo_config
+from github_cli_client import GitHubCLIClient
 from repo_config_model import RepoEntry
 
 logger = logging.getLogger(__name__)
@@ -89,57 +88,10 @@ def get_subtree_info(config: List[RepoEntry], subtrees: List[str]) -> List[RepoE
     return matched
 
 
-def _run_git(
-    args: List[str], cwd: Optional[Path] = None, *, log_failure: bool = True
-) -> str:
-    """Run a git command and return stdout."""
-    cmd = ["git"] + args
-    logger.debug(f"Running git command: {' '.join(cmd)} (cwd={cwd})")
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if result.returncode != 0:
-        message = f"Git command failed: {' '.join(cmd)}\n{result.stderr}"
-        if log_failure:
-            logger.error(message)
-        else:
-            logger.debug(message)
-        raise RuntimeError(message)
-    return result.stdout.strip()
-
-
-def _clone_subrepo(repo_url: str, branch: str, destination: Path) -> None:
-    """Clone a specific branch from the given GitHub repository into the destination path."""
-    _run_git(
-        [
-            "clone",
-            "--branch",
-            branch,
-            "--single-branch",
-            f"https://github.com/{repo_url}",
-            str(destination),
-        ]
-    )
-    logger.debug(f"Cloned {repo_url} into {destination}")
-
-
-def _configure_git_user(repo_path: Path) -> None:
-    """Configure git user.name and user.email for the given repository directory."""
-    _run_git(["config", "user.name", "assistant-librarian[bot]"], cwd=repo_path)
-    _run_git(
-        ["config", "user.email", "assistant-librarian[bot]@users.noreply.github.com"],
-        cwd=repo_path,
-    )
-
-
 def _apply_patch(repo_path: Path, patch_path: Path) -> None:
     """Apply a patch, falling back to a three-way merge for drifted context."""
     try:
-        _run_git(["apply", str(patch_path)], cwd=repo_path, log_failure=False)
+        mirror_git.run_git(["apply", str(patch_path)], cwd=repo_path, log_failure=False)
     except RuntimeError as strict_error:
         error_lines = str(strict_error).splitlines()
         reason = error_lines[1] if len(error_lines) > 1 else error_lines[0]
@@ -147,7 +99,7 @@ def _apply_patch(repo_path: Path, patch_path: Path) -> None:
             f"Strict patch application failed ({reason}); retrying with --3way"
         )
         try:
-            _run_git(["apply", "--3way", str(patch_path)], cwd=repo_path)
+            mirror_git.run_git(["apply", "--3way", str(patch_path)], cwd=repo_path)
         except RuntimeError as three_way_error:
             raise RuntimeError(
                 "Patch application failed in both modes.\n\n"
@@ -167,35 +119,20 @@ def _is_already_synced(
 ) -> bool:
     """Return whether the mirror log contains this exact sync commit subject."""
     marker = _sync_annotation(monorepo_url, pr_number, merge_sha)
-    subjects = _run_git(
+    subjects = mirror_git.run_git(
         ["log", "--format=%s", "--fixed-strings", f"--grep={marker}"],
         cwd=repo_path,
     )
     return marker in subjects.splitlines()
 
 
-def _stage_changes(repo_path: Path) -> None:
-    """Stage all changes in the repository, ignore rules included.
-
-    ``-f`` is required. The sub-repo's ignore rules are not the monorepo's, so a
-    file that is force-tracked upstream can match an ignore pattern here. A plain
-    ``git add .`` skips such a file without an error, and the sync then pushes a
-    commit that is missing part of the patch it just applied.
-    """
-    _run_git(["add", "-f", "."], cwd=repo_path)
-    logger.debug(f"Staged all changes in {repo_path}")
-
-
-def _has_staged_changes(repo_path: Path) -> bool:
-    """Return whether patch application changed the mirror's index."""
-    return bool(_run_git(["diff", "--cached", "--name-only"], cwd=repo_path))
-
-
 def _read_source_commit_message(
     merge_sha: str, source_repo_path: Optional[Path] = None
 ) -> str:
     """Read the source commit message and remove its destination-ambiguous PR suffix."""
-    message = _run_git(["log", "-1", "--format=%B", merge_sha], cwd=source_repo_path)
+    message = mirror_git.run_git(
+        ["log", "-1", "--format=%B", merge_sha], cwd=source_repo_path
+    )
     subject, separator, body = message.partition("\n")
     subject = re.sub(r"\s*\(#\d+\)$", "", subject)
     return subject + (separator + body if separator else "")
@@ -209,113 +146,6 @@ def _format_commit_message(
     return f"{annotation}\n\n{original_msg}"
 
 
-def _commit_changes(
-    repo_path: Path,
-    message: str,
-    author_name: str,
-    author_email: str,
-    *,
-    allow_empty: bool = False,
-) -> None:
-    """Commit staged changes with the specified author and message."""
-    args = ["commit"]
-    if allow_empty:
-        args.append("--allow-empty")
-    args.extend(["--author", f"{author_name} <{author_email}>", "-m", message])
-    _run_git(args, cwd=repo_path)
-    logger.debug(f"Committed changes with author {author_name} <{author_email}>")
-
-
-def _set_authenticated_remote(repo_path: Path, repo_url: str) -> None:
-    """Set the push URL to use the GitHub App token from GH_TOKEN env."""
-    token = os.getenv("GH_TOKEN")
-    if not token:
-        raise RuntimeError("GH_TOKEN environment variable is not set")
-    remote_url = f"https://x-access-token:{token}@github.com/{repo_url}.git"
-    _run_git(["remote", "set-url", "origin", remote_url], cwd=repo_path)
-
-
-def _push_changes(repo_path: Path, branch: str, *, max_attempts: int = 3) -> None:
-    """Push the commit to origin/<branch> with retry and post-push verification.
-
-    Retry strategy (up to max_attempts total attempts):
-    - Non-fast-forward rejection: fetch + rebase, then retry.
-    - Transient / 5xx error: exponential backoff, then retry.
-    - Auth / permission error: fail immediately (no retry).
-
-    After a successful push, verifies via ``git ls-remote`` that the remote
-    HEAD advanced to the local commit SHA.
-    """
-    # Capture the local commit SHA before any push attempt.
-    local_sha = _run_git(["rev-parse", "HEAD"], cwd=repo_path)
-
-    for attempt in range(max_attempts):
-        try:
-            _run_git(["push", "origin", branch], cwd=repo_path)
-            break  # push accepted by remote — proceed to verification
-        except RuntimeError as exc:
-            err = str(exc)
-            is_last = attempt == max_attempts - 1
-
-            if "non-fast-forward" in err or "fetch first" in err:
-                if is_last:
-                    raise RuntimeError(
-                        f"Push rejected (non-fast-forward) after {attempt + 1} attempt(s)."
-                    ) from exc
-                logger.warning(
-                    f"Push rejected non-fast-forward (attempt {attempt + 1}/{max_attempts}); "
-                    f"fetching and rebasing before retry."
-                )
-                _run_git(["fetch", "origin", branch], cwd=repo_path)
-                _run_git(["rebase", f"origin/{branch}"], cwd=repo_path)
-                # Re-capture SHA: rebase rewrites the commit, producing a new SHA.
-                local_sha = _run_git(["rev-parse", "HEAD"], cwd=repo_path)
-
-            # Indicators of transient GitHub infrastructure errors
-            # (matched against git/GitHub CLI stderr output).
-            elif any(
-                indicator in err
-                for indicator in (
-                    "HTTP 500",
-                    "HTTP 502",
-                    "HTTP 503",
-                    "HTTP 504",
-                    "Internal Server Error",
-                    "unavailable",
-                )
-            ):
-                if is_last:
-                    raise RuntimeError(
-                        f"Push failed with transient error after {attempt + 1} attempt(s): {err}"
-                    ) from exc
-                delay = 2 ** (attempt + 1)  # 2, 4, 8 … seconds
-                logger.warning(
-                    f"Push failed with transient error (attempt {attempt + 1}/{max_attempts}); "
-                    f"retrying in {delay}s."
-                )
-                time.sleep(delay)
-
-            else:
-                # Auth failure, permission denied, etc. — fail immediately, no retry.
-                raise
-
-    # Verify the remote branch actually advanced to our commit.
-    ls_output = _run_git(["ls-remote", "origin", f"refs/heads/{branch}"], cwd=repo_path)
-    parts = ls_output.split()
-    if not parts:
-        raise RuntimeError(
-            f"Post-push verification failed: ls-remote returned no output for "
-            f"refs/heads/{branch}. The branch may not exist on the remote."
-        )
-    remote_sha = parts[0]
-    if remote_sha != local_sha:
-        raise RuntimeError(
-            f"Post-push verification failed: remote {branch} is at {remote_sha!r} "
-            f"but expected {local_sha!r}."
-        )
-    logger.info(f"Pushed and verified {local_sha[:7]} → origin/{branch}")
-
-
 def generate_patch(prefix: str, merge_sha: str, patch_path: Path) -> None:
     """Generate a patch file for a given subtree prefix from a merge commit."""
     args = [
@@ -326,7 +156,7 @@ def generate_patch(prefix: str, merge_sha: str, patch_path: Path) -> None:
         "--output",
         str(patch_path),
     ]
-    _run_git(args)
+    mirror_git.run_git(args)
     logger.debug(f"Generated patch for prefix '{prefix}' at {patch_path}")
 
 
@@ -368,7 +198,7 @@ def apply_patch_to_subrepo(
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         subrepo_path = Path(tmpdir) / entry.name
-        _clone_subrepo(entry.url, entry.branch, subrepo_path)
+        mirror_git.clone_subrepo(entry.url, entry.branch, subrepo_path)
         if _is_already_synced(subrepo_path, monorepo_url, monorepo_pr, merge_sha):
             logger.info(
                 f"Skipping {entry.url}: monorepo PR #{monorepo_pr} is already synced"
@@ -379,10 +209,10 @@ def apply_patch_to_subrepo(
                 f"[Dry-run] Would apply patch to {entry.url} as {author_name} <{author_email}>"
             )
             return
-        _configure_git_user(subrepo_path)
+        mirror_git.configure_git_user(subrepo_path)
         _apply_patch(subrepo_path, patch_path)
-        _stage_changes(subrepo_path)
-        has_changes = _has_staged_changes(subrepo_path)
+        mirror_git.stage_changes(subrepo_path)
+        has_changes = mirror_git.has_staged_changes(subrepo_path)
         if not has_changes:
             logger.info(
                 f"Patch content for {entry.url} is already present; "
@@ -391,15 +221,15 @@ def apply_patch_to_subrepo(
         commit_msg = _format_commit_message(
             monorepo_url, monorepo_pr, merge_sha, original_commit_msg
         )
-        _commit_changes(
+        mirror_git.commit_changes(
             subrepo_path,
             commit_msg,
             author_name,
             author_email,
             allow_empty=not has_changes,
         )
-        _set_authenticated_remote(subrepo_path, entry.url)
-        _push_changes(subrepo_path, entry.branch)
+        mirror_git.set_authenticated_remote(subrepo_path, entry.url)
+        mirror_git.push_changes(subrepo_path, entry.branch)
         logger.info(
             f"Patch applied, committed, and pushed to {entry.url} as {author_name} <{author_email}>"
         )
