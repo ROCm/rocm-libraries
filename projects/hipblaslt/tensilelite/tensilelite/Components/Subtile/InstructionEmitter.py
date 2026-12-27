@@ -170,6 +170,9 @@ class InstructionEmitter:
         # emit_mask_k_init, consumed by every emit_mask_k call in the tail body.
         self._tail_vDiff = None
 
+        # {A or B vgpr: instructions since emit_mask_k wrote it}, read by emit_mfma.
+        self._maskWaits = {}
+
     def _first_consumer_rank(self, placement, tile_id):
         """Return an LR or GR atom's next MFMA-use ordinal.
 
@@ -258,12 +261,17 @@ class InstructionEmitter:
         hasWmmaSourceCache = self.writer.states.asmCaps.get("HasWMMA_V3", False)
         abPairs = mfmaTilePairs(aTiles, bTiles, hasWmmaSourceCache)
 
-        for a, b in abPairs:
+        for issued, (a, b) in enumerate(abPairs):
             groupA = (a // self.config.lrA.mn) * self.config.lrA.mn
             groupB = (b // self.config.lrB.mn) * self.config.lrB.mn
             aTile = self.vgprTilesA[tile_maps['A'][groupA]]
             bTile = self.vgprTilesB[tile_maps['B'][groupB]]
             dTile = self.dtileInfo.vgprTiles[a + b * self.dtileInfo.localMMATileGrid[0]]
+            for v in (*aTile, *bTile):
+                waits = self._maskWaits.pop(v, 2) + issued
+                assert waits >= 2, (
+                    f"v{v}: {waits} wait states from its K-mask to MFMA C[{a},{b}], "
+                    "2 needed; see the mask order in emit_mask_k")
 
             if self.hasScale:
                 scaleGroupA = (a // self.config.lrSA.mn) * self.config.lrSA.mn
@@ -299,6 +307,7 @@ class InstructionEmitter:
                 scaleAVgpr=scaleAVgpr, scaleBVgpr=scaleBVgpr,
                 scaleAsel=sAsel, scaleBsel=sBsel,
                 comment=f"MFMA C[{a},{b}] += A[{a},K={scalePhase}] * B[{b},K={scalePhase}]"))
+        self._maskWaits = {v: n + len(abPairs) for v, n in self._maskWaits.items()}
         return list(module.flatitems())
 
     def _commentMt(self, placement):
@@ -966,14 +975,27 @@ class InstructionEmitter:
                                    or kernel["ProblemType"]["DataTypeB"].is8bitFloat())
             _skip_data_kmask = self.hasScale and (_emit_mask_multi_du
                                                   or _data_is_8bit_float)
+            masked = {}  # data vgpr: instructions up to and including its mask
             if not _skip_data_kmask:
-                for label, ids, tilesDict in (("A", aIds, self.vgprTilesA),
-                                              ("B", bIds, self.vgprTilesB)):
+                # Without scales the MFMAs follow at once, and must not read a vgpr
+                # within two wait states of its mask. So the tile masked last must
+                # be one that two MFMAs come before: B's last, else A's last, else
+                # wait. emit_mfma checks this.
+                pairs = mfmaTilePairs(aIds, bIds, writer.states.asmCaps.get("HasWMMA_V3", False))
+                aLate, bLate = (
+                    not self.hasScale and any(p[i] == ids[-1] for p in pairs[:2])
+                    for i, ids in enumerate((aIds, bIds)))
+                order = (("A", aIds, self.vgprTilesA), ("B", bIds, self.vgprTilesB))
+                for label, ids, tilesDict in reversed(order) if bLate and not aLate else order:
                     for tid in ids:
                         for i, v in enumerate(list(tilesDict[tid])):
                             module.add(VAndB32(
                                 dst=vgpr(v), src0=vgpr(v), src1=vgpr(maskVgprs[i]),
                                 comment=f"mask {label}[{i}] (K=[{i*kStride},{i*kStride+kStride-1}])"))
+                            masked[v] = len(list(module.flatitems()))
+                if aLate and bLate:
+                    module.add(SNop(waitState=1, comment="VALU mask write -> MFMA read: 2 wait states"))
+                    masked.clear()
 
             # Scale-mask reuse (non-BF16 hasScale only): AND the scale
             # vgprs with the data mask we just built. Redundant when
@@ -1047,7 +1069,9 @@ class InstructionEmitter:
 
         for m in set(maskVgprs):
             writer.vgprPool.checkIn(m)
-        return list(module.flatitems())
+        items = list(module.flatitems())
+        self._maskWaits = {v: len(items) - n for v, n in masked.items()}
+        return items
 
     def emit_mask_k_done(self):
         """Release the long-lived tail-loop vgprs (scratch ones are released
