@@ -2246,6 +2246,93 @@ TYPED_TEST(multigrid_amg, unsmoothed_rebuild_numeric_keeps_the_over_interpolatio
     }
 }
 
+TYPED_TEST(multigrid_lifetime, destruction_releases_a_hierarchy_without_build)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = make_local_matrix(Backend::Host, grid<T>(8, 8, 1.0, 1.0, true));
+    for(const AmgCase<T>& c : amg_classes<T>())
+    {
+        SCOPED_TRACE(c.name);
+        auto amg = c.make();
+        amg->SetOperator(*A);
+        amg->SetCoarsestLevel(2);
+        amg->BuildHierarchy();
+        EXPECT_GT(amg->GetNumLevels(), 1);
+        // Leave scope without Build() or Clear(); LeakSanitizer checks the destructor.
+    }
+}
+
+TYPED_TEST(multigrid_lifetime, clear_allows_rebuilding_a_hierarchy_without_build)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = make_local_matrix(Backend::Host, grid<T>(8, 8, 1.0, 1.0, true));
+    for(const AmgCase<T>& c : amg_classes<T>())
+    {
+        SCOPED_TRACE(c.name);
+        auto amg = c.make();
+        amg->SetOperator(*A);
+        amg->SetCoarsestLevel(2);
+        amg->SetMaxLevels(3);
+        amg->BuildHierarchy();
+        EXPECT_EQ(amg->GetNumLevels(), 3);
+
+        amg->Clear();
+        ASSERT_IN_LOOP(Peek<T>::levels(*amg) == -1);
+        amg->SetMaxLevels(2);
+        amg->BuildHierarchy();
+        EXPECT_EQ(amg->GetNumLevels(), 2);
+    }
+}
+
+TYPED_TEST(multigrid_lifetime, pairwise_rebuild_uses_the_new_maps_after_base_clear)
+{
+    using T    = typename TypeParam::value_type;
+    using Base = AMG<T>;
+
+    struct TrackedPairwise : PWAMG<T>
+    {
+        void ClearLocal() override
+        {
+            PWAMG<T>::ClearLocal();
+            this->clear_local_called = true;
+        }
+
+        bool clear_local_called = false;
+    };
+
+    // Both grids form two pairs, horizontal on the first and vertical on the second.
+    const Csr<T> ref  = grid<T>(2, 2, 1.0, 2.0, true);
+    const Csr<T> next = grid<T>(2, 2, 1.0, 3.0, true);
+    auto         A    = make_local_matrix(Backend::Host, grid<T>(2, 2, 2.0, 1.0, true));
+    auto         B    = make_local_matrix(Backend::Host, ref);
+
+    TrackedPairwise amg;
+    amg.SetCoarseningFactor(2.0);
+    amg.SetCoarsestLevel(2);
+    amg.SetOperator(*A);
+    amg.BuildHierarchy();
+    ASSERT_EQ(amg.GetNumLevels(), 2);
+    const auto old_pairs = aggregates_of(csr_of(Peek<T>::prolongation(amg, 0)));
+
+    amg.Base::Clear();
+    ASSERT_TRUE(amg.clear_local_called); // Cleanup must not wait for the next aggregation.
+    ASSERT_EQ(Peek<T>::levels(amg), -1);
+
+    amg.SetOperator(*B);
+    amg.BuildHierarchy();
+    amg.ClearLocal(); // A direct call must keep the maps that Build() will reuse.
+    amg.Build();
+    ASSERT_EQ(amg.GetNumLevels(), 2);
+    const auto before = hierarchy_of(amg, ref);
+    ASSERT_NE(aggregates_of(before.P[0]), old_pairs);
+
+    auto values = csr_values(next);
+    B->UpdateValuesCSR(values.data());
+    amg.ReBuildNumeric();
+    const auto expected = with_finest(before, next);
+    expect_dense_near(csr_of(Peek<T>::op(amg, 1)), expected.A[1], tol<T>());
+}
+
 TYPED_TEST(multigrid_amg, build_after_clear_builds_the_same_hierarchy)
 {
     using T          = typename TypeParam::value_type;
