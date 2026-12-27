@@ -99,10 +99,11 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 | `MX_SCALE_TYPE` | MX scale dtype: `E8` (E8M0, default), `F8` (E4M3, for NVFP4) or `E5M3` |
 | `LIBRARY_TYPE` | gfx1250 only. `"OOB"` (default), with StreamK, hands WGM / StaggerU to origami; `"Equality"` searches them. For MX, OOB keeps `UseScaleAlphaVec` and Equality drops it, as the hipBLASLt MX libraries of each kind do |
 | `CLUSTER` | `0` = all-in-one, `1` = cluster by top MI |
+| `AUTO_POP_SIZE` | Ductile only. `False` emits `auto_pop_size: False`, keeping the GA from resizing `pop_size` from the search-space cardinalities. Default `True` (key not emitted) |
 
 With `SIZE_OPTION: 2`, each log row's `scaleA` / `scaleB` gives its MX format. The MX keys apply to the log's `F4` / `F8` rows that carry none, and must agree with the rows that do. Output files of an MX format the data type does not imply are tagged with it, e.g. `F8BS_MXE8B32_TN_0.yaml` (MXFP8) or `F4BS_MXF8B16_TN_0.yaml` (NVFP4).
 
-With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
+With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`, `AUTO_POP_SIZE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
 
 ### Environment variable override
 
@@ -115,6 +116,7 @@ Current keys (from `ENV_UPDATABLE_KEYS`):
 - `StreamK`
 - `MI_FILTER`
 - `DUCTILE_VALIDATION_PROFILE`
+- `AUTO_POP_SIZE`
 
 Example (force `MI_FILTER` to `0` for one run):
 

@@ -133,8 +133,8 @@ class AMaxKernelGenerator:
         self.num_load_size = num_load_size
         self.wavefront_size = wavefront_size
         self.laneSGPRCount = 2 if wavefront_size == 64 else 1
-        self.SMovBX = ri.SMovB64 if wavefront_size == 64 else ri.SMovB32
-        self.SAndBX = ri.SAndB64 if wavefront_size == 64 else ri.SAndB32
+        self.SMovBX = ri.SMovMask
+        self.SAndBX = ri.SAndMask
         self.srdUpperValue = SrdUpperValue(isa)
         self.sgpr_pool = RegisterPool(24, RegisterType.Sgpr, True)
         self.vgpr_pool = RegisterPool(40, RegisterType.Vgpr, True)

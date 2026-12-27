@@ -93,6 +93,44 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
         return;
     }
 
+    if(!M || !N)
+    {
+        auto get_solutions = [&](rocblas_int* size) {
+            return rocblas_gemm_ex_get_solutions(handle,
+                                                 transA,
+                                                 transB,
+                                                 M,
+                                                 N,
+                                                 K,
+                                                 &h_alpha_Tc,
+                                                 nullptr,
+                                                 arg.a_type,
+                                                 lda,
+                                                 nullptr,
+                                                 arg.b_type,
+                                                 ldb,
+                                                 &h_beta_Tc,
+                                                 nullptr,
+                                                 arg.c_type,
+                                                 ldc,
+                                                 nullptr,
+                                                 d_type,
+                                                 ldd,
+                                                 arg.compute_type,
+                                                 algo,
+                                                 rocblas_gemm_flags_none,
+                                                 nullptr,
+                                                 size);
+        };
+
+        EXPECT_ROCBLAS_STATUS(get_solutions(nullptr), rocblas_status_invalid_pointer);
+
+        rocblas_int size = -1;
+        CHECK_ROCBLAS_ERROR(get_solutions(&size));
+        EXPECT_EQ(size, 0);
+        return;
+    }
+
     // update after invalid checks
     if(!arg.outofplace)
     {
