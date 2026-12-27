@@ -28,17 +28,19 @@ without it they skip and the compile check still runs.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from rocke.analysis.isa import _extract_mnemonic, _instruction_lines
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import F32, TF32, IRBuilder, KernelDef, PtrType, VectorType
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.runtime import comgr
+from rocke.tests.arch_marks import arch_specific
+from rocke.tests.comgr import require_comgr_target
+from rocke.tests.llc import find_llvm_tool
 
 _ARCH = "gfx950"
 _ISA = f"amdgcn-amd-amdhsa--{_ARCH}"
@@ -80,21 +82,18 @@ def _gate_kernel(op_id: str) -> KernelDef:
     return b.kernel
 
 
-def _objdump() -> str | None:
-    """``llvm-objdump``, which ROCm installs outside the default PATH."""
-    found = shutil.which("llvm-objdump")
-    if found:
-        return found
-    root = os.environ.get("ROCM_PATH", "/opt/rocm")
-    candidate = Path(root) / "llvm" / "bin" / "llvm-objdump"
-    return str(candidate) if candidate.exists() else None
-
-
-def _mnemonics(hsaco: bytes) -> list[str]:
-    """Every instruction mnemonic in the disassembled code object."""
-    tool = _objdump()
+def _objdump() -> str:
+    """``llvm-objdump``, found where ROCm installs it or on PATH. Without it
+    the calling test skips as a whole: called before a test's first subtest,
+    so a host without the disassembler does not skip every case one by one."""
+    tool = find_llvm_tool("llvm-objdump")
     if tool is None:
         raise unittest.SkipTest("llvm-objdump not found; cannot inspect the ISA")
+    return tool
+
+
+def _mnemonics(hsaco: bytes, tool: str) -> list[str]:
+    """Every instruction mnemonic in the code object, disassembled by ``tool``."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "kernel.hsaco"
         path.write_bytes(hsaco)
@@ -115,27 +114,26 @@ def _compiler():
     gfx950, skips. Anything comgr raises after this is the IR failing to build,
     so callers let it propagate as a failure.
     """
-    try:
-        from rocke.runtime import comgr
-    except ImportError as exc:  # pragma: no cover - environment-dependent
-        raise unittest.SkipTest(f"comgr unavailable: {exc}") from exc
-    try:
-        isas = comgr.supported_isas()
-    except comgr.ComgrError as exc:  # pragma: no cover - environment-dependent
-        raise unittest.SkipTest(f"comgr unavailable: {exc}") from exc
-    if _ISA not in isas:  # pragma: no cover - environment-dependent
-        raise unittest.SkipTest(f"the loaded comgr cannot target {_ARCH}")
+    require_comgr_target(_ARCH)
     return comgr.build_hsaco_from_llvm_ir
 
 
+@arch_specific(
+    ("gfx950",),
+    reason="the test checks gfx950 ISA for the bf16x3 emulation; gfx942 uses native xf32 MFMA",
+)
 class TestGfx950Codegen(unittest.TestCase):
+    def setUp(self):
+        # Before the first subtest, so a comgr that cannot target gfx950 skips
+        # each test as a whole rather than every case of it.
+        self._build_hsaco_from_llvm_ir = _compiler()
+
     def _compile(self, op_id: str) -> bytes:
         """The code object for the gate kernel. A compile error fails the test."""
-        build_hsaco_from_llvm_ir = _compiler()
         # No explicit flavor: the lowerer resolves it from the comgr that will
         # actually compile the IR, which is the only pairing that is safe.
         llvm = _lower_kernel_to_llvm_python(_gate_kernel(op_id), arch=_ARCH)
-        hsaco, _ = build_hsaco_from_llvm_ir(llvm, isa=_ISA)
+        hsaco, _ = self._build_hsaco_from_llvm_ir(llvm, isa=_ISA)
         self.assertTrue(hsaco, "comgr produced an empty code object")
         return hsaco
 
@@ -147,9 +145,10 @@ class TestGfx950Codegen(unittest.TestCase):
 
     def test_exactly_three_bf16_mfma_instructions_survive(self):
         """Three terms in, three terms out -- nothing folded or duplicated."""
+        objdump = _objdump()
         for op_id, mnemonic in _EMULATED.items():
             with self.subTest(op_id=op_id):
-                seen = _mnemonics(self._compile(op_id))
+                seen = _mnemonics(self._compile(op_id), objdump)
                 self.assertEqual(seen.count(mnemonic), 3)
                 stray = [m for m in seen if m.startswith("v_mfma") and m != mnemonic]
                 self.assertEqual(stray, [], "an unexpected MFMA reached the ISA")
@@ -160,9 +159,10 @@ class TestGfx950Codegen(unittest.TestCase):
         CK ships the packed path, so selecting it is what makes the emulation
         agree with CK rather than merely resemble it.
         """
+        objdump = _objdump()
         for op_id in _EMULATED:
             with self.subTest(op_id=op_id):
-                seen = _mnemonics(self._compile(op_id))
+                seen = _mnemonics(self._compile(op_id), objdump)
                 self.assertTrue(
                     any(m.startswith("v_cvt_pk_bf16_f32") for m in seen),
                     "the fp32->bf16 narrowing did not select the packed convert",

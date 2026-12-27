@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <set>
 #include <string>
 #include <utility>
@@ -174,8 +175,8 @@ TEST_F(TestSlottedEngineDefault, ASlottedPlanIsNotSaveableThoughEachSlotsPickIsA
 {
     const auto context = build(_fixture, _graph);
 
-    // RFC 0021 §11: a slot program is not serialized (RFC 0009); its picks are, on their own,
-    // saveable GenericPlans.
+    // IPlan::saveablePlan() stays null for a slot program: a provider reaches the program
+    // through the plan types, and its picks are, on their own, saveable GenericPlans.
     EXPECT_EQ(context.plan().saveablePlan(), nullptr);
 }
 
@@ -616,6 +617,61 @@ TEST(TestSlottedEngine, AMultiLaunchSlotBesideSingleLaunchSlotsIsApplicableAndBu
 
     EXPECT_EQ(fixture.log().slotOrder(), (std::vector<std::string>{"prep", "dkdv", "dq"}));
     EXPECT_EQ(fixture.log().launches[1].kernel, testId(0x21));
+}
+
+TEST(TestSlottedEngine, SavedGraphRetainsSerializedBytesOnlyWithSerializationNoteAndNonEmptyGraph)
+{
+    const auto note
+        = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+    const TestGraph graph(makeGraphId(0x41));
+    const TestGraphWithoutBytes emptyGraph;
+
+    // Without the opt-in flag (even with the behavior note), savedGraph() stays null.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note}, false);
+        const auto context = build(fixture, graph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        EXPECT_EQ(plan->savedGraph(), nullptr);
+    }
+
+    // With retainGraphForSlotSerialization=true and non-empty graph bytes, savedGraph() retains an
+    // exact copy.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note}, true);
+        const auto context = build(fixture, graph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        ASSERT_NE(plan->savedGraph(), nullptr);
+        const auto expected = graph.bytes();
+        ASSERT_EQ(plan->savedGraph()->size(), expected.size);
+        EXPECT_EQ(std::memcmp(plan->savedGraph()->data(), expected.data, expected.size), 0);
+    }
+
+    // With retainGraphForSlotSerialization=true and empty graph bytes, savedGraph() stays null.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note}, true);
+        const auto context = build(fixture, emptyGraph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        EXPECT_EQ(plan->savedGraph(), nullptr);
+    }
+
+    // With retainGraphForSlotSerialization=true and non-null zero-length graph bytes,
+    // savedGraph() also stays null.
+    {
+        class TestGraphWithZeroSizeBytes : public TestGraph
+        {
+        public:
+            hipdnn_flatbuffers_sdk::flatbuffer_utilities::SerializedBlobView bytes() const override
+            {
+                static constexpr uint8_t SENTINEL = 0;
+                return {&SENTINEL, 0};
+            }
+        };
+        const TestGraphWithZeroSizeBytes zeroSizeGraph;
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note}, true);
+        const auto context = build(fixture, zeroSizeGraph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        EXPECT_EQ(plan->savedGraph(), nullptr);
+    }
 }
 
 } // namespace

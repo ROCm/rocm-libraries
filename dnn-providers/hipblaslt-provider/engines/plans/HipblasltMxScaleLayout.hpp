@@ -65,6 +65,11 @@ void checkMxScalePrepInputs(MxOrder operandOrder,
                             int64_t mn,
                             int64_t kBlocks);
 
+// Workspace bytes MxScalePrep reserves for one scale (aligned to WORKSPACE_ALIGNMENT,
+// or 0 for a NATURAL pass-through scale). Runs checkMxScalePrepInputs() and compiles nothing.
+size_t mxScalePrepWorkspaceBytes(
+    MxOrder sourceOrder, MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks);
+
 // The relayout kernel's launch geometry for one scale in a swizzled format: the padded
 // extents, the workgroups along K per row of tiles and the workgroup count. It is
 // computed in 64 bits so an extent past 2^32 cannot wrap; `blocks` saturates.

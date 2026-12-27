@@ -74,6 +74,7 @@ Inventory
 import dataclasses
 import hashlib
 import os
+import typing
 
 ENGINE_ENV = {"fwd": "HIPDNN_FWD_ENGINE", "bwd": "HIPDNN_BWD_ENGINE"}
 FWD_NO_STATS_ENV = "HIPDNN_SDPA_CONFORMANCE_FWD_NO_STATS"
@@ -81,7 +82,7 @@ LAYOUT_MODE_ENV = "HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE"
 IMAGE_ENV = "HIPDNN_SDPA_IMAGE"
 SHAS_ENV = "HIPDNN_SDPA_SHAS"
 
-# The vendored forward test file: its cases are forward cases, every other case is a backward case.
+# The vendored forward test file: its cases and ``test_fwd_*.py`` cases are forward cases; every other case is a backward case.
 FORWARD_TESTS = "test_forward.py"
 
 PASS_SWEEP = "sweep"
@@ -175,6 +176,35 @@ class CallRecord:
     graph_json: str
     problem_meta: dict
     candidate: dict = None
+
+
+SUBPROCESS_RECORD_KINDS = ("hipdnn", "declined", "error")
+SUBPROCESS_RECORD_FIELDS = (
+    "direction",
+    "kind",
+    "detail",
+    "ranked",
+    "kernel",
+    "candidates",
+)
+
+
+class SubprocessCallRecord(typing.TypedDict, total=False):
+    """JSON-serializable record emitted by an adversarial subprocess child.
+
+    Required keys: ``direction`` (``"fwd"`` or ``"bwd"``) and ``kind`` (one of
+    :data:`SUBPROCESS_RECORD_KINDS`). Optional keys: ``detail`` (engine name for
+    ``"hipdnn"`` / ``"error"``, reason for ``"declined"``), ``ranked`` (sequence
+    of applicable engine names), ``kernel`` (kernel id string), and ``candidates``
+    (dict mapping engine name to candidate count or message).
+    """
+
+    direction: str
+    kind: str
+    detail: str
+    ranked: list[str]
+    kernel: str
+    candidates: dict[str, int | str]
 
 
 def marker_name(worker):

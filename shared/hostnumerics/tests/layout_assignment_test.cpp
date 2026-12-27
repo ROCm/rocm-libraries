@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <new>
+
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/reshape_permutation.hpp>
 

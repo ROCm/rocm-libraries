@@ -5,7 +5,6 @@
 
 #include <cstdint>
 #include <hipdnn-gpu-ref/GpuFpReferenceLayernorm.hpp>
-#include <hipdnn-gpu-ref/ShallowGpuTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Constants.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -13,9 +12,10 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/LayernormRules.hpp>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -39,7 +39,9 @@ struct GpuLayernormBwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVarianceAttributes
         = nullptr,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* epsilonAttributes = nullptr)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* epsilonAttributes = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : dyTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(dyAttributes))
         , xTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(xAttributes))
         , scaleTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(scaleAttributes))
@@ -60,6 +62,7 @@ struct GpuLayernormBwdParams
                             ? std::make_optional(hipdnn_test_sdk::detail::unpackTensorAttributes(
                                   *epsilonAttributes))
                             : std::nullopt)
+        , computeType(computeType)
     {
     }
 
@@ -73,13 +76,12 @@ struct GpuLayernormBwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> meanTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> invVarianceTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> epsilonTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename DyDataType,
-          typename ScaleBiasDataType,
-          typename MeanInvVarianceDataType,
-          typename DxDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched.
 class GpuLayernormBwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -90,46 +92,30 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<DyDataType> dyTensor(
-            variantPack.at(_params.dyTensor.uid), _params.dyTensor.dims, _params.dyTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<DxDataType> xTensor(
-            variantPack.at(_params.xTensor.uid), _params.xTensor.dims, _params.xTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleBiasDataType> scaleTensor(
-            variantPack.at(_params.scaleTensor.uid),
-            _params.scaleTensor.dims,
-            _params.scaleTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<DxDataType> dxTensor(
-            variantPack.at(_params.dxTensor.uid), _params.dxTensor.dims, _params.dxTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleBiasDataType> dscaleTensor(
-            variantPack.at(_params.dscaleTensor.uid),
-            _params.dscaleTensor.dims,
-            _params.dscaleTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleBiasDataType> dbiasTensor(
-            variantPack.at(_params.dbiasTensor.uid),
-            _params.dbiasTensor.dims,
-            _params.dbiasTensor.strides);
-        std::unique_ptr<hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>> meanTensor;
-        hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>* meanTensorPtr = nullptr;
+        using Operand = hipdnn_gpu_ref::GpuFpReferenceLayernorm::Operand;
+
+        const auto operandOf
+            = [&](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) {
+                  return Operand{
+                      tensor.data_type, variantPack.at(tensor.uid), &tensor.dims, &tensor.strides};
+              };
+
+        const auto dy = operandOf(_params.dyTensor);
+        const auto x = operandOf(_params.xTensor);
+        const auto scale = operandOf(_params.scaleTensor);
+        const auto dx = operandOf(_params.dxTensor);
+        const auto dscale = operandOf(_params.dscaleTensor);
+        const auto dbias = operandOf(_params.dbiasTensor);
+
+        std::optional<Operand> mean;
         if(_params.meanTensor.has_value())
         {
-            meanTensor
-                = std::make_unique<hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>>(
-                    variantPack.at(_params.meanTensor.value().uid),
-                    _params.meanTensor.value().dims,
-                    _params.meanTensor.value().strides);
-            meanTensorPtr = meanTensor.get();
+            mean = operandOf(_params.meanTensor.value());
         }
-        std::unique_ptr<hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>>
-            invVarianceTensor;
-        hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>* invVarianceTensorPtr = nullptr;
+        std::optional<Operand> invVariance;
         if(_params.invVarianceTensor.has_value())
         {
-            invVarianceTensor
-                = std::make_unique<hipdnn_gpu_ref::ShallowGpuTensor<MeanInvVarianceDataType>>(
-                    variantPack.at(_params.invVarianceTensor.value().uid),
-                    _params.invVarianceTensor.value().dims,
-                    _params.invVarianceTensor.value().strides);
-            invVarianceTensorPtr = invVarianceTensor.get();
+            invVariance = operandOf(_params.invVarianceTensor.value());
         }
         double epsilon = hipdnn_data_sdk::utilities::LAYERNORM_DEFAULT_EPSILON;
         if(_params.epsilonTensor.has_value())
@@ -138,52 +124,51 @@ public:
                 _params.epsilonTensor.value(), variantPack, "Epsilon");
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceLayernorm::bprop<DyDataType,
-                                                       ScaleBiasDataType,
-                                                       DxDataType,
-                                                       MeanInvVarianceDataType,
-                                                       ComputeDataType>(dyTensor,
-                                                                        xTensor,
-                                                                        scaleTensor,
-                                                                        dxTensor,
-                                                                        dscaleTensor,
-                                                                        dbiasTensor,
-                                                                        epsilon,
-                                                                        meanTensorPtr,
-                                                                        invVarianceTensorPtr,
-                                                                        _params.normalizedDimCount);
+        // The kernel needs the statistics' type even when the node carries neither
+        const auto types
+            = hipdnn_test_sdk::utilities::reference_rules::resolveLayernormBwdDataTypes(
+                {_params.dyTensor.data_type,
+                 _params.xTensor.data_type,
+                 _params.scaleTensor.data_type,
+                 _params.dxTensor.data_type,
+                 _params.dscaleTensor.data_type,
+                 _params.dbiasTensor.data_type,
+                 _params.meanTensor.has_value()
+                     ? _params.meanTensor->data_type
+                     : hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
+                 _params.invVarianceTensor.has_value()
+                     ? _params.invVarianceTensor->data_type
+                     : hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
+                 _params.computeType});
+
+        hipdnn_gpu_ref::GpuFpReferenceLayernorm::bprop(
+            dy,
+            x,
+            scale,
+            dx,
+            dscale,
+            dbias,
+            mean.has_value() ? &mean.value() : nullptr,
+            invVariance.has_value() ? &invVariance.value() : nullptr,
+            types.mean,
+            types.compute,
+            epsilon,
+            _params.normalizedDimCount);
     }
 
 private:
     GpuLayernormBwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DyDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleBiasDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MeanInvVarianceDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DxDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuLayernormBwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using DyDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DyDataTypeEnum>;
-    using ScaleBiasDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ScaleBiasDataTypeEnum>;
-    using MeanInvVarianceDataType
-        = hipdnn_test_sdk::utilities::DataTypeToNative<MeanInvVarianceDataTypeEnum>;
-    using DxDataType = hipdnn_test_sdk::utilities::DataTypeToNative<DxDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_LayernormBackwardAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -219,22 +204,12 @@ public:
             operandUids.push_back(nodeAttributes->epsilon_tensor_uid().value());
         }
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), DyDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), DxDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), DxDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dscale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dbias_tensor_uid(), ScaleBiasDataTypeEnum);
-        if(nodeAttributes->mean_tensor_uid().has_value())
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsLayernormBwd(
+               hipdnn_test_sdk::utilities::reference_rules::resolveLayernormBwdDataTypes(
+                   hipdnn_test_sdk::utilities::reference_rules::layernormBwdDataTypes(node,
+                                                                                      tensorMap))))
         {
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->mean_tensor_uid().value(), MeanInvVarianceDataTypeEnum);
-        }
-        if(nodeAttributes->inv_variance_tensor_uid().has_value())
-        {
-            CHECK_TENSOR_TYPE(tensorMap,
-                              nodeAttributes->inv_variance_tensor_uid().value(),
-                              MeanInvVarianceDataTypeEnum);
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -269,13 +244,10 @@ public:
                 : nullptr,
             nodeAttributes->epsilon_tensor_uid().has_value()
                 ? tensorMap.at(nodeAttributes->epsilon_tensor_uid().value())
-                : nullptr);
+                : nullptr,
+            node.compute_data_type());
 
-        return std::make_unique<GpuLayernormBwdPlan<DyDataType,
-                                                    ScaleBiasDataType,
-                                                    MeanInvVarianceDataType,
-                                                    DxDataType,
-                                                    ComputeDataType>>(std::move(params));
+        return std::make_unique<GpuLayernormBwdPlan>(std::move(params));
     }
 };
 

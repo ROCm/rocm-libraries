@@ -111,8 +111,10 @@ jobs:
           BRANCH_NAME: ${{ steps.pr.outputs.branch }}
         run: |
           branch_name="$BRANCH_NAME"
-          # Generate slug like 'user-me-my_test_branch' from 'user/me/my_test_branch'
+          # Generate slug like 'user-me-my_test_branch' from 'user/Me/My_Test_Branch'
+          # Read the Docs lowercases version slugs, so the slug must be lowercase too
           version_slug="${branch_name//\//-}"
+          version_slug="${version_slug,,}"
 
           # Load the map and look up the rtd_slug by rtd_alias
           project_slug=$(jq -r --arg folder_name "$FOLDER_NAME" \
