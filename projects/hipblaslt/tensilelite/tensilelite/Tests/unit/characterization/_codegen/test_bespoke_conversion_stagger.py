@@ -77,9 +77,9 @@ def helpers(tmp_path_factory):
     return get
 
 
-def helper_name(family, beta, gsu, vw, grouped):
+def helper_name(family, beta, gsu, vw):
     first, _, rest = family.partition("_")
-    return f"Cijk_{first}{'_GG' if grouped else ''}{'_' + rest if rest else ''}{beta}_PostGSU{gsu}_VW{vw}"
+    return f"Cijk_{first}{'_' + rest if rest else ''}{beta}_PostGSU{gsu}_VW{vw}"
 
 
 @pytest.mark.parametrize("use_beta", [True, False], ids=["beta_kept", "beta_free"])
@@ -88,17 +88,18 @@ def test_bespoke_conversion_waterfalls_do_not_exceed_general(helpers, family, us
     name = family[1]
     beta = "_Bespoke" if use_beta else "_Beta0"
     general, bespoke = helpers(family, None), helpers(family, use_beta)
-    roles = [(gsu, vw, grouped) for grouped in (False, True) for gsu in WORKSPACE_LOADS for vw in (1, 2, 4)]
+    # No grouped (_GG) helper: BespokeNarrowing is refused with GroupedGemm.
+    roles = [(gsu, vw) for gsu in WORKSPACE_LOADS for vw in (1, 2, 4)]
     assert set(bespoke) == {helper_name(name, beta, *role) for role in roles}, \
         f"{name}: compiled bespoke helper identities do not match the isolated namespace"
     first = name.partition("_")[0]
-    for gsu, vw, grouped in roles:
-        helper = helper_name(name, beta, gsu, vw, grouped)
+    for gsu, vw in roles:
+        helper = helper_name(name, beta, gsu, vw)
         loads = WORKSPACE_LOADS[gsu]
         instructions = bespoke[helper]
         assert sum(code.startswith("buffer_load_") for _, code in instructions) == loads, \
             f"{helper}: W reduction loads lost or duplicated"
-        role = re.compile(rf"^Cijk_{first}{'_GG' if grouped else ''}(?:_(?!GG_)[A-Za-z0-9]+)*"
+        role = re.compile(rf"^Cijk_{first}(?:_(?!GG_)[A-Za-z0-9]+)*"
                           rf"_PostGSU{gsu}_VW{vw}$")
         comparators = {symbol: code for symbol, code in general.items() if role.fullmatch(symbol)}
         assert comparators, f"{helper}: no compiled general helper of the same role"
@@ -112,16 +113,15 @@ def test_bespoke_conversion_waterfalls_do_not_exceed_general(helpers, family, us
 @pytest.mark.parametrize("family", FAMILIES, ids=[family[1] for family in FAMILIES])
 def test_beta_free_workspace_loads_have_scalar_descriptors(helpers, family):
     bespoke = helpers(family, False)
-    for grouped in (False, True):
-        for gsu in (2, 4, 8, 16):
-            for vw in (1, 2, 4):
-                name = helper_name(family[1], "_Beta0", gsu, vw, grouped)
-                instructions = bespoke[name]
-                workspace_loads = [code for _, code in instructions if code.startswith("buffer_load_")]
-                assert len(workspace_loads) == WORKSPACE_LOADS[gsu], f"{name}: W reduction loads lost or duplicated"
-                assert all(re.search(r", s\[\d+:\d+\],", code) for code in workspace_loads), \
-                    f"{name}: W loads do not use an SGPR buffer descriptor"
-                assert not workspace_waterfalls(instructions), f"{name}: W loads in descriptor waterfalls"
+    for gsu in (2, 4, 8, 16):
+        for vw in (1, 2, 4):
+            name = helper_name(family[1], "_Beta0", gsu, vw)
+            instructions = bespoke[name]
+            workspace_loads = [code for _, code in instructions if code.startswith("buffer_load_")]
+            assert len(workspace_loads) == WORKSPACE_LOADS[gsu], f"{name}: W reduction loads lost or duplicated"
+            assert all(re.search(r", s\[\d+:\d+\],", code) for code in workspace_loads), \
+                f"{name}: W loads do not use an SGPR buffer descriptor"
+            assert not workspace_waterfalls(instructions), f"{name}: W loads in descriptor waterfalls"
 
 
 EXACT_K = {"BespokeNarrowing": True, "AssertSizeEqual": {3: 196608},

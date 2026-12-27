@@ -105,8 +105,8 @@ def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(tm
     assert {name: instructions(mixed[name]) for name in alone if name in mixed} == \
         {name: instructions(code) for name, code in alone.items()}, \
         "mixed library lost or replaced stock conversion helper code"
-    expected = {f"Cijk_SB{'_GG' if grouped else ''}_Bespoke_PostGSU{gsu}_VW{vw}"
-                for grouped in (False, True) for gsu in (2, 4, 8, 16) for vw in (1, 2, 4)}
+    # No grouped (_GG) copies: BespokeNarrowing is refused with GroupedGemm.
+    expected = {f"Cijk_SB_Bespoke_PostGSU{gsu}_VW{vw}" for gsu in (2, 4, 8, 16) for vw in (1, 2, 4)}
     assert set(mixed) == set(alone) | expected, \
         "mixed library did not retain separately named stock and bespoke conversion bodies"
     for name in sorted(expected):

@@ -90,8 +90,9 @@ class KernelWriterConversion(KernelWriterBase):
     return scaleAlphaSupportsDeviceScalar(self.state["ProblemType"]["UseScaleAlphaVec"])
 
   def groupedGemmModes(self):
-    """Both variants use a distinct DSA ABI when scalar support is enabled."""
-    return [True, False]
+    """Both variants use a distinct DSA ABI when scalar support is enabled.
+    BespokeNarrowing is refused with GroupedGemm, so its helpers have no grouped variant."""
+    return [False] if bespokeNarrowing(self.state) else [True, False]
 
   @staticmethod
   def _f8MacroFor(dataType):
@@ -463,10 +464,9 @@ class KernelWriterConversion(KernelWriterBase):
         kStr += "  " + ptrStr + " * arg.E = arg.BatchE[wg];" + self.endLine
       ptrStr = self.state["ProblemType"]["DestDataType"].toDevice(self.language)
       kStr += "  " + ptrStr + " * arg.D = arg.BatchD[wg];" + self.endLine
-      if not KernelWriterConversion.betaFree(self.state):
-        ptrStr = self.state["ProblemType"]["DestDataType"].toDevice(self.language)
-        zeroStr = self.state["ProblemType"]["ComputeDataType"].zeroString(self.language, 1)
-        kStr += "  " + ptrStr + f" const* arg.C = (arg.beta == {zeroStr}) ? nullptr : arg.BatchC[wg];" + self.endLine
+      ptrStr = self.state["ProblemType"]["DestDataType"].toDevice(self.language)
+      zeroStr = self.state["ProblemType"]["ComputeDataType"].zeroString(self.language, 1)
+      kStr += "  " + ptrStr + f" const* arg.C = (arg.beta == {zeroStr}) ? nullptr : arg.BatchC[wg];" + self.endLine
 
     ########################################
     # D index
