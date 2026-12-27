@@ -28,6 +28,13 @@ tables.
         | **0**: Tensile is always used as the GEMM backend.
         | **1**: hipBLASLt is preferred as the GEMM backend, but will fallback to Tensile on problems for which hipBLASLt does not provide a solution or when errors are encountered using the hipBLASLt backend.
 
+    * - | ``ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE``
+        | Controls whether a ``rocblas_handle`` keeps the hipBLASLt objects of repeated GEMM problems.
+      - Unset by default.
+      - :ref:`Control the GEMM backend <rocblas-tensile-hipblaslt>`
+      - | **Unset or 0**: A handle keeps the hipBLASLt objects of up to 64 GEMM problems and reuses them when a problem repeats.
+        | **1**: The hipBLASLt objects are created and destroyed on every GEMM call.
+
     * - | ``ROCBLAS_DEVICE_MEMORY_SIZE``
         | Sets how much memory to preallocate.
       - Unset by default.

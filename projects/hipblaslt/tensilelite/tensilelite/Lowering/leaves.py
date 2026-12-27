@@ -37,12 +37,12 @@ _VALU_STATE = {"A": "a", "B": "b", "MXSA": "mxsa", "MXSB": "mxsb", "Metadata": "
 
 
 def _contiguousRowShape(kernel, tc, matrixInstT, vectorWidth) -> int:
-    """Free-axis GROUP JUMP under `_WaveTileContiguousA`, 0 when it is off.
+    """Stride between vector groups for a contiguous operand and its MX scale.
 
-    It names A and the scale that rides with it; B keeps its wave-group distribution, which is
-    the same pair `Components/LocalRead.py` and `LraTileAssignment` test.  The wave owns its rows
-    outright, so the jump is its own `matrixInstT * vw` rather than every group's."""
-    if tc not in ("A", "MXSA") or not kernel.get("_WaveTileContiguousA"):
+    Each wave owns its rows or columns, so adjacent groups skip only one
+    instruction tile per vector element. Other layouts use the wave-group stride.
+    """
+    if tc not in ("A", "B", "MXSA", "MXSB") or not kernel.get("_WaveTileContiguous" + tc[-1]):
         return 0
     return int(matrixInstT) * max(1, int(vectorWidth))
 
@@ -155,7 +155,7 @@ class LdsReadTileContext:
     segRowShape: int = 0
     segCompCols: int = 0
     segWriteStrideBytes: int = 0
-    # _WaveTileContiguousA: the free-axis GROUP JUMP, 0 = the ordinary vector-group distribution.
+    # Stride between contiguous vector groups, or zero for ordinary wave-group distribution.
     # See `lds_geometry.free_position`; the wave stride it pairs with is `LraTileAssignment`'s
     # (shared, so the base already carries it).
     contiguousRowShape: int = 0
@@ -179,7 +179,7 @@ def _swizzleRead(kernel, tP):
     geom = tP.get("swzGeom") if tP.get("isSwizzledTDM") else None
     if geom is None:
         return None, None, 0
-    seg = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+    seg = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
     if (seg and seg.get("footprintPacked", False) and not seg.get("bBaseline", False)
             and not geom.contiguous and geom.waveTile // geom.vw > 1):
         return (geom, geom.nORows // (kernel["NumWaves"] // 2),
@@ -667,8 +667,8 @@ class LeafEmitters:
             enableLDSTr=False, unrollMajor=True,
             # The SCALE's own width, which is the one `getMxsTileSpanInfo` and `localReadMX` read.
             vectorWidth=vectorWidth,
-            contiguousRowShape=_contiguousRowShape(kernel, tc, kernel["MatrixInstM"],
-                                                   kernel["VectorWidth%s" % tc]),
+            contiguousRowShape=_contiguousRowShape(
+                kernel, tc, kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"], vectorWidth),
             # A scale tensor is NEVER region-split -- `TDMSplit.split_of` answers `(1, None)` for
             # any `MXS*` char -- so every region term below is inert by construction.
             splitBoundaryBytes=0, nsplit=1, splitAxis=AXIS_MT)
@@ -681,7 +681,7 @@ class LeafEmitters:
         the wave-group factor from the row stride, a component split drops the per-component
         share, and a plain interleave folds the row onto the component it lands in.
         """
-        if kernel.get("LDSSegmentInterleave") != 1:
+        if kernel.get("LDSSegmentInterleave") not in (1, 2):
             return (0, 0, 0)
         off = kernel["LDSSegInterleaveOffsets"] or {}
         # The component fold is a READ displacement, so it owes the read stride: B-rotate keeps that

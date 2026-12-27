@@ -48,7 +48,7 @@ class SwizzledTdmGeometry:
     padElems: int = 0   # LdsPad{A,B} (VW>1 per-nO-tile pad), elements
     stack: int = 1      # nO tiles one WMMA operand tile spans (MatrixInst{M,N} // mi; 2 for 32x16x128)
 
-    contiguous: bool = False  # A waves own consecutive rows, independent of VectorWidthA
+    contiguous: bool = False  # Each wave owns a contiguous band on the operand's free dimension
 
     # ---- construction -------------------------------------------------------------------
     @classmethod
@@ -57,7 +57,7 @@ class SwizzledTdmGeometry:
         padElems = kernel["LdsPad%s" % tc] if kernel["LdsBlockSizePerPad%s" % tc] else 0
         miRows = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
         assert miRows % SWIZZLE_BLOCK_ROWS == 0, "the WMMA must span whole %d-row swizzle blocks" % SWIZZLE_BLOCK_ROWS
-        contiguous = tc == "A" and bool(kernel.get("_WaveTileContiguousA"))
+        contiguous = bool(kernel.get("_WaveTileContiguous" + tc))
         return cls(bpe=kernel["ProblemType"]["DataType%s" % tc].numBytes(),
                    mi=SWIZZLE_BLOCK_ROWS, stack=miRows // SWIZZLE_BLOCK_ROWS,
                    wave=kernel["WavefrontSize"],
