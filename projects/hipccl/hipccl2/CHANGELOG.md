@@ -12,6 +12,14 @@
   working (symbolic links on Linux, copies on Windows).
 * Project documentation under `../docs/`, buildable with `BUILD_DOCS=ON`.
 
+### Changed
+
+* `hipcub::DeviceSegmentedReduce` functions on the rocPRIM backend now take `num_segments` as `std::int64_t` instead of `int`, matching CUB 3.0. Large segment counts are split into several launches. Code that stores these functions in function pointers must update the parameter type.
+
+### Fixed
+
+* `hipcub::DeviceSegmentedReduce::ArgMin` and `ArgMax` on the rocPRIM backend failing when the number of segments times the block size exceeds 2^32 threads.
+
 ### Deprecated
 
 * This hipCCL2 folder is meant as a temporary pre-CCCL 3.0 compatibility layer and 

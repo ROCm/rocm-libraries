@@ -4,8 +4,13 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 
 ## hipCUB 4.7.1 for ROCm 10.2
 
+### Changed
+
+* `hipcub::DeviceSegmentedReduce` functions on the rocPRIM backend now take `num_segments` as `std::int64_t` instead of `int`, matching CUB 3.0. Large segment counts are split into several launches. Code that stores these functions in function pointers must update the parameter type.
+
 ### Fixed
 
+* `hipcub::DeviceSegmentedReduce::ArgMin` and `ArgMax` on the rocPRIM backend failing when the number of segments times the block size exceeds 2^32 threads.
 * Memory leak in device_reduce unit test.
 * Incorrect benchmark measurements for block_run_length_encode and block_histogram.
 

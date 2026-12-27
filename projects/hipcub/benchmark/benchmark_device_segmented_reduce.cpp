@@ -123,13 +123,19 @@ class reduce_benchmark : public primbench::benchmark_interface
 template<typename T, typename Op, size_t DesiredSegments>
 struct Benchmark;
 
+#ifdef HIPCUB_ROCPRIM_API
+using segment_count_type = std::int64_t;
+#else
+using segment_count_type = int;
+#endif
+
 template<typename T>
 struct min_kernel
 {
     static constexpr const char* name = "min";
 
     static constexpr hipError_t (*kernel)(
-        void*, size_t&, T*, T*, int, OffsetType*, OffsetType*, hipStream_t)
+        void*, size_t&, T*, T*, segment_count_type, OffsetType*, OffsetType*, hipStream_t)
         = &hipcub::DeviceSegmentedReduce::Min;
 };
 
@@ -139,7 +145,7 @@ struct sum_kernel
     static constexpr const char* name = "sum";
 
     static constexpr hipError_t (*kernel)(
-        void*, size_t&, T*, T*, int, OffsetType*, OffsetType*, hipStream_t)
+        void*, size_t&, T*, T*, segment_count_type, OffsetType*, OffsetType*, hipStream_t)
         = &hipcub::DeviceSegmentedReduce::Sum;
 };
 
@@ -153,7 +159,7 @@ struct argmin_kernel
     static constexpr const char* name = "argmin";
 
     static constexpr hipError_t (*kernel)(
-        void*, size_t&, T*, KeyValue*, int, OffsetType*, OffsetType*, hipStream_t)
+        void*, size_t&, T*, KeyValue*, segment_count_type, OffsetType*, OffsetType*, hipStream_t)
         = &hipcub::DeviceSegmentedReduce::ArgMin;
 };
 
