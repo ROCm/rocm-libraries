@@ -33,9 +33,6 @@
 #include "types.h"
 #include "../mfma_dispatch.h"
 #include "../depth_taps.h"
-#include "../../input_type_dispatch.h"
-#include "../launch_cost.h"
-#include "../input_ring.h"
 #include "../../bunnies_cdna4.hpp"
 #include "mathutil.h"
 #include "launch_params.h"
@@ -122,7 +119,10 @@ struct GroupedDataTraits<DataType::tf32>
     {
         return fp32xN_to_bf16_pair(raw);
     }
-    static __device__ __forceinline__ mfma_operand_t zero_operand() { return mfma_operand_t{}; }
+    static __device__ __forceinline__ mfma_operand_t zero_operand()
+    {
+        return fp32xN_to_bf16_pair(fp32x8_t{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f});
+    }
 };
 
 template <Config cfg, DataType DT>
@@ -173,7 +173,10 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     static_assert(sizeof(uint4) / sizeof(element_t) == CH_PER_UINT4,
                   "CH_PER_UINT4 must match element size");
 
-    constexpr int BLOCK_W = cfg.block_w();
+    // Number of input columns loaded by each workgroup (output columns plus halo).
+    // For dilation > 1, the dilated input is wider but we load only the real (non-zero)
+    // compact columns.
+    constexpr int BLOCK_W = divup(BLOCK_Q + (cfg.kw - 1), cfg.dilation);
 
     // uint4 vectors per channels fiber.
     constexpr int BLOCK_C_UINT4 = cfg.block_c() / CH_PER_UINT4;
@@ -197,9 +200,9 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     constexpr int NUM_INPUT_LDS_BUFFERS = cfg.kd >= 5 ? cfg.kd : cfg.kh * cfg.kd;
     constexpr int PREFETCH              = NUM_INPUT_LDS_BUFFERS - 1;
     static_assert((cfg.kh * cfg.kd) % NUM_INPUT_LDS_BUFFERS == 0);
-    // The ring wait counts output stores only at kd == 1; at more depth taps, choosing the count
-    // at run time costs more than the wait it avoids.
-    constexpr bool COUNT_STORES = cfg.kd == 1;
+    // begin_step waits vmcnt((PREFETCH - 1) * LOAD_PASSES), which with PREFETCH == 0 encodes
+    // vmcnt(63) and waits for nothing.
+    static_assert(PREFETCH >= 1);
 
     // Size of one input LDS buffer in uint4 units.
     constexpr int INPUT_LDS_BUFFER_UINT4 = BLOCK_C_UINT4 * BLOCK_W;
@@ -207,22 +210,16 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     // Size of LDS buffer for outputs (uint4 units).
     constexpr int OUTPUT_LDS_BUFFER_UINT4 = BLOCK_C_UINT4 * OUTPUT_BLOCK_Q;
 
-    // A weight stage holds the groups whose weights are in LDS at once.
-    //
-    // It holds one group when a workgroup has more than 2 groups, so that LDS does not grow with
-    // BLOCK_GROUPS. A (k_local, khw) row of weight LDS holds GROUP_SIZE element_t channels in
+    // Weight LDS: each (k_local, khw) row holds GROUP_SIZE element_t channels =
     // GROUP_UINT4 uint4 slots.
-    constexpr int WEIGHT_STAGE_GROUPS = BLOCK_GROUPS <= 2 ? BLOCK_GROUPS : 1;
-    constexpr int WEIGHT_STAGES       = BLOCK_GROUPS / WEIGHT_STAGE_GROUPS;
-    constexpr int WEIGHT_LDS_SIZE_UINT4 =
-        WEIGHT_STAGE_GROUPS * GROUP_SIZE * cfg.kh * cfg.kw * GROUP_UINT4;
+    constexpr int WEIGHT_LDS_SIZE_UINT4 = BLOCK_GROUPS * GROUP_SIZE * cfg.kh * cfg.kw * GROUP_UINT4;
 
     // Multi-pass HBM->LDS loading. Each thread issues one uint4 per pass.
     // fp16/bf16 always degenerates to LOAD_PASSES == 1; tf32 generally needs 2
     // passes because every uint4 holds only 4 channels.
     constexpr int LOAD_PASSES = (BLOCK_W * BLOCK_C_UINT4 + cfg.block_size() - 1) / cfg.block_size();
 
-    // Unified LDS: large enough for either (input buffers + output) or (weight prologue).
+    // Unified LDS: large enough for either (input double-buffer + output) or (weight prologue).
     constexpr int IO_LDS_SIZE =
         NUM_INPUT_LDS_BUFFERS * INPUT_LDS_BUFFER_UINT4 + OUTPUT_LDS_BUFFER_UINT4;
     __shared__ uint4 lds_buf[maximum(WEIGHT_LDS_SIZE_UINT4, IO_LDS_SIZE)];
@@ -275,20 +272,25 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     const size_t wi_stride    = (size_t)wi * C_UINT4;
     const size_t wo_stride    = (size_t)wo * C_UINT4;
 
-    // For dilation > 1 the kernel iterates over the band's hi_eff virtual rows and loads only the
-    // rows divisible by dilation.
-    //
-    // The band (see row_band.h) is a plane of its own: hi_eff, py_band and ho_band describe it, and
-    // the input and output bases start at its first rows.
-    const BandOutputs outs =
-        band_outputs(band, h_split, hi, ho, py, cfg.kh, cfg.stride, cfg.dilation);
-    if(outs.p_lo >= outs.p_hi)
+    // Effective (dilated) input height: for dilation > 1, the kernel iterates over
+    // hi_eff virtual rows but only loads real data for rows divisible by dilation.
+    // The band computes output rows [p_lo, p_hi), counted at stride 1, from input rows
+    // [y_begin, y_end) as a plane of its own: hi_eff, py_band and ho_band describe it and the
+    // input and output bases start at its first rows. y_begin is a multiple of kh, which the
+    // accumulator ring needs, and of the dgrad upsample factor, so it is a real row.
+    const int hi_eff_plane = (cfg.dilation > 1) ? (hi - 1) * cfg.dilation + 1 : hi;
+    const int p_total      = (cfg.stride == 2) ? hi_eff_plane + 2 * py - (cfg.kh - 1) : ho;
+    const int p_band =
+        ((p_total + h_split - 1) / h_split + cfg.stride - 1) / cfg.stride * cfg.stride;
+    const int p_lo = band * p_band;
+    const int p_hi = min(p_total, p_lo + p_band);
+    if(p_lo >= p_hi)
         return;
-    const auto [y_begin, hi_eff] = band_inputs(outs, hi, py, cfg.kh, cfg.dilation);
-    const int p_lo               = outs.p_lo;
-    const int p_hi               = outs.p_hi;
-    const int py_band            = y_begin + py - p_lo;
-    const int ho_band            = (p_hi - p_lo + cfg.stride - 1) / cfg.stride;
+    const int y_begin = max(p_lo - py, 0) / (cfg.kh * cfg.dilation) * (cfg.kh * cfg.dilation);
+    const int y_end   = min(hi_eff_plane, p_hi - py + cfg.kh - 1);
+    const int hi_eff  = (y_end - y_begin - 1) / cfg.dilation * cfg.dilation + 1;
+    const int py_band = y_begin + py - p_lo;
+    const int ho_band = (p_hi - p_lo + cfg.stride - 1) / cfg.stride;
 
     // The descriptor spans the workgroup's image from the band's first row, or with per_row
     // each load's spans its row.
@@ -328,7 +330,6 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
 
     // Map threads to LDS input buffer addresses across LOAD_PASSES passes.
     bool load_active[LOAD_PASSES];
-    bool load_nothing[LOAD_PASSES];
     int store_input_lds_pass[LOAD_PASSES];
     uint32_t input_voffset_pass[LOAD_PASSES];
     for(int p = 0; p < LOAD_PASSES; p++)
@@ -357,11 +358,14 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
             input_voffset_pass[p] = oob;
         }
 
-        // In a pass p > 0 where a wave has no LDS destination, the wave issues a load that writes
-        // nothing. Every wave with an LDS destination in pass 0 then has LOAD_PASSES loads per
-        // step, and one vmcnt wait count fits them.
-        load_nothing[p] =
-            p > 0 && wave * WAVE_SIZE + p * cfg.block_size() >= BLOCK_W * BLOCK_C_UINT4;
+        // A wave with no slot in this pass repeats its pass-0 load (same bytes, same LDS
+        // address), so every wave counts LOAD_PASSES loads per step against one vmcnt wait.
+        if(p > 0 && wave * WAVE_SIZE + p * cfg.block_size() >= BLOCK_W * BLOCK_C_UINT4)
+        {
+            load_active[p]          = load_active[0];
+            store_input_lds_pass[p] = store_input_lds_pass[0];
+            input_voffset_pass[p]   = input_voffset_pass[0];
+        }
     }
 
     // Load weights from global memory through LDS into registers.
@@ -378,32 +382,27 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
 
         // A conv3d stages one depth tap at a time, so LDS keeps its conv2d size.
         constexpr int TAP_UINT4 = cfg.kh * cfg.kw * GROUP_UINT4;
-        // wave_group's index among the groups of its stage.
-        const int stage_group = wave_group % WEIGHT_STAGE_GROUPS;
-        static_for<cfg.kd * WEIGHT_STAGES>([&]<int JG>() {
-            constexpr int J = JG / WEIGHT_STAGES;
-            constexpr int G = JG % WEIGHT_STAGES;
-            if constexpr(JG > 0)
+        static_for<cfg.kd>([&]<int J>() {
+            if constexpr(J > 0)
                 __syncthreads();
             for(int j = tid; j < WEIGHT_LDS_SIZE_UINT4; j += cfg.block_size())
             {
+#ifdef __gfx950__
                 __builtin_amdgcn_raw_ptr_buffer_load_lds(
                     weight_rsrc,
                     &lds_buf[j],
                     16,
-                    voffset_base + weight_tap_offset<TAP_UINT4, cfg.kd>(
-                                       G * WEIGHT_LDS_SIZE_UINT4 + j, taps.tap[J], kd) *
-                                       sizeof(uint4),
+                    voffset_base +
+                        weight_tap_offset<TAP_UINT4, cfg.kd>(j, taps.tap[J], kd) * sizeof(uint4),
                     0,
                     0,
                     0);
+#endif
             }
 
             wait_vmcnt<0>();
             __syncthreads();
 
-            if(wave_group / WEIGHT_STAGE_GROUPS != G)
-                return;
             if constexpr(cfg.direction == Direction::Dgrad)
             {
                 if constexpr(Traits::dgrad_use_tr16)
@@ -417,7 +416,7 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
                     // channels.
                     const int k_stride = cfg.kh * cfg.kw * GROUP_SIZE;
                     auto* wei_grp_base =
-                        reinterpret_cast<element_t*>(lds_buf) + stage_group * GROUP_SIZE * k_stride;
+                        reinterpret_cast<element_t*>(lds_buf) + wave_group * GROUP_SIZE * k_stride;
 
                     using TransposeLayout = TransposeLDSLayout<16, 32>;
                     const int k_0         = TransposeLayout::row(lane, 0);
@@ -449,13 +448,13 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
                     // weights at the transposed (m, k) positions the MFMA A
                     // operand expects:
                     //   fragment[lane] = w[m=input_c=wave_half*16+lane%16,
-                    //                      k=output_c=stage_group*32+(lane/16)*8..(lane/16)*8+7]
+                    //                      k=output_c=wave_group*32+(lane/16)*8..(lane/16)*8+7]
                     // for every (r, s) tap. Costs 8 ds_read_b32 per tap per lane
                     // (= 72 ds_read_b32 over kh*kw=9 taps), only run once in
                     // prologue.
                     const element_t* wei_elem = reinterpret_cast<const element_t*>(lds_buf);
                     const int k_stride        = cfg.kh * cfg.kw * GROUP_SIZE;
-                    const int base_k          = stage_group * GROUP_SIZE;
+                    const int base_k          = wave_group * GROUP_SIZE;
                     const int c_lane          = wave_half * 16 + (lane % 16);
                     const int k_base          = (lane / 16) * 8;
 
@@ -481,7 +480,7 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
                 auto lane_k    = OperandLayout::outer(lane);
                 auto lane_c8_w = OperandLayout::inner(lane) / 8;
 
-                auto k_global = stage_group * GROUP_SIZE + wave_half * 16 + lane_k;
+                auto k_global = wave_group * GROUP_SIZE + wave_half * 16 + lane_k;
 
                 // operand_t has size GROUP_UINT4 uint4 slots: 1 for fp16/bf16,
                 // 2 for tf32. weights_lds in operand_t units so the index step
@@ -504,10 +503,10 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     // the input buffer_load_lds overwrites the same lds_buf region.
     __syncthreads();
 
-    // Load depth tap TAP of input row y into ring slot SLOT.
-    //
-    // Every call issues LOAD_PASSES loads; a tap past taps.count or a row at or past hi_eff loads
-    // from the out-of-bounds offset, which returns 0.
+    // Load depth tap TAP of input row y into ring slot SLOT. Every call issues LOAD_PASSES
+    // loads, dead taps and rows past the end reading 0 out of bounds, so a wait for
+    // (PREFETCH - 1) * LOAD_PASSES outstanding loads always means "this step's row landed".
+    // The compiler does not track async loads, so only an explicit s_waitcnt waits for them.
     auto issue_ring = [&]<int SLOT, int TAP>(int y) {
         const bool real =
             TAP < taps.count && y < hi_eff && (cfg.dilation == 1 || y % cfg.dilation == 0);
@@ -516,15 +515,21 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
         if constexpr(DT == DataType::tf32 && cfg.kd >= 5)
             row_idx = __builtin_amdgcn_readfirstlane(row_idx);
         const RowLoad row = row_load(row_idx);
-        issue_ring_row<LOAD_PASSES>(row.rsrc,
-                                    input_lds + SLOT * INPUT_LDS_BUFFER_UINT4,
-                                    real,
-                                    row.offset,
-                                    oob,
-                                    load_active,
-                                    load_nothing,
-                                    store_input_lds_pass,
-                                    input_voffset_pass);
+        for(int p = 0; p < LOAD_PASSES; p++)
+        {
+            if(load_active[p])
+            {
+                __builtin_amdgcn_raw_ptr_buffer_load_async_lds(
+                    row.rsrc,
+                    (__attribute__((address_space(3))) void*)(input_lds + store_input_lds_pass[p] +
+                                                              SLOT * INPUT_LDS_BUFFER_UINT4),
+                    16,
+                    real ? input_voffset_pass[p] + row.offset : oob,
+                    0,
+                    0,
+                    0);
+            }
+        }
     };
 
     // Prologue: load the first PREFETCH steps.
@@ -587,8 +592,6 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
             }
         }
     }
-
-    InputRingWait<PREFETCH, LOAD_PASSES, COUNT_STORES> ring_wait(store_output_global != nullptr);
 
     // Pre-compute the kw input LDS offsets (uint4 units) for this thread.
     // Each lane reads operand_t (= UINT4_PER_LANE_FRAGMENT consecutive uint4s)
@@ -653,7 +656,10 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
     auto begin_step = [&]<int K>(int y_first) -> bool {
         if(taps.count == 0)
             return false;
-        ring_wait.wait_and_barrier();
+        // A raw barrier: __syncthreads' release fence would drain the ring to vmcnt 0.
+        __builtin_amdgcn_s_waitcnt(
+            bunnies::arch_cdna4::makecnt((PREFETCH - 1) * LOAD_PASSES, /*lgkmcnt=*/0));
+        __builtin_amdgcn_s_barrier();
         constexpr int KN = K + PREFETCH;
         issue_ring.template operator()<KN % NUM_INPUT_LDS_BUFFERS, KN % cfg.kd>(y_first +
                                                                                 KN / cfg.kd);
@@ -713,12 +719,9 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
 
         if(store_output_global)
         {
-            const int wo_row = (cfg.stride == 2) ? (p_out / 2) : p_out;
-            __builtin_nontemporal_store(
-                std::bit_cast<bunnies::uint32x4>(*load_output_lds),
-                reinterpret_cast<bunnies::uint32x4*>(&store_output_global[wo_row * wo_stride]));
+            const int wo_row                        = (cfg.stride == 2) ? (p_out / 2) : p_out;
+            store_output_global[wo_row * wo_stride] = *load_output_lds;
         }
-        ring_wait.stored();
     };
 
     // Main loop iterates over input rows (dilated rows for dilation > 1).
@@ -866,7 +869,7 @@ __device__ void conv2d_grouped_32c_cdna4_nhwc_impl(const ToType<DT>* __restrict_
 // Output layout: N ho wo K_UINT4
 template <Config cfg, DataType DT>
 // A conv3d tile holds kd taps of weights; let small workgroups claim the registers. So does
-// tf32, whose 72 KiB weight stage at 2 groups per workgroup limits a CU to two workgroups.
+// tf32, whose 72 KiB weight stage already limits a CU to two workgroups.
 __global__ __launch_bounds__(
     cfg.kd == 1 && DT != DataType::tf32
         ? 1024
@@ -893,28 +896,34 @@ __global__ __launch_bounds__(
                                                                int px,
                                                                DepthParams dp)
 {
-    conv2d_grouped_32c_cdna4_nhwc_impl<cfg, DT>(in,
-                                                wei,
-                                                alpha,
-                                                beta,
-                                                out,
-                                                N,
-                                                groups,
-                                                c_per_group,
-                                                k_per_group,
-                                                hi,
-                                                wi,
-                                                ho,
-                                                wo,
-                                                fy,
-                                                fx,
-                                                sy,
-                                                sx,
-                                                dy,
-                                                dx,
-                                                py,
-                                                px,
-                                                dp);
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_raw_ptr_buffer_load_lds) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
+    {
+        conv2d_grouped_32c_cdna4_nhwc_impl<cfg, DT>(in,
+                                                    wei,
+                                                    alpha,
+                                                    beta,
+                                                    out,
+                                                    N,
+                                                    groups,
+                                                    c_per_group,
+                                                    k_per_group,
+                                                    hi,
+                                                    wi,
+                                                    ho,
+                                                    wo,
+                                                    fy,
+                                                    fx,
+                                                    sy,
+                                                    sx,
+                                                    dy,
+                                                    dx,
+                                                    py,
+                                                    px,
+                                                    dp);
+    }
 }
 
 template <Config cfg>
@@ -956,18 +965,12 @@ void launch_impl(const LaunchParams& lp,
                 view.pad_w(),
                 DepthParams::of(par));
     };
-    dispatch_input_type(par.input_type, typed_launch);
-}
-
-// The kernel launch_impl<cfg> launches on `par`.
-template <Config cfg>
-KernelHandles kernel_handles(const Device&, const ConvParams& par)
-{
-    KernelHandles handles;
-    dispatch_input_type(par.input_type, [&]<DataType DT>() {
-        handles.main = kernel_handle(conv2d_grouped_32c_nhwc_cdna4<cfg, DT>);
-    });
-    return handles;
+    if(par.input_type == DataType::bf16)
+        typed_launch.template operator()<DataType::bf16>();
+    else if(par.input_type == DataType::tf32)
+        typed_launch.template operator()<DataType::tf32>();
+    else
+        typed_launch.template operator()<DataType::fp16>();
 }
 
 class Grouped_32C_ConvKernel : public GroupedConvKernel
@@ -1027,23 +1030,6 @@ public:
         launch.grid       = dim3(blocks_w_n, blocks_c, blocks_n_fold);
         launch.block_size = dim3(cfg_.block_size(), 1, 1);
         return launch;
-    }
-    // Each wave issues kh * kw MFMA 16×16×32 per input row and live depth tap, on the zero rows
-    // of an upsampled dY too. Its input ring buffer loads every (row, tap) step.
-    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
-    {
-        return grouped_launch_cost(par,
-                                   get_launch_params(dev, par),
-                                   cfg_,
-                                   {.mfma              = MFMA_16X16X32,
-                                    .wave_row_mfmas    = cfg_.kh * cfg_.kw,
-                                    .mfma_on_zero_rows = true,
-                                    .waves             = cfg_.waves_per_wg(),
-                                    .block_q           = BLOCK_Q,
-                                    .group_size        = GROUP_SIZE,
-                                    .load_cols         = cfg_.block_w()},
-                                   resources_of(launched_kernels(dev, par).main),
-                                   dev.cu_count);
     }
     bool supports_dims(int dims) const override { return dims == 2 || dims == 3; }
     KVDescriptor config_descriptor() const override { return config_fields(cfg_); }

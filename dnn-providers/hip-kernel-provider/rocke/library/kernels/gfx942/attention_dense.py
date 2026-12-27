@@ -129,7 +129,8 @@ P5 is deliberately no-op for this kernel (a decision, not code):
 P1 conflict-free V (:func:`default_use_cfvst`): V is stored TRANSPOSED via a perm_b32
 store-path transpose so the PV A-operand read is a contiguous ds_read_b64 instead of
 P0's 4 element-wise ds_read_u16 (128 -> ~32 LDS instrs/tile at D128). Gated to
-**D128**: D64 is VGPR-bound so the register round-trip regresses it. bf16 D128 fits
+**D128 without paged K/V** (paged V takes the async-DMA path): D64 is VGPR-bound so
+the register round-trip regresses it. bf16 D128 fits
 the waves-per-eu=2 cap once its P cast is the NaN-free pair pack. The lever
 is numerically identity-preserving (same MFMA operands; only the LDS layout and read
 width change) -- the cohort's ``max_abs`` is unchanged from the naive path. The
@@ -140,8 +141,8 @@ P0 is CORRECTNESS-FIRST: the naive-V path (D64) is non-pipelined (a
 single LDS buffer) and reads V element-wise; the remaining perf levers (P2-P4) layer
 on top. It is validated against an fp32 SDPA reference across the in-scope cohort.
 
-Opt-in pipeline levers on the bf16 D128 causal CFVST body (CFVST is the D128 default)
-on the persistent grid: ``lds_num_buffers=2``
+Opt-in pipeline levers on the bf16 D128 causal CFVST body (CFVST is the D128 default,
+except for paged K/V) on the persistent grid: ``lds_num_buffers=2``
 independently uses two K LDS slots and ``v_reg_prefetch=True`` loads next-tile V
 registers before current PV. V LDS stays single-buffered for all combinations. All
 shipped defaults use ``lds_num_buffers=1`` and ``v_reg_prefetch=False``.
@@ -458,10 +459,9 @@ class Gfx942AttentionDenseSpec(Fp8KvStorageSpecMixin, AttentionDenseSpec):
 
     # use_cfvst: force the P1 conflict-free perm_b32 store-path V transpose on/off.
     #   None (default) -> :func:`default_use_cfvst`, which owns the measured verdict.
-    #   Forcing it ON where the policy says OFF is REJECTED by
-    #   supports_attention_dense (D64 regresses under it -- VGPR-bound), so this
-    #   field can only turn cfvst off, or
-    #   pin it on where it already is.
+    #   Forcing it ON where the policy says OFF (D64, or paged K/V at any head size)
+    #   is REJECTED by supports_attention_dense, so this field can only turn cfvst
+    #   off, or pin it on where it already is.
     use_cfvst: bool | None = None
 
     # use_v_swizzle: force the V^T XOR bank-conflict swizzle on/off, INDEPENDENTLY of
@@ -919,7 +919,7 @@ def _tuning_name_tags(spec: "Gfx942AttentionDenseSpec") -> str:
     swz = spec.resolved_use_v_swizzle()
     if swz != (
         spec.resolved_use_cfvst()
-        and default_use_cfvst(spec.head_size, spec.dtype, spec.paged)
+        and _use_v_swizzle(spec.head_size, spec.dtype, spec.paged)
     ):
         parts.append("vswz1" if swz else "vswz0")
     e2f = spec.resolved_use_exp2_fast()
@@ -1144,6 +1144,11 @@ def _use_vpf(spec: "Gfx942AttentionDenseSpec") -> bool:
     return spec.v_reg_prefetch
 
 
+def _uses_pipeline(spec: "Gfx942AttentionDenseSpec") -> bool:
+    """Whether the opt-in KDB and/or VPF pipeline body is selected."""
+    return _use_kdb(spec) or _use_vpf(spec)
+
+
 def _reads_dense_strides(spec: Gfx942AttentionDenseSpec) -> bool:
     """Whether the body addresses Q, K, V and O through its 12 stride parameters.
 
@@ -1185,7 +1190,7 @@ def _reads_dense_strides(spec: Gfx942AttentionDenseSpec) -> bool:
         spec.runtime_shape
         and not spec.use_additive_bias
         and spec.kv_storage_dtype is None
-        and not (_use_kdb(spec) or _use_vpf(spec))
+        and not _uses_pipeline(spec)
     )
 
 
@@ -1249,6 +1254,14 @@ def _v_row_pad(head_size: int, dtype: str, block_n: int, paged: bool) -> int:
     if not default_use_cfvst(head_size, dtype, paged):
         return 8
     return _v_swizzle_width(block_n) - block_n
+
+
+def _v_row_stride(spec: "Gfx942AttentionDenseSpec") -> int:
+    """V^T row stride (``V_LDROW``), in elements: ``block_n`` plus the resolved pad.
+
+    The ``V_lds`` allocation, the :func:`_lds_bytes` budget and the swizzle-row check
+    all read this, so they cannot drift."""
+    return spec.block_n + spec.resolved_v_row_pad()
 
 
 def _tuned_waves_per_eu(head_size: int, dtype: str) -> int:
@@ -1388,6 +1401,11 @@ def _lds_bytes(spec: "Gfx942AttentionDenseSpec") -> int:
     sites go through the same resolver, so the budget cannot silently under-count the
     allocation. ``v_reg_prefetch`` changes VGPR scheduling only, not LDS size.
     """
+    if not 0 < spec.head_size <= _DMA_ELEMS_PER_INSTR:
+        raise ValueError(
+            f"head_size={spec.head_size} is outside 1..{_DMA_ELEMS_PER_INSTR}: no "
+            "K/V row fits one async-DMA instruction, so the LDS footprint is undefined"
+        )
     if _k_group_pad_active(spec):
         rpi = _rows_per_instr(spec.head_size)
         k_bytes = (spec.block_n // rpi) * _k_group_stride(spec) * 2
@@ -1396,7 +1414,7 @@ def _lds_bytes(spec: "Gfx942AttentionDenseSpec") -> int:
     k_bytes *= spec.lds_num_buffers  # Only K is double-buffered.
     if spec.resolved_use_cfvst():
         # V transposed to [dim, token+pad] for the conflict-free store (D128).
-        v_bytes = spec.head_size * (spec.block_n + spec.resolved_v_row_pad()) * 2
+        v_bytes = spec.head_size * _v_row_stride(spec) * 2
         if spec.qk_lookahead:
             v_bytes *= 2  # two V^T slots
     else:
@@ -1414,9 +1432,7 @@ def supports_attention_dense(
 
     This is the SINGLE source of truth for what :func:`build_attention_dense` can
     emit: every rejection the builder would make is made here first, so a True
-    result implies the build succeeds. Dispatch gates on this, which lets an
-    out-of-scope request fall through to another candidate instead of selecting
-    this arm and failing at build time.
+    result implies the build succeeds.
 
     That contract covers the gfx942-private fields too, not just the shared shape:
     an illegal :class:`Gfx942AttentionDenseSpec` is rejected HERE, with a structured
@@ -1446,7 +1462,7 @@ def supports_attention_dense(
     # the window prune is anchored on the top-left diagonal.
     if spec.causal_bottom_right and spec.sliding_window:
         return False, (
-            "gfx942 attention_dense: causal_bottom_right is not supported with "
+            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: causal_bottom_right is not supported with "
             "sliding_window>0"
         )
     # fp8 KV is gated below, after the promotion: the knob lives on the gfx942
@@ -1464,8 +1480,8 @@ def supports_attention_dense(
         )
     if spec.head_size not in _SUPPORTED_HEAD_SIZES:
         return False, (
-            f"gfx942 attention_dense scope is D{list(_SUPPORTED_HEAD_SIZES)} "
-            f"(D256 is served by its own wide-atom candidates), got D{spec.head_size}"
+            f"gfx942 attention_dense scope is D{list(_SUPPORTED_HEAD_SIZES)}, "
+            f"got D{spec.head_size}"
         )
     # --- Shared preflight: dataclass re-validation, positive extents, block_n
     # dividing the query tile, and the 32-bit extent bounds. All four are properties
@@ -1485,12 +1501,15 @@ def supports_attention_dense(
     # just below, and the seqlen_q check under "Tuning struct" then makes the floor
     # exact for every spec that reaches the persistent builder.
     if spec.varlen:
-        return False, "gfx942 attention_dense: varlen not yet supported"
+        return (
+            False,
+            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen not yet supported",
+        )
     if spec.ragged:
         # The factory sets ragged for any graph whose lengths leave a partial tile;
         # name the length and the tile rather than calling an ordinary graph ragged.
         return False, (
-            f"gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
+            f"NOT_YET_IMPLEMENTED: gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
             f"(the partial-tile path is not yet supported)"
         )
     # sliding_window is supported (KV-loop prune + window mask); the shared spec
@@ -1505,18 +1524,20 @@ def supports_attention_dense(
     if spec.use_additive_bias:
         if spec.kv_segments != 1:
             return False, (
-                "gfx942 attention_dense: use_additive_bias is not supported with "
-                "kv_segments > 1 (the segment store skips the bias epilogue)"
+                "NOT_YET_IMPLEMENTED: gfx942 attention_dense: use_additive_bias is "
+                "not supported with kv_segments > 1 (the segment store skips the "
+                "bias epilogue)"
             )
         if spec.paged:
             return False, (
-                "gfx942 attention_dense: use_additive_bias is not supported with "
-                "paged K/V"
+                "NOT_YET_IMPLEMENTED: gfx942 attention_dense: use_additive_bias is "
+                "not supported with paged K/V"
             )
-        if _use_kdb(spec) or _use_vpf(spec):
+        if _uses_pipeline(spec):
             return False, (
-                "gfx942 attention_dense: use_additive_bias is not supported with the "
-                "lds_num_buffers=2 / v_reg_prefetch=True pipeline"
+                "NOT_YET_IMPLEMENTED: gfx942 attention_dense: use_additive_bias is "
+                "not supported with the lds_num_buffers=2 / v_reg_prefetch=True "
+                "pipeline"
             )
 
     # --- gfx942-private sweep knobs. Validated here rather than only in the builder
@@ -1572,25 +1593,22 @@ def supports_attention_dense(
     _wpe = spec.resolved_waves_per_eu()
     if _wpe <= 0:
         return False, f"waves_per_eu must be positive, got {_wpe}"
-    # cfvst forced ON where the policy says OFF. The case the policy excludes is
-    # known-bad, not merely untuned: D64 (rows-per-DMA > 1) is VGPR-bound, so the
-    # register round-trip regresses it AND the transposed store no longer matches the
-    # packed async-DMA layout the naive path relies on. Turning cfvst OFF is always
-    # legal (it is the naive path), so only the ON direction is gated. See
-    # default_use_cfvst.
+    # The transposed store must match the packed async-DMA layout (tile-exact only on
+    # the rows-per-DMA == 1 path) and has no block-table lookup for paged K/V. Turning
+    # CFVST off retains the naive layout; only forcing it on outside the policy's
+    # scope is refused.
     if spec.resolved_use_cfvst() and not default_use_cfvst(
         spec.head_size, spec.dtype, spec.paged
     ):
         if spec.paged:
             return False, (
-                "use_cfvst=True is rejected with paged K/V: the conflict-free-V "
-                "loader has no block-table lookup -- see default_use_cfvst"
+                "NOT_YET_IMPLEMENTED: use_cfvst=True is rejected with paged K/V: "
+                "the conflict-free-V loader has no block-table lookup"
             )
         return False, (
-            f"use_cfvst=True is rejected at D{spec.head_size}/{spec.dtype}: "
-            f"the conflict-free-V store is measured-negative there (D64 is VGPR-bound "
-            f"and regresses), and it is only tile-exact on the rows-per-DMA==1 path "
-            f"-- see default_use_cfvst"
+            f"NOT_YET_IMPLEMENTED: use_cfvst=True is rejected at "
+            f"D{spec.head_size}/{spec.dtype}: the conflict-free-V store is only "
+            "tile-exact on the rows-per-DMA==1 path"
         )
     # use_v_swizzle forced ON where there is no transposed-V buffer to swizzle. Only the
     # cfvst path builds V_lds[dim, token]; on the naive path the flag is a no-op, so
@@ -1599,7 +1617,7 @@ def supports_attention_dense(
         return False, (
             f"use_v_swizzle=True is rejected at D{spec.head_size}/{spec.dtype}: "
             f"the XOR bank-conflict swizzle only exists on the conflict-free-V "
-            f"(D128) path -- there is no transposed V_lds to swizzle otherwise"
+            f"path -- there is no transposed V_lds to swizzle otherwise"
         )
     # Performance-only codegen knobs: ranges, plus the one scheduling conflict.
     if spec.lds_num_buffers not in (1, 2):
@@ -1607,7 +1625,7 @@ def supports_attention_dense(
     # These are independent opt-in scheduling levers, but both currently share
     # the same validated BF16 D128 CFVST scope. In particular, block_n=64 only:
     # the other tile sizes have not been validated for these pipeline modes.
-    if (_use_kdb(spec) or _use_vpf(spec)) and not (
+    if _uses_pipeline(spec) and not (
         spec.persistent
         and bf16_cfvst_supported(spec)
         and spec.resolved_use_cfvst()
@@ -1716,7 +1734,7 @@ def supports_attention_dense(
     # v_row_pad that leaves V_LDROW non-pow2 while the swizzle is on would emit an
     # out-of-bounds column. Reject loudly (set use_v_swizzle=False to sweep the pad).
     if spec.resolved_use_v_swizzle():
-        _vldrow = spec.block_n + spec.resolved_v_row_pad()
+        _vldrow = _v_row_stride(spec)
         if _vldrow < 64 or (_vldrow & (_vldrow - 1)) != 0:
             return False, (
                 f"use_v_swizzle needs a pow2 V^T row >= 64 but block_n="
@@ -2240,7 +2258,7 @@ def _build_attention_dense_single_buffer(
     # In the CFVST KDB/VPF pipeline, the wave index is uniform across a wave.
     # Scalarize at full EXEC before /64 so subsequent V buffer offsets can
     # stay on the SGPR/SALU path; leave all nonpipeline IR unchanged.
-    if _use_kdb(spec) or _use_vpf(spec):
+    if _uses_pipeline(spec):
         wave = b.div(b.to_sgpr_u32(tid), b.const_i32(64))
     else:
         wave = b.div(tid, b.const_i32(64))
@@ -2269,7 +2287,7 @@ def _build_attention_dense_single_buffer(
     KSWZ = QKLA
 
     USE_VPF = _use_vpf(spec)
-    USE_PIPELINE = USE_KDB or USE_VPF
+    USE_PIPELINE = _uses_pipeline(spec)
     K_BUFS = spec.lds_num_buffers
     LDROW = _lds_row_stride(spec)
     # Hypothesis #3 (D64 K-LDS bank conflicts): K_lds with a row-group boundary pad,
@@ -2290,7 +2308,7 @@ def _build_attention_dense_single_buffer(
         # perm_b32 store path below. This is one of exactly TWO reads that SIZE V_lds --
         # the other is the _lds_bytes budget -- and both take it from the same
         # resolver on the same spec, so the budget cannot under-count this allocation.
-        V_LDROW = BN + spec.resolved_v_row_pad()
+        V_LDROW = _v_row_stride(spec)
         V_lds = b.smem_alloc(dtype, [2 if QKLA else 1, D, V_LDROW], name_hint="VldsT")
         # V^T bank-conflict swizzle (col' = key ^ ((dim & V_SWZ_MASK) << 2)). Whether it
         # is emitted is an independent spec decision (resolved_use_v_swizzle), NOT

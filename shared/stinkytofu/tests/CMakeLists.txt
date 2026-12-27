@@ -175,12 +175,18 @@ set(UNIT_COMMON_TEST_FILES
     unit/ir/SymbolicRegNameTest.cpp
 )
 
+# Hardware Encoding Verdict Tests (shared by rocisa + logical-IR lowering)
+set(UNIT_HARDWARE_TEST_FILES
+    unit/hardware/MFMAEncodingTest.cpp
+)
+
 # Combine all unit tests
 set(UNIT_TEST_FILES
     ${UNIT_CORE_TEST_FILES}
     ${UNIT_ASM_TEST_FILES}
     ${UNIT_LOGICAL_TEST_FILES}
     ${UNIT_COMMON_TEST_FILES}
+    ${UNIT_HARDWARE_TEST_FILES}
 )
 list(TRANSFORM UNIT_TEST_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
