@@ -156,6 +156,23 @@ ROWS = [
 ]
 
 
+def _tiered(rows):
+    """``rows`` as params: a row whose configuration has the default knobs
+    is standard, the debug and multi configurations' rows are exhaustive."""
+    return [
+        pytest.param(
+            r,
+            id="-".join(map(str, r)),
+            marks=(
+                []
+                if config_knobs(r[1], r[0]) == config_knobs("default", r[0])
+                else [pytest.mark.exhaustive]
+            ),
+        )  # fmt: skip
+        for r in rows
+    ]
+
+
 def _spec(arch, cfg, d, var, **kw):
     return AttnBwdSpec(
         head_size=d, dtype="fp16", **config_knobs(cfg, arch), **MIRROR_VARIANTS[var],
@@ -171,12 +188,20 @@ def _legal(spec, arch):
     return True
 
 
-@pytest.mark.parametrize("row", ROWS, ids=lambda r: "-".join(map(str, r)))
+# The rows whose paired kernel the validator admits; the refused ones are
+# pinned by test_attention_bwd_refusals.py and the device refusal tests below.
+LEGAL_ROWS = [r for r in ROWS if _legal(_spec(*r, lb_mirror=True), r[0])]
+
+
+def test_every_target_keeps_legal_mirror_rows():
+    for arch in ARCHS:
+        assert any(r[0] == arch for r in LEGAL_ROWS), arch
+
+
+@pytest.mark.parametrize("row", _tiered(LEGAL_ROWS))
 def test_mirror_kernel_runs_the_second_tile(row):
     arch, cfg, d, var = row
     spec = _spec(arch, cfg, d, var, lb_mirror=True)
-    if not _legal(spec, arch):
-        pytest.skip("not legal on this target (or refused: RESOURCE_REFUSED)")
     kernel = build_attn_bwd_main(spec, arch=arch)
     top = kernel.body.ops
     ifs = [op for op in top if op.name == "scf.if"]
@@ -196,7 +221,8 @@ def test_mirror_kernel_runs_the_second_tile(row):
     )
     assert any(o.name == "tile.mma" for o in inner)
     # the same q loops and epilogue as the first tile
-    outer = [o for o, _ in _walk(top) if not any(o is x for x in inner)]
+    inner_ids = {id(o) for o in inner}
+    outer = [o for o, _ in _walk(top) if id(o) not in inner_ids]
     n_mma = sum(o.name == "tile.mma" for o in inner)
     assert n_mma == sum(o.name == "tile.mma" for o in outer)
     n_atom = sum(o.name.startswith("memref.global_atomic") for o in inner)
@@ -209,7 +235,7 @@ def test_mirror_kernel_runs_the_second_tile(row):
         assert not _reads(lower(plain, arch=arch, llvm_flavor="llvm22"), "%pair")
 
 
-@pytest.mark.parametrize("row", ROWS, ids=lambda r: "-".join(map(str, r)))
+@pytest.mark.parametrize("row", _tiered(LEGAL_ROWS))
 def test_mirror_lds_barriers_separate_cross_wave_accesses(row):
     """The LDS hazard model of ``test_attention_bwd_ir`` on each kv tile of a
     paired CTA: the first tile's code, and the second tile's code, which
@@ -222,8 +248,6 @@ def test_mirror_lds_barriers_separate_cross_wave_accesses(row):
 
     arch, cfg, d, var = row
     spec = _spec(arch, cfg, d, var, lb_mirror=True)
-    if not _legal(spec, arch):
-        pytest.skip("not legal on this target (or refused: RESOURCE_REFUSED)")
     kernel, tags = T.traced_spec(spec, arch)
     top = kernel.body.ops
     k = next(
@@ -291,23 +315,21 @@ def test_mirror_gate_rows_remain():
         assert any(r[0] == arch for r in MIRROR_GATE_ROWS), arch
 
 
-@pytest.mark.parametrize("row", MIRROR_GATE_ROWS, ids=lambda r: "-".join(map(str, r)))
+@pytest.mark.parametrize("row", _tiered(MIRROR_GATE_ROWS))
 def test_mirror_resource_gate(row):
-    """The resource gate (production comgr) passes for the paired kernel and
-    its one-tile twin: no failure and no crossed SGPR watch level."""
+    """The resource gate on the loaded compiler passes for the paired kernel
+    and its one-tile twin (a crossed SGPR watch level stays a warning)."""
     pytest.importorskip("rocke.runtime.comgr")
     from ._attention_bwd_resources import (
         compile_or_skip,
         disassemble,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found")
     arch, cfg, d, var = row
+    require_gate_tools(arch)
     spec = _spec(arch, cfg, d, var, lb_mirror=True)
     facts = attn_bwd_arch_facts(arch)
     for s in (spec, dataclasses.replace(spec, lb_mirror=False)):
@@ -321,11 +343,7 @@ def test_mirror_resource_gate(row):
             art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=r,
             isa_text=isa,
         )  # fmt: skip
-        if not res.valid:
-            pytest.skip(
-                f"not the production comgr / flavor ({res.flavor}, {res.comgr})"
-            )
-        assert not res.failures and not res.warnings, (s.lb_mirror, res.record())
+        assert not gate_findings(res, __file__), (s.lb_mirror, res.record())
 
 
 def _device_plan_refusal(case, arch, cfg, overrides, request=None):

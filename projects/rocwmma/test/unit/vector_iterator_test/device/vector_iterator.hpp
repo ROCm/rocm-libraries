@@ -40,10 +40,10 @@ namespace rocwmma
         // Vector data unused
         auto vec = make_vector<DataT, VecSize>(static_cast<DataT>(5.0f));
 
-        static_for<0, VecSize, 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
-            err |= (get<i>(vec) != static_cast<DataT>(5.0f));
-        });
+        for(uint32_t i = 0; i < VecSize; ++i)
+        {
+            err |= (vec[i] != static_cast<DataT>(5.0f));
+        }
 
         return err;
     }
@@ -138,12 +138,12 @@ namespace rocwmma
 
         err = err || (VecSize != it.range());
 
-        static_for<0, it.range(), 1>([&](auto&& Idx) {
-            constexpr uint32_t i = decay_t<decltype(Idx)>::value;
+        for(uint32_t i = 0; i < it.range(); ++i)
+        {
             // 0th element check as the iterator stride = 1
-            err = err || (get<i>(vec) != get<0>(*it));
+            err = err || (vec[i] != (*it)[0]);
             it++;
-        });
+        }
 
         return err;
     }
@@ -161,15 +161,15 @@ namespace rocwmma
         err = err || (VecSize != (it.range() * StrideSize));
 
         // Check values over iteration
-        static_for<0, it.range(), 1>([&](auto&& Idx_i) {
-            constexpr uint32_t i = decay_t<decltype(Idx_i)>::value;
-            static_for<0, StrideSize, 1>([&](auto&& Idx_j) {
-                constexpr uint32_t j = decay_t<decltype(Idx_j)>::value;
-                err                  = err || (get<i * StrideSize + j>(vec) != get<j>(*it));
-            });
+        for(uint32_t i = 0; i < it.range(); ++i)
+        {
+            for(uint32_t j = 0; j < StrideSize; ++j)
+            {
+                err                  = err || (vec[i * StrideSize + j] != (*it)[j]);
+            }
 
             it++;
-        });
+        }
 
         return err;
     }

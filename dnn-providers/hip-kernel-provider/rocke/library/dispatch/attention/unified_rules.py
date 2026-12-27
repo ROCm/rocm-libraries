@@ -15,11 +15,17 @@ from dataclasses import MISSING, dataclass, fields as _dataclass_fields
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional, Tuple
 
+from kernels.common.attention_split_kv_reduce import (
+    REDUCE_THREADS,
+    scalar_reduce_fits_wave,
+)
 from kernels.common.attention_unified import (
+    _3d_workspace_max_index,
     _enable_gfx942_3d_wide_kv_load,
     _kv_cache_policy_3d,
     _kv_lds_swizzle_3d,
     _wave_page_id_load_3d,
+    _WORKSPACE_I32_INDEX_LIMIT,
 )
 
 from rocke.dispatch.tuning import WavesPerEuSpace
@@ -41,6 +47,7 @@ from .axes import (
 )
 from .common import (
     ATTENTION_ABI_VERSION,
+    DEFAULT_OFF_REDUCE_OPTIONS,
     AttentionRequest,
     AttentionTuningSpec,
     attention_problem,
@@ -319,7 +326,7 @@ class UnifiedSpace(WavesPerEuSpace):
         return self.path == "3d" and self.variant.num_segments == 0
 
     def known_knobs(self, base):
-        known = axis_knob_names(self.axes(base))
+        known = axis_knob_names(_variant_axes(self.variant))
         # A rule variant's id records the count the rule resolved to.
         return known | {"num_segments"} if self._rule_segments() else known
 
@@ -349,7 +356,10 @@ class UnifiedSpace(WavesPerEuSpace):
         return UnifiedKernels(_explicit_2d_spec(base, self.variant, knobs, wpe))
 
     def field_value(self, kernel, name):
-        return getattr(kernel.kernel_spec, name, MISSING)
+        value = getattr(kernel.kernel_spec, name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return getattr(kernel.reduce_spec, name, MISSING)
+        return value
 
     def defaults(self, base, kernel):
         reduce = kernel.reduce_spec
@@ -372,6 +382,7 @@ class UnifiedSpace(WavesPerEuSpace):
                     name: value
                     for name, value in _declared_defaults(type(reduce))
                     if name not in _LSE_OUTPUT_FIELDS
+                    and not (name in DEFAULT_OFF_REDUCE_OPTIONS and value is False)
                 }
             ),
         }
@@ -386,7 +397,10 @@ class UnifiedSpace(WavesPerEuSpace):
         policy = _3D_POLICY_FIELDS.get(name) if self.path == "3d" else None
         if policy is not None:
             return policy(base, arch=self.arch)
-        return _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        value = _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return _field_defaults(type(kernel.reduce_spec)).get(name, MISSING)
+        return value
 
     def _gfx950_2d(self) -> bool:
         return self.arch == "gfx950" and self.path == "2d"
@@ -399,6 +413,32 @@ class UnifiedSpace(WavesPerEuSpace):
         return {} if why is None else dict.fromkeys(_KQ_PAD_KNOBS, why)
 
     def validate(self, base, kernel):
+        if self.path == "3d":
+            # A fixed-segment variant names its own count, so the split rule's
+            # cap never sees it. Without this the dispatcher would select a
+            # variant whose segment workspace overruns i32 and only find out at
+            # launch, where it raises.
+            segments = getattr(kernel.kernel_spec, "num_segments", 0)
+            if segments and _3d_workspace_max_index(base, segments) >= (
+                _WORKSPACE_I32_INDEX_LIMIT
+            ):
+                return False, (
+                    f"num_segments={segments} puts the split-KV segment workspace "
+                    "past i32 element addressing for this problem"
+                )
+        if (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and kernel.reduce_spec is not None
+            and getattr(kernel.reduce_spec, "use_scalar_reduce", False)
+            and not scalar_reduce_fits_wave(kernel.reduce_spec.num_segments)
+        ):
+            return (
+                False,
+                f"use_scalar_reduce requires num_segments <= "
+                f"{REDUCE_THREADS} "
+                f"(got {kernel.reduce_spec.num_segments})",
+            )
         if not self._gfx950_2d():
             return True, "ok"
         return _gfx950_2d_legality(kernel.kernel_spec)

@@ -97,6 +97,8 @@ def _problems(
     op: str = OP,
     target: str = TARGET,
     arch: str = ARCH,
+    *,
+    aliases: tuple[dict, ...] = (),
 ) -> list[str]:
     content = tmp_path / "FlyDSL"
     folder = content / op / target
@@ -105,7 +107,8 @@ def _problems(
     shard = tmp_path / "out" / arch / "FlyDSL" / op / target
     shard.mkdir(parents=True)
     (shard / "x.kdp.json").write_text(
-        json.dumps({"kernelDescriptors": [ukd]}), encoding="utf-8"
+        json.dumps({"kernelDescriptors": [{"id": "primary", **ukd}, *aliases]}),
+        encoding="utf-8",
     )
     monkeypatch.setattr(check_shards.provenance_sidecar, "attach", lambda *a: None)
     return check_shards.check(content, tmp_path / "out", [arch])
@@ -113,6 +116,17 @@ def _problems(
 
 def test_a_sources_ukd_that_is_the_checked_in_objects_passes(tmp_path, monkeypatch):
     assert _problems(tmp_path, monkeypatch, UKD) == []
+
+
+def test_same_authored_object_can_ship_under_distinct_ids(tmp_path, monkeypatch):
+    alias = {"id": "selective", **UKD}
+    assert _problems(tmp_path, monkeypatch, UKD, aliases=(alias,)) == []
+
+
+def test_an_alias_is_checked_against_the_authored_object(tmp_path, monkeypatch):
+    alias = {"id": "selective", **_edit(("sources", "dq", "sha256"), "3" * 64)}
+    problems = _problems(tmp_path, monkeypatch, UKD, aliases=(alias,))
+    assert any("dq ships payload" in p for p in problems), problems
 
 
 def _edit(path: tuple[str, ...], value) -> dict:

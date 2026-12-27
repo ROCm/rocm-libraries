@@ -25,12 +25,14 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "elementwise_solution.hpp"
 #include "elementwise_solution_instances.hpp"
 #include "elementwise_solution_registry.hpp"
 #include "elementwise_type_support.hpp"
+#include "elementwise_zero_scales.hpp"
 #include "handle.hpp"
 #include "logger.hpp"
 
@@ -43,6 +45,7 @@ hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                    const void*             A,
                                    void*                   B,
                                    const hipStream_t       stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -69,6 +72,10 @@ hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                            nullptr,
                                            0,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorPermute");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::permute(hiptensorHandle_t            handle,
@@ -115,7 +122,11 @@ hiptensorStatus_t hiptensor::ckbackend::permute(hiptensorHandle_t            han
     hiptensorStatus_t checkResult = HIPTENSOR_STATUS_SUCCESS;
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, alpha);
-    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+    // A is not read when alpha is zero, and may then be nullptr.
+    if(!hiptensor::isZeroElementwiseScale(alpha, typeScalar))
+    {
+        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+    }
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, modeA);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, B);
@@ -153,6 +164,18 @@ hiptensorStatus_t hiptensor::ckbackend::permute(hiptensorHandle_t            han
     if(alpha != nullptr)
     {
         alphaD = hiptensor::readVal<double>(alpha, hiptensor::convertToComputeType(typeScalar));
+    }
+
+    if(alphaD == 0.0)
+    {
+        // A is not read and opA is not applied: B is zero.
+        return hiptensor::elementwiseZeroScales("hiptensorPermute",
+                                                {{descA, modeA, A, opDes->mOpA, alphaD}},
+                                                {},
+                                                *descB,
+                                                modeB,
+                                                B,
+                                                cfg);
     }
 
     auto trial = autotuneMgr->setAutotune<hiptensor::ElementwiseSolution>(
