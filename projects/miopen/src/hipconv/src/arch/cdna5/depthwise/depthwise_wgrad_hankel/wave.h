@@ -85,10 +85,7 @@ struct Wave
     const int b_age   = b_r;
     static_assert(CH * NW >= 2 && CH * NW <= 2 * TR_GROUP && 2 * TR_GROUP % (CH * NW) == 0,
                   "the wave's channels divide the two transpose groups a read brings");
-    // A read starts on a group boundary, so with the pitch a multiple of the group it ends
-    // inside its q column; permute_b skips the wave's offset into the group.
-    const int delta_tr_skew            = wave_c % TR_GROUP;
-    const int delta_tr_base            = wave_c - delta_tr_skew + lane / TR_GROUP % 2 * TR_GROUP;
+    const int delta_tr_base            = wave_c + lane / TR_GROUP % 2 * TR_GROUP;
     const int delta_tr_chan            = delta_tr_base < pitch ? delta_tr_base : 0;
     const int delta_tr_lane            = (lane % TR_GROUP) * pitch + delta_tr_chan;
     const unsigned b_rot_sel           = (unsigned)(b_col > 0 ? b_col - 1 : 0);
@@ -259,7 +256,7 @@ struct Wave
     __device__ void permute_b(const unsigned (&src)[B_LIVE_DWORDS], bool b_now)
     {
         static constexpr int u_c = G * CH;
-        const unsigned sel       = b_live ? (unsigned)(delta_tr_skew + u_c + b_cb) : 0u;
+        const unsigned sel       = b_live ? (unsigned)(u_c + b_cb) : 0u;
         // A select, not a branch: prime_b issues DR * NW of these.
         unsigned got[B_LIVE_DWORDS];
         __builtin_memcpy(got, &b[P][G].data, sizeof(got));
@@ -499,13 +496,12 @@ struct Wave
         static constexpr int tap  = lo - row0;
     };
 
-    // Stage this wave's share of the block's slice, as DwT; the engine issue that
-    // moves it is the launch's, the slice being the whole block's.
-    template <typename DwT>
+    // Stage this wave's share of the block's slice; the engine issue that moves
+    // it is the launch's, the slice being the whole block's.
     __device__ void store()
     {
-        DwT* base     = reinterpret_cast<DwT*>(const_cast<unsigned char*>(input_stage));
-        DwT* const p0 = base + wave_c * cfg.kh * cfg.kw + b_r * cfg.kw;
+        float* base     = reinterpret_cast<float*>(const_cast<unsigned char*>(input_stage));
+        float* const p0 = base + wave_c * cfg.kh * cfg.kw + b_r * cfg.kw;
         if(b_live)
         {
             static_for<NW>([&]<int G>() {
@@ -524,11 +520,7 @@ struct Wave
                             for(int t = 0; t < S::n; ++t)
                                 run[t] = acc[G].data[S::item + t];
                             constexpr int OFF = (G * CH + CB) * cfg.kh * cfg.kw + S::tap;
-                            if constexpr(std::is_same_v<DwT, float>)
-                                store_n(p0 + OFF, run);
-                            else
-                                static_for<S::n>(
-                                    [&]<int T>() { p0[OFF + T] = static_cast<DwT>(run[T]); });
+                            store_n(p0 + OFF, run);
                         }
                     });
                 });

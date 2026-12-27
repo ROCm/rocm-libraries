@@ -12,12 +12,6 @@ extern const ConvKernelGroup direct_l1_cdna4_kernels;
 extern const ConvKernelGroup direct_wgrad_cdna4_kernels;
 extern const ConvKernelGroup patch_embed_cdna4_kernels;
 extern const ConvKernelGroup direct_flex_cdna4_kernels;
-extern const ConvKernelGroup direct_flex_wgrad_cdna4_kernels;
-extern const ConvKernelGroup stem_cdna4_kernels;
-extern const ConvKernelGroup stem_wgrad_cdna4_kernels;
-extern const ConvKernelGroup lowk_wgrad_cdna4_kernels;
-extern const ConvKernelGroup lowk_fprop_cdna4_kernels;
-extern const ConvKernelGroup stem_dgrad_cdna4_kernels;
 
 namespace
 {
@@ -28,18 +22,12 @@ bool is_applicable(const ConvParams& /*par*/)
     return true;
 }
 
-constexpr std::array<const ConvKernelGroup*, 11> kernel_groups = {
+constexpr std::array<const ConvKernelGroup*, 5> kernel_groups = {
     &direct_l1_cdna4_kernels,
     &direct_cdna4_kernels,
     &direct_wgrad_cdna4_kernels,
     &patch_embed_cdna4_kernels,
     &direct_flex_cdna4_kernels,
-    &direct_flex_wgrad_cdna4_kernels,
-    &stem_cdna4_kernels,
-    &stem_wgrad_cdna4_kernels,
-    &lowk_wgrad_cdna4_kernels,
-    &lowk_fprop_cdna4_kernels,
-    &stem_dgrad_cdna4_kernels,
 };
 
 } // namespace
