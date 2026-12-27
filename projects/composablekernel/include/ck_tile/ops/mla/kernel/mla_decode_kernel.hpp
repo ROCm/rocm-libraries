@@ -47,15 +47,26 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
         return dim3(Base::GetPaddedRows(kargs.max_rows) / kM0 * kargs.num_splits, kargs.batch, 1);
     }
     // The splits of a row tile, which combine their results, and as many row tiles as fit: those of
-    // a split read the same KV, and next to each other they share the L2 cache.
-    // max_size: of the device, see get_max_cluster_size
-    CK_TILE_HOST static constexpr dim3 ClusterSize(const Kargs& kargs, index_t max_size)
+    // a split read the same KV, and next to each other they share the L2 cache. But a group of
+    // max_size CUs takes whole clusters only: a size that leaves CUs of it idle is for launches
+    // that do not need them. max_size: of the device, see get_max_cluster_size
+    CK_TILE_HOST static constexpr dim3
+    ClusterSize(const Kargs& kargs, index_t max_size, index_t num_cu)
     {
         if(kargs.num_splits > kMaxClusterSplits)
             return dim3(kMaxClusterSplits, 1, 1);
         const index_t row_tiles = Base::GetPaddedRows(kargs.max_rows) / kM0;
-        index_t together        = max(min(max_size / kargs.num_splits, row_tiles), index_t{1});
-        while(row_tiles % together != 0)
+        const index_t groups    = max(num_cu / max_size, index_t{1});
+        const auto fits         = [&](index_t together) {
+            const index_t in_group = max_size / (kargs.num_splits * together);
+            const long_index_t clusters =
+                static_cast<long_index_t>(kargs.batch) * row_tiles / together;
+            return row_tiles % together == 0 &&
+                   (clusters <= static_cast<long_index_t>(groups) * in_group ||
+                    in_group * together == max_size / kargs.num_splits);
+        };
+        index_t together = max(min(max_size / kargs.num_splits, row_tiles), index_t{1});
+        while(together > 1 && !fits(together))
             --together;
         return dim3(kargs.num_splits * together, 1, 1);
     }

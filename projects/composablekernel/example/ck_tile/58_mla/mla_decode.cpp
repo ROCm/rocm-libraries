@@ -59,6 +59,7 @@ template <typename K>
 float launch(K kernel,
              const mla_decode_args& a,
              ck_tile::index_t num_splits,
+             const mla_decode_limits& limits,
              const ck_tile::stream_config& config)
 {
     static_assert(K::Combine::kMaxShares == kMlaClusterSplits &&
@@ -82,7 +83,7 @@ float launch(K kernel,
     return ck_tile::launch_kernel(config,
                                   ck_tile::make_cluster_kernel<0, Attr>(
                                       kernel,
-                                      K::ClusterSize(kargs, ck_tile::get_max_cluster_size()),
+                                      K::ClusterSize(kargs, limits.max_cluster_size, limits.num_cu),
                                       K::GridSize(kargs),
                                       K::BlockSize(),
                                       0,
@@ -137,7 +138,8 @@ float mla_decode(const mla_decode_args& a, const ck_tile::stream_config& config)
 {
     if(!mla_decode_unsupported_reason(a).empty())
         return -1.f;
-    const auto plan = mla_decode_get_plan(a, mla_decode_get_limits());
+    const auto limits = mla_decode_get_limits();
+    const auto plan   = mla_decode_get_plan(a, limits);
     return visit_kernel(
-        a, plan, [&](auto kernel) { return launch(kernel, a, plan.num_splits, config); });
+        a, plan, [&](auto kernel) { return launch(kernel, a, plan.num_splits, limits, config); });
 }
