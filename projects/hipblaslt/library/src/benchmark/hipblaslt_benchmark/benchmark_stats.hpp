@@ -202,12 +202,13 @@ namespace hipblaslt_bench
     // The elements to allocate for a strided GEMM operand. A batch stride below a full matrix
     // (0 < stride < ld * cols) needs ld * cols + (batches - 1) * stride, which covers the
     // ld * (cols - 1) + rows + (batches - 1) * stride elements the GEMM reads (such batches may
-    // share elements, or only padding). Otherwise rotating_tensor_elements.
+    // share elements, or only padding). Without columns (K = 0), a stride below ld still takes the
+    // (batches - 1) * stride elements that the fills write. Otherwise rotating_tensor_elements.
     inline int64_t
         strided_tensor_elements(int64_t ld, int64_t cols, int64_t batches, int64_t stride)
     {
         const int64_t matrix = size_mul(ld, cols);
-        if(batches <= 1 || stride <= 0 || stride >= matrix)
+        if(batches <= 1 || stride <= 0 || stride >= std::max(matrix, ld))
             return rotating_tensor_elements(ld, cols, batches, stride);
         return size_add(matrix, size_mul(batches - 1, stride));
     }

@@ -484,7 +484,7 @@ TEST(pre_checkin_device_scalar_alpha_ext, DescriptorRejectsNonFp32Scale)
 
 TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
 {
-    // Complex GEMMs read alpha and beta as complex scalars of the matrix precision, so any other
+    // Complex GEMMs read alpha and beta as complex scalars of the compute precision, so any other
     // scale type is rejected before kernel selection, regardless of the GPU architecture.
     constexpr int n = 64;
     struct Case
@@ -495,7 +495,9 @@ TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
         std::vector<hipDataType> invalid;
     };
     for(const auto& tc : {Case{HIP_C_32F, HIPBLAS_COMPUTE_32F, HIP_C_32F, {HIP_R_32F, HIP_C_64F}},
-                          Case{HIP_C_64F, HIPBLAS_COMPUTE_64F, HIP_C_64F, {HIP_R_64F, HIP_C_32F}}})
+                          Case{HIP_C_64F, HIPBLAS_COMPUTE_64F, HIP_C_64F, {HIP_R_64F, HIP_C_32F}},
+                          Case{HIP_C_16F, HIPBLAS_COMPUTE_32F, HIP_C_32F, {HIP_R_32F, HIP_C_64F}},
+                          Case{HIP_C_16BF, HIPBLAS_COMPUTE_32F, HIP_C_32F, {HIP_R_32F, HIP_C_64F}}})
     {
         hipblaslt_local_handle        handle;
         hipblaslt_local_matrix_layout layout(n, n, n, tc.matrix);
@@ -524,45 +526,62 @@ TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
                                                       &result,
                                                       &returned),
                       HIPBLAS_STATUS_INVALID_VALUE);
+            EXPECT_GE(hipblaslt_ext::matmulIsTuned(handle, desc, layout, layout, layout, layout),
+                      0);
         }
 
         // Grouped layouts do not support complex types, whatever the scale type.
-        for(hipDataType scale : {tc.valid, HIP_R_32F})
+        // The last case has real A and B, and only C and D complex.
+        struct GroupedCase
         {
-            SCOPED_TRACE(::testing::Message()
-                         << "matrix=" << tc.matrix << " grouped scale=" << scale);
-            hipblasLtMatrixLayout_t grouped = nullptr;
+            hipDataType ab, scale;
+        };
+        for(const auto& gc : {GroupedCase{tc.matrix, tc.valid},
+                              GroupedCase{tc.matrix, HIP_R_32F},
+                              GroupedCase{HIP_R_32F, HIP_R_32F}})
+        {
+            SCOPED_TRACE(::testing::Message() << "matrix=" << tc.matrix << " grouped A/B=" << gc.ab
+                                              << " scale=" << gc.scale);
+            hipblasLtMatrixLayout_t groupedAB = nullptr, groupedCD = nullptr;
+            ASSERT_EQ(
+                hipblasLtGroupedMatrixLayoutCreate(&groupedAB, gc.ab, 2, nullptr, nullptr, nullptr),
+                HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(hipblasLtGroupedMatrixLayoutCreate(
-                          &grouped, tc.matrix, 2, nullptr, nullptr, nullptr),
+                          &groupedCD, tc.matrix, 2, nullptr, nullptr, nullptr),
                       HIPBLAS_STATUS_SUCCESS);
             // A fixed group shape, so the placeholder bound does not reject the layout first.
             // With the f32 scale only the complex type rejects it; a complex scale is also
             // rejected by the grouped f32-scale rule.
             const uint64_t extent = n;
             const int64_t  ld     = n;
-            for(auto attr : {HIPBLASLT_MATRIX_LAYOUT_ROWS, HIPBLASLT_MATRIX_LAYOUT_COLS})
-                ASSERT_EQ(hipblasLtMatrixLayoutSetAttribute(grouped, attr, &extent, sizeof(extent)),
+            for(auto layout : {groupedAB, groupedCD})
+            {
+                for(auto attr : {HIPBLASLT_MATRIX_LAYOUT_ROWS, HIPBLASLT_MATRIX_LAYOUT_COLS})
+                    ASSERT_EQ(
+                        hipblasLtMatrixLayoutSetAttribute(layout, attr, &extent, sizeof(extent)),
+                        HIPBLAS_STATUS_SUCCESS);
+                ASSERT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                              layout, HIPBLASLT_MATRIX_LAYOUT_LD, &ld, sizeof(ld)),
                           HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(hipblasLtMatrixLayoutSetAttribute(
-                          grouped, HIPBLASLT_MATRIX_LAYOUT_LD, &ld, sizeof(ld)),
-                      HIPBLAS_STATUS_SUCCESS);
-            hipblaslt_local_matmul_descr     desc(HIPBLAS_OP_N, HIPBLAS_OP_N, tc.compute, scale);
+            }
+            hipblaslt_local_matmul_descr     desc(HIPBLAS_OP_N, HIPBLAS_OP_N, tc.compute, gc.scale);
             hipblaslt_local_preference       preference;
             hipblasLtMatmulHeuristicResult_t result{};
             int                              returned = -1;
             EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(handle,
                                                       desc,
-                                                      grouped,
-                                                      grouped,
-                                                      grouped,
-                                                      grouped,
+                                                      groupedAB,
+                                                      groupedAB,
+                                                      groupedCD,
+                                                      groupedCD,
                                                       preference,
                                                       1,
                                                       &result,
                                                       &returned),
                       HIPBLAS_STATUS_INVALID_VALUE);
             EXPECT_EQ(returned, 0);
-            EXPECT_EQ(hipblasLtMatrixLayoutDestroy(grouped), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutDestroy(groupedAB), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutDestroy(groupedCD), HIPBLAS_STATUS_SUCCESS);
         }
 
         for(hipDataType scale : tc.invalid)
@@ -584,7 +603,8 @@ TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
                                                       &returned),
                       HIPBLAS_STATUS_INVALID_VALUE);
             EXPECT_EQ(returned, 0);
-            size_t workspaceBytes = 0;
+            // Rejected before the algo is looked at: the lookup would reset workspaceBytes.
+            size_t workspaceBytes = 12345;
             EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(handle,
                                                            desc,
                                                            alpha,
@@ -596,6 +616,7 @@ TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
                                                            result.algo,
                                                            workspaceBytes),
                       HIPBLAS_STATUS_INVALID_VALUE);
+            EXPECT_EQ(workspaceBytes, 12345u);
             EXPECT_EQ(hipblaslt_ext::matmulIsTuned(handle, desc, layout, layout, layout, layout),
                       -1);
             EXPECT_EQ(hipblasLtMatmul(handle,
@@ -663,6 +684,33 @@ TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
         }
     }
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+}
+
+// matmulIsTuned makes its own alpha and beta, which the lookup reads in the type of the compute
+// precision, up to a 16-byte complex double. Scalars that are too short can still give a valid
+// answer, but an address sanitizer build reports the read past their end.
+TEST(smoke_matmul_is_tuned, ValidQueriesForEveryScalarType)
+{
+    struct Case
+    {
+        hipDataType          matrix;
+        hipblasComputeType_t compute;
+        hipDataType          scale;
+    };
+    hipblaslt_local_handle handle;
+    for(const auto& tc : {Case{HIP_R_16F, HIPBLAS_COMPUTE_16F, HIP_R_16F},
+                          Case{HIP_R_16F, HIPBLAS_COMPUTE_32F, HIP_R_32F},
+                          Case{HIP_R_32F, HIPBLAS_COMPUTE_32F, HIP_R_32F},
+                          Case{HIP_R_64F, HIPBLAS_COMPUTE_64F, HIP_R_64F},
+                          Case{HIP_R_8I, HIPBLAS_COMPUTE_32I, HIP_R_32I},
+                          Case{HIP_C_32F, HIPBLAS_COMPUTE_32F, HIP_C_32F},
+                          Case{HIP_C_64F, HIPBLAS_COMPUTE_64F, HIP_C_64F}})
+    {
+        hipblaslt_local_matrix_layout layout(64, 64, 64, tc.matrix);
+        hipblaslt_local_matmul_descr  desc(HIPBLAS_OP_N, HIPBLAS_OP_T, tc.compute, tc.scale);
+        EXPECT_GE(hipblaslt_ext::matmulIsTuned(handle, desc, layout, layout, layout, layout), 0)
+            << "matrix=" << tc.matrix << " compute=" << tc.compute;
+    }
 }
 
 TEST(pre_checkin_device_scalar_alpha_ext, GroupedDescriptorMixedModesRejected)

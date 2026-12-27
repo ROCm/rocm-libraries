@@ -280,6 +280,23 @@ TEST(RotatingFootprint, TensorTakesWholeColumnsAndBatches)
     EXPECT_EQ(rotating_tensor_elements(80, 32, 3, 40), 80 * 32);
 }
 
+TEST(StridedAllocation, pre_checkin_CoversBatchesCloserThanAFullMatrix)
+{
+    using hipblaslt_bench::strided_tensor_elements;
+    // 0 < stride < ld * cols: the last batch starts at (batches - 1) * stride.
+    EXPECT_EQ(strided_tensor_elements(80, 32, 3, 40), 80 * 32 + 2 * 40);
+    EXPECT_EQ(strided_tensor_elements(80, 32, 3, 80), 80 * 32 + 2 * 80);
+    EXPECT_EQ(strided_tensor_elements(80, 32, 3, 80 * 32 - 1), 80 * 32 + 2 * (80 * 32 - 1));
+    // No columns (K = 0): the fills still cover (batches - 1) * stride.
+    EXPECT_EQ(strided_tensor_elements(80, 0, 3, 40), 2 * 40);
+    // One batch, packed batches and strides of a full matrix or more are unchanged.
+    for(auto [batches, stride] :
+        {std::pair<int64_t, int64_t>{1, 40}, {3, 0}, {3, 80 * 32}, {3, 4000}})
+        EXPECT_EQ(strided_tensor_elements(80, 32, batches, stride),
+                  hipblaslt_bench::rotating_tensor_elements(80, 32, batches, stride))
+            << "batches=" << batches << " stride=" << stride;
+}
+
 TEST(RotatingFootprint, BiasTakesItsStridePerBatch)
 {
     using hipblaslt_bench::rotating_bias_elements;

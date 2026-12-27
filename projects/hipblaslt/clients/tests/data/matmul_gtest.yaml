@@ -2100,6 +2100,7 @@ Tests:
   transB: N
   alpha: 1.0
   beta: 0.0
+  initialization: [ rand_int, fp16_accumulator_probe ]
   unit_check: 1
 
 - name: matmul_overlapping_b_batches_complex
@@ -2231,6 +2232,30 @@ Tests:
   transB: C
   alpha: 1.0
   beta: 0.0
+  unit_check: 1
+
+# K = 0 with a batch stride below the leading dimension: A and B have no elements, but the
+# initializers still write (batch_count - 1) * stride of them, which the buffers must hold.
+- name: matmul_close_batches_k0
+  category: pre_checkin
+  function:
+    matmul: *single_precision
+  M: 16
+  N: 16
+  K: 0
+  lda: 32
+  ldb: 32
+  ldc: 16
+  ldd: 16
+  stride_a: 16
+  stride_b: 16
+  stride_c: 256
+  stride_d: 256
+  batch_count: 2
+  transA: N
+  transB: T
+  alpha: 1.0
+  beta: 2.0
   unit_check: 1
 
 # Overlapping C batches read with beta != 0 (ldc <= stride_c < ldc * (N - 1) + M): C must be

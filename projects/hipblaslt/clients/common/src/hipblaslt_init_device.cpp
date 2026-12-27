@@ -1379,10 +1379,12 @@ static void fill_complex_lowp_accumulator_probe(
                    [v] __host__ __device__(size_t) -> T { return T(v); });
         return;
     }
-    // Match fp16_accumulator_probe B: a nonzero stride spanning each slab. For B, M is K.
-    const size_t eff = stride ? std::max(2 * stride, ld * N) : ld * N;
-    auto value = [eff, ld, M, c] __host__ __device__(size_t idx) -> T {
-        const size_t r = (idx % eff) % ld;
+    // Match fp16_accumulator_probe B: stride 0 means packed batches, a nonzero stride is kept, and
+    // the pattern is indexed per full matrix. For B, M is K.
+    const size_t eff          = stride ? 2 * stride : ld * N;
+    const size_t index_stride = std::max(eff, ld * N);
+    auto value                = [index_stride, ld, M, c] __host__ __device__(size_t idx) -> T {
+        const size_t r = (idx % index_stride) % ld;
         if(r & 1)
             return T(0.f); // imaginary part of B
         return T(r / 2 < M / 2 ? c : -c);

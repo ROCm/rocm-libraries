@@ -2235,14 +2235,16 @@ void testing_matmul(const Arguments& arg)
         const int32_t gemm_count_pe = std::max(1, arg.grouped_gemm);
         for(int32_t i = 0; i < gemm_count_pe; i++)
         {
-            // Each batch of B must hold its own +/- pattern, indexed per full ldb x N matrix (NN),
-            // so a batch stride below ldb * N cannot be probed.
-            if(arg.batch_count > 1 && arg.stride_b[i] > 0
-               && arg.stride_b[i] < arg.ldb[i] * arg.N[i])
+            // B's +/- pattern repeats per column (NN, so B is ldb x N). A strided batch that starts
+            // inside a column of the previous one would not see it from its first row.
+            if(arg.batch_mode == HIPBLASLT_BATCH_MODE_STRIDED && arg.batch_count > 1
+               && arg.stride_b[i] > 0 && arg.stride_b[i] < arg.ldb[i] * arg.N[i]
+               && arg.stride_b[i] % arg.ldb[i] != 0)
             {
                 hipblaslt_cout
-                    << "Skipping fp16_accumulator_probe: B batch stride below ldb * N (stride_b="
-                    << arg.stride_b[i] << ")" << std::endl;
+                    << "Skipping fp16_accumulator_probe: B batches start inside a column "
+                       "(stride_b="
+                    << arg.stride_b[i] << ", ldb=" << arg.ldb[i] << ")" << std::endl;
                 return;
             }
             // The complex probe needs an even K >= 1024.

@@ -1214,7 +1214,7 @@ namespace
             : std::to_string(0.0f);
     }
 
-    // Transpose flag as hipblaslt-bench spells it: C for a conjugated (complex) operand.
+    // Transpose flag as hipblaslt-bench spells it: C for an operand passed with HIPBLAS_OP_C.
     inline const char* benchTransString(bool transposed, const TensileLite::TensorOps& ops)
     {
         if(!transposed)
