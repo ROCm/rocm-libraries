@@ -635,18 +635,23 @@ namespace TensileLite
             return solution;
         }
 
-        /// Finds a shipped solution by SolutionUID through this arch's UID map.
-        /// Registered local kernels and JIT kernels are not in the map, so they
-        /// are never returned; a local kernel that reuses a shipped UID resolves
-        /// to the shipped solution. Returns null when the UID is unknown and
-        /// when the map is absent or failed to load; uidMappingStatus() tells
-        /// those apart. A failed load is not retried for the life of the process.
-        /// A map entry whose solution stores another UID, as in a map left from
-        /// another build, is treated as unknown, so it never runs another kernel.
+        /// Finds a solution by SolutionUID: a registered local kernel that kept
+        /// its UID (see LocalKernelLibrary::addSolutions), on the processor it
+        /// is pinned to, or else a shipped solution, through this arch's UID
+        /// map. JIT kernels are in neither, so they are never returned. Returns
+        /// null when the UID is unknown and when the map is absent or failed to
+        /// load; uidMappingStatus() tells those apart. A failed load is not
+        /// retried for the life of the process. A map entry whose solution
+        /// stores another UID, as in a map left from another build, is treated
+        /// as unknown, so it never runs another kernel.
         std::shared_ptr<MySolution> getSolutionByUid(MyProblem const& problem,
                                                      Hardware const&  hardware,
                                                      uint64_t         uid) const
         {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            if(const int local = localLibrary ? localLibrary->indexOfUid(uid) : -1; local >= 0)
+                return getSolutionByIndex(problem, hardware, local);
+#endif
             auto const& mapping = uidMapping();
             auto        it      = mapping.find(uid);
             if(it == mapping.end())
@@ -659,6 +664,10 @@ namespace TensileLite
         std::shared_ptr<MySolution> getSolutionByUid(Hardware const& hardware,
                                                      uint64_t        uid) const
         {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            if(const int local = localLibrary ? localLibrary->indexOfUid(uid) : -1; local >= 0)
+                return getSolutionByIndex(hardware, local);
+#endif
             auto const& mapping = uidMapping();
             auto        it      = mapping.find(uid);
             if(it == mapping.end())

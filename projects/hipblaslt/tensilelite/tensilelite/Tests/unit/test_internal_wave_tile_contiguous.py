@@ -115,17 +115,31 @@ def test_full_wave_width_does_not_need_contiguous_a(derive, mode):
     assert sol["_WaveTileContiguousA"] is False
 
 
-@pytest.mark.parametrize("iterate", [-1, 0, 2])
-@pytest.mark.parametrize("source_swap", [False, True])
-def test_aligned_auto_fallback_is_the_complete_off_solution(derive, iterate, source_swap):
-    params = dict(TDMIterateMode=iterate, SourceSwap=source_swap, VectorWidthA=-1)
-    if iterate == 2:
-        params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
+def _check_aligned_auto_paired_a(derive, **params):
+    from tensilelite.SolutionStructs.segment_interleave import evaluate
+
     off, out = derive(0, **params)
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    assert auto._state == off._state
+    assert auto["DepthU"] == off["DepthU"]
+    forced, out = derive(1, **dict(params, DepthU=auto["DepthU"]))
+    assert forced["Valid"], out
+    assert evaluate(forced._state)["aligned"]
+    assert forced["_WaveTileContiguousA"]
+    assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert forced["LdsNumBytes"] < off["LdsNumBytes"]
+    assert auto._state == forced._state
+    return auto
+
+
+@pytest.mark.parametrize("iterate", [-1, 0, 2])
+@pytest.mark.parametrize("source_swap", [False, True])
+def test_aligned_auto_keeps_paired_a_within_budget(derive, iterate, source_swap):
+    params = dict(TDMIterateMode=iterate, SourceSwap=source_swap, VectorWidthA=-1)
+    if iterate == 2:
+        params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
+    _check_aligned_auto_paired_a(derive, **params)
 
 
 @pytest.mark.parametrize("iterate", [1, 3])
@@ -133,17 +147,10 @@ def test_explicit_a_iterate_is_not_overridden_by_internal_layout(derive, iterate
     params = dict(TDMIterateMode=iterate, LdsBlockSizePerPadA=2048, LdsPadA=16)
     if iterate == 3:
         params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
-    forced, out = derive(1, **params)
-    assert forced["Valid"], out
-    assert forced["_WaveTileContiguousA"]
-    assert forced["TDMIterateMode"] == iterate
-    assert forced["_TDMIterateModeA"]
-    assert forced["LdsBlockSizePerPadA"] == 2048
-    off, out = derive(0, **params)
-    assert off["Valid"], out
-    auto, out = derive(-1, **params)
-    assert auto["Valid"], out
-    assert auto._state == off._state
+    auto = _check_aligned_auto_paired_a(derive, **params)
+    assert auto["TDMIterateMode"] == iterate
+    assert auto["_TDMIterateModeA"]
+    assert auto["LdsBlockSizePerPadA"] == 2048
 
 
 @pytest.mark.parametrize("block,expected", [(256, 0), (1024, 0), (2048, 1)])
@@ -201,20 +208,29 @@ def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, pap,
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    assert auto._state == off._state
     forced, out = derive(1, **params)
-    if pap or shadow_init:
+    # PAP pairs; persistent MX with shadow init keeps the unpaired layout.
+    if shadow_init:
         assert not forced["Valid"]
         assert "requires paired LDS buffers" in out
+        assert auto._state == off._state
     else:
         assert forced["Valid"], out
+        assert forced["_WaveTileContiguousA"]
         assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+        assert forced["LdsNumBytes"] <= off["LdsNumBytes"]
+        assert auto._state == forced._state
 
 
-def test_auto_cannot_discard_explicit_b_rotation(derive):
-    sol, out = derive(-1, LDSSegmentBRotate=1)
-    assert not sol["Valid"]
-    assert "LDSSegmentBRotate" in out
+def test_auto_preserves_explicit_b_rotation_with_paired_a(derive):
+    auto, out = derive(-1, LDSSegmentBRotate=1)
+    assert auto["Valid"], out
+    forced, out = derive(1, LDSSegmentBRotate=1)
+    assert forced["Valid"], out
+    assert auto["_WaveTileContiguousA"]
+    assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert auto["LDSSegmentBRotate"] == 1
+    assert auto._state == forced._state
 
 
 def test_auto_width_reduction_precedes_contiguous_selection(derive):
@@ -233,13 +249,8 @@ def test_auto_width_reduction_precedes_contiguous_selection(derive):
     assert on["LDSSegInterleaveOffsets"]["pairedBuffers"]
 
 
-def test_auto_depthu_fallback_matches_direct_off(derive):
-    params = dict(DepthU=-1, VectorWidthA=-1, VectorWidthB=-1)
-    off, out = derive(0, **params)
-    auto, auto_out = derive(-1, **params)
-    assert off["Valid"], out
-    assert auto["Valid"], auto_out
-    assert auto._state == off._state
+def test_auto_depthu_matches_paired_a_at_selected_depth(derive):
+    _check_aligned_auto_paired_a(derive, DepthU=-1, VectorWidthA=-1, VectorWidthB=-1)
 
 
 @pytest.mark.parametrize("mode", [0, -1, 1])
@@ -268,12 +279,7 @@ def test_depthu_retry_preserves_explicit_global_read_width(derive, operand, mode
 @pytest.mark.parametrize("operand", ["A", "B"])
 @pytest.mark.parametrize("width", [1, 16])
 def test_depthu_retry_accepts_legal_global_read_width(derive, operand, width):
-    params = dict(DepthU=-1, **{f"GlobalReadVectorWidth{operand}": width})
-    off, out = derive(0, **params)
-    assert off["Valid"], out
-    auto, out = derive(-1, **params)
-    assert auto["Valid"], out
-    assert auto._state == off._state
+    _check_aligned_auto_paired_a(derive, DepthU=-1, **{f"GlobalReadVectorWidth{operand}": width})
 
 
 @pytest.mark.parametrize("mode", [0, -1, 1])
@@ -287,7 +293,7 @@ def test_depthu_search_preserves_terminal_iterate_rejection(derive, mode):
 
 @pytest.mark.parametrize("mx", [0, 32])
 @pytest.mark.parametrize("pap", [0, 1])
-def test_tight_auto_keeps_paired_or_discards_the_whole_pap_trial(derive, mx, pap):
+def test_tight_auto_keeps_the_paired_trial(derive, mx, pap):
     params = dict(mi=[16, 16, 128, 1, 1, 8, 8, 2, 2], StreamK=3,
                   GlobalSplitU=0, PrefetchAcrossPersistent=pap,
                   ProblemType={"MXBlockA": mx, "MXBlockB": mx})
@@ -295,15 +301,13 @@ def test_tight_auto_keeps_paired_or_discards_the_whole_pap_trial(derive, mx, pap
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    if pap:
-        assert auto._state == off._state
-    else:
-        forced, out = derive(1, **params)
-        assert forced["Valid"], out
-        assert auto._state == forced._state
-        assert auto["_WaveTileContiguousA"]
-        assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
-        assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
+    # PAP keeps the paired trial like any other StreamK kernel.
+    forced, out = derive(1, **params)
+    assert forced["Valid"], out
+    assert auto._state == forced._state
+    assert auto["_WaveTileContiguousA"]
+    assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
 
 
 def test_tight_auto_discards_unsupported_scale_padding(derive):

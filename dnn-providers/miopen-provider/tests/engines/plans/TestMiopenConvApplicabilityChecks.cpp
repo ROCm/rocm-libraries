@@ -998,6 +998,37 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
     EXPECT_FALSE(layoutsSupported(builder));
 }
 
+TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputBelowOverflowLimit)
+{
+    // The element count 4 * 2^60 = 2^62 fits, and so does every packed stride; the element-count
+    // decline in checkOutputMatchesFusedDescriptor must not fire on such a graph.
+    constexpr int64_t LARGE_W = 1LL << 60;
+    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
+                                                          {64, 16, 4, 1},
+                                                          {4, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {1, 4, 1, LARGE_W},
+                                                          {4 * LARGE_W, LARGE_W, LARGE_W, 1});
+    EXPECT_TRUE(layoutsSupported(builder));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsPaddedOutputWithTiedUnitSpatialInputStrides)
+{
+    // N, H and W all sit at stride 4 on the unit-spatial input, so their order comes from the
+    // extent (N first) and then from the dimension index (H before W). The 1x1 input with a 3x3
+    // kernel and padding 2 yields a 3x3 output, whose H belongs at 9 and W at 3; the opposite
+    // index tie-break gives {27, 1, 3, 9}.
+    const auto builder = createValidConvFwdBiasActivGraph({2, 4, 1, 1},
+                                                          {4, 1, 4, 4},
+                                                          {3, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {2, 3, 3, 3},
+                                                          {27, 1, 9, 3},
+                                                          {2, 2},
+                                                          {2, 2});
+    EXPECT_TRUE(layoutsSupported(builder));
+}
+
 TEST(TestMiopenConvApplicabilityChecks, DetectsPassByValueTensors)
 {
     const auto legal = createValidConvFwdBiasActivGraph();

@@ -9,10 +9,10 @@ The fp32 bias is read at element
 ``seq*batch_stride + q_head*head_stride + q_row*sq_stride + col`` (Sk stride 1;
 a stride of 0 broadcasts that dimension), where ``q_head`` is the query head.
 It is added to the log2-domain score: after any softcap in the tiled kernels
-(``softcap(QK * scale) + bias``), before the mask in the dense kernel. The
-device side used by the tiled 2D and 3D builders and the gfx950 dense builder is
-mirrored by instance_attention_additive_bias_internal.h in the C++ engine; the
-gfx942 dense builder is Python only, and the C++ lowerer lowers the IR it emits.
+(``softcap(QK * scale) + bias``), before the mask in the dense kernel.
+Device helpers used by the tiled 2D/3D builders and both gfx942/gfx950 dense
+builders are mirrored by instance_attention_additive_bias_internal.h in the C++
+engine.
 
 Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 :func:`additive_bias_row` computes a query row's base index once, and

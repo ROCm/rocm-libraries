@@ -266,9 +266,9 @@ def tensor_bytes(c):
 
 
 # The GPU reference puts the spatial positions on grid Y, 256 per block channels-first
-# and 256 // min(C, 256) channels-last (GpuFpReferenceBatchnorm.cpp, calculateGrid). Its
-# applicability does not check the grid limit, so a larger grid allocates its outputs and
-# then fails to launch (section 6).
+# and 256 // min(C, 256) channels-last (GpuFpReferenceBatchnorm.cpp, calculateGrid). It
+# caps grid Y at the device limit, which HIP reports as 65,535 on every AMD GPU, and loops
+# over the rest, so a case above it covers that loop (section 6).
 GPU_REF_GRID_Y_MAX = 65535
 
 

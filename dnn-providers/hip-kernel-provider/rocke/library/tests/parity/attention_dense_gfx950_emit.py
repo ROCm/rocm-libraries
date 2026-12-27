@@ -197,6 +197,21 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # fp8 K/V away from the D128 bf16 point configs 73/77/78 all sit on. D64
+    # changes the loader's chunk count AND brings the K group pad in under fp8
+    # (kpad8 in the symbol); fp16 changes the dtype the dequant packs into.
+    dict(head_size=64, kv_storage_dtype="fp8e4m3"),  # 111: fp8 at D64, K group pad
+    dict(dtype="fp16", kv_storage_dtype="fp8e4m3"),  # 112: fp8 dequantised to fp16
+    # Every fp8 row above takes the default block_m=256, so all of them deal the
+    # tile across 512 threads. The thread count is what sets the loader's
+    # per-thread chunk count, and at 512 the D64 tile is one chunk per thread,
+    # so the multi-chunk loop and its interaction with the packed-K column term
+    # were built by no config in either engine. These two are the 256-thread
+    # deal: D64 is 2 chunks per thread WITH the K group pad on, D128 is 4.
+    dict(
+        head_size=64, block_m=128, kv_storage_dtype="fp8e4m3"
+    ),  # 113: fp8 D64, 256 threads, multi-chunk packed K
+    dict(block_m=128, kv_storage_dtype="fp8e4m3"),  # 114: fp8 D128, 256 threads
 )
 
 
