@@ -104,6 +104,14 @@ callback functions as a named symbol in compiled SPIR-V bitcode.
 Symbol names can only contain digits (0-9), letters (a-z, A-Z), and
 underscores, and cannot begin with a digit.
 
+The load and store callbacks can be provided in the same SPIR-V module
+or in two separate modules.  rocFFT can link both modules into a
+single kernel, so two separate modules must not both define the same
+symbol with external linkage.  For example, declare a helper function
+that is defined in both modules as ``static`` or ``inline``.
+Otherwise, :cpp:func:`rocfft_plan_create` fails for transforms where
+one kernel calls both callbacks.
+
 A callback function written as HIP code must first be compiled to
 SPIR-V bitcode before it can be added to a plan description.  The
 following example demonstrates how to compile such code using the

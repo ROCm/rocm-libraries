@@ -16,6 +16,7 @@
 // Other launches do not mark. A completed probe e reads as the number of
 // slots holding e or a later epoch.
 
+#include "rocblaslt_algo_flags.hpp"
 #include "rocblaslt_secure_env.hpp"
 
 #include <algorithm>
@@ -288,19 +289,21 @@ namespace rocblaslt
         // Heuristic-query tag in rocblaslt_matmul_algo::data[4..7] (data[0..3] is
         // the solution index): data[4] bit 0 = eligible for launch-time
         // re-selection, data[5] = tag version, data[6..7] = hint at query.
+        // data[4] is shared with the SolutionUID-present bit, so set and test
+        // only c_adaptiveSmTagged here. rocblaslt_algo_flags.hpp lists every bit.
         constexpr uint8_t c_algoTagVersion = 1;
 
         inline void tagAlgo(uint8_t* data, uint32_t queryHint)
         {
             const uint16_t h = static_cast<uint16_t>(std::min<uint32_t>(queryHint, 0xffff));
-            data[4] |= 1;
+            data[algo::c_flagsByte] |= algo::c_adaptiveSmTagged;
             data[5] = c_algoTagVersion;
             std::memcpy(data + 6, &h, sizeof(h));
         }
 
         inline bool algoTag(const uint8_t* data, uint32_t* queryHint)
         {
-            if(!(data[4] & 1) || data[5] != c_algoTagVersion)
+            if(!(data[algo::c_flagsByte] & algo::c_adaptiveSmTagged) || data[5] != c_algoTagVersion)
                 return false;
             uint16_t h;
             std::memcpy(&h, data + 6, sizeof(h));

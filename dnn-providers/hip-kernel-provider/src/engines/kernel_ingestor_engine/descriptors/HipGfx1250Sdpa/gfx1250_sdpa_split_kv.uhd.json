@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "6ed62b53-ed35-52e4-a02b-c902c39a7d4c",
+  "name": "gfx1250 sdpa split kv selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx1250_sdpa_split_kv.score"
+  }
+}

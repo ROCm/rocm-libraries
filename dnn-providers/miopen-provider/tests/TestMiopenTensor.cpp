@@ -2,10 +2,13 @@
 // SPDX-License-Identifier:  MIT
 
 #include "MiopenTensor.hpp"
+#include "common/MiopenTensorTestUtils.hpp"
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <limits>
+#include <vector>
 
 using namespace miopen_plugin;
 
@@ -102,4 +105,50 @@ TEST(TestMiopenTensor, ConstructorSetsCorrectUid)
         EXPECTED_UID, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, dims, strides);
 
     EXPECT_EQ(tensor.uid(), EXPECTED_UID);
+}
+
+TEST(TestMiopenTensor, CreateWithLayoutBuildsNdhwcDescriptor)
+{
+    constexpr int64_t UID = 77;
+    const std::vector<int64_t> dims = {2, 4, 3, 5, 7};
+    const auto tensor = MiopenTensor::createWithLayout(
+        UID, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, miopenTensorNDHWC, dims);
+
+    EXPECT_EQ(tensor.uid(), UID);
+    test_common::expectTensorDescriptor(tensor, miopenHalf, {2, 4, 3, 5, 7}, {420, 1, 140, 28, 4});
+}
+
+TEST(TestMiopenTensor, CreateWithLayoutHandlesDegenerateNdhwcDims)
+{
+    constexpr int64_t UID = 88;
+    const std::vector<int64_t> dims = {2, 1, 3, 4, 1};
+    const auto tensor = MiopenTensor::createWithLayout(
+        UID, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, miopenTensorNDHWC, dims);
+
+    test_common::expectTensorDescriptor(tensor, miopenFloat, {2, 1, 3, 4, 1}, {12, 1, 4, 1, 1});
+}
+
+TEST(TestMiopenTensor, CreateWithLayoutThrowsBadParamOnInvalidDims)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const int64_t overIntMax = static_cast<int64_t>(std::numeric_limits<int>::max()) + 1;
+
+    for(const std::vector<int64_t>& badDims : std::vector<std::vector<int64_t>>{
+            {},
+            {1, 0, 1, 1, 1},
+            {1, -2, 1, 1, 1},
+            {1, overIntMax, 1, 1, 1},
+        })
+    {
+        try
+        {
+            static_cast<void>(
+                MiopenTensor::createWithLayout(1, DataType::FLOAT, miopenTensorNDHWC, badDims));
+            FAIL() << "Expected HipdnnPluginException";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        }
+    }
 }

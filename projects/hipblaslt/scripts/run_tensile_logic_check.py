@@ -135,9 +135,10 @@ def _changed_architectures(root: Path, list_file: Path):
     None to check everything.
 
     Paths are one per line, absolute or relative to the repository root (the
-    form `git diff --name-only` prints). A change to the validators, the YAML
-    loader, the known-bugs list or this script can affect every architecture,
-    so it means everything. Otherwise each changed logic YAML contributes the
+    form `git diff --name-only` prints). A change to the validators, the code
+    they validate with, the YAML loader, the known-bugs list or this script can
+    affect every architecture, so it means everything. Otherwise each changed
+    logic YAML contributes the
     architecture its header declares, and other paths contribute nothing. A
     deleted logic file is resolved through a YAML still in its directory, since a
     directory holds one architecture's logic; if the directory is gone too, the
@@ -147,9 +148,33 @@ def _changed_architectures(root: Path, list_file: Path):
 
     repo_root = root.parents[1]
     lib_root = (root / "library").resolve()
+    tensilelite = root / "tensilelite" / "tensilelite"
+    # Keep in step with the hipblaslt_logic_corpus paths in
+    # .github/scripts/component_ci.py, which run this lane.
     validators = [
-        (root / "tensilelite" / "tensilelite" / "logic").resolve(),
-        (root / "tensilelite" / "tensilelite" / "CustomYamlLoader.py").resolve(),
+        (tensilelite / "logic").resolve(),
+        (tensilelite / "CustomYamlLoader.py").resolve(),
+        (tensilelite / "SolutionStructs" / "Validators" / "MatrixInstruction.py").resolve(),
+        (tensilelite / "SolutionStructs" / "Validators" / "WorkGroup.py").resolve(),
+        (tensilelite / "SolutionStructs" / "Problem.py").resolve(),
+        (tensilelite / "SolutionStructs" / "Utilities.py").resolve(),
+        (tensilelite / "Common" / "__init__.py").resolve(),
+        (tensilelite / "Common" / "Architectures.py").resolve(),
+        (tensilelite / "Common" / "Capabilities.py").resolve(),
+        (tensilelite / "Common" / "DataType.py").resolve(),
+        (tensilelite / "Common" / "GlobalParameters.py").resolve(),
+        (tensilelite / "Common" / "MatrixInstructionNaming.py").resolve(),
+        (tensilelite / "Common" / "Parallel.py").resolve(),
+        (tensilelite / "Common" / "Types.py").resolve(),
+        (tensilelite / "Common" / "Utilities.py").resolve(),
+        (tensilelite / "Common" / "ValidParameters.py").resolve(),
+        (tensilelite / "Toolchain" / "Validators.py").resolve(),
+        (tensilelite / "CustomKernels.py").resolve(),
+        (tensilelite / "CustomKernels").resolve(),
+        (tensilelite / "LibraryIO.py").resolve(),
+        (tensilelite / "resources.py").resolve(),
+        (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "hardware_caps.hpp").resolve(),
+        (root / "tensilelite" / "rocisa" / "rocisa" / "include" / "instruction" / "mfma.hpp").resolve(),
         Path(__file__).resolve(),
     ]
     archs = set()

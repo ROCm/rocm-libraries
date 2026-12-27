@@ -60,11 +60,16 @@ struct MFMAData {
     /// 2 is `neg_lo:[1,1]`. 0 keeps the historical 2-source form.
     int negSrcs;
 
+    /// Negate only the accumulator source (`neg_lo:[0,0,1]`, dst = a*b - acc2).
+    /// Needs a WMMA with an f16, bf16 or f32 accumulator and excludes `neg`, as
+    /// in rocisa MFMAInstruction::checkNegate; the lowering aborts otherwise.
+    bool negAcc;
+
     MFMAData(const std::string& instType_, const std::string& accType_, int m_, int n_, int k_,
              int blocks_, bool mfma1k_, bool neg_ = false, bool reuseA_ = false,
              bool reuseB_ = false, const std::string& matrixAFmt_ = "",
              const std::string& matrixBFmt_ = "", bool scaled_ = false, bool scaleOperands_ = false,
-             int negSrcs_ = 0)
+             int negSrcs_ = 0, bool negAcc_ = false)
         : instType(instType_),
           accType(accType_),
           m(m_),
@@ -79,7 +84,8 @@ struct MFMAData {
           matrixBFmt(matrixBFmt_),
           scaled(scaled_),
           scaleOperands(scaleOperands_),
-          negSrcs(negSrcs_) {}
+          negSrcs(negSrcs_),
+          negAcc(negAcc_) {}
 };
 
 /**

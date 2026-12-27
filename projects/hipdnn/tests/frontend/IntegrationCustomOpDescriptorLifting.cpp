@@ -25,6 +25,44 @@ using hipdnn_tests::TestableGraphLifting;
 
 namespace
 {
+// Builds a standard custom op graph for round-trip testing
+std::shared_ptr<TestableGraphLifting> buildCustomOpGraph(DataType computeType = DataType::FLOAT,
+                                                         DataType intermediateType
+                                                         = DataType::FLOAT,
+                                                         DataType ioType = DataType::FLOAT)
+{
+    auto graph = std::make_shared<TestableGraphLifting>();
+    graph->set_name("CustomOpLiftingTestGraph")
+        .set_compute_data_type(computeType)
+        .set_intermediate_data_type(intermediateType)
+        .set_io_data_type(ioType);
+
+    const auto input0 = std::make_shared<TensorAttributes>();
+    input0->set_uid(K_CUSTOM_OP_INPUT_UID_0).set_name("input0").set_data_type(DataType::FLOAT);
+    input0->set_dim({2, 3}).set_stride({3, 1});
+
+    const auto input1 = std::make_shared<TensorAttributes>();
+    input1->set_uid(K_CUSTOM_OP_INPUT_UID_1).set_name("input1").set_data_type(DataType::FLOAT);
+    input1->set_dim({2, 3}).set_stride({3, 1});
+
+    CustomOpAttributes attrs;
+    attrs.set_name("custom_op_test")
+        .set_custom_op_id(K_CUSTOM_OP_ID)
+        .set_data(K_CUSTOM_OP_OPAQUE_DATA);
+
+    auto outputs = graph->custom_op({input0, input1}, 1, attrs);
+    EXPECT_EQ(outputs.size(), 1u);
+    outputs[0]
+        ->set_uid(K_CUSTOM_OP_OUTPUT_UID_0)
+        .set_output(true)
+        .set_name("output0")
+        .set_dim({2, 3})
+        .set_stride({3, 1})
+        .set_data_type(DataType::FLOAT);
+
+    return graph;
+}
+
 class IntegrationCustomOpDescriptorLifting : public IntegrationTestFixture
 {
 protected:
@@ -79,44 +117,6 @@ protected:
 
         const auto outputs = graph->custom_op({input0, input1}, 0, attrs);
         EXPECT_EQ(outputs.size(), 0u);
-
-        return graph;
-    }
-
-    // Builds a standard custom op graph for round-trip testing
-    static std::shared_ptr<TestableGraphLifting>
-        buildCustomOpGraph(DataType computeType = DataType::FLOAT,
-                           DataType intermediateType = DataType::FLOAT,
-                           DataType ioType = DataType::FLOAT)
-    {
-        auto graph = std::make_shared<TestableGraphLifting>();
-        graph->set_name("CustomOpLiftingTestGraph")
-            .set_compute_data_type(computeType)
-            .set_intermediate_data_type(intermediateType)
-            .set_io_data_type(ioType);
-
-        const auto input0 = std::make_shared<TensorAttributes>();
-        input0->set_uid(K_CUSTOM_OP_INPUT_UID_0).set_name("input0").set_data_type(DataType::FLOAT);
-        input0->set_dim({2, 3}).set_stride({3, 1});
-
-        const auto input1 = std::make_shared<TensorAttributes>();
-        input1->set_uid(K_CUSTOM_OP_INPUT_UID_1).set_name("input1").set_data_type(DataType::FLOAT);
-        input1->set_dim({2, 3}).set_stride({3, 1});
-
-        CustomOpAttributes attrs;
-        attrs.set_name("custom_op_test")
-            .set_custom_op_id(K_CUSTOM_OP_ID)
-            .set_data(K_CUSTOM_OP_OPAQUE_DATA);
-
-        auto outputs = graph->custom_op({input0, input1}, 1, attrs);
-        EXPECT_EQ(outputs.size(), 1u);
-        outputs[0]
-            ->set_uid(K_CUSTOM_OP_OUTPUT_UID_0)
-            .set_output(true)
-            .set_name("output0")
-            .set_dim({2, 3})
-            .set_stride({3, 1})
-            .set_data_type(DataType::FLOAT);
 
         return graph;
     }
@@ -181,6 +181,7 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     EXPECT_EQ(customOpNode->attributes.get_data(), K_CUSTOM_OP_OPAQUE_DATA);
     EXPECT_EQ(customOpNode->attributes.get_name(), "custom_op_test");
     EXPECT_EQ(customOpNode->attributes.get_compute_data_type(), DataType::FLOAT);
+    EXPECT_FALSE(customOpNode->attributes.get_declared_flops().has_value());
 
     // Verify tensor references
     ASSERT_EQ(customOpNode->attributes.get_inputs().size(), 2u);
@@ -188,6 +189,22 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     EXPECT_EQ(customOpNode->attributes.get_inputs()[1]->get_uid(), K_CUSTOM_OP_INPUT_UID_1);
     ASSERT_EQ(customOpNode->attributes.get_outputs().size(), 1u);
     EXPECT_EQ(customOpNode->attributes.get_outputs()[0]->get_uid(), K_CUSTOM_OP_OUTPUT_UID_0);
+}
+
+// The declared work survives the backend's fromNode and the frontend's lifting. Host-only:
+// lifting from serialized bytes needs no handle or device, so this runs as a plain test.
+TEST(IntegrationCustomOpDescriptorLiftingHost, DeclaredFlopsRoundTrip)
+{
+    const auto originalGraph = buildCustomOpGraph();
+    auto* original = dynamic_cast<CustomOpNode*>(originalGraph->getSubNodes()[0].get());
+    ASSERT_NE(original, nullptr);
+    original->attributes.set_declared_flops(4096);
+
+    const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
+    ASSERT_NE(liftedGraph, nullptr);
+    auto* lifted = dynamic_cast<CustomOpNode*>(liftedGraph->getSubNodes()[0].get());
+    ASSERT_NE(lifted, nullptr);
+    EXPECT_EQ(lifted->attributes.get_declared_flops(), 4096);
 }
 
 // After lifting, verifies tensor objects in the node attributes are the same

@@ -338,6 +338,7 @@ def build_fmha_bwd_dq_f32_gfx950_module_primary(
         else None
     )
     VO_FLOOR = _vo_floor(meta, knobs)
+    USE_VEC4_DB = fam.arch in ("gfx942", "gfx90a") or TILE == 32
     NACC = (
         DSU if BQ == 16 else DSU // 2
     )  # accumulators per lane: one V4 per 16-column panel (block_m 16) or one V16 per 32-column unit (block_m 32)
@@ -365,6 +366,7 @@ def build_fmha_bwd_dq_f32_gfx950_module_primary(
         FLOOR,
         VO_FLOOR,
         bool(dbias_reduce),
+        USE_VEC4_DB,
     )
 
     @fx.struct
@@ -555,7 +557,9 @@ def build_fmha_bwd_dq_f32_gfx950_module_primary(
         if const_expr(CAUSAL):
             # visible iff row - wl <= col <= row + wr (the window resolved against this sequence's lengths); the loop walks the KV stages the
             # block's rows can reach: [max(q0 - wl, 0) // 16, ceil((q0 + block_m + wr) / 16)), at most the sequence's stages
-            wl, wr = fmha.resolve_window(window_left, window_right, q_len, k_len)
+            wl, wr = fmha.resolve_window(
+                window_left, window_right, q_len, k_len, varlen_bits
+            )
             end = q0 + I32(BQ) + wr
             end = (end > I32(0)).select(end, I32(0))
             hi = (end + I32(15)) // I32(16)
@@ -716,10 +720,27 @@ def build_fmha_bwd_dq_f32_gfx950_module_primary(
 
             if const_expr(STORE_DB):
                 db_cols = [c for rows in kv_rows for c in rows]
-                layer.store_ds(
-                    ops, L, "DB", db_row, q_valid & db_on, db_cols, dS, k_len
-                )
-
+                if const_expr(USE_VEC4_DB):
+                    layer.store_ds_vec4(
+                        ops,
+                        L,
+                        "DB",
+                        db_base,
+                        q0,
+                        q_len,
+                        stride_db_seq_q,
+                        k0,
+                        k_len,
+                        db_on,
+                        db_row,
+                        q_valid,
+                        db_cols,
+                        dS,
+                    )
+                else:
+                    layer.store_ds(
+                        ops, L, "DB", db_row, q_valid & db_on, db_cols, dS, k_len
+                    )
             if const_expr(BQ == 16):
                 if const_expr(HALVES == 1):
                     layer.accumulate16(ops, L, acc, dS)

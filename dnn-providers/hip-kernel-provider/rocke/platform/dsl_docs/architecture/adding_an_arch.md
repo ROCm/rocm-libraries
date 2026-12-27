@@ -195,7 +195,7 @@ which reads the rejections the build generates from the same columns through
 `tools/gen_arch_domain_cpp.py`) compiles it as the
 generic its row points at, with a message saying so, and refuses a target with
 no such generic. Each compile helper passes the flavor of the compiler it runs:
-the one COMGR loads for `compile_kernel`, hipcc's own clang for the hipcc helpers.
+the one COMGR loads for `compile_kernel`, amdclang++'s own clang for the HIP helpers.
 `compiler_target_from_target_id()` only removes the profile and never replaces
 the processor. The C++ engine has no compile path yet; its function exists for
 API parity.
@@ -244,6 +244,14 @@ Where a kernel lives is decided by the algorithm, not by the target:
   a validity predicate. Builders take exactly `(spec, *, arch)` — an arch-specific
   knob is a field on the spec, never a third parameter — and every new spec field
   is defaulted.
+
+Attention kernels, forward and backward, never hard-code a per-arch fact
+(LDS-DMA width, transpose-read width, asm-MFMA `s_nop` floor). They query the
+capability table `rocke.helpers.attention_arch_caps` (C++ twin
+`helper_rocke.helpers.attention_arch_caps.h`). The architectural rows derive
+from the arch data above, so a new arch gets them for free; add the arch to
+`ATTN_CAPS_ARCHES` (and its C++ mirror) and to the expected table in
+`tests/helpers/test_attention_arch_caps.py`.
 
 Divergent work also owes evidence: a verify/tune harness under
 `<library_root>/builders/gfxNNNN/<family>/` and a replayable case study under

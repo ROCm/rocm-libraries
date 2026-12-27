@@ -32,6 +32,9 @@
 // #include backends' testframework.h, if they exist and are required for the build
 #include <unittest/hip/testframework.h>
 
+// Shared with the gtest-based tests in ../test/
+#include <xnack_config_check.hpp>
+
 void set_test_sizes(const std::string& val)
 {
   size_t threshold = 0;
@@ -507,6 +510,17 @@ int main(int argc, char** argv)
   if (kwargs.count("sizes"))
   {
     set_test_sizes(kwargs["sizes"]);
+  }
+
+  {
+    // Check the same devices HIPTestDriver::target_devices() will run on:
+    // --device, else the CTest-assigned device, else all of them.
+    int device = kwargs.count("device") ? atoi(kwargs["device"].c_str()) : -1;
+    if (device < 0)
+    {
+      device = test::get_device_from_ctest_env();
+    }
+    rocthrust_test::warn_on_xnack_config_mismatch_for_device(device);
   }
 
   bool passed = UnitTestDriver::s_driver().run_tests(args, kwargs);

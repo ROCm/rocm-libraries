@@ -10,10 +10,10 @@
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
 
-NLOHMANN_JSON_SERIALIZE_ENUM(MoeGroupedMatmulMode,
-                             {{MoeGroupedMatmulMode::NONE, "none"},
-                              {MoeGroupedMatmulMode::GATHER, "gather"},
-                              {MoeGroupedMatmulMode::SCATTER, "scatter"}})
+HIPDNN_JSON_SERIALIZE_ENUM(MoeGroupedMatmulMode,
+                           {{MoeGroupedMatmulMode::NONE, "none"},
+                            {MoeGroupedMatmulMode::GATHER, "gather"},
+                            {MoeGroupedMatmulMode::SCATTER, "scatter"}})
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& j, const MoeGroupedMatmulAttributes& attr)

@@ -243,9 +243,21 @@ struct Neighbourhood
     std::vector<double> factors; ///< SCALE
     int64_t of = 0; ///< MULTIPLE: the alignment
     std::vector<int64_t> steps; ///< MULTIPLE: how many multiples to move
+    std::string alignTo; ///< MULTIPLE: parameter whose value combines with `of` via lcm
+    /// MULTIPLE with `alignTo`: keep a value strictly above `alignTo` strictly above it
+    /// (at least `2 * alignTo`, aligned), preventing grouped channels from collapsing to depthwise.
+    bool keepAboveAlign = false;
+    /// MULTIPLE with `alignTo`: when the anchor sets this parameter equal to `alignTo` (> 1),
+    /// track the perturbed `alignTo` value directly (e.g. depthwise `K == groups == C`).
+    bool tieWhenEqual = false;
     std::vector<int64_t> values; ///< VALUES
     std::string mirrors; ///< MIRROR: the parameter followed
     std::vector<double> ratios; ///< MIRROR: spreads applied to the anchor's proportion
+    /// MIRROR: follow only when the anchor holds `parameter == of`; leave alone otherwise.
+    bool whenEqual = false;
+    /// Any kind: an anchor at one of these values holds it, a value that is a form rather than a
+    /// size (a sequence's one-row height); a follower still mirrors it.
+    std::vector<int64_t> hold;
 };
 
 /// Values recorded from a real workload (§12.2, §12.3), one list per parameter. A draw picks
@@ -312,12 +324,17 @@ struct OperationMetadata
     /// expressions; a failing point is never proposed. A `range` cannot express these.
     hipdnn_plugin_sdk::uhd::ExpressionSet constraints;
 
+    /// Top-level `(dividend, divisor)` parameter pairs constrained by `divisible($q.X, $q.Y)` or
+    /// `($q.X % $q.Y) == 0`, both declared `int64` parameters. Used by focused regime searches to
+    /// snap free dividends onto multiples of their divisor instead of rejecting nearly every draw.
+    std::vector<std::pair<std::string, std::string>> parameterDivisors;
+
     /// Recorded workload shapes and allowed drift (proposed §4 addition). Empty means the
     /// corpus is exploration only.
     std::vector<Archetype> archetypes;
     std::map<std::string, Neighbourhood> neighbourhood;
 
-    /// Indices into `parameters`, each `mirror` target before its follower.
+    /// Indices into `parameters`, each `mirror` or `align_to` dependency before its dependent.
     std::vector<size_t> perturbationOrder;
     Mixture mixture;
 
@@ -408,6 +425,56 @@ inline std::optional<std::pair<std::string, int64_t>> requiredMultiple(const nlo
                && remainder.size() == 1 && remainder.contains("%"))
             {
                 return multiple(remainder.at("%"));
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+/// The `(dividend, divisor)` parameter pair @p clause constrains via `{"divisible": ["$q.X",
+/// "$q.Y"]}` or `{"==": [{"%": ["$q.X", "$q.Y"]}, 0]}` (either side of `==`), with `X != Y`;
+/// nullopt for any other clause.
+inline std::optional<std::pair<std::string, std::string>>
+    requiredParameterDivisor(const nlohmann::json& clause)
+{
+    const auto pairOf
+        = [](const nlohmann::json& operands) -> std::optional<std::pair<std::string, std::string>> {
+        if(!operands.is_array() || operands.size() != 2 || !operands[0].is_string()
+           || !operands[1].is_string())
+        {
+            return std::nullopt;
+        }
+        const auto dividend = queryReference(operands[0].get<std::string>());
+        const auto divisor = queryReference(operands[1].get<std::string>());
+        if(dividend.empty() || divisor.empty() || dividend == divisor)
+        {
+            return std::nullopt;
+        }
+        return std::make_pair(dividend, divisor);
+    };
+    if(!clause.is_object() || clause.size() != 1)
+    {
+        return std::nullopt;
+    }
+    if(clause.contains("divisible"))
+    {
+        return pairOf(clause.at("divisible"));
+    }
+    if(clause.contains("=="))
+    {
+        const auto& sides = clause.at("==");
+        if(!sides.is_array() || sides.size() != 2)
+        {
+            return std::nullopt;
+        }
+        for(const size_t side : {size_t{0}, size_t{1}})
+        {
+            const auto& remainder = sides[side];
+            const auto& zero = sides[1 - side];
+            if(zero.is_number_integer() && zero.get<int64_t>() == 0 && remainder.is_object()
+               && remainder.size() == 1 && remainder.contains("%"))
+            {
+                return pairOf(remainder.at("%"));
             }
         }
     }
@@ -1278,16 +1345,29 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             // multiple (Parameter::step), the least common multiple when several apply.
             for(const auto& clause : root.at("constraints"))
             {
-                const auto required = detail::requiredMultiple(clause);
-                if(!required.has_value())
+                if(const auto required = detail::requiredMultiple(clause))
                 {
-                    continue;
-                }
-                for(auto& parameter : metadata.parameters)
-                {
-                    if(parameter.name == required->first && parameter.type == ParameterType::INT64)
+                    for(auto& parameter : metadata.parameters)
                     {
-                        parameter.step = std::lcm(parameter.step, required->second);
+                        if(parameter.name == required->first
+                           && parameter.type == ParameterType::INT64)
+                        {
+                            parameter.step = std::lcm(parameter.step, required->second);
+                        }
+                    }
+                }
+                if(const auto divisor = detail::requiredParameterDivisor(clause))
+                {
+                    const auto* lhs = metadata.find(divisor->first);
+                    const auto* rhs = metadata.find(divisor->second);
+                    if(lhs != nullptr && rhs != nullptr && lhs->type == ParameterType::INT64
+                       && rhs->type == ParameterType::INT64
+                       && std::find(metadata.parameterDivisors.begin(),
+                                    metadata.parameterDivisors.end(),
+                                    *divisor)
+                              == metadata.parameterDivisors.end())
+                    {
+                        metadata.parameterDivisors.push_back(*divisor);
                     }
                 }
             }
@@ -1416,6 +1496,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             hood.steps = body.value("steps", std::vector<int64_t>{});
             hood.values = body.value("values", std::vector<int64_t>{});
             hood.ratios = body.value("ratios", std::vector<double>{});
+            hood.hold = body.value("hold", std::vector<int64_t>{});
             if(body.contains("of") && body.at("of").is_string())
             {
                 hood.mirrors = body.at("of").get<std::string>();
@@ -1430,6 +1511,46 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
                 message += what;
                 load.errors.push_back(std::move(message));
             };
+            if(body.contains("align_to"))
+            {
+                if(!body.at("align_to").is_string()
+                   || body.at("align_to").get<std::string>().empty())
+                {
+                    complain("'align_to' must be a non-empty parameter name");
+                }
+                else
+                {
+                    hood.alignTo = body.at("align_to").get<std::string>();
+                }
+            }
+            const auto& hoodBody = body;
+            const auto parseBool = [&hoodBody, &complain](const char* key, bool& out) {
+                if(!hoodBody.contains(key))
+                {
+                    return;
+                }
+                if(!hoodBody.at(key).is_boolean())
+                {
+                    complain(std::string("'") + key + "' must be a boolean");
+                }
+                else
+                {
+                    out = hoodBody.at(key).get<bool>();
+                }
+            };
+            parseBool("keep_above_align", hood.keepAboveAlign);
+            parseBool("tie_when_equal", hood.tieWhenEqual);
+            parseBool("when_equal", hood.whenEqual);
+            if(hood.kind != Neighbourhood::Kind::MULTIPLE
+               && (!hood.alignTo.empty() || hood.keepAboveAlign || hood.tieWhenEqual))
+            {
+                complain(
+                    "only 'multiple' accepts 'align_to', 'keep_above_align' or 'tie_when_equal'");
+            }
+            if(hood.kind != Neighbourhood::Kind::MIRROR && hood.whenEqual)
+            {
+                complain("only 'mirror' accepts 'when_equal'");
+            }
             switch(hood.kind)
             {
             case Neighbourhood::Kind::SCALE:
@@ -1446,6 +1567,26 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
                 if(hood.steps.empty())
                 {
                     complain("is 'multiple' with no steps");
+                }
+                if((hood.keepAboveAlign || hood.tieWhenEqual) && hood.alignTo.empty())
+                {
+                    complain("sets 'keep_above_align' or 'tie_when_equal' without 'align_to'");
+                }
+                if(!hood.alignTo.empty())
+                {
+                    const auto* target = metadata.find(hood.alignTo);
+                    if(target == nullptr)
+                    {
+                        complain("aligns to undeclared parameter '" + hood.alignTo + "'");
+                    }
+                    else if(target->type != ParameterType::INT64)
+                    {
+                        complain("aligns to non-integer parameter '" + hood.alignTo + "'");
+                    }
+                    else if(hood.alignTo == name)
+                    {
+                        complain("cannot align to itself");
+                    }
                 }
                 break;
             case Neighbourhood::Kind::VALUES:
@@ -1476,7 +1617,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
         }
     }
 
-    // A follower moves after what it follows, regardless of parsed key order.
+    // A dependent moves after what it mirrors or aligns to, regardless of parsed key order.
     {
         std::map<std::string, std::vector<std::string>> reads;
         for(const auto& [name, hood] : metadata.neighbourhood)
@@ -1484,6 +1625,48 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             if(hood.kind == Neighbourhood::Kind::MIRROR && !hood.mirrors.empty())
             {
                 reads[name].push_back(hood.mirrors);
+            }
+            if(hood.kind == Neighbourhood::Kind::MULTIPLE && !hood.alignTo.empty())
+            {
+                // When alignTo conditionally mirrors this parameter (e.g. groups mirrors C when
+                // equal), this parameter moves first: by base `of` on active-mirror anchors (where
+                // the mirror then follows), and by the anchor's alignTo value on non-mirroring
+                // anchors (where alignTo stays fixed). Otherwise move after alignTo to read its
+                // perturbed value.
+                const auto aligned = metadata.neighbourhood.find(hood.alignTo);
+                const bool alignedMirrorsThis
+                    = aligned != metadata.neighbourhood.end()
+                      && aligned->second.kind == Neighbourhood::Kind::MIRROR
+                      && aligned->second.mirrors == name;
+                if(alignedMirrorsThis)
+                {
+                    const auto& mirrorHood = aligned->second;
+                    if(!mirrorHood.whenEqual)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot align to '" + hood.alignTo
+                                              + "', which unconditionally mirrors it");
+                    }
+                    const bool hasNonUnitRatio = std::any_of(mirrorHood.ratios.begin(),
+                                                             mirrorHood.ratios.end(),
+                                                             [](double r) { return r != 1.0; });
+                    if(hasNonUnitRatio)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot align to '" + hood.alignTo
+                                              + "', whose mirror uses non-unit ratios");
+                    }
+                    if(hood.tieWhenEqual)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot set 'tie_when_equal' when '"
+                                              + hood.alignTo + "' mirrors it");
+                    }
+                }
+                else
+                {
+                    reads[name].push_back(hood.alignTo);
+                }
             }
         }
         std::string unresolved;
@@ -1493,7 +1676,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
         }
         else
         {
-            load.errors.push_back("neighbourhood mirrors form a cycle among " + unresolved);
+            load.errors.push_back("neighbourhood dependencies form a cycle among " + unresolved);
         }
     }
 

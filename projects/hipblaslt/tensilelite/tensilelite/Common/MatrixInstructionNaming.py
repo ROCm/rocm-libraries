@@ -116,8 +116,8 @@ def dataTypeNameAbbrevToInstType(abbrev: str, sourceSwap: bool = False) -> InstT
 def dataTypeToMfmaInstTypePair(
     dataTypeA: DataType, dataTypeB: DataType, sourceSwap: bool
 ) -> Tuple[InstType, InstType]:
-    miInTypeStrA  = dataTypeA.toNameAbbrev()
-    miInTypeStrB  = dataTypeB.toNameAbbrev()
+    miInTypeStrA  = dataTypeA.matrixInstructionInputType().toNameAbbrev()
+    miInTypeStrB  = dataTypeB.matrixInstructionInputType().toNameAbbrev()
     miInTypeStr = miInTypeStrA + "_" + miInTypeStrB if miInTypeStrA != miInTypeStrB else miInTypeStrA
     miInInstType = dataTypeNameAbbrevToInstType(miInTypeStr, sourceSwap) # v_mfma_[...xK]<InType>
     miOutInstType = dataTypeNameAbbrevToInstType(dataTypeA.MIOutputTypeNameAbbrev()) # v_mfma_<OutType>..

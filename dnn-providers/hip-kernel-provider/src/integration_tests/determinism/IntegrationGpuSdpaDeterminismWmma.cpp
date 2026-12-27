@@ -85,19 +85,19 @@
  *    (CAT), table width ceil(max_seq_len_kv / page) (frontend SdpaFwdNode.hpp), K and V
  *    containers of one block size and page count, a shared or a separate page_table_v of one
  *    width and row stride, ragged Q through token-unit offsets that Q and O share, no stats
- *    with a ragged Q, FLOAT sink with a unit head stride (sinkFor). The kernel match bakes the
- *    page size, the query form and sinks into the object. The shipped objects: pages 16, 32, 64
- *    for buckets 64, 128, 256; bucket 96 at page 16 on both families and at pages 32 and 64 as a
- *    distinct block_m 64 object on gfx11 and block_m 128 on gfx12 (YAML paged variants).
+ *    with a ragged Q, a FLOAT or Q-dtype sink with a unit head stride (sinkFor). The kernel match
+ *    bakes the page size, the query form and sinks into the object. The shipped objects: pages 16,
+ *    32, 64 for buckets 64, 128, 256; bucket 96 at page 16 on both families and at pages 32 and 64
+ *    as a distinct block_m 64 object on gfx11 and block_m 128 on gfx12 (YAML paged variants).
  *  - decode rows (C1): decodeKernelMatches and usesDecode: the dispatcher's decode rule and the
  *    bucket of decodeBucket (64/128/256 for the widths of the rows); the decode objects ship
  *    for buckets 64, 128 and 256 with bias none, f32 and q (decode YAML). A window narrows
  *    decodeKvRange's visible keys, which changes decodePlanFor's numSplits (below).
  *
  * Limits of the table, each a fact of this tree and not a choice:
- *  - A sink_token in the Q data type is rejected by the frontend (validateSinkToken,
- *    SdpaFwdNode.hpp: sink must be FLOAT), so the Q-dtype sink objects (sink_is_f32 = 0) are
- *    unreachable through the frontend; every sink row uses the FLOAT sink.
+ *  - A sink_token in the Q data type passes the frontend (validateSdpaSinkTensor) and sinkFor,
+ *    and binds the same sinks objects as a FLOAT sink, with sink_is_f32 = 0. The two differ only
+ *    in how the kernel loads the sink, so every sink row uses the FLOAT sink.
  *  - The harness binds K and V as two tensors, so the interleaved K|V rows give K and V the
  *    interleaved strides (row of 2 x D) over two buffers; the launch arguments, and so the
  *    code path, are the ones of one buffer holding both halves (the native reads the K and V
@@ -654,7 +654,7 @@ std::vector<DeterminismRow> wmmaRows()
         add(BF16, 256, 16, RAG, true, false, false, false);
         add(FP16, 256, 32, PAD, false, false, false, true);
         add(BF16, 256, 64, ONE, true, true, false, true);
-        // Sinks (FLOAT; the frontend takes no other type).
+        // Sinks (FLOAT; a Q-dtype sink binds the same objects).
         add(BF16, 64, 16, PAD, true, false, true, true);
         add(FP16, 64, 32, RAG, false, true, true, false);
         add(FP16, 64, 64, ONE, true, true, true, true);
