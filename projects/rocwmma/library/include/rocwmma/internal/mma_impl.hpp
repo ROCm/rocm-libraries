@@ -36,9 +36,10 @@ template <uint32_t FragM, \
         uint32_t FragN, \
         uint32_t FragK, \
         class MmaImpl, \
-        MmaAccumPolicy AccumPolicy>
+        MmaAccumPolicy AccumPolicy, \
+        bool BackendSupportsTypes>
 
-#define MMA_TPARAMS FragM, FragN, FragK, MmaImpl, AccumPolicy
+#define MMA_TPARAMS FragM, FragN, FragK, MmaImpl, AccumPolicy, BackendSupportsTypes
 
     MMA_TPARAMS_DECL
     template <typename VecTA, typename VecTB, typename VecTC>
@@ -138,6 +139,17 @@ template <uint32_t FragM, \
     template <typename VecTA, typename VecTB, typename VecTC>
     ROCWMMA_DEVICE inline decltype(auto) Mma<MMA_TPARAMS>::exec(VecTA&& a, VecTB&& b, VecTC& accum)
     {
+        // Unsupported operand types (e.g., f64 on gfx11) are a pass-through, so that kernels
+        // gated at runtime still compile. If the backend supports the operand types, an
+        // unsupported op would silently skip the mma instead, unless the user opts in with
+        // ROCWMMA_ALLOW_UNSUPPORTED_MMA.
+        static_assert(BlockWiseMmaTraits::is_supported || !BackendSupportsTypes
+                          || !ROCWMMA_DEVICE_COMPILE || ROCWMMA_UNSUPPORTED_MMA_PASSTHROUGH,
+                      "rocWMMA: no mma instruction is available for this fragment size on the "
+                      "current target. Try a larger FragK, or define "
+                      "ROCWMMA_ALLOW_UNSUPPORTED_MMA to compile it as a no-op that leaves the "
+                      "accumulator unchanged.");
+
         if constexpr (AccumPolicy == MmaAccumPolicy::ROW_MAJOR)
         {
             return exec_row_major(forward<VecTA>(a), forward<VecTB>(b), forward<VecTC>(accum));

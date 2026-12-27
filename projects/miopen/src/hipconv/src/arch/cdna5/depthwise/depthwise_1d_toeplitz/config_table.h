@@ -145,9 +145,8 @@ constexpr auto make_configs()
                                             .w_fold         = f};
     // tf32: the wide ladder plus a narrow entry, mirroring the 16-bit families above (its folded
     // ladders follow, so the whole 16-bit family set carries over). Two waves per
-    // SIMD cap each at 512 VGPR, so kh=11 (576..592) spills 272..296 B at 8 waves, 492 B folded --
-    // only loop-invariant weights, reloaded once per row. Little enough to keep the rung, and the
-    // ladder's other entries cover those shapes anyway.
+    // SIMD cap each at 512 VGPR, so the heaviest filters (569..595) spill 268..340 B at 8 waves --
+    // little enough to keep the rung, and the ladder's other entries cover those shapes anyway.
     for(int kh : filters)
         for(const auto& v : variants)
         {

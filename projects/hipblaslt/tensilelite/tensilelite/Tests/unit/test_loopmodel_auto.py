@@ -366,6 +366,135 @@ def test_the_staged_read_ahead_is_the_one_theta_realizes(tuned):
       assert shortened == 0, depth
 
 
+def _one_k_iteration(tmp_path, m, n, autoSelect=0):
+  """The unit-test config at an `m` x `n` tile and LoopIters 1, every searched parameter free."""
+  changes = {name: [-1] for name in _SEARCHED_FREE}
+  # The config's VectorWidthA 8 needs M to be a multiple of 8.
+  changes.update(MatrixInstruction=[[16, 16, 128, 1, 1, m, n, 2, 2]], DepthU=[128],
+                 VectorWidthA=[-1], VectorWidthB=[-1])
+  return _with_forks(tmp_path, "tile%dx%d.yaml" % (m, n), changes, autoSelect)
+
+
+def _unstepped(side):
+  return space.RegisterShape(side=side, unit=1, splitUnit=1, capBase=1, reloads=False,
+                             positions=1, foldFloor=1, residentTiles=1)
+
+
+@pytest.mark.parametrize("side,m,n", [("A", 1, 8), ("A", 1, 2), ("B", 8, 1), ("B", 2, 1)])
+def test_an_operand_the_nest_never_steps_holds_one_tile(tmp_path, side, m, n):
+  # One tile and one K iteration leave the operand no axis to vary over: a unit of one tile,
+  # read once a trip.  Its dials are Solution's and its read-ahead is the one θ realizes.
+  from tensilelite.Components.LoopModel import Order
+  from tensilelite.LoopModel import quantities
+
+  states = _derive(_one_k_iteration(tmp_path, m, n))
+  assert len(states) == 1
+  tile = dict(states[0])
+  walks = search._walks(tile, _SEARCHED_FREE, Counter(), {})
+  assert walks
+  asmCaps = _asm_caps()
+  other = "B" if side == "A" else "A"
+  auto = {name: -1 for name in space.SIDE_REGISTER_PARAMS}
+  for order, kernel, walk in walks:
+    shape = walk.shapes[side]
+    assert shape == _unstepped(side), kernel["LoopOrder"]
+    assert walk.shapes[other].varying
+    assert walk.uses(side, 1) == [(0, walk.wmmas - 1)]
+
+    for scalarPlr in (0, 1, 3):
+      for stated in ({}, {"VgprAlloc" + side: 2}, {"ClusterLocalRead" + side: 0},
+                     {"ClusterLocalRead" + side: 1}):
+        state = dict(kernel, **auto)
+        state.update(stated, PrefetchLocalRead=scalarPlr, ClusterLocalRead=0)
+        expected = quantities.solution_dials(state, Order.axes(state))["operands"][side][:4]
+        assert _dials_from_shapes(state, walk.shapes)[side] == expected, (scalarPlr, stated)
+
+    named = space.SideChoice(1, 0, 1, 2)
+    partner = space.SideChoice(0, 0, 1, walk.shapes[other].positions)
+    registers = (space.RegisterChoice(named, partner) if side == "A"
+                 else space.RegisterChoice(partner, named))
+    for depth in (1, 2):
+      state = dict(tile, PrefetchGlobalRead=depth)
+      ordered, reason = evaluate.applyOrder(state, order)
+      assert ordered is not None, reason
+      ev = evaluate.exact(state, order, registers, hw.GFX1250, asmCaps, orderedKernel=ordered)
+      assert ev.theta is not None, (kernel["LoopOrder"], depth)
+      realized = quantities.requested_read_ahead(ev.theta, ev.theta.op(side), ev.S)
+      assert realized == min(1, perf.stagedLead(ev.kernel, shape, side, 1)), depth
+
+
+@pytest.mark.parametrize("m,n", [(1, 8), (8, 1)], ids=["A", "B"])
+def test_auto_select_picks_kernels_for_a_tile_with_an_unstepped_operand(tmp_path, m, n):
+  states = _derive(_one_k_iteration(tmp_path, m, n, autoSelect=2))
+  assert len(states) == 2
+  chosen = [tuple(int(state[name]) for name in sorted(_SEARCHED_FREE)) for state in states]
+  assert len(set(chosen)) == 2 and all(-1 not in values for values in chosen)
+
+
+@pytest.mark.parametrize("mx", [False, True], ids=["f8", "mxf8"])
+def test_auto_select_picks_kernels_for_the_lsu2_mab_tile(tmp_path, mx):
+  # The tile, workgroup and DepthU of perf_yamls/gfx1250/mab/{f8,mxf8}_tn_mab.yaml: LocalSplitU 2
+  # halves DepthU 256 to one K iteration, and M = 1 then leaves A no axis to step.
+  from tensilelite import LibraryIO
+  import yaml
+
+  def config(name, autoSelect):
+    path = _with_forks(tmp_path, name, {
+        **{free: [-1] for free in _SEARCHED_FREE}, "WorkGroup": [[16, 16, 2]], "DepthU": [256],
+        "MatrixInstruction": [[16, 16, 128, 1, 1, 1, 8, 1, 2]],
+        "VectorWidthA": [-1], "VectorWidthB": [-1]}, autoSelect)
+    if not mx:
+      loaded = LibraryIO.read(path)
+      problemType, group = loaded["BenchmarkProblems"][0]
+      for key in ("MXBlockA", "MXBlockB", "DataTypeMXSA", "DataTypeMXSB"):
+        del problemType[key]
+      group["ForkParameters"] = [entry for entry in group["ForkParameters"]
+                                 if not any("MXS" in key for key in entry)]
+      with open(path, "w") as handle:
+        yaml.safe_dump(loaded, handle, default_flow_style=None)
+    return path
+
+  states = _derive(config("free.yaml", 0))
+  assert len(states) == 1
+  tile = dict(states[0])
+  assert tile["LocalSplitU"] == 2 and bool(tile["ProblemType"]["MXBlockA"]) == mx
+  assert (tile["MIWaveTile"], tile["LoopIters"]) == ([1, 8], 1)
+  assert space.registerShapes(tile)["A"] == _unstepped("A")
+
+  chosen = _derive(config("auto.yaml", 2))
+  assert len(chosen) == 2
+  assert all(int(state[name]) != -1 for state in chosen for name in _SEARCHED_FREE)
+
+
+@pytest.mark.parametrize("depthU,reason", [(128, "the trip is one WMMA"),
+                                           (256, "K is the innermost axis")])
+def test_auto_select_drops_a_1x1_tile_without_crashing(tmp_path, capfd, depthU, reason):
+  # No M or N axis steps, so no nest has one innermost: nothing is picked, at any LoopIters.
+  from tensilelite import LibraryIO
+  import yaml
+  path = _one_k_iteration(tmp_path, 1, 1, autoSelect=2)
+  config = LibraryIO.read(path)
+  for entry in config["BenchmarkProblems"][0][1]["ForkParameters"]:
+    if "DepthU" in entry:
+      entry["DepthU"] = [depthU]
+  with open(path, "w") as handle:
+    yaml.safe_dump(config, handle, default_flow_style=None)
+  assert _derive(path) == []
+  captured = capfd.readouterr()
+  assert reason in captured.out + captured.err
+
+
+def test_a_trip_of_one_wmma_is_refused_with_its_reason(tmp_path):
+  # Neither operand steps: both shapes exist, and the search says why it ranks nothing.
+  states = _derive(_one_k_iteration(tmp_path, 1, 1))
+  assert len(states) == 1
+  state = dict(states[0])
+  assert space.registerShapes(state) == {side: _unstepped(side) for side in ("A", "B")}
+  rejected, examples = Counter(), {}
+  assert search._walks(state, _SEARCHED_FREE, rejected, examples) == []
+  assert rejected["order"] and "the trip is one WMMA" in examples["order"]
+
+
 def test_no_nest_has_k_as_its_innermost_axis(tuned):
   from collections import Counter
   rejected, examples = Counter(), {}

@@ -12,13 +12,20 @@
 #include <miopen/logger.hpp>
 
 #include <miopen/filesystem.hpp>
-#include <miopen/plugin_library.hpp>
 
 #include <algorithm>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <type_traits>
+
+#ifdef _WIN32
+// clang-format off
+#include <windows.h>
+// clang-format on
+#else
+#include <dlfcn.h>
+#endif
 
 MIOPEN_DECLARE_ENV_VAR_STR(MIOPEN_CK_LIB_PATH)
 
@@ -27,13 +34,133 @@ namespace solver {
 
 namespace {
 
-using plugin_library::StripDeviceSuffix;
+/// Strip architecture-specific suffixes like ":sramecc+:xnack-" from a device
+/// name, returning only the base GPU identifier (e.g. "gfx90a").
+std::string StripDeviceSuffix(const std::string& device_name)
+{
+    auto pos = device_name.find(':');
+    if(pos != std::string::npos)
+        return device_name.substr(0, pos);
+    return device_name;
+}
 
 /// Build the expected shared library filename for a given device.
 std::string MakeLibraryFilename(const std::string& device_name)
 {
     return std::string(miopen::library_prefix) + "MIOpenCKGroupedConv_" +
            StripDeviceSuffix(device_name) + std::string(miopen::dynamic_library_postfix);
+}
+
+/// Resolve the directory containing the loaded MIOpen shared library.
+/// Canonicalizes symlinks so per-arch CK libraries are found even when
+/// MIOpen is accessed through a symlink.
+miopen::fs::path GetOwningModuleDirectory()
+{
+#ifdef _WIN32
+    HMODULE hmod = nullptr;
+    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(miopenCreate),
+                          &hmod) != 0)
+    {
+        // Windows paths top out at 32767 wide characters even with long-path support, so the
+        // buffer never needs to grow past that. Capping it keeps a misbehaving
+        // GetModuleFileNameW (one that keeps reporting "buffer too small") from looping until
+        // the allocation fails, at the cost of giving up on a path that cannot exist.
+        constexpr size_t max_module_path = 32768;
+        std::wstring module_path(MAX_PATH, L'\0');
+        while(true)
+        {
+            const auto len = GetModuleFileNameW(
+                hmod, module_path.data(), static_cast<DWORD>(module_path.size()));
+            if(len == 0)
+                break;
+            if(len < module_path.size())
+            {
+                module_path.resize(len);
+                return miopen::weakly_canonical(miopen::fs::path{module_path}).parent_path();
+            }
+            if(module_path.size() >= max_module_path)
+            {
+                MIOPEN_LOG_W("Module path exceeds " << max_module_path << " characters");
+                break;
+            }
+            // Not std::min: this TU pulls in windows.h without NOMINMAX, so its min() macro
+            // breaks the std:: call.
+            const auto grown = module_path.size() * 2;
+            module_path.resize(grown < max_module_path ? grown : max_module_path);
+        }
+    }
+#else
+    Dl_info info;
+    if(dladdr(reinterpret_cast<void*>(miopenCreate), &info) != 0 && info.dli_fname != nullptr &&
+       info.dli_fname[0] != '\0')
+    {
+        return miopen::weakly_canonical(miopen::fs::path{info.dli_fname}).parent_path();
+    }
+#endif
+    return {};
+}
+
+void* OpenDynamicLibrary(const miopen::fs::path& library_path)
+{
+    MIOPEN_LOG_I("Loading Composable Kernel dynamic library: " << library_path.string());
+#ifdef _WIN32
+    const auto native_path = library_path.wstring();
+    return static_cast<void*>(LoadLibraryW(native_path.c_str()));
+#else
+    // Keep symbols local to avoid accidental global symbol collisions and
+    // preserve RTLD_NODELETE to match the existing unload behavior.
+    constexpr int flags    = RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE;
+    const auto native_path = library_path.string();
+    return dlopen(native_path.c_str(), flags);
+#endif
+}
+
+void CloseDynamicLibrary(void* handle)
+{
+#ifdef _WIN32
+    FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    // RTLD_NODELETE keeps the library mapped, so dlclose only decrements the
+    // reference count without unmapping. We still call it for correctness.
+    dlclose(handle);
+#endif
+}
+
+std::string GetDynamicLoadError()
+{
+#ifdef _WIN32
+    const DWORD err = GetLastError();
+    char* msg       = nullptr;
+    FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                       FORMAT_MESSAGE_IGNORE_INSERTS,
+                   nullptr,
+                   err,
+                   0,
+                   reinterpret_cast<LPSTR>(&msg),
+                   0,
+                   nullptr);
+    std::string result = msg ? msg : "unknown error";
+    LocalFree(msg);
+    return result;
+#else
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    const char* err = dlerror();
+    return err != nullptr ? err : "unknown error";
+#endif
+}
+
+void* ResolveDynamicSymbol(void* handle, const char* symbol_name)
+{
+    if(handle == nullptr)
+        return nullptr;
+#ifdef _WIN32
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), symbol_name));
+#else
+    dlerror();                         // NOLINT(concurrency-mt-unsafe)
+    return dlsym(handle, symbol_name); // NOLINT(concurrency-mt-unsafe)
+#endif
 }
 
 miopenStatus_t toMiopenStatus(ck_impl_status_t status)
@@ -91,7 +218,7 @@ CkImplLibLoader::CkImplLibLoader(const std::string& device_name)
 CkImplLibLoader::~CkImplLibLoader()
 {
     if(lib_handle_ != nullptr)
-        plugin_library::Close(lib_handle_);
+        CloseDynamicLibrary(lib_handle_);
 }
 
 // -- Library loading ----------------------------------------------------------
@@ -99,12 +226,50 @@ CkImplLibLoader::~CkImplLibLoader()
 void CkImplLibLoader::OpenRuntimeLibraryForDevice(const std::string& device_name)
 {
     const miopen::fs::path filename{MakeLibraryFilename(device_name)};
-    lib_handle_ = plugin_library::OpenFromSearchPath(filename, env::value(MIOPEN_CK_LIB_PATH));
+
+    // 1. Try MIOPEN_CK_LIB_PATH environment variable
+    const auto env_path = env::value(MIOPEN_CK_LIB_PATH);
+    if(!env_path.empty())
+    {
+        const auto full_path = miopen::fs::path{env_path} / filename;
+        lib_handle_          = OpenDynamicLibrary(full_path);
+        if(lib_handle_ != nullptr)
+        {
+            MIOPEN_LOG_I2("Loaded CK grouped conv library from env path: " << full_path.string());
+        }
+    }
+
+    // 2. Try the directory containing the MIOpen shared library
+    if(lib_handle_ == nullptr)
+    {
+        const auto lib_dir = GetOwningModuleDirectory();
+        if(!lib_dir.empty())
+        {
+            const auto full_path = lib_dir / filename;
+            lib_handle_          = OpenDynamicLibrary(full_path);
+            if(lib_handle_ != nullptr)
+            {
+                MIOPEN_LOG_I2(
+                    "Loaded CK grouped conv library from lib dir: " << full_path.string());
+            }
+        }
+    }
+
+    // 3. Fall back to default search path
+    if(lib_handle_ == nullptr)
+    {
+        lib_handle_ = OpenDynamicLibrary(filename);
+        if(lib_handle_ != nullptr)
+        {
+            MIOPEN_LOG_I2(
+                "Loaded CK grouped conv library from default path: " << filename.string());
+        }
+    }
 
     if(lib_handle_ == nullptr)
     {
         MIOPEN_LOG_W("CK grouped conv library not found for device "
-                     << StripDeviceSuffix(device_name) << ": " << plugin_library::GetLastError());
+                     << StripDeviceSuffix(device_name) << ": " << GetDynamicLoadError());
         return;
     }
 
@@ -134,7 +299,7 @@ void CkImplLibLoader::OpenRuntimeLibraryForDevice(const std::string& device_name
 
 void* CkImplLibLoader::ResolveRawSymbol(const char* symbol_name) const
 {
-    return plugin_library::Resolve(lib_handle_, symbol_name);
+    return ResolveDynamicSymbol(lib_handle_, symbol_name);
 }
 
 void CkImplLibLoader::BindRequiredCommonSymbols(std::vector<std::string>& missing)
