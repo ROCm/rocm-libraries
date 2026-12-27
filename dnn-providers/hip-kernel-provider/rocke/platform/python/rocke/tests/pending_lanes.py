@@ -195,6 +195,13 @@ _BACKWARD_SOURCE_LAYOUT = (
     "the installed test tree they miss the installed rocke package, so the disk "
     "cache is always bypassed there; run_all.py runs it"
 )
+_CONV_COMPREHENSIVE = (
+    "registered only in comprehensive-tier conv entries "
+    "(rocke_library_conv_ir_pytest, rocke_library_conv_tf32_pytest, "
+    "rocke_library_conv_tf32_lowering_pytest and the forward AOT-packaging "
+    "entries), which left the standard tier when the conv engines' tests took the "
+    "standard shards past rocKE's 540 s share (TESTING.md S4)"
+)
 _BACKWARD_EXHAUSTIVE = (
     "in the exhaustive cohort (library/tests/_affordable_lane.py): too slow for a "
     "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
@@ -918,9 +925,31 @@ PENDING: tuple[PendingTest, ...] = (
         "its exhaustive cases are deselected in CI (-m 'not exhaustive'); no job runs "
         "the exhaustive cohort yet",
         _LIBRARY,
-        "library/tests/test_convolution_forward_aot_packaging.py",
         "library/tests/test_kernel_label.py",
         "library/tests/test_selector_cpp_parity.py",
+    ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _CONV_COMPREHENSIVE,
+        _LIBRARY,
+        "library/tests/test_benchmark_tf32_plumbing.py",
+        "library/tests/test_ceil_div_callers.py",
+        "library/tests/test_conv_dgrad_tf32.py",
+        "library/tests/test_conv_fwd_tf32.py",
+        "library/tests/test_conv_ir_golden.py",
+        "library/tests/test_conv_platform_regressions.py",
+        "library/tests/test_conv_split_k.py",
+        "library/tests/test_conv_split_k_planner.py",
+        "library/tests/test_conv_split_k_wgrad.py",
+        "library/tests/test_conv_tf32_register_guard.py",
+        "library/tests/test_conv_tf32_validate_gate.py",
+        "library/tests/test_conv_wgrad_tf32.py",
+        "library/tests/test_convolution_forward_aot_packaging.py",
+        "library/tests/test_convolution_forward_aot_packaging_gfx942.py",
+        "library/tests/test_direct_tf32_plumbing.py",
+        "library/tests/test_launch_limits.py",
+        "library/tests/test_verify_dsl_docs_conv.py",
+        whole_file=True,
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_dgrad_correctness.py",
@@ -1182,7 +1211,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_tiled_3d_kv_cache_policy.py",
         "library/tests/test_conv_direct_nongrouped_tf32.py",
         "library/tests/test_conv_direct_tf32_mfma.py",
-        "library/tests/test_conv_fwd_tf32.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,

@@ -67,12 +67,13 @@ _SEED = 2026
 #: The packaged dtypes. Tests over the whole sweep take one as a parameter, so each
 #: dtype's tests share a CI shard and the sweep is enumerated once per dtype.
 _DTYPES = ("fp16", "bf16")
-#: The dtypes whose whole-sweep cases are exhaustive: they run in the comprehensive
-#: tier (rocke_library_conv_exhaustive_pytest), and fp16's run in the standard tier,
-#: except the three scans of the whole catalog marked ``exhaustive`` below (the
-#: costliest cases of this entry): the standard shards that hold it have no time left
-#: for them. Each has a standard-tier twin over a seeded sample of the catalog
-#: (``_seeded_sample``), so every property stays checked on every pull request.
+#: The dtypes whose whole-sweep cases are exhaustive: they run in
+#: rocke_library_conv_exhaustive_pytest, and fp16's in this file's own entry
+#: (rocke_library_conv_fwd_aot_packaging_pytest), except the three scans of the whole
+#: catalog marked ``exhaustive`` below (the costliest cases of this entry). Each has a
+#: twin over a seeded sample of the catalog (``_seeded_sample``) in the entry. Both
+#: entries run in the comprehensive tier: with the conv engines' tests the standard
+#: shards had no time left for them (TESTING.md S4).
 _EXHAUSTIVE_SWEEP_DTYPES = frozenset({"bf16"})
 
 

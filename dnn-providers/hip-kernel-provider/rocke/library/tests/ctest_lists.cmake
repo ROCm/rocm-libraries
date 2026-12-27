@@ -241,7 +241,7 @@ rocke_library_pytest_entry(rocke_library_host_pytest
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
   ARGUMENTS -m "not exhaustive" -v -rs --timeout=600 --durations=0 --durations-min=0
-  LABELS ckc python conv host
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # The gfx942 forward AOT-packaging check (hipkernel:Gfx942ConvFwdAot) builds and
@@ -251,7 +251,7 @@ rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_gfx942_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging_gfx942.py
   ARGUMENTS -v -rs --timeout=600
-  LABELS ckc python conv host
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv IR golden, platform-regression, split-K planner, ceil_div and
@@ -271,7 +271,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TESTS
 rocke_library_pytest_entry(rocke_library_conv_ir_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_IR_TESTS}
   ARGUMENTS -v -rs --timeout=30
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv TF32 tests (no GPU required), as two entries:
@@ -298,9 +298,9 @@ rocke_library_pytest_entry(rocke_library_conv_ir_pytest
 # test_conv_direct_grouped_backend_parity.py runs in
 # rocke_library_conv_pytest, not here. Their own entries rather than part
 # of rocke_library_conv_pytest: the build-and-lower matrices take tens of
-# seconds, past that entry's per-test timeout. Both run in the standard tier
-# (ROCKE_ENGINE_test_categories_external.yaml), and both bake in the standard
-# label so `ctest -L standard` finds them without that file's labelling.
+# seconds, past that entry's per-test timeout. Both run in the comprehensive
+# tier (ROCKE_ENGINE_test_categories_external.yaml), and both bake in its labels
+# so `ctest -L comprehensive` finds them without that file's labelling.
 set(_ROCKE_LIBRARY_CONV_TF32_TESTS
     "test_conv_fwd_tf32.py"
     "test_conv_dgrad_tf32.py"
@@ -320,7 +320,7 @@ rocke_library_pytest_entry(rocke_library_conv_tf32_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
   ARGUMENTS -m "not gpu" -k "not Gpu and not (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
             -v -rs --timeout=60
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 if(WIN32)
   message(STATUS "rocKE: rocke_library_conv_tf32_lowering_pytest not registered on Windows (CI shard time; see comment above)")
@@ -329,7 +329,7 @@ else()
     TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
     ARGUMENTS -m "not gpu" -k "not Gpu and (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
               -v -rs --timeout=120
-    LABELS ckc python conv host standard
+    LABELS ckc python conv host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 

@@ -235,13 +235,6 @@ test_categories:
       - "rocke_tiling_pytest"
       - "rocke_library_conv_pytest"
       - "rocke_library_host_pytest"
-      - "rocke_library_conv_ir_pytest"
-      - "rocke_library_conv_tf32_pytest"
-      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
-      # parser ignores a listed name that has no registered test.
-      - "rocke_library_conv_tf32_lowering_pytest"
-      - "rocke_library_conv_fwd_aot_packaging_pytest"
-      - "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       - "rocke_library_attention_cpu_pytest"
       - "rocke_library_gfx950_dense_builder_pytest"
       - "rocke_library_gfx942_dense_builder_pytest"
@@ -420,6 +413,16 @@ test_categories:
       # Needs the packages of rocke/heuristics/tests/requirements.txt; skips without them.
       - "rocke_heuristics_pytest"
       - "rocke_library_conv_exhaustive_pytest"
+      # The conv IR, TF32 and forward AOT-packaging checks: with the conv engines'
+      # tests the standard shards were over rocKE's 540 s share (TESTING.md S4).
+      # rocke_library_conv_pytest keeps the conv host checks in standard.
+      - "rocke_library_conv_ir_pytest"
+      - "rocke_library_conv_tf32_pytest"
+      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
+      # parser ignores a listed name that has no registered test.
+      - "rocke_library_conv_tf32_lowering_pytest"
+      - "rocke_library_conv_fwd_aot_packaging_pytest"
+      - "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       - "rocke_library_attention_cache_key_sweep_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake).
       - "rocke_library_engine_parity_exhaustive_pytest"
