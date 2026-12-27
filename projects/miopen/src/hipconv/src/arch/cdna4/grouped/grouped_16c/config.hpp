@@ -1,7 +1,6 @@
 #pragma once
 
 #include "hipconv/conv_params.hpp"
-#include "mathutil.h"
 
 namespace hipconv::cdna4::grouped_16c
 {
@@ -39,10 +38,6 @@ struct Config
     constexpr int block_c() const { return group_size * waves_per_wg; }
 
     constexpr int block_size() const { return waves_per_wg * WAVE_SIZE; }
-
-    // Input columns a workgroup loads, its output columns plus halo; for dilation > 1 only the
-    // real columns of the upsampled input.
-    constexpr int block_w() const { return divup(BLOCK_Q + (kw - 1), dilation); }
 };
 
 } // namespace hipconv::cdna4::grouped_16c

@@ -79,18 +79,8 @@ struct Traits
     using mat_out = arch::matrix<bunnies::fpfmt_of<DT>, MFMA_N, MFMA_M, bunnies::use::Acc>;
     using rt_wgt  = bunnies::reg_tile<mat_wgt, BLOCK_K16, 1>;
     using rt_in   = bunnies::reg_tile<mat_in, 1, BLOCK_X16>;
-    // Operand tiles of all C_CHUNK channels, so that one mma covers both C(32) halves.
-    using rt_wgt_chunk = bunnies::reg_tile<mat_wgt, BLOCK_K16, Config::k_steps()>;
-    using rt_in_chunk  = bunnies::reg_tile<mat_in, Config::k_steps(), BLOCK_X16>;
-    using rt_acc       = bunnies::reg_tile<mat_acc, BLOCK_K16, BLOCK_X16>;
-    using rt_out       = bunnies::reg_tile<mat_out, BLOCK_K16, BLOCK_X16>;
-
-    // With CHAIN set, each accumulator's MFMAs run back to back, which uses less energy per FLOP.
-    //
-    // From 128 accumulator VGPRs, that order makes the compiler spill the memory phase's addresses
-    // to scratch in the steady-state loop, so CHAIN is off there.
-    static constexpr int ACC_VGPRS = 2 * 2 * BLOCK_K16 * BLOCK_X16 * 4;
-    static constexpr bool CHAIN    = ACC_VGPRS < 128;
+    using rt_acc  = bunnies::reg_tile<mat_acc, BLOCK_K16, BLOCK_X16>;
+    using rt_out  = bunnies::reg_tile<mat_out, BLOCK_K16, BLOCK_X16>;
 
     static constexpr int granules   = Config::granules();
     static constexpr int elem_bytes = sizeof(dtype);

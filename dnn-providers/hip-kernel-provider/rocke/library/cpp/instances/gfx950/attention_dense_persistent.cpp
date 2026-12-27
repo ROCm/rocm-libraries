@@ -1,8 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_internal.hpp"
-
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
@@ -145,36 +144,10 @@ struct Persistent
         {
             // Use the ABI registry's ordered field list (including just the pairs
             // used by this decode). Magic and shift are host-computed kernargs.
-            rocke_gfx950_dense_fields_t fields{};
+            rocke_attention_dense_fields_t fields{};
             rocke_gfx950_attention_dense_shape_kernarg_fields(&s, &fields);
-            for(size_t i = 0; i < fields.count; ++i)
-            {
-                std::string_view name = fields.names[i];
-                V arg = OP(param, fields.names[i], rocke_i32(), nullptr);
-                if(name.ends_with("_magic") || name.ends_with("_shift"))
-                {
-                    bool magic = name.ends_with("_magic");
-                    name.remove_suffix(6);
-                    auto& pair = name == "batch"             ? rt.batch_div
-                                 : name == "num_query_heads" ? rt.heads_div
-                                 : name == "gqa"             ? rt.gqa_div
-                                                             : rt.nqb_div;
-                    (magic ? pair.magic : pair.shift) = arg;
-                }
-                else if(name == "batch")
-                    rt.batch = arg;
-                else if(name == "seqlen_q")
-                    rt.seqlen_q = arg;
-                else if(name == "seqlen_kv")
-                    rt.seqlen_kv = arg;
-                else if(name == "num_query_heads")
-                    rt.num_query_heads = arg;
-                else if(name == "num_kv_heads")
-                    rt.num_kv_heads = arg;
-            }
-            rt.gqa = OP(div, rt.num_query_heads, rt.num_kv_heads);
-            stride_q_p = OP(mul, rt.num_query_heads, c(d));
-            stride_k_p = OP(mul, rt.num_kv_heads, c(d));
+            rocke_dense_common::declare_runtime_kernargs(
+                b, fields.names, fields.count, d, rt, stride_q_p, stride_k_p);
         }
         if(p.use_sinks)
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
@@ -626,10 +599,10 @@ struct Persistent
         if(!p.causal && !lower)
             return;
         V key0 = OP(mul, tile_idx, c(bn));
-        V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V query = OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
         if(s.scalar_mask_key)
         {
-            V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
+            V lane_row_off = rocke_mfma_32x32_c_row(b, lane, 0);
             V win_lo = lower ? OP(sub, OP(sub, query, c(sw)), lane_row_off) : nullptr;
             V up_tok = (upper && p.causal)
                            ? OP(sub, right ? OP(add, query, c(right)) : query, lane_row_off)
@@ -638,7 +611,7 @@ struct Persistent
             {
                 for(int i = 0; i < 16; ++i)
                 {
-                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                    const int elem_off = rocke_mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
                     if(upper && p.causal)
@@ -656,7 +629,7 @@ struct Persistent
             V base = OP(add, key0, c(ns * 32));
             for(int i = 0; i < 16; ++i)
             {
-                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+                V ktok = OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
                 if(upper && p.causal)
                     x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
@@ -671,12 +644,12 @@ struct Persistent
         V key0 = OP(mul, tile_idx, c(bn));
         if(s.scalar_mask_key)
         {
-            V skv_thresh = OP(sub, c(p.seqlen_kv), rocke__mfma_32x32_c_row(b, lane, 0));
+            V skv_thresh = OP(sub, c(p.seqlen_kv), rocke_mfma_32x32_c_row(b, lane, 0));
             for(int ns = 0; ns < n_sub; ++ns)
             {
                 for(int i = 0; i < 16; ++i)
                 {
-                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                    const int elem_off = rocke_mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
                     x = OP(select, OP(cmp_lt, ktok, skv_thresh), x, neg_inf);
@@ -689,7 +662,7 @@ struct Persistent
             V base = OP(add, key0, c(ns * 32));
             for(int i = 0; i < 16; ++i)
             {
-                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+                V ktok = OP(add, base, rocke_mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
                 x = OP(select, OP(cmp_lt, ktok, c(p.seqlen_kv)), x, neg_inf);
             }
@@ -1069,14 +1042,14 @@ struct Persistent
             // O from its own slab (the re-decoded batch and head) with its own token
             // stride; the row offset is slab relative.
             o_ptr = rocke_emit_dense_slab_ptr(b, &stride_args, o, e.bt, e.hq, ROCKE_DENSE_STRIDE_O);
-            V o_row = rocke__mfma_32x32_c_col(b, lane, 0);
+            V o_row = rocke_mfma_32x32_c_col(b, lane, 0);
             qtok = OP(add, q_tok0, o_row);
             row = dense_row_offset(b, s_o, o_row, qb, bm, wave);
         }
         else
         {
             V base = OP(add, OP(mul, OP(mul, e.bt, sq()), stride_q()), OP(mul, e.hq, c(d)));
-            qtok = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+            qtok = OP(add, q_tok0, rocke_mfma_32x32_c_col(b, lane, 0));
             row = OP(add, base, OP(mul, qtok, stride_q()));
         }
         V d_half = OP(mul, lane_h, c(4));

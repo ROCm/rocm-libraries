@@ -19,7 +19,8 @@ namespace
 bool is_applicable(const ConvParams& par)
 {
     const bool unit_filter = par.kh == 1 && par.kw == 1;
-    const bool patch       = par.kh == par.stride_h && par.kw == par.stride_w;
+    const bool patch =
+        par.kh == par.stride_h && par.kw == par.stride_w && par.pad_h == 0 && par.pad_w == 0;
     return unit_filter || patch;
 }
 
