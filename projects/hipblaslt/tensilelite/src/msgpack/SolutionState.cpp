@@ -357,7 +357,6 @@ namespace TensileLite
         {
             char const* name;
             bool        isGradient;
-            int         extraArgs;
             // Half, Single, Double, BFloat16, Int8, Int16, Int32.
             std::array<bool, 7> can;
             bool                tensile;
@@ -365,22 +364,22 @@ namespace TensileLite
         };
 
         constexpr ActivationEntry Activations[] = {
-            {"none", false, 0, {true, true, true, true, true, true, true}, true, true},
-            {"abs", false, 0, {true, true, true, true, false, false, true}, true, false},
-            {"clippedrelu", false, 2, {true, true, true, false, false, false, true}, true, false},
-            {"gelu", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"leakyrelu", false, 1, {true, true, true, false, false, false, true}, true, false},
-            {"relu", false, 0, {true, true, true, false, false, false, true}, true, true},
-            {"sigmoid", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"tanh", false, 2, {true, true, false, false, false, false, false}, true, false},
-            {"dgelu", true, 0, {false, true, false, false, false, false, false}, true, true},
-            {"drelu", true, 0, {false, true, false, false, false, false, false}, true, true},
-            {"geluscaling", false, 1, {true, true, false, false, false, false, false}, true, false},
-            {"silu", false, 0, {true, true, false, false, false, false, false}, true, true},
-            {"swish", false, 1, {true, true, false, false, false, false, false}, true, false},
-            {"clamp", false, 2, {true, true, true, false, false, false, true}, true, true},
-            {"hipblaslt_all", false, 0, {}, false, true},
-            {"all", false, 0, {}, true, true},
+            {"none", false, {true, true, true, true, true, true, true}, true, true},
+            {"abs", false, {true, true, true, true, false, false, true}, true, false},
+            {"clippedrelu", false, {true, true, true, false, false, false, true}, true, false},
+            {"gelu", false, {true, true, false, false, false, false, false}, true, true},
+            {"leakyrelu", false, {true, true, true, false, false, false, true}, true, false},
+            {"relu", false, {true, true, true, false, false, false, true}, true, true},
+            {"sigmoid", false, {true, true, false, false, false, false, false}, true, true},
+            {"tanh", false, {true, true, false, false, false, false, false}, true, false},
+            {"dgelu", true, {false, true, false, false, false, false, false}, true, true},
+            {"drelu", true, {false, true, false, false, false, false, false}, true, true},
+            {"geluscaling", false, {true, true, false, false, false, false, false}, true, false},
+            {"silu", false, {true, true, false, false, false, false, false}, true, true},
+            {"swish", false, {true, true, false, false, false, false, false}, true, false},
+            {"clamp", false, {true, true, true, false, false, false, true}, true, true},
+            {"hipblaslt_all", false, {}, false, true},
+            {"all", false, {}, true, true},
         };
 
         // ActivationType.lookupVeri.
@@ -408,21 +407,6 @@ namespace TensileLite
         bool isAllActivations(std::string const& name)
         {
             return name == "all" || name == "hipblaslt_all";
-        }
-
-        // ActivationType.getAdditionalArgNum() for Export.NORMAL.
-        int additionalArgNum(std::string const& name)
-        {
-            if(isAllActivations(name))
-            {
-                int rv = 0;
-                for(auto const& entry : Activations)
-                    if(!entry.isGradient)
-                        rv = std::max(rv, entry.extraArgs);
-                return rv;
-            }
-            auto const* entry = findActivation(name);
-            return entry ? entry->extraArgs : 0;
         }
 
         bool typeAvailable(ActivationEntry const& entry, rocisa::DataType type)
@@ -616,7 +600,7 @@ namespace TensileLite
             ExecutionPolicy policy;
             try
             {
-                policy.strategy = parseTileProcessingStrategy(selectors.strategy);
+                policy.strategy = enumFromString<TileProcessingStrategy>(selectors.strategy);
             }
             catch(std::runtime_error const&)
             {
@@ -1067,7 +1051,7 @@ namespace TensileLite
 
             rv.activation = d.has("ActivationType") ? activationName(d["ActivationType"]) : "none";
             record.activationType            = activationType(rv.activation);
-            record.activationArgLength       = additionalArgNum(rv.activation);
+            record.activationArgLength       = getAdditionalArgNum(record.activationType);
             record.activationComputeDataType = d.dataType("ActivationComputeDataType");
             record.activationNoGuard         = d.truthy("ActivationNoGuard", false);
             record.sparse                    = d.integer("Sparse", 0);
@@ -1455,8 +1439,14 @@ namespace TensileLite
             if(problemType.record.mxBlockA || problemType.record.mxBlockB)
                 rv.push_back(withValue<MXScaleFormatEquals>(mxScaleFormatId(state)));
 
+            // SDMA_COPY_FIELD_BITS_* in Tensile/Common/Constants.py.
             if(problemType.record.fusedA2A == FusedA2A::GemmA2A)
-                rv.push_back(withValue<GemmA2AShape>(state.integer("MacroTile0")));
+            {
+                auto const isa     = state["ISA"].list();
+                bool const gfx1250 = isa[0].integer() == 12 && isa[1].integer() == 5;
+                rv.push_back(withValue<GemmA2AShape>(std::array<int64_t, 3>{
+                    state.integer("MacroTile0"), gfx1250 ? 16 : 19, gfx1250 ? 16 : 14}));
+            }
 
             // Exact-size custom kernels record the M/N/K window they won.
             if(auto const* bounds = state.find("CustomKernelSizePredicate"))
@@ -1741,6 +1731,7 @@ namespace TensileLite
             s.HalfPLR              = int(d.integer("HalfPLR", 0));
             s.PrefetchGL2          = int(d.integer("PrefetchGL2", 0));
             s.TDMInst              = int(d.integer("TDMInst", 0));
+            s.TDMFuse              = int(d.integer("TDMFuse", 0));
             s.Multicast            = int(d.truthy("Multicast", false));
             assignSequence(d["ClusterDim"], s.clusterDim);
             // Rejects the StreamKAtomic of a state that is not StreamK.
@@ -1763,7 +1754,10 @@ namespace TensileLite
             rv.perTileExtraIters         = isp.truthy("SupportStreamKPerTileExtraIters", false);
             rv.arrivalFixup              = isp.truthy("SupportStreamKArrivalFixup", false);
             rv.dynamicUnevenParts        = isp.truthy("SupportStreamKDynamicUnevenParts", false);
+            rv.dynamicParallel           = isp.truthy("SupportStreamKDynamicParallel", false);
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
+            rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
+            rv.groupedNativeArgs         = isp.truthy("SupportGroupedNativeArgs", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;

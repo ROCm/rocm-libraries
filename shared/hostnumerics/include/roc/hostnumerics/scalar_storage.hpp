@@ -11,11 +11,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
+#include <type_traits>
+
 #include <roc/hostnumerics/detail/small_float.hpp>
 #include <roc/hostnumerics/integer_conversion.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
-#include <span>
-#include <type_traits>
 
 namespace roc::hostnumerics {
 enum class FloatingRounding : uint8_t {
@@ -56,7 +57,7 @@ enum class E8M0Underflow : uint8_t {
 
 // Choices for converting a value to or from an encoded scalar. Integer rounding
 // and overflow apply whenever the destination is an integer, including packed
-// Int4. The remaining choices apply only when encoding FP16, BF16, narrower
+// Int4 and UInt4. The remaining choices apply only when encoding FP16, BF16, narrower
 // floating types and E8M0 scales.
 struct ScalarConversionOptions {
     constexpr ScalarConversionOptions(
@@ -146,13 +147,14 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
     using Code = ScalarCode<Tag>;
     if constexpr (type == ScalarType::Boolean) {
         return Code{convertNativeScalar<bool>(value, options)};
-    } else if constexpr (type == ScalarType::Int4) {
+    } else if constexpr (type == ScalarType::Int4 || type == ScalarType::UInt4) {
         if constexpr (isComplexScalar<Source>) {
             assert(value.imag() == 0);
             return encodeScalarCode<Tag>(value.real(), options);
         } else {
-            return static_cast<Code>(convertToIntegerBits(value, 4, true, options.integerRounding,
-                                                          options.integerOverflow));
+            return static_cast<Code>(
+                convertToIntegerBits(value, Tag::storageBits, scalarTypeInfo(type).isSigned,
+                                     options.integerRounding, options.integerOverflow));
         }
     } else if constexpr (isSmallFloat(type) || type == ScalarType::E8M0 ||
                          type == ScalarType::E8M0Zero) {
@@ -245,6 +247,14 @@ inline void writePackedCode(std::span<std::byte> storage, uint64_t bitOffset, ui
     update(storage[byte], mask & 0xff, value & 0xff);
     if (shift + bits > 8) update(storage[byte + 1], mask >> 8, value >> 8);
 }
+
+template <typename Tag>
+void writeScalarCode(std::span<std::byte> storage, uint64_t bitOffset, ScalarCode<Tag> code) {
+    if constexpr (std::is_void_v<typename Tag::Storage>)
+        writePackedCode(storage, bitOffset, Tag::storageBits, code);
+    else
+        std::memcpy(storage.data() + bitOffset / 8, &code, sizeof(code));
+}
 }  // namespace detail
 
 // Every ScalarType is supported.
@@ -277,11 +287,11 @@ inline void writePackedCode(std::span<std::byte> storage, uint64_t bitOffset, ui
 // Storage holds a sequence of elements encoded as one ScalarType. Element i
 // occupies storage bits [i * storageBits, (i + 1) * storageBits), where bit b
 // is bit b % 8 of byte b / 8, counting from the least significant bit. A
-// packed element (Int4, FP4 or FP6) can span two bytes; wider elements are
+// packed element (Int4, UInt4, FP4 or FP6) can span two bytes; wider elements are
 // whole bytes in the host's byte order.
 // Concurrent writes to packed elements sharing a byte require synchronization.
 //
-// Integer destinations, including Int4, use convertToInteger with the options'
+// Integer destinations, including Int4 and UInt4, use the options'
 // integer rounding and overflow. A Boolean destination tests for nonzero,
 // float and double destinations use a static_cast, and complex values convert
 // by component; a real value gains a zero imaginary part. Encoding FP16, BF16,
@@ -309,11 +319,8 @@ void encodeScalar(ScalarType type, std::span<std::byte> storage, size_t index, S
     assert(isConcreteScalarType(type));
     visitScalarType(type, [&]<typename Tag>() {
         const uint64_t bitOffset = detail::elementBitOffset(Tag::type, storage.size(), index);
-        const detail::ScalarCode<Tag> code = detail::encodeScalarCode<Tag>(value, options);
-        if constexpr (std::is_void_v<typename Tag::Storage>)
-            detail::writePackedCode(storage, bitOffset, Tag::storageBits, code);
-        else
-            std::memcpy(storage.data() + bitOffset / 8, &code, sizeof(code));
+        detail::writeScalarCode<Tag>(storage, bitOffset,
+                                     detail::encodeScalarCode<Tag>(value, options));
     });
 }
 

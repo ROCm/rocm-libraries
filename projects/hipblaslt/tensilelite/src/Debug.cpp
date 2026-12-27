@@ -332,7 +332,10 @@ namespace TensileLite
         }
 
         const char* meshbasedLib = std::getenv("TENSILE_USE_MESHBASED");
-        m_meshbasedLib = meshbasedLib ? strtol(meshbasedLib, nullptr, 0) != 0 : false;
+        m_meshbasedLib = meshbasedLib ? strtol(meshbasedLib, nullptr, 0) != 0 : true;
+
+        const char* predictionLib = std::getenv("TENSILE_PREDICTION_LIB");
+        m_predictionLib = predictionLib ? strtol(predictionLib, nullptr, 0) != 0 : false;
     }
 
 } // namespace TensileLite

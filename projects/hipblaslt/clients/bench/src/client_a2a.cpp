@@ -19,13 +19,15 @@ try
     Arguments arg;
     arg.init();
 
-    bool verify   = false;
-    bool timing   = false;
-    bool numaBind = false;
+    bool verify     = false;
+    bool timing     = false;
+    bool numaBind   = false;
+    bool stagingKeep = false;
     // 0 marks "not given on the command line".
     int         a2a_world  = 0;
     int         sdmaRotate = kSdmaRotateDefault;
     std::string a2a_mode;
+    std::string a2a_completion;
 
     options_description desc("hipblaslt-bench-a2a command line options");
     desc.add_options()
@@ -47,6 +49,11 @@ try
          "gemm-a2a: all-to-all of D's leading features after the GEMM;"
          " a2a-gemm: all-to-all of B before the GEMM")
 
+        ("a2a_completion",
+         value<std::string>(&a2a_completion)->default_value("in-kernel"),
+         "in-kernel: the matmul retires with this rank's receive buffer full;"
+         " deferred: gemm-a2a only, each matmul is followed by hipblasLtExperimentalDeviceCommWait")
+
         ("a2a_extent",
          value<int64_t>(&arg.a2a_extent)->default_value(10240),
          "Features taking the all-to-all path; a2a-gemm uses K")
@@ -54,6 +61,10 @@ try
         ("a2a_world",
          value<int>(&a2a_world)->default_value(0),
          "Checked against WORLD_SIZE, which wins")
+
+        ("a2a_staging_keep",
+         value<bool>(&stagingKeep)->default_value(false),
+         "a2a-gemm: also leave every rank's block in the staging buffer")
 
         ("timing",
          value<bool>(&timing)->default_value(false),
@@ -120,6 +131,22 @@ try
         arg.a2a_extent = arg.K[0];
     }
 
+    hipblasLtExperimentalA2ACompletionMode_t completion
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    if(a2a_completion == "deferred")
+        completion = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED;
+    else if(a2a_completion != "in-kernel")
+    {
+        hipblaslt_cerr << "error: unknown --a2a_completion " << a2a_completion << "\n";
+        return 1;
+    }
+    if(completion == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED
+       && collective != Collective::GemmA2A)
+    {
+        hipblaslt_cerr << "error: --a2a_completion deferred supports only --a2a_mode gemm-a2a\n";
+        return 1;
+    }
+
     arg.timing = timing ? 1 : 0;
     if(verify)
         arg.norm_check = arg.allclose_check = 1;
@@ -136,7 +163,7 @@ try
         return 1;
 
     hipblaslt_bench::TcpRendezvous rendezvous(env, kRendezvousTimeoutSec);
-    if(!join_group(env, rendezvous, HIPBLASLT_DEVICE_COMM_MAX_WORLD))
+    if(!join_group(env, rendezvous, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD))
         return 0;
 
     const auto agreement = make_agreement(rendezvous, env.world);
@@ -144,6 +171,8 @@ try
     RankResources res;
     res.rendezvous = &rendezvous;
     res.collective = collective;
+    res.completion  = completion;
+    res.stagingKeep = stagingKeep;
     if(!setup_rank(env, arg, res, sdmaRotate))
         return 1;
 
@@ -164,8 +193,17 @@ try
     uint32_t                       launchCount = 0;
     hipblasStatus_t                lastStatus  = HIPBLAS_STATUS_SUCCESS;
     std::vector<hipblasLtBfloat16> hostGold, hostLanded;
-    auto launch = make_launch(res, heur, launchCount, lastStatus, float(arg.beta));
-    auto check  = [&](int64_t launchIndex) {
+
+    auto launch = [&](int64_t launchIndex) {
+        make_launch(res, heur, launchCount, lastStatus, float(arg.beta))(launchIndex);
+        if(lastStatus != HIPBLAS_STATUS_SUCCESS)
+        {
+            hipblaslt_cerr << "error: rank " << env.rank << ": launch -> " << int(lastStatus)
+                           << std::endl;
+            hipblaslt_abort();
+        }
+    };
+    auto check = [&](int64_t launchIndex) {
         return collective == Collective::A2AGemm
                     ? a2a_gemm_check(env, arg, res, launchIndex)
                     : check_recv(env, arg, res, 0, hostGold, hostLanded);
@@ -213,10 +251,7 @@ try
 
         if(!agreement.agree(verified, std::logical_and<>{}))
         {
-            if(lastStatus != HIPBLAS_STATUS_SUCCESS)
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
-            else
-                hipblaslt_cerr << "error: verification failed\n";
+            hipblaslt_cerr << "error: verification failed\n";
             return 1;
         }
 
@@ -231,15 +266,12 @@ try
         const bool measured = hipblaslt_bench::run_measurement<ClientBenchmarkHooks>(
             launch, cfg, nullptr, nullptr, res.stream, result, {}, agreement);
 
-        const bool ok = measured && lastStatus == HIPBLAS_STATUS_SUCCESS;
-        if(!agreement.agree(ok, std::logical_and<>{}))
+        if(!agreement.agree(measured, std::logical_and<>{}))
         {
-            if(ok)
+            if(measured)
                 hipblaslt_cerr << "error: peer rank failed\n";
-            else if(!measured)
-                hipblaslt_cerr << "error: the matmul could not be timed\n";
             else
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
+                hipblaslt_cerr << "error: the matmul could not be timed\n";
             return 1;
         }
 
@@ -265,8 +297,7 @@ try
                            << arg.K[0] << "\n";
 
         launch(0);
-        bool ok = hipStreamSynchronize(res.stream) == hipSuccess
-                  && lastStatus == HIPBLAS_STATUS_SUCCESS;
+        bool ok = hipStreamSynchronize(res.stream) == hipSuccess;
         if(ok && (arg.norm_check || arg.allclose_check) && !check(0))
             ok = false;
 
@@ -274,8 +305,6 @@ try
         {
             if(ok)
                 hipblaslt_cerr << "error: peer rank failed\n";
-            else if(lastStatus != HIPBLAS_STATUS_SUCCESS)
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
             else
                 hipblaslt_cerr << "error: verification failed\n";
             return 1;

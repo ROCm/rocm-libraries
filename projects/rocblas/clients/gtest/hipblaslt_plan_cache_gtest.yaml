@@ -1,0 +1,25 @@
+---
+include: rocblas_common.yaml
+include: known_bugs.yaml
+
+# A handle keeps the hipBLASLt objects of the GEMM problems it has seen. One case repeats small
+# gemm_ex and gemm_strided_batched_ex problems on one handle, changing one value at a time, and
+# compares every result with a host reference. The problems are small, so it is cheap enough for
+# quick.
+#
+# precision only anchors a_type for the type dispatch; the case picks its own types.
+# use_hipblaslt: 1 makes the handles prefer hipBLASLt on every architecture.
+
+Tests:
+- name: hipblaslt_plan_cache
+  category: quick
+  function: hipblaslt_plan_cache
+  precision: *single_precision
+  use_hipblaslt: 1
+- name: hipblaslt_solution_query
+  category: quick
+  function: hipblaslt_solution_query
+  precision: *single_precision
+  use_hipblaslt: 1
+
+...
