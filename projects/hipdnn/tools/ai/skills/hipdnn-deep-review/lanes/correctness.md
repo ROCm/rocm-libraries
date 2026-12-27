@@ -6,6 +6,10 @@ Read every changed line of your owned files, and the outside code each change de
 
 - Trace each change from producer to consumer and from guard to caller to test. State the smallest input that breaks it.
 - Error paths: every failure returns a status or throws as the surrounding API does; nothing is swallowed; partial state unwinds.
+- Observability-flag invariance: toggling a logging, diagnostic or output-reporting flag (such as `--gtest_output`,
+  `--gtest_stream_result_to`, or verbose logging) must never flip pass/fail exit status or alter functional behavior.
+- Round-over-round fix side effects: in round N > 1, re-audit every fix landed for an earlier round's finding for newly
+  introduced edge cases or flag-dependent contract asymmetries, rather than checking only that the prior finding is gone.
 - Resource ownership (`projects/hipdnn/docs/ai-rules.md`, RAII & Resource Management): wrap owning raw pointers in RAII at once.
   FlatBuffers `Table::UnPack()` returns an owning raw pointer: wrap it in `std::unique_ptr<T>`. Only the `root_type` tables
   (`git -C "$CLONE" grep -n root_type "$HEAD" -- 'projects/hipdnn/flatbuffers_sdk/schemas/*.fbs'`) have a generated `UnPack<Name>()` returning
@@ -15,7 +19,8 @@ Read every changed line of your owned files, and the outside code each change de
   (`projects/hipdnn/docs/testing/KNOWN_TESTING_GAPS.md`). Prove a leak by reasoning over the ownership path, or request a local
   `-DBUILD_ADDRESS_SANITIZER=ON` run of the affected tests from `RUN` under **Handoffs**.
 - Providers: applicability predicates match what the implementation supports (when `APPL` runs, predicate gaps go to it under **Handoffs**); registration names the right op, layouts, types and
-  behavior notes; workspace size, stream use, async behavior and external-library calls are correct; unsupported inputs fail
+  behavior notes; workspace size, stream use, async behavior and external-library calls are correct (when `EXEC` runs, allocation, synchronization, lazy loading and
+  graph-capture breakage go to it under **Handoffs**); unsupported inputs fail
   predictably.
 - New operation: walk the PR Checklist in `projects/hipdnn/docs/AddingNewOperations.md`; report each layer the diff misses
   (schema and `SCHEMAS` list, `NodeAttributes` union, backend descriptor and factories, frontend

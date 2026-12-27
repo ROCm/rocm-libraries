@@ -12,6 +12,7 @@
 #include "MiopenConvDescriptor.hpp"
 #include "MiopenConvPlanBuilder.hpp"
 #include "MiopenUtils.hpp"
+#include "Workarounds.hpp"
 #include "engines/plans/MiopenConvApplicabilityChecks.hpp"
 #include "engines/plans/MiopenConvBwdPlan.hpp"
 #include "engines/plans/MiopenConvFwdPlan.hpp"
@@ -40,11 +41,15 @@ bool isApplicableFwd(const HipdnnMiopenHandle& handle,
     try
     {
         // Reject tensor combinations MIOpen mis-computes before any descriptor or MIOpen call.
+        // The size check reads only dims and runs first: it enforces the 2^31 - 1 element limit
+        // (ALMIOPEN-3242), which the io validators do not.
         const auto& tensorMap = opGraph.getTensorMap();
-        conv_applicability::validateConvFwdIoTensors(
-            miopen_utils::findTensorAttributes(tensorMap, attr.x_tensor_uid()),
-            miopen_utils::findTensorAttributes(tensorMap, attr.w_tensor_uid()),
-            miopen_utils::findTensorAttributes(tensorMap, attr.y_tensor_uid()));
+        const auto& x = miopen_utils::findTensorAttributes(tensorMap, attr.x_tensor_uid());
+        const auto& w = miopen_utils::findTensorAttributes(tensorMap, attr.w_tensor_uid());
+        const auto& y = miopen_utils::findTensorAttributes(tensorMap, attr.y_tensor_uid());
+        conv_applicability::validateConvFwdSize(x, y);
+        conv_applicability::validateConvFwdIoTensors(x, w, y);
+        REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y);
 
         const ConvFwdParams params(attr, tensorMap, deterministicEnabled);
 
@@ -53,12 +58,12 @@ bool isApplicableFwd(const HipdnnMiopenHandle& handle,
             return false;
         }
 
-        auto status = miopenConvolutionForwardGetSolutionCount(handle.miopenHandle,
-                                                               params.w().tensorDescriptor(),
-                                                               params.x().tensorDescriptor(),
-                                                               params.conv().convDescriptor(),
-                                                               params.y().tensorDescriptor(),
-                                                               &solutionCount);
+        const auto status = miopenConvolutionForwardGetSolutionCount(handle.miopenHandle,
+                                                                     params.w().tensorDescriptor(),
+                                                                     params.x().tensorDescriptor(),
+                                                                     params.conv().convDescriptor(),
+                                                                     params.y().tensorDescriptor(),
+                                                                     &solutionCount);
         if(status != miopenStatusSuccess)
         {
             return false;
@@ -101,12 +106,13 @@ bool isApplicableBwd(const HipdnnMiopenHandle& handle,
             return false;
         }
 
-        auto status = miopenConvolutionBackwardDataGetSolutionCount(handle.miopenHandle,
-                                                                    params.dy().tensorDescriptor(),
-                                                                    params.w().tensorDescriptor(),
-                                                                    params.conv().convDescriptor(),
-                                                                    params.dx().tensorDescriptor(),
-                                                                    &solutionCount);
+        const auto status
+            = miopenConvolutionBackwardDataGetSolutionCount(handle.miopenHandle,
+                                                            params.dy().tensorDescriptor(),
+                                                            params.w().tensorDescriptor(),
+                                                            params.conv().convDescriptor(),
+                                                            params.dx().tensorDescriptor(),
+                                                            &solutionCount);
         if(status != miopenStatusSuccess)
         {
             return false;
@@ -146,7 +152,7 @@ bool isApplicableWrw(const HipdnnMiopenHandle& handle,
             return false;
         }
 
-        auto status
+        const auto status
             = miopenConvolutionBackwardWeightsGetSolutionCount(handle.miopenHandle,
                                                                params.dy().tensorDescriptor(),
                                                                params.x().tensorDescriptor(),
@@ -250,78 +256,57 @@ MiopenConvPlanBuilder::WorkspaceSizeRange
 
 size_t getMaxWorkspaceSizeFwd(const HipdnnMiopenHandle& handle,
                               const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
-                              const HipdnnMiopenSettings& executionSettings,
                               bool deterministicEnabled)
 {
-    size_t workSpaceSize = executionSettings.selectedWorkspaceSize();
-
-    if(workSpaceSize == 0)
-    {
-        const auto& attr
-            = opGraph.getNodeWrapper(0)
-                  .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionFwdAttributes>();
-        const ConvFwdParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
-        THROW_ON_MIOPEN_FAILURE(
-            miopenConvolutionForwardGetWorkSpaceSize(handle.miopenHandle,
-                                                     params.w().tensorDescriptor(),
-                                                     params.x().tensorDescriptor(),
-                                                     params.conv().convDescriptor(),
-                                                     params.y().tensorDescriptor(),
-                                                     &workSpaceSize));
-    }
-
+    size_t workSpaceSize = 0;
+    const auto& attr
+        = opGraph.getNodeWrapper(0)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionFwdAttributes>();
+    const ConvFwdParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
+    THROW_ON_MIOPEN_FAILURE(miopenConvolutionForwardGetWorkSpaceSize(handle.miopenHandle,
+                                                                     params.w().tensorDescriptor(),
+                                                                     params.x().tensorDescriptor(),
+                                                                     params.conv().convDescriptor(),
+                                                                     params.y().tensorDescriptor(),
+                                                                     &workSpaceSize));
     return workSpaceSize;
 }
 
 size_t getMaxWorkspaceSizeBwd(const HipdnnMiopenHandle& handle,
                               const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
-                              const HipdnnMiopenSettings& executionSettings,
                               bool deterministicEnabled)
 {
-    size_t workSpaceSize = executionSettings.selectedWorkspaceSize();
-
-    if(workSpaceSize == 0)
-    {
-        const auto& attr
-            = opGraph.getNodeWrapper(0)
-                  .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionBwdAttributes>();
-        const ConvBwdParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
-
-        THROW_ON_MIOPEN_FAILURE(
-            miopenConvolutionBackwardDataGetWorkSpaceSize(handle.miopenHandle,
-                                                          params.dy().tensorDescriptor(),
-                                                          params.w().tensorDescriptor(),
-                                                          params.conv().convDescriptor(),
-                                                          params.dx().tensorDescriptor(),
-                                                          &workSpaceSize));
-    }
-
+    size_t workSpaceSize = 0;
+    const auto& attr
+        = opGraph.getNodeWrapper(0)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionBwdAttributes>();
+    const ConvBwdParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
+    THROW_ON_MIOPEN_FAILURE(
+        miopenConvolutionBackwardDataGetWorkSpaceSize(handle.miopenHandle,
+                                                      params.dy().tensorDescriptor(),
+                                                      params.w().tensorDescriptor(),
+                                                      params.conv().convDescriptor(),
+                                                      params.dx().tensorDescriptor(),
+                                                      &workSpaceSize));
     return workSpaceSize;
 }
 
 size_t getMaxWorkspaceSizeWrw(const HipdnnMiopenHandle& handle,
                               const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
-                              const HipdnnMiopenSettings& executionSettings,
                               bool deterministicEnabled)
 {
-    size_t workSpaceSize = executionSettings.selectedWorkspaceSize();
-
-    if(workSpaceSize == 0)
-    {
-        const auto& attr
-            = opGraph.getNodeWrapper(0)
-                  .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionWrwAttributes>();
-        const ConvWrwParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
-
-        THROW_ON_MIOPEN_FAILURE(
-            miopenConvolutionBackwardWeightsGetWorkSpaceSize(handle.miopenHandle,
-                                                             params.dy().tensorDescriptor(),
-                                                             params.x().tensorDescriptor(),
-                                                             params.conv().convDescriptor(),
-                                                             params.dw().tensorDescriptor(),
-                                                             &workSpaceSize));
-    }
-
+    size_t workSpaceSize = 0;
+    const auto& attr
+        = opGraph.getNodeWrapper(0)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::ConvolutionWrwAttributes>();
+    const ConvWrwParams params(attr, opGraph.getTensorMap(), deterministicEnabled);
+    THROW_ON_MIOPEN_FAILURE(
+        miopenConvolutionBackwardWeightsGetWorkSpaceSize(handle.miopenHandle,
+                                                         params.dy().tensorDescriptor(),
+                                                         params.x().tensorDescriptor(),
+                                                         params.conv().convDescriptor(),
+                                                         params.dw().tensorDescriptor(),
+                                                         &workSpaceSize));
     return workSpaceSize;
 }
 
@@ -485,32 +470,48 @@ size_t MiopenConvPlanBuilder::getMaxWorkspaceSize(
                 + std::to_string(opGraph.nodeCount()) + " nodes");
     }
 
+    const auto& node = opGraph.getNode(0);
+    const auto attrType = node.attributes_type();
+    if(attrType != hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionFwdAttributes
+       && attrType != hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionBwdAttributes
+       && attrType
+              != hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Unsupported node type for convolution plan builder: "
+                + std::string(hipdnn_flatbuffers_sdk::data_objects::toString(attrType)));
+    }
+
+    if(executionSettings.workspaceSizeLimit().has_value())
+    {
+        return executionSettings.workspaceSizeLimit().value();
+    }
+    if(executionSettings.defaultWorkspaceSize().has_value())
+    {
+        return executionSettings.defaultWorkspaceSize().value();
+    }
+
     // Benchmarking runs Find, which should see every solver. The range max bounds them all and,
-    // unlike miopen*GetWorkSpaceSize, does not change with the find-db. A default cached by
-    // initializeExecutionSettings() already holds it.
-    if(executionSettings.benchmarkingEnabled()
-       && !executionSettings.workspaceSizeLimit().has_value()
-       && !executionSettings.defaultWorkspaceSize().has_value())
+    // unlike miopen*GetWorkSpaceSize, does not change with the find-db.
+    if(executionSettings.benchmarkingEnabled())
     {
         return getWorkspaceSizeRange(handle, opGraph).max;
     }
 
-    const auto& node = opGraph.getNode(0);
-
-    switch(node.attributes_type())
+    switch(attrType)
     {
     case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionFwdAttributes:
-        return getMaxWorkspaceSizeFwd(handle, opGraph, executionSettings, _deterministic);
+        return getMaxWorkspaceSizeFwd(handle, opGraph, _deterministic);
     case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionBwdAttributes:
-        return getMaxWorkspaceSizeBwd(handle, opGraph, executionSettings, _deterministic);
+        return getMaxWorkspaceSizeBwd(handle, opGraph, _deterministic);
     case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes:
-        return getMaxWorkspaceSizeWrw(handle, opGraph, executionSettings, _deterministic);
+        return getMaxWorkspaceSizeWrw(handle, opGraph, _deterministic);
     default:
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             "Unsupported node type for convolution plan builder: "
-                + std::string(
-                    hipdnn_flatbuffers_sdk::data_objects::toString(node.attributes_type())));
+                + std::string(hipdnn_flatbuffers_sdk::data_objects::toString(attrType)));
     }
 }
 
@@ -536,7 +537,8 @@ void MiopenConvPlanBuilder::initializeExecutionSettings(
                         knobSetting.valueType())));
         }
 
-        auto value = knobSetting.valueAs<hipdnn_flatbuffers_sdk::data_objects::IntValue>().value();
+        const auto value
+            = knobSetting.valueAs<hipdnn_flatbuffers_sdk::data_objects::IntValue>().value();
 
         if(value < 0)
         {

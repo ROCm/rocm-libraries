@@ -200,6 +200,23 @@ class TestAsmCapsVsCompiler:
             self._asm("v_cvt_f16_fp8 v[0], v[1] byte_sel:2")
         )
 
+    def test_packed_fp8_to_f16_caps(self):
+        asm = self._caps()
+        assert asm["HasCvtPkFP8toF16"] == int(
+            self._asm(
+                "v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]"
+            )
+        )
+        assert asm["HasCvtScalePkFP8toF16"] == int(
+            self._asm(
+                "v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+                "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+                "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000"
+            )
+        )
+
     def test_has_v_maximumminimum_f32(self):
         asm = self._caps()
         assert asm["HasVMaximumMinimumF32"] == int(

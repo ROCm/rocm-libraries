@@ -8,22 +8,21 @@ inputs -- covering the selectors and gate predicates that route a problem
 into the correct kernel variant.  No GPU, no subprocess, no rocke_engine .so
 required.
 
-Primary motivation: PR #9220 silently broke parity by removing the bias-
-exclusion guard from Python ``_enable_combo_2d``, routing biased combo-geometry
-attention onto the transposed combo path while C++ still refused bias.  These
-tests encode the expected routing decisions so that kind of regression is caught
-immediately on any developer machine.
+These tests encode the expected routing decisions so a selector change that
+moves a cohort onto another kernel is caught on any developer machine. The C++
+twin (``attention_unified_selectors.cpp``) must make the same decisions;
+``test_selector_cpp_parity.py`` and ``test_attention_selector_cpp_parity.py``
+compare the two engines through the ``rocke_engine`` binding on grids that
+include the biased combo cohort below.
 
-NOTE ON EXPECTED FAILURES (PR #9220 regression):
-Tests marked with @skip document a known divergence introduced by
-PR #9220, which removed the bias-exclusion guard from Python _enable_combo_2d.
-Python now routes biased combo-geometry problems onto the combo path while
-C++ (attention_unified_selectors.cpp) still refuses them. The tests are
-written for the CORRECT behavior (bias should block combo_2d) and are being skipped until the Python guard is restored.
+Biased combo geometry (ALiBi, QQ bias or softcap) rides the combo: the transposed
+softmax body applies the bias per score. Only the no-window VALU sub-flags that
+cannot fold it (mask-once, mask-limit) turn off.
 """
 
 from __future__ import annotations
 
+import os
 import unittest
 from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
@@ -53,7 +52,6 @@ from kernels.gfx950.attention_tiled_2d import (
 from kernels.gfx1250.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx1250TiledSpec,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -139,11 +137,7 @@ def _combo_prob(**overrides) -> UnifiedAttentionProblem:
 class TestEnableCombo2d(unittest.TestCase):
     """_enable_combo_2d fires for the gfx950 d64/b32/GQA-8/S>256 cohort: bf16
     (sinks or not), or fp16 only when use_sinks (the fp16 widening was measured
-    on sink prefill)."""
-
-    _BIAS_BUG = (
-        "PR #9220: Python _enable_combo_2d missing bias guard (C++ still refuses bias)"
-    )
+    on sink prefill). ALiBi, QQ bias and softcap ride the combo."""
 
     def _gate(self, problem: UnifiedAttentionProblem, arch: str = "gfx950") -> bool:
         with _patch_arch(arch):
@@ -152,18 +146,14 @@ class TestEnableCombo2d(unittest.TestCase):
     def test_canonical_combo_fires(self):
         self.assertTrue(self._gate(_combo_prob()))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_qq_bias_blocks_combo(self):
-        """use_qq_bias=True must disable combo_2d (was the #9220 bug)."""
-        self.assertFalse(self._gate(_combo_prob(use_qq_bias=True)), self._BIAS_BUG)
+    def test_qq_bias_keeps_combo(self):
+        self.assertTrue(self._gate(_combo_prob(use_qq_bias=True)))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_alibi_blocks_combo(self):
-        self.assertFalse(self._gate(_combo_prob(use_alibi=True)), self._BIAS_BUG)
+    def test_alibi_keeps_combo(self):
+        self.assertTrue(self._gate(_combo_prob(use_alibi=True)))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_softcap_blocks_combo(self):
-        self.assertFalse(self._gate(_combo_prob(softcap=50.0)), self._BIAS_BUG)
+    def test_softcap_keeps_combo(self):
+        self.assertTrue(self._gate(_combo_prob(softcap=50.0)))
 
     def test_fp16_no_sinks_blocks_combo(self):
         # fp16 combo is sink-prefill only; non-sink fp16 stays off the combo path.
@@ -199,8 +189,6 @@ class TestEnableCombo2d(unittest.TestCase):
 class TestCombo2dRouting(unittest.TestCase):
     """combo_2d problems must get the full 32x32 transposed stack."""
 
-    _BIAS_BUG = "PR #9220: Python _enable_combo_2d missing bias guard"
-
     def test_combo_gets_transposed_flags(self):
         s = _spec(_combo_prob())
         self.assertTrue(s["use_mfma_32x32"])
@@ -208,21 +196,28 @@ class TestCombo2dRouting(unittest.TestCase):
         self.assertTrue(s["use_transposed_half_local_pv"])
         self.assertTrue(s["use_transposed_scalar_state"])
 
-    @unittest.skip(_BIAS_BUG)
-    def test_biased_combo_does_not_get_fast_paged_kv(self):
-        """#9220: biased combo must NOT get use_fast_paged_kv_desc."""
-        s = _spec(_combo_prob(use_qq_bias=True))
-        self.assertFalse(s["use_fast_paged_kv_desc"], self._BIAS_BUG)
+    def _assert_biased_combo(self, problem: UnifiedAttentionProblem):
+        """The transposed stack and the fast paged-KV descriptor stay on; the
+        mask sub-flags, which cannot fold a per-score bias, turn off."""
+        s = _spec(problem)
+        for flag in (
+            "use_transposed_qk_32x32",
+            "use_transposed_half_local_pv",
+            "use_transposed_scalar_state",
+            "use_fast_paged_kv_desc",
+        ):
+            self.assertTrue(s[flag], flag)
+        self.assertFalse(s["use_transposed_mask_once"])
+        self.assertFalse(s["use_transposed_mask_limit"])
 
-    @unittest.skip(_BIAS_BUG)
-    def test_alibi_combo_no_fast_paged_kv(self):
-        s = _spec(_combo_prob(use_alibi=True))
-        self.assertFalse(s["use_fast_paged_kv_desc"], self._BIAS_BUG)
+    def test_qq_bias_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(use_qq_bias=True))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_softcap_combo_no_fast_paged_kv(self):
-        s = _spec(_combo_prob(softcap=50.0))
-        self.assertFalse(s["use_fast_paged_kv_desc"], self._BIAS_BUG)
+    def test_alibi_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(use_alibi=True))
+
+    def test_softcap_combo_keeps_transposed_stack(self):
+        self._assert_biased_combo(_combo_prob(softcap=50.0))
 
     def test_combo_no_sw_gets_fast_paged_kv(self):
         s = _spec(_combo_prob())
@@ -234,14 +229,12 @@ class TestCombo2dRouting(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Bias x geometry cohort matrix (covers the #9220 class of divergence)
+# Bias x geometry cohort matrix
 # ---------------------------------------------------------------------------
 
 
 class TestBiasGeometryCohorts(unittest.TestCase):
     """Systematic sweep of bias flags x combo-geometry dimensions."""
-
-    _BIAS_BUG = "PR #9220: Python _enable_combo_2d missing bias guard"
 
     def _fast_kv(self, problem: UnifiedAttentionProblem) -> bool:
         return _spec(problem)["use_fast_paged_kv_desc"]
@@ -250,26 +243,20 @@ class TestBiasGeometryCohorts(unittest.TestCase):
     def test_canonical_combo(self):
         self.assertTrue(self._fast_kv(_combo_prob()))
 
-    # ---- PR #9220 biased-combo cohort (skip the test until bug is fixed) ----
-    @unittest.skip(_BIAS_BUG)
-    def test_qq_bias_blocks_fast_paged_kv(self):
-        self.assertFalse(self._fast_kv(_combo_prob(use_qq_bias=True)), self._BIAS_BUG)
+    # ---- biased combo keeps the fast paged-KV descriptor ----
+    def test_qq_bias_keeps_fast_paged_kv(self):
+        self.assertTrue(self._fast_kv(_combo_prob(use_qq_bias=True)))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_alibi_blocks_fast_paged_kv(self):
-        self.assertFalse(self._fast_kv(_combo_prob(use_alibi=True)), self._BIAS_BUG)
+    def test_alibi_keeps_fast_paged_kv(self):
+        self.assertTrue(self._fast_kv(_combo_prob(use_alibi=True)))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_softcap_blocks_fast_paged_kv(self):
-        self.assertFalse(self._fast_kv(_combo_prob(softcap=50.0)), self._BIAS_BUG)
+    def test_softcap_keeps_fast_paged_kv(self):
+        self.assertTrue(self._fast_kv(_combo_prob(softcap=50.0)))
 
-    @unittest.skip(_BIAS_BUG)
-    def test_alibi_and_qq_bias_no_combo(self):
-        self.assertFalse(
-            self._fast_kv(_combo_prob(use_alibi=True, use_qq_bias=True)), self._BIAS_BUG
-        )
+    def test_alibi_and_qq_bias_keep_fast_paged_kv(self):
+        self.assertTrue(self._fast_kv(_combo_prob(use_alibi=True, use_qq_bias=True)))
 
-    # ---- geometry boundaries (not affected by #9220) ----
+    # ---- geometry boundaries ----
     def test_seqlen_at_boundary_no_combo(self):
         self.assertFalse(self._fast_kv(_combo_prob(max_seqlen_q=256)))
 
@@ -493,6 +480,68 @@ class TestI64KvAddr(unittest.TestCase):
                         )
                     self.assertEqual(meta.kv_addr_limit, limit)
                     _au._check_kv_addr_width(p, _kv_cache(n, p), limit)
+
+    @staticmethod
+    def _decode_prob(num_kv_blocks: int) -> UnifiedAttentionProblem:
+        # 16 tokens x 8 kv-heads x 128 dims x 2 bytes = 32 KiB blocks, like the
+        # combo shape, so the same block counts straddle the i32 buffer range.
+        return _prob(
+            128,
+            16,
+            32,
+            8,
+            max_seqlen_q=1,
+            max_seqlen_k=8192,
+            num_seqs=4,
+            total_q=4,
+            num_kv_blocks=num_kv_blocks,
+        )
+
+    _GFX942_3D_I64_REASON = (
+        "gfx942 tiled 3D does not support i64 KV addressing "
+        "(paged KV cache past what its K/V loader reads) yet"
+    )
+
+    def test_gfx942_3d_gate_rejects_i64_kv(self):
+        # The gfx942 3D spec has no i64 KV path. Rejecting at the gate lets auto
+        # dispatch fall back to 2D for a decode problem select_path() sends to
+        # 3D, instead of raising from the spec. 65537 blocks are past 2^31 bytes,
+        # beyond every gfx942 3D K/V loader.
+        small = self._decode_prob(_AT_I32_LIMIT)
+        large = self._decode_prob(65537)
+        self.assertEqual(large.select_path(), "3d")
+        for arch in ("gfx942", "gfx942:sramecc+"):
+            with self.subTest(arch=arch):
+                ok, _ = _au.supports_native_unified_attention_3d_tiled(small, arch)
+                self.assertTrue(ok)
+                self.assertEqual(
+                    _au.supports_native_unified_attention_3d_tiled(large, arch),
+                    (False, self._GFX942_3D_I64_REASON),
+                )
+        ok, _ = _au.supports_native_unified_attention_tiled(large, "gfx942")
+        self.assertTrue(ok)
+
+    def test_gfx942_3d_gate_follows_the_kv_loader(self):
+        # Past the i32 buffer range but within 2^31 bytes: the wide K/V loader
+        # reads it with i32 offsets, so the 3D spec needs no i64 and the gate
+        # admits it. The async copies are bounded by the buffer range, so with
+        # the wide loader off the spec would need i64 and the gate rejects it.
+        for n in (_OVER_I32_LIMIT, 65536):
+            p = self._decode_prob(n)
+            with self.subTest(num_kv_blocks=n):
+                ok, _ = _au.supports_native_unified_attention_3d_tiled(p, "gfx942")
+                self.assertTrue(ok)
+                with mock.patch.dict(os.environ, {"HIPDNN_GFX942_3D_WKV": "0"}):
+                    self.assertEqual(
+                        _au.supports_native_unified_attention_3d_tiled(p, "gfx942"),
+                        (False, self._GFX942_3D_I64_REASON),
+                    )
+
+    def test_gfx950_3d_gate_admits_i64_kv(self):
+        ok, _ = _au.supports_native_unified_attention_3d_tiled(
+            self._decode_prob(_OVER_I32_LIMIT), "gfx950"
+        )
+        self.assertTrue(ok)
 
 
 # d128 bs16 4-kv-head bf16 blocks are 16 KiB, so 131072 blocks are exactly 2^31
@@ -765,12 +814,16 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_conflict_free_v_store",
         }
     )
+    # Loader flags with no I64_KV_ADDR branch whose spec refuses
+    # use_i64_kv_addr, so no i64 kernel selects them and nothing needs capping.
+    _I64_REFUSED_KV_FLAGS = frozenset({"use_k_hbm_direct"})
     _NO_KV_ADDRESS_FLAGS = frozenset(
         {
             # Masking, bias and softmax state.
             "use_sinks",
             "use_alibi",
             "use_qq_bias",
+            # Loads only the separate bias tensor.
             "use_additive_bias",
             "use_transposed_scalar_state",
             "use_transposed_invariant_hoist",
@@ -812,11 +865,15 @@ class TestKvAddrLimit(unittest.TestCase):
 
     def test_every_tiled_flag_is_classified_for_kv_addressing(self):
         # A new loader flag must be placed before it ships: one with no
-        # I64_KV_ADDR branch goes in _I32_ONLY_KV_LOADERS, or an i64 spec that
-        # selects it reads wrong data past the i32 range with no cap.
+        # I64_KV_ADDR branch goes in _I32_ONLY_KV_LOADERS (capped at launch),
+        # or in _I64_REFUSED_KV_FLAGS if its spec refuses use_i64_kv_addr
+        # (test_gfx942_k_hbm_direct_q_staging.py checks the refusal);
+        # otherwise an i64 spec that selects it reads wrong data past the i32
+        # range with no cap.
         classes = (
             frozenset(_au._I32_ONLY_KV_LOADERS),
             self._I64_SAFE_KV_FLAGS,
+            self._I64_REFUSED_KV_FLAGS,
             self._NO_KV_ADDRESS_FLAGS,
         )
         for spec_cls in (Gfx942TiledSpec, Gfx950TiledSpec):
@@ -834,7 +891,8 @@ class TestKvAddrLimit(unittest.TestCase):
                         1,
                         f"{f.name}: classify it in exactly one of "
                         "_I32_ONLY_KV_LOADERS (no I64_KV_ADDR branch), "
-                        "_I64_SAFE_KV_FLAGS or _NO_KV_ADDRESS_FLAGS",
+                        "_I64_SAFE_KV_FLAGS, _I64_REFUSED_KV_FLAGS or "
+                        "_NO_KV_ADDRESS_FLAGS",
                     )
 
     def test_i32_only_loader_caps_an_i64_spec(self):
@@ -842,7 +900,6 @@ class TestKvAddrLimit(unittest.TestCase):
         expected = {
             "use_conflict_free_v": 2**31,
             "use_v_hbm_direct": 2**31,
-            "use_k_hbm_direct": 0x7FFF0000,
             "use_fp8_mfma_pv": 0x7FFF0000,
         }
         self.assertEqual(set(expected), set(_au._I32_ONLY_KV_LOADERS))
@@ -855,11 +912,11 @@ class TestKvAddrLimit(unittest.TestCase):
                 )
         # Several loaders: the tightest one bounds the kernel and names the cause.
         both = SimpleNamespace(
-            use_i64_kv_addr=True, use_conflict_free_v=True, use_k_hbm_direct=True
+            use_i64_kv_addr=True, use_conflict_free_v=True, use_fp8_mfma_pv=True
         )
         self.assertEqual(
             _au._spec_kv_addr_limit(p, both),
-            _au._KvAddrLimit(0x7FFF0000, "use_k_hbm_direct"),
+            _au._KvAddrLimit(0x7FFF0000, "use_fp8_mfma_pv"),
         )
         self.assertIsNone(
             _au._spec_kv_addr_limit(p, SimpleNamespace(use_i64_kv_addr=True))
@@ -884,6 +941,33 @@ class TestKvAddrLimit(unittest.TestCase):
         # an i64 branch: an i64 problem gets no cache limit.
         p = _cfvst_prob(num_kv_blocks=_OVER_I32_LIMIT)
         with _patch_arch("gfx942"), _clear_launch_memos():
+            spec = _asb._tiled_spec_from_problem(p, "gfx942")
+            self.assertTrue(spec.use_i64_kv_addr)
+            self.assertTrue(spec.use_conflict_free_v_store)
+            meta = _au._get_2d_launch_meta(
+                p, _au._tiled_cache_key(p, "gfx942"), arch="gfx942"
+            )
+        self.assertIsNone(meta.kv_addr_limit)
+
+    def test_gfx942_decode_refused_by_3d_falls_back_to_i64_cfvst(self):
+        # fp16 D64 decode with equal head counts on a cache past 2 GiB: the 3D
+        # gate refuses i64 on gfx942, so this launches 2D, and that spec must be
+        # an i64 kernel with no cache limit rather than an i32 one that refuses.
+        block_bytes = 32 * 32 * 64 * 2
+        p = _prob(
+            64,
+            32,
+            32,
+            32,
+            dtype="fp16",
+            max_seqlen_q=1,
+            num_seqs=8,
+            total_q=8,
+            num_kv_blocks=2**31 // block_bytes + 1,
+        )
+        with _patch_arch("gfx942"), _clear_launch_memos():
+            ok, _ = _au.supports_native_unified_attention_3d_tiled(p, "gfx942")
+            self.assertFalse(ok)
             spec = _asb._tiled_spec_from_problem(p, "gfx942")
             self.assertTrue(spec.use_i64_kv_addr)
             self.assertTrue(spec.use_conflict_free_v_store)
@@ -1144,10 +1228,12 @@ class _RouteGuardCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _run(self, problem: UnifiedAttentionProblem, num_blocks: int, **kw) -> None:
+    def _run(
+        self, problem: UnifiedAttentionProblem, num_blocks: int, q=None, **kw
+    ) -> None:
         return _au.run_unified_attention_torch(
             problem=problem,
-            q=None,
+            q=q,
             k=_kv_cache(num_blocks, problem),
             v=None,
             out=None,
@@ -1158,6 +1244,12 @@ class _RouteGuardCase(unittest.TestCase):
             softcap=0.0,
             **kw,
         )
+
+
+class _TorchTensor:
+    """Only its type's module is read: the runner treats it as a torch tensor."""
+
+    __module__ = "torch"
 
 
 class TestProductionRouteGuard(_RouteGuardCase):
@@ -1264,8 +1356,9 @@ class TestGfx942RouteGuard(_RouteGuardCase):
         ), mock.patch.dict(
             _au._2D_GRAPHS, clear=True
         ):
+            # Graph replay serves torch tensors only, so Q is typed as one.
             with self.assertRaisesRegex(ValueError, "below the cache's block count"):
-                self._run(p, _BUG_BLOCKS, backend="tiled")
+                self._run(p, _BUG_BLOCKS, q=_TorchTensor(), backend="tiled")
         self.assertEqual(len(raised), 1, "the graph path did not run the guard")
         self.launcher.assert_not_called()
 

@@ -48,6 +48,18 @@
         }                                                                                         \
     } while(0)
 
+#define THROW_ON_HIP_FAILURE(call)                                                   \
+    do                                                                               \
+    {                                                                                \
+        const hipError_t hipStatus = (call);                                         \
+        if(hipStatus != hipSuccess)                                                  \
+        {                                                                            \
+            throw hipdnn_plugin_sdk::HipdnnPluginException(                          \
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,                                 \
+                "HIP error occurred: " + std::string(hipGetErrorString(hipStatus))); \
+        }                                                                            \
+    } while(0)
+
 namespace miopen_plugin::miopen_utils
 {
 
@@ -96,9 +108,10 @@ public:
         }
 
         // Search (3) for benchmarking, None (1) otherwise. None defers to MIOPEN_FIND_ENFORCE.
-        auto policy = benchmarkingEnabled && !miopen_plugin::miopen_utils::envFindEnforceIsSet()
-                          ? miopenTuningPolicySearch
-                          : miopenTuningPolicyNone;
+        const auto policy
+            = benchmarkingEnabled && !miopen_plugin::miopen_utils::envFindEnforceIsSet()
+                  ? miopenTuningPolicySearch
+                  : miopenTuningPolicyNone;
         status = miopenSetTuningPolicy(_handle, policy);
         if(status != miopenStatusSuccess)
         {
@@ -116,7 +129,7 @@ public:
     /// @brief Destructor restores tuning policy to original value.
     ~ScopedTuningPolicy()
     {
-        auto status = miopenSetTuningPolicy(_handle, _originalPolicy);
+        const auto status = miopenSetTuningPolicy(_handle, _originalPolicy);
         if(status != miopenStatusSuccess)
         {
             HIPDNN_PLUGIN_LOG_ERROR(

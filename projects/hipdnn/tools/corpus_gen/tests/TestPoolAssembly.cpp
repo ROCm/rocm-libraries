@@ -396,6 +396,32 @@ TEST(TestPoolAssembly, WithinAWeightedGroupTheStrataKeepTheirMembersMix)
               (std::map<std::string, int64_t>{{"a|r0", 8}, {"a|r1", 8}, {"a|rare", 4}}));
 }
 
+namespace
+{
+
+/// One sweep entry per categorical combination of @p metadata the declared constraints admit.
+std::vector<PoolEntry> admittedPool(const OperationMetadata& metadata)
+{
+    size_t total = 0;
+    std::vector<PoolEntry> pool;
+    for(const auto& combination : detail::categoricalCombinations(metadata.parameters, 0, 0, total))
+    {
+        if(detail::excludedByCategoricals(metadata, combination))
+        {
+            continue;
+        }
+        auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
+        for(const auto& [name, value] : combination)
+        {
+            entry.point[name] = value;
+        }
+        pool.push_back(entry);
+    }
+    return pool;
+}
+
+} // namespace
+
 TEST(TestPoolAssembly, TheGroupsOfAGeneratedPoolWeighTheirCombinationsAtTheDeclaredShares)
 {
     // `layout` is weighted 3:1 and `form` is not; form z is declared only with layout a, so a
@@ -417,21 +443,7 @@ TEST(TestPoolAssembly, TheGroupsOfAGeneratedPoolWeighTheirCombinationsAtTheDecla
     })"));
     ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
 
-    std::vector<PoolEntry> pool;
-    for(const auto* layout : {"a", "b"})
-    {
-        for(const auto* form : {"x", "y", "z"})
-        {
-            if(std::string(layout) == "b" && std::string(form) == "z")
-            {
-                continue;
-            }
-            auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-            entry.point["layout"] = std::string(layout);
-            entry.point["form"] = std::string(form);
-            pool.push_back(entry);
-        }
-    }
+    auto pool = admittedPool(*load.metadata);
     const auto weighing = weighGroups(pool, *load.metadata);
     EXPECT_TRUE(weighing.weighed);
     EXPECT_TRUE(weighing.uneven.empty());
@@ -482,26 +494,7 @@ std::vector<PoolEntry> tiedPool(bool weighted, std::optional<OperationMetadata>&
     EXPECT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
     metadata = load.metadata;
 
-    std::vector<PoolEntry> pool;
-    for(const auto* layoutValue : {"a", "b"})
-    {
-        for(const auto* fusion : {"none", "add"})
-        {
-            for(const auto* mode : {"relu", "gelu"})
-            {
-                if(std::string(fusion) == "none" && std::string(mode) == "gelu")
-                {
-                    continue;
-                }
-                auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-                entry.point["layout"] = std::string(layoutValue);
-                entry.point["fusion"] = std::string(fusion);
-                entry.point["mode"] = std::string(mode);
-                pool.push_back(entry);
-            }
-        }
-    }
-    return pool;
+    return admittedPool(*metadata);
 }
 
 } // namespace
@@ -539,6 +532,93 @@ TEST(TestPoolAssembly, AParameterWhoseEqualSharesWouldStarveACombinationIsLeftUn
     {
         EXPECT_NEAR(share / total, 0.5, 1e-6) << kept << "=" << value;
     }
+}
+
+TEST(TestPoolAssembly, AFacetOnlyOneFormReadsIsLeftUnevenAndTheFormsStayEven)
+{
+    // `subtype` is read by the sink form alone: every other form holds it at `wide`, so equal
+    // subtype shares are unreachable. Releasing the form would let the raking settle too, and
+    // the form is the furthest from equal shares, but the forms are the strata the cut keeps
+    // even; subtype, whose other values the sink form alone holds, is the one released.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":       { "type": "int64" },
+        "layout":  { "type": "enum", "values": ["a", "b"], "weights": {"a": 3, "b": 1} },
+        "form":    { "type": "enum", "values": ["plain", "bias", "dropout", "sink"] },
+        "subtype": { "type": "enum", "values": ["wide", "narrow", "packed"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "createValidMatmulGraph", "source": "x.hpp",
+                         "arguments": [] },
+      "constraints": [ { "or": [ { "==": ["$q.subtype", "wide"] },
+                                 { "==": ["$q.form", "sink"] } ] } ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+
+    auto pool = admittedPool(*load.metadata);
+
+    const auto weighing = weighGroups(pool, *load.metadata);
+    EXPECT_EQ(weighing.uneven, (std::vector<std::string>{"subtype"}));
+
+    double total = 0.0;
+    std::map<std::string, double> forms;
+    for(const auto& entry : pool)
+    {
+        total += entry.weight;
+        forms[std::get<std::string>(entry.point.at("form"))] += entry.weight;
+    }
+    for(const auto& [form, share] : forms)
+    {
+        EXPECT_NEAR(share / total, 0.25, 1e-6) << form;
+    }
+}
+
+TEST(TestPoolAssembly, TheMostConfinedParameterIsKeptEvenWhenReleasingItWouldNotSettle)
+{
+    // fusion and mode are tied as in tiedPool, so their equal shares are unreachable together.
+    // `extra` takes y under layout a only, so it is the most confined, but its equal shares are
+    // reachable: releasing it leaves the tie unsettled, while releasing fusion or mode settles
+    // it. One of those is released and extra keeps its equal shares.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":      { "type": "int64" },
+        "layout": { "type": "enum", "values": ["a", "b", "c"],
+                    "weights": {"a": 3, "b": 1, "c": 1} },
+        "fusion": { "type": "enum", "values": ["none", "add"] },
+        "mode":   { "type": "enum", "values": ["relu", "gelu"] },
+        "extra":  { "type": "enum", "values": ["x", "y"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "createValidMatmulGraph", "source": "x.hpp",
+                         "arguments": [] },
+      "constraints": [
+        { "or": [ { "==": ["$q.fusion", "add"] }, { "==": ["$q.mode", "relu"] } ] },
+        { "or": [ { "==": ["$q.extra", "x"] }, { "==": ["$q.layout", "a"] } ] }
+      ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+
+    auto pool = admittedPool(*load.metadata);
+
+    const auto weighing = weighGroups(pool, *load.metadata);
+    ASSERT_EQ(weighing.uneven.size(), 1U);
+    EXPECT_TRUE(weighing.uneven.front() == "fusion" || weighing.uneven.front() == "mode")
+        << weighing.uneven.front();
+
+    double total = 0.0;
+    double extraY = 0.0;
+    for(const auto& entry : pool)
+    {
+        total += entry.weight;
+        extraY += std::get<std::string>(entry.point.at("extra")) == "y" ? entry.weight : 0.0;
+    }
+    EXPECT_NEAR(extraY / total, 0.5, 1e-6);
 }
 
 TEST(TestPoolAssembly, ADeclarationWithNoWeightsLeavesItsPoolCutByWhatItHolds)

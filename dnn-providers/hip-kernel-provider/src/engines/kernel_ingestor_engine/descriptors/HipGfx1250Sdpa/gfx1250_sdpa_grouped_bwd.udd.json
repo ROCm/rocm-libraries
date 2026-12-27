@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "c7a574cf-a1cc-5fd3-9a06-be5a78a0c858",
+  "name": "gfx1250 sdpa grouped bwd dispatch",
+  "dispatch_symbol": "hipkernel.gfx1250_sdpa_grouped_bwd.dispatch"
+}
