@@ -1,0 +1,94 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# F1 coverage (logical-IR migration): a gfx1250 bf16 TN GEMM pinned to the classic
+# ScheduleIterAlg=3 scheduler, so KernelWriter._makeSubIterSchedule takes its
+# `elif scheduleIterAlg == 3` branch -- the ONLY place hasDependency() runs.
+# ScheduleIterAlg=4 (the StinkyTofu backend) is remapped to _ScheduleIterAlg=0
+# (Solution.py ~1893) and never reaches that branch, so the sibling bf16_gfx1250.yaml
+# (SIA=4) does not exercise this path.
+#
+# Trigger recipe:
+#   - ScheduleIterAlg=3           -> _makeSubIterSchedule takes the SIA==3 branch
+#   - PrefetchLocalRead=0         -> numItersPLR == 0 (OptimizeNumItersPLR0 PLR0 path)
+#   - DepthU=64 != MatrixInstK=32 -> _canEnableSubIter() false, so ForceUnrollSubIter
+#                                    stays off and does NOT force numItersPLR back to 1
+#   - no TDMInst                  -> TDM grouping needs _StinkyTofuOptLevel=3 (SIA=4)
+#   - MIWaveTile 4x4              -> numMfmaPerIter > 1
+# Under TENSILELITE_LOGICALIR_TRIAL=1 the MFMA becomes a matrix LogicalLeaf, so
+# hasDependency() is exercised on a leaf via the schedSrcRegs seam (the F1 fix).
+# Kept single-solution; this is a correctness/coverage test, not a perf config.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # SIA=3 F1 coverage, gfx1250 only
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: True
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: False
+  DataInitTypeA: 3
+  DataInitTypeB: 2
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  PrintLevel: 1
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: True
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  -
+    - # ProblemType - TN
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - # BenchmarkProblemSizeGroup - Standard
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [64]
+        - TransposeLDS: [-1]
+        - LDSTrInst: [False]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsPadMetadata: [0]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [3]
+        - PrefetchLocalRead: [0]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - WavefrontSize: [32]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - SourceSwap: [True]
+        - UseLoopModel: [False]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]

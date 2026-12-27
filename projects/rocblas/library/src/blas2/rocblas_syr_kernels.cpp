@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -21,6 +21,7 @@
  * ************************************************************************ */
 
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_syr.hpp"
 
 template <bool UPPER, rocblas_int DIM_X, typename T, typename U, typename V, typename W>
@@ -57,19 +58,9 @@ rocblas_syr_kernel_inc1(rocblas_int    n,
             continue;
         }
 
-        size_t ri = !UPPER ? area - 1 - i : i;
-
-        // linearized triangle with diagonal to col, row
-        int         k  = (int)((sqrt(8 * ri + 1) - 1) / 2);
-        rocblas_int ty = k;
-        rocblas_int tx = ri - k * (k + 1) / 2;
-
-        if(!UPPER)
-        {
-            int maxIdx = n - 1;
-            tx         = maxIdx - tx;
-            ty         = maxIdx - ty;
-        }
+        // linearized triangle with diagonal to row, col
+        rocblas_int tx, ty;
+        rocblas_packed_triangle_coords(UPPER, n, int64_t(i), tx, ty);
 
         A[tx + lda * ty] += alpha * x[tx] * x[ty];
 
@@ -114,19 +105,9 @@ rocblas_syr_kernel(rocblas_int    n,
             continue;
         }
 
-        size_t ri = !UPPER ? area - 1 - i : i;
-
-        // linearized triangle with diagonal to col, row
-        int         k  = (int)((sqrt(8 * ri + 1) - 1) / 2);
-        rocblas_int ty = k;
-        rocblas_int tx = ri - k * (k + 1) / 2;
-
-        if(!UPPER)
-        {
-            int maxIdx = n - 1;
-            tx         = maxIdx - tx;
-            ty         = maxIdx - ty;
-        }
+        // linearized triangle with diagonal to row, col
+        rocblas_int tx, ty;
+        rocblas_packed_triangle_coords(UPPER, n, int64_t(i), tx, ty);
 
         A[tx + lda * ty] += alpha * x[tx * incx] * x[ty * incx];
     }

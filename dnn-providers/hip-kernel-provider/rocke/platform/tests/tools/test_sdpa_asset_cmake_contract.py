@@ -12,6 +12,7 @@ from types import ModuleType
 
 import pytest
 from rocke.assets import library_root, platform_root
+from rocke.tests.cmake_embedding import configure_embedded_rocke
 
 pytestmark = pytest.mark.integration
 
@@ -34,6 +35,16 @@ def rocke(platform: Path) -> Path:
     return root
 
 
+# Every configure in this file installs the test content without GPU references.
+_TEST_INSTALL_OPTIONS = (
+    "-DBUILD_TESTING=OFF",
+    "-DROCKE_BUILD_PYENV=OFF",
+    "-DROCKE_INSTALL_TESTS=ON",
+    "-DROCKE_INSTALL_PYTHON_TESTS=ON",
+    "-DROCKE_INSTALL_TEST_GPU_REFERENCES=OFF",
+)
+
+
 def _configure(
     source: Path, build: Path, *options: str
 ) -> subprocess.CompletedProcess[str]:
@@ -44,11 +55,7 @@ def _configure(
             str(source),
             "-B",
             str(build),
-            "-DBUILD_TESTING=OFF",
-            "-DROCKE_BUILD_PYENV=OFF",
-            "-DROCKE_INSTALL_TESTS=ON",
-            "-DROCKE_INSTALL_PYTHON_TESTS=ON",
-            "-DROCKE_INSTALL_TEST_GPU_REFERENCES=OFF",
+            *_TEST_INSTALL_OPTIONS,
             *options,
         ],
         capture_output=True,
@@ -60,17 +67,10 @@ def _configure(
 def _configure_embedded(
     rocke: Path, build: Path, repository: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    embedding = build.parent / "embedding source"
-    embedding.mkdir(parents=True, exist_ok=True)
-    (embedding / "CMakeLists.txt").write_text(
-        "cmake_minimum_required(VERSION 3.25.2)\n"
-        "project(rocke_embedding_contract LANGUAGES C CXX)\n"
-        f'add_subdirectory("{rocke.as_posix()}" rocke)\n'
-    )
     options = ["-DROCKE_INSTALL_PROVIDER_CTEST_SUBDIR=hip_kernel_provider"]
     if repository is not None:
         options.append(f"-DROCM_LIBRARIES_ROOT={repository}")
-    return _configure(embedding, build, *options)
+    return configure_embedded_rocke(rocke, build, *_TEST_INSTALL_OPTIONS, *options)
 
 
 def _hipdnn_assets_module() -> ModuleType:
@@ -166,6 +166,7 @@ def test_embedded_build_stages_available_assets(rocke: Path, tmp_path: Path) -> 
     assert "tests/library/tests/hkp_packs" in install_text
     ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
     assert "--rocke-require-hipdnn-assets" in ctest_text
+    assert "--rocke-require-hkp-pack-headers" in ctest_text
 
 
 def test_source_relative_fallback_stages_available_headers(
@@ -182,6 +183,8 @@ def test_source_relative_fallback_stages_available_headers(
         "Gfx950AttentionUnified3DGeometry.hpp",
     ):
         assert name in install_text
+    ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
+    assert "--rocke-require-hkp-pack-headers" in ctest_text
 
 
 def test_embedded_build_without_assets_remains_optional(
@@ -194,5 +197,10 @@ def test_embedded_build_without_assets_remains_optional(
     result = _configure_embedded(rocke, build, repository)
 
     assert result.returncode == 0, result.stdout + result.stderr
+    install_text = _generated_text(build, "cmake_install.cmake")
+    assert "tests/library/tests/hkp_packs" not in install_text
     ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
     assert "--rocke-require-hipdnn-assets" not in ctest_text
+    # Without the pack headers, the flag would fail every installed run of
+    # rocke_library_attention_cpu_pytest on the missing copy.
+    assert "--rocke-require-hkp-pack-headers" not in ctest_text

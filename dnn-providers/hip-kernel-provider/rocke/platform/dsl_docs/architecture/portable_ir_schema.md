@@ -129,6 +129,9 @@ paths while staying byte-identical after lowering.
 
 A recipe has a `spec` (the inputs it specializes on), a `kernel_name_fmt`
 interpolated with those inputs, kernel `attrs`, and a `program` of instructions.
+Kernel attrs are typed as in portable IR (`i`, `f`, `b`, `s`, `l`); the VM
+refuses one whose value does not match its tag rather than drop it. Bool, float
+and string kernel attrs need recipe ABI level 5.
 
 ```json
 {
@@ -158,7 +161,7 @@ induction variables and spec-derived integers), and IR-value registers holding
 | `static_if` | `pred: <intexpr>`, `then`, `else?` | compile-time branch |
 | `scf_for` | `iv`, `lo`, `hi`, `step`, `iter`, `results`, `body` | runtime loop |
 | `scf_if` | `cond`, `then` | runtime branch |
-| `scf_if_else` | `cond`, `then`, `else` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3 |
+| `scf_if_else` | `cond`, `then`, `else`, `results?` | runtime if/else converging at one join block (`scf.if_else`); recipe ABI level 3. With `results` (`[{bind, type}]`) each arm ends in an `scf.yield` and the results are the values of the arm that ran; level 5 |
 | `ret` | — | `rocke_b_ret` |
 
 `static_for` and `static_if` are the compile-time layer: they run in the VM and

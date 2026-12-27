@@ -404,21 +404,17 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
 //
 // deserializeGraph() must reject a serialized Graph whose
 // min_required_engine_api_version exceeds what this build understands
-// (the ceiling is K_MAX_SUPPORTED_API_VERSION == "1.6.0", the highest
+// (the ceiling is K_MAX_SUPPORTED_API_VERSION == "1.7.0", the highest
 // version constant any graph feature can currently gate on), and must accept
-// the baseline "1.0.0" and the ceiling "1.6.0". An unstamped field (a graph a
+// the baseline "1.0.0" and the ceiling "1.7.0". An unstamped field (a graph a
 // writer never populated, e.g. a hand-built fixture) is treated as "1.0.0".
 // Exercised through the public C API hipdnnBackendCreateAndDeserializeGraph_ext,
 // which surfaces the guard's HipdnnException as HIPDNN_STATUS_NOT_SUPPORTED.
 //
-// Complementary contract: a graph built via the backend API stamps
-// min_required_engine_api_version to the highest feature floor it triggers --
-// "1.2.0" for a runtime pass-by-value tensor, "1.3.0" for a non-default tensor
-// alignment, "1.4.0" for a non-default ragged offset multiplier, "1.6.0" for SDPA
-// cumulative sequence lengths, else "1.0.0" --
-// see hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(), the single
-// shared graph -> required-version mapping used by both this guard and
-// EnginePluginResourceManager's plugin applicability filter.
+// The backend stamps the highest feature floor the graph triggers. Forward
+// SDPA cumulative sequence lengths require "1.6.0"; backward dSink, RNG dump,
+// or a request for determinism requires "1.7.0". Plugin applicability also
+// computes the required floor from the graph's features.
 // ============================================================================
 
 namespace
@@ -463,8 +459,8 @@ flatbuffers::DetachedBuffer serializeReductionGraphWithUnstampedVersion()
 // serialized through the backend C API. `runtimePassByValue` toggles the
 // runtime flag on the reduction input tensor; `tensorAlignment` sets the input
 // tensor's byte alignment (16 is the schema default and leaves it unstamped);
-// `raggedOffsetMultiplier` sets the input tensor's ragged offset multiplier (1 is
-// the schema default and leaves it unstamped).
+// `raggedOffsetMultiplier` sets the input tensor's ragged offset multiplier and
+// attaches an offset tensor when the multiplier is not the default (1).
 hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassByValue,
                                                                int64_t tensorAlignment = 16,
                                                                int64_t raggedOffsetMultiplier = 1)
@@ -505,6 +501,23 @@ hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassB
     EXPECT_EQ(hipdnnBackendSetAttribute(
                   xDesc, HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT, HIPDNN_TYPE_INT64, 1, &tensorAlignment),
               HIPDNN_STATUS_SUCCESS);
+    if(raggedOffsetMultiplier != 1)
+    {
+        auto offsetDesc = createAndFinalizeTensorDesc(
+            3, "offsets", {inDims.front() + 1, 1}, {1, 1}, false, HIPDNN_DATA_INT64);
+        owned.push_back(offsetDesc);
+        if(::testing::Test::HasFatalFailure())
+        {
+            cleanup();
+            return hipdnn_data_sdk::utilities::Version{0, 0, 0};
+        }
+        EXPECT_EQ(hipdnnBackendSetAttribute(xDesc,
+                                            HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC,
+                                            HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                            1,
+                                            static_cast<const void*>(&offsetDesc)),
+                  HIPDNN_STATUS_SUCCESS);
+    }
     EXPECT_EQ(hipdnnBackendSetAttribute(xDesc,
                                         HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER,
                                         HIPDNN_TYPE_INT64,
@@ -582,11 +595,10 @@ hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassB
 } // namespace
 
 // A serialized graph demanding a newer engine plugin API version than this
-// build's ceiling (K_MAX_SUPPORTED_API_VERSION == "1.6.0") must be rejected, not
-// silently accepted. "1.7.0" is used as a version strictly above that ceiling.
+// build's "1.7.0" ceiling must be rejected, not silently accepted.
 TEST_F(IntegrationGraphDescriptorApi, DeserializeRejectsFutureApiVersion)
 {
-    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 7, 0);
+    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 8, 0);
 
     hipdnnBackendDescriptor_t descriptor = nullptr;
     EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
@@ -595,10 +607,10 @@ TEST_F(IntegrationGraphDescriptorApi, DeserializeRejectsFutureApiVersion)
     EXPECT_EQ(descriptor, nullptr);
 }
 
-// "1.6.0" sits at this build's ceiling (K_MAX_SUPPORTED_API_VERSION) and must deserialize.
+// "1.7.0" sits at this build's ceiling (K_MAX_SUPPORTED_API_VERSION) and must deserialize.
 TEST_F(IntegrationGraphDescriptorApi, DeserializeAcceptsCeilingApiVersion)
 {
-    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 6, 0);
+    const flatbuffers::DetachedBuffer serialized = serializeReductionGraphWithVersion(1, 7, 0);
 
     hipdnnBackendDescriptor_t descriptor = nullptr;
     EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(

@@ -18,7 +18,9 @@ def runCI =
     // Define test architectures, optional rocm version argument is available
     def nodes = new dockerNodes(nodeDetails, jobName, prj)
 
-    boolean formatCheck = true
+    // rocSOLVER formatting is checked by the pre-commit clang-format hook
+    // (v18.1.4); math-ci's older clang-format disagrees with its output.
+    boolean formatCheck = false
     boolean staticAnalysis = true
 
     buildProject(prj, formatCheck, nodes.dockerArray, null, null, null, staticAnalysis)

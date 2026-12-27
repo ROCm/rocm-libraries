@@ -70,7 +70,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // long for a catalog of tens of thousands of kernels.
 // clang-format off
 
-// "gfx1100"
+// "gfx1010"
 constexpr std::array<const char*, 1> ARCH0_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -95,7 +95,7 @@ constexpr std::array<const char*, 18> ARCH0_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1101"
+// "gfx1011"
 constexpr std::array<const char*, 1> ARCH1_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -120,7 +120,7 @@ constexpr std::array<const char*, 18> ARCH1_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1102"
+// "gfx1012"
 constexpr std::array<const char*, 1> ARCH2_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -145,7 +145,7 @@ constexpr std::array<const char*, 18> ARCH2_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1103"
+// "gfx1013"
 constexpr std::array<const char*, 1> ARCH3_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -170,7 +170,7 @@ constexpr std::array<const char*, 18> ARCH3_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1150"
+// "gfx1030"
 constexpr std::array<const char*, 1> ARCH4_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -195,7 +195,7 @@ constexpr std::array<const char*, 18> ARCH4_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1151"
+// "gfx1031"
 constexpr std::array<const char*, 1> ARCH5_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -220,7 +220,7 @@ constexpr std::array<const char*, 18> ARCH5_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1152"
+// "gfx1032"
 constexpr std::array<const char*, 1> ARCH6_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -245,7 +245,7 @@ constexpr std::array<const char*, 18> ARCH6_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1153"
+// "gfx1033"
 constexpr std::array<const char*, 1> ARCH7_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -270,7 +270,7 @@ constexpr std::array<const char*, 18> ARCH7_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1200"
+// "gfx1034"
 constexpr std::array<const char*, 1> ARCH8_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
@@ -295,11 +295,386 @@ constexpr std::array<const char*, 18> ARCH8_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
 };
 
-// "gfx1201"
+// "gfx1035"
 constexpr std::array<const char*, 1> ARCH9_PACK_NAMES = {
     "hipkernel:hip_conv_dgrad_dw_rdna",
 };
 constexpr std::array<const char*, 18> ARCH9_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1036"
+constexpr std::array<const char*, 1> ARCH10_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH10_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1100"
+constexpr std::array<const char*, 1> ARCH11_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH11_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1101"
+constexpr std::array<const char*, 1> ARCH12_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH12_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1102"
+constexpr std::array<const char*, 1> ARCH13_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH13_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1103"
+constexpr std::array<const char*, 1> ARCH14_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH14_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1150"
+constexpr std::array<const char*, 1> ARCH15_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH15_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1151"
+constexpr std::array<const char*, 1> ARCH16_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH16_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1152"
+constexpr std::array<const char*, 1> ARCH17_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH17_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1153"
+constexpr std::array<const char*, 1> ARCH18_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH18_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1154"
+constexpr std::array<const char*, 1> ARCH19_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH19_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1170"
+constexpr std::array<const char*, 1> ARCH20_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH20_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1171"
+constexpr std::array<const char*, 1> ARCH21_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH21_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1172"
+constexpr std::array<const char*, 1> ARCH22_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH22_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1200"
+constexpr std::array<const char*, 1> ARCH23_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH23_KERNEL_NAMES = {
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.bf16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.bf16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.bf16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f16_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f16_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f16_nxc_generic",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k12_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k29_s2",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k43_s3",
+    "hip_conv_dgrad_dw_rdna.f32_ncl_k7_s1",
+    "hip_conv_dgrad_dw_rdna.f32_ncx_generic",
+    "hip_conv_dgrad_dw_rdna.f32_nxc_generic",
+};
+
+// "gfx1201"
+constexpr std::array<const char*, 1> ARCH24_PACK_NAMES = {
+    "hipkernel:hip_conv_dgrad_dw_rdna",
+};
+constexpr std::array<const char*, 18> ARCH24_KERNEL_NAMES = {
     "hip_conv_dgrad_dw_rdna.bf16_ncl_k12_s2",
     "hip_conv_dgrad_dw_rdna.bf16_ncl_k29_s2",
     "hip_conv_dgrad_dw_rdna.bf16_ncl_k43_s3",
@@ -331,16 +706,31 @@ std::set<std::string> nameSet(const std::array<const char*, N>& names)
 const std::map<std::string, ExpectedInventory>& expectedByArch()
 {
     static const std::map<std::string, ExpectedInventory> s_expected = {
-        {"gfx1100", ExpectedInventory{nameSet(ARCH0_PACK_NAMES), nameSet(ARCH0_KERNEL_NAMES)}},
-        {"gfx1101", ExpectedInventory{nameSet(ARCH1_PACK_NAMES), nameSet(ARCH1_KERNEL_NAMES)}},
-        {"gfx1102", ExpectedInventory{nameSet(ARCH2_PACK_NAMES), nameSet(ARCH2_KERNEL_NAMES)}},
-        {"gfx1103", ExpectedInventory{nameSet(ARCH3_PACK_NAMES), nameSet(ARCH3_KERNEL_NAMES)}},
-        {"gfx1150", ExpectedInventory{nameSet(ARCH4_PACK_NAMES), nameSet(ARCH4_KERNEL_NAMES)}},
-        {"gfx1151", ExpectedInventory{nameSet(ARCH5_PACK_NAMES), nameSet(ARCH5_KERNEL_NAMES)}},
-        {"gfx1152", ExpectedInventory{nameSet(ARCH6_PACK_NAMES), nameSet(ARCH6_KERNEL_NAMES)}},
-        {"gfx1153", ExpectedInventory{nameSet(ARCH7_PACK_NAMES), nameSet(ARCH7_KERNEL_NAMES)}},
-        {"gfx1200", ExpectedInventory{nameSet(ARCH8_PACK_NAMES), nameSet(ARCH8_KERNEL_NAMES)}},
-        {"gfx1201", ExpectedInventory{nameSet(ARCH9_PACK_NAMES), nameSet(ARCH9_KERNEL_NAMES)}},
+        {"gfx1010", ExpectedInventory{nameSet(ARCH0_PACK_NAMES), nameSet(ARCH0_KERNEL_NAMES)}},
+        {"gfx1011", ExpectedInventory{nameSet(ARCH1_PACK_NAMES), nameSet(ARCH1_KERNEL_NAMES)}},
+        {"gfx1012", ExpectedInventory{nameSet(ARCH2_PACK_NAMES), nameSet(ARCH2_KERNEL_NAMES)}},
+        {"gfx1013", ExpectedInventory{nameSet(ARCH3_PACK_NAMES), nameSet(ARCH3_KERNEL_NAMES)}},
+        {"gfx1030", ExpectedInventory{nameSet(ARCH4_PACK_NAMES), nameSet(ARCH4_KERNEL_NAMES)}},
+        {"gfx1031", ExpectedInventory{nameSet(ARCH5_PACK_NAMES), nameSet(ARCH5_KERNEL_NAMES)}},
+        {"gfx1032", ExpectedInventory{nameSet(ARCH6_PACK_NAMES), nameSet(ARCH6_KERNEL_NAMES)}},
+        {"gfx1033", ExpectedInventory{nameSet(ARCH7_PACK_NAMES), nameSet(ARCH7_KERNEL_NAMES)}},
+        {"gfx1034", ExpectedInventory{nameSet(ARCH8_PACK_NAMES), nameSet(ARCH8_KERNEL_NAMES)}},
+        {"gfx1035", ExpectedInventory{nameSet(ARCH9_PACK_NAMES), nameSet(ARCH9_KERNEL_NAMES)}},
+        {"gfx1036", ExpectedInventory{nameSet(ARCH10_PACK_NAMES), nameSet(ARCH10_KERNEL_NAMES)}},
+        {"gfx1100", ExpectedInventory{nameSet(ARCH11_PACK_NAMES), nameSet(ARCH11_KERNEL_NAMES)}},
+        {"gfx1101", ExpectedInventory{nameSet(ARCH12_PACK_NAMES), nameSet(ARCH12_KERNEL_NAMES)}},
+        {"gfx1102", ExpectedInventory{nameSet(ARCH13_PACK_NAMES), nameSet(ARCH13_KERNEL_NAMES)}},
+        {"gfx1103", ExpectedInventory{nameSet(ARCH14_PACK_NAMES), nameSet(ARCH14_KERNEL_NAMES)}},
+        {"gfx1150", ExpectedInventory{nameSet(ARCH15_PACK_NAMES), nameSet(ARCH15_KERNEL_NAMES)}},
+        {"gfx1151", ExpectedInventory{nameSet(ARCH16_PACK_NAMES), nameSet(ARCH16_KERNEL_NAMES)}},
+        {"gfx1152", ExpectedInventory{nameSet(ARCH17_PACK_NAMES), nameSet(ARCH17_KERNEL_NAMES)}},
+        {"gfx1153", ExpectedInventory{nameSet(ARCH18_PACK_NAMES), nameSet(ARCH18_KERNEL_NAMES)}},
+        {"gfx1154", ExpectedInventory{nameSet(ARCH19_PACK_NAMES), nameSet(ARCH19_KERNEL_NAMES)}},
+        {"gfx1170", ExpectedInventory{nameSet(ARCH20_PACK_NAMES), nameSet(ARCH20_KERNEL_NAMES)}},
+        {"gfx1171", ExpectedInventory{nameSet(ARCH21_PACK_NAMES), nameSet(ARCH21_KERNEL_NAMES)}},
+        {"gfx1172", ExpectedInventory{nameSet(ARCH22_PACK_NAMES), nameSet(ARCH22_KERNEL_NAMES)}},
+        {"gfx1200", ExpectedInventory{nameSet(ARCH23_PACK_NAMES), nameSet(ARCH23_KERNEL_NAMES)}},
+        {"gfx1201", ExpectedInventory{nameSet(ARCH24_PACK_NAMES), nameSet(ARCH24_KERNEL_NAMES)}},
     };
     return s_expected;
 }

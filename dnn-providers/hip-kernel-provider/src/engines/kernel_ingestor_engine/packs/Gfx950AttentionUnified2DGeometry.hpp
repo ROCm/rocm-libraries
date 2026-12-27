@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 
@@ -160,15 +159,6 @@ inline std::optional<Gfx950Unified2DWorkspaceLayout>
     gfx950Unified2DWorkspaceLayout(int64_t batch, int64_t seqLenKv, int64_t blockSize)
 {
     return unifiedAttentionWorkspaceLayout(batch, seqLenKv, blockSize);
-}
-
-/// `unifiedAttentionWorkspaceImage`, named for this pack.
-inline std::optional<std::vector<unsigned char>> gfx950Unified2DWorkspaceImage(int64_t batch,
-                                                                               int64_t seqLenQ,
-                                                                               int64_t seqLenKv,
-                                                                               int64_t blockSize)
-{
-    return unifiedAttentionWorkspaceImage(batch, seqLenQ, seqLenKv, blockSize);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

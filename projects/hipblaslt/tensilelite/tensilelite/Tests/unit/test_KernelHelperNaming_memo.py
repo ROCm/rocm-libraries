@@ -72,6 +72,7 @@ _VARIANTS = {
     "gradient": ({"GlobalSplitU": 4}, {"Gradient": True}),
     "noBias": ({"GlobalSplitU": 4}, {"UseBias": 0, "BetaOnlyUseBias": False, "BiasDataTypeList": []}),
     "noActivation": ({"ActivationFused": False}, {"ActivationType": "none"}),
+    "gemmA2A": ({}, {"FusedA2A": "GemmA2A"}),
     "gateResidual": ({}, {"UseGateResidual": True,
                           "GateResidualDataTypeList": [DataType("s"), DataType("h")]}),
 }
