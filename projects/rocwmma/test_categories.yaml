@@ -29,6 +29,7 @@ test_categories:
     description: "rocWMMA quick tests - regression install tree (emulation + regression_tests)"
     test_patterns:
       - "regression_tests"
+      - "regression_gfx1251_wmma"
       - ".* regression$"
     exclude:
       # Flaky/problematic tests excluded
@@ -89,6 +90,7 @@ test_categories:
     test_patterns:
       - "regression_tests"
       - "float_test"
+      - "regression_gfx1251_wmma"
       - "vector_test smoke"
       - "vector_util_test smoke"
       - "vector_iterator_test smoke"

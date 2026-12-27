@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hipdnn_frontend::detail
@@ -692,6 +693,62 @@ inline Error validateSdpaDiagonalBand(const std::optional<int64_t>& leftBound,
                           ErrorCode::INVALID_VALUE,
                           nodeName + ": right_bound must be >= -1, got "
                               + std::to_string(rightBound.value_or(0)));
+    return {};
+}
+
+// The data type a tensor will have once fill_from_context runs: its own, or the graph's
+// io_data_type when unset.
+inline DataType effectiveTensorDataType(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                        DataType ioDataType)
+{
+    const auto dataType = tensor->get_data_type();
+    return dataType == DataType::NOT_SET ? ioDataType : dataType;
+}
+
+// Validates an SDPA attention-sink tensor (forward sink_token, backward sink_token and
+// dsink_token) when present: dims exactly [1, H_q, 1, 1], and a data type of FLOAT (cuDNN) or,
+// as a hipDNN extension, BFLOAT16 or HALF equal to Q's effective data type (Q's own type, or the
+// graph I/O type when Q's is unset) and set on the tensor itself. Any other type, including an
+// FP8 Q's own type, is rejected. A type the tensor does not set itself (unset, or supplied by
+// fill_from_context) counts only when it is FLOAT, so a FLOAT buffer left untyped is never read
+// in the graph's 16-bit I/O type.
+inline Error validateSdpaSinkTensor(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                    const std::string& nodeName,
+                                    const std::string& role,
+                                    int64_t numHeadsQ,
+                                    DataType qEffectiveDataType,
+                                    DataType ioDataType)
+{
+    if(!tensor)
+    {
+        return {};
+    }
+    const auto& dims = tensor->get_dim();
+    if(dims.size() != 4 || dims[0] != 1 || dims[1] != numHeadsQ || dims[2] != 1 || dims[3] != 1)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have dims [1, H_q, 1, 1] with H_q=";
+        message += std::to_string(numHeadsQ);
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
+    const auto effective = effectiveTensorDataType(tensor, ioDataType);
+    const bool typedOnTensor = tensor->get_data_type() != DataType::NOT_SET
+                               && !TensorAttributesAccess::isDataTypeFromContext(*tensor);
+    // A type set on the tensor is never NOT_SET, so an unset Q type never matches it.
+    const bool sixteenBitMatchesQ
+        = typedOnTensor && effective == qEffectiveDataType
+          && (effective == DataType::BFLOAT16 || effective == DataType::HALF);
+    if(effective != DataType::FLOAT && !sixteenBitMatchesQ)
+    {
+        std::string message = nodeName;
+        message += ": ";
+        message += role;
+        message += " must have FLOAT data type, or BFLOAT16/HALF equal to Q's data type set on the "
+                   "tensor";
+        return {ErrorCode::INVALID_VALUE, std::move(message)};
+    }
     return {};
 }
 

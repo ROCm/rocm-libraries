@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace TensileLite
@@ -279,12 +280,21 @@ namespace TensileLite
                 std::function<std::any(std::string const&)> parser() const override
                 {
                     return [](std::string const& s) {
-                        T                  t;
-                        std::istringstream ss(s);
-                        ss >> t;
-                        if(!ss && !ss.eof())
-                            throw std::runtime_error("Failed to parse option value: " + s);
-                        return std::any(t);
+                        if constexpr(std::is_same_v<T, std::string>)
+                        {
+                            // A string option is the whole value, spaces included.
+                            return std::any(s);
+                        }
+                        else
+                        {
+                            T                  t{};
+                            std::istringstream ss(s);
+                            ss >> t;
+                            // An empty value is tolerated; anything else must parse.
+                            if(ss.fail() && !s.empty())
+                                throw std::runtime_error("Failed to parse option value: " + s);
+                            return std::any(t);
+                        }
                     };
                 }
 
