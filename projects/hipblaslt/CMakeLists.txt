@@ -484,7 +484,10 @@ if(_hipblaslt_hostnumerics_enabled)
             )
         endif()
 
-        if(HIPBLASLT_ENABLE_COVERAGE OR TENSILELITE_ENABLE_COVERAGE)
+        # TensileLite's coverage report includes HostNumerics sources. hipBLASLt's
+        # report excludes shared/, so instrumenting HostNumerics would only slow
+        # its coverage tests: OpenMP threads contend for the same profile counters.
+        if(TENSILELITE_ENABLE_COVERAGE)
             target_compile_options(${_hostnumerics_target}
                 PRIVATE
                     -g
