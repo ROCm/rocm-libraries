@@ -61,5 +61,3 @@ def test_tensile_error_refuses_only_the_affected_call(stage, error, tmp_path, mo
     assert "unsupported synthetic derivation feature" in result["refusals"][0]["reason"]
     assert sorted(call["call_count"] for call in result["manifest"]["calls"]) == [3, 5]
     assert len(result["logic"]) == 2
-
-

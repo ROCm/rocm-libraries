@@ -70,7 +70,7 @@ def vendored_cms_samples():
     eligible = 0
     for path in files:
         with path.open() as stream:
-            doc = yaml.load(stream, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+            doc = yaml.load(stream, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # nosec B506
         defaults = doc.get("DefaultSolution") or {}
         for raw in doc["Solutions"]:
             merged = dict(defaults, **raw)

@@ -67,7 +67,7 @@ def write_rows(path, rows):
 
 
 def row(recipe="dp", **changes):
-    record = dict(yaml.load((CALL_DATA / "producer_default.yaml").read_text(), Loader=yaml.BaseLoader)[0])
+    record = dict(yaml.load((CALL_DATA / "producer_default.yaml").read_text(), Loader=yaml.BaseLoader)[0])  # nosec B506
     metadata = RECIPES[recipe]
     record.update(solution_index=str(metadata["baseline_index"]),
                   solution_Name=metadata["solution_name"], kernel_name=metadata["kernel_name"],

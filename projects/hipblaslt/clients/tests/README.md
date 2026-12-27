@@ -102,4 +102,3 @@ incompatible bias facts. This native library load constructs device-dependent
 predicates, so the case requires a visible AMD GPU and skips when none is available.
 Select it with `GPUBiasPresentContract.*`; CPU-only filters can exclude `*GPU*` while
 retaining the pure `BiasPresentDerivedFacts.*` cases.
-

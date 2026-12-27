@@ -29,7 +29,7 @@ def test_roccroller_missing_names_refuses_only_that_call(missing, tmp_path, monk
 
 # Break: upgrade an old-profile record to host mode while writing CSV/manifest.
 def test_record_without_extended_profile_generates_without_pointer_narrowing(tmp_path, monkeypatch):
-    record = dict(yaml.load((CALL_DATA / "mask128_without_extended_fields.yaml").read_text(), Loader=yaml.BaseLoader)[0])
+    record = dict(yaml.load((CALL_DATA / "mask128_without_extended_fields.yaml").read_text(), Loader=yaml.BaseLoader)[0])  # nosec B506
     # Re-bind the old observation to this fixture build's recipe explicitly.
     matched = row("f32")
     for field in ("solution_index", "solution_Name", "kernel_name"):

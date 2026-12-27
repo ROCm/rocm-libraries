@@ -35,7 +35,7 @@ VALID_EXCERPTS = list(EXPECTED["fixtures"]) + ["mask128_without_extended_fields.
 @pytest.fixture
 def row():
     # Literal scalar spellings from the real producer, not YAML-normalized facts.
-    return dict(yaml.load((DATA / "producer_default.yaml").read_text(), Loader=yaml.BaseLoader)[0],
+    return dict(yaml.load((DATA / "producer_default.yaml").read_text(), Loader=yaml.BaseLoader)[0],  # nosec B506
                 solution_index=7, solution_Name="stock_solution", kernel_name="stock_kernel",
                 device_scalar_alpha="false")
 

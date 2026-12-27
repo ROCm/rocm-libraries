@@ -252,7 +252,7 @@ class BaselineBuild:
     def _load_table(self) -> Dict[int, Any]:
         """MatchTable {index: [source logic file, SolutionIndex]}, every entry checked."""
         with open(self.matchtable_path) as f:
-            table = yaml.load(f, Loader=_LOADER) or {}
+            table = yaml.load(f, Loader=_LOADER) or {}  # nosec B506
         if not isinstance(table, dict):
             raise UsageError(f"{self.matchtable_path}: not a MatchTable mapping")
         for index, entry in table.items():
@@ -272,7 +272,7 @@ class BaselineBuild:
         """(parsed stock logic, sha256 of its bytes)."""
         if path not in self._stock:
             data = path.read_bytes()
-            self._stock[path] = (yaml.load(data, Loader=_LOADER), sha256_bytes(data))
+            self._stock[path] = (yaml.load(data, Loader=_LOADER), sha256_bytes(data))  # nosec B506
         return self._stock[path]
 
     def resolve(self, observation: Tuple[Any, Any, Any]) -> Recipe:
