@@ -1517,13 +1517,13 @@ def bespokeActivationType(config) -> str:
 
 def bespokeProblemTypeRefusal(problemType):
   """Why a BespokeNarrowing solution cannot be built for problemType, or None.
-  The host enforces a bespoke solution's narrowed facts at launch. Grouped launches do not
-  evaluate the BetaZero predicate and device-side UserArguments can change beta after
-  initialize, so beta == 0 cannot be enforced for a grouped kernel. The host sees the bias
-  default through MacDataTypeA, ComputeDataType and DestDataType only, so a list omitting a
-  wider DataType outside that set could not be guarded."""
-  if problemType["GroupedGemm"] and not problemType["UseBeta"]:
-    return "UseBeta=False is not supported with GroupedGemm"
+  The host enforces a bespoke solution's narrowed facts at launch. Device-side UserArguments
+  can change a grouped problem after initialize, so no fact can be enforced for a grouped
+  kernel. The host sees the bias default through MacDataTypeA, ComputeDataType and
+  DestDataType only, so a list omitting a wider DataType outside that set could not be
+  guarded."""
+  if problemType["GroupedGemm"]:
+    return "BespokeNarrowing is not supported with GroupedGemm"
   dataType = problemType["DataType"]
   if problemType["UseBias"] and dataType.numBytes() > 1 \
       and dataType not in problemType["BiasDataTypeList"] \

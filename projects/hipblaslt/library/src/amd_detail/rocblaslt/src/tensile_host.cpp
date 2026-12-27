@@ -5531,38 +5531,15 @@ static bool narrowedFactsRefused(TensileLite::ContractionSolution const&    solu
 }
 
 // Grouped and device-argument launches: per-problem facts may change on the device after
-// initialize, so a non-grouped bespokeNarrowing solution carrying narrowed facts is refused
-// outright. Stock solutions (null narrowedFactPredicate) keep their existing behaviour; a
-// grouped bespoke solution is refused only when a group lacks the bias its UseBias kernel
-// requires.
+// initialize, so a solution carrying narrowed facts is refused outright (TensileLite does not
+// build grouped bespokeNarrowing solutions). Stock solutions (null narrowedFactPredicate) keep
+// their existing behaviour.
 static bool groupedNarrowedRefused(TensileLite::ContractionSolution const&                 solution,
                                    std::vector<TensileLite::ContractionProblemGemm> const& gemms,
                                    const char*                                             caller)
 {
     if(!solution.narrowedFactPredicate)
         return false;
-    if(solution.problemType.groupedGemm)
-    {
-        if(solution.problemType.useBias == 0)
-            return false;
-        TensileLite::Predicates::Contraction::BiasPresentCheck biasPresent;
-        for(size_t i = 0; i < gemms.size(); i++)
-        {
-            if(biasPresent(gemms[i]))
-                continue;
-            if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
-            {
-                std::ostringstream msg;
-                msg << "Match [" << i << "]: " << solution.description();
-                biasPresent.debugEval(gemms[i], msg);
-                msg << std::endl;
-                log_info(caller, msg.str());
-            }
-            log_error(caller, "Solution is not supported: a narrowed-fact predicate fails");
-            return true;
-        }
-        return false;
-    }
     if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
     {
         TensileLite::Predicates::Contraction::GroupedGemmEqual grouped(false);
@@ -5577,8 +5554,8 @@ static bool groupedNarrowedRefused(TensileLite::ContractionSolution const&      
         log_info(caller, msg.str());
     }
     log_error(caller,
-              "Solution is not supported: a non-grouped solution with narrowed facts cannot "
-              "run on a grouped or device-argument path");
+              "Solution is not supported: a solution with narrowed facts cannot run on a "
+              "grouped or device-argument path");
     return true;
 }
 

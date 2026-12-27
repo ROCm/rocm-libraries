@@ -29,8 +29,8 @@ on gfx950 only. Building `hipblaslt-test` also builds the tiny logic fixtures in
 `TensileCreateLibrary` CMake path. No downloaded or prebuilt
 library is required. The fixtures share a general Stream-K recipe and contain
 bespoke beta-off, GELU, exact-size, full-tile edge and fixed-GSU1
-loop solutions, plus small regular/grouped bias-present recipes and their general
-parents: twelve solutions, covering a 160-wide tile. These are test-only synthetic boundary recipes,
+loop solutions, plus a small bias-present recipe, its general parent and a general
+grouped one: eleven solutions, covering a 160-wide tile. These are test-only synthetic boundary recipes,
 not tuned performance cases.
 
 The build writes `clients/bespoke-fixture/gfx950/library/gfx950` and a checked

@@ -5,8 +5,8 @@
 Feature: bespoke (BespokeNarrowing) beta-off SK3/4/5 assembles when the
 partial-index alias uses its live beta-padding register; reverting that alias
 breaks assembly again.
-Feature: a bespoke beta-off grouped request is refused at generation (the host
-cannot guard beta == 0 for grouped launches).
+Feature: a bespoke grouped request is refused at generation, beta on or off (the
+host cannot guard narrowed facts for grouped launches).
 Preservation: keyless beta-off Stream-K keeps develop's derivation and alias
 (the partial index aliases the beta register, no generation refusal); beta-on
 SK3/4/5, keyless beta-off without Stream-K and stock grouped requests remain
@@ -105,10 +105,11 @@ def test_usebeta_true_streamk_still_assembles(tmp_path, stream_k, user_args):
     assert "label_GW_B1_" in source
 
 
+@pytest.mark.parametrize("use_beta", [False, True], ids=["betaOff", "betaOn"])
 @pytest.mark.parametrize("user_args", [False, True], ids=["grouped", "groupedDeviceArgs"])
-def test_generation_refuses_bespoke_beta_off_grouped(tmp_path, user_args):
+def test_generation_refuses_bespoke_grouped(tmp_path, user_args, use_beta):
     path = logic_variant(tmp_path, "HHS_grouped_beta.yaml",
-                         use_beta=False, user_args=user_args, bespoke=True)
+                         use_beta=use_beta, user_args=user_args, bespoke=True)
     # A parser exception OR a derived invalid solution is an explicit refusal.
     # No assertion depends on rejection wording.
     try:
@@ -116,7 +117,7 @@ def test_generation_refuses_bespoke_beta_off_grouped(tmp_path, user_args):
     except (RuntimeError, ValueError):
         return
     assert not solutions or all(not s["Valid"] for s in solutions), \
-        "generation accepted UseBeta:false grouped/device-argument request"
+        "generation accepted a bespoke grouped/device-argument request"
 
 
 @pytest.mark.parametrize("user_args", [False, True], ids=["grouped", "groupedDeviceArgs"])

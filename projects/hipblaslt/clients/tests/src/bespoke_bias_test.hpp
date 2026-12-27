@@ -3,7 +3,7 @@
 // Included inside BespokeFixture's private namespace. Every route has a real
 // matching launch and enforced norm_error verdict before the incompatible probe.
 // Pass: retain bias predicates at selection, support and every launch boundary.
-// Break: omit the bias-presence conjunct, grouped member checks or replay revalidation.
+// Break: omit the bias-presence conjunct, the grouped launch refusal or replay revalidation.
 
 struct BiasProblem
 {
@@ -193,14 +193,16 @@ void bias_route_case(const std::string& name, const std::string& root)
                          || name.find("device_args") != std::string::npos;
     const bool stock = name.find("stock_") != std::string::npos;
     const bool query = name.find("support_") != std::string::npos;
-    const bool mixed = name.find("mixed_") != std::string::npos;
     const bool device_args = name.find("device_args") != std::string::npos;
     const bool initialized = name == "bias_initialized_ext_result";
     const bool replay = name.find("replay") != std::string::npos || name == "bias_cached_selection";
     const std::string stem = grouped ? "bias_grouped" : "bias_present";
     std::string kernel;
     const bool carrier = name == "bias_stock_shared_carrier";
-    const int index = fixture_index(root, stem + (stock && !carrier ? "_general" : "_bespoke"), &kernel);
+    // No grouped bespoke solution can be generated: a grouped route runs the stock grouped
+    // kernel first, then probes the non-grouped bespoke index.
+    const bool general = grouped || (stock && !carrier);
+    const int index = fixture_index(root, stem + (general ? "_general" : "_bespoke"), &kernel);
     ASSERT_GE(index, 0);
     BiasTuningFile tuning;
     if(replay)
@@ -210,13 +212,7 @@ void bias_route_case(const std::string& name, const std::string& root)
         ASSERT_EQ(unsetenv("HIPBLASLT_TUNING_OVERRIDE_FILE"), 0);
     }
     BiasProblem first;
-    std::optional<BiasProblem> second;
     first.prepare();
-    if(mixed)
-    {
-        second.emplace();
-        second->prepare();
-    }
     if(testing::Test::HasFailure())
         return;
     const bool tuning_replay = name == "bias_tuning_cache_replay"
@@ -318,16 +314,6 @@ void bias_route_case(const std::string& name, const std::string& root)
         std::vector<void*> alphas{const_cast<float*>(&first.alpha)}, betas{const_cast<float*>(&first.beta)};
         std::vector<void*> as{first.da.buf()}, bs{first.db.buf()}, cs{first.dc.buf()}, ds{first.dd.buf()};
         std::vector<hipblasLtMatrixLayout_t> las{first.la}, lbs{first.lb}, lcs{first.ld}, lds{first.ld};
-        if(mixed)
-        {
-            descriptions.push_back(second->desc);
-            alphas.push_back(const_cast<float*>(&second->alpha));
-            betas.push_back(const_cast<float*>(&second->beta));
-            as.push_back(second->da.buf()); bs.push_back(second->db.buf());
-            cs.push_back(second->dc.buf()); ds.push_back(second->dd.buf());
-            las.push_back(second->la); lbs.push_back(second->lb);
-            lcs.push_back(second->ld); lds.push_back(second->ld);
-        }
         return group->setProblem(descriptions, alphas, as, las, bs, lbs, betas, cs, lcs, ds, lds);
     };
     std::optional<hipblaslt_ext::Gemm> gemm;
@@ -346,7 +332,7 @@ void bias_route_case(const std::string& name, const std::string& root)
             return group->run(nullptr);
         if(!grouped_verified)
             return HIPBLAS_STATUS_NOT_SUPPORTED;
-        std::vector<hipblaslt_ext::UserArguments> arguments(mixed ? 2 : 1);
+        std::vector<hipblaslt_ext::UserArguments> arguments(1);
         status = group->getDefaultValueForDeviceUserArguments(arguments.data());
         if(status != HIPBLAS_STATUS_SUCCESS)
             return status;
@@ -400,8 +386,6 @@ void bias_route_case(const std::string& name, const std::string& root)
     const auto positive_log = positive.finish();
     ASSERT_EQ(positive_status, HIPBLAS_STATUS_SUCCESS) << positive_log;
     first.numerical(index, name);
-    if(mixed)
-        second->numerical(index, name);
     if(!grouped)
         bias_launch_identity(positive_log, index);
     else
@@ -422,8 +406,19 @@ void bias_route_case(const std::string& name, const std::string& root)
             ASSERT_EQ(gemm->isAlgoSupported(algo, required), HIPBLAS_STATUS_SUCCESS);
         }
     }
-    if(mixed && name.find("last") != std::string::npos)
-        second->set_bias(false);
+    if(grouped)
+    {
+        // The call is unchanged and has bias: only the grouped launch rules the solution out.
+        const int bespoke = fixture_index(root, "bias_present_bespoke");
+        ASSERT_GE(bespoke, 0);
+        std::vector<int> bespoke_indices{bespoke};
+        std::vector<hipblasLtMatmulHeuristicResult_t> bespoke_algorithms;
+        ASSERT_EQ(hipblaslt_ext::getAlgosFromIndex(first.handle, bespoke_indices, bespoke_algorithms),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(bespoke_algorithms.size(), 1u);
+        algo = bespoke_algorithms[0].algo;
+        ASSERT_EQ(hipblaslt_ext::getIndexFromAlgo(algo), bespoke);
+    }
     else
         first.set_bias(false);
     if(name == "bias_null_pointer" || name == "bias_null_pointer_ext")
@@ -431,8 +426,6 @@ void bias_route_case(const std::string& name, const std::string& root)
     if(name == "bias_type_mismatch" || name == "bias_type_mismatch_ext")
         first.set_bias(true, false, HIP_R_16BF);
     first.reset_output();
-    if(mixed)
-        second->reset_output();
     hipblasStatus_t status;
     BiasLaunchCapture probe;
     if(query)
@@ -489,7 +482,5 @@ void bias_route_case(const std::string& name, const std::string& root)
     {
         ASSERT_EQ(status, HIPBLAS_STATUS_INVALID_VALUE);
         first.unchanged();
-        if(mixed)
-            second->unchanged();
     }
 }

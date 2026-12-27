@@ -360,18 +360,19 @@ def test_handwritten_bespoke_single_type_is_accepted(name, harness, tmp_path, mo
     assert sol["ProblemType"]["ActivationType"] == name
 
 
+@pytest.mark.parametrize("use_beta", [True, False])
 @pytest.mark.parametrize("kind", ["generated", "handwritten"])
-def test_bespoke_grouped_beta_off_is_refused(kind, harness, tmp_path, monkeypatch):
-    # The host cannot enforce beta == 0 for a grouped launch (device user arguments).
+def test_bespoke_grouped_is_refused(kind, use_beta, harness, tmp_path, monkeypatch):
+    # The host cannot enforce narrowed facts for a grouped launch (device user arguments).
     path = variant(tmp_path, "hipblaslt_all")
     doc = yaml.safe_load(path.read_text())
-    doc["ProblemType"].update(GroupedGemm=True, UseBeta=False)
+    doc["ProblemType"].update(GroupedGemm=True, UseBeta=use_beta)
     for sol in doc["Solutions"]:
         sol["BespokeNarrowing"] = True
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
     if kind == "handwritten":
         handwritten(path, monkeypatch)
-    with pytest.raises(RuntimeError, match="UseBeta=False is not supported with GroupedGemm"):
+    with pytest.raises(RuntimeError, match="BespokeNarrowing is not supported with GroupedGemm"):
         harness.solutions_from_logic(path)
 
 
