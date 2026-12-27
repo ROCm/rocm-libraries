@@ -34,6 +34,7 @@ from ..Common.Constants import INDEX_CHARS
 from ..Common.DataType import DataType
 from ..Common.ScaleAlphaVec import VALID_SCALE_ALPHA_VEC_MODES, scaleAlphaVectorMode
 from ..Common.Utilities import assignParameterWithDefault, printWarning, print2, printExit
+from ..Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS
 
 
 class ProblemSizeRange:
@@ -270,7 +271,6 @@ class ExactDict(Problem):
                 % (self.sizes, problemType["TotalIndices"], len(self.sizes)))
 
     if problemType and isFusedA2A(problemType):
-      from ..Components.Signature import FUSED_A2A_MAX_RANKS
       mode = problemType["FusedA2A"]
       if self.world is None:
         raise RuntimeError("FusedA2A=%s problem %s must set 'world'" % (mode, list(self.sizes)))
