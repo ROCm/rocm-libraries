@@ -68,7 +68,9 @@ Linking a hipCCL target adds the right include directories, so the includes in y
 If you don't use the CMake targets and add include paths yourself, use ``-Iinstall_prefix/include/hipccl``.
 
 ``-Iinstall_prefix/include`` with ``#include <rocprim/...>`` only works while the temporary compatibility symlinks are installed.
-See :ref:`install-legacy-symlinks`.
+hipCUB and rocThrust also need ``-Iinstall_prefix/include/hipccl``, even while the symlinks are installed, because they include libhipcxx headers from that directory.
+Without it, the build fails with ``libhipcxx could not be found`` (hipCUB) or ``Could not find libhipcxx!`` (rocThrust).
+For details, see :ref:`install-legacy-symlinks` and :doc:`rocThrust troubleshooting <rocthrust:reference/rocThrust-troubleshooting>`.
 
 Migrate from standalone packages
 ================================

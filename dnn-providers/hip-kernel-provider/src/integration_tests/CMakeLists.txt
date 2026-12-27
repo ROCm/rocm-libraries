@@ -76,7 +76,19 @@ if(ENABLE_HIP_FLASH2_ENGINE)
         add_subdirectory(hip_flash2_engine)
     endif()
 endif()
+
+if(HIPDNN_ENABLE_SDPA AND HIPDNN_ENABLE_KERNEL_INGESTOR)
+    target_sources(hip_kernel_provider_integration_tests PRIVATE
+        IntegrationGpuGfx1250SdpaAlgorithms.cpp
+    )
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION=1)
+    endif()
+endif()
+
 add_subdirectory(determinism)
+
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The attention knob suites: each a source and the comma-separated engines it pins. A
     # suite is compiled whenever the product root carries all of them, on any build arch,
@@ -87,8 +99,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         IntegrationGpuGfx950AttentionDenseKnobs.cpp Gfx950AttentionDense
         IntegrationGpuGfx950AttentionUnifiedKnobs.cpp
             Gfx950AttentionUnified2D,Gfx950AttentionUnified3D
+        IntegrationGpuGfx950AttentionUnifiedMetadataFill.cpp
+            Gfx950AttentionUnified2D,Gfx950AttentionUnified3D
         IntegrationGpuGfx942AttentionUnified3dKnobs.cpp Gfx942AttentionUnified3d
+        IntegrationGpuGfx942AttentionUnified3dMetadataFill.cpp Gfx942AttentionUnified3d
         IntegrationGpuGfx942AttentionUnified2DKnobs.cpp Gfx942AttentionUnified2D
+        IntegrationGpuGfx942AttentionUnified2DMetadataFill.cpp Gfx942AttentionUnified2D
         IntegrationGpuGfx942AttentionDenseKnobs.cpp Gfx942AttentionDense
     )
     while(_knob_suites)
@@ -121,6 +137,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             BatchnormInference,BatchnormTraining,LayernormFwd,RmsNormFwd
         IntegrationGpuLayernormBackwardPrecision.cpp LayernormBwd
         IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup.cpp BatchnormTraining
+        IntegrationGpuKnobQueryConcurrency.cpp LayernormFwd
+        IntegrationGpuBatchnorm.cpp
+            BatchnormInference,BatchnormTraining,BatchnormBackward
     )
     while(_hip_mlops_suites)
         list(POP_FRONT _hip_mlops_suites _source _engines)
@@ -141,6 +160,32 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                            "${_source} runs on, so it is not built.")
         endif()
     endwhile()
+    # Building and destroying a plan of each unified attention engine while another thread
+    # holds a global-mode stream capture. One source for all four engines: it is compiled when
+    # the product offers any of them, and one define per offered engine tells it which cases to
+    # register, so an engine the product leaves out never has a case that fails plan creation.
+    # Each case still skips on a device its engine does not serve.
+    set(_hkp_unified_capture_offered FALSE)
+    set(_hkp_unified_capture_engines
+        Gfx942AttentionUnified2D Gfx942AttentionUnified3d
+        Gfx950AttentionUnified2D Gfx950AttentionUnified3D)
+    set(_hkp_unified_capture_defines)
+    foreach(_engine IN LISTS _hkp_unified_capture_engines)
+        hkp_product_offers_engine(_offers "hipkernel:${_engine}")
+        if(_offers)
+            set(_hkp_unified_capture_offered TRUE)
+            string(TOUPPER "${_engine}" _engine_upper)
+            list(APPEND _hkp_unified_capture_defines "HKP_TEST_UNIFIED_CAPTURE_${_engine_upper}=1")
+        endif()
+    endforeach()
+    if(_hkp_unified_capture_offered AND HIPDNN_ENABLE_SDPA)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuUnifiedAttentionPlanBuildCapture.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE ${_hkp_unified_capture_defines}
+        )
+    endif()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
     # define per engine: the AOT-instance engine is its own product bundle. The AOT seed
     # is test content of this build's own integration root, so its gate is arch-aware
@@ -180,6 +225,27 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX1250_CONV_DGRAD_AOT=1
         )
     endif()
+    # The hipkernel:AttentionGeneralBwd device suites: compiled whenever the product carries
+    # the bundle and the hipDNN GPU SDPA reference is a target of this configure,
+    # GTEST_SKIP on a device of the other arch (see the dense block above). hipdnn_gpu_ref
+    # is a static library of the integration-tests component that its package does not
+    # export, so only a configure that adds that component's sources builds these suites.
+    hkp_product_offers_engine(_hkp_general_bwd_bundle "hipkernel:AttentionGeneralBwd")
+    if(_hkp_general_bwd_bundle AND HIPDNN_ENABLE_SDPA AND TARGET hipdnn_gpu_ref)
+        if(NOT TARGET hiprtc::hiprtc)
+            find_package(hiprtc REQUIRED)
+        endif()
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx942AttentionGeneralBwd.cpp
+            kernel_ingestor_engine/IntegrationGpuGfx950AttentionGeneralBwd.cpp
+        )
+        target_link_libraries(hip_kernel_provider_integration_tests PRIVATE hipdnn_gpu_ref)
+    elseif(_hkp_general_bwd_bundle)
+        message(WARNING
+                "hipkernel:AttentionGeneralBwd is packaged, but HIPDNN_ENABLE_SDPA is OFF or "
+                "hipdnn_gpu_ref is not a target of this configure (the integration-tests "
+                "package does not export it). Skipping its device integration tests.")
+    endif()
     # The FlyDSL SDPA engines end to end through the frontend Graph API (Graph::sdpa needs
     # HIPDNN_ENABLE_SDPA; the source compiles empty without it).
     if(HIPKERNELPROVIDER_ENABLE_FLYDSL AND HIPDNN_ENABLE_SDPA)
@@ -188,12 +254,10 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaFrontendFeatures.cpp
         )
     endif()
-    # The architectures the FlyDSL SDPA forward engines have objects for: the content list,
-    # not GPU_TARGETS, so the frontend lane skips exactly the architectures FlyDSL ships no
-    # SDPA objects for (FlydslSdpaFrontendGraphs.hpp, flydslSdpaServes). Empty without content.
     set(_flydsl_sdpa_archs "")
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
-        foreach(_flydsl_op sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_cdna sdpa_cdna_decode)
+        foreach(_flydsl_op sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_gfx1250 sdpa_gfx1250_prefill
+                           sdpa_cdna sdpa_cdna_decode)
             list(APPEND _flydsl_sdpa_archs ${HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_${_flydsl_op}})
         endforeach()
         list(REMOVE_DUPLICATES _flydsl_sdpa_archs)
@@ -528,6 +592,10 @@ foreach(_hkp_bwd_engine IN ITEMS split merged)
         # the external-integration registration shares.
         hkp_flydsl_sdpa_bwd_arch_toml(_hkp_bwd_toml ${_hkp_bwd_engine} ${_hkp_bwd_arch})
         hkp_reserve_census_shard(_hkp_bwd_shard_dest ${_hkp_bwd_arch} FILES "${_hkp_bwd_toml}")
+        set(_hkp_bwd_verify_args "")
+        if(_hkp_bwd_arch STREQUAL "gfx1250")
+            set(_hkp_bwd_verify_args --require-verified-on-arch gfx1250)
+        endif()
         add_external_integration_test_target(
             TARGET_NAME hip_kernel_provider_flydsl_sdpa_bwd_${_hkp_bwd_engine}_${_hkp_bwd_arch}_gpu_ref_integration_tests
             PLUGIN_TARGET hip_kernel_provider
@@ -537,6 +605,7 @@ foreach(_hkp_bwd_engine IN ITEMS split merged)
             INSTALL_STAGING_KEY hkp_census_${_hkp_bwd_arch}
             REFERENCE_EXECUTOR gpu
             TEST_CONFIG "${_hkp_bwd_toml}"
+            EXTRA_ARGS ${_hkp_bwd_verify_args}
             GTEST_FILTER "quick_SdpaBackward_*:standard_SdpaBackward_*:comprehensive_SdpaBackward_*:full_SdpaBackward_*:-*_fwd_pair*"
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
         )

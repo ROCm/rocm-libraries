@@ -155,7 +155,7 @@ static void test_stream_lower_name_overflow(void)
     s.name = long_name;
     err[0] = '\0';
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st != ROCKE_OK, "an overflowing kernel name must fail the lowering");
     CHECK(ll == NULL, "no IR on failure");
     CHECK(err[0] != '\0', "the failure carries a reason");
@@ -164,7 +164,7 @@ static void test_stream_lower_name_overflow(void)
     /* The same spec with its default name still lowers. */
     s = stream(dw_problem(3, 3, 1, -1));
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st == ROCKE_OK && ll != NULL, "default-name lowering failed: %s", err);
     free(ll);
 }
@@ -543,7 +543,7 @@ static char* dw_fwd_build_ll(const rocke_direct_dw_fwd_wmma_spec_t* s, const cha
     {
         err[0] = '\0';
         CHECK(rocke_lower_kernel_to_llvm_ex(
-                  k, ROCKE_LLVM_FLAVOR_AUTO, "gfx1250", &ll, err, sizeof(err))
+                  k, ROCKE_LLVM_FLAVOR_LLVM20, "gfx1250", &ll, err, sizeof(err))
                   == ROCKE_OK,
               "dw fwd lowering failed: %s",
               err);

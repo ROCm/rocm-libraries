@@ -23,7 +23,7 @@ namespace
         std::exit(0);
     }
 
-    TEST(DataTypeNames, smoke_LayoutLogNamesInt32AndComplexTypes)
+    TEST(DataTypeNames, pre_checkin_LayoutLogNamesInt32AndComplexTypes)
     {
         // The logger reads its environment once per process, so each case runs in a
         // newly started copy of this binary and the test matches the copy's stderr.

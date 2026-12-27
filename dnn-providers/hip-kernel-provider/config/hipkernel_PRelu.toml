@@ -1,0 +1,6 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Composed PReLU forward/backward integration tests use standard tolerances.
+[meta]
+version = 1

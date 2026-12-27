@@ -405,9 +405,12 @@ def _build_prep_sink_twin(dtype_str, tile, padded):
             fx.ptr_store(acc, fx.recast_iter(f32, Delta) + fx.Int64(off))
             # row term: exp(sink - LSE') is 0 for an empty row (LSE' = +inf); the select also keeps a NaN or
             # infinite Delta of such a row, and a -inf sink, out of the sum
-            sink_v = fx.ptr_load(
-                fx.recast_iter(_ptr_ty(elem, 2), sink) + fx.Int64(head), elem
-            ).to(fx.Float32)
+            sink_v = fmha.load_sink_f32(
+                sink,
+                head,
+                elem,
+                (varlen_bits & fx.Int32(fmha.VARLEN_SINK_F32)) != fx.Int32(0),
+            )
             dead = (lse_p == inf) | (sink_v == fx.Float32(float("-inf")))
             term = fx.Float32(0.0) - fmath.exp(sink_v - lse_p) * acc
             fx.ptr_store(
