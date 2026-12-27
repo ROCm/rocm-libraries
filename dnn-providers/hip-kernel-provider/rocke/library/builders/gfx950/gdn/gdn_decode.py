@@ -61,6 +61,7 @@ from dispatch.gdn.gate_rules import (  # the pass test and the rotation size
     cold_copy_count,
     touched_bytes_of,
 )
+from kernels.common.kda_i32_span import I32_MAX
 from kernels.gfx950.gdn_decode import (
     CONV_WIDTH,
     GdnDecodeSpec,
@@ -468,7 +469,41 @@ def validate_inputs(spec: GdnDecodeSpec, inp, batch: int) -> None:
     for name in dtypes:
         if name not in ("mixed_qkv", "out_gate"):  # checked as rows above
             _check_shape(inp, name, shapes[name])
+    _check_i32_spans(spec, inp, batch)
     _check_indices(inp, pool_depth)
+
+
+def _check_i32_spans(spec: GdnDecodeSpec, inp, batch: int) -> None:
+    """Refuse a launch whose i32 index arithmetic would wrap.
+
+    The kernel forms its element offsets in i32: ``b_i * heads * dim`` into the
+    token tensors, ``b_i * qkv_stride`` / ``b_i * og_stride`` into the fused
+    rows, ``hv_i * DV * DK`` inside a state pool slot, and -- with
+    ``state_saddr`` -- a lane's byte offset ``< DV * DK * elem`` as an i32
+    multiply before it is widened. Only the pool slot base is 64-bit. So each
+    of those extents must fit ``I32_MAX``; the same limit the chunkwise KDA /
+    GDN prefill launches enforce (``kernels.common.kda_i32_span``).
+    """
+    hk, hv = spec.num_k_heads, spec.num_v_heads
+    dk, dv = spec.head_k_dim, spec.head_v_dim
+    spans = {
+        "query/key [B, Hk, DK]": batch * hk * dk,
+        "value/out [B, Hv, DV]": batch * hv * dv,
+        "state slot [Hv, DV, DK]": hv * dv * dk,
+        "state head bytes [DV, DK]": dv * dk * inp["state"].itemsize,
+    }
+    if spec.gate_kind == "kda":
+        spans["a [B, Hv, DK]"] = batch * hv * dk
+    if spec.fuse_conv:
+        spans["mixed_qkv rows (B * qkv_stride)"] = batch * inp["qkv_stride"]
+    if spec.fuse_out_norm:
+        spans["out_gate rows (B * og_stride)"] = batch * inp["og_stride"]
+    name, elems = max(spans.items(), key=lambda kv: kv[1])
+    if elems > I32_MAX:
+        raise ValueError(
+            f"{_INPUT_FAILED} - {name} span {elems} exceeds signed i32 index "
+            f"limit {I32_MAX} (2**31 - 1); kernel addressing would wrap"
+        )
 
 
 def _check_array(inp, name: str, element: str) -> None:

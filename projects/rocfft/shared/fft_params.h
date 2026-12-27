@@ -1306,7 +1306,7 @@ public:
         if(pos < vals.size() && vals[pos] == "multigpu")
         {
             ++pos;
-            if(!ifields.empty() || !ofields.empty())
+            if(uses_fields())
                 throw std::runtime_error("token cannot have both fields and multigpu");
             const size_t ndevices = std::stoull(vals[pos++]);
             if(ndevices > 1)
@@ -1991,6 +1991,10 @@ public:
     {
         return run_callbacks != fft_callback_type_none;
     }
+    bool uses_fields() const
+    {
+        return !ifields.empty() || !ofields.empty();
+    }
     // checks if the parameters are consistent with a "default" data layout (considering strides and distances)
     bool is_using_default_layout() const
     {
@@ -2335,7 +2339,7 @@ public:
 
     virtual fft_status execute(void** in, void** out)
     {
-        return fft_status_success;
+        throw std::logic_error("fft_params::execute requires a library-specific derived class");
     }
 
     // Bytes of the execution-time buffer holding brick brick_idx of the io side's field field_idx.
@@ -2459,7 +2463,7 @@ public:
 
     virtual fft_status create_plan()
     {
-        return fft_status_success;
+        throw std::logic_error("fft_params::create_plan requires a library-specific derived class");
     }
 
     // Change a forward transform to it's inverse
@@ -2500,71 +2504,36 @@ public:
         scale_factor = 1 / params_forward.scale_factor;
     }
 
-    /**
-     * @brief initialize the I/O device buffers as required for multi-device
-     * transforms described by this object. Device buffers are determined (created
-     * and allocated, if needed), and input buffers are data-initialized using the
-     * provided host-residing (resp. device-residing) reference data for the
-     * `rocfft_params` (resp. `hipfft_params`) derived class.
-     *
-     * TODO: unify data-initialization logic across derived classes and make all arguments
-     * relevant in all cases (remove ignore ones).
-     * 
-     * @param[in] input_data_host vector of (at least) one host buffer containing the
-     * input-initialization data to be considered for data-initialization of the
-     * device input buffers (this is unused by `hipfft_params` objects). If used,
-     * the data layout of `input_data_host[0]` must be consistent with `cpu_params.istride`,
-     * `cpu_params.idist`, etc. wherein `cpu_params = this->make_params_for_reference_cpu()`.
-     * @param[in] input_data_gpu vector of (at least) one device buffer containing the
-     * input-initialization data to be considered for data-initialization of the
-     * device input buffers (this is unused by `rocfft_params` objects). If used,
-     * the data layout of `input_data_gpu[0]` must be consistent with `this->istride`,
-     * `this->idist`, etc.
-     * @param[out] mgpu_ibuffers vector of raw pointers to input device allocations as
-     * needed for the multi-device transform that this object describes. The content
-     * of these device allocations is initialized with the (transposed) content of
-     * `input_data_host` (resp. `input_data_gpu`) by `rocfft_params` (resp. `hipfft_params`)
-     * objects. Upon return, the data layout in these device allocations is as described by
-     * the corresponding input bricks.
-     * @param[out] mgpu_obuffers vector of raw pointers to output device allocations as
-     * needed for the multi-device transform that this object describes.
-     */
-    virtual void multi_gpu_prepare(const std::vector<hostbuf>& input_data_host,
-                                   const std::vector<gpubuf>&  input_data_gpu,
-                                   std::vector<void*>&         mgpu_ibuffers,
-                                   std::vector<void*>&         mgpu_obuffers)
+    // allocate a device buffer (owned by this object) for each local brick of the input and
+    // output fields, freeing those of a previous call, and set ibrick_ptrs (resp. obrick_ptrs)
+    // to one raw data pointer per input (resp. output) brick in field order (the same pointers
+    // if the transform is in-place); a vector is emptied if there is no such field
+    virtual void alloc_brick_buffers(std::vector<void*>& ibrick_ptrs,
+                                     std::vector<void*>& obrick_ptrs)
     {
+        throw std::logic_error(
+            "fft_params::alloc_brick_buffers requires a library-specific derived class");
     }
 
-    /**
-     * @brief gather the results of a multi-device transform to a unique host-residing
-     * buffer, and also to a device-residing buffer for `hipfft_params` objects.
-     * 
-     * TODO: unify data-gathering logic across derived classes and make all arguments
-     * relevant in all cases (remove ignore ones).
-     * 
-     * @param[out] gathered_results_host vector of (at least) one host buffer.
-     * `gathered_results_host[0]` contains the gathered output data of the multi-device
-     * transform upon return.
-     * @param[out] gathered_results_device vector of (at least) one device buffer (ignored
-     * by `rocfft_params` objects). If not ignored, `gathered_results_device[0]` contains
-     * the gathered output data of the multi-device transform upon return, and
-     * `mgpu_obuffers` points to it.
-     * @param[in,out] mgpu_obuffers vector of raw pointers to output device allocations
-     * considered by the (previously-executed) multi-device transform described by this
-     * object.
-     * 
-     * Note 1: the gathering buffers must be large enough for containing the gathered
-     * results when passed to this function: this function does NOT resize them.
-     * Note 2: the data layout in the considered gathered results is defined
-     * by the calling object's output data layout parameter, i.e., defined by
-     * `this->ostride`, `this->odist`, `this->otype`, etc.
-     */
-    virtual void multi_gpu_finalize(std::vector<hostbuf>& gathered_results_host,
-                                    std::vector<gpubuf>&  gathered_results_device,
-                                    std::vector<void*>&   mgpu_obuffers)
+    // exchange this object's input (resp. output) brick buffers with the output (resp. input)
+    // ones of other (of the same derived class); especially relevant for round trips, letting
+    // the inverse transform run on the forward transform's buffers
+    virtual void cross_swap_brick_buffers(fft_params& other)
     {
+        throw std::logic_error(
+            "fft_params::cross_swap_brick_buffers requires a library-specific derived class");
     }
+
+    // if there is an input field, copy input_host (laid out as the input of
+    // make_params_for_reference_cpu()) into the buffers of its bricks, pointed
+    // to by ibrick_ptrs
+    void init_input_brick_buffers(const std::vector<hostbuf>& input_host,
+                                  const std::vector<void*>&   ibrick_ptrs) const;
+
+    // if there is an output field, gather the buffers of its bricks, pointed to
+    // by obrick_ptrs, into output_host, laid out with this object's ostride and odist
+    void collect_output_brick_buffers(std::vector<hostbuf>&     output_host,
+                                      const std::vector<void*>& obrick_ptrs) const;
 
     /**
      * @brief create one input (resp. output) field with as many bricks
@@ -2979,6 +2948,26 @@ private:
         // forward transforms go from INPLACE to INPLACE_SHUFFLED, inverse ones the other way
         set_slab_field<fft_io::fft_io_in>(is_forward() ? 1 : 2, devices);
         set_slab_field<fft_io::fft_io_out>(is_forward() ? 2 : 1, devices);
+    }
+
+    // bricks of the input (resp. output) fields that are on this process, in field order
+    std::vector<const fft_brick*> local_bricks(fft_io io) const
+    {
+        const int                     rank = get_process_rank();
+        std::vector<const fft_brick*> ret;
+        for(const auto& f : io == fft_io::fft_io_in ? ifields : ofields)
+            for(const auto& b : f.bricks)
+                if(b.rank == rank)
+                    ret.push_back(&b);
+        return ret;
+    }
+
+    std::unordered_set<int> local_brick_devices(fft_io io) const
+    {
+        std::unordered_set<int> ret;
+        for(const auto* b : local_bricks(io))
+            ret.insert(b->device);
+        return ret;
     }
 };
 
@@ -4365,6 +4354,166 @@ static std::vector<hostbuf> allocate_host_buffer(const fft_precision        prec
     return allocate_host_buffer(byte_sizes);
 }
 
+// waits for the work on the given devices in sync(), or on destruction if sync() didn't complete
+// (e.g., on unwind, so that buffers used by pending copies are not freed under them)
+class device_sync_guard
+{
+public:
+    explicit device_sync_guard(std::unordered_set<int> devices)
+        : devices(std::move(devices))
+    {
+    }
+    ~device_sync_guard()
+    {
+        if(synced)
+            return;
+        for(const auto device : devices)
+        {
+            try
+            {
+                rocfft_scoped_device dev(device);
+                (void)hipDeviceSynchronize();
+            }
+            catch(...)
+            {
+            }
+        }
+    }
+    device_sync_guard(const device_sync_guard&) = delete;
+    device_sync_guard& operator=(const device_sync_guard&) = delete;
+
+    void sync()
+    {
+        for(const auto device : devices)
+        {
+            rocfft_scoped_device dev(device);
+            const auto           ret = hipDeviceSynchronize();
+            if(ret != hipSuccess)
+                throw hip_runtime_error("hipDeviceSynchronize failed", ret);
+        }
+        synced = true;
+    }
+
+private:
+    std::unordered_set<int> devices;
+    bool                    synced = false;
+};
+
+inline void fft_params::init_input_brick_buffers(const std::vector<hostbuf>& input_host,
+                                                 const std::vector<void*>&   ibrick_ptrs) const
+{
+    if(ifields.empty())
+        return;
+    if(is_planar())
+        throw std::logic_error(
+            "fft_params::init_input_brick_buffers: planar data is not supported");
+    const auto bricks = local_bricks(fft_io::fft_io_in);
+    if(bricks.size() != ibrick_ptrs.size())
+        throw std::invalid_argument("fft_params::init_input_brick_buffers: expected one pointer "
+                                    "per input brick");
+    if(input_host.empty())
+        throw std::invalid_argument("fft_params::init_input_brick_buffers: no host input");
+
+    const auto host_layout = make_params_for_reference_cpu();
+    if(input_host.front().size() < host_layout.ibuffer_sizes().front())
+        throw std::invalid_argument("fft_params::init_input_brick_buffers: host input buffer is "
+                                    "too small");
+    std::vector<size_t> host_stride_with_dist(host_layout.istride);
+    host_stride_with_dist.insert(host_stride_with_dist.begin(), host_layout.idist);
+
+    // host staging buffer of each brick, kept until the copies to device complete
+    std::vector<std::vector<hostbuf>> staging(bricks.size());
+    device_sync_guard                 sync_guard(local_brick_devices(fft_io::fft_io_in));
+    for(size_t i = 0; i < bricks.size(); ++i)
+    {
+        const auto& b = *bricks[i];
+        staging[i]    = allocate_host_buffer(
+            {var_size<size_t>(precision, itype) * compute_ptrdiff(b.length(), b.stride)});
+        copy_buffers(input_host,
+                     staging[i],
+                     b.length(),
+                     1,
+                     precision,
+                     itype,
+                     host_stride_with_dist,
+                     0,
+                     itype,
+                     b.stride,
+                     0,
+                     {b.lower_field_offset(host_layout.istride, host_layout.idist)},
+                     {0});
+
+        rocfft_scoped_device dev(b.device);
+        const auto           ret = hipMemcpyAsync(ibrick_ptrs[i],
+                                        staging[i].front().data(),
+                                        staging[i].front().size(),
+                                        hipMemcpyHostToDevice,
+                                        nullptr);
+        if(ret != hipSuccess)
+            throw hip_runtime_error("fft_params::init_input_brick_buffers: hipMemcpyAsync failed",
+                                    ret);
+    }
+    sync_guard.sync();
+}
+
+inline void fft_params::collect_output_brick_buffers(std::vector<hostbuf>&     output_host,
+                                                     const std::vector<void*>& obrick_ptrs) const
+{
+    if(ofields.empty())
+        return;
+    if(is_planar())
+        throw std::logic_error(
+            "fft_params::collect_output_brick_buffers: planar data is not supported");
+    const auto bricks = local_bricks(fft_io::fft_io_out);
+    if(bricks.size() != obrick_ptrs.size())
+        throw std::invalid_argument("fft_params::collect_output_brick_buffers: expected one "
+                                    "pointer per output brick");
+    if(output_host.empty() || output_host.front().size() < obuffer_sizes().front())
+        throw std::invalid_argument("fft_params::collect_output_brick_buffers: host output buffer "
+                                    "is too small");
+
+    // host staging buffer of each brick
+    std::vector<std::vector<hostbuf>> staging(bricks.size());
+    device_sync_guard                 sync_guard(local_brick_devices(fft_io::fft_io_out));
+    for(size_t i = 0; i < bricks.size(); ++i)
+    {
+        const auto& b = *bricks[i];
+        staging[i]    = allocate_host_buffer(
+            {var_size<size_t>(precision, otype) * compute_ptrdiff(b.length(), b.stride)});
+
+        rocfft_scoped_device dev(b.device);
+        const auto           ret = hipMemcpyAsync(staging[i].front().data(),
+                                        obrick_ptrs[i],
+                                        staging[i].front().size(),
+                                        hipMemcpyDeviceToHost,
+                                        nullptr);
+        if(ret != hipSuccess)
+            throw hip_runtime_error(
+                "fft_params::collect_output_brick_buffers: hipMemcpyAsync failed", ret);
+    }
+    sync_guard.sync();
+
+    std::vector<size_t> ostride_with_dist(ostride);
+    ostride_with_dist.insert(ostride_with_dist.begin(), odist);
+    for(size_t i = 0; i < bricks.size(); ++i)
+    {
+        const auto& b = *bricks[i];
+        copy_buffers(staging[i],
+                     output_host,
+                     b.length(),
+                     1,
+                     precision,
+                     otype,
+                     b.stride,
+                     0,
+                     otype,
+                     ostride_with_dist,
+                     0,
+                     {0},
+                     {b.lower_field_offset(ostride, odist)});
+    }
+}
+
 // Check if the required buffers fit in the device vram.
 inline bool vram_fits_problem(const std::vector<size_t>& prob_size,
                               const std::vector<size_t>& vram_avail)
@@ -4400,9 +4549,9 @@ struct match_rank
 
 // Initialize input for the bricks on the specified comm rank
 // (assumed to be the local rank)
-template <typename Tparams, typename Tbuff>
+template <typename Tbuff>
 void init_local_input(int                                       comm_rank,
-                      const Tparams&                            params,
+                      const fft_params&                         params,
                       const std::vector<fft_params::fft_brick>& bricks,
                       size_t                                    elem_size,
                       const std::vector<void*>&                 input_ptrs)

@@ -31,6 +31,7 @@
 
 #include "stinkytofu/analysis/asm/AsmVerifierPass.hpp"
 #include "stinkytofu/analysis/asm/HazardGapAnalysisPass.hpp"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/DumpMemTokenIRStructurePass.hpp"
 #include "stinkytofu/ir/DumpStinkyModulePass.hpp"
@@ -106,6 +107,7 @@ const std::vector<PassInfo> availablePasses = {
      [](const std::vector<std::string>& args) {
          return createHazardGapAnalysisPass(hasPassArg(args, "verbose"));
      }},
+    {"HazardVerifierPass", [](const auto&) { return createHazardVerifierPass(); }},
     {"StinkyMergeBarrierPass", [](const auto&) { return createStinkyMergeBarrierPass(); }},
     {"SetMatrixReusePass", [](const auto&) { return createSetMatrixReusePass(); }},
     {"TieExecMaskedWritesPass", [](const auto&) { return createTieExecMaskedWritesPass(); }},

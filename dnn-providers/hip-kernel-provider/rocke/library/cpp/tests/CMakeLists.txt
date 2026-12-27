@@ -15,6 +15,13 @@ target_link_libraries(rocke_gfx950_dense_parity_emit PRIVATE rocke_library_core)
 rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_dense_parity_emit)
 set_target_properties(rocke_gfx950_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
 install(TARGETS rocke_gfx950_dense_parity_emit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+add_executable(rocke_gfx942_dense_parity_emit ../../tests/parity/attention_dense_gfx942_emit.c)
+target_compile_features(rocke_gfx942_dense_parity_emit PRIVATE c_std_11)
+target_include_directories(rocke_gfx942_dense_parity_emit PRIVATE "${ROCKE_PARITY_STDIO_DIR}")
+target_link_libraries(rocke_gfx942_dense_parity_emit PRIVATE rocke_library_core)
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx942_dense_parity_emit)
+set_target_properties(rocke_gfx942_dense_parity_emit PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx942_dense_parity_emit RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 
 # Stream-K wgrad host helpers and validator gates (auto CTA pool per arch,
 # grid, workspace layout, reject reasons): also invisible to the byte-identity
@@ -178,6 +185,72 @@ install(TARGETS rocke_gfx950_attention_dense_builder_host
         RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_gfx950_attention_dense_builder_host)
+
+# Native gfx942 dense attention builder ownership and concurrent emission.
+add_executable(rocke_gfx942_attention_dense_builder_host gfx942_attention_dense_builder_host.cpp)
+target_link_libraries(rocke_gfx942_attention_dense_builder_host PRIVATE rocke_library_core Threads::Threads)
+if(UNIX)
+  target_link_libraries(rocke_gfx942_attention_dense_builder_host PRIVATE m)
+endif()
+add_test(NAME rocke_gfx942_attention_dense_builder_host COMMAND rocke_gfx942_attention_dense_builder_host)
+set_tests_properties(rocke_gfx942_attention_dense_builder_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx942_attention_dense_builder_host)
+set_target_properties(rocke_gfx942_attention_dense_builder_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx942_attention_dense_builder_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx942_attention_dense_builder_host)
+# Host-only safety tests for the gfx942 chunkwise KDA C++ twin: overflow
+# rejections, oversized kernel-name handling, and no-throw extern "C" boundaries.
+add_executable(rocke_gfx942_kda_chunkwise_safety test_gfx942_kda_chunkwise_safety.cpp)
+target_link_libraries(rocke_gfx942_kda_chunkwise_safety PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_gfx942_kda_chunkwise_safety PRIVATE m)
+endif()
+add_test(NAME rocke_gfx942_kda_chunkwise_safety COMMAND rocke_gfx942_kda_chunkwise_safety)
+set_tests_properties(rocke_gfx942_kda_chunkwise_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx942_kda_chunkwise_safety)
+set_target_properties(rocke_gfx942_kda_chunkwise_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx942_kda_chunkwise_safety
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx942_kda_chunkwise_safety)
+
+# Host-only safety tests for the gfx950 chunkwise KDA & GDN C++ twin: overflow
+# rejections, oversized kernel-name handling, and no-throw extern "C" boundaries.
+add_executable(rocke_gfx950_kda_chunkwise_safety test_gfx950_kda_chunkwise_safety.cpp)
+target_link_libraries(rocke_gfx950_kda_chunkwise_safety PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_gfx950_kda_chunkwise_safety PRIVATE m)
+endif()
+add_test(NAME rocke_gfx950_kda_chunkwise_safety COMMAND rocke_gfx950_kda_chunkwise_safety)
+set_tests_properties(rocke_gfx950_kda_chunkwise_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_kda_chunkwise_safety)
+set_target_properties(rocke_gfx950_kda_chunkwise_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx950_kda_chunkwise_safety
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx950_kda_chunkwise_safety)
+
+# Host-only safety tests for the gfx950 GDN & KDA decode C++ twin: overflow
+# rejections, oversized kernel-name handling, and no-throw extern "C" boundaries.
+add_executable(rocke_gfx950_gdn_decode_safety test_gfx950_gdn_decode_safety.cpp)
+target_link_libraries(rocke_gfx950_gdn_decode_safety PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_gfx950_gdn_decode_safety PRIVATE m)
+endif()
+add_test(NAME rocke_gfx950_gdn_decode_safety COMMAND rocke_gfx950_gdn_decode_safety)
+set_tests_properties(rocke_gfx950_gdn_decode_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_gdn_decode_safety)
+set_target_properties(rocke_gfx950_gdn_decode_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx950_gdn_decode_safety
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx950_gdn_decode_safety)
 
 # YAML tier labels (ROCKE_ENGINE_test_categories_external.yaml lists every
 # test above) and the quick timeout. Both reach only tests add_test()'d in the

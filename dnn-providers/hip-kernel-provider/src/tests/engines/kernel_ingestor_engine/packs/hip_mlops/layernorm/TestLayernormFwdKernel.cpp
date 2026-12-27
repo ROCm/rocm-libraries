@@ -312,10 +312,54 @@ TEST(TestLayernormFwdKernel, DefaultLocalSizeFollowsRowLength)
 
 TEST(TestLayernormFwdKernel, VectorSizeNeedsContiguousEvenRows)
 {
-    EXPECT_EQ(rowVectorSize(768, 1), 4);
-    EXPECT_EQ(rowVectorSize(50, 1), 2);
-    EXPECT_EQ(rowVectorSize(49, 1), 1);
-    EXPECT_EQ(rowVectorSize(768, 32), 1);
+    EXPECT_EQ(rowVectorSize(768, 1, 4), 4);
+    EXPECT_EQ(rowVectorSize(50, 1, 4), 2);
+    EXPECT_EQ(rowVectorSize(49, 1, 4), 1);
+    EXPECT_EQ(rowVectorSize(768, 32, 4), 1);
+}
+
+TEST(TestLayernormFwdKernel, VectorSizeFillsASixteenByteAccess)
+{
+    // 8 half-precision elements, or 4 single-precision ones, per access
+    EXPECT_EQ(rowVectorSize(4096, 1, 2), 8);
+    EXPECT_EQ(rowVectorSize(4096, 1, 4), 4);
+    // The widest that divides the row
+    EXPECT_EQ(rowVectorSize(12, 1, 2), 4);
+    EXPECT_EQ(rowVectorSize(50, 1, 2), 2);
+    EXPECT_EQ(rowVectorSize(49, 1, 2), 1);
+    EXPECT_EQ(rowVectorSize(4096, 32, 2), 1);
+}
+
+TEST(TestLayernormFwdKernel, DefaultLocalSizeOfWideAccessesHasOneThreadPerAccess)
+{
+    // 4096 half-precision elements are 512 accesses of 8
+    EXPECT_EQ(defaultFwdLocalSize(4096, 1, 2), 512);
+    EXPECT_EQ(defaultFwdLocalSize(4096, 1, 4), 1024);
+    EXPECT_EQ(defaultFwdLocalSize(1024, 1, 2), 128);
+    EXPECT_EQ(defaultFwdLocalSize(1 << 20, 1, 2), 1024);
+    // A row that only vectorizes by 2 keeps 4 elements per thread: 1026 rounds up to 2048, which
+    // dividing by 4 (not vec alone, which would give 1024) distinguishes from the clamp
+    EXPECT_EQ(defaultFwdLocalSize(1026, 1, 2), 512);
+}
+
+TEST(TestLayernormFwdKernelBfp16, WideRowsLoadSixteenBytesPerThread)
+{
+    auto [fbb, params] = createParamsFromGraph(
+        {4096, 1, 1, 1}, {1, 4096, 1, 1}, hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16);
+    const auto options = defaultBuildOptions(params);
+
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=8"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=512"));
+}
+
+TEST(TestLayernormFwdKernelFp16, WideRowsLoadSixteenBytesPerThread)
+{
+    auto [fbb, params] = createParamsFromGraph(
+        {4096, 1, 1, 1}, {1, 4096, 1, 1}, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
+    const auto options = defaultBuildOptions(params);
+
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_VEC_SIZE=8"));
+    EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_LAYERNORM_LOCAL_SIZE=512"));
 }
 
 TEST(TestLayernormFwdKernel, StridedShortRowsShareOneBlockPerOuterIndex)
@@ -347,12 +391,12 @@ TEST(TestLayernormFwdKernel, LongOrWideStridedRowsKeepOneBlockPerRow)
 TEST(TestLayernormFwdKernel, DefaultLocalSizeTakesTheStrideIntoAccount)
 {
     // A short strided row shares a 2D block, which needs the widest budget.
-    EXPECT_EQ(defaultFwdLocalSize(12, 32), 1024);
-    EXPECT_EQ(defaultFwdLocalSize(128, 32), 1024);
+    EXPECT_EQ(defaultFwdLocalSize(12, 32, 4), 1024);
+    EXPECT_EQ(defaultFwdLocalSize(128, 32, 4), 1024);
     // Too long for the 2D block, or a stride wider than the budget, or contiguous: the row.
-    EXPECT_EQ(defaultFwdLocalSize(129, 32), rowLocalSize(129));
-    EXPECT_EQ(defaultFwdLocalSize(12, 2048), rowLocalSize(12));
-    EXPECT_EQ(defaultFwdLocalSize(12, 1), rowLocalSize(12));
+    EXPECT_EQ(defaultFwdLocalSize(129, 32, 4), rowLocalSize(129));
+    EXPECT_EQ(defaultFwdLocalSize(12, 2048, 4), rowLocalSize(12));
+    EXPECT_EQ(defaultFwdLocalSize(12, 1, 4), rowLocalSize(12));
 }
 
 TEST(TestLayernormFwdKernel, StridedGraphDefaultsToTheTwoDimensionalBlock)

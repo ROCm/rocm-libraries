@@ -24,10 +24,7 @@ using ScaleBiasType = HIP_PLUGIN_LAYERNORM_SCALE_BIAS_TYPE;
 using MeanInvVarianceType = HIP_PLUGIN_LAYERNORM_MEAN_INV_VARIANCE_TYPE;
 
 template <typename T>
-struct alignas(sizeof(T) * VEC_SIZE) Vec
-{
-    T v[VEC_SIZE];
-};
+using Vec = hip_kernel_provider::AlignedVec<T, VEC_SIZE>;
 
 __forceinline__ __device__ void calculateMeanRstd(__shared__ float ltmp1[LOCAL_SIZE],
                                                   __shared__ float ltmp2[LOCAL_SIZE],

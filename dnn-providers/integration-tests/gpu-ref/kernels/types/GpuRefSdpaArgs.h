@@ -7,7 +7,12 @@
 
 #pragma once
 
+// Workgroup / LDS tile size shared between host launchers (GpuFpReferenceSdpa.cpp) and
+// HipRTC row-tiled kernels (GpuRefSdpaFwd.cpp, GpuRefSdpaBwd.cpp). Must be a power of two.
+constexpr int SDPA_REF_TILE_SIZE = 128;
+
 // --- Stride struct for stride-based indexing ---
+
 // Distinct from Strides4 (defined in GpuRefConvArgs.h) to avoid an ODR clash:
 // the SDPA kernel pulls in GpuRefConvArgs.h transitively via GpuRefTypes.h.
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -79,6 +80,10 @@ const GroupLengthSet& groupLengthSet(GroupLengths lengths)
     // Batch 1. The first batch of s_standard, so it keeps that set's properties; its slots
     // fill the B * S = 512 token capacity of each side.
     static const GroupLengthSet s_singleBatch = {{401}, {483}, {16, 432}, {24, 512}};
+    // Batch 2. S_q = 600 (not a multiple of 128) with batch 0 at 599 (tail rows in the 5th
+    // 128-row tile, unwritten if tile count used floor instead of ceil) and batch 1 at 260.
+    static const GroupLengthSet s_nonTileMultipleSeqQ
+        = {{599, 260}, {600, 299}, {16, 632, 920}, {24, 640, 960}};
     switch(lengths)
     {
     case GroupLengths::STANDARD:
@@ -87,6 +92,8 @@ const GroupLengthSet& groupLengthSet(GroupLengths lengths)
         return s_edge;
     case GroupLengths::SINGLE_BATCH:
         return s_singleBatch;
+    case GroupLengths::NON_TILE_MULTIPLE_SEQ_Q:
+        return s_nonTileMultipleSeqQ;
     default:
         throw std::invalid_argument("Unknown GroupLengths value");
     }
@@ -390,6 +397,15 @@ protected:
 
 using IntegrationGpuSdpaFwdBf16 = IntegrationSdpaFwd<bfloat16>;
 
+/// Runs a case on the current device and then, in the same process, on a second device of
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. The provider's module caches are process-wide and
+/// every device has its own HIP context, so the second device's plan must load that
+/// device's modules rather than be handed the first device's, and bind its device itself.
+class IntegrationGpuSdpaFwdSecondDeviceBf16 : public IntegrationSdpaFwd<bfloat16>
+{
+};
+
 /**
  * @brief Test fixture for shape-sweep tests parameterized on SdpaFwdTestCase.
  *
@@ -669,6 +685,34 @@ std::vector<GraphTestCase> getGraphTestCasesByPrecision(bool fp8)
     return cases;
 }
 
+// One no-mask batch-mode BF16 row per architecture, the first by table key: the second-device
+// run checks which device's module a plan loads and launches, which every row does alike.
+std::vector<GraphTestCase> getSecondDeviceTestCases()
+{
+    std::map<std::string, std::pair<std::string, const fmha_v3_fwdConfig*>> firstByArch;
+    for(const auto& [key, config] : cfg_fmha_fwd)
+    {
+        if(config.dtype == hip_kernel_provider_common::config::FP8BF16
+           || config.mode != hip_kernel_provider_common::BatchMode::BATCH
+           || static_cast<plan_utils::MaskType>(config.mask) != plan_utils::MaskType::NO_MASK)
+        {
+            continue;
+        }
+        auto& first = firstByArch[config.arch];
+        if(first.second == nullptr || key < first.first)
+        {
+            first = {key, &config};
+        }
+    }
+    std::vector<GraphTestCase> cases;
+    cases.reserve(firstByArch.size());
+    for(const auto& [arch, first] : firstByArch)
+    {
+        cases.push_back(configToTestCase(*first.second));
+    }
+    return cases;
+}
+
 // Every batch-mode kernel paired with stats (getGroupStatsTestCases pairs the group-mode
 // ones). The causal rows run at S_q > S_kv with bottom-right alignment, so their first
 // S_q - S_kv query rows see no key and their LSE is -inf. Each causal row also runs a
@@ -843,11 +887,13 @@ std::vector<GraphTestCase> getGroupEdgeLengthTestCases()
 // Every group row that serves GQA runs with stats over the standard lengths with two Q
 // heads per K/V head (GQA) and with one K/V head (MQA); with GQA it also runs with stats
 // and cu_seq_len over the edge lengths and, for causal rows, under a top-left mask on one
-// shared offset table. Every group row runs with stats over a single batch, and every
-// causal group row runs under a top-left mask with stats through one cu_seq_len table for
-// both sides. Each case matches its counterpart in getGroupStatsTestCases,
+// shared offset table. Every group row runs with stats over a single batch, every causal
+// group row runs under a top-left mask with stats through one cu_seq_len table for both
+// sides, and the gfx942 hd192x128 causal group row runs with stats at non-tile-multiple
+// S_q = 600 (lengths 599 and 260) to verify its ceil(s_seq_len/128) tile reversal on
+// device. Each case matches its counterpart in getGroupStatsTestCases,
 // getGroupEdgeLengthTestCases, getGroupTopLeftCausalTestCases or getGroupCuSeqLenTestCases
-// apart from the K/V head count, the batch count or the stats.
+// apart from the K/V head count, the batch count, S_q or the stats.
 std::vector<GraphTestCase> getGroupCoverageTestCases()
 {
     std::vector<GraphTestCase> cases;
@@ -873,6 +919,15 @@ std::vector<GraphTestCase> getGroupCoverageTestCases()
             sharedCuSeqLen.sharedCuSeqLen = true;
             sharedCuSeqLen.name += "SharedCuSeqLen";
             cases.push_back(sharedCuSeqLen);
+        }
+        if(config.arch == "gfx942" && config.hdim_q == 192 && config.hdim_v == 128 && causal)
+        {
+            auto nonTileMultiple
+                = groupTestCase(config, /*withStats=*/true, GroupLengths::NON_TILE_MULTIPLE_SEQ_Q);
+            nonTileMultiple.seqQ = 600;
+            nonTileMultiple.seqKv = 600;
+            nonTileMultiple.name += "NonTileMultipleSq600";
+            cases.push_back(nonTileMultiple);
         }
 
         if(!servesGqa(config))
@@ -1067,6 +1122,30 @@ INSTANTIATE_TEST_SUITE_P(StandardGroupCoverage,
 INSTANTIATE_TEST_SUITE_P(Fp8CausalQTiles,
                          IntegrationGpuSdpaFwdBf16,
                          testing::ValuesIn(getFp8CausalQTileTestCases()),
+                         GraphTestCase::getName);
+
+TEST_P(IntegrationGpuSdpaFwdSecondDeviceBf16, Correctness)
+{
+    const int peer = peerDeviceOfSameArch();
+    if(peer < 0)
+    {
+        GTEST_SKIP() << "needs a second device of the current device's architecture";
+    }
+
+    constexpr float K_TOLERANCE = 1e-2f;
+    runGraphTest(K_TOLERANCE);
+    if(IsSkipped() || HasFailure())
+    {
+        return;
+    }
+
+    ASSERT_NO_FATAL_FAILURE(rebindToDevice(peer));
+    runGraphTest(K_TOLERANCE);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuSdpaFwdSecondDeviceBf16,
+                         testing::ValuesIn(getSecondDeviceTestCases()),
                          GraphTestCase::getName);
 
 TEST_P(IntegrationGpuSdpaFwdShapeSweepBf16, Correctness)

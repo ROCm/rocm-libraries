@@ -208,6 +208,7 @@ Solutions:
   ScheduleIterAlg: 3
   ScheduleLocalWrite: 1
   SolutionIndex: 0
+  SolutionUID: 0ubIYBZBmgB0
   SourceSwap: true
   SpaceFillingAlgo: []
   StaggerU: 16
@@ -400,6 +401,7 @@ Solutions:
   ScheduleIterAlg: 3
   ScheduleLocalWrite: 1
   SolutionIndex: 1
+  SolutionUID: 0ubIYBZCIJsw
   SourceSwap: true
   SpaceFillingAlgo: []
   StaggerU: 16
@@ -592,6 +594,7 @@ Solutions:
   ScheduleIterAlg: 3
   ScheduleLocalWrite: 1
   SolutionIndex: 2
+  SolutionUID: 0ubIYBZBkuNy
   SourceSwap: true
   SpaceFillingAlgo: []
   StaggerU: 16

@@ -620,6 +620,7 @@ class BwdDkDvKnobs:
     #                  plain or causal, with dropout, never with bias or `gqa_pack`
     bias_f32: int | None = None
     u2: str | None = None
+    split_q: bool | None = None
 
     daz: bool | None = None
     strides_constexpr: bool | None = None
@@ -901,6 +902,8 @@ class BwdDkDvKnobs:
                 raise ValueError(
                     "u2 walks the query heads of a group one at a time and cannot fold them with gqa_pack"
                 )
+        if self.split_q and (self.u2 or self.gqa_pack):
+            raise ValueError("split_q cannot be combined with u2 or gqa_pack")
 
     def build_traits(self, meta):
         """The traits this configuration implies. **The one knob->traits map.**
@@ -1055,10 +1058,11 @@ def check_launch_limits(
     strides,
     bias=None,
     bias_elem_bytes=None,
+    out_elem_bytes=None,
 ):
     """Refuse a launch whose addressing exceeds the kernel's 32-bit limits (the kernel itself carries no guard, and an AOT launcher never calls `_args`).
 
-    `strides` maps each of `Q`, `K`, `V`, `DO`, `DK`, `DV` to `(stride_head, stride_seq)` in elements; `bias` is `(stride_head, stride_seq_q)` or
+    `strides` maps each of `Q`, `K`, `V`, `DO`, `DK`, `DV` to `(stride_head, stride_seq)` in elements; `out_elem_bytes` is the element width of `DK` and `DV` (`elem_bytes` when unset); `bias` is `(stride_head, stride_seq_q)` or
     `None` (its element width is `bias_elem_bytes`, `elem_bytes` when unset); `seqlen_q` / `seqlen_k` are the longest sequence (the padded length for a ragged batch); `group` is `num_head_q // num_head_k`.
 
     - **Slab bytes.** Each `(batch, head)` slab is bounded at `rows * stride_seq` elements (its suppression sentinel; the descriptor itself ends at
@@ -1077,14 +1081,19 @@ def check_launch_limits(
         "DV": seqlen_k,
     }
     for name, (stride_head, stride_seq) in strides.items():
+        width = (
+            out_elem_bytes
+            if (out_elem_bytes is not None and name in ("DK", "DV"))
+            else elem_bytes
+        )
         elems = rows[name] * stride_seq + (
             extra_heads * stride_head if name in ("Q", "DO") else 0
         )
-        if elems * elem_bytes >= SLAB_BYTES_LIMIT:
+        if elems * width >= SLAB_BYTES_LIMIT:
             raise ValueError(
                 f"{name}'s per-head slab of {rows[name]} rows at stride_seq {stride_seq}"
                 f"{f' plus {extra_heads} head steps of {stride_head}' if name in ('Q', 'DO') and extra_heads else ''} is "
-                f"{elems * elem_bytes} B, at or over the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B; the offsets wrap and a "
+                f"{elems * width} B, at or over the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B; the offsets wrap and a "
                 "suppressed store would land on real data"
             )
     if bias is not None:

@@ -36,7 +36,8 @@ from .SolutionStructs.Problem import ProblemType
 
 from .CustomKernels import getAllCustomKernelNames
 from .SolutionStructs import ProblemSizes, ActivationArgs, BiasTypeArgs, \
-        FactorDimArgs, GateTypeArgs
+        ScaleAlphaVecTypeArgs, FactorDimArgs, GateTypeArgs, isNullTypeArg
+from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 
 
 def getDefaultsForMissingParameters(paramList, defaultParams):
@@ -215,6 +216,7 @@ class BenchmarkProcess:
 
         activationConf = ""
         biasTypesConf  = ""
+        scaleAlphaVecTypesConf = ""
         factorDimConf  = ""
         deviceScalarAlphaModes = None
         pureGemmCallModes = None
@@ -231,6 +233,10 @@ class BenchmarkProcess:
                   if biasTypesConf:
                     printExit("Duplicated BiasTypeArgs.")
                   biasTypesConf = bfp["BiasTypeArgs"]
+                if "ScaleAlphaVecTypeArgs" in bfp:
+                  if scaleAlphaVecTypesConf:
+                    printExit("Duplicated ScaleAlphaVecTypeArgs.")
+                  scaleAlphaVecTypesConf = bfp["ScaleAlphaVecTypeArgs"]
                 if "FactorDimArgs" in bfp:
                   if factorDimConf:
                     printExit("Duplicated FactorDimArgs.")
@@ -260,18 +266,25 @@ class BenchmarkProcess:
                 if "GateTypeArgs" in bfp:
                   if gateTypesConf:
                     printExit("Duplicated GateTypeArgs.")
-                  gateTypesConf = bfp["GateTypeArgs"]                  
+                  gateTypesConf = bfp["GateTypeArgs"]
         else:
             sizes = defaultBatchedBenchmarkFinalProblemSizes if isbatched \
                 else defaultBenchmarkFinalProblemSizes
 
         if icacheFlush is None:
           icacheFlush = [False,]
+        if any(isNullTypeArg(stype) for stype in scaleAlphaVecTypesConf):
+          deviceScalarModes = deviceScalarAlphaModes if deviceScalarAlphaModes is not None \
+              else [scaleAlphaSupportsDeviceScalar(self.problemType["UseScaleAlphaVec"])]
+          if any(deviceScalarModes):
+            printExit("ScaleAlphaVecTypeArgs none cannot run with the device-scalar alpha: "
+                      "it is read through the scaleAlphaVec pointer.")
 
         self.problemSizes = ProblemSizes(self.problemType, sizes)
         checkCDBufferAndStrides(self.problemType, self.problemSizes, globalParameters["CEqualD"])
 
         self.biasTypesArgs  = BiasTypeArgs(self.problemType, biasTypesConf)
+        self.scaleAlphaVecTypesArgs = ScaleAlphaVecTypeArgs(self.problemType, scaleAlphaVecTypesConf)
         self.activationArgs = ActivationArgs(self.problemType, activationConf)
         self.factorDimArgs  = FactorDimArgs(self.problemType, factorDimConf)
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
@@ -355,6 +368,7 @@ class BenchmarkProcess:
                 self.internalSupportParams, \
                 self.problemSizes, \
                 self.biasTypesArgs, \
+                self.scaleAlphaVecTypesArgs, \
                 self.factorDimArgs, \
                 self.activationArgs, \
                 self.icacheFlushArgs, \
@@ -432,7 +446,7 @@ def constructLazyForkPermutations(forkParams, paramGroups):
 class BenchmarkStep:
     """A single benchmark step which consists of constant and fork parameters and a set of sizes"""
 
-    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
+    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
         """Basic constructor storing each argument"""
         self.forkParams = forkParams
         self.constantParams = constantParams
@@ -441,6 +455,7 @@ class BenchmarkStep:
         self.internalSupportParams = internalSupportParams
         self.problemSizes = problemSizes
         self.biasTypeArgs = biasTypeArgs
+        self.scaleAlphaVecTypeArgs = scaleAlphaVecTypeArgs
         self.factorDimArgs = factorDimArgs
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
         self.pureGemmCallModes = pureGemmCallModes

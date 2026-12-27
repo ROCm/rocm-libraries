@@ -55,6 +55,8 @@ def test_there_are_forward_engines_to_check() -> None:
         "sdpa_aiw",
         "sdpa_cdna",
         "sdpa_cdna_dualwave",
+        "sdpa_gfx1250",
+        "sdpa_gfx1250_prefill",
         "sdpa_rdna",
         "sdpa_rdna_decode",
     ]
@@ -110,8 +112,6 @@ _CDNA_CONSTANTS = {
     "sdpa_cdna": {"any_diagonal": 1, "split_kv": 0, "pack_gqa": 0},
     "sdpa_cdna_dualwave": {
         "kv_align": 0,
-        "qk_mask": 0,
-        "has_sink": 0,
         "dv_split": 1,
         "split_kv": 0,
         "pack_gqa": 0,
@@ -156,8 +156,9 @@ def _cdna_matches(op: str, k: dict, s: Spec) -> bool:
     biased = s.bias != "none"
     dualwave = op == "sdpa_cdna_dualwave"
     split = _flag(op, k, "split_kv") == 1
-    # Only a 16-bit, key-contiguous, row-aligned bias is read by the vectorized objects.
-    if biased and _flag(op, k, "bias_kstrided") == 0 and s.bias != "q_vec":
+    # Only a key-contiguous, row-aligned bias in the query's dtype is read by the vectorized objects.
+    expected_vec_bias = "f32_vec" if s.dtype == "f32" else "q_vec"
+    if biased and _flag(op, k, "bias_kstrided") == 0 and s.bias != expected_vec_bias:
         return False
     if _CDNA_CONSTANTS[op].get("any_diagonal", k.get("any_diagonal")) == 0 and (
         not s.diag_zero
@@ -181,8 +182,6 @@ def _cdna_matches(op: str, k: dict, s: Spec) -> bool:
         ):
             return False
     elif (s.head_dim_v != s.head_dim) if follows else (baked_dv != s.head_dim_v):
-        return False
-    if follows and split and s.head_dim_v != baked_dv:
         return False
     if qk_mask == 1:
         return s.head_dim <= baked_d and s.head_dim % QK_MASK_ALIGN == 0
@@ -241,10 +240,29 @@ def _aiw_matches(op: str, k: dict, s: Spec) -> bool:
     )
 
 
+def _gfx1250_matches(op: str, k: dict, s: Spec) -> bool:
+    """``flydslSdpaGfx1250KernelMatches`` on the fields a row bakes."""
+    if (
+        _baked(k, "head_dim") == GENERIC
+        and k.get("head_dim_max", 0) > 512
+        and s.head_dim <= 512
+    ):
+        return False
+    return _rdna_matches(op, k, s)
+
+
+def _gfx1250_prefill_matches(op: str, k: dict, s: Spec) -> bool:
+    """``flydslSdpaGfx1250PrefillKernelMatches`` on the fields a row bakes."""
+    del op
+    return s.head_dim == k["head_dim"] and s.head_dim_v == k["head_dim_v"]
+
+
 _MATCHERS: dict[str, Callable[[str, dict, Spec], bool]] = {
     "sdpa_cdna": _cdna_matches,
     "sdpa_cdna_dualwave": _cdna_matches,
     "sdpa_cdna_decode": _cdna_matches,
+    "sdpa_gfx1250": _gfx1250_matches,
+    "sdpa_gfx1250_prefill": _gfx1250_prefill_matches,
     "sdpa_rdna": _rdna_matches,
     "sdpa_rdna_decode": _rdna_matches,
     "sdpa_aiw": _aiw_matches,
@@ -279,7 +297,19 @@ def _aiw_knobs(instance: Instance) -> dict:
         sink=bool(k["has_sink"]),
         **({"dropout": True, "philox_width": 32} if k["has_dropout"] else {}),
     )
-    plan = tuning.plan(meta).knobs
+    if k.get("block_m") is not None:
+        overrides = tuning.FmhaKnobs(
+            block_m=k["block_m"],
+            block_n=32,
+            row_subtiles=1,
+            k_prefetch_dist=0,
+            v_prefetch_dist=0,
+        )
+    elif padded and k["head_dim_max"] == 80:
+        overrides = tuning.FmhaKnobs(row_subtiles=1)
+    else:
+        overrides = None
+    plan = tuning.plan(meta, overrides=overrides).knobs
     knobs = dict(k)
     knobs.update({name: int(getattr(plan, name)) for name in _AIW_SCHEDULE})
     # The workgroup is NUM_WAVES * 32: with the K prefetch off, one wave per 16 * row_subtiles
@@ -347,13 +377,14 @@ def _sweep(op: str, arch: str) -> tuple[list[tuple], list[bool], int]:
             _flag(op, k, "has_sink"),
             _flag(op, k, "has_dropout"),
             k["has_bias"],
+            k.get("gqa_ratio") if op == "sdpa_gfx1250_prefill" else None,
         )
         buckets.setdefault(key, []).append(n)
     pairs = _head_dim_pairs(rows)
     matched = [False] * len(rows)
     collisions: list[tuple] = []
     specs = 0
-    for (dtype, causal, sink, dropout, has_bias), members in buckets.items():
+    for (dtype, causal, sink, dropout, has_bias, _gqa), members in buckets.items():
         kinds = [b for b in _bias_kinds(dtype) if (b != "none") == bool(has_bias)]
         kv_values = (
             (True, False)

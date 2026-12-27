@@ -136,6 +136,9 @@ __all__ = [
     "lds_f32_load",
     "reduce_s_across_shards",
     "cond_load",
+    "VARLEN_SINK_F32",
+    "load_sink_f32",
+    "store_dsink",
     "seqinfo_addr",
     "decode_addressing",
     "tensor_origin",
@@ -1198,6 +1201,52 @@ def cond_load(cond, addr, default):
     with ir.InsertionPoint(if_op.else_block):
         _scf.YieldOp([fx.as_ir_value(default)])
     return fx.Int32(if_op.results[0])
+
+
+VARLEN_SINK_F32 = 1 << 19
+
+
+def _global_ptr_ty(ty, align):
+    return fx.PointerType.get(
+        elem_ty=ty.ir_type,
+        address_space=fx.AddressSpace.Global,
+        alignment=align,
+    )
+
+
+def load_sink_f32(sink_ptr, head, elem, is_f32_sink):
+    """Load `sink[head]` as fp32, branching on `is_f32_sink` to avoid speculative OOB reads."""
+    if_op = _scf.IfOp(fx.as_ir_value(is_f32_sink), results_=[T.f32], has_else=True)
+    with ir.InsertionPoint(if_op.then_block):
+        v = fx.ptr_load(
+            fx.recast_iter(_global_ptr_ty(fx.Float32, 4), sink_ptr) + fx.Int64(head),
+            fx.Float32,
+        )
+        _scf.YieldOp([fx.as_ir_value(v)])
+    with ir.InsertionPoint(if_op.else_block):
+        v = fx.ptr_load(
+            fx.recast_iter(_global_ptr_ty(elem, 2), sink_ptr) + fx.Int64(head),
+            elem,
+        ).to(fx.Float32)
+        _scf.YieldOp([fx.as_ir_value(v)])
+    return fx.Float32(if_op.results[0])
+
+
+def store_dsink(total, dsink_ptr, head, elem, is_f32_sink):
+    """Store `total` (fp32) to `dsink[head]`, branching on `is_f32_sink` to avoid speculative OOB writes."""
+    if_op = _scf.IfOp(fx.as_ir_value(is_f32_sink), results_=[], has_else=True)
+    with ir.InsertionPoint(if_op.then_block):
+        fx.ptr_store(
+            total,
+            fx.recast_iter(_global_ptr_ty(fx.Float32, 4), dsink_ptr) + fx.Int64(head),
+        )
+        _scf.YieldOp([])
+    with ir.InsertionPoint(if_op.else_block):
+        fx.ptr_store(
+            total.to(elem),
+            fx.recast_iter(_global_ptr_ty(elem, 2), dsink_ptr) + fx.Int64(head),
+        )
+        _scf.YieldOp([])
 
 
 def philox_offset_base(offset1, offset2):

@@ -7,9 +7,10 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
 ## Method
 
 1. **Claimed.** Extract every claim from the PR description. For a testing claim record command, suite, architecture, OS,
-   configuration and result; flag claims with no command or arch. Confirm a claim from CI or the author's own log; report each
-   claim neither confirms as a finding or as `pending RUN` for `AUTH-f1`; list each confirmed one under **Checked, no finding**
-   with its evidence.
+   configuration and result; flag claims with no command or arch. Whenever the PR description quotes a literal CLI smoke command
+   with an observed exit code or output (such as a file size or summary line), record that exact command and claimed result as
+   `pending RUN` for `AUTH-f1`. Confirm a claim from CI or the author's own log; report each claim neither confirms as a finding
+   or as `pending RUN` for `AUTH-f1`; list each confirmed one under **Checked, no finding** with its evidence.
 2. **Executed in CI.** For every check run at `$HEAD` that executes tests, record suite, arch, OS, and executed and skipped counts:
    `gh api --paginate "repos/<owner>/<repo>/commits/$HEAD/check-runs" --jq '.check_runs[] | [.name,.conclusion,.html_url] | @tsv'`;
    the run id is the `/runs/<id>/` segment of a check's `html_url`. Save each log, never print it:
@@ -23,6 +24,17 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      Credit it only within the PR CI coverage that [build-validate.md](build-validate.md) *Shipped heuristic models* states.
    - `.github/workflows/therock-multi-arch-ci.yml`: read the setup job's `tests disabled (...)` lines; count a family only from
      executed test counts ([../policy.md](../policy.md) *Review rules*, green is not coverage).
+     With no executed multi-arch run at `$HEAD` (a draft PR without `ci:run-on-draft` gets none), `AUTH` does not infer tested
+     families from the workflow's family list (`linux_amdgpu_families`, `windows_amdgpu_families`): the workflow builds families
+     PR CI does not test. For each family step 3 requires, it states whether PR CI tests that family: apply
+     [therock.md](therock.md) section 2 **Families** to the pinned TheRock files fetched under *Red flags* and to the `$HEAD`
+     caller workflow. A family answer that depends on an override `AUTH` cannot resolve from those files, or on a file the fetch
+     reported `UNVERIFIED`, is `UNVERIFIED` (as in [therock.md](therock.md) **Tier**); with no `amdgpu_family_matrix.py` the
+     supported families are `UNVERIFIED` too, and with no pin every family answer is. For a family PR CI does not test, it names
+     the opt-in labels ([therock.md](therock.md) section 2 **Families**) or the off-CI run that would cover it. A skipped test job
+     counts as not run.
+     A required family with no executed run is a missing pair ([../policy.md](../policy.md) *Review rules*); a planned run is
+     the step that closes it (*Red flags*), not coverage.
 3. **Required.** Classify the diff: arch-independent → standard PR CI; behavior-shifting → multi-arch; arch-scoped → exactly
    those archs; support-surface expanding → every supported family. Take arch scope from the code (gfx names in paths,
    descriptors, kernel tables, `#if` guards, CMake arch lists). Do not over-escalate: tooling- or docs-only changes need only the
@@ -51,8 +63,9 @@ serialized data; a log of a freshly built plan credits none ([../policy.md](../p
 
 ## Reconcile with `RUN` (`AUTH-f1`)
 
-Compare each `pending RUN` claim with the matching `RUN` suite row (selected, passed, skipped, failed, engine). Report a claim `RUN`
-contradicts or could not execute. Standing check: every consumer in **Consumers** ([orient.md](orient.md); `CONTEXT.md`) needs an
+Compare each `pending RUN` claim with the matching `RUN` suite row (selected, passed, skipped, failed, engine) and each literal
+CLI smoke command with `RUN`'s verbatim execution result (exit code and output/size). Report any claim `RUN` contradicts or
+could not execute (`process` at `IMPORTANT`). Standing check: every consumer in **Consumers** ([orient.md](orient.md); `CONTEXT.md`) needs an
 executed test, from CI or `RUN`; report each one with none. Credit each flag `RUN` enabled (its `Flag:` lines under **Coverage**) against the
 change's **Options and guards**: a changed file whose flag no run enabled is unexercised, at the tier [../policy.md](../policy.md)
 *Review rules* gives it.
@@ -74,12 +87,22 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 Close each gap with the suite, arch and run that covers it. For a family PR CI does not test, that is a `workflow_dispatch` of
 `therock-multi-arch-ci.yml` (inputs `linux_amdgpu_families` and `pr_labels`, e.g. `test:hipdnn,test_filter:quick`; a
 `test_filter:<tier>` label sets the tier, otherwise see [therock.md](therock.md) **Tier**; check the tests carry it) or the PR labels `ci:<family>` and `ci:test:<family>`, not a PR rerun. Take supported families from TheRock's
-`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list. Fetch it without cloning
-TheRock (`AUTH` must not clone it):
+`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list; step 2 also reads
+`build_tools/github_actions/configure_multi_arch_ci.py` (family overrides) and `build_tools/github_actions/fetch_test_configurations.py`
+(each job's `exclude_family`) at the same pin. Fetch them without cloning TheRock (`AUTH` must not clone it), then `"$GREP"`
+the saved files. A missing pin or a failed fetch prints an `UNVERIFIED:` line and the lane goes on (step 2):
 
 ```bash
 . ./env.sh
 ref=$(git -C "$CLONE" show "$HEAD:.github/actions/ci-env/action.yml" | "$GREP" -A2 'therock-ref:' | "$GREP" -oE '[0-9a-f]{40}' | head -n1)
-[ ${#ref} -eq 40 ] || { echo "STOP: cannot read therock-ref at HEAD" >&2; exit 1; }
-gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/amdgpu_family_matrix.py?ref=$ref" --jq .content | base64 -d
+if [ ${#ref} -ne 40 ]; then
+  echo "UNVERIFIED: cannot read therock-ref at HEAD; no TheRock file fetched" >&2
+else
+  mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"
+  for f in amdgpu_family_matrix.py configure_multi_arch_ci.py fetch_test_configurations.py; do
+    out="$EVIDENCE/r<N>/lanes/AUTH-evidence/$f"
+    gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/$f?ref=$ref" --jq .content | base64 -d > "$out"
+    [ -s "$out" ] || { rm -f "$out"; echo "UNVERIFIED: cannot fetch $f at TheRock $ref" >&2; }
+  done
+fi
 ```

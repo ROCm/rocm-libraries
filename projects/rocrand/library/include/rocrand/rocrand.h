@@ -249,6 +249,8 @@ rocrand_status ROCRANDAPI rocrand_destroy_generator(rocrand_generator generator)
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate(rocrand_generator generator,
@@ -274,6 +276,8 @@ rocrand_status ROCRANDAPI rocrand_generate(rocrand_generator generator,
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
  * - ROCRAND_TYPE_ERROR if the generator can't natively generate 64-bit random numbers \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_long_long(rocrand_generator       generator,
@@ -298,6 +302,8 @@ rocrand_status ROCRANDAPI rocrand_generate_long_long(rocrand_generator       gen
 * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
 * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
 * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 rocrand_status ROCRANDAPI rocrand_generate_char(rocrand_generator generator,
@@ -322,6 +328,8 @@ rocrand_status ROCRANDAPI rocrand_generate_char(rocrand_generator generator,
 * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
 * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
 * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 rocrand_status ROCRANDAPI rocrand_generate_short(rocrand_generator generator,
@@ -346,6 +354,8 @@ rocrand_status ROCRANDAPI rocrand_generate_short(rocrand_generator generator,
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_uniform(rocrand_generator generator,
@@ -370,6 +380,8 @@ rocrand_status ROCRANDAPI rocrand_generate_uniform(rocrand_generator generator,
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_uniform_double(rocrand_generator generator,
@@ -394,6 +406,8 @@ rocrand_status ROCRANDAPI rocrand_generate_uniform_double(rocrand_generator gene
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_uniform_half(rocrand_generator generator,
@@ -417,6 +431,8 @@ rocrand_status ROCRANDAPI rocrand_generate_uniform_half(rocrand_generator genera
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_normal(
@@ -439,6 +455,8 @@ rocrand_status ROCRANDAPI rocrand_generate_normal(
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_normal_double(
@@ -461,6 +479,8 @@ rocrand_status ROCRANDAPI rocrand_generate_normal_double(
 * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
 * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
 * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 rocrand_status ROCRANDAPI rocrand_generate_normal_half(
@@ -483,6 +503,8 @@ rocrand_status ROCRANDAPI rocrand_generate_normal_half(
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_log_normal(
@@ -505,6 +527,8 @@ rocrand_status ROCRANDAPI rocrand_generate_log_normal(
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_log_normal_double(
@@ -527,6 +551,8 @@ rocrand_status ROCRANDAPI rocrand_generate_log_normal_double(
 * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
 * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
 * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 rocrand_status ROCRANDAPI rocrand_generate_log_normal_half(
@@ -546,9 +572,10 @@ rocrand_status ROCRANDAPI rocrand_generate_log_normal_half(
  * \return
  * - ROCRAND_STATUS_NOT_CREATED if the generator wasn't created \n
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
- * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, infinite or NaN \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, infinite or NaN, or if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 rocrand_status ROCRANDAPI rocrand_generate_poisson(rocrand_generator generator,
@@ -571,6 +598,8 @@ rocrand_status ROCRANDAPI rocrand_generate_poisson(rocrand_generator generator,
  * \return
  * - ROCRAND_STATUS_NOT_CREATED if the generator wasn't created \n
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - ROCRAND_STATUS_INTERNAL_ERROR if the stream's device could not be queried or made current \n
  * - ROCRAND_STATUS_SUCCESS if the seeds were generated successfully \n
  */
 rocrand_status ROCRANDAPI rocrand_initialize_generator(rocrand_generator generator);
@@ -589,6 +618,10 @@ rocrand_status ROCRANDAPI rocrand_initialize_generator(rocrand_generator generat
  * hipStreamWaitEvent() on the new stream. Otherwise, the results of the work on both
  * streams are undefined. This is not needed for generators created with
  * rocrand_create_generator_host_blocking().
+ *
+ * A device generator is bound to the device of its stream the first time it is initialized
+ * or generates numbers. After that, initialization and generation return
+ * ROCRAND_STATUS_OUT_OF_RANGE while the generator's stream belongs to another device.
  *
  * \param generator Generator to modify
  * \param stream Stream to use or NULL for default stream

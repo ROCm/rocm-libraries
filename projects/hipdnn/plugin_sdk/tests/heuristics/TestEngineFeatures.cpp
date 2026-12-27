@@ -32,6 +32,11 @@ struct Device
     int memoryBusWidth = 256;
     int memoryClockRate = 1000;
     size_t sharedMemPerBlock = 65536;
+    int clockRate = 2100000;
+    int l2CacheSize = 4194304;
+    int regsPerBlock = 32768;
+    int xcdCount = 8;
+    int physicalMultiProcessorCount = 128;
 };
 
 void addTensor(GraphT& graph,
@@ -225,10 +230,11 @@ GraphT convBiasReluGraph()
 // Features published for these graphs. Shipped models read these names, so each must keep
 // its name, value and JSON kind.
 constexpr const char* GOLDEN_DEVICE = R"json({
-    "device.cu_count": 64, "device.lds_size": 65536, "device.memory_bus_width": 256,
-    "device.memory_clock_rate": 1000, "device.multi_processor_count": 64,
-    "device.peak_memory_bandwidth": 64000000.0, "device.total_global_mem": 1024,
-    "device.warp_size": 32
+    "device.clock_rate": 2100000, "device.cu_count": 64, "device.l2_cache_size": 4194304,
+    "device.lds_size": 65536, "device.memory_bus_width": 256, "device.memory_clock_rate": 1000,
+    "device.multi_processor_count": 64, "device.peak_memory_bandwidth": 64000000.0,
+    "device.physical_cu_count": 128, "device.regs_per_block": 32768,
+    "device.total_global_mem": 1024, "device.warp_size": 32, "device.xcd_count": 8
 })json";
 
 constexpr const char* GOLDEN_MATMUL_BROADCAST = R"json({
@@ -2662,6 +2668,63 @@ TEST(TestProblemFeatureCache, ConcurrentCallersEachGetTheirGraphsFeatures)
 
     EXPECT_EQ(wrong.load(), 0U);
     EXPECT_LE(problemFeatureCache().size(), ProblemFeatureCache::CAPACITY);
+}
+
+TEST(TestEngineFeatures, DeviceFeatureValuesSupportsPlainAndComposedProperties)
+{
+    struct PlainHipLikeDevice
+    {
+        int multiProcessorCount = 38;
+        int warpSize = 64;
+        size_t totalGlobalMem = 1024;
+        int memoryBusWidth = 8192;
+        int memoryClockRate = 2600000;
+        size_t sharedMemPerBlock = 65536;
+        int clockRate = 2100000;
+        int l2CacheSize = 4194304;
+        int regsPerBlock = 32768;
+    };
+
+    struct ComposedPredictionLikeDevice
+    {
+        PlainHipLikeDevice properties{};
+        int xcdCount = 8;
+        int physicalMultiProcessorCount = 304;
+    };
+
+    const auto toMap = [](const auto& values) {
+        std::unordered_map<std::string, int64_t> out;
+        for(const auto& [name, value] : values)
+        {
+            if(const auto* asInt = std::get_if<int64_t>(&value))
+            {
+                out.emplace(name, *asInt);
+            }
+        }
+        return out;
+    };
+
+    // Plain property structs without supplemental fields exercise the SFINAE 0-fallback.
+    const auto plain
+        = toMap(hipdnn_plugin_sdk::heuristics::deviceFeatureValues(PlainHipLikeDevice{}));
+    EXPECT_EQ(plain.at("cu_count"), 38);
+    EXPECT_EQ(plain.at("lds_size"), 65536);
+    EXPECT_EQ(plain.at("clock_rate"), 2100000);
+    EXPECT_EQ(plain.at("l2_cache_size"), 4194304);
+    EXPECT_EQ(plain.at("regs_per_block"), 32768);
+    EXPECT_EQ(plain.at("xcd_count"), 0);
+    EXPECT_EQ(plain.at("physical_cu_count"), 0);
+
+    // Composed structs (like PredictionDevice) forward base fields and supplemental attributes.
+    const auto composed
+        = toMap(hipdnn_plugin_sdk::heuristics::deviceFeatureValues(ComposedPredictionLikeDevice{}));
+    EXPECT_EQ(composed.at("cu_count"), 38);
+    EXPECT_EQ(composed.at("lds_size"), 65536);
+    EXPECT_EQ(composed.at("clock_rate"), 2100000);
+    EXPECT_EQ(composed.at("l2_cache_size"), 4194304);
+    EXPECT_EQ(composed.at("regs_per_block"), 32768);
+    EXPECT_EQ(composed.at("xcd_count"), 8);
+    EXPECT_EQ(composed.at("physical_cu_count"), 304);
 }
 
 } // namespace

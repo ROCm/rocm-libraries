@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -258,17 +260,36 @@ TEST(TestIngestorPlanCodec, RoundTripsEmptyOptionalContent)
 
 TEST(TestIngestorPlanCodec, RoundTripsADoubleLaunchValueExactly)
 {
-    IngestorPlanPayload payload = makePayload(KernelSourceKind::EMBEDDED_SOURCE);
-    payload.launchValues = {{"x", 0.1}};
-    const IngestorPlanPayload decoded = decode(encodeIngestorPlan(payload));
+    for(const double expected : {0.1,
+                                 -0.0,
+                                 0.0,
+                                 -3.5,
+                                 std::numeric_limits<double>::denorm_min(),
+                                 std::numeric_limits<double>::max()})
+    {
+        IngestorPlanPayload payload = makePayload(KernelSourceKind::EMBEDDED_SOURCE);
+        payload.launchValues.emplace("scalar.0", expected);
+        const IngestorPlanPayload decoded = decode(encodeIngestorPlan(payload));
 
-    const double expected = 0.1;
-    const double actual = std::get<double>(decoded.launchValues.at("x"));
-    uint64_t expectedBits = 0;
-    uint64_t actualBits = 0;
-    std::memcpy(&expectedBits, &expected, sizeof(expected));
-    std::memcpy(&actualBits, &actual, sizeof(actual));
-    EXPECT_EQ(actualBits, expectedBits);
+        const double actual = std::get<double>(decoded.launchValues.at("scalar.0"));
+        uint64_t expectedBits = 0;
+        uint64_t actualBits = 0;
+        std::memcpy(&expectedBits, &expected, sizeof(expected));
+        std::memcpy(&actualBits, &actual, sizeof(actual));
+        EXPECT_EQ(actualBits, expectedBits);
+        EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+        EXPECT_EQ(decoded, payload);
+    }
+}
+
+TEST(TestIngestorPlanCodec, ReadsAnOmittedDoubleDefaultFromTheOriginalFormat)
+{
+    RawPlan raw;
+    raw.values = {{"scalar.0", fb::LaunchValueData::DoubleValue}};
+    const auto decoded = decode(buildRawPayload(raw));
+    const auto value = std::get<double>(decoded.launchValues.at("scalar.0"));
+    EXPECT_EQ(value, 0.0);
+    EXPECT_FALSE(std::signbit(value));
 }
 
 TEST(TestIngestorPlanCodec, BodyStartsAtTheHeaderSizeAndCodeIsSixteenByteAligned)

@@ -20,27 +20,18 @@ Configured in-tree (as a subdirectory of an RPP build) the suite reuses that bui
 ./rpp_tests                        # run every test
 ./rpp_tests --gtest_list_tests     # list tests without running
 ./rpp_tests --help                 # full GTest options
-ctest -j8                          # run via CTest, one test per operator
+./rpp_tests --gtest_filter='*RotateTest*'      # one operator
+./rpp_tests --gtest_filter='Image_Geometric/*' # one category
+./rpp_tests --gtest_filter='Voxel_*'           # one domain: Image, Misc, Voxel, Audio
 ```
 
-CTest registers one test per GTest suite — that is, one per operator — discovered from the binary
-after each build. A failure names the operator that failed, and `--output-on-failure` prints the
-reporter's detail for it:
-
-```shell
-ctest -j8 --output-on-failure     # print the failing operator's output
-ctest -R Rotate                   # one operator (CTest test names are the GTest suite names)
-ctest -L Image_Geometric          # one category
-ctest -L voxel                    # one domain: image, misc, voxel, audio, core
-ctest -N                          # list the registered tests
-ctest --no-label-summary          # drop the per-label timing block CTest prints after a run
-GTEST_COLOR=yes ctest ...         # keep colour; CTest captures output, so it is off by default
-```
+Built inside rocm-libraries, CTest also registers one test per tier from `test_categories.yaml`
+(`ctest -L quick`, `ctest -L standard`, ...), matching TheRock's tiered CI.
 
 > [!NOTE]
-> Registering one CTest test per *case* instead is available via `cmake -DRPP_TEST_CTEST_PER_CASE=ON ..`.
-> It isolates each of the cases in its own process, so a segfault or GPU fault takes down one
-> case rather than its whole operator suite.
+> To find the case behind a segfault or GPU fault, run its suite with stock GTest output, which
+> prints each case before running it:
+> `RPP_TEST_PLAIN_OUTPUT=1 ./rpp_tests --gtest_filter='Image_Geometric/RotateTest.*'`.
 
 ## Output
 

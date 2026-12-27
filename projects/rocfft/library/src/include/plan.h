@@ -208,7 +208,7 @@ struct rocfft_field_t
      * interleaved fields convert to each other.
      *
      * @param[in] placement Intended placement of each brick's results. For
-     * out-of-place transforms, the returned bricks have contiguous layouts.
+     * out-of-place transforms, the returned bricks have contiguous layouts with zero offsets.
      * @param[in] other_innermost_length_is_odd Whether the returned field's
      * innermost length is odd. Only used when converting Hermitian interleaved
      * to real.
@@ -363,12 +363,10 @@ private:
 
 struct rocfft_plan_description_t
 {
-    // Array types of the I/O data sets are stored in input_layout/output_layout
+    // Array types and in-buffer offsets of the I/O data sets are stored in
+    // input_layout/output_layout
     data_set_t input_layout;
     data_set_t output_layout;
-
-    std::array<size_t, 2> inOffset  = {0, 0};
-    std::array<size_t, 2> outOffset = {0, 0};
 
     std::vector<rocfft_field_t> inFields;
     std::vector<rocfft_field_t> outFields;

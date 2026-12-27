@@ -1,14 +1,19 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Cross-artifact contract tests for the hipdnn-deep-review capture-coverage pointers: the
-section a TESTQ packet points to, and the TESTB dimension EXEC's handoff cites. The lane rules
-themselves are checked by trial runs, not by these tests."""
+section a TESTQ packet points to, the TESTB dimension EXEC's handoff cites, the harness
+flags EXEC names, and the TheRock rules AUTH cites. The lane rules themselves are checked
+by trial runs, not by these tests.
+"""
 
 import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "hipdnn-deep-review"
+REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
 def section(path: Path, heading: str) -> str:
@@ -71,3 +76,59 @@ def test_exec_capture_handoff_cites_an_existing_testb_dimension():
     assert any(
         ln.startswith(f"- **{cite.group(2)}.**") for ln in dims
     ), f"test-breadth.md Dimensions has no `- **{cite.group(2)}.**` bullet"
+
+
+MAIN_CPP = REPO_ROOT / "dnn-providers" / "integration-tests" / "src" / "main.cpp"
+
+
+@pytest.mark.skipif(
+    not (REPO_ROOT / "dnn-providers").is_dir(), reason="needs the rocm-libraries tree"
+)
+def test_exec_names_only_harness_flags_the_integration_tests_define():
+    # catches: the EXEC lane naming a harness flag the integration tests no longer define,
+    # including a misspelt suffix (`--graph-capture2`, `--graph-capture-First`), a
+    # flag registered only inside a `//` or `/* ... */` comment or under an alias the
+    # test did not expect, and main.cpp moved or deleted in a full tree
+    lane = (SKILL / "lanes" / "execution-contract.md").read_text(encoding="utf-8")
+    flags = set(re.findall(r"--graph-capture[A-Za-z0-9_-]*", lane))
+    assert flags, "execution-contract.md names no --graph-capture flag"
+    assert MAIN_CPP.is_file(), f"{MAIN_CPP} is missing; repoint MAIN_CPP"
+    code = re.sub(r"/\*.*?\*/", "", MAIN_CPP.read_text(encoding="utf-8"), flags=re.S)
+    code = re.sub(r"//[^\n]*", "", code)
+    registered = {
+        name
+        for args in re.findall(r"\badd_argument\(([^)]*)\)", code)
+        for name in re.findall(r'"(--[^"]+)"', args)
+    }
+    assert registered, "found no add_argument flag in main.cpp; the parse is broken"
+    missing = sorted(flags - registered)
+    assert not missing, f"integration-tests main.cpp defines no {missing}"
+
+
+def test_author_testing_therock_pointers_name_existing_run_in_headings():
+    # catches: a `therock.md` run-in heading (for example **Families.**) renamed or moved to
+    # another section, so an AUTH pointer cites a rule the ROCK lane no longer states,
+    # and a `therock.md` link the pointer pattern no longer reads, so it goes unchecked
+    lanes = SKILL / "lanes"
+    auth = " ".join((lanes / "author-testing.md").read_text(encoding="utf-8").split())
+    matches = re.findall(r"\]\(therock\.md\)(?: section (\d+))? \*\*([^*]+)\*\*", auth)
+    links = auth.count("](therock.md)")
+    assert links == len(matches), (
+        f"{links - len(matches)} of {links} `](therock.md)` links in author-testing.md"
+        " lack a `[section N] **Name**` pointer the test can check"
+    )
+    pointers = set(matches)
+    assert pointers, "author-testing.md makes no `[...](therock.md) **Name**` pointer"
+    therock = (lanes / "therock.md").read_text(encoding="utf-8")
+    for number, name in sorted(pointers):
+        scope = therock
+        if number:
+            match = re.search(
+                rf"^## {number}\. [^\n]*\n(.*?)(?=^## |\Z)", therock, re.M | re.S
+            )
+            assert match, f"therock.md has no `## {number}.` section"
+            scope = match.group(1)
+        where = f"section {number} of therock.md" if number else "therock.md"
+        assert re.search(
+            rf"^\*\*{re.escape(name)}\.\*\*", scope, re.M
+        ), f"{where} has no `**{name}.**` run-in heading"

@@ -50,6 +50,9 @@ def _group_key(kind: str, row) -> tuple:
         knobs.get("bias_f32"),
         knobs.get("u2"),
         knobs.get("store_db"),
+        knobs.get("split_q"),
+        knobs.get("split_kv"),
+        knobs.get("sink"),
         _is_small_sq(kind, row),
     )
 
@@ -212,6 +215,9 @@ def test_gfx12_priorities_are_strictly_unique_per_class(kind: str) -> None:
             k.get("bias_f32"),
             k.get("u2"),
             k.get("store_db"),
+            k.get("split_q"),
+            k.get("split_kv"),
+            k.get("sink"),
             k["head_dim_v"] == k["head_dim"],
         )
         slot = (k["head_dim"], k["padded"], k["floor"])
@@ -238,13 +244,15 @@ def test_small_sq_row_outranks_every_tile16_row_of_its_cell(kind: str) -> None:
     small = 0
     for row in table:
         dtype, tile, cls = row[0], row[1], row[2]
+        base = _row_instance(kind, row)
         if (
             tile != 16
             or dtype == "fp32"
-            or _is_small_sq(kind, _row_instance(kind, row))
+            or _is_small_sq(kind, base)
+            or base.knobs.get("split_q") == 1
+            or base.knobs.get("split_kv") == 1
         ):
             continue
-        base = _row_instance(kind, row)
         new = _row_instance(kind, _with_block(kind, row, BLOCK))
         assert _is_small_sq(kind, new) and not _is_small_sq(kind, base)
         assert new.priority == base.priority + BOOST, (kind, row)
@@ -260,6 +268,8 @@ def test_small_sq_row_outranks_every_tile16_row_of_its_cell(kind: str) -> None:
             )
             == (dtype, int(cls == "causal"), int(cls == "bias"), row[4])
             and not _is_small_sq(kind, i)
+            and i.knobs.get("split_q") != 1
+            and i.knobs.get("split_kv") != 1
         ]
         assert cell
         assert new.priority > max(i.priority for i in cell), (kind, row)
@@ -285,13 +295,69 @@ def test_small_sq_boost_preserves_store_db_twin_order_and_other_priorities() -> 
     assert twins[0].priority == twins[1].priority + 1
     formula_span = 1  # store_db adds 0 or 1 to the tile's priority
     assert BOOST > formula_span
-    for kind in ("dkdv", "dq"):
-        for row in instances_for(f"sdpa_bwd_{kind}", "gfx942") + instances_for(
-            f"sdpa_bwd_{kind}", "gfx90a"
-        ):
-            assert (
-                row.priority
-                == _instances.PRIORITY_SPECIALIZED
-                + 1
-                + (256 - row.knobs["head_dim"]) // 16
-            )
+    for arch in ("gfx942", "gfx90a"):
+        for kind in ("dkdv", "dq"):
+            by_cell: dict[tuple, list[int]] = {}
+            for row in instances_for(f"sdpa_bwd_{kind}", arch):
+                k = row.knobs
+                split_boost = (
+                    4096 if (k.get("split_q") == 1 or k.get("split_kv") == 1) else 0
+                )
+                bias_no_db = (
+                    4
+                    if kind == "dq"
+                    and k.get("has_bias") == 1
+                    and k.get("store_db") == 0
+                    else 0
+                )
+                default_sched = (
+                    2
+                    if kind == "dkdv" and k.get("schedule", "auto") in ("auto", None)
+                    else 0
+                )
+                cdna9_d256_small_sq_boost = (
+                    1
+                    if kind == "dq"
+                    and k.get("head_dim") == 256
+                    and k.get("padded") == 0
+                    and k.get("num_waves") == 4
+                    and k.get("block_n") == 32
+                    else 0
+                )
+                gfx90a_d256_bm32_boost = (
+                    1
+                    if arch == "gfx90a"
+                    and kind == "dq"
+                    and row.dtype == "fp32"
+                    and k.get("head_dim") == 256
+                    and k.get("block_m") == 32
+                    else 0
+                )
+                assert (
+                    row.priority
+                    == _instances.PRIORITY_SPECIALIZED
+                    + 1
+                    + ((512 - k["head_dim"]) // 16) * 8
+                    + bias_no_db
+                    + default_sched
+                    + cdna9_d256_small_sq_boost
+                    + gfx90a_d256_bm32_boost
+                    + split_boost
+                )
+                cell = (
+                    row.dtype,
+                    k["head_dim"],
+                    k.get("padded", 0),
+                    k["causal"],
+                    k["has_bias"],
+                    k["has_dropout"],
+                    k.get("bias_f32", -1),
+                    k.get("u2", "auto"),
+                    k.get("split_q", -1),
+                    k.get("split_kv", -1),
+                )
+                by_cell.setdefault(cell, []).append(row.priority)
+            ties = {
+                c: p for c, p in by_cell.items() if len(p) > 1 and len(set(p)) < len(p)
+            }
+            assert not ties, f"{arch} {kind} same-cell ties: {ties}"

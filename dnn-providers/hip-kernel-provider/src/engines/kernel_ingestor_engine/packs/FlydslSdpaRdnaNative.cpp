@@ -166,11 +166,23 @@ bool flydslSdpaRdnaKernelMatches(const MatchContext& context,
  * the specialized object for that head_dim, and the generic tiers' lower priorities put the
  * specialized one first. Autotune measures every survivor; this order is the fallback.
  */
-double flydslSdpaRdnaScore(const MatchContext& /*context*/,
+double flydslSdpaRdnaScore(const MatchContext& context,
                            const BoundTokens& /*bound*/,
                            const KernelDefinition& kernel)
 {
-    return static_cast<double>(kernel.priority);
+    auto score = static_cast<double>(kernel.priority);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return score;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    if(q != nullptr && k != nullptr && isPreferredFor(problemFor(*q, *k), kernel))
+    {
+        score += PREFERRED_BONUS;
+    }
+    return score;
 }
 
 // ---------------------------------------------------------------------------

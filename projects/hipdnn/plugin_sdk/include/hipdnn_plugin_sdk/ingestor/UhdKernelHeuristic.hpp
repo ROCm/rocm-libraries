@@ -272,8 +272,9 @@ inline std::unordered_set<std::string> kernelAxesOf(const uhd::FeatureExtractor&
 ///
 /// `$device.*` offers the fields DeviceFeatures.hpp publishes (`cu_count`,
 /// `multi_processor_count`, `warp_size`, `total_global_mem`, `memory_bus_width`,
-/// `memory_clock_rate`, `lds_size`, `peak_memory_bandwidth`); `device_id` and `$kernel.id`
-/// are unbound, and referencing either degrades ranking to declared order.
+/// `memory_clock_rate`, `lds_size`, `peak_memory_bandwidth`, `clock_rate`, `l2_cache_size`,
+/// `regs_per_block`, `xcd_count`, `physical_cu_count`); `device_id` and `$kernel.id` are
+/// unbound, and referencing either degrades ranking to declared order.
 class UhdKernelHeuristic : public IKernelHeuristic
 {
 public:

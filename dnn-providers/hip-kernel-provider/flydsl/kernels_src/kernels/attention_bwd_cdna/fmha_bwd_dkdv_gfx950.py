@@ -660,6 +660,12 @@ class BwdDkDvKernelContext(ParityKernelContext):
         # 12-15% slower at every rung and deleted the knob (eight XCDs with
         # separate L2s), so the fold does not get to bring it back in.
         self.gqa_q_head_base = self.q_head_idx
+        if const_expr(getattr(self, "SPLIT_Q", False)):
+            flat_x = fx.Index(fx.block_idx.x)
+            self.split_idx = flat_x // self.num_head_k
+            self.kv_head_idx = flat_x - self.split_idx * self.num_head_k
+            self.q_head_idx = self.kv_head_idx * self.gqa_group
+            self.gqa_q_head_base = self.q_head_idx
         if const_expr(traits.DKV_SHARDS > 1):
             # With `SHARDS` waves per KV row block, `wave_id` no longer names a
             # row block -- `wave_id // SHARDS` does, and the remainder picks
@@ -1224,6 +1230,31 @@ class BwdDkDvKernelContext(ParityKernelContext):
         Base address and extent are computed here in the prologue, opaque when `PIN_BASES`. Both accessors build from
         the same pair, and the one a build does not store through is dead.
         """
+        if const_expr(getattr(self, "SPLIT_Q", False)):
+            # SPLIT_Q stores fp32 partials into a contiguous [splits, B, Hkv, Skv, D] workspace
+            # with s_seq == hdim. Bound at exact seqlen_kv * s_seq == oob_off (no ceil_8 rounding)
+            # so suppressed buffer_store ops redirected to oob_off are dropped by hardware even
+            # when D % 8 != 0.
+            span_elems = self.pin_index(self.seqlen_kv_v * fx.Index(s_seq))
+            split_stride = (
+                self.stride_dk_split if name == "DK" else self.stride_dv_split
+            )
+            byte_base = (
+                self.split_idx * fx.Index(split_stride)
+                + self.tensor_origin(name, s_batch)
+                + self.kv_head_idx * s_head
+            ) * fx.Index(4)
+            anchor = self.slab_anchor(tensor, byte_base)
+            view = dualwave._make_rebased_view(
+                fx.inttoptr(fx.get_iter(tensor).type, anchor.addr),
+                anchor.off,
+                span_elems * fx.Index(4),
+                fx.make_layout(fx.Int32(span_elems), fx.Int32(1)),
+                _buf_flags_i32=self.buf_flags_i32,
+                _elem_ir=fx.Float32.ir_type,
+            )
+            rsrc = self.anchored_rsrc(anchor, fx.Index(0), span_elems * fx.Index(4))
+            return view, rsrc
         span_elems = self.pin_index(_slab_span_elems(self.seqlen_kv_v, s_seq, hdim))
         anchor = self.slab_anchor(
             tensor,
@@ -2027,6 +2058,53 @@ class BwdDkDvStoreHelper(dualwave.DualwaveStoreHelper):
             + self.dkv_col_base
             + self.lane_div_32 * fx.Index(8)
         )
+        if const_expr(getattr(self, "SPLIT_Q", False)):
+            rsrc = self.dk_rsrc if which == "dk" else self.dv_rsrc
+            base_f32 = (
+                self.kv_row * stride_seq
+                + self.dkv_col_base
+                + self.lane_div_32 * fx.Index(4)
+            )
+            for dc in range_constexpr(traits.D_CHUNKS_PER_SHARD):
+                v_dc = Vec(accs[dc])
+                for sg in range_constexpr(4):
+                    off = base_f32 + fx.Index(dc * traits.D_CHUNK + sg * 8)
+                    vec = Vec.from_elements(
+                        [fx.Float32(v_dc[sg * 4 + jj]) for jj in range_constexpr(4)],
+                        fx.Float32,
+                    )
+                    if const_expr(self.PADDED_HEAD):
+                        sub_col = (
+                            self.dkv_col_base
+                            + fx.Index(dc * traits.D_CHUNK + sg * 8)
+                            + self.lane_div_32 * fx.Index(4)
+                        )
+                        whole = (sub_col + fx.Index(3)) < fx.Index(hdim)
+                        buffer_ops.buffer_store(
+                            vec.ir_value(),
+                            rsrc,
+                            as_mlir_value(fx.Int32(whole.select(off, oob_off))),
+                        )
+                        straddle = (sub_col < fx.Index(hdim)) & (
+                            (sub_col + fx.Index(3)) >= fx.Index(hdim)
+                        )
+
+                        def _store_straddle():
+                            for jj in range_constexpr(4):
+                                live = (sub_col + fx.Index(jj)) < fx.Index(hdim)
+                                e_off = live.select(off + fx.Index(jj), oob_off)
+                                buffer_ops.buffer_store(
+                                    as_mlir_value(vec[jj]),
+                                    rsrc,
+                                    as_mlir_value(fx.Int32(e_off)),
+                                )
+
+                        dualwave._if_then(straddle, _store_straddle)
+                    else:
+                        buffer_ops.buffer_store(
+                            vec.ir_value(), rsrc, as_mlir_value(fx.Int32(off))
+                        )
+            return
         for dc in range_constexpr(traits.D_CHUNKS_PER_SHARD):
             for g in range_constexpr(2):
                 off = base + fx.Index(dc * traits.D_CHUNK + 2 * g * 8)
@@ -2355,6 +2433,9 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
     GQA_PACK = bool(knobs.gqa_pack)
     if GQA_PACK and not M16:
         raise ValueError("gqa_pack is written for the 16-row family")
+    SPLIT_Q = bool(getattr(knobs, "split_q", False))
+    if SPLIT_Q and (traits.V_HEADS or GQA_PACK):
+        raise ValueError("split_q does not combine with u2 or gqa_pack")
     BIAS_FN = bias_f32_packed if GQA_PACK else bias_f32
 
     # Everything the build depends on, so that two builds differing anywhere
@@ -2365,15 +2446,19 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
     # `TIGHT_REGISTERS` (a knob) and `LSE_TH` (from `meta`) reach the kernel
     # without passing through the traits, so they stay.
     _cache_tag = (
-        traits_cache_key(traits),
-        BLOCK_DMODEL,
-        PADDED_HEAD,
-        HDIM_QK_FLOOR,
-        STRIDES_CONSTEXPR,
-        BUILD_SM_SCALE,
-        tuple(sorted(runtime_axes)),
-        (TIGHT_REGISTERS, LSE_TH),
-    ) + ((("gqa_pack", GQA_PACK),) if GQA_PACK else ())
+        (
+            traits_cache_key(traits),
+            BLOCK_DMODEL,
+            PADDED_HEAD,
+            HDIM_QK_FLOOR,
+            STRIDES_CONSTEXPR,
+            BUILD_SM_SCALE,
+            tuple(sorted(runtime_axes)),
+            (TIGHT_REGISTERS, LSE_TH),
+        )
+        + ((("gqa_pack", GQA_PACK),) if GQA_PACK else ())
+        + ((("split_q", SPLIT_Q),) if SPLIT_Q else ())
+    )
 
     _lds_elem_dtype = dualwave.dtype_to_elem_type(traits.DTYPE_STR)
 
@@ -2539,6 +2624,11 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
             **ctx_kwargs,
         )
         ctx.GQA_PACK = GQA_PACK
+        ctx.SPLIT_Q = SPLIT_Q
+        if const_expr(SPLIT_Q):
+            ctx.num_splits = a.num_splits
+            ctx.stride_dk_split = a.stride_dk_split
+            ctx.stride_dv_split = a.stride_dv_split
         if const_expr(traits.V_HEADS):
             # Query heads per K head and per V head, for `rebind_res`.
             ctx.group_k = fx.Index(num_head_q) // fx.Index(num_head_k)
@@ -2587,6 +2677,7 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 gemm = m16.M16GemmHelper(ctx)
                 gemm.init16()
                 store = m16.M16StoreHelper(ctx)
+                store.SPLIT_Q = SPLIT_Q
 
                 def _m16_tile(lse_strided):
                     sm = parts.m16_softmax(ctx)
@@ -2613,6 +2704,7 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 resident = BwdDkDvResidentLoader(ctx)
                 gemm = BwdDkDvGemmHelper(ctx)
                 store = BwdDkDvStoreHelper(ctx)
+                store.SPLIT_Q = SPLIT_Q
 
                 def _m32_tile(lse_strided):
                     sm = parts.m32_softmax(ctx)
@@ -2706,15 +2798,29 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 if const_expr(GQA_PACK):
                     # `gqa_pack`: the group is already folded into the q row axis (see `m16.pack_split`), so there is one pass.
                     group_trip = fx.Index(1)
-                for g, group_args in range(
-                    fx.Index(0), group_trip, fx.Index(1), init=init_args
-                ):
-                    # Point the query side at this head. K, V, dK and dV do not
-                    # move, and neither do the accumulators.
+                if const_expr(SPLIT_Q):
+                    num_pairs = (t_end - t0) // fx.Index(2)
+                    total_pairs = group_trip * num_pairs
+                    ns_idx = fx.Index(ctx.num_splits)
+                    base_p = total_pairs // ns_idx
+                    rem_p = total_pairs - base_p * ns_idx
+                    extra_p = (ctx.split_idx < rem_p).select(fx.Index(1), fx.Index(0))
+                    start_p = ctx.split_idx * base_p + (ctx.split_idx < rem_p).select(
+                        ctx.split_idx, rem_p
+                    )
+                    end_p = start_p + base_p + extra_p
+                    has_work = start_p < end_p
+                    np_safe = (num_pairs > fx.Index(0)).select(num_pairs, fx.Index(1))
+                    g_lo = has_work.select(start_p // np_safe, fx.Index(0))
+                    g_hi = has_work.select(
+                        (end_p - fx.Index(1)) // np_safe + fx.Index(1), fx.Index(0)
+                    )
+                else:
+                    g_lo = fx.Index(0)
+                    g_hi = group_trip
+                for g, group_args in range(g_lo, g_hi, fx.Index(1), init=init_args):
                     if const_expr(not GQA_PACK):
                         ctx.retarget_q_head(g)
-                    # The resident operand that does not belong to this launch's
-                    # head follows the query head.
                     if const_expr(traits.KV_ROLE == "dk"):
                         ctx.rebind_res("v", (ctx.gqa_q_head_base + g) // ctx.group_v)
                         v_v = resident.load_resident("v", hdim_vo)
@@ -2722,86 +2828,41 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                         ctx.rebind_res("k", (ctx.gqa_q_head_base + g) // ctx.group_k)
                         v_k = resident.load_resident("k", hdim_qk)
 
-                    # **Drain the pipeline before re-priming it.** The last tile of
-                    # the previous head issued a prefetch into these same LDS
-                    # buffers -- unconditionally, because making it conditional
-                    # would put an `scf.if` around a DMA -- so the prologue below
-                    # writes addresses that head's stale DMAs are still in flight
-                    # to, and `vmcnt` is briefly counting two heads' issues at once.
-                    #
-                    # **Measured inert, and kept anyway.** A control build with
-                    # this block removed is bit-identical on eight configurations,
-                    # including `s=4096` at group 8 (deep pipeline) and the wide
-                    # rungs where `NUM_STREAM_BUFFERS` collapses to 1 and the
-                    # prefetch is issued immediately before the wait for it. The
-                    # reason it is inert is that the staging is partitioned *by
-                    # wave*, so no two waves write the same LDS bytes and a single
-                    # wave's DMAs to one address retire in issue order -- the stale
-                    # zeros always land before the fresh tile. That is an inference
-                    # about hardware ordering rather than something read off a
-                    # manual, and the drain is what makes the code not depend on
-                    # it: 0.2-0.4% at group 8, once per head against a whole q
-                    # walk. A wrong guess here costs a silently zeroed q tile.
-                    #
-                    # A build-time guard on `const_expr(traits.GQA_GROUP_SIZE > 1)`
-                    # would skip it at group size 1, where there is no previous head
-                    # at all -- and a guard is not cosmetic: left unconditional it
-                    # measured **1.5% at head_dim 64**, where the kernel is
-                    # shortest and a fixed prologue cost shows most. Every wider
-                    # rung was within noise, which is exactly the shape of a
-                    # constant added to the prologue.
-                    #
-                    # The guard has to follow the trip count it was reading: with
-                    # the bound now runtime (see above) there is no build-time
-                    # group size to fold against. So it becomes the *exact*
-                    # condition rather than a conservative approximation of it --
-                    # "is there a previous head", `g != 0`, which is true one
-                    # iteration less often than the trait test would be and skips the
-                    # drain on MHA the same way. `_stagger_extra_barrier_if_one`
-                    # in `flash_attn_utils.py` is the same shape, an `scf.if` on a
-                    # runtime scalar around `sched_barrier` + `s_barrier`.
-                    #
-                    # `g` is the `scf.for` induction variable, so the branch is
-                    # workgroup-uniform and every wave reaches the same
-                    # `s_barrier` -- which is the property a barrier under a branch
-                    # needs and the reason this one is safe.
-                    #
-                    # **Inside a `@flyc.jit`, so the `if` is traced.** A bare
-                    # Python `if` on an `fx` comparison out here is decided while
-                    # tracing, not on the device, and what it decides is not the
-                    # question being asked. The jit boundary is what turns it into
-                    # the `scf.if` this comment describes.
                     @flyc.jit
-                    def _drain_between_heads(g):
-                        if g != fx.Index(0):
+                    def _drain_between_heads(g_cur, g_start):
+                        if g_cur != g_start:
                             dualwave._waitcnt_vm_n(0)
                             dualwave._sched_barrier(0)
                             dualwave._s_barrier()
 
                     if const_expr(not GQA_PACK):
-                        _drain_between_heads(g)
+                        _drain_between_heads(g, g_lo)
 
-                    # Prime every buffer. From here each tile's DMA is issued by
-                    # the body `NUM_STREAM_BUFFERS` tiles earlier, so this is the
-                    # only staging whose latency is not covered by compute.
-                    # `t0`, not a literal 0. Under causal the walk starts at the
-                    # window's first live tile, and a prologue that assumed
-                    # otherwise would stay right (a dead tile masks to nothing)
-                    # while the tile cut goes inert, which only a timing
-                    # assertion catches. The walk is the same
-                    # for every head of the group: `t0`/`t_end` come from the KV
-                    # block and the mask, neither of which the query head moves.
+                    if const_expr(SPLIT_Q):
+                        g_start_p = g * num_pairs
+                        local_lo = (start_p > g_start_p).select(
+                            start_p - g_start_p, fx.Index(0)
+                        )
+                        hi_raw = (end_p > g_start_p).select(
+                            end_p - g_start_p, fx.Index(0)
+                        )
+                        local_hi = (hi_raw < num_pairs).select(hi_raw, num_pairs)
+                        sub_t0 = t0 + local_lo * fx.Index(2)
+                        sub_t_end = t0 + local_hi * fx.Index(2)
+                    else:
+                        sub_t0 = t0
+                        sub_t_end = t_end
+
                     for b in range_constexpr(NBUF):
-                        stream.stage_q_tile(t0 + fx.Index(b), b)
-                        stream.stage_do_tile(t0 + fx.Index(b), b)
+                        stream.stage_q_tile(sub_t0 + fx.Index(b), b)
+                        stream.stage_do_tile(sub_t0 + fx.Index(b), b)
 
                     loop_results = group_args
-                    for j, loop_args in range(t0, t_end, fx.Index(2), init=group_args):
+                    for j, loop_args in range(
+                        sub_t0, sub_t_end, fx.Index(2), init=group_args
+                    ):
                         dv = [loop_args[i] for i in range_constexpr(n_dv)]
                         dk = [loop_args[n_dv + i] for i in range_constexpr(n_dk)]
-                        # Two tiles per iteration, one LDS buffer each when there
-                        # are two. At one buffer both slots use it and the prefetch
-                        # distance collapses; the arithmetic below is the same.
                         for slot in range_constexpr(2):
                             dv, dk = tile.run(
                                 j + fx.Index(slot),
@@ -3541,10 +3602,315 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 stream=stream,
             )
 
+    if SPLIT_Q:
+
+        @flyc.kernel(known_block_size=[traits.BLOCK_SIZE, 1, 1])
+        def fmha_bwd_dkdv_splitq_gfx950_kernel(
+            Q: fx.Pointer,
+            K: fx.Pointer,
+            V: fx.Pointer,
+            B: fx.Pointer,
+            DO: fx.Pointer,
+            DK: fx.Pointer,
+            DV: fx.Pointer,
+            LSE: fx.Pointer,
+            Delta: fx.Pointer,
+            seqinfo_q0: fx.Pointer,
+            seqinfo_q1: fx.Pointer,
+            seqinfo_k0: fx.Pointer,
+            seqinfo_k1: fx.Pointer,
+            mul_Q: fx.Int64,
+            mul_K: fx.Int64,
+            off_V: fx.Pointer,
+            mul_V: fx.Int64,
+            off_DO: fx.Pointer,
+            mul_DO: fx.Int64,
+            off_DK: fx.Pointer,
+            mul_DK: fx.Int64,
+            off_DV: fx.Pointer,
+            mul_DV: fx.Int64,
+            varlen_bits: fx.Int32,
+            num_seqlens: fx.Int32,
+            max_seqlen_q: fx.Int32,
+            max_seqlen_k: fx.Int32,
+            window_left: fx.Int32,
+            window_right: fx.Int32,
+            philox_seed_ptr: fx.Pointer,
+            philox_offset1: fx.Pointer,
+            philox_offset2: fx.Int64,
+            idropout_p: fx.Int32,
+            dropout_scale: fx.Float32,
+            num_head_q: fx.Int32,
+            num_head_k: fx.Int32,
+            hdim_qk: fx.Int32,
+            hdim_vo: fx.Int32,
+            sm_scale: fx.Float32,
+            stride_q_batch: fx.Int64,
+            stride_q_head: fx.Int64,
+            stride_q_seq: fx.Int64,
+            stride_k_batch: fx.Int64,
+            stride_k_head: fx.Int64,
+            stride_k_seq: fx.Int64,
+            stride_v_batch: fx.Int64,
+            stride_v_head: fx.Int64,
+            stride_v_seq: fx.Int64,
+            stride_do_batch: fx.Int64,
+            stride_do_head: fx.Int64,
+            stride_do_seq: fx.Int64,
+            stride_dk_batch: fx.Int64,
+            stride_dk_head: fx.Int64,
+            stride_dk_seq: fx.Int64,
+            stride_dv_batch: fx.Int64,
+            stride_dv_head: fx.Int64,
+            stride_dv_seq: fx.Int64,
+            stride_b_batch: fx.Int64,
+            stride_b_head: fx.Int64,
+            stride_b_seq_q: fx.Int64,
+            rt_flags: fx.Int32,
+            num_splits: fx.Int32,
+            stride_dk_split: fx.Int64,
+            stride_dv_split: fx.Int64,
+        ):
+            emit_dkdv_body(
+                _WireArgs(
+                    Q=Q,
+                    K=K,
+                    V=V,
+                    B=B,
+                    DO=DO,
+                    DK=DK,
+                    DV=DV,
+                    LSE=LSE,
+                    Delta=Delta,
+                    seqinfo_q0=seqinfo_q0,
+                    seqinfo_q1=seqinfo_q1,
+                    seqinfo_k0=seqinfo_k0,
+                    seqinfo_k1=seqinfo_k1,
+                    mul_Q=mul_Q,
+                    mul_K=mul_K,
+                    off_V=off_V,
+                    mul_V=mul_V,
+                    off_DO=off_DO,
+                    mul_DO=mul_DO,
+                    off_DK=off_DK,
+                    mul_DK=mul_DK,
+                    off_DV=off_DV,
+                    mul_DV=mul_DV,
+                    varlen_bits=varlen_bits,
+                    num_seqlens=num_seqlens,
+                    max_seqlen_q=max_seqlen_q,
+                    max_seqlen_k=max_seqlen_k,
+                    window_left=window_left,
+                    window_right=window_right,
+                    philox_seed_ptr=philox_seed_ptr,
+                    philox_offset1=philox_offset1,
+                    philox_offset2=philox_offset2,
+                    idropout_p=idropout_p,
+                    dropout_scale=dropout_scale,
+                    num_head_q=num_head_q,
+                    num_head_k=num_head_k,
+                    hdim_qk=hdim_qk,
+                    hdim_vo=hdim_vo,
+                    sm_scale=sm_scale,
+                    stride_q_batch=stride_q_batch,
+                    stride_q_head=stride_q_head,
+                    stride_q_seq=stride_q_seq,
+                    stride_k_batch=stride_k_batch,
+                    stride_k_head=stride_k_head,
+                    stride_k_seq=stride_k_seq,
+                    stride_v_batch=stride_v_batch,
+                    stride_v_head=stride_v_head,
+                    stride_v_seq=stride_v_seq,
+                    stride_do_batch=stride_do_batch,
+                    stride_do_head=stride_do_head,
+                    stride_do_seq=stride_do_seq,
+                    stride_dk_batch=stride_dk_batch,
+                    stride_dk_head=stride_dk_head,
+                    stride_dk_seq=stride_dk_seq,
+                    stride_dv_batch=stride_dv_batch,
+                    stride_dv_head=stride_dv_head,
+                    stride_dv_seq=stride_dv_seq,
+                    stride_b_batch=stride_b_batch,
+                    stride_b_head=stride_b_head,
+                    stride_b_seq_q=stride_b_seq_q,
+                    rt_flags=rt_flags,
+                    num_splits=num_splits,
+                    stride_dk_split=stride_dk_split,
+                    stride_dv_split=stride_dv_split,
+                )
+            )
+
+        @flyc.jit
+        def launch_fmha_bwd_dkdv_splitq_gfx950(
+            Q: fx.Pointer,
+            K: fx.Pointer,
+            V: fx.Pointer,
+            Bias: fx.Pointer,
+            DO: fx.Pointer,
+            DK: fx.Pointer,
+            DV: fx.Pointer,
+            LSE: fx.Pointer,
+            Delta: fx.Pointer,
+            batch_size: fx.Int32,
+            seqinfo_q0: fx.Pointer,
+            seqinfo_q1: fx.Pointer,
+            seqinfo_k0: fx.Pointer,
+            seqinfo_k1: fx.Pointer,
+            mul_Q: fx.Int64,
+            mul_K: fx.Int64,
+            off_V: fx.Pointer,
+            mul_V: fx.Int64,
+            off_DO: fx.Pointer,
+            mul_DO: fx.Int64,
+            off_DK: fx.Pointer,
+            mul_DK: fx.Int64,
+            off_DV: fx.Pointer,
+            mul_DV: fx.Int64,
+            varlen_bits: fx.Int32,
+            num_seqlens: fx.Int32,
+            max_seqlen_q: fx.Int32,
+            max_seqlen_k: fx.Int32,
+            window_left: fx.Int32,
+            window_right: fx.Int32,
+            philox_seed_ptr: fx.Pointer,
+            philox_offset1: fx.Pointer,
+            philox_offset2: fx.Int64,
+            idropout_p: fx.Int32,
+            dropout_scale: fx.Float32,
+            num_head_q: fx.Int32,
+            num_head_k: fx.Int32,
+            hdim_qk: fx.Int32,
+            hdim_vo: fx.Int32,
+            sm_scale: fx.Float32,
+            stride_q_batch: fx.Int64,
+            stride_q_head: fx.Int64,
+            stride_q_seq: fx.Int64,
+            stride_k_batch: fx.Int64,
+            stride_k_head: fx.Int64,
+            stride_k_seq: fx.Int64,
+            stride_v_batch: fx.Int64,
+            stride_v_head: fx.Int64,
+            stride_v_seq: fx.Int64,
+            stride_do_batch: fx.Int64,
+            stride_do_head: fx.Int64,
+            stride_do_seq: fx.Int64,
+            stride_dk_batch: fx.Int64,
+            stride_dk_head: fx.Int64,
+            stride_dk_seq: fx.Int64,
+            stride_dv_batch: fx.Int64,
+            stride_dv_head: fx.Int64,
+            stride_dv_seq: fx.Int64,
+            stride_b_batch: fx.Int64,
+            stride_b_head: fx.Int64,
+            stride_b_seq_q: fx.Int64,
+            rt_flags: fx.Int32,
+            num_splits: fx.Int32,
+            stride_dk_split: fx.Int64,
+            stride_dv_split: fx.Int64,
+            stream: fx.Stream = fx.Stream(None),
+        ):
+            _ = _cache_tag
+            num_kv_blocks = (
+                fx.Index(max_seqlen_k) + fx.Index(traits.BLOCK_KV - 1)
+            ) // fx.Index(traits.BLOCK_KV)
+            bs_idx = fx.Index(num_seqlens if num_seqlens != fx.Int32(0) else batch_size)
+            passthrough_entries = (
+                [
+                    ["denormal-fp-math-f32", "preserve-sign,preserve-sign"],
+                    ["no-nans-fp-math", "true"],
+                    ["unsafe-fp-math", "true"],
+                ]
+                if const_expr(traits.DAZ)
+                else None
+            )
+            fmha_bwd_dkdv_splitq_gfx950_kernel(
+                Q,
+                K,
+                V,
+                Bias,
+                DO,
+                DK,
+                DV,
+                LSE,
+                Delta,
+                seqinfo_q0,
+                seqinfo_q1,
+                seqinfo_k0,
+                seqinfo_k1,
+                mul_Q,
+                mul_K,
+                off_V,
+                mul_V,
+                off_DO,
+                mul_DO,
+                off_DK,
+                mul_DK,
+                off_DV,
+                mul_DV,
+                varlen_bits,
+                num_seqlens,
+                max_seqlen_q,
+                max_seqlen_k,
+                window_left,
+                window_right,
+                philox_seed_ptr,
+                philox_offset1,
+                philox_offset2,
+                idropout_p,
+                dropout_scale,
+                num_head_q,
+                num_head_k,
+                hdim_qk,
+                hdim_vo,
+                sm_scale,
+                stride_q_batch,
+                stride_q_head,
+                stride_q_seq,
+                stride_k_batch,
+                stride_k_head,
+                stride_k_seq,
+                stride_v_batch,
+                stride_v_head,
+                stride_v_seq,
+                stride_do_batch,
+                stride_do_head,
+                stride_do_seq,
+                stride_dk_batch,
+                stride_dk_head,
+                stride_dk_seq,
+                stride_dv_batch,
+                stride_dv_head,
+                stride_dv_seq,
+                stride_b_batch,
+                stride_b_head,
+                stride_b_seq_q,
+                rt_flags,
+                num_splits,
+                stride_dk_split,
+                stride_dv_split,
+                value_attrs={
+                    "rocdl.waves_per_eu": traits.WAVES_PER_EU,
+                    "rocdl.flat_work_group_size": f"{traits.BLOCK_SIZE},{traits.BLOCK_SIZE}",
+                    "passthrough": passthrough_entries,
+                },
+            ).launch(
+                grid=(
+                    fx.Index(num_head_k) * fx.Index(num_splits),
+                    num_kv_blocks,
+                    bs_idx,
+                ),
+                block=(traits.BLOCK_SIZE, 1, 1),
+                stream=stream,
+            )
+
     _launcher = (
-        launch_fmha_bwd_dkdv_u2_gfx950
-        if traits.V_HEADS
-        else launch_fmha_bwd_dkdv_gfx950
+        launch_fmha_bwd_dkdv_splitq_gfx950
+        if SPLIT_Q
+        else (
+            launch_fmha_bwd_dkdv_u2_gfx950
+            if traits.V_HEADS
+            else launch_fmha_bwd_dkdv_gfx950
+        )
     )
 
     def _resolve_window_args(window):
@@ -3656,6 +4022,9 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         philox_offset1=None,
         philox_offset2=0,
         stream=None,
+        num_splits=None,
+        stride_dk_split=None,
+        stride_dv_split=None,
     ):
         """Every kernel argument but the stream, in launch order.
 
@@ -3667,16 +4036,67 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         _prep_tensors = abi.prep_tensors
         if const_expr(traits.V_HEADS):
             _prep_tensors = _prep_tensors_value_heads
-        _ptrs, shape_meta, st = _prep_tensors(
-            [("Q", Q), ("K", K), ("V", V), ("DO", DO), ("DK", DK), ("DV", DV)],
-            q_heads=("DO",),
-            k_heads=("DK", "DV"),
-        )
-        # Used for the checks and the strides, not the pointers: `prep_tensors`
-        # builds those as `fx.Uint8`, which carries alignment 1. `wire_ptr`
-        # types each operand from its own tensor instead -- see its docstring.
-        del _ptrs
-        num_head_q, num_head_k, hdim_qk, hdim_vo = shape_meta
+        if SPLIT_Q:
+            if DK.dim() != 5 or DV.dim() != 5:
+                raise ValueError(
+                    f"split_q expects 5D [num_splits, B, Hkv, Skv, D] workspace tensors for DK/DV, "
+                    f"got DK {tuple(DK.shape)} and DV {tuple(DV.shape)}"
+                )
+            from torch import float32 as torch_f32
+
+            for name, t in (("DK", DK), ("DV", DV)):
+                if t.dtype != torch_f32:
+                    raise ValueError(
+                        f"split_q requires float32 workspace for {name}, got {t.dtype}"
+                    )
+                if t.stride(4) != 1:
+                    raise ValueError(
+                        f"{name} must have a contiguous last dimension, got stride(4)={t.stride(4)}"
+                    )
+            if DK.shape[0] != DV.shape[0] or DK.shape[0] < 1:
+                raise ValueError(
+                    f"DK and DV split counts must match and be >= 1, got {DK.shape[0]} and {DV.shape[0]}"
+                )
+            if num_splits is None:
+                num_splits = DK.shape[0]
+            elif int(num_splits) != DK.shape[0]:
+                raise ValueError(
+                    f"num_splits ({num_splits}) does not match DK/DV shape[0] ({DK.shape[0]})"
+                )
+            if stride_dk_split is None:
+                stride_dk_split = DK.stride(0)
+            if stride_dv_split is None:
+                stride_dv_split = DV.stride(0)
+            _ptrs, shape_meta, st_qkvdo = _prep_tensors(
+                [("Q", Q), ("K", K), ("V", V), ("DO", DO)],
+                q_heads=("DO",),
+            )
+            del _ptrs
+            num_head_q, num_head_k, hdim_qk, hdim_vo = shape_meta
+            if DK.shape[2] != num_head_k or DV.shape[2] != num_head_k:
+                raise ValueError(
+                    f"DK/DV must carry num_heads_k ({num_head_k}), got DK {DK.shape[2]} and DV {DV.shape[2]}"
+                )
+            st = [
+                *st_qkvdo,
+                DK.stride(1),
+                DK.stride(2),
+                DK.stride(3),
+                DV.stride(1),
+                DV.stride(2),
+                DV.stride(3),
+            ]
+        else:
+            _ptrs, shape_meta, st = _prep_tensors(
+                [("Q", Q), ("K", K), ("V", V), ("DO", DO), ("DK", DK), ("DV", DV)],
+                q_heads=("DO",),
+                k_heads=("DK", "DV"),
+            )
+            # Used for the checks and the strides, not the pointers: `prep_tensors`
+            # builds those as `fx.Uint8`, which carries alignment 1. `wire_ptr`
+            # types each operand from its own tensor instead -- see its docstring.
+            del _ptrs
+            num_head_q, num_head_k, hdim_qk, hdim_vo = shape_meta
         # The head count `grid.x` walks: V's for the dV-only object.
         kv_heads = num_head_k
         if const_expr(traits.V_HEADS):
@@ -3697,10 +4117,12 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
             )
         # dK follows Q's head dim and dV follows V's, which is what makes an
         # asymmetric build meaningful at all.
-        if DK.shape[3] != hdim_qk or DO.shape[3] != hdim_vo or DV.shape[3] != hdim_vo:
+        dk_hdim = DK.shape[4] if SPLIT_Q else DK.shape[3]
+        dv_hdim = DV.shape[4] if SPLIT_Q else DV.shape[3]
+        if dk_hdim != hdim_qk or DO.shape[3] != hdim_vo or dv_hdim != hdim_vo:
             raise ValueError(
                 f"dK must carry hdim_qk ({hdim_qk}) and dO/dV hdim_vo ({hdim_vo}); got "
-                f"dK {DK.shape[3]}, dO {DO.shape[3]}, dV {DV.shape[3]}"
+                f"dK {dk_hdim}, dO {DO.shape[3]}, dV {dv_hdim}"
             )
         if hdim_qk > BLOCK_DMODEL or hdim_vo > BLOCK_DMODEL:
             raise ValueError(
@@ -3720,14 +4142,16 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 "hdim_qk_floor=0 to mask every column"
             )
         if PADDED_HEAD:
-            _check_8x_d_contract(
-                (("Q", Q), ("K", K), ("V", V), ("DO", DO), ("DK", DK), ("DV", DV))
-            )
-        for name, t in (("DK", DK), ("DV", DV)):
-            if t.dtype != Q.dtype:
-                raise ValueError(
-                    f"{name} must have Q's dtype ({Q.dtype}), got {t.dtype}"
-                )
+            _8x_named = [("Q", Q), ("K", K), ("V", V), ("DO", DO)]
+            if not SPLIT_Q:
+                _8x_named.extend((("DK", DK), ("DV", DV)))
+            _check_8x_d_contract(_8x_named)
+        if not SPLIT_Q:
+            for name, t in (("DK", DK), ("DV", DV)):
+                if t.dtype != Q.dtype:
+                    raise ValueError(
+                        f"{name} must have Q's dtype ({Q.dtype}), got {t.dtype}"
+                    )
         # **The tensors must match what the build was compiled for.** Both
         # dtypes are two bytes, so every descriptor, stride and LDS offset is
         # identical between them and a mismatch changes nothing about the
@@ -3860,6 +4284,7 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         # caller's to honour there (see `check_launch_limits`).
         check_launch_limits(
             elem_bytes=traits.BF16_BYTES,
+            out_elem_bytes=4 if SPLIT_Q else traits.BF16_BYTES,
             block_q=traits.BLOCK_Q,
             gqa_pack=GQA_PACK,
             group=num_head_q // num_head_k,
@@ -3868,7 +4293,11 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
             ],  # the longest sequences the kernel reads: max_seqlen_q / max_seqlen_k of a varlen call, seqlen_q / seqlen_k of a dense one
             seqlen_k=_vl[6],
             strides={
-                n: (t.stride(1), t.stride(2))
+                n: (
+                    (t.stride(2), t.stride(3))
+                    if (SPLIT_Q and n in ("DK", "DV"))
+                    else (t.stride(1), t.stride(2))
+                )
                 for n, t in (
                     ("Q", Q),
                     ("K", K),
@@ -3938,6 +4367,15 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
                 *bias_st,
                 int(hdim_qk != BLOCK_DMODEL or hdim_vo != BLOCK_DMODEL)
                 | (2 if dropout_p is not None else 0),
+                *(
+                    (
+                        fx.Int32(int(num_splits)),
+                        fx.Int64(int(stride_dk_split)),
+                        fx.Int64(int(stride_dv_split)),
+                    )
+                    if SPLIT_Q
+                    else ()
+                ),
             ),
             stream,
             _dp_keepalive,

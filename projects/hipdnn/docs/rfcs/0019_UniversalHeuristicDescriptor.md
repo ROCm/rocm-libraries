@@ -1212,10 +1212,13 @@ already decides ties ([Section 5](#5-selection-flow)), which is the only role it
 
 **`$device.*` fields.** The device namespace publishes what the HIP runtime
 resolves and what proves predictive for kernel selection: `cu_count`, `multi_processor_count`,
-`warp_size`, `lds_size`, `total_global_mem`, `memory_bus_width`, `memory_clock_rate`, and
-`peak_memory_bandwidth`. The set is closed at any moment and extended additively; a field is published
-in the unit the runtime reports it in rather than a rescaled one, and `peak_memory_bandwidth` is the
-one derived entry, computed from the clock and bus width so a model need not rebuild it inline.
+`warp_size`, `lds_size`, `total_global_mem`, `memory_bus_width`, `memory_clock_rate`,
+`peak_memory_bandwidth`, `clock_rate`, `l2_cache_size`, `regs_per_block`, `xcd_count`, and
+`physical_cu_count`. The set is closed at any moment and extended additively; a field is published
+in the unit the runtime reports it in rather than a rescaled one (with `0` when the runtime or
+device does not report an attribute, such as `xcd_count` or `physical_cu_count`), and
+`peak_memory_bandwidth` is the one derived entry, computed from the clock and bus width so a model
+need not rebuild it inline.
 **Architecture is not among them for an AOT engine:** `arch` is a KDP property gated at selection
 ([Section 3.3](#33-coupling-rules)), and per-arch model choice is the UED's arch-keyed heuristic maps
 ([Section 3.1](#31-descriptor-relationships)), so a `features_signature` does not read `$device.arch`.

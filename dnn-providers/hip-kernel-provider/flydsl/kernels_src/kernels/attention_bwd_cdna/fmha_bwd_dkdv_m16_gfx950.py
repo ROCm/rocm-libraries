@@ -707,7 +707,13 @@ class M16StoreHelper(dualwave.DualwaveKernelContext):
         for c in range_constexpr(len(accs)):
             col = fx.Index(c * MFMA16_M) + lane_d
             vals = [Vec(accs[c])[i] for i in range_constexpr(ACC16)]
-            packed = self._pack_out(vals)
+            if const_expr(getattr(self, "SPLIT_Q", False)):
+                packed = Vec.from_elements(
+                    [fx.Float32(vals[i]) for i in range_constexpr(ACC16)],
+                    fx.Float32,
+                )
+            else:
+                packed = self._pack_out(vals)
             off = base + col
             if const_expr(self.PADDED_HEAD):
                 store_run_exact(packed, rsrc, off, col, hdim, oob_off, ACC16)

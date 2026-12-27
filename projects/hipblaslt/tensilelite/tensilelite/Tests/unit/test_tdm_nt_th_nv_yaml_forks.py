@@ -13,7 +13,9 @@ _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
 _CONFIGS = {"tdm_nt_th_nv_gfx1250.yaml": "gfx1250", "tdm_nt_th_nv_gfx1250-strict.yaml": "gfx1250-strict"}
 _GROUPS = [(config, index) for config in _CONFIGS
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
-_FORKS_ACCEPTED_BY_WAVES_TDMFUSE = {(1, 0): (24, 24), (1, 1): (24, 0), (4, 0): (24, 13), (4, 1): (24, 24)}
+# Doubled by the UseLoopModel fork: the loop-model half is accepted and rejected in exactly the
+# same cells as the scaffold half, so every count is twice what it was before that arm.
+_FORKS_ACCEPTED_BY_WAVES_TDMFUSE = {(1, 0): (48, 48), (1, 1): (48, 0), (4, 0): (48, 26), (4, 1): (48, 48)}
 
 
 def _abHints(fork):
@@ -54,5 +56,5 @@ def test_tdm_nt_th_nv_rejects_exactly_the_hints_no_tdm_load_carries(config, inde
                 counts[1] += accepted
     assert {cell: tuple(counts) for cell, counts in cells.items()} == _FORKS_ACCEPTED_BY_WAVES_TDMFUSE, \
         (config, index, dict(cells))
-    assert tuple(disagreeing[(4, 0)]) == (11, 0) and tuple(disagreeing[(4, 1)]) == (11, 11), \
+    assert tuple(disagreeing[(4, 0)]) == (22, 0) and tuple(disagreeing[(4, 1)]) == (22, 22), \
         (config, index, dict(disagreeing))

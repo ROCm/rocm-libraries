@@ -204,6 +204,19 @@ def isOddScaleDim(kernel, dim: int) -> bool:
       and int(kernel["MIWaveTile"][dim]) % SCALE_SUBTILES_PER_GROUP == 1
 
 
+def scaleLocalReadTiles(oddScaleDim: bool, pairTiles: int) -> int:
+  """MFMA tiles per wave that one scale local read of a dimension places: the granularity the dimension is partitioned at.
+
+  An even dimension places its scale reads per M-adjacent pair of pairTiles
+  tiles (the scale local-read subtile shape).  An odd one (isOddScaleDim)
+  reads group dwords and places them per tile: its pieces need not be whole
+  pairs (registers go per pair, LogicalScheduler._reg_tile).  The one rule of
+  Kernel.mainLoop, which splits a dimension with it, and of Solution
+  validation, which counts the partitions of that split.
+  """
+  return 1 if oddScaleDim else pairTiles
+
+
 def _oddScaleRule(kernel, dim: int) -> str:
   """The scheme the tile and wave counts of an odd scale dimension give.
 

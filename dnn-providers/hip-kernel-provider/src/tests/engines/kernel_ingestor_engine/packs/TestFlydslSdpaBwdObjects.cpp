@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -62,22 +63,6 @@ void skipUnlessLowestFiniteBiasArch()
     }
 }
 
-/// Skips the running test unless the device is a gfx950 (the merged engine's only arch); a test already
-/// skipped stays as it is.
-void skipUnlessGfx950()
-{
-    if(::testing::Test::IsSkipped())
-    {
-        return;
-    }
-    const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(arch.rfind("gfx950", 0) != 0)
-    {
-        GTEST_SKIP() << "the merged keyless-row cases run on a gfx950 device; " << arch
-                     << " ships no merged engine";
-    }
-}
-
 class TestGpuFlydslSdpaBwdMergedDispatch : public FlydslSdpaBwdDevice
 {
 protected:
@@ -121,6 +106,10 @@ protected:
     {
         FlydslSdpaBwdDevice::SetUp();
         skipUnlessLowestFiniteBiasArch();
+        if(!::testing::Test::IsSkipped() && !flydslMergedShipsBias())
+        {
+            GTEST_SKIP() << "this device's merged catalog ships no bias rows";
+        }
     }
 };
 
@@ -140,20 +129,14 @@ protected:
 };
 
 /// Bottom-right causal graphs with more queries than keys, so the leading query rows see no key. The
-/// merged suite runs on gfx950 only; the split suite on the lowest-finite bias arches (gfx950, gfx90a,
-/// gfx942), whose split kernels share these rows' masking.
+/// split suite runs on the lowest-finite bias arches (gfx950, gfx90a, gfx942), whose split kernels
+/// share these rows' masking.
 class TestGpuFlydslSdpaBwdMergedKeylessRows : public FlydslSdpaBwdDevice
 {
 protected:
     TestGpuFlydslSdpaBwdMergedKeylessRows()
         : FlydslSdpaBwdDevice(MERGED_OPS)
     {
-    }
-
-    void SetUp() override
-    {
-        FlydslSdpaBwdDevice::SetUp();
-        skipUnlessGfx950();
     }
 };
 
@@ -572,12 +555,24 @@ TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, CausalMatchesTheReference)
 
 TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, BiasAndDbiasMatchTheReference)
 {
-    expectCase(MERGED_ENGINE, biasCase(DataType::BFLOAT16));
+    const auto c = biasCase(DataType::BFLOAT16);
+    if(!flydslMergedShipsBias())
+    {
+        expectDeclined(MERGED_ENGINE, specOf(c));
+        return;
+    }
+    expectCase(MERGED_ENGINE, c);
 }
 
 TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, DropoutMatchesTheReference)
 {
-    expectCase(MERGED_ENGINE, dropoutCase(DataType::BFLOAT16));
+    const auto c = dropoutCase(DataType::BFLOAT16);
+    if(!flydslMergedShipsDropout())
+    {
+        expectDeclined(MERGED_ENGINE, specOf(c));
+        return;
+    }
+    expectCase(MERGED_ENGINE, c);
 }
 
 TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, GroupedQueryMatchesTheReference)
@@ -659,9 +654,259 @@ TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, LargeBiasOverTwoGiBWithoutDbiasMatche
     c.bias = true;
     c.dbias = false;
     c.biasPitch = 65536;
+    if(!flydslMergedShipsBias())
+    {
+        expectDeclined(MERGED_ENGINE, specOf(c));
+        return;
+    }
     expectCase(MERGED_ENGINE, c);
 }
 
+TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, ShortSequenceSingleWaveMatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::BFLOAT16);
+    c.seqQ = 1;
+    c.seqKv = 7;
+    expectCase(MERGED_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, Sequence64TwoWavesMatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::BFLOAT16);
+    c.seqQ = 64;
+    c.seqKv = 64;
+    expectCase(MERGED_ENGINE, c);
+}
+
+void expectSplitCase(const BwdCase& c, std::string_view slot, std::string_view splitKey)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "split_reduce (" << splitKey << ") is not shipped on gfx1250";
+    }
+    const auto builder = buildSdpaBwdGraph(specOf(c));
+    const auto graph = wrap(builder);
+
+    core::Container container;
+    auto& manager = container.getEngineManager();
+    Handle handle;
+    const auto engineId = idOf(SPLIT_ENGINE);
+
+    const auto applicable = manager.getApplicableEngineIds(handle, graph);
+    ASSERT_NE(std::find(applicable.begin(), applicable.end(), engineId), applicable.end())
+        << SPLIT_ENGINE << " does not claim the graph";
+
+    hipdnn_test_sdk::utilities::MockEngineConfig config;
+    stubEngineId(config, engineId);
+
+    Context context;
+    ASSERT_NO_THROW(manager.initializeExecutionContext(handle, graph, config, context));
+    ASSERT_TRUE(context.hasValidPlan());
+
+    const auto* kernel = stageKernelOf(context, std::string(slot));
+    ASSERT_NE(kernel, nullptr);
+    EXPECT_NE(kernel->sources.find("split_reduce"), kernel->sources.end())
+        << kernel->name << " launches no split_reduce";
+    const auto splitIt = kernel->metadata.find(std::string(splitKey));
+    ASSERT_NE(splitIt, kernel->metadata.end())
+        << kernel->name << " has no " << splitKey << " metadata";
+    const auto* splitValue = std::get_if<int64_t>(&splitIt->second);
+    ASSERT_NE(splitValue, nullptr) << splitKey << " is not int64_t";
+    EXPECT_EQ(*splitValue, int64_t{1});
+
+    withCaseTypes(c, [&](auto types) {
+        using Types = decltype(types);
+        expectPlanMatchesReference<typename Types::Q, typename Types::Bias>(
+            c, context.plan(), handle);
+    });
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, GroupedQueryBiasWithoutDbiasSplitQMatchesTheReference)
+{
+    // Multi-head GQA split_q regression: G=5, num_pairs=3 -> total_pairs=15 is not a multiple of
+    // power-of-2 numSplits, so splits straddle query-head boundaries (start_p < g * num_pairs).
+    BwdCase c = broadcastBiasCase(DataType::HALF, false, true);
+    c.batch = 2;
+    c.heads = 10;
+    c.kvHeads = 2;
+    c.seqQ = 384;
+    c.seqKv = 384;
+    c.headDim = 128;
+    c.dbias = false;
+    expectSplitCase(c, "dkdv", "split_q");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitKvBfloat16MatchesTheReference)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) == 0)
+    {
+        GTEST_SKIP() << "dq_split_kv is not shipped on gfx950";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 8;
+    c.seqKv = 4096;
+    c.headDim = 16;
+    expectSplitCase(c, "dq", "split_kv");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitKvHalfMatchesTheReference)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) == 0)
+    {
+        GTEST_SKIP() << "dq_split_kv is not shipped on gfx950";
+    }
+    BwdCase c;
+    c.dtype = DataType::HALF;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 8;
+    c.seqKv = 4096;
+    c.headDim = 16;
+    expectSplitCase(c, "dq", "split_kv");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitKvHeadDim13PaddedTailMatchesTheReference)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) == 0)
+    {
+        GTEST_SKIP() << "dq_split_kv is not shipped on gfx950";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 8;
+    c.seqKv = 4096;
+    c.headDim = 13;
+    expectSplitCase(c, "dq", "split_kv");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitQCausalNonTileSkvHeadDim77MatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 4;
+    c.kvHeads = 1;
+    c.seqQ = 512;
+    c.seqKv = 300;
+    c.headDim = 77;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    expectSplitCase(c, "dkdv", "split_q");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitQBiasWithoutDbiasVariantsMatchTheReference)
+{
+    BwdCase base;
+    base.dtype = DataType::BFLOAT16;
+    base.batch = 1;
+    base.heads = 4;
+    base.kvHeads = 1;
+    base.seqQ = 512;
+    base.seqKv = 384;
+    base.headDim = 64;
+    base.bias = true;
+    base.dbias = false;
+
+    {
+        SCOPED_TRACE("full bias");
+        expectSplitCase(base, "dkdv", "split_q");
+    }
+    {
+        SCOPED_TRACE("batch+head broadcast bias");
+        auto c = base;
+        c.biasOverBatch = true;
+        c.biasOverHead = true;
+        expectSplitCase(c, "dkdv", "split_q");
+    }
+    {
+        SCOPED_TRACE("row broadcast bias");
+        auto c = base;
+        c.biasOverRows = true;
+        expectSplitCase(c, "dkdv", "split_q");
+    }
+    {
+        SCOPED_TRACE("f32 bias");
+        auto c = base;
+        c.biasType = DataType::FLOAT;
+        expectSplitCase(c, "dkdv", "split_q");
+    }
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitQRepeatLaunchIsBitwiseStable)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 4;
+    c.kvHeads = 1;
+    c.seqQ = 512;
+    c.seqKv = 384;
+    c.headDim = 64;
+    c.repeatLaunches = 4;
+    expectSplitCase(c, "dkdv", "split_q");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, SplitQUnequalHeadDimPaddedMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 8;
+    c.kvHeads = 1;
+    c.seqQ = 256;
+    c.seqKv = 128;
+    c.headDim = 60;
+    c.headDimV = 44;
+    expectSplitCase(c, "dkdv", "split_q");
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
+       Gfx950HeadDim512SlidingWindowPaddedVarlenMatchesTheReference)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) == 0)
+    {
+        GTEST_SKIP() << "head_dim 512 is not shipped on gfx11";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 2;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 128;
+    c.seqKv = 128;
+    c.headDim = 512;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 32;
+    c.windowRight = 0;
+    c.lengthsQ = {100, 128};
+    c.lengthsKv = {90, 128};
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, TinyHeadDimBelowVectorWidthMatchesTheReference)
+{
+    for(const DataType dtype : {DataType::BFLOAT16, DataType::FLOAT})
+    {
+        SCOPED_TRACE(::testing::Message() << "dtype " << static_cast<int>(dtype));
+        BwdCase c;
+        c.dtype = dtype;
+        c.batch = 1;
+        c.heads = 2;
+        c.kvHeads = 2;
+        c.seqQ = 32;
+        c.seqKv = 32;
+        c.headDim = 3;
+        c.headDimV = 3;
+        expectCase(SPLIT_ENGINE, c);
+    }
+}
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, PlainMatchesTheReference)
 {
     expectCase(SPLIT_ENGINE, plainCase(DataType::BFLOAT16));
@@ -707,6 +952,12 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, BiasAndDbiasMatchTheReference)
     expectCase(SPLIT_ENGINE, biasCase(DataType::FLOAT));
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, HeadDim256MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.headDim = 256;
+    expectCase(SPLIT_ENGINE, c);
+}
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, DropoutOfUnequalLengthsMatchesTheReference)
 {
     expectCase(SPLIT_ENGINE, raggedDropoutCase(DataType::HALF, false));
@@ -823,8 +1074,10 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, VarlenUnequalHeadDims32And24Matche
 
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, RaggedBatch65536MatchesTheReference)
 {
+    const auto arch = packedArchDeviceProperties().gcnArchName;
+    const size_t maxBatch = arch == "gfx1250" ? 65535U : 65536U;
     BwdCase c = plainCase(DataType::FLOAT);
-    c.batch = 65536;
+    c.batch = static_cast<int64_t>(maxBatch);
     c.heads = 1;
     c.kvHeads = 1;
     c.seqQ = 2;
@@ -834,11 +1087,11 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, RaggedBatch65536MatchesTheReferenc
     c.packed = true;
     c.layout = BwdLayout::SEQ_MAJOR;
     c.mask = BwdMask::BOTTOM_RIGHT;
-    c.lengthsQ.resize(65536);
-    c.lengthsKv.resize(65536);
-    for(size_t b = 0; b < 65536; ++b)
+    c.lengthsQ.resize(maxBatch);
+    c.lengthsKv.resize(maxBatch);
+    for(size_t b = 0; b < maxBatch; ++b)
     {
-        const int32_t len = (b == 65535 || (b % 3 != 0)) ? 2 : 1;
+        const int32_t len = (b == maxBatch - 1 || (b % 3 != 0)) ? 2 : 1;
         c.lengthsQ[b] = len;
         c.lengthsKv[b] = len;
     }
@@ -1076,14 +1329,21 @@ TEST_F(TestGpuFlydslSdpaBwdSplitNanBiasD128Fp16, PropagatesToDkAndDv)
 
 TEST_F(TestGpuFlydslSdpaBwdMergedNanBiasDropoutBfp16, PropagatesToDkAndDv)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+    }
     expectCase(MERGED_ENGINE, nanBiasDropoutCase(DataType::BFLOAT16, 64));
 }
 
 TEST_F(TestGpuFlydslSdpaBwdMergedNanBiasDropoutFp16, PropagatesToDkAndDv)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+    }
     expectCase(MERGED_ENGINE, nanBiasDropoutCase(DataType::HALF, 64));
 }
-
 TEST_F(TestGpuFlydslSdpaBwdSplitNanBiasDropoutBfp16, PropagatesToDkAndDv)
 {
     expectCase(SPLIT_ENGINE, nanBiasDropoutCase(DataType::BFLOAT16, 64));
@@ -1096,14 +1356,21 @@ TEST_F(TestGpuFlydslSdpaBwdSplitNanBiasDropoutFp16, PropagatesToDkAndDv)
 
 TEST_F(TestGpuFlydslSdpaBwdMergedNanBiasDropoutD128Bfp16, PropagatesToDkAndDv)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+    }
     expectCase(MERGED_ENGINE, nanBiasDropoutCase(DataType::BFLOAT16, 128));
 }
 
 TEST_F(TestGpuFlydslSdpaBwdMergedNanBiasDropoutD128Fp16, PropagatesToDkAndDv)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+    }
     expectCase(MERGED_ENGINE, nanBiasDropoutCase(DataType::HALF, 128));
 }
-
 TEST_F(TestGpuFlydslSdpaBwdSplitNanBiasDropoutD128Bfp16, PropagatesToDkAndDv)
 {
     expectCase(SPLIT_ENGINE, nanBiasDropoutCase(DataType::BFLOAT16, 128));
@@ -1128,6 +1395,10 @@ TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16, GradientsAreFiniteA
 TEST_F(TestGpuFlydslSdpaBwdMergedLargeRowBroadcastBiasBfp16,
        DropoutGradientsAreFiniteAndMatchTheReference)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+    }
     BwdCase c = largeRowBroadcastBiasCase(DataType::BFLOAT16, 90.0, 100);
     c.dropout = 0.2F;
     expectCase(MERGED_ENGINE, c);

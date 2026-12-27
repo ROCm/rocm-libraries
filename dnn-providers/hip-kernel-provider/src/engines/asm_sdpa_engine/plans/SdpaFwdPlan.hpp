@@ -22,8 +22,11 @@ class SdpaFwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 public:
     /**
      * @brief Construct a plan with kernel module and precomputed metadata.
+     *
+     * @param deviceOrdinal The device @p kernel was loaded on. The plan executes only on
+     *                      that device and refuses a stream from another one.
      */
-    SdpaFwdPlan(CachedModule kernel, SdpaFwdParams params);
+    SdpaFwdPlan(CachedModule kernel, int deviceOrdinal, SdpaFwdParams params);
 
     ~SdpaFwdPlan() override = default;
 
@@ -44,6 +47,7 @@ public:
 
 private:
     CachedModule _kernel;
+    int _deviceOrdinal;
     SdpaFwdParams _params;
 };
 

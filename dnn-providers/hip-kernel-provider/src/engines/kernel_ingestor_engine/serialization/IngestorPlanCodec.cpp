@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -34,6 +36,7 @@ using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using hipdnn_plugin_sdk::ingestor::MetadataType;
 using hipdnn_plugin_sdk::ingestor::MetadataValue;
 using hipdnn_plugin_sdk::ingestor::MetadataValues;
+using hipdnn_plugin_sdk::ingestor::SavedKernelCode;
 
 constexpr size_t MAX_BODY_SIZE = static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE);
 constexpr size_t MIN_BODY_SIZE = FLATBUFFERS_MIN_BUFFER_SIZE;
@@ -42,6 +45,7 @@ constexpr size_t KERNEL_DESCRIPTOR_ID_SIZE
     = std::tuple_size_v<hipdnn_plugin_sdk::ingestor::DescriptorId>;
 
 constexpr size_t SHA256_HEX_LENGTH = INGESTOR_PLAN_DIGEST_SIZE * 2;
+constexpr auto SLOT_PROGRAM_IDENTIFIER = "HKSL";
 
 // Builder space for everything other than the code bytes.
 constexpr size_t BUILDER_HEADROOM = 4096;
@@ -160,9 +164,15 @@ flatbuffers::Offset<fb::LaunchValue> writeLaunchValue(flatbuffers::FlatBufferBui
         data = fb::CreateInt64Value(builder, std::get<int64_t>(value)).Union();
         break;
     case MetadataType::FLOAT:
+    {
         type = fb::LaunchValueData::DoubleValue;
-        data = fb::CreateDoubleValue(builder, std::get<double>(value)).Union();
+        fb::DoubleValueBuilder scalar(builder);
+        // The default-eliding overload treats -0.0 as +0.0. Write the field
+        // unconditionally without changing the builder's defaults for other tables.
+        builder.AddElement<double>(fb::DoubleValue::VT_VALUE, std::get<double>(value));
+        data = scalar.Finish().Union();
         break;
+    }
     case MetadataType::STRING:
     {
         const auto text = builder.CreateString(std::get<std::string>(value));
@@ -229,8 +239,9 @@ flatbuffers::Offset<flatbuffers::Vector<uint8_t>>
     return builder.CreateVector(codeObject);
 }
 
+template <typename Image>
 flatbuffers::Offset<fb::KernelImage> writeKernelImage(flatbuffers::FlatBufferBuilder& builder,
-                                                      const IngestorPlanPayload& payload,
+                                                      const Image& payload,
                                                       fb::SourceKind sourceKind)
 {
     const auto signature = writeSignature(builder, payload.recordedSignature);
@@ -313,6 +324,111 @@ std::vector<fb::SourceKind> checkMultiKernelWriterInputs(const IngestorMultiKern
                               + "' occurs more than once in " + stageName);
             }
         }
+    }
+    return sourceKinds;
+}
+
+// Checks the rules of a kind 3 payload that the caller owns. Returns the FlatBuffers source
+// kind of each launch, indexed by stage then launch.
+std::vector<std::vector<fb::SourceKind>>
+    checkSlotProgramWriterInputs(const SlotProgramPayload& payload)
+{
+    if(payload.providerVersion.empty())
+    {
+        throwInternal("the provider version is empty");
+    }
+    if(payload.graph.empty())
+    {
+        throwInternal("the slot program graph is empty");
+    }
+    if(payload.stages.empty())
+    {
+        throwInternal("the slot program has no stages");
+    }
+    if(payload.alignedSharedBytes > payload.workspaceBytes)
+    {
+        throwInternal(
+            "the shared workspace region holds " + std::to_string(payload.alignedSharedBytes)
+            + " bytes, more than the total workspace of " + std::to_string(payload.workspaceBytes));
+    }
+    if(payload.workspaceBytes > std::numeric_limits<size_t>::max())
+    {
+        throwInternal("the total workspace of " + std::to_string(payload.workspaceBytes)
+                      + " bytes exceeds the platform size limit");
+    }
+
+    const uint64_t maxScratchBytes = payload.workspaceBytes - payload.alignedSharedBytes;
+    std::vector<std::vector<fb::SourceKind>> sourceKinds;
+    sourceKinds.reserve(payload.stages.size());
+    std::unordered_set<std::string_view> stageNames;
+
+    for(size_t stageIndex = 0; stageIndex < payload.stages.size(); ++stageIndex)
+    {
+        const SlotStagePayload& stage = payload.stages[stageIndex];
+        const std::string stageLabel = "slot stage " + std::to_string(stageIndex);
+        if(stage.name.empty())
+        {
+            throwInternal("the name of " + stageLabel + " is empty");
+        }
+        if(!stageNames.insert(stage.name).second)
+        {
+            throwInternal("slot stage name '" + ingestorPlanMessageText(stage.name)
+                          + "' occurs more than once");
+        }
+        if(stage.scratchBytes > maxScratchBytes)
+        {
+            throwInternal("the scratch workspace of " + stageLabel + " holds "
+                          + std::to_string(stage.scratchBytes)
+                          + " bytes, more than the remaining workspace of "
+                          + std::to_string(maxScratchBytes));
+        }
+        if(stage.dispatch.dispatchSymbol.empty())
+        {
+            throwInternal("the dispatch symbol of " + stageLabel + " is empty");
+        }
+        if(stage.launches.empty())
+        {
+            throwInternal(stageLabel + " has no launches");
+        }
+
+        std::vector<fb::SourceKind> stageSourceKinds;
+        stageSourceKinds.reserve(stage.launches.size());
+        std::unordered_set<std::string_view> launchNames;
+        for(const auto& [launchName, image] : stage.launches)
+        {
+            if(stage.launches.size() > 1 && launchName.empty())
+            {
+                throwInternal("a launch name of " + stageLabel
+                              + " is empty in a multi-launch stage");
+            }
+            if(!launchNames.insert(launchName).second)
+            {
+                throwInternal("launch name '" + ingestorPlanMessageText(launchName)
+                              + "' occurs more than once in " + stageLabel);
+            }
+            fb::SourceKind sourceKind = fb::SourceKind::UNSET;
+            if(!toFlatBufferSourceKind(image.sourceKind, sourceKind))
+            {
+                throwInternal("source kind " + std::to_string(static_cast<int>(image.sourceKind))
+                              + " of a launch in " + stageLabel
+                              + " is not a known kernel source kind");
+            }
+            if(image.symbol.empty())
+            {
+                throwInternal("a kernel symbol of " + stageLabel + " is empty");
+            }
+            if(!isLowercaseSha256Hex(image.sha256))
+            {
+                throwInternal("the kernel digest '" + ingestorPlanMessageText(image.sha256)
+                              + "' of " + stageLabel + " is not 64 lowercase hex characters");
+            }
+            if(image.codeObject.empty())
+            {
+                throwInternal("a code object of " + stageLabel + " is empty");
+            }
+            stageSourceKinds.push_back(sourceKind);
+        }
+        sourceKinds.push_back(std::move(stageSourceKinds));
     }
     return sourceKinds;
 }
@@ -475,23 +591,10 @@ MetadataValues readLaunchValues(const fb::DispatchData& dispatchData)
     return values;
 }
 
-// The fields that the structure check reads.
-struct CheckedFields
+KernelSourceKind checkKernelImage(const fb::KernelImage& kernelImage)
 {
-    uint64_t workspaceBytes = 0;
     KernelSourceKind sourceKind{};
-    MetadataValues launchValues;
-};
-
-// Checks the structure rules that the FlatBuffers verifier does not check.
-CheckedFields checkIngestorPlanStructure(const fb::ExecutionPlan& plan)
-{
-    CheckedFields fields;
-
-    fields.workspaceBytes = requireField(plan.workspace_bytes(), "workspace_bytes");
-
-    const fb::KernelImage& kernelImage = *plan.kernel_image();
-    if(!fromFlatBufferSourceKind(kernelImage.source_kind(), fields.sourceKind))
+    if(!fromFlatBufferSourceKind(kernelImage.source_kind(), sourceKind))
     {
         refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
                            "kernel source kind "
@@ -501,6 +604,22 @@ CheckedFields checkIngestorPlanStructure(const fb::ExecutionPlan& plan)
 
     requireCodeObjectDigest(
         *kernelImage.code_object(), kernelImage.sha256()->str(), "the kernel digest", "");
+    return sourceKind;
+}
+
+// Checks the structure rules that the FlatBuffers verifier does not check.
+struct CheckedFields
+{
+    uint64_t workspaceBytes = 0;
+    KernelSourceKind sourceKind{};
+    MetadataValues launchValues;
+};
+
+CheckedFields checkIngestorPlanStructure(const fb::ExecutionPlan& plan)
+{
+    CheckedFields fields;
+    fields.workspaceBytes = requireField(plan.workspace_bytes(), "workspace_bytes");
+    fields.sourceKind = checkKernelImage(*plan.kernel_image());
 
     fields.launchValues = readLaunchValues(*plan.dispatch_data());
     return fields;
@@ -526,6 +645,20 @@ std::vector<KernelArgument>
     return result;
 }
 
+template <typename Image>
+void readKernelImage(const fb::KernelImage& kernelImage,
+                     KernelSourceKind sourceKind,
+                     Image& payload)
+{
+    payload.sourceKind = sourceKind;
+    payload.symbol = kernelImage.symbol()->str();
+    payload.target = kernelImage.target()->str();
+    payload.sha256 = kernelImage.sha256()->str();
+    payload.recordedSignature = readSignature(*kernelImage.signature());
+    const auto& codeObject = *kernelImage.code_object();
+    payload.codeObject.assign(codeObject.data(), codeObject.data() + codeObject.size());
+}
+
 IngestorPlanPayload toIngestorPlanPayload(const fb::ExecutionPlan& plan, CheckedFields fields)
 {
     IngestorPlanPayload payload;
@@ -533,18 +666,9 @@ IngestorPlanPayload toIngestorPlanPayload(const fb::ExecutionPlan& plan, Checked
     payload.workspaceBytes = fields.workspaceBytes;
     const auto& uids = *plan.runtime_pass_by_value_uids();
     payload.runtimePassByValueUids.assign(uids.begin(), uids.end());
-
     payload.dispatchSymbol = plan.dispatch_data()->dispatch_symbol()->str();
     payload.launchValues = std::move(fields.launchValues);
-
-    const fb::KernelImage& kernelImage = *plan.kernel_image();
-    payload.sourceKind = fields.sourceKind;
-    payload.symbol = kernelImage.symbol()->str();
-    payload.target = kernelImage.target()->str();
-    payload.sha256 = kernelImage.sha256()->str();
-    payload.recordedSignature = readSignature(*kernelImage.signature());
-    const auto& codeObject = *kernelImage.code_object();
-    payload.codeObject.assign(codeObject.data(), codeObject.data() + codeObject.size());
+    readKernelImage(*plan.kernel_image(), fields.sourceKind, payload);
 
     payload.providerVersion = plan.provider_version()->str();
     return payload;
@@ -818,6 +942,8 @@ EncodedIngestorPlan encodeMultiKernelPlanToBuffer(IngestorMultiKernelPayload pay
     return finishEncodedPlan(IngestorPlanKind::MULTI_KERNEL_PLAN, builder);
 }
 
+SlotProgramPayload readSlotProgram(const fb::SlotProgram& plan);
+
 } // namespace
 
 EncodedIngestorPlan encodeIngestorPlanToBuffer(IngestorSavedPlan payload)
@@ -825,6 +951,10 @@ EncodedIngestorPlan encodeIngestorPlanToBuffer(IngestorSavedPlan payload)
     if(auto* singleKernel = std::get_if<IngestorPlanPayload>(&payload))
     {
         return encodeSingleKernelPlanToBuffer(std::move(*singleKernel));
+    }
+    if(auto* slotProgram = std::get_if<SlotProgramPayload>(&payload))
+    {
+        return encodeSlotProgram(std::move(*slotProgram));
     }
     return encodeMultiKernelPlanToBuffer(std::move(std::get<IngestorMultiKernelPayload>(payload)));
 }
@@ -856,6 +986,11 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size)
 
     std::vector<detail::IngestorPlanAlignedBlock> storage;
     const uint8_t* alignedBody = detail::alignedIngestorPlanBody(body, bodySize, storage);
+    if(header.kind == IngestorPlanKind::SLOT_PROGRAM)
+    {
+        return readSlotProgram(
+            *verifyBody<fb::SlotProgram>(alignedBody, bodySize, SLOT_PROGRAM_IDENTIFIER));
+    }
     if(header.kind == IngestorPlanKind::MULTI_KERNEL_PLAN)
     {
         return readMultiKernelPlan(
@@ -866,6 +1001,143 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size)
 
     CheckedFields fields = checkIngestorPlanStructure(plan);
     return toIngestorPlanPayload(plan, std::move(fields));
+}
+
+EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload)
+{
+    const std::vector<std::vector<fb::SourceKind>> sourceKinds
+        = checkSlotProgramWriterInputs(payload);
+
+    size_t bytes = 0;
+    const auto add = [&](size_t count) {
+        if(count >= MAX_BODY_SIZE - bytes)
+        {
+            refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                               "slot program exceeds the FlatBuffers size limit");
+        }
+        bytes += count;
+    };
+    add(payload.graph.size());
+    for(const auto& stage : payload.stages)
+    {
+        add(BUILDER_HEADROOM);
+        for(const auto& launch : stage.launches)
+        {
+            add(launch.second.codeObject.size());
+        }
+    }
+
+    flatbuffers::FlatBufferBuilder builder(bytes);
+    std::vector<flatbuffers::Offset<fb::SlotStage>> stages;
+    stages.reserve(payload.stages.size());
+    for(size_t stageIndex = 0; stageIndex < payload.stages.size(); ++stageIndex)
+    {
+        auto& stage = payload.stages[stageIndex];
+        std::vector<flatbuffers::Offset<fb::SlotLaunch>> launches;
+        launches.reserve(stage.launches.size());
+        for(size_t launchIndex = 0; launchIndex < stage.launches.size(); ++launchIndex)
+        {
+            auto& [name, image] = stage.launches[launchIndex];
+            const auto object
+                = writeKernelImage(builder, image, sourceKinds[stageIndex][launchIndex]);
+            std::vector<uint8_t>().swap(image.codeObject);
+            const auto launchName = builder.CreateString(name);
+            launches.push_back(fb::CreateSlotLaunch(builder, launchName, object));
+        }
+        const auto stageName = builder.CreateString(stage.name);
+        const auto dispatch
+            = writeDispatchData(builder, stage.dispatch.dispatchSymbol, stage.dispatch.values);
+        const auto objects = builder.CreateVector(launches);
+        const fb::Uuid kernelId = toFlatBufferUuid(stage.kernelId);
+        stages.push_back(fb::CreateSlotStage(
+            builder, stageName, &kernelId, dispatch, stage.scratchBytes, objects));
+    }
+    builder.ForceVectorAlignment(
+        payload.graph.size(), sizeof(uint8_t), INGESTOR_PLAN_BODY_ALIGNMENT);
+    const auto graph = builder.CreateVector(payload.graph);
+    const auto stageVector = builder.CreateVector(stages);
+    const auto version = builder.CreateString(payload.providerVersion);
+    const auto plan = fb::CreateSlotProgram(
+        builder, graph, payload.alignedSharedBytes, payload.workspaceBytes, stageVector, version);
+    builder.Finish(plan, SLOT_PROGRAM_IDENTIFIER);
+    return finishEncodedPlan(IngestorPlanKind::SLOT_PROGRAM, builder);
+}
+
+namespace
+{
+
+SlotProgramPayload readSlotProgram(const fb::SlotProgram& plan)
+{
+    const auto shared = plan.aligned_shared_bytes();
+    const auto total = plan.workspace_bytes();
+    if(!shared || !total || *shared > *total || *total > std::numeric_limits<size_t>::max()
+       || plan.graph()->empty() || plan.stages()->empty())
+    {
+        refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                           "invalid slot program workspace, graph or stages");
+    }
+    SlotProgramPayload payload;
+    payload.alignedSharedBytes = *shared;
+    payload.workspaceBytes = *total;
+    payload.graph.assign(plan.graph()->begin(), plan.graph()->end());
+    // Like ExecutionPlan's provider version, this is diagnostic metadata. The
+    // header format and the restored dispatch contract determine compatibility.
+    payload.providerVersion = plan.provider_version()->str();
+    payload.stages.reserve(plan.stages()->size());
+    std::set<std::string> names;
+    for(const auto* stage : *plan.stages())
+    {
+        SlotStagePayload saved;
+        saved.name = stage->name()->str();
+        const auto scratch = stage->scratch_bytes();
+        if(!scratch || *scratch > *total - *shared || saved.name.empty()
+           || !names.insert(saved.name).second || stage->launches()->empty())
+        {
+            refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                               "invalid slot name, scratch or launch count");
+        }
+        saved.kernelId = readDescriptorId(*stage->kernel_descriptor_id());
+        saved.scratchBytes = *scratch;
+        saved.dispatch.dispatchSymbol = stage->dispatch_data()->dispatch_symbol()->str();
+        saved.dispatch.values = readLaunchValues(*stage->dispatch_data());
+        std::set<std::string> launchNames;
+        saved.launches.reserve(stage->launches()->size());
+        for(const auto* launch : *stage->launches())
+        {
+            auto name = launch->name()->str();
+            if(stage->launches()->size() > 1 && name.empty())
+            {
+                refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                   "empty launch name in multi-launch slot stage");
+            }
+            if(!launchNames.insert(name).second)
+            {
+                refuseIngestorPlan(IngestorPlanRefusal::DAMAGED, "duplicate slot launch name");
+            }
+            SavedKernelCode object;
+            object.kernelId = saved.kernelId;
+            object.launchName = name;
+            readKernelImage(*launch->image(), checkKernelImage(*launch->image()), object);
+            saved.launches.emplace_back(std::move(name), std::move(object));
+        }
+        payload.stages.push_back(std::move(saved));
+    }
+    return payload;
+}
+
+} // namespace
+
+SlotProgramPayload decodeSlotProgram(const uint8_t* data, size_t size)
+{
+    const IngestorPlanHeader header = decodeIngestorPlanHeader(data, size);
+    if(header.kind != IngestorPlanKind::SLOT_PROGRAM)
+    {
+        refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                           "ingestor plan kind "
+                               + std::to_string(static_cast<uint16_t>(header.kind))
+                               + " is not a slot program");
+    }
+    return std::get<SlotProgramPayload>(decodeIngestorSavedPlan(data, size));
 }
 
 IngestorPlanPayload decodeIngestorPlan(const uint8_t* data, size_t size)

@@ -1542,7 +1542,7 @@ public:
     void
         recordWinner(const WinnerKey& key, const WinnerRecord& record, WinnerWriteCause cause) const
     {
-        // A slot record belongs to a slotted engine, and only slotted engines write v3, so an
+        // A slot record belongs to a slotted engine, and only slotted engines write v5, so an
         // unslotted engine's shard bytes cannot change.
         if(_slotted == key.slot.empty())
         {

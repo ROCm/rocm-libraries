@@ -356,8 +356,8 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
                                   void* workspace,
                                   size_t workspaceSize)
 {
-    if(!IsAvailable())
-        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    if(const auto failure = EnsureAvailableForCall(handle))
+        return *failure;
 
     ConvProblem problem;
     problem.kind = kind;
@@ -497,8 +497,8 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
                                                 const miopenTensorDescriptor_t yDesc,
                                                 void* y)
 {
-    if(!IsAvailable())
-        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    if(const auto failure = EnsureAvailableForCall(handle))
+        return *failure;
 
     ConvProblem problem;
     problem.kind = GraphKind::ConvBiasActivation;

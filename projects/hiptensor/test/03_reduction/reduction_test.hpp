@@ -31,6 +31,7 @@
 #include <hiptensor/hiptensor_types.h>
 
 #include "common.hpp"
+#include "hiptensor_bench_utils.hpp"
 #include "reduction_resource.hpp"
 #include "reduction_test_params.hpp"
 
@@ -120,6 +121,7 @@ namespace hiptensor
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor
