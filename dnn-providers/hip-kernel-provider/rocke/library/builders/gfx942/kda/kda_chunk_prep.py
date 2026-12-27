@@ -31,7 +31,14 @@ from rocke.helpers.compile import compile_kernel  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
-from builders.common.kda_host import ChunkTiles, check_prep, tile_inputs  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    ChunkTiles,
+    check_device_numel,
+    check_tiles,
+    check_i32_index_span,
+    check_prep,
+    tile_inputs,
+)
 from kernels.gfx942.kda_chunkwise import (  # noqa: E402
     KdaChunkPrepSpec,
     KdaTileSpec,
@@ -74,6 +81,22 @@ def run_prep(spec, q, k, g, beta, ws, scale, stream=0):
     """Launch the prep kernel over device ``q/k/g/beta`` already packed by
     chunk, on ``stream`` (0: the default stream)."""
     num_tiles = q.shape[0]
+    # head_v=0: the prep kernel reads no DV-sized buffer; every packed tile is
+    # indexed with i32 element offsets.
+    check_i32_index_span(
+        num_tiles=num_tiles,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=0,
+    )
+    tile = num_tiles * spec.tile.chunk
+    check_device_numel(
+        q=(q, tile * spec.head_k, spec.dtype),
+        k=(k, tile * spec.head_k, spec.dtype),
+        g=(g, tile * spec.head_k, "fp32"),
+        beta=(beta, tile, "fp32"),
+    )
+    check_tiles(ws, num_tiles, spec.tile.chunk, spec.head_k)
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_prep_grid(spec, num_tiles),

@@ -333,13 +333,18 @@ function(_add_test_target_internal APPEND_FUNCTION_SUFFIX TARGET WORKING_DIR)
         set_property(GLOBAL APPEND PROPERTY ${PROJECT_NAME}_TEST_TARGETS ${TARGET})
     endif()
 
+    # Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+    # wheel-bundled hipDNN libraries cannot shadow freshly built test dependencies.
+    set(_provider_test_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_provider_test_build_with_install_rpath TRUE)
+    endif()
     set_target_properties(
         ${TARGET}
         PROPERTIES
             INSTALL_RPATH
             "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/hipdnn_plugins/engines"
-            INSTALL_RPATH_USE_LINK_PATH TRUE
-            BUILD_RPATH_USE_ORIGIN TRUE
+            BUILD_WITH_INSTALL_RPATH ${_provider_test_build_with_install_rpath}
     )
 
     install(TARGETS ${TARGET} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

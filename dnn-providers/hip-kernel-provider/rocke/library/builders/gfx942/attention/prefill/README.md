@@ -40,7 +40,9 @@ Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host ad
 through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
 owns the contract and the admission rules). On gfx942 the default and persistent grids and
 the KV-segment grid read them; the opt-in `v_reg_prefetch=1` and `lds_num_buffers=2`
-pipelines, the paged body and the additive-bias bodies launch packed tensors only. The
+pipelines, the paged body, the additive-bias bodies and the fp8 K/V-cache bodies
+(`kv_storage_dtype`, whose sync-dequant loader reads a flat packed element offset and
+whose K/V are 1 byte each) launch packed tensors only. The
 measured cost of the strides against the baseline kernels on gfx942 and gfx950 and the
 strided-layout catalog sweep are in
 [the case study](../../../gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md)
@@ -101,7 +103,12 @@ named follow-up, now as upside rather than as a fix for a deficit.
 
 gfx942 only · forward-inference prefill · dense causal or full, optional SWA, sinks,
 LSE and fp32 additive bias (no paging)
-· bf16 + fp16 · head dims **D64 & D128** · MHA + GQA incl. non-power-of-2 (40/8, 28/4)
+· bf16 + fp16 Q/O · optional fp8 e4m3 K/V cache in gfx942's own FNUZ dialect, with
+per-tensor `k_scale`/`v_scale` (default grid, packed operands, no persistent, paged,
+ragged, varlen, sinks, bias or conflict-free transposed V). That refusal set is
+shared with gfx950 apart from the transposed V, and is stated once in
+[SUPPORT_MATRIX.md](../../../../../platform/python/rocke/instances/SUPPORT_MATRIX.md)
+· head dims **D64 & D128** · MHA + GQA incl. non-power-of-2 (40/8, 28/4)
 · default **and** persistent grids. D256 is out of scope — it is served by its own
 wide-atom candidates.
 
@@ -259,12 +266,15 @@ magnitudes live outside the repo per `AGENTS.md`.
 ### Opt-in (off by default)
 
 Measurements, static register and ISA counts, and methodology are in the
-[bf16 D128 CFVST / K double buffering / V prefetch case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md).
+[bf16 D128 CFVST / K double buffering / V prefetch case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md)
+and the [QK lookahead / `xcd_local` case study](gfx942_dense_qk_lookahead_case_study.md).
 
 | Lever | Config | Mechanism | Verdict |
 |---|---|---|---|
 | K-only LDS double buffering (`lds_num_buffers=2`) | bf16 D128 CFVST causal, `persistent=True`, `block_n=64` only | allocates two K LDS slots while keeping one V LDS slot | **opt-in** — independent of V register prefetch. Not validated at `block_n=32` |
 | V register prefetch (`v_reg_prefetch=True`) | bf16 D128 CFVST causal, `persistent=True`, `block_n=64` only | loads V for the next tile into registers before the current PV; V LDS stays single-buffered | **opt-in** — independent of K LDS buffering; can also be combined with `lds_num_buffers=2` |
+| QK lookahead (`qk_lookahead=True`) | bf16 D128 top-left causal persistent (`block_m=256`, `block_n=64`, KDB + VPF + CFVST + `causal_diag_split`, unpadded swizzled LDS; full gate list in the [QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating)) | software-pipelines QK of the next tile under the current tile's softmax with one LDS barrier per tile (two K and two V^T slots in 64 KiB) and O staged through LDS | **opt-in** — no candidate; reached by a seven-knob pin on `gfx942_dense` (dispatch offers it only with `xcd_local`, the measured configuration). See the [QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md) |
+| XCD-local persistent decode (`persist_decode="xcd_local"`) | gfx942 persistent grid; full eligibility and decode semantics in the [QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md#optimization-2-the-xcd_local-persistent-decode) (XCD model in the [thread-block mapping case study](../../../../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md)) | XCD-local causal load-balanced persistent decode | **opt-in** — legal on its own; dispatch offers `qk_lookahead` only with it |
 
 ### Evaluated and rejected
 
@@ -280,7 +290,7 @@ Measurements, static register and ISA counts, and methodology are in the
 | cfvst load/store chunking | does not bound register pressure: the later chunks' loads carry no dependency on the earlier ones, so LLVM hoists them above the intervening full `s_waitcnt(vmcnt=0)`, which then covers them anyway |
 | PV-only `s_setprio` | **proven-negative** on gfx942 `attention_tiled_2d`. Note this is one lever in one placement — it is *not* a verdict on the scheduling-intrinsic family, and hand-written `sched_group_barrier` remains open |
 | Diagonal two-phase causal peel | **proven-negative** on gfx942 `attention_tiled_2d`; gated on the bound shifting to compute, which it has not |
-| partial-vmcnt software prefetch | N/A on the default build — it is a double-buffering lever and the default build is single-buffered (NBUF=1), so there is no prefetch to partially overlap. A full K+V NBUF=2 fits 64 KB LDS at D128 only at `block_n=32`, which the `block_n=32` row above closes by measurement. The opt-in `lds_num_buffers=2` path doubles only K at `block_n=64`; `v_reg_prefetch=True` independently brings next-tile V into registers. Both paths wait with full `vmcnt(0)`, not a partial one |
+| partial-vmcnt software prefetch | N/A on the default build — it is a double-buffering lever and the default build is single-buffered (NBUF=1), so there is no prefetch to partially overlap. With padded K/V layouts, a full K+V NBUF=2 fits 64 KB LDS at D128 only at `block_n=32`, which the `block_n=32` row above closes by measurement (the opt-in `qk_lookahead=True` path is the exception: with `lds_row_pad=0`, `v_row_pad=0`, and XOR swizzles, two K and two V^T slots fit in exactly 64 KiB at `block_n=64`). The opt-in `lds_num_buffers=2` path doubles only K at `block_n=64`; `v_reg_prefetch=True` independently brings next-tile V into registers. Both paths wait with full `vmcnt(0)`, not a partial one |
 
 ## Bench
 
@@ -295,6 +305,11 @@ python attention_dense_prefill.py --nonpersist-decode hq_minor_swz  # pin the de
 Full-cohort parity and perf are driven by the live harness at
 `benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py` (`--mode all`),
 which is the numeric gate for this kernel — the same role the bench plays on gfx950.
+
+The Step-0 lever sweep for bf16 D128 causal prefill is
+[`benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py`](../../../../benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py)
+(subcommands `staged`, `ok`, `stage2`, `table` / `update`, `compare`); method and commands are in the
+[QK lookahead case study](gfx942_dense_qk_lookahead_case_study.md#staged-sweep-methodology).
 
 `_occupancy_probe.py` is the static resource guard (VGPR / AGPR / spill / LDS, comgr only,
 no GPU): re-run it after any lever change to confirm 0 spill and to see which resource

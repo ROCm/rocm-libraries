@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -831,9 +832,9 @@ static bool parse_pair(const std::string& text, int* r, int* c)
 /* Interned copies of the config strings (the spec borrows them). */
 static const char* keep(const std::string& s)
 {
-    static std::vector<std::string*> store;
-    store.push_back(new std::string(s));
-    return store.back()->c_str();
+    static std::deque<std::string> store;
+    store.push_back(s);
+    return store.back().c_str();
 }
 
 static bool set_field(rocke_attn_bwd_spec_t* s, const std::string& name, const std::string& text)

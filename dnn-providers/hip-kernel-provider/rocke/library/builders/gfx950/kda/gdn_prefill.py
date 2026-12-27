@@ -40,7 +40,11 @@ from rocke.numeric.gated_delta import (  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 from rocke.runtime.hip_module import get_device_count  # noqa: E402
 
-from builders.common.kda_host import initial_state, score  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    check_i32_index_span,
+    initial_state,
+    score,
+)
 from kernels.gfx950.kda_chunkwise import (  # noqa: E402
     EXP2_CLAMP,
     KdaChunkScanSpec,
@@ -242,11 +246,21 @@ def _validate_prefill_inputs(scan, prep, q, k, v, a, beta, a_log, dt_bias, h0):
             )
     if h0 is not None and tuple(h0.shape) != (B, Hv, DK, DV):
         raise ValueError(f"h0 must be {(B, Hv, DK, DV)}; got {tuple(h0.shape)}")
-    if prep.kv_group != max(Hv // Hk, 1):
+    if Hk <= 0 or Hv % Hk != 0 or prep.kv_group != Hv // Hk:
         raise ValueError(
             f"kv_group {prep.kv_group} disagrees with the tensors "
-            f"(Hv {Hv} / Hk {Hk}); the GQA gather would read the wrong key-head"
+            f"(Hv {Hv} / Hk {Hk}; Hv must be a multiple of Hk); the GQA gather "
+            "would read past q/k"
         )
+    check_i32_index_span(
+        batch=B,
+        heads=Hv,
+        tseq=T,
+        chunk=scan.tile.chunk,
+        head_k=DK,
+        head_v=DV,
+        kv_group=prep.kv_group,
+    )
 
 
 class GdnPrefillLaunch:

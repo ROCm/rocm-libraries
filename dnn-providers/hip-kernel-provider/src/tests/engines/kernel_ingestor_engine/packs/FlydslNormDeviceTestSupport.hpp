@@ -168,7 +168,7 @@ inline std::vector<std::string> flydslShippedArches(std::string_view op)
 {
     // A table, not an if/else chain: the two ops usually ship the same arches, and
     // identical branch bodies trip bugprone-branch-clone.
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 13> SHIPPED{{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 15> SHIPPED{{
         {"rmsnorm", HIPKERNELPROVIDER_FLYDSL_ARCHS_RMSNORM},
         {"rmsnorm_bwd", HIPKERNELPROVIDER_FLYDSL_ARCHS_RMSNORM_BWD},
         {"sdpa_cdna", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_CDNA},
@@ -177,6 +177,8 @@ inline std::vector<std::string> flydslShippedArches(std::string_view op)
         {"sdpa_rdna", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_RDNA},
         {"sdpa_rdna_decode", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_RDNA_DECODE},
         {"sdpa_aiw", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_AIW},
+        {"sdpa_gfx1250", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_GFX1250},
+        {"sdpa_gfx1250_prefill", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_GFX1250_PREFILL},
         {"sdpa_dropout_mask", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_DROPOUT_MASK},
         {"sdpa_bwd_merged", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_BWD_MERGED},
         {"sdpa_bwd_prep", HIPKERNELPROVIDER_FLYDSL_ARCHS_SDPA_BWD_PREP},

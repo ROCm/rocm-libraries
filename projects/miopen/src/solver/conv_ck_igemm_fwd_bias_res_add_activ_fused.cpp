@@ -27,6 +27,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <limits>
 
 #include <miopen/env.hpp>
 #include <miopen/fusion/solvers.hpp>
@@ -40,6 +41,70 @@ MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_DEBUG_CONV_CK_IGEMM_FWD_BIAS_RES_ADD_ACTIV)
 namespace miopen {
 namespace solver {
 namespace fusion {
+namespace {
+
+bool SpatialAxisFitsIntoInt(int64_t in_extent,
+                            int64_t w_extent,
+                            int64_t out_extent,
+                            int64_t pad,
+                            int64_t stride,
+                            int64_t dilation)
+{
+    constexpr int64_t max_int = std::numeric_limits<int>::max();
+    if(pad < 0 || pad > max_int || stride < 1 || stride > max_int || dilation < 1 ||
+       dilation > max_int || in_extent < 1 || w_extent < 1 || out_extent < 1)
+    {
+        return false;
+    }
+    if(in_extent + 2 * pad > max_int)
+    {
+        return false;
+    }
+    if((w_extent - 1) > (max_int - 1) / dilation)
+    {
+        return false;
+    }
+    const int64_t kernel_span = (w_extent - 1) * dilation;
+    if((out_extent - 1) > (max_int - 1 - kernel_span) / stride)
+    {
+        return false;
+    }
+    return true;
+}
+
+bool PaddedSpatialExtentsFitIntoInt(const miopen::conv::ProblemDescription& problem)
+{
+    if(!SpatialAxisFitsIntoInt(static_cast<int64_t>(problem.GetInHeight()),
+                               static_cast<int64_t>(problem.GetWeightsHeight()),
+                               static_cast<int64_t>(problem.GetOutHeight()),
+                               static_cast<int64_t>(problem.GetPadH()),
+                               static_cast<int64_t>(problem.GetKernelStrideH()),
+                               static_cast<int64_t>(problem.GetDilationH())))
+    {
+        return false;
+    }
+    if(!SpatialAxisFitsIntoInt(static_cast<int64_t>(problem.GetInWidth()),
+                               static_cast<int64_t>(problem.GetWeightsWidth()),
+                               static_cast<int64_t>(problem.GetOutWidth()),
+                               static_cast<int64_t>(problem.GetPadW()),
+                               static_cast<int64_t>(problem.GetKernelStrideW()),
+                               static_cast<int64_t>(problem.GetDilationW())))
+    {
+        return false;
+    }
+    if(problem.Is3d() && !SpatialAxisFitsIntoInt(static_cast<int64_t>(problem.GetInDepth()),
+                                                 static_cast<int64_t>(problem.GetWeightsDepth()),
+                                                 static_cast<int64_t>(problem.GetOutDepth()),
+                                                 static_cast<int64_t>(problem.GetPadD()),
+                                                 static_cast<int64_t>(problem.GetKernelStrideD()),
+                                                 static_cast<int64_t>(problem.GetDilationD())))
+    {
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 void PerfConfigConvCKIgemmFwdBiasResAddActivFused::HeuristicInit(
     const FusionDescription& fdesc_problem)
@@ -166,6 +231,8 @@ bool ConvCKIgemmFwdBiasResAddActivFused::IsApplicable(const FusionContext& ctx,
     if(conv_problem.HasNonPackedTensors())
         return false;
     if(!conv_problem.AllTensorsDimsFitIntoInt())
+        return false;
+    if(!PaddedSpatialExtentsFitIntoInt(conv_problem))
         return false;
     if(conv_problem.HasMixedDataTypes())
         return false;

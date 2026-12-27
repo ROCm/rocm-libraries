@@ -340,6 +340,16 @@ struct data_set_t
     size_t buffer_size_bytes(data_part part = data_part::ALL) const;
 
     /**
+     * @return `true` iff the size in bytes of the buffer(s) holding this data set, i.e.,
+     * `buffer_size_bytes(part)` for any `part` suiting the array type, can be represented
+     * as a `size_t` value. No such buffer can exist otherwise, and members returning
+     * in-buffer counts or sizes may overflow.
+     * @throw An `std::logic_error` is thrown if this data set is not empty and its
+     * precision or array type is unset.
+     */
+    bool has_representable_buffer_size() const;
+
+    /**
      * @param[in] new_array_type array type to be given to the returned object.
      * @return A copy of this object relabeled with `new_array_type`. Only relabeling
      * is supported, i.e., the array type must be unchanged or switch between the

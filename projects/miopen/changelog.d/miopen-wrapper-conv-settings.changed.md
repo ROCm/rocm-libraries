@@ -1,1 +1,0 @@
-* [Conv] With hipDNN forwarding enabled, convolutions with `MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC` set now run on a deterministic hipDNN engine instead of being declined; calls still fail with `miopenStatusUnsupportedOp` when no deterministic engine can serve the problem.

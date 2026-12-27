@@ -6,7 +6,7 @@ architecture on CPUs, so no GPU is needed, and `hipblaslt-bench` checks the
 numerical output. Each architecture's kernels are separate code, so the job runs
 once per target; gfx950 is currently the only target.
 
-See [rocjitsu's race detector documentation](https://github.com/ROCm/rocm-systems/blob/6f5d9658a4b13656e0c1a3719d86a320c9206dbe/emulation/rocjitsu/docs/race-detector.md)
+See [rocjitsu's race detector documentation](https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/docs/race-detector.md)
 for how detection works and its coverage limits.
 
 ## Design
@@ -71,18 +71,20 @@ every night checks the same inputs against the latest library, so it works as a
 smoke test rather than a growing search.
 
 The [CPU test job](../../../.github/workflows/therock-rocjitsu-race-check-linux.yml)
-runs this as its `random-gemms` workload. It uses the library and benchmark
-built by the same workflow, and
+runs this as its `random-gemms` workload. It fetches the BLAS runtime, test
+payload and packaged rocjitsu built by the same workflow, and
 [its driver](../../../.github/scripts/run_rocjitsu_hipblaslt_gemm_race_checks.sh)
-builds a fixed version of rocjitsu. It attempts every sample and uploads reports
-even after a failure. The job is advisory: a failure shows on the job, but the
-nightly run still succeeds, and the job is not part of the Multi-Arch summary.
-The job sends no notifications; its owner, James Newling (@newling), checks the
-nightly results.
+runs the workload with that rocjitsu launcher and its installed device configs.
+It attempts every sample and uploads reports even after a failure. The job is
+advisory: a failure shows on the job, but the nightly run still succeeds, and
+the job is not part of the Multi-Arch summary. The job sends no notifications;
+its owner, James Newling (@newling), checks the nightly results.
 
 The same job can be dispatched manually with the ID of a completed Multi-Arch
-run. It then tests that run's artifacts for the requested artifact group and
-target, with the requested sample count, seed and number of concurrent GEMMs.
+run. The selected run must include packaged rocjitsu as well as the BLAS
+runtime and tests; older runs without packaged rocjitsu cannot be replayed. It
+then tests that run's artifacts for the requested artifact group and target,
+with the requested sample count, seed and number of concurrent GEMMs.
 
 To run locally, provide a library and benchmark built for the target, rocjitsu,
 and its configuration for that target. The Python environment needs PyYAML, and
@@ -93,7 +95,7 @@ python3 projects/hipblaslt/clients/scripts/rocjitsu/rocjitsu_random_gemms.py \
     --target gfx950 \
     --client /path/to/hipblaslt-bench --rocjitsu /path/to/rocjitsu \
     --library-dir /path/to/library/gfx950 \
-    --config /path/to/gfx950_mi355x_kmd.json --count 100 --workers 8 \
+    --config /path/to/gfx950_mi350x_kmd.json --count 100 --workers 8 \
     --continue-on-failure --reports /path/to/new-results
 ```
 
