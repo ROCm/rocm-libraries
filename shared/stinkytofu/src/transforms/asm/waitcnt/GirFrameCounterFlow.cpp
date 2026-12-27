@@ -255,6 +255,93 @@ struct SpanResult {
     bool unaccounted = false;
 };
 
+/// An instruction a span walk has to look at. The rest of a block only moves the position on.
+struct SpanEvent {
+    size_t index = 0;
+    const StinkyInstruction* inst = nullptr;
+    CounterKind issues = CK_Count;
+    /// The issues a wait at `inst` leaves standing: one already in the IR, and the tighter of that
+    /// and the planned one. `kUnused` when there is none.
+    std::array<int, CK_Count> observed{};
+    std::array<int, CK_Count> keep{};
+    bool planned = false;  ///< A wait may be planned here.
+};
+
+struct SpanBlock {
+    std::vector<SpanEvent> events;
+    /// The planned drain at the block's end, `kUnused` when there is none.
+    std::array<int, CK_Count> tailKeep{};
+};
+
+/// What span walks read of each block, scanned once. A plan walks the same blocks thousands of
+/// times and changes only its own decisions meanwhile, which `decide` sets; the IR has to stay as
+/// it is for as long as this lives.
+class SpanBlocks {
+   public:
+    SpanBlocks() = default;
+    explicit SpanBlocks(const DecisionMap& sites) {
+        for (const auto& [site, _] : sites) plannedAt.insert(site.anchor);
+    }
+
+    void decide(const DecisionMap& newDecisions, const TailDecisionMap& newTails) {
+        decisions = &newDecisions;
+        tails = &newTails;
+        for (auto& [block, summary] : blocks) applyDecisions(block, summary);
+    }
+
+    SpanBlock& operator[](BasicBlock* block) {
+        auto [slot, fresh] = blocks.try_emplace(block);
+        if (fresh) {
+            scan(*block, slot->second);
+            applyDecisions(block, slot->second);
+        }
+        return slot->second;
+    }
+
+   private:
+    void scan(BasicBlock& block, SpanBlock& summary) const {
+        ++girPlannerWork().blockScans;
+        size_t position = 0;
+        for (IRBase& node : block) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (!inst) continue;
+            SpanEvent event{position++, inst, classifyMemOp(*inst)};
+            int counts[CK_Count];
+            const bool waits = observedWaitDrains(*inst, counts);
+            for (int counter = 0; counter < CK_Count; ++counter)
+                event.observed[counter] = waits ? counts[counter] : WaitCountSpec::kUnused;
+            event.keep = event.observed;
+            event.planned = plannedAt.contains(inst);
+            if (event.issues != CK_Count || waits || event.planned) summary.events.push_back(event);
+        }
+        summary.tailKeep.fill(WaitCountSpec::kUnused);
+    }
+
+    void applyDecisions(BasicBlock* block, SpanBlock& summary) const {
+        if (!decisions) return;
+        for (SpanEvent& event : summary.events) {
+            if (!event.planned) continue;
+            event.keep = event.observed;
+            for (CounterKind counter : {CK_DS, CK_Tensor}) {
+                const int planned =
+                    decisionFor(*decisions, const_cast<StinkyInstruction*>(event.inst), counter);
+                int& keep = event.keep[counter];
+                if (planned >= 0 && (keep < 0 || planned < keep)) keep = planned;
+            }
+        }
+        for (CounterKind counter : {CK_DS, CK_Tensor}) {
+            auto tail = tails->find({block, counter});
+            summary.tailKeep[counter] =
+                tail == tails->end() ? WaitCountSpec::kUnused : tail->second;
+        }
+    }
+
+    const DecisionMap* decisions = nullptr;
+    const TailDecisionMap* tails = nullptr;
+    std::unordered_set<const StinkyInstruction*> plannedAt;
+    std::unordered_map<BasicBlock*, SpanBlock> blocks;
+};
+
 /// How many same-counter issues stand at or after `potential`'s producer when control reaches the
 /// anchor: 1 is the producer alone, so `waitToDrain` retires it at `n - 1`.
 ///
@@ -281,13 +368,15 @@ struct SpanResult {
 /// `perPredTail` is the same minimum taken where the path LEFT its arm.  A per-edge drain sits at
 /// the arm's tail, so that is the point its number has to be measured at; the count at the
 /// consumer is a different quantity whenever anything issues on the same counter in between.
-template <class RetireAt, class RetireAtEnd>
-SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
+///
+/// `reading` is told each block the walk looks at: its answer holds for as long as what is decided
+/// in those blocks does.
+SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
                     const GirFrameNode& producerNode, size_t producerIndex, int gap,
-                    const StinkyInstruction* anchor, const GirFrameNode& anchorNode,
-                    size_t anchorIndex, RetireAt retireAt, RetireAtEnd retireAtEnd,
+                    const GirFrameNode& anchorNode, size_t anchorIndex,
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail,
+                    const std::function<void(const BasicBlock*)>& reading = {}) {
     struct Step {
         GirFrameNode node;
         size_t index = 0;
@@ -329,47 +418,45 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
         Step step = std::move(work.front());
         work.pop_front();
 
-        bool retired = false;
-        size_t position = 0;
-        for (IRBase& node : *step.node.block) {
-            auto* inst = dyn_cast<StinkyInstruction>(&node);
-            if (!inst) continue;
-            const size_t here = position++;
-            if (here < step.index) continue;
-
-            // Match the chosen dynamic anchor occurrence exactly. The same static fence can occur
-            // more than once within a ring period; accepting another occurrence would either bind
-            // a RAW to an unrelated publication point or let a WAR overwrite before its drain.
-            if (inst == anchor && step.steps == span && here == anchorIndex &&
-                step.node == anchorNode) {
-                reached = true;  // the model's own path, found
-                if (!step.spent) {
-                    if (best < 0 || step.count < best) best = step.count;
-                    if (perPred) {
-                        auto [entry, inserted] = perPred->emplace(step.pred, step.count);
-                        if (!inserted) entry->second = std::min(entry->second, step.count);
-                    }
-                    // A path that never left an arm proves nothing about an arm's tail, and
-                    // recording it as 0 would plant a drain no path has to run.
-                    if (perPredTail && step.armCount >= 0) {
-                        auto [entry, inserted] = perPredTail->emplace(step.pred, step.armCount);
-                        if (!inserted) entry->second = std::min(entry->second, step.armCount);
-                    }
-                }
-                retired = true;  // this path is answered; do not walk past its own anchor
-                break;
-            }
+        const SpanBlock& block = blocks[step.node.block];
+        if (reading) reading(step.node.block);
+        // Match the chosen dynamic anchor occurrence exactly. The same static fence can occur
+        // more than once within a ring period; accepting another occurrence would either bind
+        // a RAW to an unrelated publication point or let a WAR overwrite before its drain.
+        const bool atAnchor =
+            step.steps == span && anchorIndex >= step.index && step.node == anchorNode;
+        for (const SpanEvent& event : block.events) {
+            if (event.index < step.index) continue;
+            if (atAnchor && event.index >= anchorIndex) break;
 
             // A wait already standing here discharges the producer, so this path asks for nothing
             // more. It keeps SCANNING, though: the hazard model measured its gap without seeing
             // this wait, and the anchor it measured to is usually further down this very block.
-            if (!step.spent && retireAt(*inst, step.count)) step.spent = true;
+            const int keep = event.keep[counter];
+            if (keep >= 0 && step.count > keep) step.spent = true;
 
-            if (!step.spent && classifyMemOp(*inst) == counter) ++step.count;
+            if (!step.spent && event.issues == counter) ++step.count;
         }
-        if (retired) continue;
+        if (atAnchor) {
+            reached = true;  // the model's own path, found
+            if (!step.spent) {
+                if (best < 0 || step.count < best) best = step.count;
+                if (perPred) {
+                    auto [entry, inserted] = perPred->emplace(step.pred, step.count);
+                    if (!inserted) entry->second = std::min(entry->second, step.count);
+                }
+                // A path that never left an arm proves nothing about an arm's tail, and
+                // recording it as 0 would plant a drain no path has to run.
+                if (perPredTail && step.armCount >= 0) {
+                    auto [entry, inserted] = perPredTail->emplace(step.pred, step.armCount);
+                    if (!inserted) entry->second = std::min(entry->second, step.armCount);
+                }
+            }
+            continue;  // this path is answered; do not walk past its own anchor
+        }
 
-        if (retireAtEnd(step.node.block, step.count)) step.spent = true;
+        const int tailKeep = block.tailKeep[counter];
+        if (tailKeep >= 0 && step.count > tailKeep) step.spent = true;
 
         auto successors = frames.edges.find(step.node);
         // Ran out of span, or off the end of the frame graph, without ever reaching the anchor:
@@ -510,10 +597,10 @@ struct GirFrameWaitCache::Impl {
                           .first->second;
     }
 
-    const Walk& walk(const GirFrameAnalysis::Result& frames, const DecisionMap& decisions,
-                     const TailDecisionMap& tailDecisions, CounterKind counter, uint32_t producerId,
-                     const Potential& potential, StinkyInstruction* anchor, uint32_t anchorId,
-                     size_t anchorIndex) {
+    /// `blocks` must hold the decisions `refresh` was given last.
+    const Walk& walk(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks,
+                     CounterKind counter, uint32_t producerId, const Potential& potential,
+                     StinkyInstruction* anchor, uint32_t anchorId, size_t anchorIndex) {
         std::vector<Walk>& variants =
             walks[WalkKey{static_cast<int>(counter), producerId, potential.producerIndex,
                           potential.anchorGap, anchor, anchorId, anchorIndex}];
@@ -531,22 +618,9 @@ struct GirFrameWaitCache::Impl {
                 result.read.emplace_back(*slot, current[*slot]);
             }
         };
-        auto retireAt = [&](const StinkyInstruction& inst, int count) {
-            note(inst.getParent());
-            for (const int keep :
-                 {decisionFor(decisions, const_cast<StinkyInstruction*>(&inst), counter),
-                  observedWait(inst, counter)})
-                if (keep >= 0 && count > keep) return true;
-            return false;
-        };
-        auto retireAtEnd = [&](BasicBlock* block, int count) {
-            note(block);
-            auto tail = tailDecisions.find({block, counter});
-            return tail != tailDecisions.end() && count > tail->second;
-        };
-        result.span = walkSpan(frames, counter, nodes[producerId], potential.producerIndex,
-                               potential.anchorGap, anchor, nodes[anchorId], anchorIndex, retireAt,
-                               retireAtEnd, &result.perPred, &result.perPredTail);
+        result.span = walkSpan(frames, blocks, counter, nodes[producerId], potential.producerIndex,
+                               potential.anchorGap, nodes[anchorId], anchorIndex, &result.perPred,
+                               &result.perPredTail, note);
 
         if (variants.size() == kVariants) variants.erase(variants.begin());
         variants.push_back(std::move(result));
@@ -559,10 +633,11 @@ GirFrameWaitCache::~GirFrameWaitCache() = default;
 
 namespace {
 
-RequirementMap simulate(const GirFrameAnalysis::Result& frames, const PotentialMap& potentials,
-                        const DecisionMap& decisions, const TailDecisionMap& tailDecisions,
-                        GirFrameWaitCache::Impl& cache) {
+RequirementMap simulate(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks,
+                        const PotentialMap& potentials, const DecisionMap& decisions,
+                        const TailDecisionMap& tailDecisions, GirFrameWaitCache::Impl& cache) {
     ++girPlannerWork().simulations;
+    blocks.decide(decisions, tailDecisions);
     RequirementMap requirements;
     cache.refresh(decisions, tailDecisions);
 
@@ -573,9 +648,8 @@ RequirementMap simulate(const GirFrameAnalysis::Result& frames, const PotentialM
                 for (uint32_t producerId : cache.nodesAt(potential.producer.inst->getParent(),
                                                          potential.producer.frame)) {
                     const GirFrameNode& producerNode = cache.nodes[producerId];
-                    const Walk& walk =
-                        cache.walk(frames, decisions, tailDecisions, site.counter, producerId,
-                                   potential, site.anchor, anchorId, anchorIndex);
+                    const Walk& walk = cache.walk(frames, blocks, site.counter, producerId,
+                                                  potential, site.anchor, anchorId, anchorIndex);
                     const SpanResult& span = walk.span;
                     // Only a walk that reached the anchor on NO path and ended some path by
                     // exhaustion is a modelling failure.  In a branching graph most paths simply
@@ -796,8 +870,8 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
 /// -- self-consistent and maximally strong.  Seeding at kUnused leaves the pipeline at its real
 /// depth, so each hazard reads the rank its own frame actually holds.
 RequirementMap closeDecisions(Function& function, const GirFrameAnalysis::Result& frames,
-                              const PotentialMap& potentials, DecisionMap& decisions,
-                              const TailDecisionMap& tailDecisions,
+                              SpanBlocks& blocks, const PotentialMap& potentials,
+                              DecisionMap& decisions, const TailDecisionMap& tailDecisions,
                               GirFrameWaitCache::Impl& cache) {
     // Every round that does not close strictly lowers one site, and a site falls at most from its
     // first finite rank to 0, so the depth of the tracked queue bounds the descent.
@@ -811,7 +885,8 @@ RequirementMap closeDecisions(Function& function, const GirFrameAnalysis::Result
     const size_t rounds = decisions.size() * (depth + 2) + 1;
 
     for (size_t round = 0; round < rounds; ++round) {
-        RequirementMap requirements = simulate(frames, potentials, decisions, tailDecisions, cache);
+        RequirementMap requirements =
+            simulate(frames, blocks, potentials, decisions, tailDecisions, cache);
         DecisionMap next = decisions;
         for (auto& [site, wait] : next) {
             auto found = requirements.find(site);
@@ -1026,17 +1101,12 @@ int girFrameIssuesAcrossSpan(const GirFrameAnalysis::Result& frames, CounterKind
                              const GirFrameNode& producerNode, size_t producerIndex, int span,
                              const GirFrameNode& anchorNode, size_t anchorIndex) {
     ++girPlannerWork().spanQueries;
-    StinkyInstruction* anchor = instructionAt(anchorNode.block, anchorIndex);
-    if (!anchor) return -1;
+    if (!instructionAt(anchorNode.block, anchorIndex)) return -1;
     // No planned decisions yet -- a fence is placed before any wait is filled in, so the only
     // thing that can retire the producer early is a wait already standing in the IR.
-    const SpanResult result = walkSpan(
-        frames, counter, producerNode, producerIndex, span, anchor, anchorNode, anchorIndex,
-        [&](const StinkyInstruction& inst, int count) {
-            const int keep = observedWait(inst, counter);
-            return keep >= 0 && count > keep;
-        },
-        [](BasicBlock*, int) { return false; }, nullptr, nullptr);
+    SpanBlocks blocks;
+    const SpanResult result = walkSpan(frames, blocks, counter, producerNode, producerIndex, span,
+                                       anchorNode, anchorIndex, nullptr, nullptr);
     if (result.count < 0 && result.unaccounted)
         STINKY_UNREACHABLE(("GIR fence placement found no path for a hazard it was given: anchor=" +
                             anchorNode.block->getLabel() + "#" + std::to_string(anchorIndex) +
@@ -1093,12 +1163,13 @@ WaitInsertionPlan buildGirFrameWaitPlan(
     DecisionMap decisions;
     for (const auto& [dynamic, _] : potentials)
         decisions[{dynamic.anchor, dynamic.counter}] = WaitCountSpec::kUnused;
+    SpanBlocks blocks(decisions);
 
     TailDecisionMap tailDecisions;
     TailProducerMap tailProducers;
     TailKindMap tailKinds;
     RequirementMap requirements =
-        closeDecisions(function, frames, potentials, decisions, tailDecisions, walks);
+        closeDecisions(function, frames, blocks, potentials, decisions, tailDecisions, walks);
 
     size_t joinSites = 0;
     for (const auto& [site, wait] : decisions) {
@@ -1136,7 +1207,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
         for (auto& [site, wait] : decisions)
             if (!promotions.anchors.contains(site)) wait = WaitCountSpec::kUnused;
         requirements =
-            closeDecisions(function, frames, potentials, decisions, tailDecisions, walks);
+            closeDecisions(function, frames, blocks, potentials, decisions, tailDecisions, walks);
     }
 
     // Strengthening closure can make a later site unnecessary after an earlier wait is added.
@@ -1170,7 +1241,7 @@ WaitInsertionPlan buildGirFrameWaitPlan(
             DecisionMap trial = decisions;
             trial[site] = WaitCountSpec::kUnused;
             RequirementMap trialRequirements =
-                closeDecisions(function, frames, potentials, trial, tailDecisions, walks);
+                closeDecisions(function, frames, blocks, potentials, trial, tailDecisions, walks);
             bool stable = trial.at(site) == WaitCountSpec::kUnused;
             for (const StaticSite& removed : removedSites)
                 stable &= trial.at(removed) == WaitCountSpec::kUnused;

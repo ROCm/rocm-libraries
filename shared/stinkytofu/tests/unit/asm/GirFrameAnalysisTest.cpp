@@ -1031,11 +1031,13 @@ TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     context.setGemmTileConfig(function.getGemmTileConfig());
     AnalysisManager analyses;
     registerAllAnalyses(analyses);
-    const size_t before = waitcnt::girPlannerWork().simulations;
+    const waitcnt::GirPlannerWork before = waitcnt::girPlannerWork();
     insertGirFrameWaits(function, context, analyses);
     // One evaluation finds the wait and one confirms it. Evaluating the settled decisions again
     // would only cost compile time.
-    EXPECT_EQ(waitcnt::girPlannerWork().simulations - before, 2u);
+    EXPECT_EQ(waitcnt::girPlannerWork().simulations - before.simulations, 2u);
+    // Both walk the loop, which is read once: only the decisions differ between them.
+    EXPECT_EQ(waitcnt::girPlannerWork().blockScans - before.blockScans, 1u);
 
     StinkyInstruction* beforeRead = nullptr;
     for (IRBase& node : *loop) {
