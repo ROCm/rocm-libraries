@@ -80,9 +80,10 @@ std::string PatternCodeGen::generateHeader(PatternType type) {
 
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include <optional>
-#include <unordered_map>
 #include <vector>
 #include <memory>
+#include <string>
+#include <cstdio>
 
 namespace stinkytofu {
 namespace hlir_patterns {
@@ -121,8 +122,11 @@ public:
 
     /// Context provided to pattern matchers
     struct MatchContext {
-        const std::unordered_map<StinkyRegister, LogicalInstruction*>& defMap;
-        const std::unordered_map<StinkyRegister, int>& useCount;
+        // A register can be written repeatedly; match the nearest preceding definition.
+        // The faithful activation patterns also use this view to mirror Python's
+        // Activation.FindAssignAndUse when fusing in-place self-ops.
+        const std::vector<LogicalInstruction*>* order = nullptr;
+        size_t rootIndex = 0;
     };
 
     /// Result of a successful pattern match and rewrite
@@ -141,6 +145,40 @@ public:
     /// Get the name of this pattern (for debugging)
     virtual const char* getName() const = 0;
 };
+
+// gfx1250 logical-IR migration (stage-2): sequence-aware helpers reproducing Python
+// Activation.FindAssignAndUse for in-place self-op fusion. A register-keyed defMap /
+// useCount cannot represent a register that is defined and read repeatedly, so these
+// walk the ordered instruction list instead.
+
+// Nearest instruction strictly before consumerIdx that writes `reg`; -1 if none.
+static inline long findProducerIndexBefore(const PatternMatcher::MatchContext& ctx,
+                                           const StinkyRegister& reg, size_t consumerIdx) {
+    if (!ctx.order || consumerIdx == 0) return -1;
+    for (long i = static_cast<long>(consumerIdx) - 1; i >= 0; --i) {
+        for (const auto& d : (*ctx.order)[static_cast<size_t>(i)]->dests) {
+            if (d == reg) return i;
+        }
+    }
+    return -1;
+}
+
+// The faithful patterns keep the producer and require a self-update via SameValue.
+// Check intervening logical instructions as in the activation port; later uses still
+// get the fused result in the same register.
+static inline bool hasNoInterveningUse(const PatternMatcher::MatchContext& ctx,
+                                      const StinkyRegister& reg, size_t producerIdx) {
+    for (size_t i = producerIdx + 1; i < ctx.rootIndex; ++i) {
+        LogicalInstruction* mid = (*ctx.order)[i];
+        for (const auto& d : mid->dests) {
+            if (d == reg) return false;  // reassigned before the consumer
+        }
+        for (const auto& s : mid->srcs) {
+            if (s == reg) return false;  // read by an instruction other than the consumer
+        }
+    }
+    return true;
+}
 
 )";
     } else  // PatternType::Peephole
@@ -345,6 +383,17 @@ std::string PatternCodeGen::generateMatchFunction(const Pattern& pattern, Patter
             } else if (constraint.function == "IsConstant") {
                 oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
                 oss << "            return std::nullopt;\n";
+            } else if (constraint.function == "IsConstant1") {
+                // gfx1250 logical-IR migration (stage-2): pin an operand to the
+                // literal 1.0, reproducing Python Activation.FuseInstruction's
+                // rule-1 guard (add const == 1 AND producer fma src2 == 1.0). A
+                // generic IsConstant would over-fuse non-1.0 add+fma pairs that
+                // Python leaves alone, diverging from the A/B baseline. Purely
+                // additive: no existing pattern uses IsConstant1, so emitted code
+                // for every current pattern is unchanged.
+                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
+                    << constraint.args[0] << ") != 1.0)\n";
+                oss << "            return std::nullopt;\n";
             } else if (constraint.function == "SameValue") {
                 oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
                     << "))\n";
@@ -518,12 +567,28 @@ std::string PatternCodeGen::generateMatcherClass(const Pattern& pattern, Pattern
 std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     std::ostringstream oss;
 
+    // The logical rewrite updates one instruction in place and removes the other.
+    // HasOneUse must know where the replacement executes, not just its destination.
+    std::string instToModify;
+    std::string instToRemove;
+    if (pattern.match.size() == 2) {
+        for (const auto& stmt : pattern.rewrite) {
+            if (stmt.kind == RewriteStmt::Kind::Replace) {
+                instToModify = stmt.oldVar;
+            } else if (stmt.kind == RewriteStmt::Kind::Remove) {
+                instToRemove = stmt.instVar;
+            }
+        }
+        if (instToModify.empty() && instToRemove.empty()) {
+            instToModify = pattern.match.front().instVar;
+            instToRemove = pattern.match.back().instVar;
+        }
+    }
+
     oss << "    std::optional<RewriteResult> tryMatchAndRewrite(\n";
     oss << "        LogicalInstruction* inst,\n";
     oss << "        const MatchContext& context) override\n";
     oss << "    {\n";
-    oss << "        const auto& defMap = context.defMap;\n";
-    oss << "        const auto& useCount = context.useCount;\n\n";
 
     // We match the LAST instruction first (bottom-up matching)
     const auto& lastMatch = pattern.match.back();
@@ -555,6 +620,55 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     }
     oss << "\n";
 
+    auto isRootOperandConstraint = [&](const Constraint& constraint) {
+        const auto& fn = constraint.function;
+        // Use-count and interference checks need the producer even when their
+        // named operand is already bound by the root.
+        if (fn != "IsConstant" && fn != "IsConstant1" && fn != "SameValue" &&
+            fn != "DifferentValue")
+            return false;
+        return std::ranges::all_of(constraint.args, [&](const auto& arg) {
+            return std::ranges::find(lastMatch.operands, arg) != lastMatch.operands.end();
+        });
+    };
+
+    auto emitConstraints = [&](bool rootOnly) {
+        for (const auto& constraint : pattern.constraints) {
+            if (isRootOperandConstraint(constraint) != rootOnly) continue;
+
+            if (constraint.function == "HasOneUse") {
+                const auto& producer = pattern.match.front().instVar;
+                oss << "        if (!canRewriteSingleUse(*" << producer << ", *"
+                    << lastMatch.instVar << ", " << constraint.args[0]
+                    << ", RewriteAt::" << (instToModify == producer ? "Producer" : "Consumer")
+                    << "))\n";
+            } else if (constraint.function == "HasNoInterveningUse") {
+                oss << "        if (!hasNoInterveningUse(context, " << constraint.args[0]
+                    << ", static_cast<size_t>(" << pattern.match.front().instVar << "_idx)))\n";
+            } else if (constraint.function == "IsConstant") {
+                oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
+            } else if (constraint.function == "IsConstant1") {
+                // Faithfully reproduce Python Activation.FuseInstruction's rule-1 guard.
+                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
+                    << constraint.args[0] << ") != 1.0)\n";
+            } else if (constraint.function == "SameValue") {
+                oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
+                    << "))\n";
+            } else if (constraint.function == "DifferentValue") {
+                oss << "        if (" << constraint.args[0] << " == " << constraint.args[1]
+                    << ")\n";
+            } else {
+                continue;
+            }
+            oss << "            return std::nullopt;\n";
+        }
+        oss << "\n";
+    };
+
+    // Reject roots that cannot match before walking the block for a producer.
+    // Most epilogue add/mul instructions are not activation self-updates.
+    emitConstraints(/*rootOnly=*/true);
+
     // Match previous instructions (if any)
     if (pattern.match.size() > 1) {
         for (size_t i = 0; i < pattern.match.size() - 1; i++) {
@@ -563,11 +677,21 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
             // Find which operand from the last instruction references this instruction's result
             std::string resultVar = matchStmt.operands[0];  // First operand is destination
 
-            oss << "        // Find defining instruction for " << resultVar << "\n";
-            oss << "        auto defIt = defMap.find(" << resultVar << ");\n";
-            oss << "        if (defIt == defMap.end())\n";
+            // gfx1250 logical-IR migration (stage-2): sequence-aware producer lookup.
+            // A register-keyed defMap keeps only the LAST writer of a register, which
+            // is wrong for the in-place self-ops that activation fusion targets (vR is
+            // written repeatedly: vR = c0*vR; vR = c1*vR; ...). Walk back from the root
+            // to the NEAREST preceding writer of resultVar instead, matching Python
+            // FuseInstruction's positional producer. order/rootIndex come from the pass.
+            oss << "        // Find defining instruction for " << resultVar
+                << " (nearest preceding writer)\n";
+            oss << "        long " << matchStmt.instVar
+                << "_idx = findProducerIndexBefore(context, " << resultVar
+                << ", context.rootIndex);\n";
+            oss << "        if (" << matchStmt.instVar << "_idx < 0)\n";
             oss << "            return std::nullopt;\n";
-            oss << "        LogicalInstruction* " << matchStmt.instVar << " = defIt->second;\n\n";
+            oss << "        LogicalInstruction* " << matchStmt.instVar
+                << " = (*context.order)[static_cast<size_t>(" << matchStmt.instVar << "_idx)];\n\n";
 
             oss << "        // Check opcode: " << matchStmt.opcode << "\n";
             oss << "        if (" << matchStmt.instVar
@@ -590,31 +714,7 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
         }
     }
 
-    // Check constraints
-    if (!pattern.constraints.empty()) {
-        oss << "        // Check constraints\n";
-        for (const auto& constraint : pattern.constraints) {
-            if (constraint.function == "HasOneUse") {
-                oss << "        {\n";
-                oss << "            auto it = useCount.find(" << constraint.args[0] << ");\n";
-                oss << "            if (it == useCount.end() || it->second != 1)\n";
-                oss << "                return std::nullopt;\n";
-                oss << "        }\n";
-            } else if (constraint.function == "IsConstant") {
-                oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "SameValue") {
-                oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
-                    << "))\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "DifferentValue") {
-                oss << "        if (" << constraint.args[0] << " == " << constraint.args[1]
-                    << ")\n";
-                oss << "            return std::nullopt;\n";
-            }
-        }
-        oss << "\n";
-    }
+    emitConstraints(/*rootOnly=*/false);
 
     // Apply rewrite inline
     oss << "        // Match successful - apply rewrite!\n\n";
@@ -630,27 +730,6 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
                 oss << "getConstantValue(" << stmt.operands[i] << ")";
             }
             oss << ");\n\n";
-        }
-    }
-
-    // Find the instruction to modify and the instruction to remove
-    std::string instToModify;
-    std::string instToRemove;
-
-    if (pattern.match.size() == 2) {
-        // Look for 'replace' and 'remove' statements in rewrite block
-        for (const auto& stmt : pattern.rewrite) {
-            if (stmt.kind == RewriteStmt::Kind::Replace) {
-                instToModify = stmt.oldVar;  // The instruction being replaced/modified
-            } else if (stmt.kind == RewriteStmt::Kind::Remove) {
-                instToRemove = stmt.instVar;  // The instruction being removed
-            }
-        }
-
-        // Fallback: if no explicit replace/remove, use default behavior (modify first, remove last)
-        if (instToModify.empty() && instToRemove.empty()) {
-            instToModify = pattern.match[0].instVar;
-            instToRemove = pattern.match[1].instVar;
         }
     }
 
@@ -724,6 +803,51 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     }
 
     oss << "\n";
+
+    // gfx1250 logical-IR migration (stage-2, design B-1): reproduce Python
+    // Activation.FuseInstruction's fused comment verbatim. The A/B asm gate
+    // (run-yaml.sh) compares comments, not just mnemonics, so a fused instruction
+    // whose comment differs from the Python baseline still diverges. Python builds
+    // a fresh instruction whose comment holds ONLY the fused suffix, so we
+    // OVERWRITE instToModify's comment (not append). Kept entirely in codegen and
+    // keyed by the faithful-family pattern name -- the shared PatternParser grammar
+    // is untouched and every other pattern is unaffected.
+    if (pattern.name == "ActivationFaithfulAddFMA_F32" ||
+        pattern.name == "ActivationFaithfulAddFMA_F16") {
+        oss << "        " << instToModify << "->comment = \" ( + 1 (fused))\";\n";
+    } else if (pattern.name == "ActivationFaithfulMulMul_F32" ||
+               pattern.name == "ActivationFaithfulMulMul_F16") {
+        // Python FuseInstruction rule 2:
+        //   formatting = " (fused %f)" if isinstance(param, float) else " (fused %d)"
+        //   newInst.comment += formatting % newValue
+        // where `param` is the PRODUCER's constant operand and newValue is the folded
+        // product. So the format specifier is chosen by the producer constant's TYPE
+        // (int -> %d, which truncates the product toward zero; float -> %f, 6 decimals),
+        // NOT by the product's own type. We reproduce that at runtime: foldedVar is the
+        // BuiltinCall result (the product) and paramVar is its first operand (the
+        // producer constant == Python's `param`). std::to_string(double) matches %f.
+        std::string foldedVar;
+        std::string paramVar;
+        for (const auto& stmt : pattern.rewrite) {
+            if (stmt.kind == RewriteStmt::Kind::BuiltinCall) {
+                foldedVar = stmt.lhs;
+                if (!stmt.operands.empty()) paramVar = stmt.operands[0];
+                break;
+            }
+        }
+        if (!foldedVar.empty() && !paramVar.empty()) {
+            oss << "        if (" << paramVar
+                << ".dataType == StinkyRegister::Type::LiteralInt) {\n";
+            oss << "            char __fusedBuf[64];\n";
+            oss << "            std::snprintf(__fusedBuf, sizeof(__fusedBuf), \" (fused %lld)\", "
+                << "static_cast<long long>(" << foldedVar << "));\n";
+            oss << "            " << instToModify << "->comment = __fusedBuf;\n";
+            oss << "        } else {\n";
+            oss << "            " << instToModify << "->comment = \" (fused \" + std::to_string("
+                << foldedVar << ") + \")\";\n";
+            oss << "        }\n";
+        }
+    }
 
     // Return result with instruction to remove
     oss << "        // Return result\n";

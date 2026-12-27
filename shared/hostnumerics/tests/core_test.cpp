@@ -11,14 +11,6 @@
 #include <limits>
 #include <memory>
 #include <ostream>
-#include <roc/hostnumerics/detail/prime.hpp>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/sampling.hpp>
-#include <roc/hostnumerics/scalar_type.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/version.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -28,6 +20,15 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/detail/prime.hpp>
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/sampling.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/version.hpp>
 
 namespace roc::hostnumerics {
 void PrintTo(const Shape& shape, std::ostream* output) {
@@ -156,6 +157,8 @@ TEST(Core, ScalarTypes) {
     EXPECT_FALSE(packed.supportsNaN);
     EXPECT_FALSE(packed.supportsInfinity);
     EXPECT_EQ(scalarTypeInfo(ScalarType::Int4).category, ScalarCategory::SignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).category, ScalarCategory::UnsignedInteger);
+    EXPECT_EQ(scalarTypeInfo(ScalarType::UInt4).storageBits, 4);
     EXPECT_EQ(scalarTypeInfo(ScalarType::E8M0).category, ScalarCategory::FloatingPoint);
 
     // Check each identifier independently of its position in the metadata table.
@@ -166,6 +169,7 @@ TEST(Core, ScalarTypes) {
         {ScalarType::Int16, "i16"},
         {ScalarType::Int32, "i32"},
         {ScalarType::Int64, "i64"},
+        {ScalarType::UInt4, "u4"},
         {ScalarType::UInt8, "u8"},
         {ScalarType::UInt16, "u16"},
         {ScalarType::UInt32, "u32"},
@@ -205,6 +209,7 @@ TEST(Core, ScalarTypes) {
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Float32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::ComplexFloat32).isSigned);
     EXPECT_TRUE(scalarTypeInfo(ScalarType::Int4).isSigned);
+    EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt4).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::UInt8).isSigned);
     EXPECT_FALSE(scalarTypeInfo(ScalarType::Boolean).isSigned);
 
@@ -257,6 +262,7 @@ TEST(Core, ScalarDispatchTags) {
         {ScalarType::Int16, typeid(int16_t)},
         {ScalarType::Int32, typeid(int32_t)},
         {ScalarType::Int64, typeid(int64_t)},
+        {ScalarType::UInt4, typeid(void)},
         {ScalarType::UInt8, typeid(uint8_t)},
         {ScalarType::UInt16, typeid(uint16_t)},
         {ScalarType::UInt32, typeid(uint32_t)},
@@ -807,6 +813,14 @@ TEST(ShapeVisitationCpp, WholeShapesExplicitOrdersAndCoordinateOnlyCallbacks) {
     EXPECT_EQ(calls, 0);
 }
 
+TEST(ShapeCpp, CheckedElementCountWithoutConstruction) {
+    using roc::hostnumerics::Shape;
+    constexpr size_t max = std::numeric_limits<size_t>::max();
+    EXPECT_EQ(Shape::getElementCount({}), 1u);
+    EXPECT_FALSE(Shape::getElementCount(std::array{max, size_t{2}}));
+    EXPECT_EQ(Shape::getElementCount(std::array{max, size_t{2}, size_t{0}}), 0u);
+}
+
 TEST(LayoutCpp, OwnedStridesAndArrayCoordinates) {
     std::vector<ptrdiff_t> strides{5, -1};
     const Layout layout(Shape{2, 3}, strides, 2);
@@ -907,6 +921,7 @@ TEST(LayoutCpp, ContiguousFailureIsReturnedBeforeBoundaryReporting) {
     const auto rank = Layout::getContiguousLayout(Shape{2, 3}, Permutation{0});
     ASSERT_FALSE(rank);
     EXPECT_EQ(rank.error().error, LayoutError::OrderRankMismatch);
+    EXPECT_FALSE(rank.error().dimension);
     EXPECT_EQ(rank.error().value, 1);
     EXPECT_EQ(rank.error().limit, 2);
     const size_t halfRange = (static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()) + 1) / 2;
@@ -914,6 +929,8 @@ TEST(LayoutCpp, ContiguousFailureIsReturnedBeforeBoundaryReporting) {
     ASSERT_FALSE(overflow);
     EXPECT_EQ(overflow.error().error, LayoutError::ContiguousStrideOverflow);
     EXPECT_EQ(overflow.error().dimension, 0);
+    EXPECT_FALSE(overflow.error().value);
+    EXPECT_FALSE(overflow.error().limit);
     static_assert(noexcept(std::declval<const Layout&>() == std::declval<const Layout&>()));
 }
 
@@ -927,6 +944,7 @@ TEST(LayoutCpp, OffsetFailuresCarryContextWithoutThrowing) {
     const auto rank = layout.elementOffset(std::array<size_t, 1>{0});
     ASSERT_FALSE(rank);
     EXPECT_EQ(rank.error().error, LayoutError::CoordinateRankMismatch);
+    EXPECT_FALSE(rank.error().dimension);
     EXPECT_EQ(rank.error().value, 1);
     EXPECT_EQ(rank.error().limit, 2);
     const auto bounds = layout.elementOffset(std::array<size_t, 2>{2, 3});
@@ -953,12 +971,12 @@ TEST(LayoutCpp, OffsetFailuresCarryContextWithoutThrowing) {
 TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     using namespace roc::hostnumerics::detail;
     static_assert(noexcept(std::declval<const Layout&>().getElementBounds()));
+    using Bounds = std::optional<ElementOffsetBounds>;
     for (const auto& [layout, expected] :
-         {std::pair{Layout{}, std::pair<ptrdiff_t, ptrdiff_t>{0, 0}},
-          std::pair{Layout(Shape{}, {}, -7), std::pair<ptrdiff_t, ptrdiff_t>{-7, -7}},
-          std::pair{Layout(Shape{2, 3}, {-3, 1}, 3), std::pair<ptrdiff_t, ptrdiff_t>{0, 5}},
-          std::pair{Layout(Shape{2, 3}, {0, 0}, 4), std::pair<ptrdiff_t, ptrdiff_t>{4, 4}},
-          std::pair{Layout(Shape{2, 0}, {1, 1}, 9), std::pair<ptrdiff_t, ptrdiff_t>{0, -1}}}) {
+         {std::pair{Layout{}, Bounds{{0, 0}}}, std::pair{Layout(Shape{}, {}, -7), Bounds{{-7, -7}}},
+          std::pair{Layout(Shape{2, 3}, {-3, 1}, 3), Bounds{{0, 5}}},
+          std::pair{Layout(Shape{2, 3}, {0, 0}, 4), Bounds{{4, 4}}},
+          std::pair{Layout(Shape{2, 0}, {1, 1}, 9), Bounds{}}}) {
         const auto bounds = layout.getElementBounds();
         ASSERT_TRUE(bounds);
         EXPECT_EQ(*bounds, expected);
@@ -967,9 +985,8 @@ TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     const size_t halfRange = (static_cast<size_t>(maximum) + 1) / 2;
     const auto boundary =
         Layout(Shape{2, halfRange}, {static_cast<ptrdiff_t>(halfRange), 1}, 0).getElementBounds();
-    ASSERT_TRUE(boundary);
-    EXPECT_EQ(boundary->first, 0);
-    EXPECT_EQ(boundary->second, maximum);
+    ASSERT_TRUE(boundary && *boundary);
+    EXPECT_EQ(**boundary, (ElementOffsetBounds{0, maximum}));
     const auto multiply = Layout(Shape{2, 3}, {0, maximum}, 0).getElementBounds();
     ASSERT_FALSE(multiply);
     EXPECT_EQ(multiply.error().error, LayoutError::OffsetMultiplyOverflow);
@@ -980,9 +997,8 @@ TEST(LayoutCpp, ReachableBoundsAndOverflowContext) {
     EXPECT_EQ(add.error().dimension, 1);
     const auto minimum = std::numeric_limits<ptrdiff_t>::min();
     const auto negative = Layout(Shape{2}, {minimum}, 0).getElementBounds();
-    ASSERT_TRUE(negative);
-    EXPECT_EQ(negative->first, minimum);
-    EXPECT_EQ(negative->second, 0);
+    ASSERT_TRUE(negative && *negative);
+    EXPECT_EQ(**negative, (ElementOffsetBounds{minimum, 0}));
     const auto negativeOverflow = Layout(Shape{2, 2}, {0, -1}, minimum).getElementBounds();
     ASSERT_FALSE(negativeOverflow);
     EXPECT_EQ(negativeOverflow.error().error, LayoutError::OffsetAddOverflow);

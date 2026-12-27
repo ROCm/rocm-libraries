@@ -46,7 +46,7 @@ def runCI =
     {
         platform, project->
 
-        def gfilter = "*checkin*csrmv*"
+        def gfilter = "*checkin*"
 
         commonGroovy.runTestCommand(platform, project, gfilter)
     }

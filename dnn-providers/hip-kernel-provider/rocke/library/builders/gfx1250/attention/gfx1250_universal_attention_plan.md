@@ -81,7 +81,7 @@ Key early decisions:
     limitations mostly affect the deferred FP8-KV / Phase 3 work, not Phase 1–2
     bf16/fp16 correctness and parity.
 - **Compile path** — Phase 1 uses the **HIP path**
-  (`compile_kernel_via_hipcc(kernel, arch="gfx1250")`) so the on-device clang
+  (`compile_kernel_via_hip(kernel, arch="gfx1250")`) so the on-device clang
   handles gfx1250-specific lowering (split waits, 57-bit SRD, shader padding) that
   ROCKE core does not yet emit. Hot kernels migrate to the **LLVM-direct path**
   (`compile_kernel(..., arch="gfx1250")`) in Phase 2/3 as core gains those
@@ -102,7 +102,7 @@ rocke/examples/gfx1250/
     ├── benchmark_prefill2d_live.py    # --shapes aiter_ua_2_shapes.json (Phase 2/3)
     ├── benchmark_prefill2d_traces.py  # trace cohort bench (Phase 2/3)
     └── _profile_one.py                # single-shape profiler (Phase 2/3)
-# Shape source reused from gfx950: examples/gfx950/attention/aiter_ua_2_shapes.json
+# Shape source reused from gfx950: the out-of-tree aiter_ua_2_shapes.json
 # (d64 prefill2d trace cohort). Qwen3 decode shapes inform the 3D path.
 ```
 
@@ -113,14 +113,14 @@ These let the four legs run in parallel without colliding:
 1. **Arch token** `"gfx1250"`, resolvable via `ArchTarget.from_gfx("gfx1250")`.
 2. **Builder signatures** mirror existing: `build_*(spec, arch="gfx1250") -> KernelDef`;
    specs are frozen dataclasses exposing `kernel_name()`.
-3. **Compile entry**: Phase 1 → `compile_kernel_via_hipcc`; Phase 2+ → `compile_kernel`.
+3. **Compile entry**: Phase 1 → `compile_kernel_via_hip`; Phase 2+ → `compile_kernel`.
 4. **Verify contract**: Phase 1 functional kernels compare to a numpy/torch fp32
    reference (tolerance gates fp16 `2e-2`, bf16 `4e-2`, matching gfx942 / gfx1151
    examples). Phase 2 perf parity reuses the gfx950 harnesses' contract: compare
    to AITER `ref_paged_attn` and require bit-accuracy vs Triton (`max_abs` within
    fp16/bf16 ULP) on the `aiter_ua_2_shapes.json` cohort.
 5. **Run contract**: use the `remote-gpu-build-run` skill — preflight an idle
-   GPU, build with host `hipcc`, run with `HIP_VISIBLE_DEVICES`, wrap in `timeout`.
+   GPU, build with host `amdclang++`, run with `HIP_VISIBLE_DEVICES`, wrap in `timeout`.
 
 ---
 
@@ -304,7 +304,7 @@ Gate: both exit 0 with `bad=0` / within tol on the host.
 the captured trace cohort; do not invent new shape sets or timers.
 
 - **D3.** Shape source (2D prefill): start with `seq_len = 64, 128`, then the
-  `examples/gfx950/attention/aiter_ua_2_shapes.json` cohort (JSONL dump of real
+  gfx950 `aiter_ua_2_shapes.json` cohort (an out-of-tree JSONL dump of real
   AITER `unified_attention` calls — the **d64 prefill2d trace cohort**:
   `head_size 64`, `block_size 32`, GQA-8 (64 query / 8 KV heads), attention
   sinks, sliding-window `(127,0)` or full, bf16 or bf16-Q + fp8-KV, chunked

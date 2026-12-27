@@ -23,6 +23,29 @@ CASE = "the case"
 FAILED_SUMMARY = "test cases: 1 | 1 failed\nassertions: 5 | 2 passed | 3 failed\nboom\n"
 CLEAN_SUMMARY = "All tests passed (2 assertions in 1 test case)\n"
 UNMATCHED = "No test cases matched '\"the case\"'\nNo tests ran\n"
+# What a Catch2 sample prints when a hipDNN ASAN build's runtime catches its SIGSEGV:
+# Catch2 counts the signal as a failure, then ASAN reports it and exits 1.
+ASAN_SEGV = (
+    "Filter config list has 0 configurations\n"
+    "  SIGSEGV - Segmentation violation signal\n"
+    "test cases: 1 | 1 failed\nassertions: 7 | 6 passed | 1 failed\n\n"
+    "AddressSanitizer:DEADLYSIGNAL\n"
+    "=================================================================\n"
+    "==4264==ERROR: AddressSanitizer: SEGV on unknown address 0x0000000010a8 "
+    "(pc 0x5560ed6b9d9a bp 0x777be25fc580 sp 0x7ffd8afb6fb0 T0)\n"
+    "==4264==ABORTING\n"
+)
+# A memory error ASAN detects itself; the sample did not crash.
+ASAN_OVERFLOW = (
+    "==4265==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014 "
+    "at pc 0x5560ed6b9d9a bp 0x7ffd8afb6fb0 sp 0x7ffd8afb6fa8\n"
+    "==4265==ABORTING\n"
+)
+CRASH_EXPECTED = {
+    "tier": "XFAIL_RUN",
+    "reason": "r",
+    "expect": [{"outcome": "crashed", "anchor": "Filter config list has 0"}],
+}
 
 
 def child(output: str, exit_code: int) -> list:
@@ -98,6 +121,18 @@ class CaseModeTest(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertEqual(sidecar["outcome"], "crashed")
+        self.assertEqual(sidecar["verdict"], "unexpected")
+
+    def test_asan_reported_segv_is_crashed(self):
+        code, sidecar = self.run_case(CRASH_EXPECTED, child(ASAN_SEGV, 1))
+        self.assertEqual(code, 0)
+        self.assertEqual(sidecar["outcome"], "crashed")
+        self.assertEqual(sidecar["verdict"], "expected")
+
+    def test_asan_memory_error_is_not_crashed(self):
+        code, sidecar = self.run_case(CRASH_EXPECTED, child(ASAN_OVERFLOW, 1))
+        self.assertEqual(code, 1)
+        self.assertEqual(sidecar["outcome"], "run-failed")
         self.assertEqual(sidecar["verdict"], "unexpected")
 
     def test_run_is_not_a_legacy_tier(self):

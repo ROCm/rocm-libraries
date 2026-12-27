@@ -42,7 +42,7 @@
  *        (descriptors/hip/conv_bias_rdna/): matching, scoring, dispatch, and the function that
  *        registers them.
  *
- * The engine serves a two-node graph on the gfx11 and gfx12 RDNA targets: a conv-forward node
+ * The engine serves a two-node graph on the supported RDNA targets: a conv-forward node
  * whose virtual output feeds a pointwise ADD with a per-output-channel bias, the form a biased
  * convolution takes in hipDNN. It runs the FMA implicit-GEMM kernel of
  * `hip_conv_fwd_fma_igemm_rdna` (ConvRdnaFmaIgemm.hpp) built with its bias epilogue, so the

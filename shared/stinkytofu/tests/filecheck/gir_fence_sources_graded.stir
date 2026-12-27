@@ -1,0 +1,39 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# A GIR fence's memory tokens name every storage it discharges, and a hazard is discharged by the
+# first fence its producer reaches, so the loop-top fence also answers for the second prologue
+# copy, whose reader comes after the loop. That copy is still in flight on entry. The frame
+# counter flow grades the fence; the generic pass must not follow its token sources too, or it
+# drains that copy and the ring holds no more than one tile in flight.
+#
+# Three buffers, two copies ahead: on trip k the read needs the copy issued two trips ago, and
+# the copy issued after it may stay in flight.
+#
+# CHECK-LABEL: @gir_fence_sources_graded
+# CHECK: ^loop:
+# CHECK: "st.s_wait_tensorcnt"(1)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK-NOT: "st.s_wait_tensorcnt"(0)
+# CHECK: "st.tensor_load_to_lds"
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=3 entry=0
+incoming  dst=10 src=10 gen=0 value=1 relative=1
+}
+
+st.func @gir_fence_sources_graded() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 1, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:3] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 10, anchor = 10, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 11, anchor = 10, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 2, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+  v[4:7] = "st.ds_load_b128"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 20, anchor = 20, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+}

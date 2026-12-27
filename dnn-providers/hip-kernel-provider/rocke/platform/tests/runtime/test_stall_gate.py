@@ -13,14 +13,13 @@ blocks the host, by the watchdog.
 from __future__ import annotations
 
 import gc
-import os
 import weakref
 
 import pytest
 from rocke.runtime.stall_gate import StallTimeout, time_launches_staged
+from rocke.tests.gpu import current_device_arch
 
 _STREAM = 5
-_GPU = pytest.mark.skipif(not os.path.exists("/dev/kfd"), reason="needs an AMD GPU")
 
 
 class _FakeEvent:
@@ -171,22 +170,38 @@ def test_the_callers_collector_setting_survives_a_raise(caller_enabled):
         gc.enable()
 
 
+# How many ``s_sleep 127`` the busy kernel runs. Each lasts about 64 * 127
+# clocks, so even at 3 GHz the kernel runs for about 0.17 ms, many ticks of the
+# GPU event timer. A kernel that does nothing can finish inside one tick, and
+# its timed launch then reads 0.
+_BUSY_KERNEL_SLEEPS = 64
+
+
 def _busy_launch():
-    """A launch of a one-instruction kernel, or skip when none can be built."""
+    """A launch of a kernel that sleeps for a measurable time on the current
+    GPU, or skip when there is no GPU or no kernel can be built."""
     import struct
 
-    from rocke.runtime.hip_module import Runtime, get_device_arch
+    from rocke.runtime.hip_module import Runtime
 
+    arch = current_device_arch()
     try:
         from rocke.runtime.comgr import build_hsaco_from_llvm_ir
     except Exception as e:  # noqa: BLE001  # pragma: no cover - environment dependent
         pytest.skip(f"comgr unavailable: {e}")
-    arch = get_device_arch()
-    if not arch:
-        pytest.skip("no HIP device")
     ir = (
         'target triple = "amdgcn-amd-amdhsa"\n'
-        "define amdgpu_kernel void @nop(ptr addrspace(1) %p) {\n"
+        "declare void @llvm.amdgcn.s.sleep(i32)\n"
+        "define amdgpu_kernel void @busy(ptr addrspace(1) %p) {\n"
+        "entry:\n"
+        "  br label %sleep\n"
+        "sleep:\n"
+        "  %slept = phi i32 [ 0, %entry ], [ %next, %sleep ]\n"
+        "  call void @llvm.amdgcn.s.sleep(i32 127)\n"
+        "  %next = add i32 %slept, 1\n"
+        f"  %done = icmp eq i32 %next, {_BUSY_KERNEL_SLEEPS}\n"
+        "  br i1 %done, label %exit, label %sleep\n"
+        "exit:\n"
         "  ret void\n"
         "}\n"
     )
@@ -195,19 +210,22 @@ def _busy_launch():
     except Exception as e:  # noqa: BLE001  # pragma: no cover - environment dependent
         pytest.skip(f"cannot build a kernel here: {e}")
     rt = Runtime()
-    fn = rt.load_module(hsaco).get_function("nop")
+    fn = rt.load_module(hsaco).get_function("busy")
     return rt, rt.prepare_launch(fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0))
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_gate_times_every_call():
+    """Each call gets its own reading, and each reading covers the kernel: the
+    kernel runs far longer than one timer tick, so a reading of 0 means the
+    event pair did not bracket the launch."""
     _rt, run = _busy_launch()
     out = time_launches_staged(run, warmup=2, iters=5)
     assert len(out) == 5
-    assert all(ms > 0 for ms in out)
+    assert all(ms > 0 for ms in out), out
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
     from rocke.runtime.stall_gate import StallGate
 
@@ -224,7 +242,7 @@ def test_real_watchdog_unblocks_a_call_that_waits_on_the_stalled_stream():
         assert len(time_launches_staged(run, warmup=0, iters=2, gate=gate)) == 2
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_device_free_inside_the_call_is_a_stall_timeout():
     from rocke.runtime.launcher import DeviceMem
     from rocke.runtime.stall_gate import StallGate
@@ -240,7 +258,7 @@ def test_real_device_free_inside_the_call_is_a_stall_timeout():
         time_launches_staged(run_then_free, warmup=0, iters=1, gate=gate)
 
 
-@_GPU
+@pytest.mark.gpu
 def test_real_garbage_holding_device_memory_is_not_freed_inside_a_sample():
     """The call allocates enough containers for an automatic young-generation
     collection, which would free the cycle's buffer on the stalled stream."""

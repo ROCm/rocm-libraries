@@ -229,6 +229,7 @@ ProblemDescription::ProblemDescription(
     Direction direction)
     : _direction(direction)
     , _normalizedDim(guessNormalizedDim(ioAttr, affineAttr, statAttr))
+    , _elementBytes(dataTypeBytes(ioAttr->data_type()))
 {
     const auto* dims = ioAttr->dims();
     const auto* strides = ioAttr->strides();

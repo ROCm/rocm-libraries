@@ -544,6 +544,7 @@ _CONFIG_OPTIONAL_COMMON = {
     "DATA_INIT": None,
     "CLUSTER": 0,
     "DUCTILE_VALIDATION_PROFILE": 1,
+    "AUTO_POP_SIZE": True,
 }
 
 # Config fields that can be overridden by environment variables (if set). Used in _apply_env_config_overrides.
@@ -551,6 +552,7 @@ ENV_UPDATABLE_KEYS = {
     "StreamK",
     "MI_FILTER",
     "DUCTILE_VALIDATION_PROFILE",
+    "AUTO_POP_SIZE",
 }
 
 # Input-config keys that ``geko --tune --list`` carries into optim.configure.
@@ -571,6 +573,7 @@ LIST_FORWARDED_KEYS = (
     "DATA_INIT",
     "CLUSTER",
     "DUCTILE_VALIDATION_PROFILE",
+    "AUTO_POP_SIZE",
 )
 
 _CMS_DEFAULTS_GFX950 = {"CMS": True, "CMS_PRIORITY": False}
@@ -600,32 +603,3 @@ assert set(CONFIG_DEFAULTS_BY_ARCH) == set(SUPPORTED_ARCH), (
 # Backward-compatible name: full optional defaults for gfx950 (gfx950-class CMS on).
 CONFIG_DEFAULTS = CONFIG_DEFAULTS_BY_ARCH["gfx950"]
 
-SEARCH_SPACE_GA_BUDGET = {
-    # gfx1250 generic MUST pin the population. Emitting pop_size alone is not
-    # enough: Ductile's ``auto_pop_size`` heuristic reads the LARGEST
-    # single-variable cardinality and, when that is below pop_size/5, infers the
-    # population must be mostly duplicates and halves it -- repeatedly. This space
-    # is many small variables (largest ~16 values) with a huge n_perms, so the
-    # inference is wrong. Measured: a run left on the default silently went
-    # 512 -> 256 -> 128 and evaluated 127 kernels per generation, not 512.
-    #
-    # An explicit budget makes ConfigSectionGenerator emit ``auto_pop_size: False``
-    # next to pop_size, which disables the heuristic. Because Ductile's SearchSpace
-    # samples through a validity callback, those 512 are 512 VALID solutions.
-    # n_gen 30 matches Ductile's own defaults.yaml (the 20 in the GeneticAlgorithm
-    # constructor signature is overridden by that file).
-    # Keyed per ARCH, so every gfx1250 revision/partition variant needs an entry --
-    # a missing one silently emits no n_gen and no auto_pop_size: False, which is
-    # exactly the halving pathology described above.
-    **{
-        (a, "generic"): {"n_gen": 30, "pop_size": 512}
-        for a in (
-            "gfx1250",
-            "gfx1250_96cu",
-            "gfx1250_192cu",
-            "gfx1250-strict",
-            "gfx1250-strict_96cu",
-            "gfx1250-strict_192cu",
-        )
-    },
-}

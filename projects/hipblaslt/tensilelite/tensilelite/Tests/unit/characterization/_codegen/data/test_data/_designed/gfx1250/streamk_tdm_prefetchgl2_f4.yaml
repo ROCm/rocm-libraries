@@ -6,7 +6,7 @@
 # Same StreamK + wave-separated TDM + PrefetchGL2 corner, but with MX-FP4 input.
 # FP4 halves the bytes per element relative to FP8, so the global-read widths, the
 # LDS layout and the scale-block bookkeeping all differ. Measured, it currently
-# lands on the same pool sizes as FP8 (93/97/101/105 of 106), so this config is not
+# lands on the same pool sizes as FP8 (83 to 97 of 106), so this config is not
 # here to widen the budget numbers -- it is here because it is a genuinely different
 # allocation path that could drift away from FP8, and because the GPU test it stands
 # in for (tensilelite/Tests/common/streamk/gfx1250/core/sk_mxf4gemm_pap_prefetchgl2.yaml)
@@ -15,7 +15,7 @@
 # Reduced to a single MatrixInstruction (the GPU test sweeps four) because the SGPR
 # count does not vary with MatrixInstruction on this path -- see the sibling config.
 #
-# The fork product below is 2*2*2*2 = 16 solutions and is pinned by
+# The fork product below is 2*2*2*2*2 = 32 solutions and is pinned by
 # _EXPECTED_VARIANTS in test_r3_streamk_tdm_sgpr_budget_gfx1250_char.py.
 GlobalParameters:
   SyncsPerBenchmark: 0
@@ -70,7 +70,7 @@ BenchmarkProblems:
         - LdsPadMetadata: [0]
         - LDSTrInst: [False]
         - TDMInst: [3]
-        - PrefetchAcrossPersistent: [1]
+        - PrefetchAcrossPersistent: [1, 0]
         - PrefetchGlobalRead: [1, 2]
         - PrefetchGL2: [0, 1]
         - PrefetchLocalRead: [1]
