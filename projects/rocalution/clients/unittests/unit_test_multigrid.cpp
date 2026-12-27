@@ -1173,6 +1173,23 @@ TYPED_TEST(multigrid_backends, an_unscaled_v_cycle_moves_before_and_after_its_bu
     expect_near(solve(s.mg, *s.user.A, b, x0, 2), expected, tol<T>());
 }
 
+TYPED_TEST(multigrid_lifetime, replacing_transfer_operators_before_build)
+{
+    using T = typename TypeParam::value_type;
+    UserLevels<T> first(Backend::Host, geometric_hierarchy<T>(2));
+    UserLevels<T> next(Backend::Host, geometric_hierarchy<T>(4));
+    MultiGrid<T>  mg;
+
+    // LeakSanitizer checks that replacing the arrays releases the old copies.
+    first.attach(mg);
+    next.attach(mg);
+    for(int l = 0; l + 1 < next.levels; ++l)
+    {
+        EXPECT_EQ(&Peek<T>::restriction(mg, l), next.restriction[l].get());
+        EXPECT_EQ(&Peek<T>::prolongation(mg, l), next.prolongation[l].get());
+    }
+}
+
 TYPED_TEST(multigrid_lifetime, clear_after_build_releases_the_levels)
 {
     using T              = typename TypeParam::value_type;
