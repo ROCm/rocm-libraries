@@ -27,6 +27,9 @@
 #include <cmath>
 #include <cstdint>
 #include <tuple>
+#include <cmath>
+#include <cstring>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -74,6 +77,8 @@ using InputTypes = ::testing::Types<std::tuple<float>,
                                     std::tuple<double>,
                                     std::tuple<TensileLite::Half>,
                                     std::tuple<TensileLite::BFloat16>,
+                                    std::tuple<TensileLite::ComplexHalf>,
+                                    std::tuple<TensileLite::ComplexBFloat16>,
                                     std::tuple<TensileLite::Float8>,
                                     std::tuple<TensileLite::BFloat8>,
 #ifdef _WIN32
@@ -132,6 +137,9 @@ static_assert(TensileLite::TypeInfo<TensileLite::Int8x4>::Enum == rocisa::DataTy
 static_assert(TensileLite::TypeInfo<int32_t>::Enum == rocisa::DataType::Int32, "Int32");
 static_assert(TensileLite::TypeInfo<TensileLite::BFloat16>::Enum == rocisa::DataType::BFloat16,
               "BFloat16");
+static_assert(TensileLite::TypeInfo<TensileLite::ComplexHalf>::Enum == rocisa::DataType::ComplexHalf);
+static_assert(TensileLite::TypeInfo<TensileLite::ComplexBFloat16>::Enum
+              == rocisa::DataType::ComplexBFloat16);
 static_assert(TensileLite::TypeInfo<TensileLite::Float8>::Enum == rocisa::DataType::Float8,
               "Float8");
 static_assert(TensileLite::TypeInfo<TensileLite::BFloat8>::Enum == rocisa::DataType::BFloat8,
@@ -183,6 +191,8 @@ INSTANTIATE_TEST_SUITE_P(DataTypesTest,
                                            rocisa::DataType::Double,
                                            rocisa::DataType::ComplexFloat,
                                            rocisa::DataType::ComplexDouble,
+                                           rocisa::DataType::ComplexHalf,
+                                           rocisa::DataType::ComplexBFloat16,
                                            rocisa::DataType::Half,
                                            rocisa::DataType::BFloat16,
                                            rocisa::DataType::Float8,
@@ -195,7 +205,47 @@ INSTANTIATE_TEST_SUITE_P(DataTypesTest,
                                            rocisa::DataType::Int8x4,
                                            rocisa::DataType::Int32));
 
-// A CustomArgType that toString() emits but fromStringCustomArgType() cannot parse
+template <typename T>
+void checkComplexLowPrecisionRoundTrip(uint16_t realBits, uint16_t imagBits)
+{
+    using namespace TensileLite;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for(const auto value : {std::complex<float>(0.0f, -0.0f),
+                            std::complex<float>(1.5f, -2.25f),
+                            std::complex<float>(inf, -inf),
+                            std::complex<float>(nan, nan)})
+    {
+        T packed(value);
+        auto unpacked = static_cast<std::complex<float>>(packed);
+        if(std::isnan(value.real()))
+            EXPECT_TRUE(std::isnan(unpacked.real()));
+        else
+            EXPECT_EQ(value.real(), unpacked.real());
+        if(std::isnan(value.imag()))
+            EXPECT_TRUE(std::isnan(unpacked.imag()));
+        else
+            EXPECT_EQ(value.imag(), unpacked.imag());
+        if(value.imag() == 0.0f)
+            EXPECT_TRUE(std::signbit(unpacked.imag()));
+    }
+
+    T packed(std::complex<float>(1.0f, 2.0f));
+    uint32_t bits = 0;
+    std::memcpy(&bits, &packed, sizeof(bits));
+    EXPECT_EQ(bits & 0xffffu, realBits);
+    EXPECT_EQ(bits >> 16, imagBits);
+}
+
+TEST(DataTypesTest, ComplexLowPrecisionRoundTrip)
+{
+    EXPECT_EQ(rocisa::TypeAbbrev(rocisa::DataType::ComplexHalf), "CH");
+    EXPECT_EQ(rocisa::TypeAbbrev(rocisa::DataType::ComplexBFloat16), "CBF");
+    checkComplexLowPrecisionRoundTrip<TensileLite::ComplexHalf>(0x3c00u, 0x4000u);
+    checkComplexLowPrecisionRoundTrip<TensileLite::ComplexBFloat16>(0x3f80u, 0x4000u);
+}
+
+// A CustomArgType that toString() emits but enumFromString() cannot parse
 // makes that type unusable in a custom kernel's custom.config, and only fails once
 // someone writes a config using it. Walk the whole enum so new types stay covered.
 TEST(DataTypesTest, CustomArgTypeRoundTrip)
@@ -208,7 +258,7 @@ TEST(DataTypesTest, CustomArgTypeRoundTrip)
         std::string name  = TensileLite::toString(value);
 
         EXPECT_FALSE(name.empty()) << "CustomArgType " << i << " has no string form";
-        EXPECT_EQ(TensileLite::fromStringCustomArgType(name), value)
+        EXPECT_EQ(TensileLite::enumFromString<CustomArgType>(name), value)
             << "round trip failed for \"" << name << "\"";
     }
 }

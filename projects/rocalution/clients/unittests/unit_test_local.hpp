@@ -27,7 +27,10 @@
 // of the Local* objects and of the solvers on them
 
 #include <algorithm>
+#include <fstream>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -130,6 +133,11 @@ namespace rocalution_unit
         {
             return (x.*&BackendProbe::is_accel_)();
         }
+
+        static bool on_host(const Object& x)
+        {
+            return (x.*&BackendProbe::is_host_)();
+        }
     };
 
     template <typename Object>
@@ -138,9 +146,105 @@ namespace rocalution_unit
         return BackendProbe<Object>::on_accelerator(x);
     }
 
+    // "no backend" for an object that has lost both backend objects, for which
+    // is_host_ and is_accel_ both hold
     template <typename Object>
     std::string backend_of(const Object& x)
     {
-        return backend_name(on_accelerator(x) ? Backend::Accelerator : Backend::Host);
+        const bool host  = BackendProbe<Object>::on_host(x);
+        const bool accel = on_accelerator(x);
+        return host && accel ? "no backend"
+                             : backend_name(accel ? Backend::Accelerator : Backend::Host);
     }
+
+    // An object that has lost both backend objects ends the program in its destructor, so
+    // it is leaked instead
+    template <typename Object>
+    bool expect_location(std::unique_ptr<Object>& x, Backend b)
+    {
+        const std::string where = backend_of(*x);
+        EXPECT_EQ(where, backend_name(b));
+        if(where != backend_name(Backend::Host) && where != backend_name(Backend::Accelerator))
+        {
+            static_cast<void>(x.release());
+        }
+        return where == backend_name(b);
+    }
+
+    template <typename Object>
+    void move_async(Object& x, Backend to)
+    {
+        if(to == Backend::Accelerator)
+        {
+            x.MoveToAcceleratorAsync();
+        }
+        else
+        {
+            x.MoveToHostAsync();
+        }
+    }
+
+    // The backend objects (HostMatrixCSR, HIPAcceleratorVector, ...) constructed and not
+    // yet destructed while the counter exists, read from the debug trace, which logs every
+    // backend constructor and destructor with the object address. Tests also expect a
+    // positive count, which drops to 0 if the trace changes.
+    class BackendObjectCounter
+    {
+    public:
+        BackendObjectCounter()
+            : saved_(rocalution::_get_backend_descriptor()->log_file)
+        {
+            static_cast<std::ostream&>(log_).rdbuf(&buffer_);
+            rocalution::_get_backend_descriptor()->log_file = &log_;
+        }
+
+        ~BackendObjectCounter()
+        {
+            rocalution::_get_backend_descriptor()->log_file = saved_;
+        }
+
+        BackendObjectCounter(const BackendObjectCounter&)            = delete;
+        BackendObjectCounter& operator=(const BackendObjectCounter&) = delete;
+
+        // The live objects whose class name starts with prefix
+        int live(const std::string& prefix) const
+        {
+            const std::string address = "Obj addr: ";
+            const std::string object  = "; fct: " + prefix;
+
+            std::set<std::string> objects;
+            std::istringstream    trace(buffer_.str());
+            std::string           line;
+            while(std::getline(trace, line))
+            {
+                const size_t a = line.find(address);
+                const size_t f = line.find(object);
+                if(a == std::string::npos || f == std::string::npos || f < a)
+                {
+                    continue;
+                }
+                const std::string obj = line.substr(a + address.size(), f - a - address.size());
+                if(ends_with(line, ", constructor with local_backend"))
+                {
+                    objects.insert(obj);
+                }
+                else if(ends_with(line, ", destructor"))
+                {
+                    objects.erase(obj);
+                }
+            }
+            return static_cast<int>(objects.size());
+        }
+
+    private:
+        static bool ends_with(const std::string& s, const std::string& suffix)
+        {
+            return s.size() >= suffix.size()
+                   && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+        }
+
+        std::ofstream* saved_;
+        std::stringbuf buffer_;
+        std::ofstream  log_;
+    };
 }

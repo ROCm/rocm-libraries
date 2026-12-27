@@ -4,7 +4,7 @@
 [meta]
 version = 1
 
-# The engine serves 2-D backward data (conv_dgrad) on the gfx11 and gfx12 RDNA targets: rank 4
+# The engine serves 2-D backward data (conv_dgrad) on the supported RDNA targets: rank 4
 # other than the unit-H 1-D shape, packed NCHW or NHWC, fp32 / fp16 / bf16, any stride, dilation
 # and padding, groups == 1 or at least two dx channels per group. It declines depthwise, 1-D and
 # 3-D problems, and the harness skips a declined case. No tolerance overrides: the common

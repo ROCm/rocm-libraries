@@ -76,7 +76,7 @@ def feature_rows(arch: str, specs: list[Spec]) -> list[Spec]:
     rows, orphans = [], []
     for kernel in ("dkdv", "dq"):
         for feature in specs_for(kernel, SDPA_BWD_GFX11_TARGET):
-            if not (feature.bias_f32 or feature.u2):
+            if not (feature.bias_f32 or feature.u2) or feature.split_q:
                 continue
             sibling = siblings.get((kernel, *feature.functional[1:10]))
             if sibling is None:

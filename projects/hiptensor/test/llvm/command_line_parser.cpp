@@ -24,6 +24,8 @@
  *
  *******************************************************************************/
 
+#include <algorithm>
+
 #include <hiptensor/hiptensor.h>
 #include <llvm/Support/CommandLine.h>
 
@@ -65,6 +67,14 @@ llvm::cl::opt<int32_t> hiptensorColdRuns(
     llvm::cl::init(0),
     llvm::cl::cat(HiptensorCategory));
 
+llvm::cl::opt<double> hiptensorMinBenchMs(
+    "min_bench_ms",
+    llvm::cl::desc("Specify the minimum total time of the timed runs, in milliseconds: the timing "
+                   "loop runs at least hot_runs times and keeps going until it reaches this time"),
+    llvm::cl::value_desc("milliseconds"),
+    llvm::cl::init(0.0),
+    llvm::cl::cat(HiptensorCategory));
+
 llvm::cl::opt<int32_t>
     hiptensorOmitMask("omit",
                       llvm::cl::desc("Output verbosity omission\n 0x1 - Skipped Result\n 0x2 - "
@@ -74,6 +84,24 @@ llvm::cl::opt<int32_t>
 
 namespace hiptensor
 {
+    namespace test
+    {
+        namespace
+        {
+            double sMinBenchMs = 0.0;
+        }
+
+        double minBenchMs()
+        {
+            return sMinBenchMs;
+        }
+
+        void setMinBenchMs(double ms)
+        {
+            sMinBenchMs = std::max(0.0, ms);
+        }
+    } // namespace test
+
     void parseOptions(int argc, char** argv)
     {
         using Options = hiptensor::HiptensorOptions;
@@ -98,6 +126,7 @@ namespace hiptensor
 
         options->setHotRuns(hiptensorHotRuns);
         options->setColdRuns(hiptensorColdRuns);
+        test::setMinBenchMs(hiptensorMinBenchMs);
 
         // Load testing params from YAML file if present
         if(!options->inputFilename().empty())

@@ -316,6 +316,8 @@ struct Modifier {
         EXEC_GROUP,
         TENSOR,
         GIR_ACTION,
+        NO_DS_SPREAD,
+        NO_SGPR_DEDUP,
     };
 
     Modifier(Type type) : type(type) {}
@@ -825,6 +827,9 @@ struct SWaitCntData : public TypedModifier<SWaitCntData> {
     int kmcnt;
     int maxLgkmcnt;
     int maxVmcnt;
+    // The source is a separate counter wait, which does not reset rocISA SGPR
+    // dedup. The same asm opcode can also come from a legacy wait.
+    bool splitCounterWait = false;
 };
 
 struct LabelData : public TypedModifier<LabelData> {
@@ -1191,6 +1196,28 @@ struct WmmaPoolData : public TypedModifier<WmmaPoolData> {
     uint32_t poolIndex = 0;
 
     explicit WmmaPoolData(uint32_t idx) : TypedModifier<WmmaPoolData>(), poolIndex(idx) {}
+};
+
+/// Name of the rocisa Module (an instruction group) whose ds_loads the DAG scheduler issues as
+/// soon as they are ready instead of spreading them over the WMMAs (DsSpread). TensileLite puts
+/// the unroll loop, the no-global-load loop and the no-load loop of a kernel without local-read
+/// prefetch there: every ds_load of those loops feeds a WMMA of the same trip, so there is no
+/// later trip whose WMMAs could cover a load that was held back.
+inline constexpr const char* kNoDsSpreadGroupName = "noDsSpread";
+
+/// Marks a ds_load emitted inside kNoDsSpreadGroupName. Set during rocisa -> StinkyTofu
+/// conversion; a region whose ds_loads all carry it is not paced by DsSpread.
+struct NoDsSpreadData : public TypedModifier<NoDsSpreadData> {
+    static constexpr Modifier::Type Type = Modifier::Type::NO_DS_SPREAD;
+
+    NoDsSpreadData() : TypedModifier<NoDsSpreadData>() {}
+};
+
+/// Keep assignments from a rocISA NoOpt module out of SGPR dedup.
+struct NoSgprDedupData : public TypedModifier<NoSgprDedupData> {
+    static constexpr Modifier::Type Type = Modifier::Type::NO_SGPR_DEDUP;
+
+    NoSgprDedupData() : TypedModifier<NoSgprDedupData>() {}
 };
 
 /// Holds raw (non-owning) pointers to the original instructions grouped into an

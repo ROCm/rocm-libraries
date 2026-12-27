@@ -7,7 +7,6 @@
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
-#include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
 
 namespace hipdnn_gpu_ref
 {
@@ -40,10 +39,6 @@ bool GpuIntReferenceValidation<T>::gpuExact(
 {
     const auto totalElements = static_cast<int64_t>(reference.elementCount());
 
-    // Allocate single failure flag using MigratableMemory
-    hipdnn_data_sdk::utilities::MigratableMemory<int> flagBuf(1);
-    flagBuf.hostData()[0] = 0;
-
     auto* refPtr = reference.rawDeviceData();
     auto* implPtr = implementation.rawDeviceData();
 
@@ -55,20 +50,13 @@ bool GpuIntReferenceValidation<T>::gpuExact(
     detail::ValidatorArgs args{};
     args.reference = refPtr;
     args.implementation = implPtr;
-    args.failureFlag = static_cast<int*>(flagBuf.deviceData());
     args.totalElements = totalElements;
     args.absoluteTolerance = 0.0;
     args.relativeTolerance = 0.0;
 
     detail::setStridedLayout(args, reference, implementation);
 
-    detail::launchValidatorKernel(kernel.function(), totalElements, args);
-
-    // Read back single failure flag
-    flagBuf.markDeviceModified();
-    const auto hostFlag = flagBuf.hostData()[0];
-
-    return hostFlag == 0;
+    return detail::launchFlagValidatorKernel(kernel.function(), totalElements, args);
 }
 
 // --- Explicit template instantiations ---
