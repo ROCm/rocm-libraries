@@ -135,7 +135,7 @@ def matrixInstructionToMIParameters(
     result['MIInputPerThread'] = mi[0] * mi[2] * mi[3] // wavefrontSize
     result['MIInputPerThreadA'] = mi[0] * mi[2] * mi[3] // wavefrontSize
     result['MIInputPerThreadB'] = mi[1] * mi[2] * mi[3] // wavefrontSize
-    if (not hasMFMA) and hasWMMA and (IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3)):
+    if (not hasMFMA) and hasWMMA and isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
       result['MIInputPerThread'] = mi[2]
       result['MIInputPerThreadA'] = mi[2]
       result['MIInputPerThreadB'] = mi[2]
@@ -403,6 +403,17 @@ def validateMIParameters(
                 solution, printSolutionRejectionReason, f"Invalid SWMMAC configuration: {solution}"
             )
 
+    # FP64 WMMA on RDNA4 gfx1251 (v_wmma_f64_16x16x4_f64) is defined only for K=4; wider K
+    # tiles remain in validWMMA for other precisions but must not be selected for double.
+    if (not isSparse) and (not hasMFMA) and hasWMMA and miDataType.isDouble() \
+            and isaInfoMap[isa].asmCaps.get("HasWMMA_V3_f64", False):
+        if mi4[2] != 4:
+            return not reject(
+                solution,
+                printSolutionRejectionReason,
+                f"FP64 WMMA requires MatrixInstK==4 (v_wmma_f64_16x16x4_f64), got {mi4}: {solution}",
+            )
+
     # Check MIBlock
     assert miBlock[0] == mi4[0], elineno()
     assert miBlock[1] == mi4[1], elineno()
@@ -423,11 +434,11 @@ def validateMIParameters(
     miInputPerThread = solution["MIInputPerThread"]
 
     if (not hasMFMA) and hasWMMA:
-        if IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3):
+        if isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
             assert miInputPerThread == mi4[2], elineno()
 
     # If Navi architecture, the input per thread is different
-    if IsaVersion(10, 0, 0) <= isa <= IsaVersion(11, 5, 3):
+    if isaInfoMap[isa].archCaps["UsesNaviWmmaInputPerThread"]:
         assert miInputPerThread == mi4[2], elineno()
     else:
         assert miInputPerThread == mi4[0] * mi4[2] * mi4[3] // wfsize, f"{elineno()} MIInputPerThread: {miInputPerThread} != {mi4[0]} * {mi4[2]} * {mi4[3]} / {wfsize} = {mi4[0] * mi4[2] * mi4[3] // wfsize}"

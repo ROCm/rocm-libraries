@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.pipeline.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
@@ -517,6 +518,7 @@ static const int NUM_CONFIGS = (int)(sizeof(CONFIGS) / sizeof(CONFIGS[0]));
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(

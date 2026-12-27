@@ -66,13 +66,21 @@ namespace rocalution
         /** \brief Move all data (i.e. move the vector) to the accelerator */
         ROCALUTION_EXPORT
         virtual void MoveToAccelerator(void);
-        /** \brief Move all data (i.e. move the vector) to the accelerator asynchronously */
+        /** \brief Move all data (i.e. move the vector) to the accelerator asynchronously
+      * \note
+      * Until \p Sync is called, the vector must not be modified. \p Clear, \p Allocate and
+      * the functions that clear the vector first cancel the move instead.
+      */
         ROCALUTION_EXPORT
         virtual void MoveToAcceleratorAsync(void);
         /** \brief Move all data (i.e. move the vector) to the host */
         ROCALUTION_EXPORT
         virtual void MoveToHost(void);
-        /** \brief Move all data (i.e. move the vector) to the host asynchronously */
+        /** \brief Move all data (i.e. move the vector) to the host asynchronously
+      * \note
+      * Until \p Sync is called, the vector must not be modified. \p Clear, \p Allocate and
+      * the functions that clear the vector first cancel the move instead.
+      */
         ROCALUTION_EXPORT
         virtual void MoveToHostAsync(void);
         /** \brief Synchronize the vector */
@@ -177,7 +185,13 @@ namespace rocalution
         ROCALUTION_EXPORT
         void LeaveDataPtr(ValueType** ptr);
 
-        /** \brief Clear (free) the vector */
+        /** \brief Clear (free) the vector
+      * \note
+      * \p Clear first waits for a pending asynchronous transfer. It cancels a pending
+      * \p MoveToAcceleratorAsync or \p MoveToHostAsync: the vector stays on its current
+      * backend, and the next \p Sync does nothing. The destructor and the functions that
+      * clear the vector first, such as \p SetDataPtr, do the same.
+      */
         ROCALUTION_EXPORT
         virtual void Clear();
         /** \brief Set the values of the vector to zero */
@@ -338,11 +352,53 @@ namespace rocalution
         ROCALUTION_EXPORT
         void PermuteBackward(const LocalVector<int>& permutation);
 
-        /** \brief Restriction operator based on restriction mapping vector */
+        /** \brief Restriction operator based on restriction mapping vector
+      * \details
+      * Sums the entries of a fine vector into this coarse vector: entry i of this vector
+      * is the sum of the entries j of \p vec_fine with map[j] = i, or zero if there are
+      * none. Fine entries with map[j] = -1 are skipped.
+      *
+      * This vector must already be allocated with at least max(map) + 1 entries, and
+      * each entry of \p map must be -1 or a coarse index. Neither is checked: a coarse
+      * vector that is too short, or a map entry below -1, leads to a write out of
+      * bounds. The size of this vector does not change. \p map must have one entry per
+      * entry of \p vec_fine, and this vector, \p vec_fine and \p map must be on the same
+      * backend; otherwise the program stops with a failed assertion. If this vector has
+      * no entries, nothing is computed and the size of \p map is not checked.
+      *
+      * There is no accelerator implementation. On the accelerator, the result is
+      * computed on the host and this vector is moved back to the accelerator.
+      *
+      * @param[in]
+      * vec_fine    fine vector to restrict.
+      * @param[in]
+      * map         index of the coarse entry of each fine entry, or -1.
+      */
         ROCALUTION_EXPORT
         void Restriction(const LocalVector<ValueType>& vec_fine, const LocalVector<int>& map);
 
-        /** \brief Prolongation operator based on restriction mapping vector */
+        /** \brief Prolongation operator based on restriction mapping vector
+      * \details
+      * Copies the entries of a coarse vector into this fine vector: entry j of this
+      * vector is set to entry map[j] of \p vec_coarse, or to zero if map[j] = -1. \p map
+      * is the mapping that Restriction() takes.
+      *
+      * This vector must already be allocated with one entry per entry of \p map, and
+      * this vector, \p vec_coarse and \p map must be on the same backend; otherwise the
+      * program stops with a failed assertion. If this vector has no entries, nothing is
+      * computed and the size of \p map is not checked. \p vec_coarse must have at least
+      * max(map) + 1 entries, and each entry of \p map must be -1 or a coarse index.
+      * Neither is checked: a coarse vector that is too short, or a map entry below -1,
+      * leads to a read out of bounds.
+      *
+      * There is no accelerator implementation. On the accelerator, the result is
+      * computed on the host and this vector is moved back to the accelerator.
+      *
+      * @param[in]
+      * vec_coarse  coarse vector to prolongate.
+      * @param[in]
+      * map         index of the coarse entry of each fine entry, or -1.
+      */
         ROCALUTION_EXPORT
         void Prolongation(const LocalVector<ValueType>& vec_coarse, const LocalVector<int>& map);
 
@@ -695,6 +751,10 @@ namespace rocalution
         virtual bool is_accel_(void) const;
 
     private:
+        // Waits for a pending async transfer, and frees the target object of a pending
+        // Move*Async(), so that the vector stays on its current backend
+        void CancelAsync_(void);
+
         // Pointer from the base vector class to the current allocated vector (host_ or accel_)
         BaseVector<ValueType>* vector_;
 

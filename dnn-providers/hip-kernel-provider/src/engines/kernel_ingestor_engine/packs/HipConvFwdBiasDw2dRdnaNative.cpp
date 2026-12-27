@@ -42,7 +42,7 @@
  *        (descriptors/hip/conv_bias_dw2d_rdna/): matching, scoring, dispatch, and the function
  *        that registers them.
  *
- * The engine serves a two-node graph on the gfx11 and gfx12 RDNA targets: a depthwise 2-D (or
+ * The engine serves a two-node graph on the supported RDNA targets: a depthwise 2-D (or
  * 1-D) conv-forward node whose virtual output feeds a pointwise ADD with a per-output-channel
  * bias, the form a biased convolution takes in hipDNN. It runs the depthwise 2D kernels of
  * `hip_conv_fwd_dw2d_rdna` (ConvRdnaDw2d.hpp) built with their bias epilogue, so the

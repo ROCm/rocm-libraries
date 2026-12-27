@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // HipFlash2FwdPlan: IPlan implementation that executes Flash-Attention 2 V7.
-// Holds the HipModuleGuard (loaded .co) and the parameters for kernel dispatch.
+// Holds the HipModuleGuard (loaded .co), the device it was loaded on and the
+// parameters for kernel dispatch.
 // Mirrors the asm_sdpa_engine::SdpaFwdPlan pattern.
 
 #pragma once
@@ -27,7 +28,9 @@ namespace hip_flash2_engine
 class HipFlash2FwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 {
 public:
-    explicit HipFlash2FwdPlan(HipModuleGuard kernel, Flash2FwdParams params);
+    /// @param deviceOrdinal The device @p kernel was loaded on. The plan executes only on
+    ///                      that device and refuses a stream from another one.
+    HipFlash2FwdPlan(HipModuleGuard kernel, int deviceOrdinal, Flash2FwdParams params);
 
     ~HipFlash2FwdPlan() override = default;
 
@@ -47,6 +50,7 @@ public:
 
 private:
     HipModuleGuard _kernel;
+    int _deviceOrdinal;
     Flash2FwdParams _params;
 };
 

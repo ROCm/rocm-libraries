@@ -10,6 +10,7 @@
   "features_signature": ["$kernel.block_m"],
   "features_hash": "sha256:81b192ab2f421858",
   "trained_against": {
+    "feature_semantics_revision": 2,
     "ued": {
       "id": "d5a00000-0000-4000-8000-000000000001",
       "revision": "1.0"

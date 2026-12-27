@@ -1,0 +1,17 @@
+---
+include: rocblas_common.yaml
+
+# Standalone suites check client and library behavior directly rather than through Arguments.
+# Each is instantiated only when its suite name is listed here as a function, so they run in
+# the full test data and in any --yaml file that lists them (see INSTANTIATE_STANDALONE_TEST_SUITE).
+Tests:
+- name: standalone
+  category: quick
+  function:
+  - quick_benchmark_timer
+  - quick_frequency_monitor
+  - rocblas_init_fills
+  - quick_rotg_special_values
+  - quick_index_helpers
+  precision: *single_precision
+...

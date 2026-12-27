@@ -3,6 +3,8 @@
 
 // Grouped GEMM through hipblasLtMatmul (HIPBLASLT_BATCH_MODE_GROUPED layouts).
 
+#include "scoped_env.hpp"
+
 #include <gtest/gtest.h>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
@@ -11,14 +13,23 @@
 #include <hipblaslt/hipblaslt.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
+
+extern "C" bool hipblaslt_grouped_launch_for_test(void* handle,
+                                                  void* matmulDesc,
+                                                  bool* nativeKernel,
+                                                  int*  gemmKernels);
 
 namespace
 {
@@ -46,6 +57,8 @@ namespace
         // D/C rows and the M side of A use the scalar ROWS/COLS attribute (all groups share m),
         // and every ld array is null with the scalar LD left at 0 (packed).
         bool fixedM = false;
+        // D/C cols and the N side of B use the scalar ROWS/COLS attribute (all groups share n).
+        bool fixedN = false;
         // The K side of A and B uses the scalar ROWS/COLS attribute (all groups share k).
         bool    fixedK        = false;
         Scalars scalars       = Scalars::Host;
@@ -54,14 +67,35 @@ namespace
         // Also set the average rows and cols hints.
         bool averageHints = false;
         // Further calls, one per entry, with these shapes (each no larger than in groups);
-        // needs !fixedM.
+        // needs !fixedM and !fixedN.
         std::vector<std::vector<GroupShape>> reruns;
         // Before each further call, leave an error the caller has not read, which the call
         // must neither fail on nor clear.
         bool callerErrorPending = false;
+        // The size, pointer and device scalar arrays start two bytes past a 4-byte boundary.
+        bool misaligned = false;
+        // D's uniform leading dimension, with its ld array null; needs fixedN with N = 1, so
+        // only D's first column is stored.
+        int64_t uniformLdD = 0;
+        // On gfx942 and gfx950, run the first heuristic candidate that reads native
+        // arguments, which must exist; on gfx950, where every grouped kernel reads them, the
+        // first candidate. A device library built from all the logic files must have
+        // candidates; a filtered one may have none, and then the test skips.
+        bool nativeCandidate = false;
+        // Then capture three calls on the descriptor, stream and workspace, each with its own
+        // D and alpha: one as above, one with misaligned arrays, which packs records, and
+        // one as above again. Replay them and check each D. Needs host scalars.
+        bool replayMixedPaths = false;
     };
 
     constexpr size_t kWorkspace = size_t{64} << 20;
+
+    // Built from all the logic files, not a filtered or custom set.
+#ifdef HIPBLASLT_TEST_FULL_DEVICE_LIBRARY
+    constexpr bool kFullDeviceLibrary = true;
+#else
+    constexpr bool kFullDeviceLibrary = false;
+#endif
 
     float toFloat(hipDataType type, uint16_t v)
     {
@@ -280,15 +314,93 @@ namespace
         return name.find("_MXA") != std::string::npos;
     }
 
-    MXPadding mxPadding(int64_t block)
+    bool onArch(const char* arch)
     {
         int             device = 0;
         hipDeviceProp_t prop;
         EXPECT_EQ(hipGetDevice(&device), hipSuccess);
         EXPECT_EQ(hipGetDeviceProperties(&prop, device), hipSuccess);
-        if(std::string(prop.gcnArchName).find("gfx950") != std::string::npos)
+        return std::string(prop.gcnArchName).find(arch) != std::string::npos;
+    }
+
+    MXPadding mxPadding(int64_t block)
+    {
+        if(onArch("gfx950"))
             return {8, 32};
         return {128 / block, 1};
+    }
+
+    int kernelNodes(hipGraph_t graph)
+    {
+        size_t count = 0;
+        EXPECT_EQ(hipGraphGetNodes(graph, nullptr, &count), hipSuccess);
+        std::vector<hipGraphNode_t> nodes(count);
+        EXPECT_EQ(hipGraphGetNodes(graph, nodes.data(), &count), hipSuccess);
+        int kernels = 0;
+        for(hipGraphNode_t node : nodes)
+        {
+            hipGraphNodeType type = hipGraphNodeTypeEmpty;
+            EXPECT_EQ(hipGraphNodeGetType(node, &type), hipSuccess);
+            kernels += type == hipGraphNodeTypeKernel;
+        }
+        return kernels;
+    }
+
+    // The kernels call launches on stream, from a capture of it: the call does not run.
+    template <typename Call>
+    int capturedKernels(hipStream_t stream, Call call)
+    {
+        if(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal) != hipSuccess)
+        {
+            ADD_FAILURE() << "hipStreamBeginCapture failed";
+            return -1;
+        }
+        const hipblasStatus_t status = call();
+        hipGraph_t            graph  = nullptr;
+        EXPECT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+        EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        if(graph == nullptr)
+            return -1;
+        const int kernels = kernelNodes(graph);
+        static_cast<void>(hipGraphDestroy(graph));
+        return kernels;
+    }
+
+    bool nativeArgsOn()
+    {
+        const char* env = std::getenv("HIPBLASLT_GROUPED_NATIVE_ARGS");
+        return env == nullptr || std::strcmp(env, "0") != 0;
+    }
+
+    // Whether the launch an earlier call built into desc is one GEMM kernel that declares
+    // native arguments. gemmKernels is the GEMM's kernel count.
+    bool gemmReadsNativeArgs(hipblasLtHandle_t handle, hipblasLtMatmulDesc_t desc, int& gemmKernels)
+    {
+        bool nativeKernel = false;
+        gemmKernels       = 0;
+        EXPECT_TRUE(hipblaslt_grouped_launch_for_test(handle, desc, &nativeKernel, &gemmKernels));
+        return nativeKernel && gemmKernels == 1;
+    }
+
+    // A grouped call runs the GEMM kernel alone from native arguments when the kernel
+    // declares them and runs alone, and the arguments can be encoded; otherwise a kernel packs
+    // records before the GEMM's kernels. call must reuse the launch an earlier call on stream
+    // built into desc, so that only the launch is captured.
+    template <typename Call>
+    void expectLaunchPath(hipblasLtHandle_t     handle,
+                          hipblasLtMatmulDesc_t desc,
+                          hipStream_t           stream,
+                          bool                  encodable,
+                          Call                  call)
+    {
+        int        gemmKernels = 0;
+        const bool native
+            = gemmReadsNativeArgs(handle, desc, gemmKernels) && encodable && nativeArgsOn();
+        const int kernels = capturedKernels(stream, call);
+        if(native)
+            EXPECT_EQ(kernels, 1) << "the GEMM did not run from native arguments";
+        else
+            EXPECT_EQ(kernels, gemmKernels + 1) << "the call did not pack records first";
     }
 
     // gfx950 kernel layout (DGen::preSwizzleScalesGFX950) of a row-major rows x cols scale
@@ -470,18 +582,37 @@ namespace
             return keep(ws);
         }
 
+        // Two bytes into its allocation, so no element is 4-byte aligned.
+        template <typename T>
+        void* uploadMisaligned(const std::vector<T>& v)
+        {
+            std::vector<uint8_t> host(v.size() * sizeof(T) + 2);
+            memcpy(host.data() + 2, v.data(), v.size() * sizeof(T));
+            return static_cast<uint8_t*>(keep(upload(host))) + 2;
+        }
+
+        const void* dims(const std::vector<int64_t>& v, int32_t width, bool misaligned)
+        {
+            if(!misaligned)
+                return keep(uploadDims(v, width));
+            if(width == HIPBLASLT_INTEGER_WIDTH_64)
+                return uploadMisaligned(v);
+            return uploadMisaligned(std::vector<int32_t>(v.begin(), v.end()));
+        }
+
         hipblasLtMatrixLayout_t makeLayout(hipDataType                 type,
                                            int                         groupCount,
                                            const std::vector<int64_t>* rows,
                                            const std::vector<int64_t>* cols,
                                            const std::vector<int64_t>* ld,
                                            int32_t                     width,
-                                           uint64_t                    fixedRows = 0,
-                                           uint64_t                    fixedCols = 0)
+                                           uint64_t                    fixedRows  = 0,
+                                           uint64_t                    fixedCols  = 0,
+                                           bool                        misaligned = false)
         {
-            const void* r = rows ? keep(uploadDims(*rows, width)) : nullptr;
-            const void* c = cols ? keep(uploadDims(*cols, width)) : nullptr;
-            const void* l = ld ? keep(uploadDims(*ld, width)) : nullptr;
+            const void*             r      = rows ? dims(*rows, width, misaligned) : nullptr;
+            const void*             c      = cols ? dims(*cols, width, misaligned) : nullptr;
+            const void*             l      = ld ? dims(*ld, width, misaligned) : nullptr;
             hipblasLtMatrixLayout_t layout = nullptr;
             EXPECT_EQ(hipblasLtGroupedMatrixLayoutCreate(&layout, type, groupCount, r, c, l),
                       HIPBLAS_STATUS_SUCCESS);
@@ -560,25 +691,41 @@ namespace
                 DimN,
                 DimK
             };
-            auto fixed
-                = [&](Dim d) { return (d == DimM && tc.fixedM) || (d == DimK && tc.fixedK); };
-            auto layout = [&](const GroupedMatrix& x, Dim rowsDim, Dim colsDim) {
+            auto fixed = [&](Dim d) {
+                return (d == DimM && tc.fixedM) || (d == DimN && tc.fixedN)
+                       || (d == DimK && tc.fixedK);
+            };
+            auto layout = [&](const GroupedMatrix& x, Dim rowsDim, Dim colsDim, bool misaligned) {
                 auto scalar = [&](Dim d) {
-                    return fixed(d) ? uint64_t(d == DimM ? m[0] : k[0]) : uint64_t(0);
+                    return fixed(d) ? uint64_t(d == DimM   ? m[0]
+                                               : d == DimN ? n[0]
+                                                           : k[0])
+                                    : uint64_t(0);
                 };
                 return makeLayout(tc.type,
                                   groups,
                                   fixed(rowsDim) ? nullptr : &x.rows,
                                   fixed(colsDim) ? nullptr : &x.cols,
-                                  tc.fixedM ? nullptr : &x.ld,
+                                  tc.fixedM || (tc.uniformLdD && &x == &D) ? nullptr : &x.ld,
                                   tc.width,
                                   scalar(rowsDim),
-                                  scalar(colsDim));
+                                  scalar(colsDim),
+                                  misaligned);
             };
-            auto layA = layout(A, transA ? DimK : DimM, transA ? DimM : DimK);
-            auto layB = layout(B, transB ? DimN : DimK, transB ? DimK : DimN);
-            auto layC = layout(C, DimM, DimN);
-            auto layD = layout(D, DimM, DimN);
+            auto layouts = [&](bool misaligned) {
+                return std::array<hipblasLtMatrixLayout_t, 4>{
+                    layout(A, transA ? DimK : DimM, transA ? DimM : DimK, misaligned),
+                    layout(B, transB ? DimN : DimK, transB ? DimK : DimN, misaligned),
+                    layout(C, DimM, DimN, misaligned),
+                    layout(D, DimM, DimN, misaligned)};
+            };
+            const auto lays = layouts(tc.misaligned);
+            const auto layA = lays[0], layB = lays[1], layC = lays[2], layD = lays[3];
+            if(tc.uniformLdD)
+                EXPECT_EQ(
+                    hipblasLtMatrixLayoutSetAttribute(
+                        layD, HIPBLASLT_MATRIX_LAYOUT_LD, &tc.uniformLdD, sizeof(tc.uniformLdD)),
+                    HIPBLAS_STATUS_SUCCESS);
 
             hipblasLtMatmulDesc_t       desc   = nullptr;
             hipblasLtMatmulPreference_t pref   = nullptr;
@@ -590,7 +737,7 @@ namespace
                     hipblasLtMatmulPreferenceDestroy(pref);
                 if(desc)
                     hipblasLtMatmulDescDestroy(desc);
-                for(auto l : {layA, layB, layC, layD})
+                for(auto l : lays)
                     hipblasLtMatrixLayoutDestroy(l);
             }};
             ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
@@ -614,8 +761,8 @@ namespace
                 float* dBeta  = static_cast<float*>(keep(upload(betas)));
                 if(tc.scalars == Scalars::DeviceShared)
                 {
-                    alphaArg = dAlpha;
-                    betaArg  = dBeta;
+                    alphaArg = tc.misaligned ? uploadMisaligned(alphas) : dAlpha;
+                    betaArg  = tc.misaligned ? uploadMisaligned(betas) : dBeta;
                 }
                 else
                 {
@@ -636,8 +783,8 @@ namespace
                         ap[g] = dAlpha + g;
                         bp[g] = dBeta + g;
                     }
-                    alphaArg = keep(upload(ap));
-                    betaArg  = keep(upload(bp));
+                    alphaArg = tc.misaligned ? uploadMisaligned(ap) : keep(upload(ap));
+                    betaArg  = tc.misaligned ? uploadMisaligned(bp) : keep(upload(bp));
                 }
             }
 
@@ -669,42 +816,79 @@ namespace
                 setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, totalN / groups);
             }
 
-            hipblasLtMatmulHeuristicResult_t result{};
-            int                              count = 0;
-            ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
-                          handle, desc, layA, layB, layC, layD, pref, 1, &result, &count),
+            const bool nativeCandidate
+                = tc.nativeCandidate && (onArch("gfx942") || onArch("gfx950"));
+            std::vector<hipblasLtMatmulHeuristicResult_t> results(nativeCandidate ? 64 : 1);
+            int                                           count = 0;
+            ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(handle,
+                                                      desc,
+                                                      layA,
+                                                      layB,
+                                                      layC,
+                                                      layD,
+                                                      pref,
+                                                      int(results.size()),
+                                                      results.data(),
+                                                      &count),
                       HIPBLAS_STATUS_SUCCESS);
             if(count == 0)
+            {
+                ASSERT_FALSE(nativeCandidate && kFullDeviceLibrary)
+                    << "the device library has no grouped solution for this problem";
                 GTEST_SKIP() << "No grouped solution in the loaded library";
-            ASSERT_LE(result.workspaceSize, kWorkspace);
+            }
+            hipblasLtMatmulHeuristicResult_t result = results[0];
 
             void* ws = allocWorkspace();
 
             ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
-            auto matmulAndCheck = [&]() {
-                D.resetToUnwritten();
-                ASSERT_EQ(hipblasLtMatmul(handle,
-                                          desc,
-                                          alphaArg,
-                                          A.ptrArray,
-                                          layA,
-                                          B.ptrArray,
-                                          layB,
-                                          betaArg,
-                                          C.ptrArray,
-                                          layC,
-                                          D.ptrArray,
-                                          layD,
-                                          &result.algo,
-                                          ws,
-                                          kWorkspace,
-                                          stream),
-                          HIPBLAS_STATUS_SUCCESS);
+            auto ptrArray = [&](const GroupedMatrix& x) {
+                return tc.misaligned ? uploadMisaligned(x.ptrs) : x.ptrArray;
+            };
+            void* const aPtrs  = ptrArray(A);
+            void* const bPtrs  = ptrArray(B);
+            void* const cPtrs  = ptrArray(C);
+            void* const dPtrs  = ptrArray(D);
+            auto        matmul = [&] {
+                return hipblasLtMatmul(handle,
+                                       desc,
+                                       alphaArg,
+                                       aPtrs,
+                                       layA,
+                                       bPtrs,
+                                       layB,
+                                       betaArg,
+                                       cPtrs,
+                                       layC,
+                                       dPtrs,
+                                       layD,
+                                       &result.algo,
+                                       ws,
+                                       kWorkspace,
+                                       stream);
+            };
+            if(nativeCandidate)
+            {
+                int pick = 0, gemmKernels = 0;
+                for(; pick < count; pick++)
+                {
+                    result = results[pick];
+                    ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
+                    if(gemmReadsNativeArgs(handle, desc, gemmKernels))
+                        break;
+                }
+                ASSERT_LT(pick, count)
+                    << "none of " << count << " candidates reads native arguments";
+                if(onArch("gfx950"))
+                    EXPECT_EQ(pick, 0) << "the first candidate does not read native arguments";
                 ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+            }
+            ASSERT_LE(result.workspaceSize, kWorkspace);
 
-                std::vector<uint16_t> out(D.hostData.size());
+            auto expectD = [&](const GroupedMatrix& x, const std::vector<float>& alpha) {
+                std::vector<uint16_t> out(x.hostData.size());
                 ASSERT_EQ(hipMemcpy(out.data(),
-                                    D.deviceData,
+                                    x.deviceData,
                                     out.size() * sizeof(uint16_t),
                                     hipMemcpyDeviceToHost),
                           hipSuccess);
@@ -724,18 +908,99 @@ namespace
                                 float b = transB ? B.at(tc.type, g, j, p) : B.at(tc.type, g, p, j);
                                 acc += a * b;
                             }
-                            float expect = alphas[g] * acc + betas[g] * C.at(tc.type, g, i, j);
+                            float expect = alpha[g] * acc + betas[g] * C.at(tc.type, g, i, j);
                             float got
-                                = toFloat(tc.type, out[D.offset[g] + size_t(j * D.ld[g] + i)]);
+                                = toFloat(tc.type, out[x.offset[g] + size_t(j * x.ld[g] + i)]);
                             if(got != expect && mismatches++ < 5)
                                 ADD_FAILURE() << "D(" << i << "," << j << ") = " << got
                                               << ", expected " << expect;
                         }
                     EXPECT_EQ(mismatches, 0);
                 }
-                D.expectWrittenOnlyInside(out, m, n);
+                x.expectWrittenOnlyInside(out, m, n);
+            };
+            auto matmulAndCheck = [&]() {
+                D.resetToUnwritten();
+                ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
+                ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+                expectD(D, alphas);
             };
             matmulAndCheck();
+            const bool encodable
+                = !tc.misaligned && tc.uniformLdD <= std::numeric_limits<int32_t>::max();
+            expectLaunchPath(handle, desc, stream, encodable, matmul);
+
+            if(tc.replayMixedPaths)
+            {
+                ASSERT_EQ(tc.scalars, Scalars::Host);
+                GroupedMatrix D2, D3;
+                for(GroupedMatrix* x : {&D2, &D3})
+                {
+                    x->init(capM, capN, tc.fixedM, tc.type, rng);
+                    x->rows = m;
+                    x->cols = n;
+                }
+                const std::vector<float> alphas2(groups, -1.f), alphas3(groups, 3.f);
+                const auto               misLays = layouts(true);
+                ScopeExit                destroyLays{[&] {
+                    for(auto l : misLays)
+                        hipblasLtMatrixLayoutDestroy(l);
+                }};
+
+                void* const misA = uploadMisaligned(A.ptrs);
+                void* const misB = uploadMisaligned(B.ptrs);
+                void* const misC = uploadMisaligned(C.ptrs);
+                void* const misD = uploadMisaligned(D2.ptrs);
+
+                auto call = [&](const std::array<hipblasLtMatrixLayout_t, 4>& l,
+                                const void*                                   a,
+                                const void*                                   b,
+                                const void*                                   c,
+                                void*                                         d,
+                                const std::vector<float>&                     alpha) {
+                    return hipblasLtMatmul(handle,
+                                           desc,
+                                           alpha.data(),
+                                           a,
+                                           l[0],
+                                           b,
+                                           l[1],
+                                           betaArg,
+                                           c,
+                                           l[2],
+                                           d,
+                                           l[3],
+                                           &result.algo,
+                                           ws,
+                                           kWorkspace,
+                                           stream);
+                };
+                ASSERT_EQ(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal), hipSuccess);
+                const hipblasStatus_t statuses[]
+                    = {call(lays, aPtrs, bPtrs, cPtrs, dPtrs, alphas),
+                       call(misLays, misA, misB, misC, misD, alphas2),
+                       call(lays, aPtrs, bPtrs, cPtrs, D3.ptrArray, alphas3)};
+                hipGraph_t graph = nullptr;
+                ASSERT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+                ScopeExit destroyGraph{[&] { static_cast<void>(hipGraphDestroy(graph)); }};
+                for(hipblasStatus_t status : statuses)
+                    EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+                int        gemmKernels = 0;
+                const bool native
+                    = gemmReadsNativeArgs(handle, desc, gemmKernels) && encodable && nativeArgsOn();
+                EXPECT_EQ(kernelNodes(graph), native ? gemmKernels + 3 : 3 * (gemmKernels + 1));
+
+                hipGraphExec_t exec = nullptr;
+                ASSERT_EQ(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0), hipSuccess);
+                ScopeExit destroyExec{[&] { static_cast<void>(hipGraphExecDestroy(exec)); }};
+                for(GroupedMatrix* x : {&D, &D2, &D3})
+                    x->resetToUnwritten();
+                ASSERT_EQ(hipGraphLaunch(exec, stream), hipSuccess);
+                ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+                expectD(D, alphas);
+                expectD(D2, alphas2);
+                expectD(D3, alphas3);
+            }
 
             // New shapes go straight into the device arrays the layouts point to; the
             // heuristic is not run again.
@@ -819,12 +1084,14 @@ namespace
             runMX(elemType, elemType, outType, mode, shapes, launchAs);
         }
 
+        // totalColsHint bounds N by the max-total-cols hint instead of the max-cols hint.
         void runMX(hipDataType                                 typeA,
                    hipDataType                                 typeB,
                    hipDataType                                 outType,
                    hipblasLtMatmulMatrixScale_t                mode,
                    const std::vector<GroupShape>&              shapes,
-                   std::optional<hipblasLtMatmulMatrixScale_t> launchAs = std::nullopt)
+                   std::optional<hipblasLtMatmulMatrixScale_t> launchAs      = std::nullopt,
+                   bool                                        totalColsHint = false)
         {
             const bool preSwizzled  = mode == HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
             const MXScaleMode scale = mxScaleMode(mode);
@@ -853,9 +1120,12 @@ namespace
             auto layC = makeLayout(outType, groups, &m, &n, &C.ld, HIPBLASLT_INTEGER_WIDTH_32);
             auto layD = makeLayout(outType, groups, &m, &n, &D.ld, HIPBLASLT_INTEGER_WIDTH_32);
 
-            hipblasLtMatmulDesc_t       desc = makeTNDesc(mode);
-            hipblasLtMatmulPreference_t pref = nullptr;
+            hipblasLtMatmulDesc_t       desc   = makeTNDesc(mode);
+            hipblasLtMatmulPreference_t pref   = nullptr;
+            hipStream_t                 stream = nullptr;
             ScopeExit                   cleanup{[&] {
+                if(stream)
+                    static_cast<void>(hipStreamDestroy(stream));
                 if(pref)
                     hipblasLtMatmulPreferenceDestroy(pref);
                 hipblasLtMatmulDescDestroy(desc);
@@ -884,8 +1154,12 @@ namespace
             };
             setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT,
                     *std::max_element(m.begin(), m.end()));
-            setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
-                    *std::max_element(n.begin(), n.end()));
+            if(totalColsHint)
+                setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                        std::accumulate(n.begin(), n.end(), int64_t(0)));
+            else
+                setHint(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
+                        *std::max_element(n.begin(), n.end()));
             setHint(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM,
                     std::accumulate(k.begin(), k.end(), int64_t(0)) / groups);
 
@@ -899,6 +1173,7 @@ namespace
             EXPECT_TRUE(isMXKernel(hipblaslt_ext::getKernelNameFromAlgo(handle, result.algo)));
 
             void* ws = allocWorkspace();
+            ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
             const float alpha = 2.f, beta = 1.f;
             auto        launch = [&] {
                 return hipblasLtMatmul(handle,
@@ -916,7 +1191,7 @@ namespace
                                        &result.algo,
                                        ws,
                                        kWorkspace,
-                                       nullptr);
+                                       stream);
             };
             if(launchAs)
             {
@@ -930,7 +1205,8 @@ namespace
             }
             D.resetToUnwritten();
             ASSERT_EQ(launch(), HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+            expectLaunchPath(handle, desc, stream, true, launch);
 
             std::vector<uint16_t> out(D.hostData.size());
             ASSERT_EQ(hipMemcpy(out.data(),
@@ -960,6 +1236,8 @@ namespace
             }
             D.expectWrittenOnlyInside(out, m, n);
         }
+
+        void checkSkipsOutOfRangeSizes(int32_t width);
     };
 
     // The 1 x 1 x 1 group comes first, so a kernel that needs a minimum M would read before
@@ -1041,6 +1319,102 @@ namespace
         run(tc);
     }
 
+    // All groups share N: the cols arrays of B, C and D are null so the scalar COLS applies.
+    TEST_F(GroupedMatmul, smoke_Fp16TNFixedN)
+    {
+        Case tc;
+        tc.opA    = HIPBLAS_OP_T;
+        tc.fixedN = true;
+        tc.groups = {{64, 40, 32}, {0, 40, 16}, {17, 40, 64}, {96, 40, 0}, {33, 40, 8}};
+        run(tc);
+    }
+
+    // HIPBLASLT_GROUPED_NATIVE_ARGS=0 packs records for every kernel, including those the
+    // other tests run from native arguments.
+    TEST_F(GroupedMatmul, smoke_PackedRecordsWithNativeArgsOff)
+    {
+        test_env::ScopedEnv off("HIPBLASLT_GROUPED_NATIVE_ARGS", "0");
+        {
+            Case tc;
+            tc.opA    = HIPBLAS_OP_T;
+            tc.width  = HIPBLASLT_INTEGER_WIDTH_64;
+            tc.groups = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}, {8, 8, 0}};
+            run(tc);
+        }
+        {
+            Case tc;
+            tc.opA     = HIPBLAS_OP_T;
+            tc.scalars = Scalars::DevicePerGroup;
+            tc.groups  = {{32, 32, 32}, {16, 48, 8}, {40, 8, 24}};
+            run(tc);
+        }
+        {
+            Case tc;
+            tc.opA    = HIPBLAS_OP_T;
+            tc.fixedM = true;
+            tc.groups = {{64, 10, 32}, {64, 0, 32}, {64, 77, 16}};
+            run(tc);
+        }
+    }
+
+    // Native arguments cannot encode an array that is not 4-byte aligned, so these calls pack
+    // records.
+    TEST_F(GroupedMatmul, smoke_MisalignedArraysPackRecords)
+    {
+        const std::pair<int32_t, Scalars> setups[]
+            = {{HIPBLASLT_INTEGER_WIDTH_32, Scalars::Host},
+               {HIPBLASLT_INTEGER_WIDTH_64, Scalars::DevicePerGroup},
+               {HIPBLASLT_INTEGER_WIDTH_32, Scalars::DeviceShared}};
+        for(auto [width, scalars] : setups)
+        {
+            SCOPED_TRACE(testing::Message() << (width == HIPBLASLT_INTEGER_WIDTH_64 ? 64 : 32)
+                                            << "-bit sizes, scalars " << int(scalars));
+            Case tc;
+            tc.opA        = HIPBLAS_OP_T;
+            tc.width      = width;
+            tc.scalars    = scalars;
+            tc.misaligned = true;
+            tc.groups     = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}};
+            run(tc);
+        }
+    }
+
+    // Without groupedNativeArgs in the library, every call would pack records, which the
+    // launch path checks of the other tests accept.
+    TEST_F(GroupedMatmul, smoke_NativeArgsTargetsRunACandidateFromThem)
+    {
+        if(!onArch("gfx942") && !onArch("gfx950"))
+            GTEST_SKIP() << "native grouped arguments are for gfx942 and gfx950";
+        Case tc;
+        tc.opA             = HIPBLAS_OP_T;
+        tc.nativeCandidate = true;
+        tc.groups          = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}};
+        run(tc);
+    }
+
+    // Each launch of a graph keeps the arguments it was captured with, though the calls
+    // share a launch, stream and workspace and alternate between native arguments and records.
+    TEST_F(GroupedMatmul, smoke_GraphReplaysNativeAndPackedCalls)
+    {
+        Case tc;
+        tc.opA              = HIPBLAS_OP_T;
+        tc.nativeCandidate  = true;
+        tc.replayMixedPaths = true;
+        tc.groups           = {{48, 40, 32}, {16, 72, 8}, {96, 8, 64}};
+        run(tc);
+    }
+
+    // Nor a uniform size or leading dimension above INT32_MAX, here D's.
+    TEST_F(GroupedMatmul, smoke_UniformLdAboveInt32MaxPacksRecords)
+    {
+        Case tc;
+        tc.opA        = HIPBLAS_OP_T;
+        tc.fixedN     = true;
+        tc.uniformLdD = int64_t{std::numeric_limits<int32_t>::max()} + 1;
+        tc.groups     = {{48, 1, 32}, {16, 1, 8}, {96, 1, 64}};
+        run(tc);
+    }
+
     // Very uneven N bounded only by the max-total-cols hint, with no per-group max.
     TEST_F(GroupedMatmul, smoke_TotalColsHint)
     {
@@ -1086,6 +1460,56 @@ namespace
         tc.totalRowsHint = true;
         tc.averageHints  = true;
         tc.groups        = {{1, 48, 32}, {90, 48, 32}, {0, 48, 32}, {33, 48, 32}, {130, 48, 32}};
+        run(tc);
+    }
+
+    // Far more groups than columns, as in an MoE layer at decode sizes, so most of the
+    // grid has no tile: the groups with columns sit on both sides of 64- and 384-group
+    // boundaries, and the second call moves every column into the last group.
+    TEST_F(GroupedMatmul, smoke_ManyGroupsFewColumns)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalColsHint = true;
+        tc.groups.assign(500, {96, 0, 32});
+        std::vector<GroupShape> lastGroupOnly = tc.groups;
+        const std::pair<int, int64_t> columns[]
+            = {{0, 1}, {63, 7}, {64, 40}, {383, 3}, {384, 70}, {499, 2}};
+        int64_t total = 0;
+        for(auto [g, n] : columns)
+        {
+            tc.groups[g].n = n;
+            total += n;
+        }
+        lastGroupOnly.back().n = total;
+        tc.reruns              = {lastGroupOnly};
+        run(tc);
+    }
+
+    // Every column in a group of its own, each a partial tile: the grid from the
+    // max-total-cols hint has exactly the real tiles when MacroTile1 >= 16, so a smaller
+    // grid would leave groups unwritten.
+    TEST_F(GroupedMatmul, smoke_EveryColumnInItsOwnGroup)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalColsHint = true;
+        tc.groups.assign(200, {150, 0, 24});
+        for(int g = 7; g < 200; g += 13)
+            tc.groups[g].n = 1;
+        run(tc);
+    }
+
+    // The same along M, bounded by the max-total-rows hint.
+    TEST_F(GroupedMatmul, smoke_ManyGroupsFewRows)
+    {
+        Case tc;
+        tc.opA           = HIPBLAS_OP_T;
+        tc.totalRowsHint = true;
+        tc.groups.assign(300, {0, 48, 32});
+        for(int g = 2; g < 300; g += 15)
+            tc.groups[g].m = 1 + g % 5;
+        tc.groups.back().m = 3;
         run(tc);
     }
 
@@ -1240,6 +1664,22 @@ namespace
               HIP_R_16BF,
               HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT,
               kMXShapes);
+    }
+
+    // An MoE decode step: 384 experts and 6 tokens, one in the last expert, with N bounded
+    // by the max-total-cols hint; almost none of the grid has a tile.
+    TEST_F(GroupedMatmul, smoke_MXFP4xMXFP8ManyGroupsFewColumns)
+    {
+        std::vector<GroupShape> shapes(384, {128, 0, 256});
+        for(int g : {5, 63, 64, 200, 300, 383})
+            shapes[g].n = 1;
+        runMX(HIP_R_4F_E2M1,
+              HIP_R_8F_E4M3,
+              HIP_R_16BF,
+              HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT,
+              shapes,
+              std::nullopt,
+              true);
     }
 
     // With the same FP8 layouts, the MX scale modes select only MX kernels and the scalar
@@ -1530,6 +1970,495 @@ namespace
         hipblasLtMatmulDescDestroy(desc);
         for(auto l : {layA, layB, layD, layD3, regular, layK48, layK40, layK64, layOut})
             hipblasLtMatrixLayoutDestroy(l);
+    }
+
+    // The kernel records take a grouped layout's uniform leading dimension as a 32-bit
+    // unsigned value, so a negative one is refused (ROCM-34592). A per-group ld array is in
+    // device memory and is not checked.
+    TEST_F(GroupedMatmul, smoke_RejectsNegativeUniformLeadingDimension)
+    {
+        constexpr int64_t m     = 128;
+        auto              fixed = [&](int groups, uint64_t rows, uint64_t cols, int64_t ld) {
+            auto l = makeLayout(HIP_R_16F,
+                                groups,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                HIPBLASLT_INTEGER_WIDTH_32,
+                                rows,
+                                cols);
+            EXPECT_EQ(
+                hipblasLtMatrixLayoutSetAttribute(l, HIPBLASLT_MATRIX_LAYOUT_LD, &ld, sizeof(ld)),
+                HIPBLAS_STATUS_SUCCESS);
+            return l;
+        };
+        // One group, M = 128 and N = K = 1, so a kernel launched with D's leading dimension
+        // of -1 never uses it.
+        auto layA = fixed(1, m, 1, m), layB = fixed(1, 1, 1, 1), layCD = fixed(1, m, 1, m);
+        auto negA = fixed(1, m, 1, -1), negB = fixed(1, 1, 1, -1), negCD = fixed(1, m, 1, -1);
+        // No groups: the matmul returns right after its checks, without an algo, pointers or
+        // a launch, so it needs no grouped solution.
+        auto emptyA = fixed(0, m, 1, m), emptyB = fixed(0, 1, 1, 1), emptyCD = fixed(0, m, 1, m);
+        auto emptyNegA = fixed(0, m, 1, -1), emptyNegB = fixed(0, 1, 1, -1);
+        auto emptyNegCD = fixed(0, m, 1, -1);
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+            for(auto l : {layA,
+                          layB,
+                          layCD,
+                          negA,
+                          negB,
+                          negCD,
+                          emptyA,
+                          emptyB,
+                          emptyCD,
+                          emptyNegA,
+                          emptyNegB,
+                          emptyNegCD})
+                hipblasLtMatrixLayoutDestroy(l);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        uint64_t wsLimit = kWorkspace;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsLimit, sizeof(wsLimit)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        const Case heuristicCases[]            = {{"A ld -1", refused, negA, layB, layCD, layCD},
+                                                  {"B ld -1", refused, layA, negB, layCD, layCD},
+                                                  {"C ld -1", refused, layA, layB, negCD, layCD},
+                                                  {"D ld -1", refused, layA, layB, layCD, negCD}};
+        for(const Case& bad : heuristicCases)
+        {
+            count = -1;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, bad.a, bad.b, bad.c, bad.d, pref, 1, &result, &count),
+                      bad.expected)
+                << "heuristic, " << bad.name;
+            EXPECT_EQ(count, 0) << "heuristic, " << bad.name;
+        }
+
+        float      alpha = 1.f, beta = 0.f;
+        void*      fake = reinterpret_cast<void*>(0x1000);
+        const Case emptyCases[]
+            = {{"no groups", HIPBLAS_STATUS_SUCCESS, emptyA, emptyB, emptyCD, emptyCD},
+               {"no groups, A ld -1", refused, emptyNegA, emptyB, emptyCD, emptyCD},
+               {"no groups, B ld -1", refused, emptyA, emptyNegB, emptyCD, emptyCD},
+               {"no groups, C ld -1", refused, emptyA, emptyB, emptyNegCD, emptyCD},
+               {"no groups, D ld -1", refused, emptyA, emptyB, emptyCD, emptyNegCD}};
+        for(const Case& call : emptyCases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      fake,
+                                      call.a,
+                                      fake,
+                                      call.b,
+                                      &beta,
+                                      fake,
+                                      call.c,
+                                      fake,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "matmul, " << call.name;
+
+        // A launched matmul with D's leading dimension of -1, after a control that must run.
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layA, layB, layCD, layCD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0)
+            GTEST_SKIP() << "No grouped solution in the loaded library; the launched case did "
+                            "not run";
+        auto  buffer = [&](size_t n) { return keep(upload(std::vector<uint16_t>(n, 0))); };
+        void *a = buffer(m), *b = buffer(1), *c = buffer(m), *d = buffer(m);
+        auto  ptrs  = [&](void* p) { return keep(upload(std::vector<void*>{p})); };
+        void *aPtrs = ptrs(a), *bPtrs = ptrs(b), *cPtrs = ptrs(c), *dPtrs = ptrs(d);
+        void* ws     = allocWorkspace();
+        auto  matmul = [&](hipblasLtMatrixLayout_t layD) {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   aPtrs,
+                                   layA,
+                                   bPtrs,
+                                   layB,
+                                   &beta,
+                                   cPtrs,
+                                   layCD,
+                                   dPtrs,
+                                   layD,
+                                   &result.algo,
+                                   ws,
+                                   kWorkspace,
+                                   nullptr);
+        };
+        ASSERT_EQ(matmul(layCD), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(matmul(negCD), HIPBLAS_STATUS_INVALID_VALUE);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    }
+
+    // The kernel records take each group's sizes and leading dimensions as 32-bit unsigned
+    // values, so a grouped layout's uniform rows, cols or leading dimension of 2^32 or more is
+    // refused (ROCM-35597). The calls are refused before anything reads the sizes, so they
+    // need no buffers and no grouped solution.
+    TEST_F(GroupedMatmul, smoke_RejectsUniformSizesOf2To32)
+    {
+        constexpr uint64_t limit = uint64_t{1} << 32;
+        constexpr uint64_t m     = 128;
+        struct Shape
+        {
+            uint64_t rows;
+            uint64_t cols;
+            int64_t  ld;
+        };
+        // M = 128 and N = K = 1: A is M x K, B is K x N, C and D are M x N.
+        const Shape       shapes[] = {{m, 1, m}, {1, 1, 1}, {m, 1, m}, {m, 1, m}};
+        const char* const names[]  = {"A", "B", "C", "D"};
+        enum Field
+        {
+            Rows,
+            Cols,
+            Ld
+        };
+        const char* const fieldNames[] = {"rows", "cols", "ld"};
+        using Layouts                  = std::array<hipblasLtMatrixLayout_t, 4>;
+        // A, B, C and D with groupCount groups, the one at index which with field set to value.
+        auto layouts = [&](int groupCount, int which, Field field, uint64_t value) {
+            Layouts l{};
+            for(int i = 0; i < 4; i++)
+            {
+                Shape s = shapes[i];
+                if(i == which && field == Rows)
+                    s.rows = value;
+                if(i == which && field == Cols)
+                    s.cols = value;
+                if(i == which && field == Ld)
+                    s.ld = static_cast<int64_t>(value);
+                l[i] = makeLayout(HIP_R_16F,
+                                  groupCount,
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  HIPBLASLT_INTEGER_WIDTH_32,
+                                  s.rows,
+                                  s.cols);
+                EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                              l[i], HIPBLASLT_MATRIX_LAYOUT_LD, &s.ld, sizeof(s.ld)),
+                          HIPBLAS_STATUS_SUCCESS);
+            }
+            return l;
+        };
+        auto destroy = [](const Layouts& l) {
+            for(auto x : l)
+                hipblasLtMatrixLayoutDestroy(x);
+        };
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        uint64_t wsLimit = kWorkspace;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsLimit, sizeof(wsLimit)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count     = 0;
+        auto                             heuristic = [&](const Layouts& l) {
+            count = -1;
+            return hipblasLtMatmulAlgoGetHeuristic(
+                handle, desc, l[0], l[1], l[2], l[3], pref, 1, &result, &count);
+        };
+        float alpha = 1.f, beta = 0.f;
+        void* fake = reinterpret_cast<void*>(0x1000);
+        // With no groups the matmul returns right after its checks, without an algo, pointers
+        // or a launch.
+        auto emptyMatmul = [&](const Layouts& l) {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   fake,
+                                   l[0],
+                                   fake,
+                                   l[1],
+                                   &beta,
+                                   fake,
+                                   l[2],
+                                   fake,
+                                   l[3],
+                                   nullptr,
+                                   nullptr,
+                                   0,
+                                   nullptr);
+        };
+
+        Layouts valid = layouts(1, 0, Rows, m);
+        EXPECT_EQ(heuristic(valid), HIPBLAS_STATUS_SUCCESS) << "heuristic, valid";
+        destroy(valid);
+
+        // 2^63 and above would also turn negative as int64_t.
+        const std::pair<Field, uint64_t> tooLarge[]
+            = {{Rows, limit},
+               {Rows, uint64_t{1} << 63},
+               {Rows, std::numeric_limits<uint64_t>::max()},
+               {Cols, limit},
+               {Cols, uint64_t{1} << 63},
+               {Cols, std::numeric_limits<uint64_t>::max()},
+               {Ld, limit},
+               {Ld, uint64_t(std::numeric_limits<int64_t>::max())}};
+        for(int which = 0; which < 4; which++)
+        {
+            for(const auto& [field, value] : tooLarge)
+            {
+                const std::string name = std::string(names[which]) + " " + fieldNames[field] + " "
+                                         + std::to_string(value);
+                Layouts one = layouts(1, which, field, value);
+                EXPECT_EQ(heuristic(one), HIPBLAS_STATUS_INVALID_VALUE) << "heuristic, " << name;
+                EXPECT_EQ(count, 0) << "heuristic, " << name;
+                destroy(one);
+                Layouts none = layouts(0, which, field, value);
+                EXPECT_EQ(emptyMatmul(none), HIPBLAS_STATUS_INVALID_VALUE)
+                    << "matmul, no groups, " << name;
+                destroy(none);
+            }
+            for(Field field : {Rows, Cols, Ld})
+            {
+                Layouts none = layouts(0, which, field, limit - 1);
+                EXPECT_EQ(emptyMatmul(none), HIPBLAS_STATUS_SUCCESS)
+                    << "matmul, no groups, " << names[which] << " " << fieldNames[field]
+                    << " 2^32 - 1";
+                destroy(none);
+            }
+        }
+    }
+
+    // The host cannot check the per-group arrays, so a group whose size or leading dimension
+    // does not fit a kernel record gets no tiles: its D is left unwritten, and the other
+    // groups still run (ROCM-35597).
+    void GroupedMatmul::checkSkipsOutOfRangeSizes(int32_t width)
+    {
+        constexpr hipDataType      type   = HIP_R_16F;
+        constexpr int              bad    = 1;
+        constexpr int64_t          wrap   = int64_t{1} << 32;
+        const std::vector<int64_t> m      = {32, 16, 48};
+        const std::vector<int64_t> n      = {16, 16, 8};
+        const std::vector<int64_t> k      = {16, 16, 32};
+        const int                  groups = int(m.size());
+        std::mt19937               rng(35597);
+        // A is transposed (K x M): on gfx950 the heuristic finds no NN grouped kernel when the
+        // sizes come from per-group arrays.
+        GroupedMatrix A, B, C, D;
+        A.init(k, m, false, type, rng);
+        B.init(k, n, false, type, rng);
+        C.init(m, n, false, type, rng);
+        D.init(m, n, false, type, rng);
+        auto layA = makeLayout(type, groups, &A.rows, &A.cols, &A.ld, width);
+        auto layB = makeLayout(type, groups, &B.rows, &B.cols, &B.ld, width);
+        auto layC = makeLayout(type, groups, &C.rows, &C.cols, &C.ld, width);
+        auto layD = makeLayout(type, groups, &D.rows, &D.cols, &D.ld, width);
+
+        hipblasLtMatmulDesc_t       desc   = nullptr;
+        hipblasLtMatmulPreference_t pref   = nullptr;
+        hipStream_t                 stream = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(stream)
+                static_cast<void>(hipStreamDestroy(stream));
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+            for(auto l : {layA, layB, layC, layD})
+                hipblasLtMatrixLayoutDestroy(l);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const hipblasOperation_t opA = HIPBLAS_OP_T;
+        ASSERT_EQ(
+            hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+            HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        auto setPref = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto v) {
+            ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref, attr, &v, sizeof(v)),
+                      HIPBLAS_STATUS_SUCCESS);
+        };
+        setPref(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t(kWorkspace));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT,
+                *std::max_element(m.begin(), m.end()));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT,
+                *std::max_element(n.begin(), n.end()));
+        setPref(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t(32));
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layA, layB, layC, layD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0)
+            GTEST_SKIP() << "No grouped solution in the loaded library";
+        void* ws    = allocWorkspace();
+        float alpha = 2.f, beta = 1.f;
+        ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+        auto matmul = [&] {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   A.ptrArray,
+                                   layA,
+                                   B.ptrArray,
+                                   layB,
+                                   &beta,
+                                   C.ptrArray,
+                                   layC,
+                                   D.ptrArray,
+                                   layD,
+                                   &result.algo,
+                                   ws,
+                                   kWorkspace,
+                                   stream);
+        };
+
+        // Runs the matmul and expects every group but skipped (none if -1) to hold
+        // alpha * A * B + beta * C, and nothing else in D to be written.
+        auto matmulAndCheck = [&](int skipped) {
+            D.resetToUnwritten();
+            ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+            std::vector<uint16_t> out(D.hostData.size());
+            ASSERT_EQ(
+                hipMemcpy(
+                    out.data(), D.deviceData, out.size() * sizeof(uint16_t), hipMemcpyDeviceToHost),
+                hipSuccess);
+            std::vector<int64_t> written = m;
+            for(int g = 0; g < groups; g++)
+            {
+                if(g == skipped)
+                {
+                    written[g] = 0;
+                    continue;
+                }
+                int mismatches = 0;
+                for(int64_t j = 0; j < n[g]; j++)
+                    for(int64_t i = 0; i < m[g]; i++)
+                    {
+                        float acc = 0.f;
+                        for(int64_t p = 0; p < k[g]; p++)
+                            acc += A.at(type, g, p, i) * B.at(type, g, p, j);
+                        float expect = alpha * acc + beta * C.at(type, g, i, j);
+                        float got    = toFloat(type, out[D.offset[g] + size_t(j * D.ld[g] + i)]);
+                        if(got != expect && mismatches++ < 5)
+                            ADD_FAILURE() << "group " << g << ": D(" << i << "," << j
+                                          << ") = " << got << ", expected " << expect;
+                    }
+                EXPECT_EQ(mismatches, 0) << "group " << g;
+            }
+            D.expectWrittenOnlyInside(out, written, n);
+        };
+        matmulAndCheck(-1);
+        expectLaunchPath(handle, desc, stream, true, matmul);
+
+        const auto rowsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY;
+        const auto colsAttr = HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY;
+        const auto ldAttr   = HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY;
+        // Writes value into the bad group's entry of a layout's device array.
+        auto write = [&](hipblasLtMatrixLayout_t          layout,
+                         hipblasLtMatrixLayoutAttribute_t attr,
+                         int64_t                          value) {
+            void*  array   = nullptr;
+            size_t written = 0;
+            ASSERT_EQ(
+                hipblasLtMatrixLayoutGetAttribute(layout, attr, &array, sizeof(array), &written),
+                HIPBLAS_STATUS_SUCCESS);
+            const int32_t narrow = int32_t(value);
+            const bool    wide   = width == HIPBLASLT_INTEGER_WIDTH_64;
+            ASSERT_EQ(hipMemcpy(static_cast<char*>(array) + bad * (wide ? 8 : 4),
+                                wide ? static_cast<const void*>(&value) : &narrow,
+                                wide ? 8 : 4,
+                                hipMemcpyHostToDevice),
+                      hipSuccess);
+        };
+        struct Edit
+        {
+            hipblasLtMatrixLayout_t          layout;
+            hipblasLtMatrixLayoutAttribute_t attr;
+            int64_t                          value;
+        };
+        std::vector<std::pair<const char*, std::vector<Edit>>> cases
+            = {{"M -1", {{layA, colsAttr, -1}, {layC, rowsAttr, -1}, {layD, rowsAttr, -1}}},
+               {"N -1", {{layB, colsAttr, -1}, {layC, colsAttr, -1}, {layD, colsAttr, -1}}},
+               {"K -1", {{layA, rowsAttr, -1}, {layB, rowsAttr, -1}}},
+               {"ld of A -1", {{layA, ldAttr, -1}}},
+               {"ld of D -1", {{layD, ldAttr, -1}}}};
+        // A value of 2^32 or more wraps, as a 32-bit value, to the group's real size.
+        if(width == HIPBLASLT_INTEGER_WIDTH_64)
+            cases.insert(
+                cases.end(),
+                {{"M + 2^32",
+                  {{layA, colsAttr, m[bad] + wrap},
+                   {layC, rowsAttr, m[bad] + wrap},
+                   {layD, rowsAttr, m[bad] + wrap}}},
+                 {"N + 2^32",
+                  {{layB, colsAttr, n[bad] + wrap},
+                   {layC, colsAttr, n[bad] + wrap},
+                   {layD, colsAttr, n[bad] + wrap}}},
+                 {"K + 2^32", {{layA, rowsAttr, k[bad] + wrap}, {layB, rowsAttr, k[bad] + wrap}}},
+                 {"ld of A + 2^32", {{layA, ldAttr, A.ld[bad] + wrap}}},
+                 {"ld of B + 2^32", {{layB, ldAttr, B.ld[bad] + wrap}}},
+                 {"ld of C + 2^32", {{layC, ldAttr, C.ld[bad] + wrap}}},
+                 {"ld of D + 2^32", {{layD, ldAttr, D.ld[bad] + wrap}}}});
+        const std::pair<hipblasLtMatrixLayout_t, const GroupedMatrix*> matrices[]
+            = {{layA, &A}, {layB, &B}, {layC, &C}, {layD, &D}};
+        for(const auto& [name, edits] : cases)
+        {
+            SCOPED_TRACE(name);
+            for(const Edit& e : edits)
+                write(e.layout, e.attr, e.value);
+            matmulAndCheck(bad);
+            for(const auto& [layout, x] : matrices)
+            {
+                write(layout, rowsAttr, x->rows[bad]);
+                write(layout, colsAttr, x->cols[bad]);
+                write(layout, ldAttr, x->ld[bad]);
+            }
+        }
+        matmulAndCheck(-1);
+    }
+
+    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithOutOfRangeSizes)
+    {
+        checkSkipsOutOfRangeSizes(HIPBLASLT_INTEGER_WIDTH_64);
+    }
+
+    TEST_F(GroupedMatmul, smoke_SkipsGroupsWithNegative32BitSizes)
+    {
+        checkSkipsOutOfRangeSizes(HIPBLASLT_INTEGER_WIDTH_32);
     }
 
     // No GPU work: unsupported layouts, descriptors and calls are rejected before a kernel

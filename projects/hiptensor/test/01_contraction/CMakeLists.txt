@@ -153,11 +153,27 @@ set (TrinaryScaleContractionTestSources ${TrinaryContractionCommonSources}
 set (TrinaryScaleContractionTestConfig  ${CMAKE_CURRENT_SOURCE_DIR}/configs/validation/standard/trinary_scale_test_params.yaml)
 add_hiptensor_test(trinary_scale_contraction_test ${TrinaryScaleContractionTestConfig} ${TrinaryScaleContractionTestSources})
 
+# Contraction with padded strides planned by the timing selection algorithms
+add_hiptensor_unit_test(contraction_padded_strides_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_padded_strides_test.cpp)
+
+# Contractions over permuted mode orders and mixed layouts, checked against a loop reference
+add_hiptensor_unit_test(contraction_layout_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_layout_test.cpp)
+
 # Contraction mode tests
 set (ContractionModeTestSources ${ContractionCommonSources}
 ${CMAKE_CURRENT_SOURCE_DIR}/contraction_mode_test.cpp)
 set (ContractionModeTestConfig  ${CMAKE_CURRENT_SOURCE_DIR}/configs/validation/standard/mode_test_params.yaml)
 add_hiptensor_test(contraction_mode_test ${ContractionModeTestConfig}  ${ContractionModeTestSources})
+
+# Contractions of any mode count and order (benchmark problems are pairs of lengths and modes)
+set (ContractionBenchSources ${ContractionCommonSources}
+${CMAKE_CURRENT_SOURCE_DIR}/contraction_bench.cpp)
+set (ContractionBenchConfig  ${CMAKE_CURRENT_SOURCE_DIR}/configs/validation/standard/contraction_bench_params.yaml)
+add_hiptensor_test(contraction_bench ${ContractionBenchConfig}  ${ContractionBenchSources})
 
 # Plan Cache tests
 set (PlanCacheTestSources ${ContractionCommonSources}
@@ -176,3 +192,8 @@ set (ScaleContractionUnaryOpsTestSources ${ContractionCommonSources}
 ${CMAKE_CURRENT_SOURCE_DIR}/scale_contraction_with_unary_ops_test.cpp)
 set (ScaleContractionUnaryOpsTestConfig  ${CMAKE_CURRENT_SOURCE_DIR}/configs/validation/standard/scale_contraction_unary_ops_params.yaml)
 add_hiptensor_test(scale_contraction_with_unary_ops_test ${ScaleContractionUnaryOpsTestConfig}  ${ScaleContractionUnaryOpsTestSources})
+
+# Trinary contraction with a workspace that holds NaN before each execution
+add_hiptensor_unit_test(trinary_contraction_workspace_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/trinary_contraction_workspace_test.cpp)

@@ -207,7 +207,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
-                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-batch-wmmas=") ||
+                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-catch-up-mode=") ||
+                arg.starts_with("--ds-batch-wmmas=") ||
                 arg.starts_with("--ds-read-cycles-per-load=") ||
                 arg.starts_with("--wmma-refill-to-cycles=") ||
                 arg.starts_with("--global-read-queue-depth=") ||
@@ -217,10 +218,12 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--enable-esm2-track-valu-vsrc" ||
                 arg.starts_with("--wait-alu-hold-strict-count=") ||
                 arg == "--wait-alu-scoreboard" || arg.starts_with("--prefetch-lead-wmmas=") ||
+                arg.starts_with("--prefetch-lead-cycles=") ||
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
                 arg.starts_with("--war-gate-wmmas=") || arg == "--ds-slot-first" ||
-                arg.starts_with("--vgpr-msb-mode=") || arg == "--from-label" ||
-                arg == "--to-label" || isKernelConfigArg(arg))
+                arg.starts_with("--vgpr-msb-mode=") || arg == "--vgpr-msb-unused-slots-dont-care" ||
+                arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--no-tensor-op-vnop" ||
+                arg == "--from-label" || arg == "--to-label" || isKernelConfigArg(arg))
                 continue;
             // Two-arg flags: skip both the flag and its value so the value
             // doesn't get mistaken for a pass name and the flag doesn't get
@@ -599,8 +602,20 @@ int main(int argc, char** argv) {
     // Useful when running on a host whose comgr doesn't know the target ISA,
     // so the FileCheck/regression tests can pin the mode explicitly.
     std::optional<stinkytofu::VgprMsbMode> vgprMsbOverride;
+    // --[no-]vgpr-msb-unused-slots-dont-care: whether the bank slots an
+    // instruction does not use are don't-care (VgprMsbUnusedSlotsDontCare). The
+    // module option's default, so both modes emit setters as the pipeline does.
+    bool vgprMsbUnusedSlotsDontCare =
+        stinkytofu::StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare;
+    // --no-tensor-op-vnop: report RequiresVNopAfterTensorOp as false for a target that has
+    // it, so InsertTensorOpVNopPass places no v_nop after a tensor op and the scheduler costs
+    // none.
+    bool tensorOpVNop = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        if (a == "--no-tensor-op-vnop") tensorOpVNop = false;
+        if (a == "--vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = true;
+        if (a == "--no-vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = false;
         if (a.starts_with("--vgpr-msb-mode=")) {
             std::string val = a.substr(std::string("--vgpr-msb-mode=").size());
             if (val == "none")
@@ -662,6 +677,15 @@ int main(int argc, char** argv) {
         } else if (a.starts_with("--ds-catch-up-pace=")) {
             passFeatureConfig.dagFeatures.dsCatchUpPace =
                 std::stoi(a.substr(std::string("--ds-catch-up-pace=").size()));
+        } else if (a.starts_with("--ds-catch-up-mode=")) {
+            const std::string v = a.substr(std::string("--ds-catch-up-mode=").size());
+            if (const auto mode = stinkytofu::parseDsCatchUpModeToken(v)) {
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<stinkytofu::PassFeatureConfig::DsCatchUpMode>(*mode);
+            } else {
+                std::cerr << "warning: --ds-catch-up-mode expects manual|auto, got '" << v
+                          << "'; keeping the current mode\n";
+            }
         } else if (a.starts_with("--ds-read-cycles-per-load=")) {
             passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                 std::stoi(a.substr(std::string("--ds-read-cycles-per-load=").size()));
@@ -689,6 +713,8 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.waitAluScoreboard = true;
         } else if (a.starts_with("--prefetch-lead-wmmas=")) {
             passFeatureConfig.dagFeatures.prefetchLeadWmmas = std::stoi(a.substr(22));
+        } else if (a.starts_with("--prefetch-lead-cycles=")) {
+            passFeatureConfig.dagFeatures.prefetchLeadCycles = std::stoi(a.substr(23));
         } else if (a.starts_with("--prefetch-lead-min-stage-wmmas=")) {
             passFeatureConfig.dagFeatures.prefetchLeadMinStageWmmas = std::stoi(a.substr(32));
         } else if (a.starts_with("--war-gate-wmmas=")) {
@@ -988,6 +1014,8 @@ int main(int argc, char** argv) {
             const bool isGfx1250 = arch == std::array<int, 3>{12, 5, 0};
             moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250;
             moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff;
+            moduleOpts.RequiresVNopAfterTensorOp = isGfx1250 && tensorOpVNop;
+            moduleOpts.VgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             stinkytofu::StinkyAsmModule module(parsedFunc->funcName, arch, moduleOpts);
 
             stinkytofu::Function& func = module.getFunction();
@@ -1005,6 +1033,7 @@ int main(int argc, char** argv) {
 
             stinkytofu::Backend backend(module);
             backend.runOptimization();
+            if (func.getStringMetaData(stinkytofu::kHazardVerifierReportKey)) analysisFailed = true;
 
             emitFunction(func);
         } else {
@@ -1029,9 +1058,11 @@ int main(int argc, char** argv) {
             passManager.setGemmTileConfig(gemmTileConfig);
             auto caps = stinkytofu::ToolchainCaps::probe(archID);
             if (vgprMsbOverride) caps.vgprMsbMode = *vgprMsbOverride;
+            caps.vgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             // Stand in for rocisa's archCaps, which only TensileLite can supply.
             caps.requiresXCntForVolatileVMEM = arch == std::array<int, 3>{12, 5, 0};
             caps.enableXnackReplay = arch == std::array<int, 3>{12, 5, 0} && !xnackReplayOff;
+            caps.requiresVNopAfterTensorOp = arch == std::array<int, 3>{12, 5, 0} && tensorOpVNop;
             passManager.setAsmCapsConfig(caps);
             if (enableRemarks) passManager.getPassContext().setRemarksEnabled(true);
 
