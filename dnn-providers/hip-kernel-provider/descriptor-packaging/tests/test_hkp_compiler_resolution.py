@@ -88,7 +88,8 @@ class TestCompilerResolution:
     def test_neither_compiler_is_fatal(self, cmake, tmp_path):
         compiler, _, _, out = _resolve(cmake, tmp_path)
         assert compiler is None
-        assert "requires a HIP compiler" in out
+        # CMake wraps a message at 80 columns, so compare with whitespace collapsed.
+        assert "requires a HIP compiler" in " ".join(out.split())
 
 
 class TestHipPathDerivation:

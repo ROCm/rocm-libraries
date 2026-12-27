@@ -67,6 +67,7 @@ BenchmarkProblems:
         - StreamK: [0, 3]
         - WorkGroupMapping: [8]
         - StaggerU: [32]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

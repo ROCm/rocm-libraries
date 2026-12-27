@@ -49,16 +49,11 @@ constexpr const char* ENGINE_NAME = "hipkernel:hip_conv_fwd_fma_igemm_rdna";
 
 // The targets the bundle declares in configs/hip_conv_fwd_fma_igemm_rdna.yaml;
 // the engine is not offered on any other device.
-constexpr std::array<std::string_view, 10> RDNA_TARGETS{"gfx1100",
-                                                        "gfx1101",
-                                                        "gfx1102",
-                                                        "gfx1103",
-                                                        "gfx1150",
-                                                        "gfx1151",
-                                                        "gfx1152",
-                                                        "gfx1153",
-                                                        "gfx1200",
-                                                        "gfx1201"};
+constexpr std::array<std::string_view, 25> RDNA_TARGETS{
+    "gfx1010", "gfx1011", "gfx1012", "gfx1013", "gfx1030", "gfx1031", "gfx1032",
+    "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102",
+    "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1154", "gfx1170",
+    "gfx1171", "gfx1172", "gfx1200", "gfx1201"};
 
 /// Spatial vectors have one entry per spatial dimension, outermost first.
 struct ConvCase
@@ -118,14 +113,14 @@ std::shared_ptr<Graph> buildGraph(const ConvCase& convCase,
     const auto xDims = concat({convCase.n, convCase.c}, convCase.in);
     const auto wDims = concat({convCase.k, convCase.c / convCase.groups}, convCase.filter);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim(xDims)
         .set_stride(packedStrides(xDims, convCase.channelsLast))
         .set_data_type(convCase.dtype);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim(wDims)
@@ -140,7 +135,7 @@ std::shared_ptr<Graph> buildGraph(const ConvCase& convCase,
         .set_dilation(convCase.dilation)
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
 
-    auto y = graph->conv_fprop(x, w, attrs);
+    const auto y = graph->conv_fprop(x, w, attrs);
     y->set_uid(3).set_name("Y").set_output(true).set_data_type(convCase.dtype);
     if(convCase.channelsLast)
     {
@@ -247,8 +242,7 @@ protected:
             });
         if(!rdna)
         {
-            GTEST_SKIP() << ENGINE_NAME << " ships for the gfx11 and gfx12 RDNA targets only, not "
-                         << arch;
+            GTEST_SKIP() << ENGINE_NAME << " is not packaged for " << arch;
         }
     }
 
@@ -265,7 +259,7 @@ TEST_P(IntegrationGpuHipConvFwdFmaIgemmRdna, MatchesTheCpuReference)
 {
     const auto& convCase = GetParam();
     std::shared_ptr<TensorAttributes> y;
-    auto graph = buildGraph(convCase, &y);
+    const auto graph = buildGraph(convCase, &y);
     graph->set_preferred_engine_id_ext(engineId());
 
     auto result = graph->build_operation_graph(_handle);
@@ -432,7 +426,7 @@ TEST_P(IntegrationGpuHipConvFwdFmaIgemmRdna, SavedPlanReproducesTheOutput)
         std::vector<uint8_t> bytes;
         std::vector<uint8_t> expected;
         {
-            auto graph = buildGraph(convCase);
+            const auto graph = buildGraph(convCase);
             graph->set_preferred_engine_id_ext(engineId());
             auto result = graph->build(_handle);
             ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -477,7 +471,7 @@ TEST_P(IntegrationGpuHipConvFwdFmaIgemmRdna, DeclinesNarrowGroups)
     depthwise.groups = depthwise.c;
     depthwise.k = depthwise.c;
 
-    auto graph = buildGraph(depthwise);
+    const auto graph = buildGraph(depthwise);
     ASSERT_EQ(graph->build_operation_graph(_handle).code, ErrorCode::OK);
     // No engine at all may serve it here, which the frontend reports as an error; either way
     // this one must not be offered.

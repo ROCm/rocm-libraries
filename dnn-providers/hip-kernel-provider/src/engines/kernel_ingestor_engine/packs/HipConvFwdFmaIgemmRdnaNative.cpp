@@ -23,12 +23,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -42,11 +42,10 @@
  * @brief The native half of `hipkernel:hip_conv_fwd_fma_igemm_rdna` (descriptors/hip/conv_rdna/):
  *        matching, scoring, dispatch, and the function that registers them.
  *
- * The engine serves a graph of exactly one conv-forward node on RDNA (gfx11-generic,
- * gfx12-generic). Its kernels use no matrix instructions. Kernel family `fma_igemm` is an
- * FMA implicit GEMM (kernels/ConvFwdFmaIgemm.cpp) for 1-D, 2-D and 3-D problems, packed
- * NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, any stride, dilation and padding, and groups
- * with at least MIN_OUT_CHANNELS_PER_GROUP output channels each. The matcher refuses
+ * The engine serves a graph of exactly one conv-forward node on the supported RDNA targets.
+ * The FMA implicit-GEMM kernel (kernels/ConvFwdFmaIgemm.cpp) supports 1-D, 2-D and 3-D problems,
+ * packed NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, and any stride, dilation and padding.
+ * Grouped convolutions require at least 16 output channels per group. The matcher refuses
  * everything else, so another engine gets the plan.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -574,7 +573,7 @@ private:
 
 const HipConvFwdFmaIgemmRdnaDispatchHandler& dispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         hipConvFwdFmaIgemmRdnaKpackModuleCache());
     static const HipConvFwdFmaIgemmRdnaDispatchHandler s_dispatchHandler(s_kernelCompiler,

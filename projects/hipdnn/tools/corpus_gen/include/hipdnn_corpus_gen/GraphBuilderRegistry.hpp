@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -60,16 +61,18 @@ inline std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType>
     };
 
     const auto alias = s_aliases.find(name);
-    const std::string canonical = alias == s_aliases.end() ? name : alias->second;
+    const auto& canonical = alias == s_aliases.end() ? name : alias->second;
 
-    // NLOHMANN_JSON_SERIALIZE_ENUM maps an unknown name to its first entry (UNSET);
-    // the round trip turns that into a refusal.
-    const auto type = nlohmann::json(canonical).get<DataType>();
-    if(type == DataType::UNSET || nlohmann::json(type).get<std::string>() != canonical)
+    const nlohmann::json encodedName = canonical;
+    try
+    {
+        const auto type = encodedName.get<DataType>();
+        return type == DataType::UNSET ? std::nullopt : std::optional{type};
+    }
+    catch(const std::invalid_argument&)
     {
         return std::nullopt;
     }
-    return type;
 }
 
 /// Reads a resolved argument as a dims list, by name. Never by position: metadata argument
@@ -175,7 +178,8 @@ inline std::optional<builders::TensorSpec>
 }
 
 /// @brief The graph's element types: io as given, compute and intermediate as declared.
-/// fp16/bf16 declarations need a FLOAT compute type: MIOpen's conv builder refuses any other.
+/// An absent computeDataType is io's type; a declaration that draws it (the conv ones draw
+/// half beside float) sets it explicitly.
 inline builders::GraphTypes graphTypesFrom(const ArgumentResolution& resolved,
                                            hipdnn_flatbuffers_sdk::data_objects::DataType io)
 {
@@ -369,13 +373,52 @@ inline int64_t integer(const ArgumentResolution& resolved, const char* name, int
     return fallback;
 }
 
-/// A pointwise node's mode (by FlatBuffers enumerator name) and its activation scalars.
+/// A pointwise node's mode (by FlatBuffers enumerator name) and its activation scalars. Two
+/// parameterised activations networks use are spelled as one name, because a corpus draws
+/// them as one choice: RELU6 (RELU_FWD with an upper clip of 6, MobileNetV2) and LEAKY_RELU
+/// (RELU_FWD with a 0.1 slope below zero, YOLO); each sets only its own scalar. A backward or
+/// binary node cannot carry those scalars, so its reader names itself in @p refusingReader and
+/// either name is refused rather than built as plain RELU_FWD.
 inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
                                     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode& mode,
                                     builders::PointwiseScalars& scalars,
-                                    std::string& error)
+                                    std::string& error,
+                                    const char* refusingReader = nullptr)
 {
+    // An absent argument leaves its field null, as the schema intends.
+    const auto optional = [&resolved](const char* name) -> flatbuffers::Optional<float> {
+        if(resolved.find(name) == nullptr)
+        {
+            return flatbuffers::nullopt;
+        }
+        return static_cast<float>(scalar(resolved, name));
+    };
+    scalars.reluLowerClip = optional("reluLowerClip");
+    scalars.reluUpperClip = optional("reluUpperClip");
+    scalars.reluLowerClipSlope = optional("reluLowerClipSlope");
+    scalars.swishBeta = optional("swishBeta");
+    scalars.eluAlpha = optional("eluAlpha");
+    scalars.softplusBeta = optional("softplusBeta");
     const auto declared = enumName(resolved, "mode");
+    if(declared == "RELU6" || declared == "LEAKY_RELU")
+    {
+        if(refusingReader != nullptr)
+        {
+            error
+                = std::string(refusingReader) + ": mode '" + declared + "' is a forward activation";
+            return false;
+        }
+        mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
+        if(declared == "RELU6")
+        {
+            scalars.reluUpperClip = 6.0F;
+        }
+        else
+        {
+            scalars.reluLowerClipSlope = 0.1F;
+        }
+        return true;
+    }
     if(!declared.empty())
     {
         const auto* names = hipdnn_flatbuffers_sdk::data_objects::EnumNamesPointwiseMode();
@@ -394,27 +437,13 @@ inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
             return false;
         }
     }
-    // An absent argument leaves its field null, as the schema intends.
-    const auto optional = [&resolved](const char* name) -> flatbuffers::Optional<float> {
-        if(resolved.find(name) == nullptr)
-        {
-            return flatbuffers::nullopt;
-        }
-        return static_cast<float>(scalar(resolved, name));
-    };
-    scalars.reluLowerClip = optional("reluLowerClip");
-    scalars.reluUpperClip = optional("reluUpperClip");
-    scalars.reluLowerClipSlope = optional("reluLowerClipSlope");
-    scalars.swishBeta = optional("swishBeta");
-    scalars.eluAlpha = optional("eluAlpha");
-    scalars.softplusBeta = optional("softplusBeta");
     return true;
 }
 
 /// The activation a fused graph ends with, when `fusion` declares one: read from `mode` like any
-/// pointwise node. nullopt when `fusion` is absent or "none".
-inline std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode>
-    fusedActivation(const ArgumentResolution& resolved, std::string& error)
+/// pointwise node, its scalars into @p scalars. nullopt when `fusion` is absent or "none".
+inline std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode> fusedActivation(
+    const ArgumentResolution& resolved, builders::PointwiseScalars& scalars, std::string& error)
 {
     const auto fusion = enumName(resolved, "fusion");
     if(fusion.empty() || fusion == "none")
@@ -422,8 +451,7 @@ inline std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode>
         return std::nullopt;
     }
     auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-    builders::PointwiseScalars unused;
-    if(!pointwiseModeAndScalars(resolved, mode, unused, error))
+    if(!pointwiseModeAndScalars(resolved, mode, scalars, error))
     {
         return std::nullopt;
     }
@@ -471,7 +499,14 @@ enum SdpaOperandUid : int64_t
     SDPA_DROPOUT_OFFSET_UID,
     SDPA_SINK_UID,
     SDPA_Q_OFFSETS_UID,
-    SDPA_KV_OFFSETS_UID
+    SDPA_KV_OFFSETS_UID,
+    SDPA_DESCALE_Q_UID,
+    SDPA_DESCALE_K_UID,
+    SDPA_DESCALE_V_UID,
+    SDPA_DBIAS_UID,
+    SDPA_DSINK_UID,
+    SDPA_PAGE_TABLE_K_UID,
+    SDPA_PAGE_TABLE_V_UID
 };
 
 /// What the `dropout` form drops. Any non-zero rate selects the dropout kernel; this one is the
@@ -482,7 +517,7 @@ constexpr float SDPA_FORM_DROPOUT_PROBABILITY = 0.1F;
 /// `<role>DataType`, or nullopt with @p error set when one is undeclared.
 ///
 /// The element type is required, not defaulted to the graph's: an operand's type is part of what
-/// it is (INT32 lengths, an INT64 seed, FLOAT sink logits).
+/// it is (INT32 lengths, an INT64 seed, sink logits in their declared type).
 inline std::optional<builders::TensorSpec> sdpaOperand(const ArgumentResolution& resolved,
                                                        const std::string& builder,
                                                        const std::string& form,
@@ -503,13 +538,71 @@ inline std::optional<builders::TensorSpec> sdpaOperand(const ArgumentResolution&
     return tensorFrom(uid, name, *d, *st, *type);
 }
 
-/// @brief Applies the declared `form` of an attention graph that both directions have: which
-/// optional attributes and tensors it binds, everything else as the plain graph has it.
+/// Whether @p type is one of the four fp8 encodings an attention graph takes its Q, K and V in.
+/// FP8_E8M0 is a block-scale type, never an operand's.
+inline bool isFp8Operand(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    return type == DataType::FP8_E4M3 || type == DataType::FP8_E5M2
+           || type == DataType::FP8_E4M3_FNUZ || type == DataType::FP8_E5M2_FNUZ;
+}
+
+/// @brief Binds the Q, K and V descales of an fp8 forward, one FLOAT element each from the
+/// shared `descaleDims`, `descaleStrides` and `descaleDataType`. Returns the reason it cannot,
+/// empty on success.
+///
+/// An fp8 attention graph is not valid without them: the plans that take fp8 decline a graph
+/// missing one (SdpaFwdPlanBuilder.cpp checkFp8Descales; the references' isSupportedSdpaFwdNode),
+/// and the graph's dtype says it is fp8, so no `form` selects them.
+inline std::string applySdpaFp8Descales(const ArgumentResolution& resolved,
+                                        const std::string& builder,
+                                        builders::SdpaForwardOperands& operands)
+{
+    const auto* d = dims(resolved, "descaleDims");
+    const auto* st = dims(resolved, "descaleStrides");
+    const auto type = dtype(resolved, "descaleDataType");
+    if(d == nullptr || st == nullptr || !type.has_value())
+    {
+        return builder + ": fp8 inputs need descaleDims/descaleStrides/descaleDataType";
+    }
+    operands.descaleQ = tensorFrom(SDPA_DESCALE_Q_UID, "descale_q", *d, *st, *type);
+    operands.descaleK = tensorFrom(SDPA_DESCALE_K_UID, "descale_k", *d, *st, *type);
+    operands.descaleV = tensorFrom(SDPA_DESCALE_V_UID, "descale_v", *d, *st, *type);
+    return {};
+}
+
+/// @brief Binds the per-batch valid lengths, INT32 [B, 1, 1, 1] seq_len_q and seq_len_kv, with
+/// the padding mask that reads them. Returns the reason it cannot, empty on success.
+inline std::string applySdpaLengths(const ArgumentResolution& resolved,
+                                    const std::string& builder,
+                                    const std::string& form,
+                                    builders::SdpaOptions& options,
+                                    builders::SdpaOperands& operands)
+{
+    std::string error;
+    auto seqLenQ
+        = sdpaOperand(resolved, builder, form, SDPA_SEQ_LEN_Q_UID, "seqLenQ", "seqLen", error);
+    auto seqLenKv
+        = sdpaOperand(resolved, builder, form, SDPA_SEQ_LEN_KV_UID, "seqLenKv", "seqLen", error);
+    if(!seqLenQ.has_value() || !seqLenKv.has_value())
+    {
+        return error;
+    }
+    options.paddingMask = true;
+    operands.seqLenQ = std::move(seqLenQ);
+    operands.seqLenKv = std::move(seqLenKv);
+    return {};
+}
+
+/// @brief Applies the declared `form` of an attention graph that both directions build the same
+/// way: which optional attributes and tensors it binds, everything else as the plain graph has
+/// it.
 ///
 /// Absent or `plain` binds none, so a declaration without a form builds the graph it always did.
-/// Returns the reason a form cannot be built, empty on success. The forms only the forward
-/// carries (`sink`, `ragged`) are the forward adapter's; here they are unknown, which is what
-/// the backward adapter reports.
+/// Returns the reason a form cannot be built, empty on success. The forms only one direction has
+/// (`paged` forward, `dsink` and `dbias` backward) and `ragged` (built differently per
+/// direction) are the adapters' own; here they are unknown, which is what an adapter that does
+/// not build them reports.
 inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
                                        const std::string& builder,
                                        const std::string& form,
@@ -520,6 +613,18 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
     if(form.empty() || form == "plain")
     {
         return {};
+    }
+    if(form == "alibi")
+    {
+        // No tensor: the slopes are cuDNN's, fixed by the query head count (SEM-021).
+        options.alibiMask = true;
+        return {};
+    }
+    if(form == "sink")
+    {
+        // The sink logits, read by either direction (a frozen sink in the backward).
+        operands.sink = sdpaOperand(resolved, builder, form, SDPA_SINK_UID, "sink", "sink", error);
+        return error;
     }
     if(form == "scale_unset")
     {
@@ -562,18 +667,7 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
     }
     if(form == "padded")
     {
-        auto seqLenQ
-            = sdpaOperand(resolved, builder, form, SDPA_SEQ_LEN_Q_UID, "seqLenQ", "seqLen", error);
-        auto seqLenKv = sdpaOperand(
-            resolved, builder, form, SDPA_SEQ_LEN_KV_UID, "seqLenKv", "seqLen", error);
-        if(!seqLenQ.has_value() || !seqLenKv.has_value())
-        {
-            return error;
-        }
-        options.paddingMask = true;
-        operands.seqLenQ = std::move(seqLenQ);
-        operands.seqLenKv = std::move(seqLenKv);
-        return {};
+        return applySdpaLengths(resolved, builder, form, options, operands);
     }
     if(form == "bias")
     {
@@ -588,25 +682,24 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
     return builder + ": form '" + form + "' is not one it builds";
 }
 
-/// @brief Packs the forward's operands into the compact THD form: one offset tensor for Q, O and
-/// the statistics, one for K and V, no sequence-length tensors (as the test SDK's vLLM-form
-/// graph with a ragged Q and KV). Each tensor's elements per token is its token stride, so
-/// the strides must lay the tokens out contiguously. Returns the reason it cannot, empty on
-/// success.
-inline std::string applySdpaRaggedForm(const ArgumentResolution& resolved,
-                                       const std::string& form,
-                                       builders::TensorSpec& q,
-                                       builders::TensorSpec& k,
-                                       builders::TensorSpec& v,
-                                       builders::TensorSpec& o,
-                                       std::optional<builders::TensorSpec>& stats,
-                                       builders::SdpaForwardOperands& operands)
+/// @brief Packs @p querySide through one INT32 [B + 1, 1, 1, 1] offset tensor and @p keySide
+/// through another, each tensor's elements per token being its token stride (so the strides
+/// must lay the tokens out contiguously). The forward's ragged form is the test SDK's
+/// vLLM-form compact THD (Q, O and the statistics, then K and V; no length tensors); the
+/// backward's packs Q, O, dO, dQ and the statistics, then K, V, dK and dV, and adds the
+/// lengths (applySdpaLengths). Returns the reason it cannot, empty on success.
+inline std::string applySdpaRaggedOffsets(const ArgumentResolution& resolved,
+                                          const std::string& builder,
+                                          const std::string& form,
+                                          const std::vector<builders::TensorSpec*>& querySide,
+                                          const std::vector<builders::TensorSpec*>& keySide,
+                                          builders::SdpaOperands& operands)
 {
     std::string error;
-    auto qOffsets = sdpaOperand(
-        resolved, "sdpaForward", form, SDPA_Q_OFFSETS_UID, "qOffsets", "offsets", error);
-    auto kvOffsets = sdpaOperand(
-        resolved, "sdpaForward", form, SDPA_KV_OFFSETS_UID, "kvOffsets", "offsets", error);
+    auto qOffsets
+        = sdpaOperand(resolved, builder, form, SDPA_Q_OFFSETS_UID, "qOffsets", "offsets", error);
+    auto kvOffsets
+        = sdpaOperand(resolved, builder, form, SDPA_KV_OFFSETS_UID, "kvOffsets", "offsets", error);
     if(!qOffsets.has_value() || !kvOffsets.has_value())
     {
         return error;
@@ -616,20 +709,20 @@ inline std::string applySdpaRaggedForm(const ArgumentResolution& resolved,
     const auto pack = [&](builders::TensorSpec& tensor, const builders::TensorSpec& offsets) {
         if(tensor.strides.size() <= TOKEN_AXIS || tensor.strides[TOKEN_AXIS] < 1)
         {
-            error = "sdpaForward: form '" + form + "' needs " + tensor.name
+            error = builder + ": form '" + form + "' needs " + tensor.name
                     + "Strides with a positive token stride at axis 2";
             return;
         }
         tensor.raggedOffsetUid = offsets.uid;
         tensor.raggedOffsetMultiplier = tensor.strides[TOKEN_AXIS];
     };
-    pack(q, *qOffsets);
-    pack(o, *qOffsets);
-    pack(k, *kvOffsets);
-    pack(v, *kvOffsets);
-    if(stats.has_value())
+    for(auto* tensor : querySide)
     {
-        pack(*stats, *qOffsets);
+        pack(*tensor, *qOffsets);
+    }
+    for(auto* tensor : keySide)
+    {
+        pack(*tensor, *kvOffsets);
     }
     if(!error.empty())
     {
@@ -637,6 +730,188 @@ inline std::string applySdpaRaggedForm(const ArgumentResolution& resolved,
     }
     operands.raggedOffsets = {*qOffsets, *kvOffsets};
     return {};
+}
+
+/// @brief Pages a forward's K and V (cuDNN's paged attention, SEM-009): each becomes a container
+/// [B x M, H_kv, kvBlockSize, D] of M blocks per sequence, sequence b's keys in blocks b x M up to
+/// b x M + M - 1, read through INT32 [B, 1, M, 1] tables (`pageTableDims`, `pageTableStrides`,
+/// `pageTableDataType`), with the per-batch lengths the frontend requires of a paged graph and
+/// max_seq_len_kv the declared key extent. A block keeps the declared token-major layout: its
+/// stride is kvBlockSize tokens, its head and token strides are the dense tensor's. Returns the
+/// reason it cannot, empty on success.
+inline std::string applySdpaPagedKv(const ArgumentResolution& resolved,
+                                    const std::string& builder,
+                                    const std::string& form,
+                                    builders::TensorSpec& k,
+                                    builders::TensorSpec& v,
+                                    builders::SdpaOptions& options,
+                                    builders::SdpaForwardOperands& operands)
+{
+    std::string error = applySdpaLengths(resolved, builder, form, options, operands);
+    if(!error.empty())
+    {
+        return error;
+    }
+    auto tableK = sdpaOperand(
+        resolved, builder, form, SDPA_PAGE_TABLE_K_UID, "page_table_k", "pageTable", error);
+    auto tableV = sdpaOperand(
+        resolved, builder, form, SDPA_PAGE_TABLE_V_UID, "page_table_v", "pageTable", error);
+    if(!tableK.has_value() || !tableV.has_value())
+    {
+        return error;
+    }
+    // An expression yields a number, integral or not; a block size must be a whole count.
+    const double declaredBlockSize = scalar(resolved, "kvBlockSize", 0.0);
+    const auto blockSize = static_cast<int64_t>(declaredBlockSize);
+    if(blockSize < 1 || static_cast<double>(blockSize) != declaredBlockSize)
+    {
+        return builder + ": form '" + form + "' needs a positive whole kvBlockSize";
+    }
+
+    constexpr size_t RANK = 4;
+    constexpr size_t HEAD_AXIS = 1;
+    constexpr size_t TOKEN_AXIS = 2;
+    const auto& table = tableK->dims;
+    if(table.size() != RANK || k.dims.size() != RANK || v.dims.size() != RANK
+       || table[0] != k.dims[0] || table[2] < 1)
+    {
+        return builder + ": form '" + form + "' needs rank-4 K and V and a [B, 1, M, 1] page table";
+    }
+    const int64_t keys = k.dims[TOKEN_AXIS];
+    if(keys > table[2] * blockSize || keys > std::numeric_limits<int32_t>::max())
+    {
+        return builder + ": form '" + form + "' pages " + std::to_string(keys)
+               + " keys into fewer than that many slots";
+    }
+    for(auto* tensor : {&k, &v})
+    {
+        if(tensor->strides.size() != RANK
+           || tensor->strides[TOKEN_AXIS] < tensor->strides[HEAD_AXIS])
+        {
+            std::string why = builder;
+            why += ": form '";
+            why += form;
+            why += "' needs a token-major ";
+            why += tensor->name;
+            return why;
+        }
+        const int64_t tokenStride = tensor->strides[TOKEN_AXIS];
+        tensor->dims = {table[0] * table[2], tensor->dims[HEAD_AXIS], blockSize, tensor->dims[3]};
+        tensor->strides = {
+            blockSize * tokenStride, tensor->strides[HEAD_AXIS], tokenStride, tensor->strides[3]};
+    }
+    operands.pageTableK = std::move(tableK);
+    operands.pageTableV = std::move(tableV);
+    operands.maxSeqLenKv = static_cast<int32_t>(keys);
+    return {};
+}
+
+/// @brief Applies a backward form the forward does not have: `dbias` binds the bias and writes
+/// its gradient in the bias's dims and type; `dsink` binds the sink logits and writes their
+/// gradient, in the sink's dims and type. Any other form, `sink` (a frozen sink) among them,
+/// goes to applySdpaCommonForm. Returns the reason it cannot, empty on success.
+inline std::string applySdpaBackwardForm(const ArgumentResolution& resolved,
+                                         const std::string& builder,
+                                         const std::string& form,
+                                         builders::SdpaOptions& options,
+                                         builders::SdpaBackwardOperands& operands)
+{
+    std::string error;
+    if(form == "dbias")
+    {
+        operands.bias = sdpaOperand(resolved, builder, form, SDPA_BIAS_UID, "bias", "bias", error);
+        operands.dbias
+            = sdpaOperand(resolved, builder, form, SDPA_DBIAS_UID, "dbias", "bias", error);
+        return error;
+    }
+    if(form == "dsink")
+    {
+        operands.sink = sdpaOperand(resolved, builder, form, SDPA_SINK_UID, "sink", "sink", error);
+        operands.dsink
+            = sdpaOperand(resolved, builder, form, SDPA_DSINK_UID, "dsink", "sink", error);
+        return error;
+    }
+    return applySdpaCommonForm(resolved, builder, form, options, operands);
+}
+
+/// The mode a convolution declares as `convMode`, a FlatBuffers ConvMode name; absent is
+/// CROSS_CORRELATION, what every framework means by a convolution. nullopt for UNSET or a name
+/// the schema does not have.
+inline std::optional<hipdnn_flatbuffers_sdk::data_objects::ConvMode>
+    convMode(const ArgumentResolution& resolved)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
+    auto mode = ConvMode::CROSS_CORRELATION;
+    if(!resolveEnum(
+           resolved, "convMode", hipdnn_flatbuffers_sdk::data_objects::EnumNamesConvMode(), mode)
+       || mode == ConvMode::UNSET)
+    {
+        return std::nullopt;
+    }
+    return mode;
+}
+
+/// A convolution's padding, stride, dilation and mode; nullopt with @p error naming @p builder
+/// when one is absent or `convMode` names no mode.
+inline std::optional<builders::ConvGeometry>
+    convGeometry(const ArgumentResolution& resolved, const char* builder, std::string& error)
+{
+    const auto* pre = dims(resolved, "prePadding");
+    const auto* post = dims(resolved, "postPadding");
+    const auto* stride = dims(resolved, "convStrides");
+    const auto* dil = dims(resolved, "convDilation");
+    if(pre == nullptr || post == nullptr || stride == nullptr || dil == nullptr)
+    {
+        error = std::string(builder) + " needs prePadding, postPadding, convStrides, convDilation";
+        return std::nullopt;
+    }
+    const auto mode = convMode(resolved);
+    if(!mode.has_value())
+    {
+        error = std::string(builder) + ": convMode must be CROSS_CORRELATION or CONVOLUTION";
+        return std::nullopt;
+    }
+    return builders::ConvGeometry{*pre, *post, *stride, *dil, *mode};
+}
+
+/// The stages a fused convolution's `fusion` names, in graph order after the convolution.
+struct ConvFusionStages
+{
+    bool scale = false;
+    bool bias = false;
+    bool activation = false;
+};
+
+/// Every `fusion` name a fused convolution takes, with its stages.
+inline const std::map<std::string, ConvFusionStages>& convFusionTable()
+{
+    static const std::map<std::string, ConvFusionStages> s_stages{
+        {"bias_activation", {false, true, true}},
+        {"activation", {false, false, true}},
+        {"bias", {false, true, false}},
+        {"scale_bias", {true, true, false}},
+        {"scale_bias_activation", {true, true, true}},
+    };
+    return s_stages;
+}
+
+/// The stages @p fusion names; absent is bias_activation, the one shape there was before the
+/// others. nullopt with @p error listing the names for a name convFusionTable lacks.
+inline std::optional<ConvFusionStages> convFusionStages(const std::string& fusion,
+                                                        std::string& error)
+{
+    const auto& table = convFusionTable();
+    const auto found = table.find(fusion.empty() ? "bias_activation" : fusion);
+    if(found == table.end())
+    {
+        error = "fusion must be one of";
+        for(const auto& [name, stages] : table)
+        {
+            error += (name == table.begin()->first ? " " : ", ") + name;
+        }
+        return std::nullopt;
+    }
+    return found->second;
 }
 
 } // namespace detail
@@ -656,31 +931,25 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto* ws = detail::dims(resolved, "wStrides");
              const auto* y = detail::dims(resolved, "yDims");
              const auto* ys = detail::dims(resolved, "yStrides");
-             const auto* pre = detail::dims(resolved, "prePadding");
-             const auto* post = detail::dims(resolved, "postPadding");
-             const auto* stride = detail::dims(resolved, "convStrides");
-             const auto* dil = detail::dims(resolved, "convDilation");
              const auto type = detail::dtype(resolved, "dataType");
              if(x == nullptr || xs == nullptr || w == nullptr || ws == nullptr || y == nullptr
-                || ys == nullptr || pre == nullptr || post == nullptr || stride == nullptr
-                || dil == nullptr || !type.has_value())
+                || ys == nullptr || !type.has_value())
              {
                  return {{},
                          "convolutionForward needs xDims, xStrides, wDims, wStrides, yDims, "
-                         "yStrides, prePadding, postPadding, convStrides, convDilation, "
-                         "dataType"};
+                         "yStrides, dataType"};
              }
-             return {builders::convolutionForward(
-                         detail::tensorFrom(1, "x", *x, *xs, *type),
-                         detail::tensorFrom(2, "w", *w, *ws, *type),
-                         detail::tensorFrom(3, "y", *y, *ys, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
-                         detail::graphTypesFrom(resolved, *type)),
+             std::string error;
+             const auto geometry = detail::convGeometry(resolved, "convolutionForward", error);
+             if(!geometry.has_value())
+             {
+                 return {{}, error};
+             }
+             return {builders::convolutionForward(detail::tensorFrom(1, "x", *x, *xs, *type),
+                                                  detail::tensorFrom(2, "w", *w, *ws, *type),
+                                                  detail::tensorFrom(3, "y", *y, *ys, *type),
+                                                  *geometry,
+                                                  detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},
 
@@ -692,48 +961,60 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto* ws = detail::dims(resolved, "wStrides");
              const auto* y = detail::dims(resolved, "yDims");
              const auto* ys = detail::dims(resolved, "yStrides");
-             const auto* pre = detail::dims(resolved, "prePadding");
-             const auto* post = detail::dims(resolved, "postPadding");
-             const auto* stride = detail::dims(resolved, "convStrides");
-             const auto* dil = detail::dims(resolved, "convDilation");
              const auto type = detail::dtype(resolved, "dataType");
              if(x == nullptr || xs == nullptr || w == nullptr || ws == nullptr || y == nullptr
-                || ys == nullptr || pre == nullptr || post == nullptr || stride == nullptr
-                || dil == nullptr || !type.has_value())
+                || ys == nullptr || !type.has_value())
              {
                  return {{}, "convolutionBiasActivation needs the convolutionForward arguments"};
              }
-             auto activation = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-             builders::PointwiseScalars unused;
              std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, activation, unused, error))
+             const auto geometry
+                 = detail::convGeometry(resolved, "convolutionBiasActivation", error);
+             if(!geometry.has_value())
              {
                  return {{}, error};
              }
-             // `fusion` names the graph's shape: conv -> bias -> activation, or conv ->
-             // activation. Only the first reads the bias tensor.
-             std::optional<builders::TensorSpec> bias;
-             if(detail::enumName(resolved, "fusion") != "activation")
+             // `fusion` names the stages after the convolution (detail::convFusionTable);
+             // only the stages it names read their argument.
+             const auto stages
+                 = detail::convFusionStages(detail::enumName(resolved, "fusion"), error);
+             if(!stages.has_value())
              {
-                 bias = detail::tensorRole(resolved, 3, "bias", *type);
-                 if(!bias.has_value())
+                 return {{}, "convolutionBiasActivation: " + error};
+             }
+             builders::ConvEpilogue epilogue;
+             if(stages->activation)
+             {
+                 auto activation = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
+                 if(!detail::pointwiseModeAndScalars(
+                        resolved, activation, epilogue.activationScalars, error))
+                 {
+                     return {{}, error};
+                 }
+                 epilogue.activation = activation;
+             }
+             if(stages->bias)
+             {
+                 epilogue.bias = detail::tensorRole(resolved, 3, "bias", *type);
+                 if(!epilogue.bias.has_value())
                  {
                      return {{}, "convolutionBiasActivation with a bias needs biasDims/Strides"};
                  }
              }
-             return {builders::convolutionBiasActivation(
-                         detail::tensorFrom(1, "x", *x, *xs, *type),
-                         detail::tensorFrom(2, "w", *w, *ws, *type),
-                         bias,
-                         detail::tensorFrom(4, "y", *y, *ys, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
-                         activation,
-                         detail::graphTypesFrom(resolved, *type)),
+             if(stages->scale)
+             {
+                 epilogue.scale = detail::tensorRole(resolved, 5, "scale", *type);
+                 if(!epilogue.scale.has_value())
+                 {
+                     return {{}, "convolutionBiasActivation with a scale needs scaleDims/Strides"};
+                 }
+             }
+             return {builders::convolutionBiasActivation(detail::tensorFrom(1, "x", *x, *xs, *type),
+                                                         detail::tensorFrom(2, "w", *w, *ws, *type),
+                                                         detail::tensorFrom(4, "y", *y, *ys, *type),
+                                                         *geometry,
+                                                         epilogue,
+                                                         detail::graphTypesFrom(resolved, *type)),
                      ""};
          }},
 
@@ -775,27 +1056,42 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              auto qTensor = detail::tensorFrom(1, "q", *q, *qs, *type);
              auto kTensor = detail::tensorFrom(2, "k", *k, *ks, *type);
              auto vTensor = detail::tensorFrom(3, "v", *v, *vs, *type);
-             auto oTensor = detail::tensorFrom(4, "o", *o, *os, *type);
+             // O takes `oDataType` when declared (an fp8 forward writes bf16), else the inputs'.
+             const auto oType = detail::dtype(resolved, "oDataType");
+             if(resolved.find("oDataType") != nullptr && !oType.has_value())
+             {
+                 return {{}, "sdpaForward: oDataType is not a dtype name"};
+             }
+             auto oTensor = detail::tensorFrom(4, "o", *o, *os, oType.value_or(*type));
              auto stats = options.generateStats ? detail::tensorRole(resolved, 5, "stats", *type)
                                                 : std::nullopt;
 
              const auto form = detail::enumName(resolved, "form");
              builders::SdpaForwardOperands operands;
              std::string error;
-             if(form == "sink")
+             if(form == "ragged")
              {
-                 operands.sink = detail::sdpaOperand(
-                     resolved, "sdpaForward", form, detail::SDPA_SINK_UID, "sink", "sink", error);
+                 std::vector<builders::TensorSpec*> querySide{&qTensor, &oTensor};
+                 if(stats.has_value())
+                 {
+                     querySide.push_back(&*stats);
+                 }
+                 error = detail::applySdpaRaggedOffsets(
+                     resolved, "sdpaForward", form, querySide, {&kTensor, &vTensor}, operands);
              }
-             else if(form == "ragged")
+             else if(form == "paged")
              {
-                 error = detail::applySdpaRaggedForm(
-                     resolved, form, qTensor, kTensor, vTensor, oTensor, stats, operands);
+                 error = detail::applySdpaPagedKv(
+                     resolved, "sdpaForward", form, kTensor, vTensor, options, operands);
              }
              else
              {
                  error = detail::applySdpaCommonForm(
                      resolved, "sdpaForward", form, options, operands);
+             }
+             if(error.empty() && detail::isFp8Operand(*type))
+             {
+                 error = detail::applySdpaFp8Descales(resolved, "sdpaForward", operands);
              }
              if(!error.empty())
              {
@@ -820,32 +1116,27 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto* ws = detail::dims(resolved, "wStrides");
              const auto* dx = detail::dims(resolved, "dxDims");
              const auto* dxs = detail::dims(resolved, "dxStrides");
-             const auto* pre = detail::dims(resolved, "prePadding");
-             const auto* post = detail::dims(resolved, "postPadding");
-             const auto* stride = detail::dims(resolved, "convStrides");
-             const auto* dil = detail::dims(resolved, "convDilation");
              const auto type = detail::dtype(resolved, "dataType");
              if(dy == nullptr || dys == nullptr || w == nullptr || ws == nullptr || dx == nullptr
-                || dxs == nullptr || pre == nullptr || post == nullptr || stride == nullptr
-                || dil == nullptr || !type.has_value())
+                || dxs == nullptr || !type.has_value())
              {
                  return {{},
                          "convolutionBackwardData needs dyDims/dyStrides, wDims/wStrides, "
-                         "dxDims/dxStrides, prePadding, postPadding, convStrides, "
-                         "convDilation, dataType"};
+                         "dxDims/dxStrides, dataType"};
              }
-             return {builders::convolutionBackwardData(
-                         detail::tensorFrom(1, "dy", *dy, *dys, *type),
-                         detail::tensorFrom(2, "w", *w, *ws, *type),
-                         detail::tensorFrom(3, "dx", *dx, *dxs, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
-                         detail::graphTypesFrom(resolved, *type)),
-                     ""};
+             std::string error;
+             const auto geometry = detail::convGeometry(resolved, "convolutionBackwardData", error);
+             if(!geometry.has_value())
+             {
+                 return {{}, error};
+             }
+             return {
+                 builders::convolutionBackwardData(detail::tensorFrom(1, "dy", *dy, *dys, *type),
+                                                   detail::tensorFrom(2, "w", *w, *ws, *type),
+                                                   detail::tensorFrom(3, "dx", *dx, *dxs, *type),
+                                                   *geometry,
+                                                   detail::graphTypesFrom(resolved, *type)),
+                 ""};
          }},
 
         {"convolutionBackwardWeights",
@@ -856,32 +1147,28 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto* dys = detail::dims(resolved, "dyStrides");
              const auto* dw = detail::dims(resolved, "dwDims");
              const auto* dws = detail::dims(resolved, "dwStrides");
-             const auto* pre = detail::dims(resolved, "prePadding");
-             const auto* post = detail::dims(resolved, "postPadding");
-             const auto* stride = detail::dims(resolved, "convStrides");
-             const auto* dil = detail::dims(resolved, "convDilation");
              const auto type = detail::dtype(resolved, "dataType");
              if(x == nullptr || xs == nullptr || dy == nullptr || dys == nullptr || dw == nullptr
-                || dws == nullptr || pre == nullptr || post == nullptr || stride == nullptr
-                || dil == nullptr || !type.has_value())
+                || dws == nullptr || !type.has_value())
              {
                  return {{},
                          "convolutionBackwardWeights needs xDims/xStrides, dyDims/dyStrides, "
-                         "dwDims/dwStrides, prePadding, postPadding, convStrides, "
-                         "convDilation, dataType"};
+                         "dwDims/dwStrides, dataType"};
              }
-             return {builders::convolutionBackwardWeights(
-                         detail::tensorFrom(1, "x", *x, *xs, *type),
-                         detail::tensorFrom(2, "dy", *dy, *dys, *type),
-                         detail::tensorFrom(3, "dw", *dw, *dws, *type),
-                         builders::ConvGeometry{
-                             *pre,
-                             *post,
-                             *stride,
-                             *dil,
-                             hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION},
-                         detail::graphTypesFrom(resolved, *type)),
-                     ""};
+             std::string error;
+             const auto geometry
+                 = detail::convGeometry(resolved, "convolutionBackwardWeights", error);
+             if(!geometry.has_value())
+             {
+                 return {{}, error};
+             }
+             return {
+                 builders::convolutionBackwardWeights(detail::tensorFrom(1, "x", *x, *xs, *type),
+                                                      detail::tensorFrom(2, "dy", *dy, *dys, *type),
+                                                      detail::tensorFrom(3, "dw", *dw, *dws, *type),
+                                                      *geometry,
+                                                      detail::graphTypesFrom(resolved, *type)),
+                 ""};
          }},
 
         {"resampleForward",
@@ -978,9 +1265,33 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              }
              options.diagonalAlignment = *alignment;
 
-             builders::SdpaOperands operands;
-             const auto error = detail::applySdpaCommonForm(
-                 resolved, "sdpaBackward", detail::enumName(resolved, "form"), options, operands);
+             // t holds q, k, v, o, dO, stats, dq, dk, dv in that order.
+             const auto form = detail::enumName(resolved, "form");
+             builders::SdpaBackwardOperands operands;
+             std::string error;
+             if(form == "ragged")
+             {
+                 // cuDNN's THD backward: the offsets locate each sequence and the lengths
+                 // bound it, so the lengths and the padding mask come with the offsets (the
+                 // forward's compact THD form has neither). A ragged backward without them is
+                 // one no engine serves: FlyDSL's matcher declines it (checkVarlen).
+                 error
+                     = detail::applySdpaLengths(resolved, "sdpaBackward", form, options, operands);
+                 if(error.empty())
+                 {
+                     error = detail::applySdpaRaggedOffsets(resolved,
+                                                            "sdpaBackward",
+                                                            form,
+                                                            {t.data(), &t[3], &t[4], &t[5], &t[6]},
+                                                            {&t[1], &t[2], &t[7], &t[8]},
+                                                            operands);
+                 }
+             }
+             else
+             {
+                 error = detail::applySdpaBackwardForm(
+                     resolved, "sdpaBackward", form, options, operands);
+             }
              if(!error.empty())
              {
                  return {{}, error};
@@ -1091,7 +1402,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                  t.push_back(*one);
              }
              std::string error;
-             const auto activation = detail::fusedActivation(resolved, error);
+             builders::PointwiseScalars scalars;
+             const auto activation = detail::fusedActivation(resolved, scalars, error);
              if(!error.empty())
              {
                  return {{}, error};
@@ -1128,7 +1440,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                                                         t[6],
                                                         detail::graphTypesFrom(resolved, *type),
                                                         running,
-                                                        activation),
+                                                        activation,
+                                                        scalars),
                      ""};
          }},
 
@@ -1154,7 +1467,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                  t.push_back(*one);
              }
              std::string error;
-             const auto activation = detail::fusedActivation(resolved, error);
+             builders::PointwiseScalars scalars;
+             const auto activation = detail::fusedActivation(resolved, scalars, error);
              if(!error.empty())
              {
                  return {{}, error};
@@ -1166,7 +1480,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
                                                   t[4],
                                                   t[5],
                                                   detail::graphTypesFrom(resolved, *type),
-                                                  activation),
+                                                  activation,
+                                                  scalars),
                      ""};
          }},
 
@@ -1195,7 +1510,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD;
              builders::PointwiseScalars unused;
              std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, mode, unused, error))
+             if(!detail::pointwiseModeAndScalars(
+                    resolved, mode, unused, error, "batchnormInferenceActivationBackward"))
              {
                  return {{}, error};
              }
@@ -1462,6 +1778,7 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              const auto epilogue = detail::enumName(resolved, "epilogue");
              std::optional<builders::TensorSpec> bias;
              std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode> activation;
+             builders::PointwiseScalars scalars;
              if(epilogue != "activation")
              {
                  bias = detail::tensorRole(resolved, 4, "bias", *type);
@@ -1473,16 +1790,20 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              if(epilogue != "bias")
              {
                  auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-                 builders::PointwiseScalars unused;
                  std::string error;
-                 if(!detail::pointwiseModeAndScalars(resolved, mode, unused, error))
+                 if(!detail::pointwiseModeAndScalars(resolved, mode, scalars, error))
                  {
                      return {{}, error};
                  }
                  activation = mode;
              }
-             return {builders::matmulEpilogue(
-                         *a, *b, bias, activation, *c, detail::graphTypesFrom(resolved, *type)),
+             return {builders::matmulEpilogue(*a,
+                                              *b,
+                                              bias,
+                                              activation,
+                                              *c,
+                                              detail::graphTypesFrom(resolved, *type),
+                                              scalars),
                      ""};
          }},
 
@@ -1531,7 +1852,7 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD;
              builders::PointwiseScalars scalars;
              std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, mode, scalars, error))
+             if(!detail::pointwiseModeAndScalars(resolved, mode, scalars, error, "pointwiseBinary"))
              {
                  return {{}, error};
              }

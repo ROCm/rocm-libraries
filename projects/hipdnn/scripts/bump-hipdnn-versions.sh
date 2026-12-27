@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# check-version-bumps.sh - report/apply hipDNN per-component version bumps.
+# bump-hipdnn-versions.sh - report/apply hipDNN per-component version bumps.
 # Run with --help for full usage.
 
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-check-version-bumps.sh
+bump-hipdnn-versions.sh
 
 For each hipDNN component (identified by a version.json file), report whether
 its source has drifted since the last release branch was cut, and whether its
@@ -35,7 +35,7 @@ subtree that has its own version.json (so hip-kernel-provider and its nested
 rocke/.../version.json are scored independently).
 
 Usage:
-  check-version-bumps.sh [-C|--repo <path>] [--release <ref>] [--target <ref>]
+  bump-hipdnn-versions.sh [-C|--repo <path>] [--release <ref>] [--target <ref>]
                          [--diff <component>] [--cmake-bumps] [--check]
                          [--apply] [--major[=paths]] [--minor[=paths]] [--patch[=paths]]
 
@@ -76,12 +76,12 @@ Bumping (writes to working-tree version.json files; report-only otherwise):
   NOTE: the semver level is a human judgement the script cannot make for you.
 
 Examples:
-  check-version-bumps.sh
-  check-version-bumps.sh --target origin/develop
-  check-version-bumps.sh --target origin/develop --diff projects/hipdnn/backend
-  check-version-bumps.sh --target origin/develop --apply
-  check-version-bumps.sh --target origin/develop --major dnn-providers/hip-kernel-provider --patch projects/hipdnn/flatbuffers_sdk
-  check-version-bumps.sh --target origin/develop --patch --minor projects/hipdnn/backend,projects/hipdnn/frontend
+  bump-hipdnn-versions.sh
+  bump-hipdnn-versions.sh --target origin/develop
+  bump-hipdnn-versions.sh --target origin/develop --diff projects/hipdnn/backend
+  bump-hipdnn-versions.sh --target origin/develop --apply
+  bump-hipdnn-versions.sh --target origin/develop --major dnn-providers/hip-kernel-provider --patch projects/hipdnn/flatbuffers_sdk
+  bump-hipdnn-versions.sh --target origin/develop --patch --minor projects/hipdnn/backend,projects/hipdnn/frontend
 EOF
 }
 

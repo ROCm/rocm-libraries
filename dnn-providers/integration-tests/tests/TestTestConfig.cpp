@@ -3,8 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <string>
+
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "harness/TestConfig.hpp"
 
@@ -68,6 +72,11 @@ TEST(TestConfigUninitialized, GetReferenceExecutorTypeThrowsWhenUninitialized)
     EXPECT_THROW(TestConfig::get().getReferenceExecutorType(), std::runtime_error);
 }
 
+TEST(TestConfigUninitialized, FindUnconditionalSkipThrowsWhenUninitialized)
+{
+    EXPECT_THROW(TestConfig::get().findUnconditionalSkip(), std::runtime_error);
+}
+
 // parseVerificationMode is a free function (no singleton state), so it can be
 // exercised regardless of initialization.
 TEST(TestParseVerificationMode, AcceptsAllValidValuesCaseInsensitive)
@@ -116,7 +125,7 @@ TEST(TestResolveVerificationMode, NulloptCliWithoutEnvReturnsNullopt)
     EXPECT_FALSE(result.has_value());
 }
 
-TEST(TestParseValidatorDevice, AcceptsTheThreeSpellingsCaseInsensitiveAndNothingElse)
+TEST(TestParseValidatorDeviceOption, AcceptsTheThreeSpellingsCaseInsensitiveAndNothingElse)
 {
     using hipdnn_integration_tests::parseValidatorDevice;
     using hipdnn_integration_tests::ValidatorDevice;
@@ -131,7 +140,7 @@ TEST(TestParseValidatorDevice, AcceptsTheThreeSpellingsCaseInsensitiveAndNothing
 
 // An explicit --validator auto must beat the env var, not fall through to it: "follow
 // the reference" is a choice, not the absence of one.
-TEST(TestResolveValidatorDevice, ExplicitAutoOnTheCliBeatsTheEnv)
+TEST(TestResolveValidatorDeviceOption, ExplicitAutoOnTheCliBeatsTheEnv)
 {
     using hipdnn_integration_tests::resolveValidatorDevice;
     using hipdnn_integration_tests::ValidatorDevice;
@@ -140,6 +149,44 @@ TEST(TestResolveValidatorDevice, ExplicitAutoOnTheCliBeatsTheEnv)
                                                                             "gpu");
     EXPECT_EQ(resolveValidatorDevice(ValidatorDevice::AUTO), ValidatorDevice::AUTO);
     EXPECT_EQ(resolveValidatorDevice(std::nullopt), ValidatorDevice::GPU);
+}
+
+TEST(TestResolveReferenceComputePolicy, CliValueWinsOverEnv)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+        "HIPDNN_TEST_REFERENCE_COMPUTE", "graph");
+    EXPECT_EQ(resolveReferenceComputePolicy(ReferenceComputePolicy::AT_LEAST_FLOAT),
+              ReferenceComputePolicy::AT_LEAST_FLOAT);
+    EXPECT_EQ(resolveReferenceComputePolicy(std::nullopt), ReferenceComputePolicy::GRAPH);
+}
+
+TEST(TestResolveReferenceComputePolicy, NulloptCliWithoutEnvReturnsNullopt)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+        "HIPDNN_TEST_REFERENCE_COMPUTE");
+    EXPECT_FALSE(resolveReferenceComputePolicy(std::nullopt).has_value());
+}
+
+TEST(TestResolveReferenceComputePolicy, EnvValueIsCaseInsensitiveAndAnInvalidOneThrows)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+            "HIPDNN_TEST_REFERENCE_COMPUTE", "GRAPH");
+        EXPECT_EQ(resolveReferenceComputePolicy(std::nullopt), ReferenceComputePolicy::GRAPH);
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+            "HIPDNN_TEST_REFERENCE_COMPUTE", "half");
+        EXPECT_THROW(resolveReferenceComputePolicy(std::nullopt), std::runtime_error);
+    }
 }
 
 TEST(TestResolveValidationSite, AutoFollowsTheReferenceAndAnExplicitDeviceOverridesIt)
@@ -211,6 +258,12 @@ TEST_F(TestConfigInitialized, HasEngineNameReturnsTrue)
     EXPECT_TRUE(TestConfig::get().hasEngineName());
 }
 
+TEST_F(TestConfigInitialized, GetReferenceComputePolicyDefaultsToRaisingNarrowCompute)
+{
+    EXPECT_EQ(TestConfig::get().getReferenceComputePolicy(),
+              hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
+}
+
 TEST_F(TestConfigInitialized, FailOnUnsupportedReturnsTrue)
 {
     EXPECT_TRUE(TestConfig::get().failOnUnsupported());
@@ -260,10 +313,87 @@ TEST_F(TestConfigInitialized, GetGoldenDataDirThrowsWhenNotProvided)
     EXPECT_THROW(TestConfig::get().getGoldenDataDir(), std::runtime_error);
 }
 
+TEST_F(TestConfigInitialized, FindUnconditionalSkipReturnsNulloptWithoutSettings)
+{
+    EXPECT_EQ(TestConfig::get().findUnconditionalSkip(), std::nullopt);
+}
+
 TEST_F(TestConfigInitialized, DoubleInitializeThrows)
 {
     EXPECT_THROW(TestConfig::initialize(hipdnn_integration_tests::TestConfigOptions{}),
                  std::runtime_error);
+}
+
+TEST(TestConfigWithSettings, FindUnconditionalSkipMatchesLoadedTomlRules)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("test_config");
+    const auto writeToml = [&](const std::string& name, const std::string& content) {
+        const auto path = scratch.path() / name;
+        std::ofstream ofs(path);
+        ofs << content;
+        return path;
+    };
+
+    // Wildcard skip matching any arch/platform exercises TestConfig::findUnconditionalSkip()
+    // forwarding into _testSettings->findUnconditionalSkip(_currentArch, _currentPlatform).
+    {
+        hipdnn_integration_tests::TestConfigOptions opts;
+        opts.configPath = writeToml(
+            "unconditional.toml",
+            "[meta]\nversion = 1\n\n[[test_skips]]\nfilters = [\"*\"]\nreason = \"always skip\"\n");
+        const TestConfig config(std::move(opts));
+        EXPECT_EQ(config.findUnconditionalSkip(), std::optional<std::string>("always skip"));
+    }
+
+    // Probe the active arch and platform on a standalone TestConfig instance rather than the
+    // process-wide singleton so this test passes standalone (--gtest_filter) and under
+    // --gtest_shuffle.
+    const TestConfig probe(hipdnn_integration_tests::TestConfigOptions{});
+
+    // Non-matching arch must not trigger an unconditional skip; active arch must when present.
+    {
+        hipdnn_integration_tests::TestConfigOptions opts;
+        opts.configPath
+            = writeToml("other_arch.toml",
+                        "[meta]\nversion = 1\n\n[[test_skips]]\narchs = [\"gfx000_nonexistent\"]\n"
+                        "filters = [\"*\"]\nreason = \"other arch only\"\n");
+        const TestConfig config(std::move(opts));
+        EXPECT_EQ(config.findUnconditionalSkip(), std::nullopt);
+    }
+    const std::string& activeArch = probe.getCurrentArch();
+    if(!activeArch.empty())
+    {
+        hipdnn_integration_tests::TestConfigOptions opts;
+        opts.configPath
+            = writeToml("active_arch.toml",
+                        "[meta]\nversion = 1\n\n[[test_skips]]\narchs = [\"" + activeArch
+                            + "\"]\nfilters = [\"*\"]\nreason = \"active arch skip\"\n");
+        const TestConfig config(std::move(opts));
+        EXPECT_EQ(config.findUnconditionalSkip(), std::optional<std::string>("active arch skip"));
+    }
+
+    // Platform filtering proves _currentPlatform is forwarded to TestSettings.
+    const std::string& activePlatform = probe.getCurrentPlatform();
+    const std::string otherPlatform = (activePlatform == "windows") ? "linux" : "windows";
+    {
+        hipdnn_integration_tests::TestConfigOptions opts;
+        opts.configPath
+            = writeToml("other_platform.toml",
+                        "[meta]\nversion = 1\n\n[[test_skips]]\nplatforms = [\"" + otherPlatform
+                            + "\"]\nfilters = [\"*\"]\nreason = \"other platform only\"\n");
+        const TestConfig config(std::move(opts));
+        EXPECT_EQ(config.findUnconditionalSkip(), std::nullopt);
+    }
+    {
+        hipdnn_integration_tests::TestConfigOptions opts;
+        opts.configPath
+            = writeToml("active_platform.toml",
+                        "[meta]\nversion = 1\n\n[[test_skips]]\nplatforms = [\"" + activePlatform
+                            + "\"]\nfilters = [\"*\"]\nreason = \"active platform skip\"\n");
+        const TestConfig config(std::move(opts));
+        EXPECT_EQ(config.findUnconditionalSkip(),
+                  std::optional<std::string>("active platform skip"));
+    }
 }
 
 // NOLINTEND(readability-identifier-naming)

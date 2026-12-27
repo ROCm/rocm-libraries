@@ -5,14 +5,20 @@
 // bit on sampled rows: the first and last tile of rows and random ones. Needs a gfx1250 device with
 // about 8 GB free.
 
+#include <algorithm>
+#include <random>
+#include <set>
+
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
 namespace {
 
 using namespace mx_tdm_scheduled_test;
+using ck_tile::bf16_t;
 using ck_tile::fp8_t;
 using ck_tile::half_t;
 using ck_tile::pk_fp4_t;
+using ck_tile::pk_fp6x16_t;
 
 std::vector<index_t> sample_rows(index_t M, index_t tile_m)
 {
@@ -69,26 +75,71 @@ TEST(MxGemmTdmScheduledLargeCases, WideA)
                      4,
                      1,
                      16,
-                     Tu<1, 4, 0, false, false>,
-                     ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, false, 0>>;
+                     Tu<1, 4, DirectReads<0>>,
+                     ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, 0>>;
     check_sampled<K>(65536, 16, 81920);
 }
 
-// E past 2^31 bytes: 33024 x 33024 FP16 (2.03 GiB).
-TEST(MxGemmTdmScheduledLargeCases, WideD)
+// A past 2^31 bytes with FP6: the MAB tuning (256x16x512 4x1, no PrefetchLdsRead, no GL2
+// prefetch) with WideA at 65536 x 16 x 65536, 3 GiB of FP6 A. Its rows load in TDM iterate mode
+// from component views rebased at each component's first row: from row 32768 on, a row's offset
+// in K values passes 2^31.
+TEST(MxGemmTdmScheduledLargeCases, Fp6WideA)
 {
-    using K = Kernel<pk_fp4_t,
-                     pk_fp4_t,
-                     half_t,
+    using K = Kernel<pk_fp6x16_t,
+                     pk_fp6x16_t,
+                     bf16_t,
                      256,
-                     256,
+                     16,
                      512,
-                     2,
-                     2,
-                     32,
-                     Tu<1, 1>,
-                     ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, true, 0>>;
+                     4,
+                     1,
+                     16,
+                     Tu<1, 2, DirectReads<0>>,
+                     ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, 0>>;
+    check_sampled<K>(65536, 16, 65536);
+}
+
+// E past 2^31 bytes: 33024 x 33024 FP16 (2.03 GiB), on an epilogue that rebases E.
+TEST(MxGemmTdmScheduledLargeCases, WideE)
+{
+    using K = KernelOf<Pipeline<pk_fp4_t,
+                                pk_fp4_t,
+                                half_t,
+                                256,
+                                256,
+                                512,
+                                2,
+                                2,
+                                32,
+                                Tu<1, 1>,
+                                Shape<false, false, 0>>,
+                       /*RebaseE=*/true>;
     check_sampled<K>(33024, 33024, 1024);
+}
+
+// E past 2^31 elements: 46592 x 46592 FP16 (4.04 GiB). The TDM store takes E's tile offset as an
+// element count in an index_t, so a tile whose offset is past 2^31 wraps and the store faults.
+// The epilogue's RebaseE must keep the offset 64-bit; the 33024 x 33024 case above stays under
+// 2^31 elements. Rows past 2^31 / N = 46092 are sampled: the last tile of rows is.
+TEST(MxGemmTdmScheduledLargeCases, WideEPast2e31Elements)
+{
+    using K             = KernelOf<Pipeline<pk_fp4_t,
+                                            pk_fp4_t,
+                                            half_t,
+                                            256,
+                                            256,
+                                            512,
+                                            2,
+                                            2,
+                                            32,
+                                            Tu<1, 1>,
+                                            Shape<false, false, 0>>,
+                                   /*RebaseE=*/true>;
+    constexpr index_t M = 46592, N = 46592, K_ = 1024;
+    static_assert(static_cast<long_index_t>(M) * N > (long_index_t{1} << 31),
+                  "the case is meant to put E's element offsets past the i32 range");
+    check_sampled<K>(M, N, K_);
 }
 
 } // namespace
