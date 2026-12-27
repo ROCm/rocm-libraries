@@ -228,7 +228,7 @@ bool hipblaslt_parse_data(int& argc, char** argv, const std::string& default_fil
                                << "  --bounds-check [0|1]     Poison input padding and check "
                                   "output padding/stores.\n"
                                << "  --validation-iters <n>   Validation launches per solution "
-                                  "before benchmark warmup (default 1).\n"
+                                  "after benchmark timing (default 1).\n"
                                << "  --validation-inject <i>  Corrupt output on checked iteration "
                                   "i; validation must fail. -1 disables.\n"
                                << "  --placement <operand>    Place a buffer across a 4 GiB "

@@ -5809,529 +5809,6 @@ void testing_matmul_with_bias(const Arguments&                                  
         return summary;
     };
 
-    if(!arg.timing || checkOutputs)
-    {
-        // Every selected verifier runs on each checked launch, outside benchmark timing.
-        DeviceVerificationStatistics freivaldsStatistics;
-        const int                    validationIterations = std::max(1, arg.validation_iters);
-        const bool resetOutputs = arg.freivalds || arg.bounds_check || validationIterations > 1
-                                  || verifiesOutputs || ucRows || ucCols;
-        const bool freivaldsCheckE = arg.freivalds && arg.use_e && !arg.gradient;
-        const bool checkActivation
-            = arg.freivalds && arg.activation_type != hipblaslt_activation_type::none;
-        auto outputE = [&](int i) {
-            const auto& problem = matmulProblems[i];
-            return DeviceMatrix{dE[i].buf(),
-                                Taux,
-                                problem.m,
-                                problem.n,
-                                problem.auxiliary->leadingDimension(),
-                                problem.auxiliary->batchStride()};
-        };
-        auto scalarScale = [&](const std::vector<HipHostBuffer>& buffers, int i, bool enabled) {
-            return enabled ? load_validation_scalar(buffers[i].buf(), Talpha, 0) : 1.0;
-        };
-        auto exceptionBudget = [&](int i) {
-            return roc::hostnumerics::FreivaldsLimits{}.maxRecomputeMultiplyAdds
-                   / std::max<size_t>(1, matmulProblems[i].k);
-        };
-        std::vector<std::vector<roc::hostnumerics::FreivaldsPlan>> freivaldsPlansE(
-            freivaldsCheckE ? problem_count : 0);
-        std::vector<roc::hostnumerics::FreivaldsCheckOptions> freivaldsOptions(problem_count);
-        std::vector<roc::hostnumerics::FreivaldsCheckOptions> freivaldsOptionsE(problem_count);
-        // Only prepare numerical plans here; no dense reference output is allocated.
-        // Certification and numerical failure reasons come from HostNumerics.
-        if(arg.freivalds)
-            for(int i = 0; i < problem_count; ++i)
-            {
-                using namespace roc::hostnumerics;
-                const auto& problem         = matmulProblems[i];
-                const auto& preparedProblem = preparedProblems[i];
-                auto        prepare         = [&](bool auxiliary) {
-                    auto& plans = auxiliary ? freivaldsPlansE[i] : freivaldsPlans[i];
-                    for(size_t batch = 0; batch < size_t(problem.batchCount); ++batch)
-                    {
-                        const auto&     a         = freivaldsA[i].at(batch);
-                        const auto&     b         = freivaldsB[i].at(batch);
-                        auto            operation = makeMatmulOptions(i, a.type(), b.type());
-                        EpilogueOptions epilogue(operation.accumulatorType);
-                        epilogue.inputScale = hipblaslt::hostnumerics::scalarValue(
-                            preparedProblem.alpha, dataTypes.coefficient);
-                        const auto beta = hipblaslt::hostnumerics::scalarValue(
-                            preparedProblem.beta, dataTypes.coefficient);
-                        epilogue.addendScale = multiply(beta,
-                                                        Tensor(scalarScale(hScaleC, i, arg.scaleC)),
-                                                        operation.accumulatorType,
-                                                        operation.accumulatorType,
-                                                        std::nullopt);
-                        if(beta.item<double>(hipblaslt::hostnumerics::castConversion) != 0)
-                            epilogue.addend = freivaldsC[i].at(batch);
-                        epilogue.outputScale
-                            = Tensor(auxiliary ? scalarScale(hScaleE, i, arg.scaleE)
-                                               : scalarScale(hScaleD, i, arg.scaleD));
-                        if(arg.bias_vector && !arg.gradient)
-                            epilogue.bias = biasVector(hBias[i], problem.m, batch).expandDims(1);
-                        auto result = prepareFreivalds(
-                            a,
-                            b,
-                            operation,
-                            epilogue,
-                            hipblaslt::hostnumerics::scalarType(auxiliary ? Taux : To),
-                            freivalds_seed(arg),
-                            {});
-                        if(const auto* failure = std::get_if<FreivaldsPreparationFailure>(&result))
-                            throw std::invalid_argument("Freivalds: " + failure->reason);
-                        plans.push_back(std::get<FreivaldsPlan>(std::move(result)));
-                        // Activation and amax reconstruction still require exact stored integers.
-                        if(!checkActivation && !arg.amaxD)
-                        {
-                            auto& options = auxiliary ? freivaldsOptionsE[i] : freivaldsOptions[i];
-                            const auto batchOptions = hipblaslt::client::freivaldsCheckOptions(
-                                hipblaslt_get_arch_major(),
-                                plans.back(),
-                                problem.k,
-                                hipblaslt::hostnumerics::scalarType(TiA),
-                                hipblaslt::hostnumerics::scalarType(TiB),
-                                operation.accumulatorType);
-                            options.maximumAbsoluteComputationError
-                                = std::max(options.maximumAbsoluteComputationError,
-                                           batchOptions.maximumAbsoluteComputationError);
-                        }
-                    }
-                };
-                prepare(false);
-                if(freivaldsCheckE)
-                    prepare(true);
-            }
-        for(size_t run = 0; run < heuristicResult.size() * validationIterations; run++)
-        {
-            const size_t sol  = run / validationIterations;
-            const int    iter = int(run % validationIterations);
-#ifdef GOOGLE_TEST
-            SCOPED_TRACE(solution_description(
-                             handle, heuristicResult[sol].algo, sol, heuristicResult.size(), false)
-                         + (validationIterations > 1 ? ", iteration " + std::to_string(iter) : ""));
-#endif
-            auto reportFailure = [&](const std::string& what, const std::string& text) {
-                const std::string report
-                    = what + ", "
-                      + solution_description(
-                          handle, heuristicResult[sol].algo, sol, heuristicResult.size(), true)
-                      + ", iteration " + std::to_string(iter) + " of "
-                      + std::to_string(validationIterations) + ":\n" + text;
-#ifdef GOOGLE_TEST
-                ADD_FAILURE() << report;
-#else
-                throw std::runtime_error(report);
-#endif
-            };
-            if(placedWorkspace)
-            {
-                workspacePtr
-                    = placedWorkspace->straddle(heuristicResult[sol].workspaceSize, workspace_size);
-                workspaceBytes = heuristicResult[sol].workspaceSize;
-            }
-            if(resetOutputs)
-                fillOutputsWithSentinel();
-            // Return the workspace to the zeros of a fresh allocation, so that a launch cannot
-            // pass on the partial sums an earlier launch left there (a Stream-K fixup that reads
-            // too early, for example). Zero rather than poison: kernels may rely on their flags
-            // starting at zero.
-            if(checkOutputs && workspacePtr && workspace_size)
-                CHECK_HIP_ERROR(hipMemsetAsync(workspacePtr, 0, workspace_size, stream));
-            if(checkOutputs && firstProblem.cEqualsD)
-            {
-                if(batchMode
-                   == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) // Iterate for batch_count for General Batched GEMM
-                {
-                    for(int i = 0; i < arg.batch_count; i++)
-                    {
-                        CHECK_HIP_ERROR(synchronize(dC[i], hC[i], block_count));
-                    }
-                }
-                else
-                {
-                    for(int i = 0; i < problem_count; i++)
-                    {
-                        const auto& problem = matmulProblems[i];
-                        if(compactHostInputs && arg.bounds_check)
-                            CHECK_HIP_ERROR(poison_padding_device({dC[i].buf(),
-                                                                   TiC,
-                                                                   problem.m,
-                                                                   problem.n,
-                                                                   problem.c.leadingDimension(),
-                                                                   problem.c.batchStride()},
-                                                                  problem.batchCount,
-                                                                  problem.c.allocationElements,
-                                                                  stream));
-                        CHECK_HIP_ERROR(copyHostInputToDevice(dC[i], hC[i], problem.c));
-                    }
-                }
-            }
-            if(!do_grouped_gemm)
-            {
-                if(useExtPath && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
-                {
-                    initializeCandidate(0, sol, workspacePtr);
-                    runCandidate(0);
-                }
-                else if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
-                {
-                    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
-                    // Added this logic to mimic the rocblas test quick_gemm_batched_bad_arg_f32_r_bad_arg_F
-                    // This rocblas test passes alpha, A and B as 0 but beta as non-zero with valid C and D
-                    // To mimic this behavior if --sizek is passed as 0 in hipblaslt-bench for
-                    // --batch_mode 1, the prepared A and B element counts are zero since A is MxK
-                    // and B is KxN. In this case, we pass the pointer arrays A and B as nullptr.
-                    // General batched GEMM as nullptr and introduced an explicit check for AddressA and AddressB != 0
-                    // in KernelWriterAssembly.py since the dereference of AddressA and AddressB for
-                    // General Batched GEMM happens before the alphaNonZero check.
-                    void* ptrA = firstPreparedProblem.a.elements ? dda[0] : nullptr;
-                    void* ptrB = firstPreparedProblem.b.elements ? ddb[0] : nullptr;
-                    EXPECT_HIPBLAS_STATUS(
-                        hipblasLtMatmul(handle,
-                                        firstRuntimeProblem.matmulDescriptors.front(),
-                                        firstRuntimeProblem.alphaPointer,
-                                        ptrA,
-                                        firstRuntimeProblem.matrixA,
-                                        ptrB,
-                                        firstRuntimeProblem.matrixB,
-                                        &(firstPreparedProblem.beta),
-                                        ddc[0],
-                                        firstRuntimeProblem.matrixC,
-                                        ddd[0],
-                                        firstRuntimeProblem.matrixD,
-                                        &heuristicResult[sol].algo,
-                                        workspacePtr,
-                                        workspace_size,
-                                        stream),
-                        HIPBLAS_STATUS_SUCCESS);
-                }
-                else if(int64_t(sol) != arg.skip_launch_solution)
-                {
-                    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
-                    EXPECT_HIPBLAS_STATUS(
-                        hipblasLtMatmul(handle,
-                                        firstRuntimeProblem.matmulDescriptors.front(),
-                                        alpha_ptr,
-                                        dA[0].buf(),
-                                        firstRuntimeProblem.matrixA,
-                                        dB[0].buf(),
-                                        firstRuntimeProblem.matrixB,
-                                        beta_ptr,
-                                        dC[0].buf(),
-                                        firstRuntimeProblem.matrixC,
-                                        dOutput[0].buf(),
-                                        firstRuntimeProblem.matrixD,
-                                        &heuristicResult[sol].algo,
-                                        workspacePtr,
-                                        workspace_size,
-                                        stream),
-                        HIPBLAS_STATUS_SUCCESS);
-                }
-            }
-            else
-            {
-                //grouped gemm
-                if(groupedC)
-                {
-                    EXPECT_HIPBLAS_STATUS(groupedC->run(0,
-                                                        heuristicResult[sol].algo,
-                                                        firstRuntimeProblem.alphaPointer,
-                                                        &firstPreparedProblem.beta,
-                                                        *dWorkspace,
-                                                        workspace_size,
-                                                        stream),
-                                          HIPBLAS_STATUS_SUCCESS);
-                }
-                else if(arg.use_user_args)
-                {
-                    groupedGemmVec[0].setMaxWorkspaceBytes(workspace_size);
-                    CHECK_HIPBLASLT_ERROR(
-                        groupedGemmVec[0].initialize(heuristicResult[sol].algo,
-                                                     tuningVec[heuristicTuningIndex[0]],
-                                                     workspacePtr));
-                    groupedGemmVec[0].getDefaultValueForDeviceUserArguments(userArgs);
-                    // Copy them to device memory
-                    CHECK_HIP_ERROR(hipMemcpy(d_userArgs,
-                                              userArgs,
-                                              problem_count * sizeof(hipblaslt_ext::UserArguments),
-                                              hipMemcpyHostToDevice));
-
-                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[0].run(d_userArgs, stream));
-                }
-                else
-                {
-                    groupedGemmVec[0].setMaxWorkspaceBytes(workspace_size);
-                    CHECK_HIPBLASLT_ERROR(
-                        groupedGemmVec[0].initialize(heuristicResult[sol].algo,
-                                                     tuningVec[heuristicTuningIndex[0]],
-                                                     workspacePtr,
-                                                     false,
-                                                     stream));
-
-                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[0].run(stream));
-                }
-            }
-
-            if(iter == arg.validation_inject)
-            {
-                const auto& problem = matmulProblems[0];
-                CHECK_HIP_ERROR(corrupt_element_device({dOutput[0].buf(),
-                                                        To,
-                                                        problem.m,
-                                                        problem.n,
-                                                        problem.d.leadingDimension(),
-                                                        problem.d.batchStride()},
-                                                       problem.batchCount - 1,
-                                                       problem.m / 2,
-                                                       problem.n / 2,
-                                                       stream));
-            }
-
-            double hipblaslt_error   = 0.0;
-            double hipblaslt_atol    = 1;
-            double hipblaslt_rtol    = 1;
-            double hipblaslt_max_ulp = 0.0;
-            double hipblaslt_avg_ulp = 0.0;
-
-            if(arg.unit_check || arg.norm_check || arg.allclose_check)
-            {
-                if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
-                {
-                    copyOutputsToHost(arg.batch_count);
-                }
-                else
-                {
-                    copyOutputsToHost(problem_count);
-                }
-                const auto validation = validateSolutionOutputs(sol);
-                if(!validation.passed)
-                    reportFailure("reference validation",
-                                  "GPU results differ from the CPU reference");
-                hipblaslt_error   = validation.relativeFrobeniusError;
-                hipblaslt_max_ulp = validation.maximumUlp;
-                hipblaslt_avg_ulp = validation.averageUlp;
-                if(validationOptions.searchAllClose)
-                {
-                    hipblaslt_atol = validation.absoluteTolerance;
-                    hipblaslt_rtol = validation.relativeTolerance;
-                }
-            }
-            if(iter == 0)
-            {
-                UniformCheckResult uniform;
-                checkUniform(sol, uniform);
-            }
-            if(arg.freivalds || arg.bounds_check)
-            {
-                CHECK_HIP_ERROR(hipStreamSynchronize(stream));
-
-                for(int i = 0; i < problem_count; i++)
-                {
-                    DeviceMatrix     d_dev{dOutput[i].buf(),
-                                       To,
-                                       matmulProblems[i].m,
-                                       matmulProblems[i].n,
-                                       matmulProblems[i].d.leadingDimension(),
-                                       matmulProblems[i].d.batchStride()};
-                    ValidationResult scan;
-                    if(arg.bounds_check)
-                        scan = scan_padding_device(d_dev,
-                                                   matmulProblems[i].batchCount,
-                                                   matmulProblems[i].d.allocationElements,
-                                                   arg.c_equal_d,
-                                                   stream);
-
-                    // With an activation D is not linear in the inputs; it is checked through E.
-                    ValidationResult res = arg.freivalds && !checkActivation
-                                               ? verify_freivalds_device(d_dev,
-                                                                         freivaldsPlans[i],
-                                                                         stream,
-                                                                         exceptionBudget(i),
-                                                                         freivaldsOptions[i])
-                                               : ValidationResult{};
-                    freivaldsStatistics.checked_elements += res.statistics.checked_elements;
-                    freivaldsStatistics.recomputed_elements += res.statistics.recomputed_elements;
-                    freivaldsStatistics.readback_bytes += res.statistics.readback_bytes;
-                    freivaldsStatistics.used_host_fallback |= res.statistics.used_host_fallback;
-                    if(arg.use_e && !arg.gradient)
-                    {
-                        const auto       e_dev = outputE(i);
-                        ValidationResult scanE;
-                        if(arg.bounds_check)
-                            scanE = scan_padding_device(
-                                e_dev,
-                                matmulProblems[i].batchCount,
-                                (matmulProblems[i].auxiliary
-                                     ? matmulProblems[i].auxiliary->allocationElements
-                                     : 0),
-                                false,
-                                stream);
-                        ValidationResult resE;
-                        if(arg.freivalds)
-                            resE = verify_freivalds_device(e_dev,
-                                                           freivaldsPlansE[i],
-                                                           stream,
-                                                           exceptionBudget(i),
-                                                           freivaldsOptionsE[i]);
-                        freivaldsStatistics.checked_elements += resE.statistics.checked_elements;
-                        freivaldsStatistics.recomputed_elements
-                            += resE.statistics.recomputed_elements;
-                        freivaldsStatistics.readback_bytes += resE.statistics.readback_bytes;
-                        freivaldsStatistics.used_host_fallback
-                            |= resE.statistics.used_host_fallback;
-                        if(!scanE.passed || !resE.passed)
-                            reportFailure("E validation", scanE.message + resE.message);
-                        else if(checkActivation)
-                        {
-                            res = verify_activation_device(d_dev,
-                                                           e_dev,
-                                                           matmulProblems[i].batchCount,
-                                                           scalarScale(hScaleD, i, arg.scaleD),
-                                                           scalarScale(hScaleE, i, arg.scaleE),
-                                                           activation,
-                                                           stream,
-                                                           nullptr);
-                        }
-                    }
-                    if(arg.freivalds && arg.amaxD && scan.passed && res.passed)
-                    {
-                        double want = 0;
-                        if(checkActivation)
-                            verify_activation_device(d_dev,
-                                                     outputE(i),
-                                                     matmulProblems[i].batchCount,
-                                                     scalarScale(hScaleD, i, arg.scaleD),
-                                                     scalarScale(hScaleE, i, arg.scaleE),
-                                                     activation,
-                                                     stream,
-                                                     &want);
-                        else
-                            want = recover_amax_device(d_dev,
-                                                       matmulProblems[i].batchCount,
-                                                       scalarScale(hScaleD, i, arg.scaleD),
-                                                       stream);
-                        double got = 0;
-                        CHECK_HIP_ERROR(
-                            synchronize(hAmaxD[i], dAmaxD[i], 0, 0, 0, 0, 1, false, stream));
-                        got = load_validation_scalar(hAmaxD[i].buf(), Talpha, 0);
-                        if(std::isnan(want))
-                            reportFailure("freivalds amaxD",
-                                          "amaxD cannot be checked: the verified D or E holds "
-                                          "values outside the range its type stores exactly, "
-                                          "or is scaled by 0\n");
-                        else if(!(got == want))
-                            reportFailure("freivalds amaxD",
-                                          "amaxD holds " + std::to_string(got)
-                                              + ", the verified D gives " + std::to_string(want)
-                                              + "\n");
-                    }
-                    if(arg.freivalds && arg.gradient && arg.bias_vector)
-                    {
-                        using namespace roc::hostnumerics;
-                        const auto biasType = hipblaslt::hostnumerics::scalarType(Tbias);
-                        auto       hb       = Tensor::allocateUninitialized(
-                            biasType, Shape{preparedProblems[i].biasElements});
-                        const auto storage = hb.rawEncodedBackingStorage();
-                        CHECK_HIP_ERROR(hipMemcpy(
-                            storage.data(), dBias[i].buf(), storage.size(), hipMemcpyDeviceToHost));
-                        const char source = arg.bias_source == hipblaslt_bias_source::a ? 'a' : 'b';
-                        ValidationResult grad   = verify_bias_gradient(
-                            source == 'a' ? freivaldsA[i].at(0) : freivaldsB[i].at(0),
-                            source,
-                            hipblaslt::hostnumerics::scalarType(Tc),
-                            hb.shareStorageWithLayout(
-                                Layout(Shape{size_t(source == 'a' ? matmulProblems[i].m
-                                                                  : matmulProblems[i].n)},
-                                       {1},
-                                       0)));
-                        if(!grad.passed)
-                            reportFailure("freivalds bias gradient", grad.message);
-                    }
-                    if(!scan.passed || !res.passed)
-                    {
-                        std::vector<DeviceBufferRange> buffers
-                            = {{"A",
-                                dA[i].buf(),
-                                matmulProblems[i].a.allocationElements * realDataTypeSize(TiA)},
-                               {"B",
-                                dB[i].buf(),
-                                matmulProblems[i].b.allocationElements * realDataTypeSize(TiB)},
-                               {"C",
-                                dC[i].buf(),
-                                matmulProblems[i].c.allocationElements * realDataTypeSize(TiC)},
-                               {"D",
-                                dOutput[i].buf(),
-                                matmulProblems[i].d.allocationElements * realDataTypeSize(To)},
-                               {"workspace", workspacePtr, workspaceBytes}};
-                        if(arg.bias_vector)
-                            buffers.push_back(
-                                {"bias",
-                                 dBias[i].buf(),
-                                 preparedProblems[i].biasElements * realDataTypeSize(Tbias)});
-                        if(arg.scaleAlpha_vector)
-                            buffers.push_back({"scaleAlpha_vector",
-                                               dScaleAlphaVec[i].buf(),
-                                               preparedProblems[i].scaleAlphaElements
-                                                   * realDataTypeSize(Talpha)});
-                        // MX scales are one byte each, and either can be placed.
-                        if(isBlockScaling(arg.scaleA))
-                            buffers.push_back({"scale_a",
-                                               dScaleA[i].buf(),
-                                               preparedProblems[i].a.scaleElements
-                                                   * matmulProblems[i].batchCount});
-                        if(isBlockScaling(arg.scaleB))
-                            buffers.push_back({"scale_b",
-                                               dScaleB[i].buf(),
-                                               preparedProblems[i].b.scaleElements
-                                                   * matmulProblems[i].batchCount});
-                        reportFailure("output validation",
-                                      scan.message + res.message
-                                          + describe_device_buffers(buffers));
-                    }
-                }
-
-                // A write that missed a placed operand by exactly 4 GiB lands in its poison.
-                const PlacedRegion* placed = placedWorkspace.get();
-                for(auto* v : {&dA, &dB, &dC, &dD, &dBias, &dScaleAlphaVec, &dScaleA, &dScaleB})
-                    if(!placed && !v->empty() && (*v)[0].placement())
-                        placed = (*v)[0].placement();
-                // A placement that silently fell back to a normal allocation would pass while
-                // testing nothing.
-                const bool straddles = placed
-                                       && (placed != placedWorkspace.get() || workspaceBytes <= 256
-                                           || placed->crosses(workspacePtr, workspaceBytes));
-                if(*arg.placement && !straddles)
-                {
-                    const std::string report
-                        = std::string("placement: ") + arg.placement
-                          + " was to cross a 4 GiB boundary but "
-                          + (placed ? "this solution's range does not" : "no buffer was placed");
-                    reportFailure("placement", report);
-                }
-                if(placed)
-                {
-                    ValidationResult poison = placed->verify_poison(arg.placement, stream);
-                    if(!poison.passed)
-                        reportFailure("placement", poison.message);
-                    CHECK_HIP_ERROR(placed->fill_poison(stream));
-                }
-            }
-        }
-
-        if(arg.freivalds)
-            hipblaslt_cout << "Freivalds: checked_launches="
-                           << heuristicResult.size() * validationIterations
-                           << ", checked_elements=" << freivaldsStatistics.checked_elements
-                           << ", readback_bytes=" << freivaldsStatistics.readback_bytes
-                           << ", recomputed_elements=" << freivaldsStatistics.recomputed_elements
-                           << ", full_output_fallback=" << freivaldsStatistics.used_host_fallback
-                           << std::endl;
-        if(arg.bounds_check)
-            hipblaslt_cout << "Bounds check: checked_launches="
-                           << heuristicResult.size() * validationIterations << std::endl;
-    }
     if(arg.timing)
     {
         // Get device information
@@ -7157,6 +6634,531 @@ void testing_matmul_with_bias(const Arguments&                                  
                 search.best_timing,
                 best.uniform);
         }
+    }
+    // A timing run validates after the timed search. Host checks just before the warm-up
+    // launches slow the first timed launches on gfx950.
+    if(!arg.timing || checkOutputs)
+    {
+        // Every selected verifier runs on each checked launch, outside benchmark timing.
+        DeviceVerificationStatistics freivaldsStatistics;
+        const int                    validationIterations = std::max(1, arg.validation_iters);
+        const bool resetOutputs = arg.freivalds || arg.bounds_check || validationIterations > 1
+                                  || verifiesOutputs || ucRows || ucCols;
+        const bool freivaldsCheckE = arg.freivalds && arg.use_e && !arg.gradient;
+        const bool checkActivation
+            = arg.freivalds && arg.activation_type != hipblaslt_activation_type::none;
+        auto outputE = [&](int i) {
+            const auto& problem = matmulProblems[i];
+            return DeviceMatrix{dE[i].buf(),
+                                Taux,
+                                problem.m,
+                                problem.n,
+                                problem.auxiliary->leadingDimension(),
+                                problem.auxiliary->batchStride()};
+        };
+        auto scalarScale = [&](const std::vector<HipHostBuffer>& buffers, int i, bool enabled) {
+            return enabled ? load_validation_scalar(buffers[i].buf(), Talpha, 0) : 1.0;
+        };
+        auto exceptionBudget = [&](int i) {
+            return roc::hostnumerics::FreivaldsLimits{}.maxRecomputeMultiplyAdds
+                   / std::max<size_t>(1, matmulProblems[i].k);
+        };
+        std::vector<std::vector<roc::hostnumerics::FreivaldsPlan>> freivaldsPlansE(
+            freivaldsCheckE ? problem_count : 0);
+        std::vector<roc::hostnumerics::FreivaldsCheckOptions> freivaldsOptions(problem_count);
+        std::vector<roc::hostnumerics::FreivaldsCheckOptions> freivaldsOptionsE(problem_count);
+        // Only prepare numerical plans here; no dense reference output is allocated.
+        // Certification and numerical failure reasons come from HostNumerics.
+        if(arg.freivalds)
+            for(int i = 0; i < problem_count; ++i)
+            {
+                using namespace roc::hostnumerics;
+                const auto& problem         = matmulProblems[i];
+                const auto& preparedProblem = preparedProblems[i];
+                auto        prepare         = [&](bool auxiliary) {
+                    auto& plans = auxiliary ? freivaldsPlansE[i] : freivaldsPlans[i];
+                    for(size_t batch = 0; batch < size_t(problem.batchCount); ++batch)
+                    {
+                        const auto&     a         = freivaldsA[i].at(batch);
+                        const auto&     b         = freivaldsB[i].at(batch);
+                        auto            operation = makeMatmulOptions(i, a.type(), b.type());
+                        EpilogueOptions epilogue(operation.accumulatorType);
+                        epilogue.inputScale = hipblaslt::hostnumerics::scalarValue(
+                            preparedProblem.alpha, dataTypes.coefficient);
+                        const auto beta = hipblaslt::hostnumerics::scalarValue(
+                            preparedProblem.beta, dataTypes.coefficient);
+                        epilogue.addendScale = multiply(beta,
+                                                        Tensor(scalarScale(hScaleC, i, arg.scaleC)),
+                                                        operation.accumulatorType,
+                                                        operation.accumulatorType,
+                                                        std::nullopt);
+                        if(beta.item<double>(hipblaslt::hostnumerics::castConversion) != 0)
+                            epilogue.addend = freivaldsC[i].at(batch);
+                        epilogue.outputScale
+                            = Tensor(auxiliary ? scalarScale(hScaleE, i, arg.scaleE)
+                                               : scalarScale(hScaleD, i, arg.scaleD));
+                        if(arg.bias_vector && !arg.gradient)
+                            epilogue.bias = biasVector(hBias[i], problem.m, batch).expandDims(1);
+                        auto result = prepareFreivalds(
+                            a,
+                            b,
+                            operation,
+                            epilogue,
+                            hipblaslt::hostnumerics::scalarType(auxiliary ? Taux : To),
+                            freivalds_seed(arg),
+                            {});
+                        if(const auto* failure = std::get_if<FreivaldsPreparationFailure>(&result))
+                            throw std::invalid_argument("Freivalds: " + failure->reason);
+                        plans.push_back(std::get<FreivaldsPlan>(std::move(result)));
+                        // Activation and amax reconstruction still require exact stored integers.
+                        if(!checkActivation && !arg.amaxD)
+                        {
+                            auto& options = auxiliary ? freivaldsOptionsE[i] : freivaldsOptions[i];
+                            const auto batchOptions = hipblaslt::client::freivaldsCheckOptions(
+                                hipblaslt_get_arch_major(),
+                                plans.back(),
+                                problem.k,
+                                hipblaslt::hostnumerics::scalarType(TiA),
+                                hipblaslt::hostnumerics::scalarType(TiB),
+                                operation.accumulatorType);
+                            options.maximumAbsoluteComputationError
+                                = std::max(options.maximumAbsoluteComputationError,
+                                           batchOptions.maximumAbsoluteComputationError);
+                        }
+                    }
+                };
+                prepare(false);
+                if(freivaldsCheckE)
+                    prepare(true);
+            }
+        for(size_t run = 0; run < heuristicResult.size() * validationIterations; run++)
+        {
+            const size_t sol  = run / validationIterations;
+            const int    iter = int(run % validationIterations);
+#ifdef GOOGLE_TEST
+            SCOPED_TRACE(solution_description(
+                             handle, heuristicResult[sol].algo, sol, heuristicResult.size(), false)
+                         + (validationIterations > 1 ? ", iteration " + std::to_string(iter) : ""));
+#endif
+            auto reportFailure = [&](const std::string& what, const std::string& text) {
+                const std::string report
+                    = what + ", "
+                      + solution_description(
+                          handle, heuristicResult[sol].algo, sol, heuristicResult.size(), true)
+                      + ", iteration " + std::to_string(iter) + " of "
+                      + std::to_string(validationIterations) + ":\n" + text;
+#ifdef GOOGLE_TEST
+                ADD_FAILURE() << report;
+#else
+                throw std::runtime_error(report);
+#endif
+            };
+            if(placedWorkspace)
+            {
+                workspacePtr
+                    = placedWorkspace->straddle(heuristicResult[sol].workspaceSize, workspace_size);
+                workspaceBytes = heuristicResult[sol].workspaceSize;
+            }
+            if(resetOutputs)
+                fillOutputsWithSentinel();
+            // Return the workspace to the zeros of a fresh allocation, so that a launch cannot
+            // pass on the partial sums an earlier launch left there (a Stream-K fixup that reads
+            // too early, for example). Zero rather than poison: kernels may rely on their flags
+            // starting at zero.
+            if(checkOutputs && workspacePtr && workspace_size)
+                CHECK_HIP_ERROR(hipMemsetAsync(workspacePtr, 0, workspace_size, stream));
+            if(checkOutputs && firstProblem.cEqualsD)
+            {
+                if(batchMode
+                   == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) // Iterate for batch_count for General Batched GEMM
+                {
+                    for(int i = 0; i < arg.batch_count; i++)
+                    {
+                        CHECK_HIP_ERROR(synchronize(dC[i], hC[i], block_count));
+                    }
+                }
+                else
+                {
+                    for(int i = 0; i < problem_count; i++)
+                    {
+                        const auto& problem = matmulProblems[i];
+                        if(compactHostInputs && arg.bounds_check)
+                            CHECK_HIP_ERROR(poison_padding_device({dC[i].buf(),
+                                                                   TiC,
+                                                                   problem.m,
+                                                                   problem.n,
+                                                                   problem.c.leadingDimension(),
+                                                                   problem.c.batchStride()},
+                                                                  problem.batchCount,
+                                                                  problem.c.allocationElements,
+                                                                  stream));
+                        CHECK_HIP_ERROR(copyHostInputToDevice(dC[i], hC[i], problem.c));
+                    }
+                }
+            }
+            if(!do_grouped_gemm)
+            {
+                if(useExtPath && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
+                {
+                    initializeCandidate(0, sol, workspacePtr);
+                    runCandidate(0);
+                }
+                else if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
+                {
+                    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+                    // Added this logic to mimic the rocblas test quick_gemm_batched_bad_arg_f32_r_bad_arg_F
+                    // This rocblas test passes alpha, A and B as 0 but beta as non-zero with valid C and D
+                    // To mimic this behavior if --sizek is passed as 0 in hipblaslt-bench for
+                    // --batch_mode 1, the prepared A and B element counts are zero since A is MxK
+                    // and B is KxN. In this case, we pass the pointer arrays A and B as nullptr.
+                    // General batched GEMM as nullptr and introduced an explicit check for AddressA and AddressB != 0
+                    // in KernelWriterAssembly.py since the dereference of AddressA and AddressB for
+                    // General Batched GEMM happens before the alphaNonZero check.
+                    void* ptrA = firstPreparedProblem.a.elements ? dda[0] : nullptr;
+                    void* ptrB = firstPreparedProblem.b.elements ? ddb[0] : nullptr;
+                    EXPECT_HIPBLAS_STATUS(
+                        hipblasLtMatmul(handle,
+                                        firstRuntimeProblem.matmulDescriptors.front(),
+                                        firstRuntimeProblem.alphaPointer,
+                                        ptrA,
+                                        firstRuntimeProblem.matrixA,
+                                        ptrB,
+                                        firstRuntimeProblem.matrixB,
+                                        &(firstPreparedProblem.beta),
+                                        ddc[0],
+                                        firstRuntimeProblem.matrixC,
+                                        ddd[0],
+                                        firstRuntimeProblem.matrixD,
+                                        &heuristicResult[sol].algo,
+                                        workspacePtr,
+                                        workspace_size,
+                                        stream),
+                        HIPBLAS_STATUS_SUCCESS);
+                }
+                else if(int64_t(sol) != arg.skip_launch_solution)
+                {
+                    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+                    EXPECT_HIPBLAS_STATUS(
+                        hipblasLtMatmul(handle,
+                                        firstRuntimeProblem.matmulDescriptors.front(),
+                                        alpha_ptr,
+                                        dA[0].buf(),
+                                        firstRuntimeProblem.matrixA,
+                                        dB[0].buf(),
+                                        firstRuntimeProblem.matrixB,
+                                        beta_ptr,
+                                        dC[0].buf(),
+                                        firstRuntimeProblem.matrixC,
+                                        dOutput[0].buf(),
+                                        firstRuntimeProblem.matrixD,
+                                        &heuristicResult[sol].algo,
+                                        workspacePtr,
+                                        workspace_size,
+                                        stream),
+                        HIPBLAS_STATUS_SUCCESS);
+                }
+            }
+            else
+            {
+                //grouped gemm
+                if(groupedC)
+                {
+                    EXPECT_HIPBLAS_STATUS(groupedC->run(0,
+                                                        heuristicResult[sol].algo,
+                                                        firstRuntimeProblem.alphaPointer,
+                                                        &firstPreparedProblem.beta,
+                                                        *dWorkspace,
+                                                        workspace_size,
+                                                        stream),
+                                          HIPBLAS_STATUS_SUCCESS);
+                }
+                else if(arg.use_user_args)
+                {
+                    groupedGemmVec[0].setMaxWorkspaceBytes(workspace_size);
+                    CHECK_HIPBLASLT_ERROR(
+                        groupedGemmVec[0].initialize(heuristicResult[sol].algo,
+                                                     tuningVec[heuristicTuningIndex[0]],
+                                                     workspacePtr));
+                    groupedGemmVec[0].getDefaultValueForDeviceUserArguments(userArgs);
+                    // Copy them to device memory
+                    CHECK_HIP_ERROR(hipMemcpy(d_userArgs,
+                                              userArgs,
+                                              problem_count * sizeof(hipblaslt_ext::UserArguments),
+                                              hipMemcpyHostToDevice));
+
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[0].run(d_userArgs, stream));
+                }
+                else
+                {
+                    groupedGemmVec[0].setMaxWorkspaceBytes(workspace_size);
+                    CHECK_HIPBLASLT_ERROR(
+                        groupedGemmVec[0].initialize(heuristicResult[sol].algo,
+                                                     tuningVec[heuristicTuningIndex[0]],
+                                                     workspacePtr,
+                                                     false,
+                                                     stream));
+
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[0].run(stream));
+                }
+            }
+
+            if(iter == arg.validation_inject)
+            {
+                const auto& problem = matmulProblems[0];
+                CHECK_HIP_ERROR(corrupt_element_device({dOutput[0].buf(),
+                                                        To,
+                                                        problem.m,
+                                                        problem.n,
+                                                        problem.d.leadingDimension(),
+                                                        problem.d.batchStride()},
+                                                       problem.batchCount - 1,
+                                                       problem.m / 2,
+                                                       problem.n / 2,
+                                                       stream));
+            }
+
+            double hipblaslt_error   = 0.0;
+            double hipblaslt_atol    = 1;
+            double hipblaslt_rtol    = 1;
+            double hipblaslt_max_ulp = 0.0;
+            double hipblaslt_avg_ulp = 0.0;
+
+            if(arg.unit_check || arg.norm_check || arg.allclose_check)
+            {
+                if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY) //For General Batch GEMM
+                {
+                    copyOutputsToHost(arg.batch_count);
+                }
+                else
+                {
+                    copyOutputsToHost(problem_count);
+                }
+                const auto validation = validateSolutionOutputs(sol);
+                if(!validation.passed)
+                    reportFailure("reference validation",
+                                  "GPU results differ from the CPU reference");
+                hipblaslt_error   = validation.relativeFrobeniusError;
+                hipblaslt_max_ulp = validation.maximumUlp;
+                hipblaslt_avg_ulp = validation.averageUlp;
+                if(validationOptions.searchAllClose)
+                {
+                    hipblaslt_atol = validation.absoluteTolerance;
+                    hipblaslt_rtol = validation.relativeTolerance;
+                }
+            }
+            if(iter == 0)
+            {
+                UniformCheckResult uniform;
+                checkUniform(sol, uniform);
+            }
+            if(arg.freivalds || arg.bounds_check)
+            {
+                CHECK_HIP_ERROR(hipStreamSynchronize(stream));
+
+                for(int i = 0; i < problem_count; i++)
+                {
+                    DeviceMatrix     d_dev{dOutput[i].buf(),
+                                       To,
+                                       matmulProblems[i].m,
+                                       matmulProblems[i].n,
+                                       matmulProblems[i].d.leadingDimension(),
+                                       matmulProblems[i].d.batchStride()};
+                    ValidationResult scan;
+                    if(arg.bounds_check)
+                        scan = scan_padding_device(d_dev,
+                                                   matmulProblems[i].batchCount,
+                                                   matmulProblems[i].d.allocationElements,
+                                                   arg.c_equal_d,
+                                                   stream);
+
+                    // With an activation D is not linear in the inputs; it is checked through E.
+                    ValidationResult res = arg.freivalds && !checkActivation
+                                               ? verify_freivalds_device(d_dev,
+                                                                         freivaldsPlans[i],
+                                                                         stream,
+                                                                         exceptionBudget(i),
+                                                                         freivaldsOptions[i])
+                                               : ValidationResult{};
+                    freivaldsStatistics.checked_elements += res.statistics.checked_elements;
+                    freivaldsStatistics.recomputed_elements += res.statistics.recomputed_elements;
+                    freivaldsStatistics.readback_bytes += res.statistics.readback_bytes;
+                    freivaldsStatistics.used_host_fallback |= res.statistics.used_host_fallback;
+                    if(arg.use_e && !arg.gradient)
+                    {
+                        const auto       e_dev = outputE(i);
+                        ValidationResult scanE;
+                        if(arg.bounds_check)
+                            scanE = scan_padding_device(
+                                e_dev,
+                                matmulProblems[i].batchCount,
+                                (matmulProblems[i].auxiliary
+                                     ? matmulProblems[i].auxiliary->allocationElements
+                                     : 0),
+                                false,
+                                stream);
+                        ValidationResult resE;
+                        if(arg.freivalds)
+                            resE = verify_freivalds_device(e_dev,
+                                                           freivaldsPlansE[i],
+                                                           stream,
+                                                           exceptionBudget(i),
+                                                           freivaldsOptionsE[i]);
+                        freivaldsStatistics.checked_elements += resE.statistics.checked_elements;
+                        freivaldsStatistics.recomputed_elements
+                            += resE.statistics.recomputed_elements;
+                        freivaldsStatistics.readback_bytes += resE.statistics.readback_bytes;
+                        freivaldsStatistics.used_host_fallback
+                            |= resE.statistics.used_host_fallback;
+                        if(!scanE.passed || !resE.passed)
+                            reportFailure("E validation", scanE.message + resE.message);
+                        else if(checkActivation)
+                        {
+                            res = verify_activation_device(d_dev,
+                                                           e_dev,
+                                                           matmulProblems[i].batchCount,
+                                                           scalarScale(hScaleD, i, arg.scaleD),
+                                                           scalarScale(hScaleE, i, arg.scaleE),
+                                                           activation,
+                                                           stream,
+                                                           nullptr);
+                        }
+                    }
+                    if(arg.freivalds && arg.amaxD && scan.passed && res.passed)
+                    {
+                        double want = 0;
+                        if(checkActivation)
+                            verify_activation_device(d_dev,
+                                                     outputE(i),
+                                                     matmulProblems[i].batchCount,
+                                                     scalarScale(hScaleD, i, arg.scaleD),
+                                                     scalarScale(hScaleE, i, arg.scaleE),
+                                                     activation,
+                                                     stream,
+                                                     &want);
+                        else
+                            want = recover_amax_device(d_dev,
+                                                       matmulProblems[i].batchCount,
+                                                       scalarScale(hScaleD, i, arg.scaleD),
+                                                       stream);
+                        double got = 0;
+                        CHECK_HIP_ERROR(
+                            synchronize(hAmaxD[i], dAmaxD[i], 0, 0, 0, 0, 1, false, stream));
+                        got = load_validation_scalar(hAmaxD[i].buf(), Talpha, 0);
+                        if(std::isnan(want))
+                            reportFailure("freivalds amaxD",
+                                          "amaxD cannot be checked: the verified D or E holds "
+                                          "values outside the range its type stores exactly, "
+                                          "or is scaled by 0\n");
+                        else if(!(got == want))
+                            reportFailure("freivalds amaxD",
+                                          "amaxD holds " + std::to_string(got)
+                                              + ", the verified D gives " + std::to_string(want)
+                                              + "\n");
+                    }
+                    if(arg.freivalds && arg.gradient && arg.bias_vector)
+                    {
+                        using namespace roc::hostnumerics;
+                        const auto biasType = hipblaslt::hostnumerics::scalarType(Tbias);
+                        auto       hb       = Tensor::allocateUninitialized(
+                            biasType, Shape{preparedProblems[i].biasElements});
+                        const auto storage = hb.rawEncodedBackingStorage();
+                        CHECK_HIP_ERROR(hipMemcpy(
+                            storage.data(), dBias[i].buf(), storage.size(), hipMemcpyDeviceToHost));
+                        const char source = arg.bias_source == hipblaslt_bias_source::a ? 'a' : 'b';
+                        ValidationResult grad   = verify_bias_gradient(
+                            source == 'a' ? freivaldsA[i].at(0) : freivaldsB[i].at(0),
+                            source,
+                            hipblaslt::hostnumerics::scalarType(Tc),
+                            hb.shareStorageWithLayout(
+                                Layout(Shape{size_t(source == 'a' ? matmulProblems[i].m
+                                                                  : matmulProblems[i].n)},
+                                       {1},
+                                       0)));
+                        if(!grad.passed)
+                            reportFailure("freivalds bias gradient", grad.message);
+                    }
+                    if(!scan.passed || !res.passed)
+                    {
+                        std::vector<DeviceBufferRange> buffers
+                            = {{"A",
+                                dA[i].buf(),
+                                matmulProblems[i].a.allocationElements * realDataTypeSize(TiA)},
+                               {"B",
+                                dB[i].buf(),
+                                matmulProblems[i].b.allocationElements * realDataTypeSize(TiB)},
+                               {"C",
+                                dC[i].buf(),
+                                matmulProblems[i].c.allocationElements * realDataTypeSize(TiC)},
+                               {"D",
+                                dOutput[i].buf(),
+                                matmulProblems[i].d.allocationElements * realDataTypeSize(To)},
+                               {"workspace", workspacePtr, workspaceBytes}};
+                        if(arg.bias_vector)
+                            buffers.push_back(
+                                {"bias",
+                                 dBias[i].buf(),
+                                 preparedProblems[i].biasElements * realDataTypeSize(Tbias)});
+                        if(arg.scaleAlpha_vector)
+                            buffers.push_back({"scaleAlpha_vector",
+                                               dScaleAlphaVec[i].buf(),
+                                               preparedProblems[i].scaleAlphaElements
+                                                   * realDataTypeSize(Talpha)});
+                        // MX scales are one byte each, and either can be placed.
+                        if(isBlockScaling(arg.scaleA))
+                            buffers.push_back({"scale_a",
+                                               dScaleA[i].buf(),
+                                               preparedProblems[i].a.scaleElements
+                                                   * matmulProblems[i].batchCount});
+                        if(isBlockScaling(arg.scaleB))
+                            buffers.push_back({"scale_b",
+                                               dScaleB[i].buf(),
+                                               preparedProblems[i].b.scaleElements
+                                                   * matmulProblems[i].batchCount});
+                        reportFailure("output validation",
+                                      scan.message + res.message
+                                          + describe_device_buffers(buffers));
+                    }
+                }
+
+                // A write that missed a placed operand by exactly 4 GiB lands in its poison.
+                const PlacedRegion* placed = placedWorkspace.get();
+                for(auto* v : {&dA, &dB, &dC, &dD, &dBias, &dScaleAlphaVec, &dScaleA, &dScaleB})
+                    if(!placed && !v->empty() && (*v)[0].placement())
+                        placed = (*v)[0].placement();
+                // A placement that silently fell back to a normal allocation would pass while
+                // testing nothing.
+                const bool straddles = placed
+                                       && (placed != placedWorkspace.get() || workspaceBytes <= 256
+                                           || placed->crosses(workspacePtr, workspaceBytes));
+                if(*arg.placement && !straddles)
+                {
+                    const std::string report
+                        = std::string("placement: ") + arg.placement
+                          + " was to cross a 4 GiB boundary but "
+                          + (placed ? "this solution's range does not" : "no buffer was placed");
+                    reportFailure("placement", report);
+                }
+                if(placed)
+                {
+                    ValidationResult poison = placed->verify_poison(arg.placement, stream);
+                    if(!poison.passed)
+                        reportFailure("placement", poison.message);
+                    CHECK_HIP_ERROR(placed->fill_poison(stream));
+                }
+            }
+        }
+
+        if(arg.freivalds)
+            hipblaslt_cout << "Freivalds: checked_launches="
+                           << heuristicResult.size() * validationIterations
+                           << ", checked_elements=" << freivaldsStatistics.checked_elements
+                           << ", readback_bytes=" << freivaldsStatistics.readback_bytes
+                           << ", recomputed_elements=" << freivaldsStatistics.recomputed_elements
+                           << ", full_output_fallback=" << freivaldsStatistics.used_host_fallback
+                           << std::endl;
+        if(arg.bounds_check)
+            hipblaslt_cout << "Bounds check: checked_launches="
+                           << heuristicResult.size() * validationIterations << std::endl;
     }
 
     if(arg.skip_launch_solution >= 0 && !skippedSolutionChecked)
