@@ -212,6 +212,55 @@ void data_set_t::set_precision(rocfft_precision p)
     precision = static_cast<std::underlying_type_t<rocfft_precision>>(p);
 }
 
+void data_set_t::set_array_type(rocfft_array_type new_array_type)
+{
+    if(offsets[1] != 0 && !array_type_is_planar(new_array_type))
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                    + " requires a zero second offset for non-planar array types.");
+    array_type = new_array_type;
+}
+
+void data_set_t::set_offsets(std::array<size_t, 2> new_offsets)
+{
+    if(new_offsets[1] != 0 && !array_type_is_planar(array_type))
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                    + " requires a zero second offset for non-planar array types.");
+    offsets = new_offsets;
+}
+
+void data_set_t::set_offset(size_t new_offset)
+{
+    if(array_type_is_planar(array_type))
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                    + " cannot be used on planar array types (use set_offsets).");
+    offsets = {new_offset, 0};
+}
+
+size_t data_set_t::num_planes() const
+{
+    if(!has_array_type())
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    return array_type_is_planar(array_type) ? 2 : 1;
+}
+
+size_t data_set_t::get_offset(data_part part) const
+{
+    if(!has_array_type())
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    if(array_type_is_planar(array_type) == (part == data_part::ALL))
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                    + " requires data_part::ALL for non-planar data sets, and"
+                                      " data_part::REAL or data_part::IMAGINARY for planar ones.");
+    return offsets[part == data_part::IMAGINARY ? 1 : 0];
+}
+
+std::array<size_t, 2> data_set_t::get_offsets() const
+{
+    if(!has_array_type())
+        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    return offsets;
+}
+
 std::vector<size_t> data_set_t::lengths_and_batches() const
 {
     std::vector<size_t> ret(get_full_rank());
@@ -330,13 +379,17 @@ size_t data_set_t::logical_count() const
     return product(len_and_batches.begin(), len_and_batches.end());
 }
 
+size_t data_set_t::inbuffer_span() const
+{
+    return compute_ptrdiff(lengths_and_batches(), strides_and_distances());
+}
+
 size_t data_set_t::buffer_element_count(data_part part) const
 {
-    if(array_type_is_planar(array_type) == (part == data_part::ALL))
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                    + " requires data_part::ALL for non-planar data sets, and"
-                                      " data_part::REAL or data_part::IMAGINARY for planar ones.");
-    return compute_ptrdiff(lengths_and_batches(), strides_and_distances());
+    const auto offset = get_offset(part);
+    const auto span   = inbuffer_span();
+    // an empty data set needs no buffer, wherever it would start
+    return span == 0 ? 0 : offset + span;
 }
 
 size_t data_set_t::element_byte_size() const
@@ -375,6 +428,24 @@ size_t data_set_t::buffer_size_bytes(data_part part) const
     return buffer_element_count(part) * element_byte_size();
 }
 
+bool data_set_t::has_representable_buffer_size() const
+{
+    if(is_empty())
+        return true;
+    // largest in-buffer index that an element may have in a buffer of representable byte size
+    const size_t max_inbuffer_idx  = std::numeric_limits<size_t>::max() / element_byte_size() - 1;
+    size_t       last_inbuffer_idx = 0;
+    for(size_t dim = 0; dim < get_full_rank(); dim++)
+    {
+        const size_t steps  = (*this)[dim].logical_span() - 1;
+        const size_t stride = (*this)[dim].inbuffer_stride;
+        if(steps != 0 && stride > (max_inbuffer_idx - last_inbuffer_idx) / steps)
+            return false;
+        last_inbuffer_idx += steps * stride;
+    }
+    return true;
+}
+
 data_set_t data_set_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
     if(array_type == rocfft_array_type_unset || new_array_type == rocfft_array_type_unset)
@@ -386,14 +457,15 @@ data_set_t data_set_t::reinterpret_as(rocfft_array_type new_array_type) const
     if(!same_format_up_to_hermitian(array_type, new_array_type))
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " cannot switch between interleaved and planar formats.");
-    auto ret       = *this;
-    ret.array_type = new_array_type;
+    // allowed relabels keep the number of planes, hence the offsets
+    auto ret = *this;
+    ret.set_array_type(new_array_type);
     return ret;
 }
 
 data_set_t data_set_t::get_packed_data_set(bool real_inplace_padding) const
 {
-    // keeps precision and array type; full_range_reset drops the embedding
+    // keeps precision and array type; full_range_reset drops the embedding and zeroes offsets
     auto ret = *this;
     ret.full_range_reset(lengths(), {}, batches(), {}, real_inplace_padding);
     for(size_t dim = 0; dim < get_full_rank(); dim++)
@@ -406,13 +478,14 @@ data_set_t data_set_t::get_packed_data_set(bool real_inplace_padding) const
 
 bool data_set_t::is_contiguous() const
 {
-    return compute_ptrdiff(lengths_and_batches(), strides_and_distances()) == logical_count();
+    return inbuffer_span() == logical_count();
 }
 
 bool data_set_t::operator==(const data_set_t& other) const
 {
     return len_axes == other.len_axes && batch_axes == other.batch_axes
-           && array_type == other.array_type && precision == other.precision;
+           && array_type == other.array_type && precision == other.precision
+           && offsets == other.offsets;
 }
 
 bool data_set_t::has_same_logical_range_as(const data_set_t& other) const
@@ -468,6 +541,7 @@ data_set_t data_set_t::make_contiguous_intersection_of(const data_set_t& first,
         else
             ret[dim].inbuffer_stride = ret[dim - 1].inbuffer_stride * ret[dim - 1].logical_span();
     }
+    ret.offsets    = {0, 0};
     ret.embedding  = first.embedding;
     ret.array_type = first.array_type;
     ret.precision  = first.precision;
@@ -555,7 +629,7 @@ size_t data_set_t::slowest_varying_axis() const
     return ret;
 }
 
-size_t data_set_t::offset_in(const data_set_t& other) const
+size_t data_set_t::offset_in(const data_set_t& other, data_part part) const
 {
     if(!is_dimensionally_consistent_with(other))
         throw std::invalid_argument(
@@ -571,7 +645,7 @@ size_t data_set_t::offset_in(const data_set_t& other) const
                 ROCFFT_CURRENT_FUNCTION
                 + " requires this object's lower coordinate to be included in other.");
 
-    size_t offset = 0;
+    size_t offset = other.get_offset(part);
     for(size_t dim = 0; dim < get_full_rank(); dim++)
         offset += other[dim].inbuffer_stride * ((*this)[dim].lower - other[dim].lower);
 
@@ -632,6 +706,10 @@ std::string data_set_t::str() const
     ret += has_precision() ? PrintPrecision(get_precision()) : "unset";
     ret += " array type ";
     ret += PrintArrayType(array_type);
+    ret += " offsets";
+    const size_t nplanes = array_type_is_planar(array_type) ? 2 : 1;
+    for(size_t plane = 0; plane < nplanes; plane++)
+        ret += " " + std::to_string(offsets[plane]);
 
     if(is_embedded())
     {
@@ -644,6 +722,9 @@ void data_set_t::clear()
 {
     len_axes.clear();
     batch_axes.clear();
+    array_type = rocfft_array_type_unset;
+    precision  = precision_unset;
+    offsets    = {0, 0};
     embedding.reset();
 }
 
@@ -651,7 +732,8 @@ void data_set_t::full_range_reset(const std::vector<size_t>& lengths,
                                   const std::vector<size_t>& strides,
                                   const std::vector<size_t>& batches,
                                   const std::vector<size_t>& distances,
-                                  bool                       real_case_with_padding)
+                                  bool                       real_case_with_padding,
+                                  std::array<size_t, 2>      new_offsets)
 {
     if(lengths.empty() || batches.empty())
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
@@ -664,7 +746,10 @@ void data_set_t::full_range_reset(const std::vector<size_t>& lengths,
         throw std::invalid_argument(
             ROCFFT_CURRENT_FUNCTION
             + " requires distances to be of the same size as batches if not empty.");
-    clear();
+    set_offsets(new_offsets);
+    len_axes.clear();
+    batch_axes.clear();
+    embedding.reset();
     len_axes.resize(lengths.size());
     batch_axes.resize(batches.size());
     for(size_t dim = 0; dim < get_full_rank(); dim++)
@@ -729,6 +814,7 @@ std::optional<data_set_t>
 
     if(array_type_is_complex_but_not_hermitian(array_type))
     {
+        // simple copy (identical offsets in all planes)
         return std::make_optional<data_set_t>(*this);
     }
 
@@ -761,8 +847,13 @@ std::optional<data_set_t>
     }
     // copy data set and modify what needs be
     auto ret = std::make_optional<data_set_t>(*this);
-    ret->array_type
+    // real offsets are twice the Hermitian ones; an odd real offset cannot be halved
+    if(!from_hermitian && offsets[0] % 2 != 0)
+        return std::nullopt;
+    const auto ret_array_type
         = from_hermitian ? rocfft_array_type_real : rocfft_array_type_hermitian_interleaved;
+    ret->set_array_type(ret_array_type);
+    ret->set_offset(from_hermitian ? 2 * offsets[0] : offsets[0] / 2);
     (*ret)[0].upper = from_hermitian ? 2 * (innermost_length - 1) + other_innermost_length_is_odd
                                      : innermost_length / 2 + 1;
     for(size_t dim = 1; dim < ret->get_full_rank(); dim++)
@@ -790,6 +881,7 @@ data_set_t data_set_t::get_data_set_for_len_axes(const std::set<size_t>& len_ind
     data_set_t ret;
     ret.array_type = complex_counterpart(array_type);
     ret.precision  = precision;
+    ret.offsets    = offsets;
     // map of current object's to returned object's axis indices
     std::vector<size_t> current_to_ret(get_full_rank());
     // Turn non-desired length axes into additional batch axes
@@ -849,6 +941,7 @@ data_set_t data_set_t::get_embedding_data_set() const
     data_set_t ret;
     ret.array_type = is_embedded() ? complex_counterpart(array_type) : array_type;
     ret.precision  = precision;
+    ret.offsets    = offsets;
     for(const auto& axis_idx : *embedding)
         ret.len_axes.push_back((*this)[axis_idx]);
     // all other batch axes that aren't part of the embedding remain batch axes

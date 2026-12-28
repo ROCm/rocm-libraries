@@ -21,6 +21,14 @@ using TensorMap
 // look up, so any such tensor makes the graph unservable.
 bool hasPassByValueTensor(const TensorMap& tensorMap);
 
+// Checks that `bias` is a per-channel tensor for `convOutput`: of rank at most the convolution
+// output's (a lower-rank bias is right-aligned against the output, its missing leading dimensions
+// being units), dims [1, C, 1, ...] once so aligned, with C equal to the convolution output
+// channels and, when C > 1, a unit channel stride. Throws BAD_PARAM otherwise.
+void checkBiasIsPerChannel(
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& bias,
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& convOutput);
+
 // Layout checks for conv -> [bias add] -> activation graphs. Throws BAD_PARAM when:
 //  - the bias is not a per-channel tensor: of rank at most the convolution output's (a lower-rank
 //    bias is right-aligned against the output, its missing leading dimensions being units), dims
@@ -58,7 +66,8 @@ void checkConvFwdBiasActivLayouts(
 //     canonical ones;
 //   - for a non-packed tensor: belong to an ungrouped convolution that is not 3D channels-last;
 //   - packed or not, have strides that provably keep every element at its own address (a
-//     conservative check: it also declines some strides whose elements are all distinct).
+//     conservative check: it also declines some strides whose elements are all distinct);
+//   - have at most 2^31 - 1 elements in x and y (plain and fused forward).
 //
 // Backward data (dy, w, dx) and backward weights (x, dy, dw): the three tensors must
 //   - share one data type, one of FLOAT, HALF, BFLOAT16;
@@ -68,7 +77,8 @@ void checkConvFwdBiasActivLayouts(
 //     it correctly;
 //   - packed or not, have strides that provably keep every element at its own address, as for
 //     forward.
-// Backward data additionally has a size limit: dy and dx must each have at most 2^31 - 1 elements.
+// Backward data also has a size limit: dy and dx must each have at most 2^31 - 1 elements.
+
 //
 // Throws hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM, reason) when the
 // tensors must be declined; `reason` names the operation, the offending tensor and the rule. Also
@@ -86,6 +96,11 @@ void checkConvFwdBiasActivLayouts(
 void validateConvFwdIoTensors(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& x,
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& w,
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
+
+// Forward convolution size limit: x and y must each have at most 2^31 - 1 elements (ALMIOPEN-3242).
+// Reads only dims(), with an overflow-safe product, so it is safe on any dims.
+void validateConvFwdSize(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& x,
+                         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
 
 // Backward data: data type, layout and packing rules above for dy, w and dx.
 void validateConvBwdDataIoTensors(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dy,

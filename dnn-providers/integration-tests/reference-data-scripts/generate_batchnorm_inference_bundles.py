@@ -333,14 +333,6 @@ def sweep_case(item):
         notes.append("regression: " + c["regression"])
     if c.get("src"):
         notes.append(c["src"])
-    grid_y = P.gpu_ref_grid_y(c)
-    if grid_y > P.GPU_REF_GRID_Y_MAX:
-        meta["no_gpu_reference"] = True
-        notes.append(
-            f"no_gpu_reference: the GPU reference needs {grid_y:,} blocks on grid Y, above "
-            f"{P.GPU_REF_GRID_Y_MAX:,}; remove once it has a grid-stride loop on the "
-            "spatial axis (plan section 6)"
-        )
     if notes:
         meta["notes"] = "; ".join(notes)
     total = P.tensor_bytes(c)

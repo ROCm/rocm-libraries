@@ -60,6 +60,8 @@ namespace rocisa
         E8,
         E5M3,
         Int4,
+        ComplexHalf,
+        ComplexBFloat16,
         Count,
         None = Count
     };
@@ -114,6 +116,9 @@ namespace rocisa
             return 0.5;
         case DataType::Int4:
             return 0.5;
+        case DataType::ComplexHalf:
+        case DataType::ComplexBFloat16:
+            return 4;
         default:
             return -1; // Invalid type
         }
@@ -173,6 +178,10 @@ namespace rocisa
             return "E5M3";
         case DataType::Int4:
             return "Int4";
+        case DataType::ComplexHalf:
+            return "ComplexHalf";
+        case DataType::ComplexBFloat16:
+            return "ComplexBFloat16";
         default:
             return "Invalid";
         }

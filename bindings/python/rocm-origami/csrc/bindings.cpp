@@ -36,6 +36,7 @@ NB_MODULE(_pyorigami, m) {
       .value("gfx1152", hardware_t::architecture_t::gfx1152)
       .value("gfx1153", hardware_t::architecture_t::gfx1153)
       .value("gfx1250", hardware_t::architecture_t::gfx1250)
+      .value("gfx1251", hardware_t::architecture_t::gfx1251)
       .export_values();
 
   nanobind::enum_<origami::data_type_t>(m, "data_type_t")

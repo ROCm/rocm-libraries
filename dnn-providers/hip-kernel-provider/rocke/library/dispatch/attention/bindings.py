@@ -337,12 +337,66 @@ def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> floa
 
     Resolving at bind time host-syncs a device-tensor scale once, not on every
     launch, which keeps graph capture intact. The missing-scale rule itself lives
-    in ``require_fp8_kv_scale`` beside ``require_ocp_fp8_kv``, so this binding
+    in ``require_fp8_kv_scale`` beside ``require_fp8_kv_dtype``, so this binding
     and the runner refuse with one wording.
     """
     from kernels.common.attention_dense_spec import require_fp8_kv_scale
 
     return require_fp8_kv_scale(name, kwargs.get(name), label)
+
+
+def _dense_views_of_packed_sequence(request, tensors: Mapping[str, Any]) -> dict:
+    """The tensors of a ``layout='ragged'`` request for one sequence, as the
+    ``[1, S, H, D]`` views the dense kernels read.
+
+    A packed request addresses its tokens through ``cu_seqlens``: ``q`` / ``out``
+    are ``[seqlen_q, Hq, D]``, ``k`` / ``v`` ``[seqlen_k, Hkv, D]``, and
+    ``cu_seqlens_q`` / ``cu_seqlens_k`` the int32 ``[0, seqlen]`` pair of the
+    one sequence. The views share the caller's storage (no copy, so ``out`` is
+    written in place). The ``cu_seqlens`` only described the packing and are
+    dropped: the dense runner takes none for one sequence. Their values are read
+    here, at bind time, so a launch in a captured graph stays free of host syncs.
+    """
+    from rocke.runtime.device_array import host_values, strided_view
+
+    names = ("q", "k", "v", "out", "cu_seqlens_q", "cu_seqlens_k")
+    missing = [name for name in names if tensors.get(name) is None]
+    if missing:
+        raise ValueError(
+            "layout='ragged' on a dense kernel needs tensors " + ", ".join(missing)
+        )
+    batch = int(request.batch)
+    if batch != 1:
+        raise ValueError(
+            f"layout='ragged' runs on a dense kernel as one sequence, not batch={batch}"
+        )
+    lengths = {"q": int(request.seqlen_q), "out": int(request.seqlen_q)}
+    lengths.update(k=int(request.seqlen_k), v=int(request.seqlen_k))
+    for name, rows in lengths.items():
+        shape = _shape(tensors[name], name)
+        if len(shape) != 3 or shape[0] != rows:
+            raise ValueError(
+                f"{name} must be the packed [{rows}, heads, head_size] sequence, "
+                f"got {shape}"
+            )
+    for name, rows in (("cu_seqlens_q", lengths["q"]), ("cu_seqlens_k", lengths["k"])):
+        cu = tensors[name]
+        if _dtype_kind(cu, name) != "int32":
+            raise ValueError(f"{name} dtype must be int32")
+        if _shape(cu, name) != (2,):
+            raise ValueError(f"{name} must have shape [2] for one sequence")
+        if [int(v) for v in host_values(cu).tolist()] != [0, rows]:
+            raise ValueError(f"{name} must be [0, {rows}] for one sequence")
+    views = {
+        key: value
+        for key, value in tensors.items()
+        if key not in ("cu_seqlens_q", "cu_seqlens_k", "cu_seqlens_kv")
+    }
+    for name in ("q", "k", "v", "out"):
+        t = tensors[name]
+        shape, strides = tuple(t.shape), tuple(t.stride())
+        views[name] = strided_view(t, (1, *shape), (shape[0] * strides[0], *strides))
+    return views
 
 
 def bind_dense_attention_torch(
@@ -359,6 +413,11 @@ def bind_dense_attention_torch(
     block-table/kv_lens value checks (graph capture, hot paths), as for the
     unified binding; the structural checks stay. Only for callers that guarantee
     ``kv_lens[i] == seqlen_kv`` and in-range block ids: the kernel trusts both.
+
+    A ``layout='ragged'`` request (one packed sequence, see
+    :func:`_dense_views_of_packed_sequence`) takes packed ``q`` / ``k`` / ``v`` /
+    ``out`` and the ``cu_seqlens_q`` / ``cu_seqlens_k`` pair, and is bound to
+    their ``[1, S, H, D]`` views.
     """
     fp8_scales = (
         _DENSE_FP8_SCALE_OPTIONS
@@ -366,14 +425,48 @@ def bind_dense_attention_torch(
         else frozenset()
     )
     _refuse_unknown_keywords("bind_torch()", kwargs, _DENSE_BIND_OPTIONS | fp8_scales)
+    if str(getattr(request, "layout", "")).strip().lower() == "ragged":
+        tensors = _dense_views_of_packed_sequence(request, tensors)
     run = _dense_runner(str(getattr(request, "arch", "")))
     if tuning_spec.kernel_spec.paged:
         tuning_spec = tuning_spec.with_num_kv_blocks(int(tensors["k"].shape[0]))
     spec = tuning_spec.kernel_spec
     if getattr(spec, "kv_storage_dtype", None) == "fp8e4m3":
-        from kernels.common.attention_dense_spec import require_ocp_fp8_kv
+        from kernels.common.attention_dense_spec import require_fp8_kv_dtype
 
-        require_ocp_fp8_kv((name, tensors[name]) for name in ("k", "v"))
+        require_fp8_kv_dtype(
+            ((name, tensors[name]) for name in ("k", "v")),
+            arch=str(getattr(request, "arch", "")),
+        )
+    else:
+        # The mirror: a non-fp8 spec handed K/V in another dtype. The runner
+        # refuses it too, but the binding is where a caller who pinned the
+        # wrong spec finds out -- bind time is before the launch loop, and a
+        # binding is often made once and launched many times, so a refusal
+        # here is one error instead of one per launch.
+        from kernels.common.attention_dense_spec import (
+            refuse_kv_dtype_the_body_cannot_read,
+        )
+
+        refuse_kv_dtype_the_body_cannot_read(
+            ((name, tensors[name]) for name in ("k", "v")), spec
+        )
+    # Q and O are checked whichever branch ran: neither has a storage knob, so
+    # spec.dtype is the only width either can be. Same reason as above for
+    # doing it here rather than only in the runner.
+    from kernels.common.attention_dense_spec import (
+        refuse_kv_dtype_the_body_cannot_read as _refuse_operand_dtype,
+    )
+
+    _refuse_operand_dtype(
+        (
+            (name, tensors[name])
+            for name in ("q", "out")
+            if tensors.get(name) is not None
+        ),
+        spec,
+        kv=False,
+    )
     scale = kwargs.get("scale")
     if scale is None:
         scale = 1.0 / math.sqrt(int(getattr(request, "hdim_q", spec.head_size)))

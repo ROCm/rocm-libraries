@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <miopen/pooling/solvers.hpp>
+#include "launchNd.hpp"
 #include <miopen/mlo_internal.hpp>
 #include <miopen/solver/implicitgemm_util.hpp>
 
@@ -44,7 +45,7 @@ void PerformanceConfigPoolingNd<OpType>::HeuristicInit(
 
 template <OperationType OpType>
 bool PerformanceConfigPoolingNd<OpType>::IsValid(
-    const ExecutionContext&,
+    [[maybe_unused]] const ExecutionContext& context,
     [[maybe_unused]] const miopen::pooling::ProblemDescription& problem) const
 {
 #if !MIOPEN_BACKEND_HIP
@@ -54,8 +55,7 @@ bool PerformanceConfigPoolingNd<OpType>::IsValid(
     {
     case miopenHalf:
     case miopenFloat:
-    case miopenBFloat16: return IsValidValue();
-
+    case miopenBFloat16: return GetPoolingNdLaunch(problem, *this).has_value();
     case miopenDouble:
     case miopenFloat8_fnuz:
     case miopenBFloat8_fnuz:
@@ -76,8 +76,8 @@ bool PerformanceConfigPoolingNd<OpType>::operator==(
 }
 
 // explict template instantiation
-template struct PerformanceConfigPoolingNd<OperationType::Forward>;
-template struct PerformanceConfigPoolingNd<OperationType::Backward>;
+template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Forward>;
+template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Backward>;
 
 } // namespace pooling
 

@@ -84,8 +84,8 @@ def finding(prov, tier, where, actual, kind="defect"):
 ROW = "| {id} | {t} -> {t} | {kind} | {status} |  | {claim} | {where} | e | 1 |  |  |"
 
 
-def build(tmp_path, repo, specs):
-    """specs: (final ID, tier, where, actual, status, kind) rows."""
+def build(tmp_path, repo, specs, questions=()):
+    """Build evidence with finding specs and `(ID, question, options, recommendation)` rows."""
     path, base, head = repo
     ev = tmp_path / "ev"
     (ev / "r1" / "lanes").mkdir(parents=True)
@@ -107,9 +107,26 @@ def build(tmp_path, repo, specs):
                 where=where,
             )
         )
-    cols = "| ID | Tier | Kind | Status | Verdict | Claim | Where | Evidence | Round opened | Round closed | known-open-item |"
+    finding_cols = "| ID | Tier | Kind | Status | Verdict | Claim | Where | Evidence | Round opened | Round closed | known-open-item |"
+    question_cols = "| ID | Question | Options | Recommendation |"
+    question_rows = "\n".join(
+        f"| {qid} | {question} | {options} | {recommendation} |"
+        for qid, question, options, recommendation in questions
+    )
     (ev / "LEDGER.md").write_text(
-        "## Findings\n\n" + cols + "\n" + "|---|" * 11 + "\n" + "\n".join(rows) + "\n"
+        "## Findings\n\n"
+        + finding_cols
+        + "\n"
+        + "|---|" * 11
+        + "\n"
+        + "\n".join(rows)
+        + "\n\n## Open questions\n\n"
+        + question_cols
+        + "\n"
+        + "|---|" * 4
+        + "\n"
+        + question_rows
+        + "\n"
     )
     (ev / "r1" / "ID-MAP.md").write_text(
         "## ID-MAP\n\n| Lane / provisional | Final ID | SUPERSEDED-BY |\n|---|---|---|\n"
@@ -308,6 +325,52 @@ def test_universe_exports_final_tiers_and_carried_fixes_without_pin(
     assert result[1]["fix"] == ""
     assert not list((ev / "r2").iterdir())
     assert path.read_text() == original
+
+
+def test_open_questions_are_drafted_and_exported_for_comment_handoff(
+    comments, repo, tmp_path, capsys
+):
+    ev = build(
+        tmp_path,
+        repo,
+        [],
+        questions=[
+            (
+                "Q1",
+                "Keep QuickNhwc/GPU_Conv in quick?",
+                "move to standard, accept in quick",
+                "move to standard because it compiles a kernel",
+            )
+        ],
+    )
+
+    out = draft(comments, ev)
+    assert "**Decision needed**" in out
+    assert (
+        "- QUESTION-1: Keep QuickNhwc/GPU_Conv in quick? "
+        "Options: move to standard, accept in quick. "
+        "Recommendation: move to standard because it compiles a kernel."
+    ) in out
+    capsys.readouterr()
+
+    assert comments.main(["universe", str(ev), "1"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == [
+        {
+            "id": "QUESTION-1",
+            "tier": "",
+            "kind": "decision",
+            "status": "OPEN",
+            "where": "",
+            "claim": "Keep QuickNhwc/GPU_Conv in quick?",
+            "evidence": "",
+            "fix": (
+                "Options: move to standard, accept in quick. "
+                "Recommendation: move to standard because it compiles a kernel."
+            ),
+            "lane": "QUESTION",
+        }
+    ]
 
 
 def test_universe_rejects_older_round_after_ledger_advances(

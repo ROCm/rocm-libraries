@@ -1366,6 +1366,17 @@ CK_TILE_DEVICE uint32_t get_cluster_workgroup_id_z()
 #endif
 }
 
+/// The largest workgroup id z in the cluster: the cluster's z size minus 1 (0 without a cluster
+/// launch).
+CK_TILE_DEVICE uint32_t get_cluster_workgroup_max_id_z()
+{
+#if CK_TILE_ENABLE_CLUSTER_LAUNCH
+    return static_cast<uint32_t>(__builtin_amdgcn_cluster_workgroup_max_id_z());
+#else
+    return 0;
+#endif
+}
+
 // Workgroup masks of a cluster_x by cluster_y cluster, as TDM's workgroup_mask takes them: bit i
 // is the workgroup whose cluster flat id, x + y * cluster_x, is i.
 
@@ -1632,6 +1643,19 @@ CK_TILE_DEVICE void s_wait_asynccnt()
     wait_asyncmark<N>();
     detail::wait_inline_asm_async_loads<N>();
 #elif defined(__gfx125__)
+    __builtin_amdgcn_s_wait_asynccnt(N);
+#else
+    (void)N;
+#endif
+}
+
+// Waits on the ASYNCcnt hardware counter itself, for async loads the compiler cannot track (inline
+// asm, or loads without an asyncmark). Emits nothing when the compiler has no s_wait_asynccnt
+// builtin for the target: targets without the counter, and compilers that predate it (ROCm 7.0).
+template <index_t N = 0>
+CK_TILE_DEVICE void s_wait_asynccnt_hw()
+{
+#if defined(__has_builtin) && __has_builtin(__builtin_amdgcn_s_wait_asynccnt)
     __builtin_amdgcn_s_wait_asynccnt(N);
 #else
     (void)N;

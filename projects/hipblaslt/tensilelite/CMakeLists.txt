@@ -230,6 +230,11 @@ if(TENSILELITE_ENABLE_HOST)
     " HIP_HAS_CLUSTER_LAUNCH)
     if(HIP_HAS_CLUSTER_LAUNCH)
         target_compile_definitions(tensilelite-host PRIVATE HIP_HAS_CLUSTER_LAUNCH)
+    else()
+        message(WARNING
+            "HIP cluster launch API (hipLaunchAttributeClusterDimension) not available: "
+            "kernels with ClusterDim > 1 will fail to launch. See the CMake configure log "
+            "entry for HIP_HAS_CLUSTER_LAUNCH for the reason.")
     endif()
 
     if(TENSILELITE_ENABLE_COVERAGE)

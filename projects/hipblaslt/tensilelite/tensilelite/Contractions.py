@@ -503,6 +503,10 @@ class ProblemType:
             predicates.append(ProblemPredicate("UseScaleCD", value=self.useScaleCD))
             predicates.append(ProblemPredicate("UseScaleAlphaVec", value=self.useScaleAlphaVec))
             predicates.append(ProblemPredicate("Sparse", value=self.sparse))
+            if self.sparse:
+                # Only sparse libraries carry a metadata layout; emitting this for
+                # dense problem types would change every existing library file.
+                predicates.append(ProblemPredicate("MetadataLayout", value=self.metadataLayout))
             predicates.append(ProblemPredicate("F32XdlMathOp", value=self.f32XdlMathOp))
             predicates.append(ProblemPredicate("SupportDeviceUserArguments", value=self.supportDeviceUserArguments))
             predicates.append(ProblemPredicate("SwizzleTensorA", value=self.swizzleTensorA))
@@ -1227,6 +1231,7 @@ class InternalArgsSupport:
                    dynamicParallel = isp.get('SupportStreamKDynamicParallel', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
                    pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
+                   groupedNativeArgs = isp.get('SupportGroupedNativeArgs', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1244,6 +1249,8 @@ class InternalArgsSupport:
             rv['pureGemmArgBit'] = True
         if getattr(self, 'dynamicParallel', False):
             rv['dynamicParallel'] = True
+        if getattr(self, 'groupedNativeArgs', False):
+            rv['groupedNativeArgs'] = True
         return rv
 
     def __init__(self, **kwargs):

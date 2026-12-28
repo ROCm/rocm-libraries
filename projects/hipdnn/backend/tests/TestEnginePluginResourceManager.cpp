@@ -5276,6 +5276,42 @@ protected:
 
 } // namespace
 
+TEST_F(TestEnginePluginOptionalCapabilities, ApplicableEnginesKeepProviderPreference)
+{
+    load(LYING_ENGINE_NAME_PLUGIN_PATH);
+    const auto opGraph = graph();
+    EXPECT_THAT(_plugin->getApplicableEngineIds(_handle, &opGraph),
+                ::testing::ElementsAre(K_LYING_NULL_NAME_ENGINE_ID, K_LYING_EMPTY_NAME_ENGINE_ID));
+}
+
+TEST(TestEnginePluginApplicableIdValidation, AcceptsDistinctKnownIdsAndRejectsDuplicatesOrUnknowns)
+{
+    const std::vector<int64_t> known{10, 20, 30};
+    EXPECT_NO_THROW(EnginePlugin::validateApplicableEngineIds({30, 10, 20}, known));
+    EXPECT_NO_THROW(EnginePlugin::validateApplicableEngineIds({}, known));
+
+    EXPECT_THROW(
+        try {
+            EnginePlugin::validateApplicableEngineIds({20, 10, 20}, known);
+        } catch(const HipdnnException& e) {
+            EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_PLUGIN_ERROR);
+            EXPECT_NE(std::string(e.what()).find("Duplicate engine IDs"), std::string::npos);
+            throw;
+        },
+        HipdnnException);
+
+    EXPECT_THROW(
+        try {
+            EnginePlugin::validateApplicableEngineIds({20, 99}, known);
+        } catch(const HipdnnException& e) {
+            EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_PLUGIN_ERROR);
+            EXPECT_NE(std::string(e.what()).find("not found in the plugin's known IDs"),
+                      std::string::npos);
+            throw;
+        },
+        HipdnnException);
+}
+
 TEST_F(TestEnginePluginOptionalCapabilities, PredictionAnswerIsReturnedAndReleasedLikeEngineDetails)
 {
     namespace fb = hipdnn_flatbuffers_sdk::data_objects;
