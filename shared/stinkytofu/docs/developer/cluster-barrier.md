@@ -153,6 +153,10 @@ enclosing loop as a candidate, then decides per loop which candidates handshake
    decides how many handshakes there are and breaks lead ties; it is not a hard
    minimum spacing.
 
+When the loop was split by wave (`ClusterBarrierSplitWaveLoop`), only wave 0's loop
+chooses. The copy the other waves run takes the same triggers, because all waves
+have to meet at each handshake.
+
 A loop that already holds a cluster wait is left as it is (the period estimate moves
 once a handshake is in, so recounting would add more on every pass).
 `propose()` turns it on when the `loopWithPrefetch` WMMA latency sum is greater
