@@ -251,7 +251,7 @@ std::string fenceStamp(const HazardKinds& kinds) {
 }
 
 bool publishes(const StinkyInstruction& inst, const Markers& markers) {
-    return isBarrier(inst) || markers.count(&inst) != 0;
+    return isWorkgroupBarrier(inst) || markers.count(&inst) != 0;
 }
 
 /// \p onPublish sees every (fence, hazard) this walk discharges -- the ownership the plan implies.
@@ -265,7 +265,7 @@ void publishOwned(const StinkyInstruction& inst, const GirFrame& frame, Live& li
                   const GirFrameHazardAnalysis::Result& hazards, const Markers& markers,
                   const MarkerCoverage& markerCoverage, const FenceDischarge* placedFor,
                   OnPublish onPublish) {
-    if (isBarrier(inst)) {
+    if (isWorkgroupBarrier(inst)) {
         // Liveness moves on past a barrier; that is not a discharge, so nothing is killed here.
         live.clear();
         return;
@@ -684,7 +684,7 @@ class ProducerClasses {
         const std::vector<StinkyInstruction*>& body = *bodies.at(member.producer->getParent());
         for (size_t k = member.producerIndex + 1; k <= representative.producerIndex; ++k) {
             const StinkyInstruction& inst = *body[k];
-            if (isBarrier(inst)) return false;
+            if (isWorkgroupBarrier(inst)) return false;
             if (!markers.count(&inst)) continue;
             auto owned = markerCoverage.find(&inst);
             if (owned != markerCoverage.end() && coversHazard(owned->second, member)) return false;

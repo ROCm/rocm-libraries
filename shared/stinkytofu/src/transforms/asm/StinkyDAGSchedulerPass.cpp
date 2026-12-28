@@ -60,14 +60,6 @@ using namespace stinkytofu::dag;
 // collapseExecMaskedRegions()/expandExecMaskedGroups(): see ExecMaskGrouping.hpp and
 // docs/developer/exec-mask-grouping.md.
 
-// A workgroup-scope barrier: a legacy `s_barrier`, or an all-wave (-1) split barrier
-// signal/wait. Split barriers with any other id are cluster/expert scope.
-static bool isWorkgroupBarrier(const StinkyInstruction& inst) {
-    if (!isBarrier(inst)) return false;
-    if (isBarrierSignal(inst) || isBarrierWait(inst)) return isSplitBarrierAllWave(inst);
-    return true;
-}
-
 // SCC is spelled two ways: as a descriptor flag, and as an ordinary operand once
 // legalizeImplicitSpecialRegisters has materialized it. Ask about both, so the answer does
 // not depend on where this pass sits relative to that one.

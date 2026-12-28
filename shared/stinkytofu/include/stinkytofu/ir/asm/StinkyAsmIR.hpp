@@ -679,6 +679,16 @@ inline bool isSplitBarrierAllWave(const StinkyInstruction& inst) {
     return src.dataType == StinkyRegister::Type::LiteralInt && src.getLiteralInt() == -1;
 }
 
+/// Whether \p inst is a workgroup-scope barrier: a legacy `s_barrier`, or an all-wave (-1) split
+/// barrier signal/wait. A split barrier with any other id does not make the waves of a workgroup
+/// meet: one wave signals the cluster barrier for its whole workgroup, so passing it says nothing
+/// about where the others are.
+inline bool isWorkgroupBarrier(const StinkyInstruction& inst) {
+    if (!isBarrier(inst)) return false;
+    if (isBarrierSignal(inst) || isBarrierWait(inst)) return isSplitBarrierAllWave(inst);
+    return true;
+}
+
 inline bool isBranch(const StinkyInstruction& inst) {
     return inst.is(InstFlag::IF_Branch);
 }

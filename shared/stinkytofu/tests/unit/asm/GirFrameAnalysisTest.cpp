@@ -960,6 +960,42 @@ TEST(GirFrameAnalysisTest, TensorIssueKeepsWarBarriersSeparate) {
     EXPECT_EQ(signals, 2);
 }
 
+// Only wave 0 signals the cluster barrier, so a wave past it can still find another one reading: a
+// fence has to stand between the read and the fill. An all-wave barrier already is that fence.
+TEST(GirFrameAnalysisTest, AClusterBarrierDoesNotFenceTheWavesOfAWorkgroup) {
+    for (const int id : {-3, -1}) {
+        Function function("standing_barrier");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        setFunctionNumWaves(function, 2);
+        BasicBlock* block = function.createBasicBlock("entry");
+        createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20)
+            ->addModifier<GirActionData>(GirActionData{
+                0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+        builder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250))
+            ->addSrcReg(StinkyRegister(id));
+        builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250))
+            ->addSrcReg(StinkyRegister(id));
+        createTensorLoadInBlock(block, GfxArchID::Gfx1250, 0, 8)
+            ->addModifier<GirActionData>(GirActionData{
+                1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+        function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+        PassContext context;
+        context.setGemmTileConfig(function.getGemmTileConfig());
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        createGirFencePlacementPass()->run(function, context, analyses);
+
+        int workgroupWaits = 0;
+        for (IRBase& node : *block) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            workgroupWaits += inst && isBarrierWait(*inst) && isSplitBarrierAllWave(*inst);
+        }
+        EXPECT_EQ(workgroupWaits, 1) << "barrier id " << id;
+    }
+}
+
 TEST(GirFrameAnalysisTest, HazardBecomesAnOrdinaryDagEdge) {
     Function function("dag");
     setFunctionArch(function, GfxArchID::Gfx1250);
