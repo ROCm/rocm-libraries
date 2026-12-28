@@ -61,6 +61,8 @@ def _emit(name, problem, tmp_path, limit, only=None):
     ("streamk/gfx1250/core/sk_mxf8b6gemm_tdm", 0),
     # TDMStoreInst stages the D tile over the three buffers.
     ("gemm/gfx12/tdm_store_gfx1250", 8),
+    # ReuseAcrossPersistent unrolls its main loop, so no swap runs in a loop.
+    ("gemm/gfx12/rap_gfx1250", 0),
 ])
 def test_a_tdm3_kernel_gir_owns_emits(tmp_path, name, problem):
     emitted = _emit(name, problem, tmp_path, limit=1)
@@ -83,10 +85,11 @@ def test_an_owned_tdm3_kernel_with_store_remap_emits(tmp_path):
 
 
 @pytest.mark.parametrize("name, problem, feature", [
-    ("gemm/gfx12/rap_gfx1250", 0, lambda k: k["ReuseAcrossPersistent"]),
+    ("gemm/gfx12/rap_gfx1250", 0, lambda k: k["ReuseAcrossPersistent"] and k["PrefetchAcrossPersistent"]),
 ])
 def test_a_kernel_gir_cannot_order_emits_with_two_buffers(tmp_path, name, problem, feature):
-    emitted = _emit(name, problem, tmp_path, limit=8)
+    emitted = _emit(name, problem, tmp_path, limit=8,
+                    only={"PrefetchAcrossPersistent": 1})
     assert [err for _kernel, err in emitted if err] == []
     featured = [kernel for kernel, _err in emitted if feature(kernel)]
     assert featured

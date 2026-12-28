@@ -112,7 +112,8 @@ class ActionRecord(NamedTuple):
     operands a swap moves. `ahead` is how many buffers past the one its LDS address points at an
     access goes, by its own offset: ExpandPointerSwap's second loop copy reads the other buffer
     that way instead of swapping the address. `detour` marks a swap on an arm the tokens do not
-    follow (`GirFrameRecorder.detour`)."""
+    follow (`GirFrameRecorder.detour`). `section` numbers the compute section the action is in, of
+    which ReuseAcrossPersistent emits two."""
     kind: str
     stream: str = ""
     rotating: bool = False
@@ -120,6 +121,7 @@ class ActionRecord(NamedTuple):
     storage: str = ""
     ahead: int = 0
     detour: bool = False
+    section: int = 0
 
 
 @dataclass
@@ -163,10 +165,12 @@ class ActionLog:
 
     def __init__(self):
         self.records = {}
+        #: How many compute sections were begun.
+        self.sections = 0
 
     def add(self, record):
         action = len(self.records)
-        self.records[action] = record
+        self.records[action] = record._replace(section=max(self.sections - 1, 0))
         return action
 
 
@@ -574,6 +578,8 @@ class GirFrameRecorder:
         """Code from here on lies in the region StinkyTofu analyses, from the new tile's setup
         through the last no-load loop."""
         self.states.girRegionOpen = bool(getattr(self.states, "girRecording", False))
+        if self.actions is not None:
+            self.actions.sections += 1
 
     def endRegion(self):
         self.states.girRegionOpen = False

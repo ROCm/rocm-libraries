@@ -101,6 +101,12 @@ FUSED_A2A = (
     Entry(_COMM + "gemm_a2a.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
 )
 
+#: ReuseAcrossPersistent: two copies of the compute section, neither with a loop.
+RAP = (
+    Entry(_COMMON + "rap_gfx1250.yaml", 0, 8, {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
+    Entry(_COMMON + "rap_gfx1250.yaml", 9, 2, {(Families.TDM2_PGR2, _DP)}),
+)
+
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
@@ -143,7 +149,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP + FUSED_A2A
+) + HALF_PLR + PAP + FUSED_A2A + RAP
 
 
 def entryName(entry):

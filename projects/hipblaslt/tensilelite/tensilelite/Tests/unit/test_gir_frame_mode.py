@@ -64,7 +64,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
 @pytest.mark.parametrize("overrides", [
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"LocalSplitU": 2},
-    {"HalfPLR": True},
+    {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
@@ -83,8 +83,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    # The reuse copy of the compute section moves the resident operand's LDS address differently.
-    {"ReuseAcrossPersistent": 1},
     # Two loop bodies per trip, which do not bring three buffers back to where they began.
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
@@ -102,7 +100,7 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
-    {"HalfPLR": True},
+    {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
@@ -122,7 +120,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    {"ReuseAcrossPersistent": 2},
     {"DirectToVgprB": True},
     {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 1},
 ])
@@ -146,6 +143,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
     {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"TDMStoreInst": True},
+    {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
@@ -165,7 +163,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    {"ReuseAcrossPersistent": 1},
     {"DirectToVgprA": True},
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
 ])
@@ -198,7 +195,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    {"ReuseAcrossPersistent": 1},
     {"DirectToVgprA": True},
 ])
 def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
@@ -225,6 +221,7 @@ def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     # All copies of the loop body share one prefetch, which writes the buffer of the copy it left.
     {"HalfPLR": True},
+    # The reuse copy fills the next tile's first buffer behind the region.
     {"ReuseAcrossPersistent": 1},
     {"DirectToVgprA": True},
 ])

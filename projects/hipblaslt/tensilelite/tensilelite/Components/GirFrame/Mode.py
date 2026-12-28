@@ -77,8 +77,10 @@ def ownershipBlockers(state, family=None):
     for all copies of its loop body, behind the loop: which buffer it writes depends on the copy
     that jumps to it, and the region ends before it, so the two together stay out.
 
-    ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
-    resident operand's LDS address differently, and the recorder does not describe that."""
+    ReuseAcrossPersistent emits the compute section twice, a first and a reuse copy, each of which
+    sets its LDS addresses and unrolls its main loop. The swaps lie in no loop, so every access keeps
+    the buffer it goes to and needs no generation. With PrefetchAcrossPersistent the reuse copy fills
+    the next tile's first buffer behind the region, so the two together stay out."""
     family = Families.classify(state) if family is None else family
     if family not in _OWNABLE_PGR:
         yield "family %s" % family
@@ -104,8 +106,8 @@ def ownershipBlockers(state, family=None):
         yield "decoupled PGR"
     if state["TDMSplit"]:
         yield "TDMSplit"
-    if state.get("ReuseAcrossPersistent"):
-        yield "ReuseAcrossPersistent"
+    if state.get("ReuseAcrossPersistent") and state.get("PrefetchAcrossPersistent"):
+        yield "ReuseAcrossPersistent with PrefetchAcrossPersistent"
 
 
 def ownable(state, family=None):
