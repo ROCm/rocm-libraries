@@ -3671,7 +3671,8 @@ namespace TensileLite
                         return true;
                     const int64_t world = problem.world();
                     const int64_t mt0 = value[0], mt1 = value[1], cs = value[2], ck = value[3];
-                    if(world <= 0 || mt0 <= 0 || mt1 <= 0 || cs <= 0 || ck <= 0)
+                    if(world <= 0 || mt0 <= 0 || mt1 <= 0 || cs <= 0 || ck <= 0
+                       || problem.batchMode() != ContractionProblemGemm::BATCHMODE::STRIDED)
                         return false;
                     for(size_t i = 0; i < problem.batchIndices().size(); i++)
                         if(problem.batchSize(i) != 1)
@@ -3715,7 +3716,8 @@ namespace TensileLite
                         details << " (need world >= 1, dBytes == 2, n % (world*MT1*Ck) == 0,"
                                    " 1 <= n / (world*MT1*Ck) <= 32, m % (MT0*Cs) == 0, mStride == 1,"
                                    " ldd == m, m % 8 == 0, m>>3 < 2^"
-                                << value[4] << ", m>>3 < 2^" << value[5] << ", batch == 1)";
+                                << value[4] << ", m>>3 < 2^" << value[5]
+                                << ", batch == 1, strided batch mode)";
                     }
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                     return rv;
