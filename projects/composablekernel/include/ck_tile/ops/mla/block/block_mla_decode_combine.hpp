@@ -51,7 +51,8 @@ struct BlockMlaDecodeCombine
     // Partial i of count is i * stride rows behind o and lse. The result is written to out_o and
     // out_lse, which may be null. In place, that is to partial 0, it is stored at device scope for
     // other workgroups to read. num_rows: of the tile's, those that exist. i_share of num_shares:
-    // the workgroup's part of the chunks, for workgroups that combine a tile together.
+    // the workgroup's part of the chunks, for workgroups that combine a tile together. flush_at:
+    // LDS behind GetSmemSize() for lds_flush, see MlaDecodeTdmBase::kFlushBytes.
     template <bool kInPlace>
     CK_TILE_DEVICE void operator()(ODataType* o,
                                    LSEDataType* lse,
@@ -64,6 +65,7 @@ struct BlockMlaDecodeCombine
                                    index_t num_shares,
                                    index_t lane,
                                    void* smem,
+                                   const void* flush_at,
                                    bool_constant<kInPlace>) const
     {
         constexpr auto kDevice = amd_buffer_coherence_enum::DEVICE;
@@ -85,7 +87,7 @@ struct BlockMlaDecodeCombine
 
         constexpr index_t kPartsPerWave = kRadix / kNumWaves;
         const auto issue_chunk          = [&](index_t i_chunk) {
-            lds_flush(smem);
+            lds_flush(flush_at);
             static_for<0, kPartsPerWave, 1>{}([&](auto i) {
                 const index_t part = i_wave * kPartsPerWave + i;
                 if(part < count)

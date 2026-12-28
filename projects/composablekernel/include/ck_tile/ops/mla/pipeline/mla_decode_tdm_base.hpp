@@ -57,6 +57,10 @@ struct MlaDecodeTdmBase
     static constexpr index_t kRowPitch    = kBoxCols * sizeof(KVDataType);
     static_assert(kRowPitch % 32 == 16);
 
+    // LDS that no transfer writes, for lds_flush: it writes back what it has read, which would undo
+    // what another wave's transfer puts there meanwhile.
+    static constexpr index_t kFlushBytes = 16;
+
     // A wave copies its tokens to LDS in blocks of this many, each by kTransfersPerBlock transfers.
     static constexpr index_t kBlockTokens       = 16;
     static constexpr bool kGathersTokens        = Problem::kGathersTokens;

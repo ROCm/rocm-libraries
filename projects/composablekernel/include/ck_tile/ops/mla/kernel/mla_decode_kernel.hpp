@@ -99,7 +99,7 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
             CombineSplits(kargs, result, out, i_batch, i_tile, i_split, seq.num_rows, smem);
 
         // the next owner of the LDS may start with a copy
-        lds_flush(smem);
+        lds_flush(Base::FlushAddress(smem));
 #else
         ignore = kargs;
 #endif
@@ -144,7 +144,7 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
         {
             const long_index_t first = i_tile * kM0;
             // the partials go over what other waves wrote to LDS
-            lds_flush(smem);
+            lds_flush(Base::FlushAddress(smem));
             cluster_sync_memory();
             GroupCombine{}(reinterpret_cast<ODataType*>(parts.o + first * kPartialRow),
                            parts.lse + first,
@@ -157,6 +157,7 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
                            kargs.num_splits,
                            get_lane_id(),
                            smem,
+                           Base::FlushAddress(smem),
                            bool_constant<false>{});
         }
         else if(kargs.num_splits <= kMaxClusterSplits)

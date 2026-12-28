@@ -32,7 +32,7 @@ struct MlaDecodeKernelBase
     static_assert(Combine::kMaxHeadDim == kHdimV);
     // the faster one where a workgroup has many rows to combine
     using GroupCombine = BlockMlaDecodeCombine<ODataType, LSEDataType, kM0, kHdimV>;
-    static_assert(GroupCombine::GetSmemSize() <= Pipeline::GetSmemSize());
+    static_assert(GroupCombine::GetSmemSize() <= Pipeline::kFlushOffset);
 
     // A partial O of the workspace is ODataType, a row in this many floats.
     static constexpr index_t kPartialRow = kHdimV * sizeof(ODataType) / sizeof(float);
@@ -71,6 +71,11 @@ struct MlaDecodeKernelBase
 
 #if defined(__gfx125__)
     using BlockResult = typename Pipeline::BlockResult;
+
+    CK_TILE_DEVICE static const void* FlushAddress(const void* smem)
+    {
+        return static_cast<const char*>(smem) + Pipeline::kFlushOffset;
+    }
 
     // One wait for all arguments: the compiler loads them next to their uses, each a round trip of
     // its own.

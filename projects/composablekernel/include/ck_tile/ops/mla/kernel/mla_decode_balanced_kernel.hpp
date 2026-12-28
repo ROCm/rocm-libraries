@@ -201,7 +201,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                          smem);
         // A wave ahead of the others would copy to LDS what they still read. The writes are flushed
         // for the copies of the next sequence, and of the next owner of the LDS.
-        lds_flush(smem);
+        lds_flush(Base::FlushAddress(smem));
         block_sync_lds();
     }
 
@@ -247,7 +247,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
             if(count == 1)
                 continue;
             // the partials go over what other waves wrote to LDS
-            lds_flush(smem);
+            lds_flush(Base::FlushAddress(smem));
             if(!Combine::IsLastToArrive(
                    counters + (slot0 + first) * kMaxLevels + level, count, smem))
                 return;
@@ -263,6 +263,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                                1,
                                lane,
                                smem,
+                               Base::FlushAddress(smem),
                                bool_constant<true>{});
             else
                 GroupCombine{}(o_part(first),
@@ -276,6 +277,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                                1,
                                lane,
                                smem,
+                               Base::FlushAddress(smem),
                                bool_constant<false>{});
         }
     }

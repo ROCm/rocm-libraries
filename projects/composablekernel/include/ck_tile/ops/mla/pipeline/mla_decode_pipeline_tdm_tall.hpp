@@ -65,7 +65,12 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
     static constexpr index_t kCodeStart = 16384;
     static constexpr index_t kCodeEnd   = 32768;
 
-    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return kSmemBytes; }
+    // behind the rest, see MlaDecodeTdmBase::kFlushBytes
+    static constexpr index_t kFlushOffset = kSmemBytes;
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return kFlushOffset + Base::kFlushBytes;
+    }
 
 #if defined(__gfx125__)
     using typename Base::HalfOperand;
@@ -97,12 +102,13 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                                           index_t lane,
                                           void* smem) const
     {
-        constexpr index_t kSteps  = BlockResult::kSteps;
-        constexpr index_t kKSteps = Base::kKSteps;
-        const LdsBytes lds        = Base::ToLds(smem);
-        const index_t i_wave      = get_warp_id();
-        const index_t num_tiles   = integer_divide_ceil(range.end - range.begin, kN0);
-        const index_t own_group   = i_wave * kOwnGroups;
+        constexpr index_t kSteps   = BlockResult::kSteps;
+        constexpr index_t kKSteps  = Base::kKSteps;
+        const LdsBytes lds         = Base::ToLds(smem);
+        const void* const flush_at = static_cast<const char*>(smem) + kFlushOffset;
+        const index_t i_wave       = get_warp_id();
+        const index_t num_tiles    = integer_divide_ceil(range.end - range.begin, kN0);
+        const index_t own_group    = i_wave * kOwnGroups;
 
         const auto tile_at = [&](index_t i_tile) { return lds + i_tile % kStages * kTileBytes; };
         typename Base::TokenWalk next(range, range.begin + i_wave * kBlockTokens);
@@ -136,7 +142,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         };
 
         // the LDS can arrive with writes of its last owner still queued
-        lds_flush(smem);
+        lds_flush(flush_at);
         static_for<0, kOwnGroups, 1>{}([&](auto g) {
             const index_t row = q_rows.row_begin + (own_group + g) * 16;
             Base::template IssueRows<16>(q_rows.q + static_cast<long_index_t>(row) * Base::kHdimQK,
@@ -272,7 +278,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             // the flush waits for the reads above, whose results are the next thing needed
             if constexpr(kSteady)
             {
-                lds_flush(smem);
+                lds_flush(flush_at);
                 issue_tile(i_tile + 2);
             }
 
@@ -365,7 +371,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         if(num_tiles > kFirstTiles)
         {
             s_waitcnt_lgkm<0>();
-            lds_flush(smem);
+            lds_flush(flush_at);
             issue_tile(kFirstTiles);
         }
         if(num_tiles > 0)

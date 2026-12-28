@@ -56,7 +56,12 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
     // range, the last one having a token at least.
     static constexpr index_t kMaxHidden = kN0;
 
-    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return kSmemBytes; }
+    // behind the rest, see MlaDecodeTdmBase::kFlushBytes
+    static constexpr index_t kFlushOffset = kSmemBytes;
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return kFlushOffset + Base::kFlushBytes;
+    }
 
 #if defined(__gfx125__)
     using typename Base::HalfOperand;
@@ -93,12 +98,13 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                                           index_t lane,
                                           void* smem) const
     {
-        constexpr index_t kSteps  = BlockResult::kSteps;
-        constexpr index_t kKSteps = Base::kKSteps;
-        const LdsBytes lds        = Base::ToLds(smem);
-        const index_t i_wave      = get_warp_id();
-        const index_t lane_row    = lane & 15;
-        const index_t num_tiles   = integer_divide_ceil(range.end - range.begin, kN0);
+        constexpr index_t kSteps   = BlockResult::kSteps;
+        constexpr index_t kKSteps  = Base::kKSteps;
+        const LdsBytes lds         = Base::ToLds(smem);
+        const void* const flush_at = static_cast<const char*>(smem) + kFlushOffset;
+        const index_t i_wave       = get_warp_id();
+        const index_t lane_row     = lane & 15;
+        const index_t num_tiles    = integer_divide_ceil(range.end - range.begin, kN0);
 
         const auto tile_at = [&](index_t i_tile) { return lds + i_tile % kStages * kTileBytes; };
         const auto first_token = [&](index_t i_tile) {
@@ -125,7 +131,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         const LdsBytes q_lds = tile_at(kStages - 1);
 
         // the LDS can arrive with writes of its last owner still queued
-        lds_flush(smem);
+        lds_flush(flush_at);
         if(i_wave < kGroups)
         {
             const index_t row = q_rows.row_begin + i_wave * 16;
@@ -273,7 +279,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
             // the flush waits for the reads above, whose results are the next thing needed
             if constexpr(kSteady)
             {
-                lds_flush(smem);
+                lds_flush(flush_at);
                 issue_tile(i_tile + 2);
             }
 
