@@ -269,8 +269,9 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
         }
     }
 
-    // 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop (100% Exact Online Softmax via
-    // LazyMax-Exact + Unified Single-Tile Cold Exact Handler). Supports both unsplit BF16 O and
+    // 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop family (defaults to 100% strict textbook
+    // online softmax / nolm, with opt-in GuardedMax_ LazyMax-Exact and QPrescaled_ variants).
+    // Supports both unsplit BF16 O and
     // runtime SplitPartial_ FP32 O + natural-log LSE outputs over vLLM P64 vectorized/linear KV.
     // Callers rebase q_ptr/k_ptr/v_ptr/o_tile_ptr/lse_tile_ptr/page_row/seqlen_k/mask offsets.
     template <bool SplitPartial_, bool QPrescaled_ = false, bool GuardedMax_ = false>

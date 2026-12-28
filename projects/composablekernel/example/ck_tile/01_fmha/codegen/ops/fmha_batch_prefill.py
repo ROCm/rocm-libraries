@@ -122,7 +122,7 @@ FMHA_BATCH_PREFILL_LAUNCH = """    if(a.batch <= 0 || a.max_seqlen_q <= 0 || a.s
         return -1.0f;
     }"""
 
-# MakeCheckedKernel owns the dynamic LDS request (residency limit) and checks the launch contract;
+# MakeCheckedKernel owns the dynamic LDS request (P16 residency limit) and checks the launch contract;
 # a violation is reported as unsupported arguments are (CK_TILE_ERROR, then -1).
 FMHA_BATCH_PREFILL_PAGE_TILE_LAUNCH = """    try
     {

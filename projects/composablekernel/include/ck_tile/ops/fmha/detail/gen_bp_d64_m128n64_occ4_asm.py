@@ -99,7 +99,7 @@ def V_LSUM_SERIAL(m: int) -> int:
 # Aliased scratch in B0..B3:
 #   V_MASK_TMP = B0 (v28..35): 100% free at ALL mask callsites (only B3 has in-flight V(d=2) load!)
 V_MASK_TMP = B0  # v28..35
-#   Cold handler / Prologue scratch (when B0..B1 are 100% dead; B2..B3 used by V_LSUM_SERIAL after RSC):
+#   Cold handler / Prologue scratch (B0..B1 dead here; V_LSUM_SERIAL uses (B2, B0) after V_SCR/V_RM retire):
 V_SCR = [B0 + 0, B0 + 1, B0 + 2, B0 + 3]  # v28..31
 V_RM = [B0 + 4, B0 + 5]                    # v32..33
 V_T0 = [B1 + 0, B1 + 1]                    # v36..37

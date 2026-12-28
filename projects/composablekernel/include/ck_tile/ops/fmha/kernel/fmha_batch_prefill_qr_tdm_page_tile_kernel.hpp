@@ -654,9 +654,10 @@ CK_TILE_HOST constexpr bool CanUseFmhaPageTileD64M128N64(bool can_pack,
     return n64_wgs >= min_wgs;
 }
 
-// Dispatch predicate for 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop (100% Exact Online
-// Softmax via LazyMax-Exact + Unified Single-Tile Cold Exact Handler). Covers GQA-2/4/8
-// contiguous-head vLLM P64 vectorized and linear KV caches (dense, causal, and large-grid SWA).
+// Dispatch predicate for 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop family (defaults to
+// 100% strict textbook online softmax / nolm, with opt-in guarded_max LazyMax-Exact and
+// q_prescaled variants). Covers GQA-2/4/8 contiguous-head vLLM P64 vectorized and linear KV
+// caches (dense, causal, and large-grid SWA).
 CK_TILE_HOST bool CanUseFmhaPageTileD64M256N64Asm(bool ok_base,
                                                   bool is_vec,
                                                   bool is_unmasked,
@@ -1531,7 +1532,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
         require(static_cast<uint32_t>(kargs.seqlen_q) != kLaunchTagInvalid,
                 "grid dimensions (batch/heads/max_seqlen_q/hdim) must be non-negative");
         require(dynamic_smem_bytes >= GetLaunchDynamicSmemSize(),
-                "dynamic LDS request below GetLaunchDynamicSmemSize() (residency limit)");
+                "dynamic LDS request below GetLaunchDynamicSmemSize() (P16 residency limit)");
         require(kargs.page_block_size == FmhaPipeline::kPageBlockSize,
                 "page_block_size differs from the compiled page size");
         require(kargs.hdim_q == FmhaPipeline::kQKHeaddim, "hdim_q differs from the compiled D");
