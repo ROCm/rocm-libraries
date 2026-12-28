@@ -1343,9 +1343,14 @@ WaitInsertionPlan buildGirFrameWaitPlan(
     }
 
     // Strengthening closure can make a later site unnecessary after an earlier wait is added.
-    // Relax one site at a time: accepting all absent sites as one batch can make closure re-add
-    // an alternating subset forever. A trial is accepted only when it and every previously
-    // accepted removal remain kUnused after re-closing.
+    // Relax in program order, one site at a time: accepting all absent sites as one batch can make
+    // closure re-add an alternating subset forever. A trial is accepted only when it and every
+    // previously accepted removal remain kUnused after re-closing.
+    //
+    // Every trial is a whole closure, and an unrolled loop has thousands of these sites, so a batch
+    // is tried first. It is accepted only when closing it moved no other decision. Taking a wait
+    // away can only tighten what is asked of the rest, so each site of such a batch would also have
+    // been accepted on its own, and the plan is the one the single steps give.
     std::vector<StaticSite> sites;
     for (BasicBlock& block : function)
         for (IRBase& node : block) {
@@ -1359,40 +1364,54 @@ WaitInsertionPlan buildGirFrameWaitPlan(
 
     std::set<StaticSite> removedSites;
     std::set<StaticSite> rejectedSites;
+    size_t batchLimit = sites.size();
     // `requirements` always belongs to `decisions` here: the closure that settled them returned it.
     for (;;) {
-        bool accepted = false;
+        std::vector<StaticSite> batch;
         for (const StaticSite& site : sites) {
+            if (batch.size() == batchLimit) break;
             if (removedSites.contains(site) || rejectedSites.contains(site)) continue;
             auto decision = decisions.find(site);
             if (decision == decisions.end() || decision->second == WaitCountSpec::kUnused) continue;
             auto found = requirements.find(site);
             if (found != requirements.end() && found->second.strictest != WaitCountSpec::kUnused)
                 continue;
+            batch.push_back(site);
+        }
+        if (batch.empty()) break;
 
-            DecisionMap trial = decisions;
-            trial[site] = WaitCountSpec::kUnused;
-            RequirementMap trialRequirements =
-                closeDecisions(function, frames, blocks, potentials, trial, tailDecisions, walks);
-            bool stable = trial.at(site) == WaitCountSpec::kUnused;
+        DecisionMap expected = decisions;
+        for (const StaticSite& site : batch) expected[site] = WaitCountSpec::kUnused;
+        DecisionMap trial = expected;
+        RequirementMap trialRequirements =
+            closeDecisions(function, frames, blocks, potentials, trial, tailDecisions, walks);
+        const bool othersUnmoved = trial == expected;
+        if (!othersUnmoved) {
+            if (batch.size() > 1) {
+                batchLimit = batch.size() / 2;
+                continue;
+            }
+            bool stable = trial.at(batch.front()) == WaitCountSpec::kUnused;
             for (const StaticSite& removed : removedSites)
                 stable &= trial.at(removed) == WaitCountSpec::kUnused;
             if (!stable) {
-                rejectedSites.insert(site);
+                rejectedSites.insert(batch.front());
+                batchLimit = 2;
                 continue;
             }
+            // Another decision was lowered, which can cover a site that was refused before.
+            rejectedSites.clear();
+        }
 
+        for (const StaticSite& site : batch) {
             PASS_DEBUG(std::cerr << "[gir-relax] anchor=" << site.anchor->getParent()->getLabel()
                                  << "#" << indexInBlock(*site.anchor) << " counter="
                                  << (site.counter == CK_DS ? "ds" : "tensor") << "\n");
-            decisions = std::move(trial);
-            requirements = std::move(trialRequirements);
             removedSites.insert(site);
-            rejectedSites.clear();
-            accepted = true;
-            break;
         }
-        if (!accepted) break;
+        decisions = std::move(trial);
+        requirements = std::move(trialRequirements);
+        batchLimit = 2 * batch.size();
     }
 
     // kUnused is "emit nothing", which is weaker than any count -- never a pass for a site the
