@@ -58,6 +58,7 @@ FORMAT = "legacy-gir-corpus-digest/1"
 ARCH = "gfx1250"
 
 _COMMON = "tensilelite/Tests/common/gemm/gfx12/"
+_COMM = "tensilelite/Tests/common/comm/gfx1250/"
 _STREAMK = "tensilelite/Tests/common/streamk/gfx1250/core/"
 _DESIGNED = os.path.join(_HERE, "data", "test_data", "_designed", ARCH)
 CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
@@ -92,6 +93,12 @@ PAP = (
           {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
     Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 1, 2, {(Families.TDM2_PAP, _SK)}),
     Entry(_STREAMK + "sk_sgemm_pap.yaml", 1, 4, {(Families.TDM2_PAP, _SK)}),
+)
+
+#: A2AGemm at PGR2 and at PGR1, and GemmA2A.
+FUSED_A2A = (
+    Entry(_COMM + "a2a_gemm.yaml", 0, 3, {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
+    Entry(_COMM + "gemm_a2a.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
 )
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
@@ -136,7 +143,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP
+) + HALF_PLR + PAP + FUSED_A2A
 
 
 def entryName(entry):

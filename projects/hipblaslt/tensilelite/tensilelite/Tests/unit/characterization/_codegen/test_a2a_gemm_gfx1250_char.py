@@ -50,7 +50,6 @@ _TDM_INCREMENT = ("sgprStaggerUIter", "sgprWrapU", "TDM addr += inc", "TDM incre
 _SWITCH_START = "flag slot = flag row + segment"
 _SWITCH_END = "segment short -> poll again"
 # Barriers of the A2AGemm protocol, matched on their comments.
-_A2A_BARRIERS = ("ticket published", "ticket read", "every wave passed its last flag wait")
 _RING_SHARE_LABELS = ("label_a2a_ring_share_loop:", "label_a2a_settle_shared:",
                       "label_a2a_shared_ring_done:", "label_a2a_own_ring:")
 
@@ -231,14 +230,8 @@ def _cluster_config(cluster):
     return _pinned_config(0, {"ClusterDim": [[1, 1] if cluster is None else list(cluster)]})
 
 
-#: GIR owns no fused all-to-all kernel (Mode.ownable), so the plain GEMMs they are compared with
-#: are written on the memory tokens too.
-_PLAIN_GIR = {"StinkyTofuGirFrameOwnFamilies": []}
-
-
-def _emit(config, cluster, overrides=None):
-    return emit_kernels_from_config(config, limit=12 if cluster is None else None, arch=_ARCH,
-                                    global_overrides=overrides)
+def _emit(config, cluster):
+    return emit_kernels_from_config(config, limit=12 if cluster is None else None, arch=_ARCH)
 
 
 @functools.cache
@@ -263,7 +256,7 @@ def _plain_kernels(cluster):
         path = os.path.join(tmp, "plain.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(config, f)
-        return _emit(path, cluster, _PLAIN_GIR)
+        return _emit(path, cluster)
 
 
 @pytest.fixture(scope="module", params=_CLUSTERS,
@@ -353,11 +346,18 @@ def test_a2a_gemm_gfx1250_atomics_on_one_lane(results):
 
 
 def test_a2a_gemm_gfx1250_keeps_its_barriers(results):
+    """The waves meet before they read the election ticket, before the first fill writes over it,
+    and before one of them counts the work-group out. GIR places the first two in a kernel it owns."""
     for base, src, _err in results:
-        insts = _instructions(src)
-        missing = [b for b in _A2A_BARRIERS
-                   if not any(ln.startswith("s_barrier_wait") and b in ln for ln in insts)]
-        assert not missing, f"Kernel {base!r}: barriers dropped: {missing}"
+        lines = src.splitlines()
+        drawn = next(i for i, ln in enumerate(lines) if ln.startswith("label_a2a_ticket_drawn"))
+        read = next(i for i in range(drawn, len(lines)) if lines[i].startswith("ds_load_b32"))
+        fill = next(i for i in range(read, len(lines)) if lines[i].startswith("tensor_load_to_lds"))
+        for what, first, last in (("published", drawn, read), ("read", read, fill)):
+            assert any(ln.startswith("s_barrier_wait -1") for ln in lines[first:last]), \
+                f"Kernel {base!r}: no barrier once the ticket is {what}"
+        assert any(ln.startswith("s_barrier_wait") and "every wave passed its last flag wait" in ln
+                   for ln in lines[fill:]), f"Kernel {base!r}: no barrier ahead of the exit tally"
 
 
 def _after_loop_tensor_waits(src):
@@ -566,7 +566,7 @@ def _gl2_plain_kernels(group):
         path = os.path.join(tmp, "plain.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(config, f)
-        return emit_kernels_from_config(path, limit=None, arch=_ARCH, global_overrides=_PLAIN_GIR)
+        return emit_kernels_from_config(path, limit=None, arch=_ARCH)
 
 
 @pytest.fixture(scope="module", params=_GL2_GROUPS)

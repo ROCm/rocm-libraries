@@ -657,3 +657,14 @@ def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa
     assert str(handoff) == before
     assert "s_barrier_signal -1" in before
     assert "s_barrier_wait -1" in before
+
+
+@pytest.mark.parametrize("comment", ["every wave passed its last flag wait", "SDMA handshake sync"])
+def test_gir_leaves_a_barrier_that_orders_global_memory(comment):
+    """No LDS access asks for it, so GIR would place none where it stood."""
+    use_isa("gfx1250", 32)
+    root = Module("kernelBody")
+    root.add(_seq(_girAction(0), SBarrier(comment=comment), SBarrier(comment="ticket read"),
+                  _girAction(1)))
+    assert stripGirFencedBarriers(root) == 1
+    assert [barrier.comment for barrier in _barriers(root)] == [comment]

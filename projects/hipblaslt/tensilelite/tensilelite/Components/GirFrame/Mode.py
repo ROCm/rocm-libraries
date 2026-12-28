@@ -77,11 +77,8 @@ def ownershipBlockers(state, family=None):
     for all copies of its loop body, behind the loop: which buffer it writes depends on the copy
     that jumps to it, and the region ends before it, so the two together stay out.
 
-    Two features put LDS accesses or address writes in the region that the recorder does not
-    describe. A fused all-to-all kernel passes its election ticket through LDS.
     ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
-    resident operand's LDS address differently."""
-    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
+    resident operand's LDS address differently, and the recorder does not describe that."""
     family = Families.classify(state) if family is None else family
     if family not in _OWNABLE_PGR:
         yield "family %s" % family
@@ -109,8 +106,6 @@ def ownershipBlockers(state, family=None):
         yield "TDMSplit"
     if state.get("ReuseAcrossPersistent"):
         yield "ReuseAcrossPersistent"
-    if isFusedA2A(state["ProblemType"]):
-        yield "fused all-to-all"
 
 
 def ownable(state, family=None):

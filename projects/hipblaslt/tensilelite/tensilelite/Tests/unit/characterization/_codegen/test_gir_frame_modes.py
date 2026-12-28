@@ -412,3 +412,25 @@ def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_clus
         order = re.findall(r"^s_(?:wait_dscnt 0|barrier_(?:signal|wait) -\d)", handshake, re.M)
         assert order == ["s_wait_dscnt 0", "s_barrier_signal -1", "s_barrier_wait -1",
                          "s_barrier_signal -3"], base
+
+
+@pytest.mark.parametrize("group", [0, 1], ids=["plr", "half_plr"])
+def test_an_owned_a2a_gemm_kernel_orders_the_election_ticket_with_the_first_fill(group):
+    # Wave 0 publishes the ticket at the start of LDS buffer 0, every wave reads it, and the first
+    # fill writes over it. The whole workgroup skips the election or none of it does, so the fence
+    # ahead of the ticket's read stands inside it. The one ahead of the fill lies behind the place
+    # where the waves that enqueue join the others.
+    kernels = [(base, src) for base, src, err, kernel in emit_kernels_from_config(
+                   corpus.FUSED_A2A[0].config, limit=None, arch="gfx1250", canonical=False,
+                   size_group_index=group, with_kernels=True)
+               if not err and Mode.ownsLegacyLds(kernel)]
+    assert kernels
+    for base, src in kernels:
+        drawn = src.index("\nlabel_a2a_ticket_drawn:")
+        read = src.index("\nds_load_b32", drawn)
+        joined = src.index("\nlabel_A2ASkipEnqueueWave:", read)
+        fill = src.index("\ntensor_load_to_lds", joined)
+        assert src[drawn:read].count("GIR fence (RAW)") == 1, base
+        assert src[read:joined].count("s_barrier_signal -1") == 0, base
+        assert "GIR fence (WAR)" in src[joined:fill], base
+        assert "every wave passed its last flag wait" in src[fill:], base

@@ -95,7 +95,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
+from .Components.GirFrame.Recorder import (EPILOGUE_LDS, MAILBOX_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
                                            TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
@@ -11362,6 +11362,9 @@ class KernelWriterAssembly(KernelWriter):
     """
     module    = Module("a2aElect")
     skipLabel = Label("A2ASkipEnqueue", "")
+    # Where single waves of an electing work-group leave. A whole work-group branches to skipLabel,
+    # so the barriers behind that branch are met by all of its waves or by none.
+    waveSkipLabel = Label("A2ASkipEnqueueWave", "")
     drawnLbl  = Label(self.labels.getNameInc("a2a_ticket_drawn"), "")
     numWaves  = kernel["NumThreads"] // kernel["WavefrontSize"]
 
@@ -11419,12 +11422,17 @@ class KernelWriterAssembly(KernelWriter):
     vTk   = self.vgprPool.checkOut(1, tag="a2aElect_ldsTicket")
     module.add(VMovB32(dst=vgpr(vAddr), src=0, comment="LDS slot 0"))
     module.add(VMovB32(dst=vgpr(vTk), src=sgpr(data), comment="ticket"))
-    module.add(DSStoreB32(vgpr(vAddr), vgpr(vTk), DSModifiers(offset=0), comment="publish the ticket"))
+    # The ticket lies where the persistent work-item mailbox does, at the start of buffer 0.
+    module.add(recorderOf(self).ldsAccess(
+        DSStoreB32(vgpr(vAddr), vgpr(vTk), DSModifiers(offset=0), comment="publish the ticket"),
+        MAILBOX_LDS, WRITE))
     module.add(SWaitCnt(dscnt=0))
     module.add(drawnLbl)
     module.add(SBarrier(comment="ticket published"))
     module.add(VMovB32(dst=vgpr(vAddr), src=0))
-    module.add(DSLoadB32(vgpr(vTk), vgpr(vAddr), DSModifiers(offset=0), comment="the ticket"))
+    module.add(recorderOf(self).ldsAccess(
+        DSLoadB32(vgpr(vTk), vgpr(vAddr), DSModifiers(offset=0), comment="the ticket"),
+        MAILBOX_LDS, READ))
     module.add(SWaitCnt(dscnt=0))
     module.add(VReadfirstlaneB32(dst=sgpr(data), src=vgpr(vTk)))
     module.add(SBarrier(comment="ticket read"))
@@ -11436,7 +11444,7 @@ class KernelWriterAssembly(KernelWriter):
     nq = self.sgprPool.checkOut(1, tag="a2aElect_numQueues", preventOverflow=False)
     module.add(SSubU32(dst=sgpr(nq), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
     module.add(SCmpGeU32(src0=sgpr(wave), src1=sgpr(nq), comment="wave index >= W-1?"))
-    module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="no queue for this wave"))
+    module.add(SCBranchSCC1(labelName=waveSkipLabel.getLabelName(), comment="no queue for this wave"))
     share  = not self.states.asmCaps["HasSAtomic"]
     shMask = shHost = None
     if share:
@@ -11447,7 +11455,7 @@ class KernelWriterAssembly(KernelWriter):
     if share:
       self.a2aSettleQueue(module, data, nq, shMask, shHost, numWaves)
       module.add(SCmpGeU32(src0=sgpr(data), src1=sgpr(nq), comment="queue >= W-1?"))
-      module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="no queue for this wave"))
+      module.add(SCBranchSCC1(labelName=waveSkipLabel.getLabelName(), comment="no queue for this wave"))
 
     lo       = iBSgpr
     nextLbl  = Label(self.labels.getNameInc("a2a_next_batch"), "advance to the next batch")
@@ -11488,7 +11496,7 @@ class KernelWriterAssembly(KernelWriter):
     if share:
       self.a2aSettleQueue(module, data, nq, shMask, shHost, numWaves)
     module.add(SCmpLgU32(src0=sgpr(lo), src1=sgpr("A2ABlockLo"), comment="placed the next batch?"))
-    module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment="done"))
+    module.add(SCBranchSCC1(labelName=waveSkipLabel.getLabelName(), comment="done"))
     hi = self.sgprPool.checkOut(1, tag="a2aElect_hi", preventOverflow=False)
     module.add(SAddU32(dst=sgpr(hi), src0=sgpr(lo), src1=sgpr("A2ABlockCount"), comment="bHi"))
     module.add(SCmpLtU32(src0=sgpr(hi), src1=sgpr("NumWorkGroups1"), comment="batches left?"))
@@ -11500,6 +11508,7 @@ class KernelWriterAssembly(KernelWriter):
     if share:
       self.sgprPool.checkIn(shMask)
       self.sgprPool.checkIn(shHost)
+    module.add(waveSkipLabel)
     module.add(skipLabel)
     return module
 

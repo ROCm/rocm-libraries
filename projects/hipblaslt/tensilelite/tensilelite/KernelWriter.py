@@ -81,7 +81,8 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import clusterHandshakeBarriers, handOver, nameActions
+from .Components.GirFrame.Finalize import (GLOBAL_SYNC_BARRIERS, handOver, keptBarriers,
+                                            nameActions)
 from .Components.GirFrame.Divergence import UNCONDITIONAL_BRANCHES, waveDivergentBranches
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
@@ -231,9 +232,9 @@ def stripGirFencedBarriers(rootModule):
   """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
   how many: those between its first and last action. A barrier before the first one orders LDS
   accesses the frame contract does not describe; one after the last action (the tail loop, the
-  epilogue), a cluster-scope barrier, the local barrier of a cluster handshake
-  (`clusterHandshakeBarriers`) and a scaffold-owned sync stay as well."""
-  handshakes = clusterHandshakeBarriers(rootModule)
+  epilogue), a cluster-scope barrier, one that orders more than LDS (`keptBarriers`) and a
+  scaffold-owned sync stay as well."""
+  kept = keptBarriers(rootModule)
   actions = [index for index, item in enumerate(rootModule.flatitems())
              if sched_is_instruction(item) and item.getGirActionData() is not None]
   first = actions[0] if actions else -1
@@ -251,7 +252,7 @@ def stripGirFencedBarriers(rootModule):
         continue
       index, position = position, position + 1
       if sched_is_barrier(item) and not owned and not sched_rocisa_view(item).clusterScope \
-         and first < index < last and id(item) not in handshakes:
+         and first < index < last and id(item) not in kept:
         removed += 1
         continue
       keptItems.append(item)
@@ -889,9 +890,7 @@ def _emitGlobalReadsSplatFirst(kernel, tP1st, tP2nd, emit1st, emitMx, emit2nd):
 
 
 # Workgroup barriers postMainLoopBarrierCheckAndReset keeps, matched on their comments.
-_PLANNER_KEPT_BARRIERS = ("SDMA handshake sync",
-                          "ticket published", "ticket read",
-                          "every wave passed its last flag wait")
+_PLANNER_KEPT_BARRIERS = GLOBAL_SYNC_BARRIERS + ("ticket published", "ticket read")
 
 
 ################################################################################
@@ -9051,7 +9050,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
-        handOver(legacyFrame, clusterHandshakeBarriers(moduleKernelBody.body))
+        handOver(legacyFrame, keptBarriers(moduleKernelBody.body))
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)

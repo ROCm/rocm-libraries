@@ -119,37 +119,43 @@ def spanWithModules(body):
     return [(item, names) for _, item, names in flat[first:last + 1]]
 
 
-def clusterHandshakeBarriers(body):
-    """`{id: barrier}` of the workgroup barriers of `body` that belong to a cluster handshake: those in a
-    module that holds a cluster-scope barrier itself. Every wave must have finished its reads before
-    the elected one releases a peer's LDS buffer, so the barrier has to stay ahead of the cluster
-    signal, where a fence GIR places next to the fill would not be."""
+#: The comments of the workgroup barriers by which fused all-to-all orders global memory: every wave's
+#: stores have landed before one of them tells the SDMA engine, or a peer rank, that they have.
+GLOBAL_SYNC_BARRIERS = ("SDMA handshake sync", "every wave passed its last flag wait")
+
+
+def keptBarriers(body):
+    """`{id: barrier}` of the workgroup barriers of `body` that order more than this workgroup's LDS, so
+    that no fence GIR places can stand in for them: the `GLOBAL_SYNC_BARRIERS`, and those of a
+    cluster handshake, in a module that holds a cluster-scope barrier itself. Every wave must have
+    finished its reads before the elected one releases a peer's LDS buffer, so that barrier has to
+    stay ahead of the cluster signal, where a fence GIR places next to the fill would not be."""
     from rocisa.code import Module
     from ...ir import sched_is_barrier, sched_rocisa_view
     found, modules = {}, [body]
     while modules:
         items = modules.pop().items()
         modules += [item for item in items if isinstance(item, Module)]
-        barriers = [item for item in items if sched_is_barrier(item)]
-        if any(sched_rocisa_view(item).clusterScope for item in barriers):
-            found.update((id(item), item) for item in barriers
-                         if not sched_rocisa_view(item).clusterScope)
+        barriers = [(item, sched_rocisa_view(item)) for item in items if sched_is_barrier(item)]
+        handshake = any(view.clusterScope for _, view in barriers)
+        found.update((id(item), item) for item, view in barriers if not view.clusterScope
+                     and (handshake or any(sync in view.comment for sync in GLOBAL_SYNC_BARRIERS)))
     return found
 
 
-def handOver(frame, handshakes=()):
+def handOver(frame, kept=()):
     """Hand the region of `frame` to GIR, for a legacy kernel it owns: no workgroup barrier may be
     left between GIR's first and last action, since GIR's fence placement would take it for a fence
     it did not place, and the region's instructions lose their memory tokens, which the GIR action
-    data replaces. `handshakes` holds the ids of the barriers that stay
-    (`clusterHandshakeBarriers`), which GIR takes for the fences they are. Returns how many instructions lost their tokens."""
+    data replaces. `kept` holds the ids of the barriers that stay (`keptBarriers`), which GIR takes
+    for the fences they are. Returns how many instructions lost their tokens."""
     from ...ir import sched_is_barrier, sched_rocisa_view
     span = [inst for block in frame.blocks for inst in block.instructions]
     actions = [index for index, inst in enumerate(span) if inst.getGirActionData() is not None]
     if actions:
         left = [_text(inst) for inst in span[actions[0]:actions[-1]]
                 if sched_is_barrier(inst) and not sched_rocisa_view(inst).clusterScope
-                and id(inst) not in handshakes]
+                and id(inst) not in kept]
         if left:
             raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
                                      "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
@@ -340,12 +346,14 @@ def checkLoopMapping(contract, streams, accessed, blockOf, loopOf, loop, kernelN
                                      % (kernelName, *streams[gen], len(landing)))
 
 
-def referencePredecessors(blocks, back, detours=frozenset()):
+def referencePredecessors(blocks, back, detours=frozenset(), rotating=frozenset()):
     """`{block index: predecessor index}`: the block each block's reference path comes from, of
     its predecessors that control reaches and that do not reach it by a back edge the one latest
-    in program order.
+    in program order, but one behind a block of `rotating` before one that skips them all.
 
-    The reference path is the program-order path to a block. It runs every loop once, and past a
+    The reference path is the program-order path to a block. It runs every loop once, so where
+    fused all-to-all writes the code a skipped main loop runs behind the loop, it still comes down
+    the loop, whose swaps `rotating` holds. Past a
     branch whose arms rejoin it comes down the arm written last, but not down one of `detours`, the
     blocks holding a swap the tokens do not follow, while another arm rejoins it. An arm that never
     reaches the block, such as the optimized no-load loop that leaves through the global write, is not on
@@ -359,7 +367,15 @@ def referencePredecessors(blocks, back, detours=frozenset()):
         for successor in block.successors:
             if (block.index, successor.index) not in back:
                 out.setdefault(successor.index, []).append(block.index)
-    return {index: max(predecessors, key=lambda source: (source not in detours, source))
+    behind, work = set(rotating), list(rotating)
+    while work:
+        source = work.pop()
+        for successor in blocks[source].successors:
+            if (source, successor.index) not in back and successor.index not in behind:
+                behind.add(successor.index)
+                work.append(successor.index)
+    return {index: max(predecessors,
+                       key=lambda source: (source not in detours, source in behind, source))
             for index, predecessors in out.items()}
 
 
@@ -631,8 +647,10 @@ def nameActions(writer, body):
     generations = _generationsOf(actions, stamped, ring)
     swaps = frame.swaps = _swapsByBlock(actions)
     detours = {block.index for record, block in actions.values() if record.detour}
-    frames = textFrames(blocks, referencePredecessors(blocks, back, detours), swaps, generations,
-                        ring)
+    loopOf = innermostLoops(blocks, loops(blocks, back))
+    rotating = {index for index in swaps if index in loopOf}
+    frames = textFrames(blocks, referencePredecessors(blocks, back, detours, rotating), swaps,
+                        generations, ring)
     checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName)
     accessed = {}
     for block in blocks:
@@ -655,7 +673,6 @@ def nameActions(writer, body):
         # runs under the entry frame, so no loop has to hold a generation with an incoming.
         contract.generations = {generation.id: generation for generation in generations.values()}
         return frame
-    loopOf = innermostLoops(blocks, loops(blocks, back))
     loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
     contract.generations = {
         generation.id: generation._replace(entry=frames[loop[0]][generation.id])

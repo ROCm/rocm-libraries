@@ -65,6 +65,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"LocalSplitU": 2},
     {"HalfPLR": True},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     auto(["tdm3"])
@@ -90,8 +91,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"DirectToVgprA": True},
     # Decoupled PGR, even at equal depths.
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
-    # The fused all-to-all election passes its ticket through LDS without the recorder.
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
     auto(["tdm3"])
@@ -104,6 +103,7 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
     {"HalfPLR": True},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr1"])
@@ -125,8 +125,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"ReuseAcrossPersistent": 2},
     {"DirectToVgprB": True},
     {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 1},
-    # The fused all-to-all election passes its ticket through LDS without the recorder.
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_does_not_own_a_tdm2_pgr1_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_pgr1"])
@@ -148,6 +146,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
     {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"TDMStoreInst": True},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr2"])
@@ -169,7 +168,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     {"ReuseAcrossPersistent": 1},
     {"DirectToVgprA": True},
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_pgr2"])
@@ -181,6 +179,7 @@ def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
 @pytest.mark.parametrize("overrides", [
     {}, {"PrefetchGlobalRead": 2}, {"LocalSplitU": 2}, {"PrefetchAcrossPersistent": True},
     {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     auto(["tdm2_eps"])
@@ -201,7 +200,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 1},
     {"DirectToVgprA": True},
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_eps"])
