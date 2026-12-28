@@ -403,7 +403,6 @@ class SplitKVPipelineSpec:
     logits: str
     sink: str
     pagedkv: str = "f"
-    squant: str = "f"
     spad: str = "f"
     skpad: str = "f"
     dpad: str = "f"
@@ -418,7 +417,6 @@ class SplitKVCombineSpec:
     spad: str
     dvpad: str
     lse: str
-    squant: str = "f"
 
 
 @dataclass(frozen=True)
@@ -954,20 +952,18 @@ def _splitkv_receipt_filter(
         return (
             dtype in ("fp16", "bf16")
             and spec.bias in ("no", "alibi")
-            and spec.squant == "f"
             and spec.sink == "f"
         )
     if receipt == 4:
         return (
             dtype in ("fp16", "bf16")
             and spec.bias in ("no", "bias")
-            and spec.squant == "f"
             and spec.sink == "f"
         )
     if receipt == 200:
-        return dtype in ("fp16", "bf16") and spec.squant == "f"
+        return dtype in ("fp16", "bf16")
     if receipt == 600:
-        return dtype in ("fp16", "bf16") and spec.squant == "f"
+        return dtype in ("fp16", "bf16")
     if receipt in (800, 801):
         return dtype == "fp32"
     return True
@@ -978,11 +974,10 @@ def get_splitkv_combine_pipelines(
 ) -> List[SplitKVCombineSpec]:
     """Split-KV combine kernel pipelines."""
     specs: List[SplitKVCombineSpec] = []
-    squant = "f"
 
     if dtype in DT_FP16_BF16:
         for spad, dvpad, lse in itertools.product(BOOLS, BOOLS, BOOLS):
-            specs.append(SplitKVCombineSpec(spad, dvpad, lse, squant))
+            specs.append(SplitKVCombineSpec(spad, dvpad, lse))
     return specs
 
 
@@ -2158,8 +2153,7 @@ def _expand_splitkv(
         comb_specs = get_splitkv_combine_pipelines(dtype, receipt)
         if not comb_specs:
             continue
-        hdims = SPLITKV_COMBINE_HDIMS_FP16 if dtype in ("fp16", "bf16") else []
-        for hv in hdims:
+        for hv in SPLITKV_COMBINE_HDIMS_FP16:
             for mode in MODES:
                 if allowed_modes is not None and mode not in allowed_modes:
                     continue
