@@ -3046,7 +3046,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         return;
     }
 
-    int64_t rotating  = arg.rotating * 1024 * 1024;
+    int64_t rotating  = static_cast<int64_t>(arg.rotating) * 1024 * 1024;
 
     std::vector<int64_t> M(gemm_count), N(gemm_count), K(gemm_count), lda(gemm_count),
         ldb(gemm_count), ldc(gemm_count), ldd(gemm_count), lde(gemm_count);
