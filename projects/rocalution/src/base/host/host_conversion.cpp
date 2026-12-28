@@ -54,8 +54,8 @@ namespace rocalution
         assert(nrow > 0);
         assert(ncol > 0);
 
-        const int64_t size = host_dense_size(nrow, ncol);
-        if(size <= 0)
+        const int64_t size = dense_size(nrow, ncol);
+        if(size < 0)
         {
             return false;
         }

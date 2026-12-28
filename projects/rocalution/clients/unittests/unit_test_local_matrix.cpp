@@ -1168,42 +1168,52 @@ TYPED_TEST(local_matrix, conversion_falls_back_to_csr_for_unsuitable_matrices)
         << log;
 }
 
-TEST(local_matrix_large, host_dense_conversion_keeps_oversized_matrices_in_csr)
+TYPED_TEST(local_matrix, dense_conversion_falls_back_to_csr_for_oversized_matrices)
 {
-    // The zero-entry path allocates directly instead of calling csr_to_dense.
+    using T = typename TypeParam::value_type;
+
+    // Both backends allocate directly when the source has no stored entries.
     for(bool empty : {false, true})
     {
         SCOPED_TRACE(empty);
-        Csr<double> ref(2, std::numeric_limits<int>::max() / 2 + 1);
+        Csr<T> ref(2, std::numeric_limits<int>::max() / 2 + 1);
         if(!empty)
         {
-            ref.add(0, 7.0);
+            ref.add(0, static_cast<T>(7));
         }
         ref.end_row();
         ref.end_row();
 
         PtrType* row_offset = nullptr;
         int*     col        = nullptr;
-        double*  val        = nullptr;
+        T*       val        = nullptr;
         make_local_matrix(Backend::Host, ref)->LeaveDataPtrCSR(&row_offset, &col, &val);
         const auto original = reinterpret_cast<std::uintptr_t>(row_offset);
 
-        LocalMatrix<double> A;
+        LocalMatrix<T> A;
         A.SetDataPtrCSR(&row_offset, &col, &val, "A", ref.nnz(), ref.n, ref.m);
+        if(this->backend() == Backend::Accelerator)
+        {
+            A.MoveToAccelerator();
+        }
+
         std::string log = logged([&] { A.ConvertToDENSE(); });
         ASSERT_IN_LOOP(A.GetFormat() == CSR);
         EXPECT_EQ(A.GetNnz(), ref.nnz());
-        expect_matrix(A, ref, csr_format, Backend::Host);
+        expect_matrix(A, ref, csr_format, this->backend());
         EXPECT_NE(log.find("Matrix conversion to DENSE failed, falling back to CSR format"),
                   std::string::npos)
             << log;
 
-        // Both paths must retain the row offsets, even when there are no values.
-        A.LeaveDataPtrCSR(&row_offset, &col, &val);
-        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(row_offset), original);
-        rocalution::free_host(&row_offset);
-        rocalution::free_host(&col);
-        rocalution::free_host(&val);
+        // Only the host path keeps the original storage. HIP retries on the host.
+        if(this->backend() == Backend::Host)
+        {
+            A.LeaveDataPtrCSR(&row_offset, &col, &val);
+            EXPECT_EQ(reinterpret_cast<std::uintptr_t>(row_offset), original);
+            rocalution::free_host(&row_offset);
+            rocalution::free_host(&col);
+            rocalution::free_host(&val);
+        }
     }
 }
 

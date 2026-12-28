@@ -191,7 +191,7 @@ namespace rocalution
         this->Clear();
 
         // Even a matrix without stored entries needs the full dense allocation.
-        const int64_t size = host_dense_size(mat.GetM(), mat.GetN());
+        const int64_t size = dense_size(mat.GetM(), mat.GetN());
         if(size < 0)
         {
             return false;

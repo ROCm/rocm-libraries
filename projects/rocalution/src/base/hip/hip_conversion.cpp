@@ -24,6 +24,7 @@
 #include "hip_conversion.hpp"
 #include "../../utils/def.hpp"
 #include "../matrix_formats.hpp"
+#include "../matrix_formats_ind.hpp"
 #include "hip_allocate_free.hpp"
 #include "hip_blas.hpp"
 #include "hip_kernels_conversion.hpp"
@@ -700,7 +701,13 @@ namespace rocalution
         assert(backend != NULL);
         assert(src_descr != NULL);
 
-        allocate_hip(nrow * ncol, &dst->val);
+        const int64_t size = dense_size(nrow, ncol);
+        if(size < 0)
+        {
+            return false;
+        }
+
+        allocate_hip(size, &dst->val);
 
         if(DENSE_IND_BASE == 0)
         {
@@ -719,7 +726,7 @@ namespace rocalution
         else
         {
             ValueType* temp = NULL;
-            allocate_hip(nrow * ncol, &temp);
+            allocate_hip(size, &temp);
 
             rocsparse_status sparse_status
                 = rocsparseTcsr2dense(ROCSPARSE_HANDLE(backend->ROC_sparse_handle),

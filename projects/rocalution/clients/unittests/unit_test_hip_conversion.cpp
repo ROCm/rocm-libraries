@@ -24,6 +24,7 @@
 // Conversions between the formats of the accelerator, checked through the
 // host conversion back to CSR
 
+#include <limits>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -350,6 +351,31 @@ INSTANTIATE_TEST_SUITE_P(formats,
                          [](const testing::TestParamInfo<Format>& info) {
                              return format_name(info.param) + std::to_string(info.param.blockdim);
                          });
+
+TEST(hip_conversion_dense, csr_to_dense_rejects_an_oversized_result_before_allocation)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+
+    rocsparse_mat_descr descr = nullptr;
+    ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
+
+    rocalution::MatrixCSR<double, int, PtrType> src{};
+    src.row_offset = to_device<PtrType>({0, 1, 1});
+    src.col        = to_device<int>({0});
+    src.val        = to_device<double>({1.0});
+
+    const int                       ncol = std::numeric_limits<int>::max() / 2 + 1;
+    rocalution::MatrixDENSE<double> dst{};
+    EXPECT_FALSE(rocalution::csr_to_dense_hip(
+        rocalution::_get_backend_descriptor(), 2, ncol, src, descr, &dst));
+    EXPECT_EQ(dst.val, nullptr);
+
+    rocalution::free_hip(&dst.val);
+    rocalution::free_hip(&src.row_offset);
+    rocalution::free_hip(&src.col);
+    rocalution::free_hip(&src.val);
+    EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+}
 
 TEST(hip_conversion_dense, a_dense_matrix_of_zeros_converts_to_csr_without_entries)
 {

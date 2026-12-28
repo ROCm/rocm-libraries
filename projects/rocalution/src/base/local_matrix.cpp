@@ -2183,7 +2183,7 @@ namespace rocalution
                     this->local_backend_, matrix_format, blockdim);
                 assert(new_mat != NULL);
 
-                // If conversion fails, try CSR before we give up
+                // Fall back to CSR if the requested format cannot hold the matrix.
                 if(new_mat->ConvertFrom(*this->matrix_host_) == false)
                 {
                     LOG_VERBOSE_INFO(2,
@@ -2192,8 +2192,8 @@ namespace rocalution
                                          << " failed, falling back to CSR format");
                     delete new_mat;
 
-                    // Keep the original storage when the dense result is too large.
-                    if(matrix_format == DENSE && this->GetFormat() == CSR)
+                    // DENSE conversion always starts from CSR, so keep its storage.
+                    if(matrix_format == DENSE)
                     {
                         return;
                     }

@@ -269,14 +269,22 @@ namespace
 }
 
 // Check the inclusive limit without allocating the corresponding dense array.
-TEST(host_conversion, dense_size_is_limited_by_the_host_index_type)
+TEST(host_conversion, dense_size_is_limited_by_the_index_type)
 {
-    const int limit = std::numeric_limits<int>::max();
-    EXPECT_EQ(rocalution::host_dense_size(1, limit), limit);
-    EXPECT_EQ(rocalution::host_dense_size(2, limit / 2 + 1), -1);
-    EXPECT_EQ(rocalution::host_dense_size(limit, limit), -1);
-    EXPECT_EQ(rocalution::host_dense_size(0, limit), 0);
-    EXPECT_EQ(rocalution::host_dense_size(-1, -1), -1);
+    const int64_t limit = std::numeric_limits<int>::max();
+    EXPECT_EQ(rocalution::dense_size(1, limit), limit);
+    EXPECT_EQ(rocalution::dense_size(2, limit / 2 + 1), -1);
+    EXPECT_EQ(rocalution::dense_size(limit, limit), -1);
+    EXPECT_EQ(rocalution::dense_size(0, limit), 0);
+    EXPECT_EQ(rocalution::dense_size(-1, 0), -1);
+    EXPECT_EQ(rocalution::dense_size(0, -1), -1);
+
+    // Narrowing either dimension first would turn it into zero. Their product
+    // would overflow even int64_t if computed before the dimension checks.
+    const int64_t wide = int64_t{1} << 32;
+    EXPECT_EQ(rocalution::dense_size(wide, 0), -1);
+    EXPECT_EQ(rocalution::dense_size(0, wide), -1);
+    EXPECT_EQ(rocalution::dense_size(wide, wide), -1);
 }
 
 TYPED_TEST(host_conversion, csr_to_dense_rejects_an_oversized_result_before_allocation)
