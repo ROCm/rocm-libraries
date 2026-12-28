@@ -366,12 +366,13 @@ def test_the_staged_read_ahead_is_the_one_theta_realizes(tuned):
       assert shortened == 0, depth
 
 
-def _one_k_iteration(tmp_path, m, n, autoSelect=0):
+def _one_k_iteration(tmp_path, m, n, autoSelect=0, **forks):
   """The unit-test config at an `m` x `n` tile and LoopIters 1, every searched parameter free."""
   changes = {name: [-1] for name in _SEARCHED_FREE}
   # The config's VectorWidthA 8 needs M to be a multiple of 8.
   changes.update(MatrixInstruction=[[16, 16, 128, 1, 1, m, n, 2, 2]], DepthU=[128],
                  VectorWidthA=[-1], VectorWidthB=[-1])
+  changes.update(forks)
   return _with_forks(tmp_path, "tile%dx%d.yaml" % (m, n), changes, autoSelect)
 
 
@@ -1154,7 +1155,7 @@ def _free_config(tmp_path, autoSelect):
 
 
 def test_auto_select_states_its_choice_in_the_solution(tmp_path):
-  states = _derive(_free_config(tmp_path, 1))
+  states = _derive(_one_k_iteration(tmp_path, 2, 4, autoSelect=1))
   assert len(states) == 1
   state = states[0]
   assert state["LoopModelAutoSelect"] == 0
@@ -1165,7 +1166,7 @@ def test_auto_select_states_its_choice_in_the_solution(tmp_path):
 
 
 def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
-  states = _derive(_free_config(tmp_path, 3))
+  states = _derive(_one_k_iteration(tmp_path, 2, 4, autoSelect=3))
   assert len(states) == 3
   chosen = [tuple(int(state[name]) for name in sorted(_SEARCHED_FREE)) for state in states]
   assert len(set(chosen)) == 3
@@ -1173,7 +1174,7 @@ def test_auto_select_n_benchmarks_the_n_best_candidates(tmp_path):
     assert state["LoopModelAutoSelect"] == 0
     assert state["SuppressNoLoadLoop"] is True
   # N = 1 picks one kernel alone: tier 0's first that builds and emits.
-  single = _derive(_free_config(tmp_path, 1))
+  single = _derive(_one_k_iteration(tmp_path, 2, 4, autoSelect=1))
   assert len(single) == 1 and single[0]["LoopModelAutoSelect"] == 0
 
 
@@ -1591,21 +1592,16 @@ def test_a_parameter_outside_tier_0_s_inputs_leaves_tier_0_as_it_is(tmp_path, tu
   assert expand.inputsOf(state) != expand.inputsOf(tuned)
 
 
-def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path):
+@pytest.mark.parametrize("name", (None, *_SHARED_OTHER), ids=lambda name: name or "default")
+def test_a_shared_parameter_can_change_whether_a_kernel_emits(tmp_path, name):
   from config_harness import emit_kernels_from_config
 
-  def emits(path):
-    (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH,
-                                                      canonical=False)
-    return not err
-
-  assert emits(_CONFIG)
-  refused = [name for name, value in sorted(_SHARED_OTHER.items())
-             if not emits(_with_forks(tmp_path, name + ".yaml", {name: [value]}))]
-  # The tuned kernel sits at its register budgets, and how C is stored can take it over one,
-  # though tier 0 ranks it the same.  That is why a fork that shares a ranking judges each
-  # candidate with its own build and emit (`expand.ForkPlan.share`).
-  assert refused == ["StorePriorityOpt"]
+  path = _CONFIG if name is None else _with_forks(tmp_path, name + ".yaml",
+                                                 {name: [_SHARED_OTHER[name]]})
+  (_base, _source, err), = emit_kernels_from_config(path, limit=None, arch=_ARCH, canonical=False)
+  # StorePriorityOpt can exceed the tuned kernel's register budget even though tier 0 ranks
+  # it the same. Each fork must judge its candidates with its own build and emit.
+  assert bool(err) == (name == "StorePriorityOpt")
 
 
 def test_a_fork_that_shares_a_ranking_keeps_what_its_own_search_would(monkeypatch):
@@ -1661,8 +1657,9 @@ def test_a_fork_that_shares_a_ranking_keeps_what_its_own_search_would(monkeypatc
 
 
 def test_auto_select_searches_once_for_forks_that_share(tmp_path, capfd):
-  shared = {"WorkGroupMapping": [1, 8], "ClusterAIDMapping": [-2, -1]}
-  states = _derive(_with_forks(tmp_path, "shared.yaml", shared, autoSelect=2))
+  # A small tile exercises fork expansion with two distinct candidates per fork.
+  states = _derive(_one_k_iteration(tmp_path, 2, 4, autoSelect=2,
+                                    WorkGroupMapping=[1, 8], ClusterAIDMapping=[-2, -1]))
   out = capfd.readouterr().out
   assert "LoopModelAutoSelect: 1 search(es) for 4 fork(s)" in out
   # Four forks of two kernels each, every fork with the search's two candidates.
