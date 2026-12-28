@@ -22,10 +22,10 @@ namespace ck_tile {
 //   3. runs PV of tile i - 1, computing P of tile i between the WMMAs,
 //   4. stores P of tile i once all have read that of tile i - 1. The LDS has room for one P only. A
 //      split barrier, signalled halfway through PV, makes that wait short.
-template <typename Problem_>
-struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_>
+template <typename Problem_, typename Policy_ = MlaDecodePipelineTdmTallPolicy>
+struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
 {
-    using Base = MlaDecodeTdmBase<Problem_>;
+    using Base = MlaDecodeTdmBase<Problem_, Policy_>;
     using Base::kBlockTokens;
     using Base::kM0;
     using Base::kN0;
@@ -56,9 +56,10 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_>
     // See MlaDecodePipelineTdm::kMaxHidden.
     static constexpr index_t kMaxHidden = kN0;
 
-    // Operands are read this many steps ahead, of two WMMAs in QK and eight in PV.
-    static constexpr index_t kKReadAhead = 8;
-    static constexpr index_t kVReadAhead = 3;
+    static constexpr index_t kKReadAhead =
+        Base::Policy::template GetKReadAhead<typename Base::Problem>();
+    static constexpr index_t kVReadAhead =
+        Base::Policy::template GetVReadAhead<typename Base::Problem>();
 
     // The code to fetch ahead: of the main loop, and of what follows it.
     static constexpr index_t kCodeStart = 16384;

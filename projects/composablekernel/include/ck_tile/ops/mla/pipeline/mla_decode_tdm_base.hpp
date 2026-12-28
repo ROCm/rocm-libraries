@@ -4,9 +4,9 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/ops/gemm/warp/warp_gemm_dispatcher.hpp"
 #include "ck_tile/ops/mla/block/mla_decode_lds.hpp"
 #include "ck_tile/ops/mla/pipeline/mla_decode_pipeline_problem.hpp"
+#include "ck_tile/ops/mla/pipeline/mla_decode_pipeline_tdm_policy.hpp"
 
 namespace ck_tile {
 
@@ -20,10 +20,11 @@ namespace ck_tile {
 // 8 * h .. 8 * h + 7 and 16 + 8 * h .. 16 + 8 * h + 7 of the 32 of row r. A result C(m, n) lane
 // n + 16 * h holds m = 8 * h .. 8 * h + 7. QK is computed as K * Q^T and PV as V * P^T, so a lane
 // always holds one row of Q, and two QK results are a P operand as they are.
-template <typename Problem_>
+template <typename Problem_, typename Policy_>
 struct MlaDecodeTdmBase
 {
     using Problem     = remove_cvref_t<Problem_>;
+    using Policy      = remove_cvref_t<Policy_>;
     using QDataType   = typename Problem::QDataType;
     using KVDataType  = typename Problem::KVDataType;
     using PDataType   = typename Problem::PDataType;
@@ -51,7 +52,7 @@ struct MlaDecodeTdmBase
     // KV rows are kRowPitch apart in LDS. The TDM box is kPadElements longer than a row and the
     // tensor ends with the row, so the transfer fills the pad with zeros. The pitch is an odd
     // multiple of 16 bytes: the 16 rows a wave reads at once start on different banks.
-    static constexpr index_t kPadElements = 8;
+    static constexpr index_t kPadElements = Policy::template GetRowPadding<Problem>();
     static constexpr index_t kBoxCols     = kHdimQK + kPadElements;
     static constexpr index_t kRowPitch    = kBoxCols * sizeof(KVDataType);
     static_assert(kRowPitch % 32 == 16);
@@ -93,7 +94,7 @@ struct MlaDecodeTdmBase
     };
 
 #if defined(__gfx125__)
-    using Wmma    = WmmaTraits<gfx125_t, bf16_t, bf16_t, float, 16, 16, 32>;
+    using Wmma    = typename Policy::template Wmma<Problem>;
     using Operand = typename Wmma::AVecType; // bf16 x 16
     using Result  = typename Wmma::CVecType; // float x 8
 

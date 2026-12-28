@@ -23,10 +23,10 @@ namespace ck_tile {
 //   3. moves its state to the row max of tile i and runs PV of tile i - 1. P of tile i is computed
 //      between the WMMAs, which leave the vector ALU idle, and stored at the end.
 // The reads of a run start in the last WMMAs of the run before it.
-template <typename Problem_>
-struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_>
+template <typename Problem_, typename Policy_ = MlaDecodePipelineTdmPolicy>
+struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
 {
-    using Base = MlaDecodeTdmBase<Problem_>;
+    using Base = MlaDecodeTdmBase<Problem_, Policy_>;
     using Base::kM0;
     using Base::kN0;
     using Base::kNumWaves;
@@ -83,9 +83,8 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_>
         CK_TILE_DEVICE static bool StoresLse() { return get_warp_id() == 0; }
     };
 
-    // Operands are read this many steps ahead. Of 64 rows a step is four WMMAs, which covers the
-    // latency with fewer operands in registers.
-    static constexpr index_t kReadAhead = kM0 == 64 ? 4 : 6;
+    static constexpr index_t kReadAhead =
+        Base::Policy::template GetReadAhead<typename Base::Problem>();
 
     // scale_log2: the softmax scale times log2(e). lane: the lane id.
     CK_TILE_DEVICE BlockResult operator()(const QRows& q_rows,
