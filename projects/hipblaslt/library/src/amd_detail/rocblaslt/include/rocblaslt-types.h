@@ -430,6 +430,7 @@ typedef enum rocblaslt_matmul_desc_attributes_
     ROCBLASLT_MATMUL_DESC_AMAX_D_POINTER             = 14,
     ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE     = 22,
     ROCBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE          = 23,
+    ROCBLASLT_MATMUL_DESC_FAST_ACCUM                 = 25,
     ROCBLASLT_MATMUL_DESC_A_SCALE_MODE               = 31,
     ROCBLASLT_MATMUL_DESC_B_SCALE_MODE               = 32,
     ROCBLASLT_MATMUL_DESC_SM_COUNT_TARGET            = 33,
@@ -678,6 +679,9 @@ struct RocblasltContractionProblem
     // threaded through a 60-argument constructor that every caller spells out.
     // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT. Set after construction, like streamKFlags.
     int32_t     int4EncodingA = 0;
+    // HIPBLASLT_MATMUL_DESC_FAST_ACCUM, set post-construction on every path that has a
+    // descriptor. It selects the library variant, so solution search needs it too.
+    bool        fastAccum = true;
     // Second D buffer: every D tile is also stored there (OutputPeerD kernels only).
     void*       dPeer = nullptr;
     void*       streamKFlags = nullptr;

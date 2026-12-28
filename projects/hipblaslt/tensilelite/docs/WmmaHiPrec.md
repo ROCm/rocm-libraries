@@ -11,7 +11,8 @@ The flips are exact, so only the rounding changes.
 | `FlipNegate` | Every WMMA computes `D = A*B - C`, and one operand is negated on every other K step. The accumulator holds `+S, -S, +S, ...` along K. Each wave draws one random coin per tile, which picks the step that is negated first. | XORs in the loop |
 | `DoubleStep` | Every K step runs each WMMA twice with C negated, the second time with one operand negated. The two roundings of a step land on accumulators of opposite sign. | 2x the WMMA work |
 
-`WmmaHiPrec` 0 leaves existing kernels unchanged.
+`WmmaHiPrec` 0 leaves existing kernels unchanged. The FAST_ACCUM attribute of hipBLASLt selects
+between the three; each gfx1250 FP8 / BF8 logic file has a Default, a `_WHPFN` and a `_WHPDS` version (`gfx1250-strict` has only Default).
 
 Set it in a TensileLite yaml with:
 

@@ -1072,6 +1072,16 @@ class SizeMapping:
                  'workspaceSizePerElemC'
                  ]
 
+    # The FAST_ACCUM variant this solution was built for; see restrictToWmmaHighPrecisionVariant.
+    wmmaHighPrecisionVariant = None
+
+    def state(self):
+        rv = {key: state(getattr(self, key)) for key in self.StateKeys}
+        # Emitted only for solutions built in variants, so others serialize unchanged.
+        if self.wmmaHighPrecisionVariant is not None:
+            rv['wmmaHighPrecisionVariant'] = self.wmmaHighPrecisionVariant
+        return rv
+
     @classmethod
     def FromOriginalState(cls, d):
         # This describes an existing artifact: preserve its argument version
@@ -1277,6 +1287,18 @@ class Solution:
                  'ideals',
                  'linearModel']
     HiddenKeys = ['originalSolution']
+
+    def restrictToWmmaHighPrecisionVariant(self, variant: int) -> None:
+        """Match only problems that request this FAST_ACCUM variant (its libraryValue).
+
+        The predicate covers selection; the size mapping field covers a launch by
+        solution index, which does not evaluate predicates.
+        """
+        own = self.problemPredicate
+        parts = own.value if own.tag == 'And' else (own,)
+        self.problemPredicate = ProblemPredicate.And(
+            [*parts, ProblemPredicate('WmmaHighPrecisionVariantEqual', value=variant)])
+        self.sizeMapping.wmmaHighPrecisionVariant = variant
 
     @classmethod
     def FromSolutionStruct(

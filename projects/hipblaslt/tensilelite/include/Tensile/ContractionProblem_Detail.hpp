@@ -192,7 +192,9 @@ namespace TensileLite
                                              lhs.getParams().streamKTileSchedulingMode(),
                                              rhs.getParams().streamKTileSchedulingMode(),
                                              lhs.getParams().uniformSummationOrder(),
-                                             rhs.getParams().uniformSummationOrder()))
+                                             rhs.getParams().uniformSummationOrder(),
+                                             lhs.getParams().wmmaHighPrecisionVariant(),
+                                             rhs.getParams().wmmaHighPrecisionVariant()))
                 return rv;
             return LexicographicCompare(lhs.bias().dataType(),
                                         rhs.bias().dataType(),
@@ -280,7 +282,8 @@ namespace std
                                           problem.mxTypeB(),
                                           problem.getParams().smCountTarget(),
                                           problem.getParams().streamKTileSchedulingMode(),
-                                          problem.getParams().uniformSummationOrder()),
+                                          problem.getParams().uniformSummationOrder(),
+                                          problem.getParams().wmmaHighPrecisionVariant()),
                 TensileLite::hash_combine(problem.bias().dataType(),
                                           problem.getParams().activationEnum(),
                                           problem.amaxd().dataType(),

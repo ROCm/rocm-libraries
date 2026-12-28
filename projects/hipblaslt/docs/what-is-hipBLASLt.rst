@@ -325,7 +325,7 @@ needs a matching device library. Clients look for one in ``/opt/rocm/lib`` unles
 and the contents of that device library. A solution index is therefore meaningful only for the
 library build and architecture that produced it. Don't carry indices across releases or GPUs.
 
-Two descriptor attributes deliberately constrain this selection.
+Three descriptor attributes deliberately constrain this selection.
 ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``, or the equivalent setting on the handle,
 restricts hipBLASLt to kernels that add up their partial results in a consistent order across the
 ``M`` and ``N`` dimensions. Identical rows of op(A) then yield bitwise identical rows of D, and
@@ -337,6 +337,42 @@ non-uniform result. In a build without rocRoller, a routed Stream-K kernel is re
 request is on and its grid does not divide the output tiles. A kernel whose grid divides the tiles,
 and a data-parallel rocRoller kernel, still run. ``HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET`` steers selection and grid sizing
 toward a compute-unit budget, which is useful when a GEMM has to share the device with other work.
+
+``HIPBLASLT_MATMUL_DESC_FAST_ACCUM`` selects how gfx1250 accumulates FP8, BF8, MXFP8 and MXBF8 products.
+The default, ``1``, is the fastest kernel. ``0`` selects a precise kernel, and the uniform summation
+order request decides which one:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``FAST_ACCUM``
+     - Uniform summation order
+     - Kernel
+   * - ``1``
+     - on or off
+     - Default
+   * - ``0``
+     - off
+     - FlipNegate
+   * - ``0``
+     - on
+     - DoubleStep
+
+Set the attribute before querying algorithms. An algorithm found under one setting is refused under
+another. Other data types and devices ignore it.
+
+The precise kernels cancel the systematic rounding error when the products of a sum have mixed signs or
+similar magnitudes. Sums of same-sign products that span many powers of two keep a one-sided error.
+It reached a few hundred parts per million in our tests, and can be larger than the Default kernel's.
+
+The ``gfx1250-strict`` device library, and one built with ``TENSILELITE_FAST_ACCUM_VARIANTS``
+set to ``OFF``, have no precise kernels. Such a library runs the Default kernel for every request, and
+reports that once in the error log. The C++ API calls that take sizes and types instead of a matmul
+descriptor have no ``FAST_ACCUM`` setting and always run the Default kernel.
+
+All GEMMs of a grouped call run one kernel, so they get the one that meets every request: Default if
+all of them set ``1``, otherwise DoubleStep if any has the uniform summation order on, otherwise
+FlipNegate.
 
 :doc:`hipBLASLt PCI chip ID predicates <./conceptual/pci-chip-id-predicates-walkthrough>` describes
 the eligibility mechanism in detail.

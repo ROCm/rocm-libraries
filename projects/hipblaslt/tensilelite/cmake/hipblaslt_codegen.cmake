@@ -145,7 +145,7 @@ function(create_device_library)
     set(_one
         TARGET GENERATOR LOGIC_PATH OUTPUT_DIR CXX_COMPILER OFFLOAD_BUNDLER JOBS LOGIC_FILTER
         ASAN YAML_FORMAT NO_COMPRESS EXPERIMENTAL LAZY_LOAD ASM_COMMENTS
-        KEEP_BUILD_TMP ASM_DEBUG EMIT_OCCUPANCY_PROBE)
+        KEEP_BUILD_TMP ASM_DEBUG EMIT_OCCUPANCY_PROBE FAST_ACCUM_VARIANTS)
     set(_multi ARCHES)
     foreach(_removed IN ITEMS CODEGEN_ROOT PYTHON_EXECUTABLE HOST_ASAN HOST_TSAN)
         if(_removed IN_LIST ARGN)
@@ -157,7 +157,7 @@ function(create_device_library)
     cmake_parse_arguments(_cdl "${_opts}" "${_one}" "${_multi}" ${ARGN})
 
     if(_cdl_UNPARSED_ARGUMENTS)
-        message(FATAL_ERROR "create_device_library: unexpected arguments: ${_cdl_UNPARSED_ARGUMENTS} (single-value keywords: TARGET, GENERATOR, LOGIC_PATH, OUTPUT_DIR, CXX_COMPILER, OFFLOAD_BUNDLER, JOBS, LOGIC_FILTER, ASAN, YAML_FORMAT, NO_COMPRESS, EXPERIMENTAL, LAZY_LOAD, ASM_COMMENTS, KEEP_BUILD_TMP, ASM_DEBUG, EMIT_OCCUPANCY_PROBE; multi-value keyword: ARCHES)")
+        message(FATAL_ERROR "create_device_library: unexpected arguments: ${_cdl_UNPARSED_ARGUMENTS} (single-value keywords: TARGET, GENERATOR, LOGIC_PATH, OUTPUT_DIR, CXX_COMPILER, OFFLOAD_BUNDLER, JOBS, LOGIC_FILTER, ASAN, YAML_FORMAT, NO_COMPRESS, EXPERIMENTAL, LAZY_LOAD, ASM_COMMENTS, KEEP_BUILD_TMP, ASM_DEBUG, EMIT_OCCUPANCY_PROBE, FAST_ACCUM_VARIANTS; multi-value keyword: ARCHES)")
     endif()
     if(NOT _cdl_GENERATOR)
         message(FATAL_ERROR "create_device_library: GENERATOR is required; prepare one with "
@@ -225,6 +225,13 @@ function(create_device_library)
     if(NOT DEFINED _cdl_EMIT_OCCUPANCY_PROBE)
         set(_cdl_EMIT_OCCUPANCY_PROBE "${TENSILELITE_EMIT_OCCUPANCY_PROBE}")
     endif()
+    if(NOT DEFINED _cdl_FAST_ACCUM_VARIANTS)
+        set(_cdl_FAST_ACCUM_VARIANTS "${TENSILELITE_FAST_ACCUM_VARIANTS}")
+    endif()
+    # Downstream callers may not define the cache variable; the generator default is on.
+    if("${_cdl_FAST_ACCUM_VARIANTS}" STREQUAL "")
+        set(_cdl_FAST_ACCUM_VARIANTS ON)
+    endif()
     if(NOT DEFINED _cdl_YAML_FORMAT)
         set(_cdl_YAML_FORMAT OFF)
     endif()
@@ -271,6 +278,9 @@ function(create_device_library)
     endif()
     if(_cdl_EMIT_OCCUPANCY_PROBE)
         list(APPEND _opts_list "--emit-occupancy-probe")
+    endif()
+    if(NOT _cdl_FAST_ACCUM_VARIANTS)
+        list(APPEND _opts_list "--no-fast-accum-variants")
     endif()
 
     set(_tensile_logic_args

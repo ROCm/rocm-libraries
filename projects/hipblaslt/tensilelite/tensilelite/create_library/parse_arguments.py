@@ -242,6 +242,14 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         help="Emit the CU-occupancy probe (ProbeAddr/ProbeEpoch/ProbeGrid kernel args) "
         "in StreamK hybrid-assignment kernels"
     )
+    argParser.add_argument(
+        "--no-fast-accum-variants",
+        dest="FastAccumVariants",
+        action="store_false",
+        default=True,
+        help="Build only the Default (FAST_ACCUM 1) library for gfx1250 8-bit float GEMM. "
+        "By default the WmmaHiPrec FlipNegate and DoubleStep libraries that serve FAST_ACCUM 0 are built too"
+    )
 
     args = argParser.parse_args(input)
 
@@ -254,6 +262,7 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["DisableAsmComments"] = args.DisableAsmComments
     arguments["EmitMainloopTraceMarker"] = args.EmitMainloopTraceMarker
     arguments["EmitOccupancyProbe"] = args.EmitOccupancyProbe
+    arguments["FastAccumVariants"] = args.FastAccumVariants
     if args.CmakeCxxCompiler:
         os.environ["CMAKE_CXX_COMPILER"] = args.CmakeCxxCompiler
     arguments["LogicFormat"] = args.LogicFormat

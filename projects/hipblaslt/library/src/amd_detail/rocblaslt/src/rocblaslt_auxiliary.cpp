@@ -973,6 +973,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
 
     // Encoding is a solution predicate; set it on every search path.
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
+    problem.fastAccum     = matmul_descr->fast_accum != 0;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
     if(adaptive_sm_count_applies(handle, matmul_descr))
@@ -2463,6 +2464,23 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
+            case ROCBLASLT_MATMUL_DESC_FAST_ACCUM:
+            {
+                if(sizeInBytes < sizeof(int8_t))
+                {
+                    log_error(__func__, "invalid fast_accum buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                int8_t requested = 0;
+                memcpy(&requested, buf, sizeof(int8_t));
+                if(requested != 0 && requested != 1)
+                {
+                    log_error(__func__, "invalid fast_accum value", static_cast<int>(requested));
+                    return rocblaslt_status_invalid_value;
+                }
+                matmulDesc->fast_accum = requested;
+                break;
+            }
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
@@ -3081,6 +3099,13 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->uniform_summation_order, sizeof(int32_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_FAST_ACCUM:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int8_t);
+                if(sizeInBytes == 0)
+                    break;
+                memcpy(buf, &matmulDesc->fast_accum, sizeof(int8_t));
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
@@ -3977,10 +4002,10 @@ rocblaslt_status
     // tensile_host.cpp (its body needs the TensileDataGemm /
     // TensileDataGroupedGemm types).
     applyStreamKTileSchedulingMode(gemmData, gemmType, streamKTileSchedulingMode);
-    int32_t uniformSummationOrderEnabled = handle ? handle->uniform_summation_order : 1;
+    // -1 keeps what the problem already resolved from its descriptor and the handle. Applying the
+    // handle here would clear an explicit descriptor 0.
     if(uniformSummationOrder != -1)
-        uniformSummationOrderEnabled = uniformSummationOrder;
-    applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrderEnabled);
+        applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrder);
     rocblaslt_status status = rocblaslt_status_success;
     try
     {

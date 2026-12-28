@@ -91,6 +91,18 @@ namespace hipblaslt_bench_options
         return v;
     }
 
+    int32_t& fast_accum()
+    {
+        static int32_t v = -1;
+        return v;
+    }
+
+    std::string& fast_accum_str()
+    {
+        static std::string v;
+        return v;
+    }
+
     bool& verify_strict()
     {
         static bool v = false;

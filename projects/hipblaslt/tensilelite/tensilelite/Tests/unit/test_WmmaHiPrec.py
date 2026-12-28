@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from config_harness import assert_assembles, assert_config_rejects, emit_kernels_from_config
+from logic_corpus import needs_logic_corpus, require_logic_file
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Common.ValidParameters import validParameters
@@ -30,6 +31,31 @@ FLIP = 0x80808080
 
 def test_values_registered():
   assert validParameters["WmmaHiPrec"] == [0, "FlipNegate", "DoubleStep"]
+
+
+@needs_logic_corpus
+def test_flipnegate_unscaled_fp8_wide_tiles():
+  from tensilelite.Common.Architectures import gfxToIsa
+  from tensilelite.Common.Capabilities import makeIsaInfoMap
+  from tensilelite.LibraryIO import parseLibraryLogicFile
+  from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
+  from tensilelite.Toolchain.Validators import ToolchainDefaults, validateToolchain
+
+  path = require_logic_file("gfx1250/gfx1250/Origami/"
+                            "gfx1250_Cijk_Alik_Bljk_F8BS_BH_Bias_SHB_HA_S_SAB_SAV_UserArgs_WHPFN.yaml")
+  cxx = validateToolchain("amdclang++")
+  assembler = makeAssemblyToolchain(cxx, validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER), "default").assembler
+  info = makeIsaInfoMap([gfxToIsa("gfx1250")], cxx)
+  logic = parseLibraryLogicFile(str(path), assembler, False, False, False, info, False)
+  assert any(max(s["MIWaveTile"]) > 16 for s in logic.solutions)
+  assert all(s["Valid"] and s["WmmaHiPrec"] == "FlipNegate" for s in logic.solutions)
+  records = logic.library.state()["solutions"]
+  assert len(records) == len(logic.solutions)
+  assert all("_WHPFN" in getKernelNameMin(s, False) for s in logic.solutions)
+  for row in records:
+    pt = row["problemType"]
+    assert pt["aType"] == pt["bType"] == "Float8"
+    assert pt["mxBlockA"] == pt["mxBlockB"] == 0
 
 
 @pytest.mark.parametrize("name", [getKernelNameMin, getSolutionNameMin, getSolutionNameFull])

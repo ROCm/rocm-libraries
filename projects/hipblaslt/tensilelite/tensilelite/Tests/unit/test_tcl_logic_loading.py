@@ -62,9 +62,11 @@ def test_parse_wrapper_drops_only_what_tcl_discards(monkeypatch):
         calls.append(args)
         return ("schedule", "gfx942", "problemType", ["solution"], ["exactLogic"], "library", {"k": 1})
 
-    monkeypatch.setattr(LibraryIO, "parseLibraryLogicFile", fakeParse)
-    logic = Run._parseLogicFileForLibrary("logic.yaml", "assembler", False)
-    assert calls == [("logic.yaml", "assembler", False)]
+    monkeypatch.setattr(LibraryIO, "read", lambda *args: "data")
+    monkeypatch.setattr(LibraryIO, "fastAccumVariant", lambda data, filename: None)
+    monkeypatch.setattr(LibraryIO, "parseLibraryLogicData", fakeParse)
+    logic = Run._parseLogicFileForLibrary(True, "logic.yaml", "assembler", False)
+    assert calls == [("data", "logic.yaml", "assembler", False, None)]
     assert logic == LibraryIO.LibraryLogic(
         "schedule", "gfx942", "problemType", None, None, "library", {"k": 1}
     )
