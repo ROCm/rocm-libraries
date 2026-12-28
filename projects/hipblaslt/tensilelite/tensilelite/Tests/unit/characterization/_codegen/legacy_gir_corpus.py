@@ -132,7 +132,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
     Entry(_COMMON + "tdmpluslds_tdm_gfx1250.yaml", 0, 8,
-          {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE), (Families.TDM3, _NONE)}),
+          {(Families.TDM2_PGR1, _NONE), (Families.TDM3, _NONE)}),
     Entry(_COMMON + "tdm_advanced.yaml", 3, 2,
           {(Families.TDM2_PGR2, _NONE), (Families.TDM3, _NONE)}),
     Entry(_COMMON + "cgemm_gfx1250.yaml", 0, 4,

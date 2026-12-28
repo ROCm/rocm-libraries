@@ -245,14 +245,19 @@ def _emitEntry(entry, overrides=None):
         global_overrides={**(entry.overrides or {}), **(overrides or {})}, with_kernels=True)
 
 
+def _severalWaves(kernel):
+    """Whether `kernel` has another wave to fence; GIR gives one wave its waits alone."""
+    return kernel["NumThreads"] > kernel["WavefrontSize"]
+
+
 def _ownablePgr1(kernel):
     return Families.classify(kernel) == Families.TDM2_PGR1 and Mode.ownable(kernel)
 
 
 def test_owning_tdm2_pgr1_changes_its_ownable_kernels_alone():
-    # GIR owns a tdm2_pgr1 kernel at PGR1 on more than one wave (Mode.ownable): the corpus's PGR0,
-    # one-wave, HalfPLR and ScheduleIterAlg 3 tdm2_pgr1 kernels, and the kernels of the other
-    # families its entries hold, come out as they do when the family is not owned.
+    # GIR owns a tdm2_pgr1 kernel at PGR1 (Mode.ownable): the corpus's PGR0 and ScheduleIterAlg 3
+    # tdm2_pgr1 kernels, and the kernels of the other families its entries hold, come out as they do
+    # when the family is not owned.
     entries = [entry for entry in corpus.MANIFEST
                if any(family == Families.TDM2_PGR1 for family, _ in entry.expect)]
     owned = []
@@ -273,7 +278,7 @@ def test_an_owned_tdm2_pgr1_kernel_takes_gir_s_fences_in_place_of_the_writer_s(n
     # drains the tensor counter behind the RAW fence, after the refill.
     entry = next(entry for entry in corpus.MANIFEST if corpus.entryName(entry) == name)
     [src] = [src for _base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR1)
-             if not err and _ownablePgr1(kernel)]
+             if not err and _ownablePgr1(kernel) and _severalWaves(kernel)]
     assert "PGR, and wait until LW done to sync" not in src
     assert "PGR1 and TDM, another wait to sync" not in src
     assert "bypass sync" not in src and "auto token transition barrier" not in src
@@ -350,12 +355,12 @@ def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop(
     # Each trip reads the tile the trip before loaded, so the loop waits for all but the newest
     # fill. Only the arm that skips the second prefetch drains, before it joins the loop's entry.
     # A HalfPLR loop reads the first half of that fill a trip early: the test below is for those.
-    kernels = [(base, src) for entry in _PGR2_ENTRIES
+    kernels = [(base, src, _severalWaves(kernel)) for entry in _PGR2_ENTRIES
                for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
                if not err and _ownablePgr2(kernel) and not kernel["_HalfPLR"]]
-    assert kernels
-    for base, src in kernels:
-        assert "GIR fence" in src, base
+    assert {fenced for _base, _src, fenced in kernels} == {True, False}
+    for base, src, fenced in kernels:
+        assert ("GIR fence" in src) == fenced, base
         assert "bypass sync" not in src and "auto token transition barrier" not in src, base
         start = src.index("\nlabel_LoopBeginL:")
         end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()

@@ -56,12 +56,12 @@ def ownershipBlockers(state, family=None):
     """Name each reason why GIR cannot own the LDS ordering of `state`, a solution or kernel written
     without the loop model, as a kernel of `family`, by default the family `state` is in.
 
-    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250, and
-    they order more than one wave: tdm3 and tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1, tdm2_eps and
-    tdm2_pap at either. A PGR0 kernel prefetches no tile ahead of its loop, so the region StinkyTofu analyses
-    is its loop body alone, without the back edge. The frame analysis counts the waves LocalSplitU
-    adds along K (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count
-    the waves of WaveSplitK, which stays out.
+    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250: tdm3 and
+    tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1, tdm2_eps and tdm2_pap at either. A PGR0 kernel prefetches
+    no tile ahead of its loop, so the region StinkyTofu analyses is its loop body alone, without the
+    back edge. A kernel of one wave has no other wave to order and gets waits only. The frame
+    analysis counts the waves LocalSplitU adds along K (`ModuleOptions::numWaves`), so they get
+    cross-wave fences too. It does not count the waves of WaveSplitK, which stays out.
 
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
@@ -90,8 +90,6 @@ def ownershipBlockers(state, family=None):
         yield "not StinkyTofu O3"
     if state["PrefetchGlobalRead"] not in _OWNABLE_PGR.get(family, (state["PrefetchGlobalRead"],)):
         yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
-    if state["NumThreads"] <= state["WavefrontSize"]:
-        yield "single wave"
     if state.get("WaveSplitK"):
         yield "WaveSplitK"
     if state["ExpandPointerSwap"] and family != Families.TDM2_EPS:

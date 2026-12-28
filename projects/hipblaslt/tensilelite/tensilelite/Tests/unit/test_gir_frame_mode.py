@@ -63,7 +63,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
 
 @pytest.mark.parametrize("overrides", [
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
-    {"LocalSplitU": 2},
+    {"LocalSplitU": 2}, {"NumThreads": 32},
     {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
@@ -80,7 +80,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
     {"PrefetchGlobalRead": 1},
-    {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     # Two loop bodies per trip, which do not bring three buffers back to where they began.
@@ -100,6 +99,7 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
+    {"NumThreads": 32},
     {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
@@ -117,7 +117,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"PrefetchGlobalRead": 0},
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"DirectToVgprB": True},
@@ -142,6 +141,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
+    {"NumThreads": 32},
     {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"TDMStoreInst": True},
     {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
@@ -160,7 +160,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
 @pytest.mark.parametrize("overrides", [
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"DirectToVgprA": True},
@@ -175,6 +174,7 @@ def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"PrefetchGlobalRead": 2}, {"LocalSplitU": 2}, {"PrefetchAcrossPersistent": True},
+    {"NumThreads": 32},
     {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
@@ -192,7 +192,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"PrefetchGlobalRead": 0},
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"DirectToVgprA": True},
@@ -205,7 +204,7 @@ def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {}, {"PrefetchGlobalRead": 1}, {"UnrollLoopSwapGlobalReadOrder": 1},
+    {}, {"PrefetchGlobalRead": 1}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"NumThreads": 32},
     {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
 ])
 def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
@@ -218,7 +217,6 @@ def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {"_ScheduleIterAlg": 3},
-    {"NumThreads": 32},
     # All copies of the loop body share one prefetch, which writes the buffer of the copy it left.
     {"HalfPLR": True},
     # The reuse copy fills the next tile's first buffer behind the region.
