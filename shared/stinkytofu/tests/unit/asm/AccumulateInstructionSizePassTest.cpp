@@ -164,6 +164,90 @@ TEST_F(InstructionSizeCostingTest, VMulF16_True16SrcOnlyAbove127_PromotesTo8Byte
     EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
 }
 
+TEST_F(InstructionSizeCostingTest, VMulF16_True16DstOnlyAbove127_PromotesTo8Bytes) {
+    // `v_mul_f16 v139.l, v100.l, v101.l`: only the destination is above v127.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_mul_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 139, 1));
+    inst->addSrcReg(StinkyRegister("v", 100, 1));
+    inst->addSrcReg(StinkyRegister("v", 101, 1));
+    inst->addModifier(
+        True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW, HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+}
+
+TEST_F(InstructionSizeCostingTest, VMulF16_True16Src1OnlyAbove127_PromotesTo8Bytes) {
+    // `v_mul_f16 v100.l, v101.l, v139.l`: only src1 is above v127.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_mul_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 100, 1));
+    inst->addSrcReg(StinkyRegister("v", 101, 1));
+    inst->addSrcReg(StinkyRegister("v", 139, 1));
+    inst->addModifier(
+        True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW, HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+}
+
+TEST_F(InstructionSizeCostingTest, VMulF16_True16AllAtOrBelow127_Stays4Bytes) {
+    // `v_mul_f16 v100.l, v101.l, v127.h` assembles as v_mul_f16_e32.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_mul_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 100, 1));
+    inst->addSrcReg(StinkyRegister("v", 101, 1));
+    inst->addSrcReg(StinkyRegister("v", 127, 1));
+    inst->addModifier(
+        True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW, HighBitSel::HIGH}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 4);
+}
+
+TEST_F(InstructionSizeCostingTest, VCvtF32F16_FullDstAbove127_True16SrcLow_Stays4Bytes) {
+    // `v_cvt_f32_f16 v200, v5.l` assembles as _e32: the destination is a full 32-bit
+    // register (no half), so its index above 127 must not promote.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_cvt_f32_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 200, 1));
+    inst->addSrcReg(StinkyRegister("v", 5, 1));
+    inst->addModifier(True16Modifiers(HighBitSel::NONE, HighBitSel::NONE, {HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 4);
+}
+
+TEST_F(InstructionSizeCostingTest, VExpF16_True16_IndexIsTakenWithinThe256VgprBank) {
+    // Physical v388 is in-bank v132 (promote); physical v300 is in-bank v44 (compact).
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* hi = b.create(d);
+    hi->addDestReg(StinkyRegister("v", 388, 1));
+    hi->addSrcReg(StinkyRegister("v", 388, 1));
+    hi->addModifier(True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*hi), 8);
+    StinkyInstruction* lo = b.create(d);
+    lo->addDestReg(StinkyRegister("v", 300, 1));
+    lo->addSrcReg(StinkyRegister("v", 300, 1));
+    lo->addModifier(True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*lo), 4);
+}
+
+TEST_F(InstructionSizeCostingTest, VExpF16_True16Vgpr128_IsTheFirstIndexThatPromotes) {
+    // Boundary: `v_exp_f16 v128.l, v5.l` assembles as _e64, `v127` as _e32 (next test).
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 128, 1));
+    inst->addSrcReg(StinkyRegister("v", 5, 1));
+    inst->addModifier(True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+}
+
 TEST_F(InstructionSizeCostingTest, VExpF16_True16Vgpr127_Stays4Bytes) {
     auto b = makeBuilder();
     const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f16, arch);
