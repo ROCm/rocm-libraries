@@ -318,12 +318,18 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         return mx;
     }
 
+    // Unmasked paired-tile MX QK reads its Q operands' zero quarters from LDS.
+    static constexpr bool kQkLdsZeros =
+        kMx && QuantScale::kMxLaneHalfScales && !FmhaMask::IsMasking;
+    // Four 8-dword zero blocks: the zero quarters of the unmasked paired-tile Q operands.
+    static constexpr index_t kZeroLdsDwords = 32;
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-    // Static LDS of one workgroup: arena, O staging, and MX or row scales.
+    // Static LDS of one workgroup: arena, O staging, MX or row scales, and the QK zero blocks.
     static constexpr index_t kStaticLdsBytes =
         Policy::GetLdsArenaSize() + kOutputLdsBytes +
         (kMx ? 2 * QuantScale::kMxLdsTileDwords * static_cast<index_t>(sizeof(int32_t)) : 0) +
-        (kRowScale ? 2 * kBlockSize * static_cast<index_t>(sizeof(float)) : 0);
+        (kRowScale ? 2 * kBlockSize * static_cast<index_t>(sizeof(float)) : 0) +
+        (kQkLdsZeros ? kZeroLdsDwords * static_cast<index_t>(sizeof(int32_t)) : 0);
     static constexpr index_t kLdsWorkgroupsPerCu =
         static_cast<index_t>(get_lds_size()) / kStaticLdsBytes;
     // Four wavefronts: kBlockPerCu workgroups fit. One: LDS caps residency below the VGPR bound.
@@ -331,10 +337,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                       ? kLdsWorkgroupsPerCu >= 1 && kLdsWorkgroupsPerCu <= 4 * kBlockPerCu
                       : kLdsWorkgroupsPerCu >= kBlockPerCu);
 #endif
-    // Four 8-dword zero blocks: the zero quarters of the unmasked paired-tile Q operands.
+    // 16-byte aligned for the ds_load_b128 reads of the zero blocks.
     CK_TILE_DEVICE static int32_t* ZeroLds()
     {
-        __shared__ int32_t buf[32];
+        alignas(16) __shared__ int32_t buf[kZeroLdsDwords];
         return buf;
     }
 
@@ -949,13 +955,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 Pins::PinEachToVgpr(q_scales);
             }
         }
-        // Unmasked paired-tile MX QK reads its Q operands' zero quarters from LDS.
-        constexpr bool kQkLdsZeros = kMx && QuantScale::kMxLaneHalfScales && !FmhaMask::IsMasking;
-        using LdsI32               = const __attribute__((address_space(3))) int32_t;
+        using LdsI32                      = const __attribute__((address_space(3))) int32_t;
         [[maybe_unused]] LdsI32* zero_lds = nullptr;
         if constexpr(kQkLdsZeros)
         {
-            if(get_thread_id() < 32)
+            if(get_thread_id() < kZeroLdsDwords)
                 ZeroLds()[get_thread_id()] = 0;
             // One VGPR base for the four loads (immediate offsets), not one per address.
             zero_lds = reinterpret_cast<LdsI32*>(static_cast<uint32_t>(
@@ -1360,7 +1364,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     else if constexpr(kQkPairedQ)
                     {
                         int32_t zero = 0;
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
+                        // Not at -O0: locals reload from per-lane stack slots there.
                         asm volatile("" : "+s"(zero));
+#endif
                         auto q =
                             Policy::template MakePairedNTileQ<decltype(gemm_0_su)>(q_tile, zero);
                         if constexpr(FmhaMask::IsMasking)

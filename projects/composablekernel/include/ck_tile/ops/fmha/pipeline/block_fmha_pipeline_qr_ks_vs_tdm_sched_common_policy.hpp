@@ -310,8 +310,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
             return bit_cast<I32x8>(a.get_thread_buffer());
         };
         // Four distinct blocks (same zeros), so no load is merged and each lands in place.
-        const auto* z = reinterpret_cast<const __attribute__((address_space(3))) I32x8*>(zero_lds);
-        auto band     = [&](const I32x8& zl, const I32x8& qm, const I32x8& zr) {
+        // The zero buffer guarantees 16-byte alignment only, which ds_load_b128 needs.
+        using I32x8Lds = int32_t __attribute__((ext_vector_type(8), aligned(16)));
+        const auto* z =
+            reinterpret_cast<const __attribute__((address_space(3))) I32x8Lds*>(zero_lds);
+        auto band = [&](const I32x8& zl, const I32x8& qm, const I32x8& zr) {
             const I32x16 lo = __builtin_shufflevector(
                 zl, qm, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
             const I32x16 hi = __builtin_shufflevector(

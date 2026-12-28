@@ -3057,7 +3057,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
 
         constexpr bool supports_qscale = std::is_same_v<DataTypeConfig, FmhaFwdFp8> ||
                                          std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>;
-        // MX fp8 shares the derived accuracy check below (fp4 keeps the stock tolerance).
+        // gfx125x MX fp8 shares the derived accuracy check below (fp4 keeps the stock tolerance).
         constexpr bool derived_check = supports_qscale ||
                                        std::is_same_v<DataTypeConfig, FmhaFwdMxFp8> ||
                                        std::is_same_v<DataTypeConfig, FmhaFwdMxFp8Bf16>;
@@ -3776,10 +3776,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
-                // MX fp4 keeps the stock tolerance, so it skips these references.
+                // MX fp4 and MX fp8 off gfx125x keep the stock tolerance, so they skip these.
                 if constexpr(derived_check)
                 {
-                    if(!(p_drop > 0))
+                    if(!(p_drop > 0) && ck_tile::is_gfx125_supported())
                     {
                         auto v_abs = v_host_ref2;
                         v_abs.ForEach([&](auto& self, auto i) { self(i) = std::abs(self(i)); });

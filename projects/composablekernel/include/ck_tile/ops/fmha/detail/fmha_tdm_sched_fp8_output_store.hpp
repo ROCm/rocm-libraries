@@ -56,6 +56,7 @@ struct FmhaTdmSchedFp8OutputStore
         store_tile(o_lds_window, cast_tile<ODataType>(o_acc_tile));
         // Each TDM store below only reads rows this wavefront wrote, so no workgroup barrier.
         s_wait_dscnt<0>();
+        lds_flush(smem_o);
 
         // TDM moves sizeof(ODataType) elements, so o_ptr and stride_o need only element alignment.
         const index_t wave = get_warp_id();
