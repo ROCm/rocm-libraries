@@ -1426,7 +1426,9 @@ GirFrameHazardAnalysis::Result GirFrameHazardAnalysis::run(Function& function,
             kind = consumerSpec.isWrite ? GirHazardKind::WAW : GirHazardKind::RAW;
         if (!producerSpec.isWrite && !consumerSpec.isWrite) return;
 
-        const bool crossAgent = function.getGemmTileConfig().NumWaves > 1 &&
+        // NumWaves is the matrix instruction's wave group, and a kernel without one leaves it 0
+        // whatever its workgroup holds, so only a stated single wave overrules the accesses.
+        const bool crossAgent = function.getGemmTileConfig().NumWaves != 1 &&
                                 (producerSpec.crossAgent || consumerSpec.crossAgent);
         // The walk counts frame-graph nodes, which reduces mod the ring: a loop-carried pair
         // exactly one ring period apart lands back on the SAME node and reports 0. The unreduced
