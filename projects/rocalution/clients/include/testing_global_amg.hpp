@@ -304,6 +304,20 @@ void testing_global_amg_one_sided_coupling(const std::string& amg,
     }
 
     ls.Clear();
+    if(amg == "UAAMG" && !coo && !use_acc && host_levels == 0)
+    {
+        // Even host GlobalMatrix levels own pinned boundary buffers when HIP is active.
+        // Clear them before shutdown; ua's destructor runs after stop_rocalution().
+        ua.SetOperator(mat);
+        ua.SetCoarsestLevel(4);
+        for(int depth : {2, 3})
+        {
+            ua.SetMaxLevels(depth);
+            ua.BuildHierarchy();
+            EXPECT_EQ(ua.GetNumLevels(), depth);
+            ua.Clear();
+        }
+    }
     mat.Clear();
     x.Clear();
     b.Clear();

@@ -643,7 +643,8 @@ inline hipError_t generate(OutputIterator    output,
                                                                 output,
                                                                 size,
                                                                 detail::always_true_predicate{},
-                                                                generate_op,
+                                                                detail::nullary_op<NullaryFunction>(
+                                                                    generate_op),
                                                                 stream,
                                                                 debug_synchronous);
 }

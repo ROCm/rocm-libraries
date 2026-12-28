@@ -158,6 +158,16 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
     rv["Hascvtf16_fp8_sf32"] = hasMnemonic(m, "v_cvt_scalef32_f16_fp8");
     // Tests the byte_sel modifier
     rv["HasCvtFP8toF16"] = tryAsm(isaName, ws, "v_cvt_f16_fp8 v[0], v[1] byte_sel:2");
+    // Match the packed operand probes in rocisa's hardware_caps.hpp.
+    rv["HasCvtScalePkFP8toF16"] =
+        tryAsm(isaName, ws,
+               "v_cvt_scalef32_pk_f16_fp8 v0, v2, 0x3f800000 op_sel:[1,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v1, v2, 0x3f800000 op_sel:[0,0,0,0]\n"
+               "v_cvt_scalef32_pk_f16_fp8 v3, v3, 0x3f800000");
+    rv["HasCvtPkFP8toF16"] = tryAsm(isaName, ws,
+                                    "v_cvt_pk_f16_fp8 v0, v2 op_sel:[1,0]\n"
+                                    "v_cvt_pk_f16_fp8 v1, v2 op_sel:[0,0]\n"
+                                    "v_cvt_pk_f16_fp8 v3, v3 op_sel:[0]");
 
     rv["HasLDSTrB64B16"] = hasMnemonic(m, "ds_read_b64_tr_b16");
     rv["HasGLTr8B64"] = hasMnemonic(m, "global_load_tr_b64");

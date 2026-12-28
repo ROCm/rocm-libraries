@@ -157,7 +157,7 @@ class ReadSourceCommitMessageTest(unittest.TestCase):
         )
 
     def test_subject_without_pr_reference_is_unchanged(self):
-        with patch.object(sut, "_run_git", return_value="subject\n\nbody"):
+        with patch.object(sut.mirror_git, "run_git", return_value="subject\n\nbody"):
             result = sut._read_source_commit_message("abc1234")
         self.assertEqual(result, "subject\n\nbody")
 
@@ -210,10 +210,12 @@ class AuthenticatedRemoteTest(unittest.TestCase):
     def test_missing_token_has_actionable_error(self):
         env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
         with patch.dict(os.environ, env, clear=True), patch.object(
-            sut, "_run_git"
+            sut.mirror_git, "run_git"
         ) as run_git:
             with self.assertRaisesRegex(RuntimeError, "GH_TOKEN.*not set"):
-                sut._set_authenticated_remote(Path("/tmp/repo"), "ROCm/rocblas")
+                sut.mirror_git.set_authenticated_remote(
+                    Path("/tmp/repo"), "ROCm/rocblas"
+                )
         run_git.assert_not_called()
 
 
@@ -316,14 +318,14 @@ class ResolvePatchAuthorTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _stage_changes — git-level behavior
+# mirror_git.stage_changes — git-level behavior
 # ---------------------------------------------------------------------------
 
 
 class StageChangesTest(unittest.TestCase):
     """
-    Tests for _stage_changes(repo_path). These use a real local git repo
-    to exercise the actual git invocation rather than mocking _run_git.
+    Tests for mirror_git.stage_changes(repo_path). These use a real local Git
+    repository to exercise the invocation rather than mocking run_git.
     """
 
     def setUp(self):
@@ -347,12 +349,12 @@ class StageChangesTest(unittest.TestCase):
 
     def test_new_file_is_staged(self):
         (self.repo / "new_file.cpp").write_text("int main() {}")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
         self.assertIn("new_file.cpp", self._staged_files())
 
     def test_modified_tracked_file_is_staged(self):
         (self.repo / "README.md").write_text("modified content")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
         self.assertIn("README.md", self._staged_files())
 
     def test_gitignored_file_is_staged(self):
@@ -361,7 +363,7 @@ class StageChangesTest(unittest.TestCase):
         _git(["commit", "-m", "add gitignore"], cwd=self.repo)
 
         (self.repo / "output.log").write_text("some log content")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         self.assertIn("output.log", self._staged_files())
 
@@ -380,7 +382,7 @@ class StageChangesTest(unittest.TestCase):
         _git(["commit", "-m", "force-add generated file"], cwd=self.repo)
 
         (gen_dir / "output.h").write_text("// updated generated")
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         # Modifications to already-tracked files ARE staged even under .gitignore.
         self.assertIn("generated/output.h", self._staged_files())
@@ -395,7 +397,7 @@ class StageChangesTest(unittest.TestCase):
         gen_dir.mkdir()
         (gen_dir / "new_output.h").write_text("// brand new generated file")
 
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         self.assertIn("generated/new_output.h", self._staged_files())
 
@@ -412,7 +414,7 @@ class StageChangesTest(unittest.TestCase):
         (heuristics / "README.md").write_text("# allowlisted")
         (heuristics / "HEURISTIC_REPORT.md").write_text("# not allowlisted")
 
-        sut._stage_changes(self.repo)
+        sut.mirror_git.stage_changes(self.repo)
 
         staged = self._staged_files()
         self.assertIn("heuristics/README.md", staged)
@@ -466,7 +468,9 @@ class ApplyPatchTest(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_clean_patch_applied_successfully(self):
-        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
+        with patch.object(
+            sut.mirror_git, "run_git", wraps=sut.mirror_git.run_git
+        ) as run_git:
             sut._apply_patch(self.repo, self.patch_file)
 
         expected = "".join(
@@ -488,7 +492,9 @@ class ApplyPatchTest(unittest.TestCase):
         _git(["add", "file.txt"], cwd=self.repo)
         _git(["commit", "-m", "drift patch context"], cwd=self.repo)
 
-        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
+        with patch.object(
+            sut.mirror_git, "run_git", wraps=sut.mirror_git.run_git
+        ) as run_git:
             sut._apply_patch(self.repo, self.patch_file)
 
         expected = drifted_content.replace("line5\n", "line5 modified\n")
@@ -503,16 +509,16 @@ class ApplyPatchTest(unittest.TestCase):
 
     def test_already_present_patch_records_empty_provenance_commit(self):
         sut._apply_patch(self.repo, self.patch_file)
-        sut._stage_changes(self.repo)
-        sut._commit_changes(
+        sut.mirror_git.stage_changes(self.repo)
+        sut.mirror_git.commit_changes(
             self.repo, "first sync", "Original Author", "author@example.com"
         )
 
         sut._apply_patch(self.repo, self.patch_file)
-        sut._stage_changes(self.repo)
-        self.assertFalse(sut._has_staged_changes(self.repo))
+        sut.mirror_git.stage_changes(self.repo)
+        self.assertFalse(sut.mirror_git.has_staged_changes(self.repo))
 
-        sut._commit_changes(
+        sut.mirror_git.commit_changes(
             self.repo,
             "provenance for existing content",
             "Original Author",
@@ -613,7 +619,7 @@ class AlreadySyncedTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# _push_changes — behavior on failure
+# mirror_git.push_changes — behavior on failure
 # ---------------------------------------------------------------------------
 
 
@@ -621,9 +627,9 @@ FAKE_SHA = "abc1234def5678901234567890123456789abcdef"
 
 
 class PushChangesTest(unittest.TestCase):
-    """Tests for _push_changes(repo_path, branch).
+    """Tests for mirror_git.push_changes(repo_path, branch).
 
-    _run_git is always mocked. The call sequence for a clean push is:
+    run_git is always mocked. The call sequence for a clean push is:
       1. rev-parse HEAD          -> local SHA
       2. push origin <branch>    -> ""
       3. ls-remote origin <ref>  -> "<sha>\trefs/heads/<branch>"
@@ -655,8 +661,8 @@ class PushChangesTest(unittest.TestCase):
             calls.append((args, kwargs))
             return self._make_git_mock()(args, **kwargs)
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/repo"), "develop")
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
         push_call = next(((args, kw) for args, kw in calls if args[0] == "push"), None)
         self.assertIsNotNone(push_call, "expected a push call but none was made")
@@ -676,11 +682,13 @@ class PushChangesTest(unittest.TestCase):
             return ""
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ), patch.object(time, "sleep"):
-            sut._push_changes(Path("/tmp/fake"), "develop")  # should not raise
+            sut.mirror_git.push_changes(
+                Path("/tmp/fake"), "develop"
+            )  # should not raise
 
         self.assertEqual(len(push_calls), 2)
 
@@ -691,12 +699,14 @@ class PushChangesTest(unittest.TestCase):
             )
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ), patch.object(time, "sleep"):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop", max_attempts=1)
+                sut.mirror_git.push_changes(
+                    Path("/tmp/fake"), "develop", max_attempts=1
+                )
 
     def test_non_fast_forward_triggers_rebase_and_retry(self):
         push_calls = []
@@ -718,8 +728,10 @@ class PushChangesTest(unittest.TestCase):
                 extra_calls.append(args[0])
             return result
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/fake"), "develop")  # should not raise
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(
+                Path("/tmp/fake"), "develop"
+            )  # should not raise
 
         self.assertEqual(len(push_calls), 2)
         self.assertEqual(extra_calls, ["fetch", "rebase"])
@@ -731,12 +743,14 @@ class PushChangesTest(unittest.TestCase):
             )
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop", max_attempts=1)
+                sut.mirror_git.push_changes(
+                    Path("/tmp/fake"), "develop", max_attempts=1
+                )
 
     def test_auth_failure_propagates_immediately(self):
         push_calls = []
@@ -746,12 +760,12 @@ class PushChangesTest(unittest.TestCase):
             raise RuntimeError("Git command failed: push\nerror: authentication failed")
 
         with patch.object(
-            sut,
-            "_run_git",
+            sut.mirror_git,
+            "run_git",
             side_effect=self._make_git_mock(push_side_effect=push_side_effect),
         ):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/fake"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/fake"), "develop")
 
         self.assertEqual(len(push_calls), 1)  # no retry on auth failure
 
@@ -762,8 +776,8 @@ class PushChangesTest(unittest.TestCase):
             calls.append(args[0])
             return self._make_git_mock()(args, **kwargs)
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
-            sut._push_changes(Path("/tmp/repo"), "develop")
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
+            sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
         self.assertIn("ls-remote", calls)
 
@@ -779,9 +793,9 @@ class PushChangesTest(unittest.TestCase):
                 return f"{wrong_sha}\trefs/heads/develop"
             return ""
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/repo"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
     def test_ls_remote_empty_output_raises(self):
         def side_effect(args, **kwargs):
@@ -793,9 +807,9 @@ class PushChangesTest(unittest.TestCase):
                 return ""  # branch not found on remote
             return ""
 
-        with patch.object(sut, "_run_git", side_effect=side_effect):
+        with patch.object(sut.mirror_git, "run_git", side_effect=side_effect):
             with self.assertRaises(RuntimeError):
-                sut._push_changes(Path("/tmp/repo"), "develop")
+                sut.mirror_git.push_changes(Path("/tmp/repo"), "develop")
 
 
 # ---------------------------------------------------------------------------
@@ -806,12 +820,12 @@ class PushChangesTest(unittest.TestCase):
 class ApplyPatchToSubrepoTest(unittest.TestCase):
 
     def test_dry_run_inspects_provenance_then_skips_mutating_git_operations(self):
-        with patch.object(sut, "_clone_subrepo") as mock_clone, patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo") as mock_clone, patch.object(
             sut, "_is_already_synced", return_value=False
         ) as already_synced, patch.object(
             sut, "_apply_patch"
         ) as mock_apply, patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
@@ -830,14 +844,14 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
         mock_push.assert_not_called()
 
     def test_already_synced_pr_skips_apply_commit_and_push(self):
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=True
         ) as already_synced, patch.object(
             sut, "_apply_patch"
         ) as mock_apply, patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
@@ -859,20 +873,20 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
         mock_push.assert_not_called()
 
     def test_content_without_provenance_records_empty_commit(self):
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=False
-        ), patch.object(sut, "_configure_git_user"), patch.object(
+        ), patch.object(sut.mirror_git, "configure_git_user"), patch.object(
             sut, "_apply_patch"
         ), patch.object(
-            sut, "_stage_changes"
+            sut.mirror_git, "stage_changes"
         ), patch.object(
-            sut, "_has_staged_changes", return_value=False
+            sut.mirror_git, "has_staged_changes", return_value=False
         ), patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_set_authenticated_remote"
+            sut.mirror_git, "set_authenticated_remote"
         ), patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ):
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
@@ -890,20 +904,20 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
 
     def test_non_dry_run_commits_and_pushes(self):
         """The full pipeline runs commit and push exactly once."""
-        with patch.object(sut, "_clone_subrepo"), patch.object(
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
             sut, "_is_already_synced", return_value=False
-        ), patch.object(sut, "_configure_git_user"), patch.object(
+        ), patch.object(sut.mirror_git, "configure_git_user"), patch.object(
             sut, "_apply_patch"
         ), patch.object(
-            sut, "_stage_changes"
+            sut.mirror_git, "stage_changes"
         ), patch.object(
-            sut, "_has_staged_changes", return_value=True
+            sut.mirror_git, "has_staged_changes", return_value=True
         ), patch.object(
-            sut, "_commit_changes"
+            sut.mirror_git, "commit_changes"
         ) as mock_commit, patch.object(
-            sut, "_set_authenticated_remote"
+            sut.mirror_git, "set_authenticated_remote"
         ), patch.object(
-            sut, "_push_changes"
+            sut.mirror_git, "push_changes"
         ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),

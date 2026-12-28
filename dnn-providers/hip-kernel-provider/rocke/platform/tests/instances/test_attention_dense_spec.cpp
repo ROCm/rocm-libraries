@@ -20,8 +20,7 @@
  * shipped subclass (gfx950, gfx942): its per-class answers go through the traits
  * struct, and each case's recorded name parts and lookahead through the
  * name-parts struct and the lookahead argument, with a preflight validator
- * context that is never the spec. A null reason (the interpreter-specific
- * ZeroDivisionError paths) compares only the verdict.
+ * context that is never the spec. Refusals are compared across both engines.
  */
 #include <cstdint>
 #include <cstdio>
