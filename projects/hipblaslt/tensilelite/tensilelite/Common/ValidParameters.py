@@ -361,10 +361,10 @@ validParameters = { # we need to make sure this matches develop
     # of A and B). A gfx1250 kernel name carries PGLE1 when it is on.
     "PrefetchGL2Entry": [-1, 0, 1],
     # Touch (global_atomic_add_u32 of 0) of the 256 B lines of D that a work-group starts and does not fill, well before
-    # its stores, gfx1250 only (Components/GL2WritePrefetch.py). -1: auto, the default: on in the BF16 kernels that
-    # support it, of any transpose, but for HalfPLR 3, else off; off on gfx1250-strict. 0: off. 1: on, rejected where
-    # unsupported (no clusters, clusters that share a line of D, persistent, compile-time GlobalSplitU > 1, no tensor
-    # loads of A and B, D stores with a cache hint). A gfx1250 kernel name carries PGLW1 when it is on.
+    # its stores, gfx1250 only (Components/GL2WritePrefetch.py). -1: auto, the default: on in the kernels that support it,
+    # but for HalfPLR 3, else off; off on gfx1250-strict. 0: off. 1: on, rejected where unsupported (a line of D shared by
+    # work-groups that are not in one cluster, persistent, compile-time GlobalSplitU > 1, no tensor loads of A and B, D
+    # stores that are non-temporal in GL2). A gfx1250 kernel name carries PGLW1 when it is on.
     "PrefetchGL2Write": [-1, 0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead

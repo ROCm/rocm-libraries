@@ -154,6 +154,7 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [128, 192, 1, 256]
           - Exact: [1024, 1024, 1, 1024]
+          - Exact: [200, 192, 1, 256, 256, 256, 256, 256]  # LDD of a multiple of 256 B: PrefetchGL2Write (auto) touches D
         - ActivationArgs:
           - [Enum: none]
 
@@ -234,6 +235,7 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [128, 192, 1, 256]
           - Exact: [1024, 1024, 1, 1024]
+          - Exact: [200, 192, 1, 256, 256, 256, 256, 256]  # LDD of a multiple of 256 B: PrefetchGL2Write (auto) touches D
         - BiasTypeArgs: ['s']
         - FactorDimArgs: [0]
         - ActivationArgs:

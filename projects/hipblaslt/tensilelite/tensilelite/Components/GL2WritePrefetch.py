@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """PrefetchGL2Write: before a work-group stores D, it touches the 256 B lines of D that it starts and does not fill.
 
--1 (auto, the default) turns it on in the BF16 kernels that support it (autoRule); 0 is off; 1 forces it on where it is
-supported (rejectReason). A gfx1250 kernel name carries PGLW1 when it is on (Naming.py).
+-1 (auto, the default) turns it on in the kernels that support it, but for HalfPLR 3 (autoRule); 0 is off; 1 forces it
+on where it is supported (rejectReason). A gfx1250 kernel name carries PGLW1 when it is on (Naming.py).
 
 A store that fills part of a 256 B line waits until GL2 owns the line. A touch, a non-returning global_atomic_add_u32
 of 0 issued well before the stores, lets GL2 fetch the line in the meantime. It leaves memory unchanged, so beta != 0
@@ -17,8 +17,9 @@ tile along M can touch, and none does in a launch with (M * bpe) & 255 < 4.
 
 When: behind the work-group's last tensor load, which depends on its K-tiles n:
 
-  at entry  K <= DepthU in kernels whose work-group ids are final there: behind the cluster_id s_getreg and the
-            PrefetchGL2Entry block, a test (entryBranch) sends only the waves that can touch to the block (entryBlock).
+  at entry  K <= DepthU in kernels with clusters whose work-group ids are final there: behind the cluster_id s_getreg
+            and the PrefetchGL2Entry block, a test (entryBranch) sends only the waves that can touch to the block
+            (entryBlock).
   no-load loop (SuppressNoLoadLoop=0)
             at label_LoopEndL; one K-tile of PrefetchGlobalRead 2 in the prologue, behind its only tensor load.
   no no-load loop (SuppressNoLoadLoop=1)
@@ -29,8 +30,8 @@ Except at entry the work-group decides in the prologue, right behind its last te
 first K-tile hides the work (decide). A touch in the loop is then the EXEC mask and the atomics.
 
 Skipped at run time for ArgType != 0, GSU > 1 (the work-group stores partial sums), D or LDD * bpe not 256 B aligned,
-M * bpe of 2^31 or more, LDD * bpe * NumThreads of 2^31 or more, and at entry for a launch without clusters of the
-compile-time ClusterDim.
+M * bpe of 2^31 or more, LDD * bpe * NumThreads of 2^31 or more, at entry for a launch without clusters of the
+compile-time ClusterDim, and in a kernel without clusters for a launch of more than MAX_COLUMNS columns of D.
 """
 
 from math import ceil, log2
@@ -41,9 +42,8 @@ from rocisa.enum import CacheScope
 from rocisa.instruction import GlobalAtomicAddU32SaddrNoRet, SAddCU32, SAddU32, SAndB32, SBfeU32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCmpEQU32, SCmpGeI32, SCmpGeU32, SCmpGtU32, SCmpLeU32, SCmpLgU32, SCmpLtI32, \
     SCSelectB32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SMaxI32, SMinI32, SMinU32, SMovB32, SMulHIU32, \
-    SMulI32, SOrB32, SSubI32, SSubU32, VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32
+    SMulI32, SOrB32, SSubI32, SSubU32, SWaitCnt, VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32
 
-from ..Common import clusterEnabled
 from ..ExecutionPolicy import isPersistent
 from . import GL2EntryPrefetch
 
@@ -52,6 +52,12 @@ AUTO = -1
 LINE = 256
 # Bytes of the touched dword, which must be the work-group's own.
 TOUCH_BYTES = 4
+# Columns of D (N * batches) up to which a kernel without clusters touches. Only the last stores of a launch are waited
+# for, so in a launch of many columns the touches mostly add HBM traffic. Measured: slower from about this many columns
+# on, while kernels with clusters still gain with four times as many.
+MAX_COLUMNS = 1 << 16
+# TemporalHintD of the stores that are non-temporal in GL2: NT, NT_RT, NT_HT, NT_WB.
+NT_IN_GL2 = (1, 4, 6, 7)
 # SGPRs of the block at entry: the 64-bit address, 4 temporaries, the columns and a lane mask.
 NUM_ENTRY_SGPRS = 8
 # VGPRs of a touch: the column offsets and the zero.
@@ -90,24 +96,17 @@ def rejectReason(state, isa):
     pt = state["ProblemType"]
     if tuple(isa) != (12, 5, 0):
         return "PrefetchGL2Write requires gfx1250"
-    if not clusterEnabled(state["ClusterDim"]):
-        return "PrefetchGL2Write requires clusters of more than one work-group"
     if isPersistent(state):
         return "PrefetchGL2Write does not support persistent kernels"
     if state["GlobalSplitU"] > 1:
         return "PrefetchGL2Write does not support a compile-time GlobalSplitU > 1: D holds partial sums"
-    if state["WavefrontSize"] != 32:
-        return "PrefetchGL2Write requires wave32: a lane mask is one SGPR"
-    if not (state["enableTDMA"] and state["enableTDMB"]):
-        return "PrefetchGL2Write requires tensor loads of A and B"
-    if pt["DestDataType"].numBytes() not in (1, 2, 4, 8):
-        return "PrefetchGL2Write requires D elements of 1, 2, 4 or 8 bytes"
+    if not (state["enableTDMA"] and state["enableTDMB"] and state["PrefetchGlobalRead"]):
+        return "PrefetchGL2Write requires tensor loads of A and B, the first ones ahead of the unroll loop " \
+               "(PrefetchGlobalRead)"
     if pt["GroupedGemm"]:
         return "PrefetchGL2Write does not support GroupedGemm"
     if not pt["SupportUserArgs"]:
         return "PrefetchGL2Write requires SupportUserArgs: its ArgType guard reads the ArgType sgpr"
-    if pt["Sparse"]:
-        return "PrefetchGL2Write does not support Sparse"
     if pt.get("FusedA2A", "Disabled") != "Disabled":
         return "PrefetchGL2Write does not support FusedA2A"
     if state["UseSubtileImpl"] or state.get("UseLoopModel", False):
@@ -117,23 +116,20 @@ def rejectReason(state, isa):
     if clusterBarrierSplitWaveLoop(state):
         return "PrefetchGL2Write does not support a loop split by wave for the cluster barrier (HalfPLR with " \
                "InitCIterWmma 0)"
-    # The touch has to run on the GL2 that the line's stores go to.
+    # The touch has to run on the GL2 that the line's stores go to. Without clusters ClusterDim[0] is 1: no shared line.
     if (state["ClusterDim"][0] * state["MacroTile0"] * pt["DestDataType"].numBytes()) % LINE:
         return "PrefetchGL2Write requires that the work-groups sharing a D line are in one cluster: " \
                "ClusterDim[0] * MacroTile0 * bpe(D) must be a multiple of 256"
-    if state.get("TemporalHintD", 0) or state.get("NonTemporalD", 0):
-        return "PrefetchGL2Write requires D stores without cache hints (TemporalHintD 0, NonTemporalD 0): a " \
-               "non-temporal store to a touched line is slow"
+    if state.get("TemporalHintD", 0) in NT_IN_GL2:
+        return "PrefetchGL2Write does not support D stores that are non-temporal in GL2 (TemporalHintD %u): they are " \
+               "slow on a touched line" % state["TemporalHintD"]
     return None
 
 
 def autoRule(state, isa):
-    """PrefetchGL2Write=-1 generates the touches in BF16 kernels without MX scales that support them (rejectReason), of
-    any transpose: only D matters. Not with HalfPLR 3: there the touches bring nothing, and the kernels are close to the
-    VGPR limit."""
-    pt = state["ProblemType"]
-    return pt["DataTypeA"].isBFloat16() and pt["DataTypeB"].isBFloat16() and not GL2EntryPrefetch.scaleTensors(state) \
-        and state.get("HalfPLR", 0) != 3 and rejectReason(state, isa) is None
+    """PrefetchGL2Write=-1 generates the touches in every kernel that supports them (rejectReason) but for HalfPLR 3:
+    those kernels are close to the VGPR limit, and one that runs out of registers cannot be generated."""
+    return state.get("HalfPLR", 0) != 3 and rejectReason(state, isa) is None
 
 
 def resolve(state, isa, mtypeNC):
@@ -388,6 +384,10 @@ def decide(writer, kernel, state, where):
         t = tmp.idx
         if lastRowOnly(kernel):
             _skipFullLastLine(module, kernel, t, done)
+        if kernel["ClusterDim"] == [1, 1]:
+            module.add(SMulI32(dst=sgpr(t), src0=sgpr("SizesFree+1"), src1=sgpr("SizesFree+2"), comment="columns of D"))
+            module.add(SCmpGtU32(src0=sgpr(t), src1=MAX_COLUMNS))
+            module.add(SCBranchSCC1(labelName=done.getLabelName(), comment="too many: no touch in the launch"))
         _skipUnlessPlainStore(module, writer, kernel, t, done)
         # n >= 2 on the other two paths.
         if where in (DECIDE_ONE_TILE, DECIDE_PGR1) and writer.states.pglwEntry:
@@ -395,6 +395,9 @@ def decide(writer, kernel, state, where):
             module.add(SCmpLeU32(src0=sgpr("SizesSum+0"), src1=kernel["DepthU"],
                                  comment="K <= DepthU: touched at entry"))
             module.add(SCBranchSCC1(labelName=done.getLabelName()))
+        if not writer.preloadedArgs(("AddressD", 2), ("StridesD", 2)):
+            # Without shadow init the kernel itself waits for them behind the loop (globalWriteWorkGroupInit).
+            module.add(SWaitCnt(kmcnt=0, comment="AddressD, StridesD"))
         with writer.allocTmpSgpr(1, tag="PrefetchGL2Write columns") as cols:
             _plan(module, kernel, [sgpr("WorkGroup%u" % i) for i in range(3)], state.base, cols.idx, t, done)
             if odd is None:

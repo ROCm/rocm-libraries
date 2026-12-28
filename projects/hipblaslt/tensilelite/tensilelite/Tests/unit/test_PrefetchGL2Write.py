@@ -28,7 +28,7 @@ def _rejectState(isa=(12, 5, 0), **overrides):
     pt = {"IndexAssignmentsA": [3, 0, 2], "IndexAssignmentsB": [3, 1, 2], "DestDataType": DataType("b"),
           "DataTypeA": DataType("b"), "DataTypeB": DataType("b"), "GroupedGemm": False, "SupportUserArgs": True,
           "Sparse": 0, "FusedA2A": "Disabled"}
-    state = {"WavefrontSize": 32, "enableTDMA": True, "enableTDMB": True, "TileProcessingStrategy": "None",
+    state = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None",
              "GlobalSplitU": 1, "UseSubtileImpl": False, "UseLoopModel": False, "AdaptiveGemmNTAB": 0,
              "MacroTile0": 128, "ClusterDim": [2, 1], "HalfPLR": 0, "_HalfPLR": 0, "ClusterBarrier": True,
              "InitCIterWmma": 1, "ProblemType": pt}
@@ -40,32 +40,34 @@ def _rejectState(isa=(12, 5, 0), **overrides):
 @pytest.mark.parametrize("isa, overrides, reason", [
     ((12, 5, 0), {}, None),
     ((12, 5, 1), {}, "requires gfx1250"),
-    ((12, 5, 0), {"ClusterDim": [1, 1]}, "requires clusters"),
     ((12, 5, 0), {"TileProcessingStrategy": "DataParallel"}, "persistent"),
     ((12, 5, 0), {"TileProcessingStrategy": "StreamK"}, "persistent"),
     ((12, 5, 0), {"GlobalSplitU": 2}, "compile-time GlobalSplitU > 1"),
-    ((12, 5, 0), {"WavefrontSize": 64}, "wave32"),
     ((12, 5, 0), {"enableTDMB": False}, "tensor loads of A and B"),
+    ((12, 5, 0), {"PrefetchGlobalRead": 0}, "ahead of the unroll loop"),
     ((12, 5, 0), {"IndexAssignmentsA": [0, 3, 2], "IndexAssignmentsB": [1, 3, 2]}, None),   # NT
-    ((12, 5, 0), {"DestDataType": DataType("z")}, "1, 2, 4 or 8 bytes"),
+    ((12, 5, 0), {"DestDataType": DataType("z")}, None),
     ((12, 5, 0), {"GroupedGemm": True}, "GroupedGemm"),
     ((12, 5, 0), {"SupportUserArgs": False}, "SupportUserArgs"),
-    ((12, 5, 0), {"Sparse": 1}, "Sparse"),
+    ((12, 5, 0), {"Sparse": 1}, None),
     ((12, 5, 0), {"FusedA2A": "A2AGemm"}, "FusedA2A"),
     ((12, 5, 0), {"UseSubtileImpl": True}, "default unroll loop"),
     ((12, 5, 0), {"UseLoopModel": True}, "default unroll loop"),
     ((12, 5, 0), {"AdaptiveGemmNTAB": 1}, "one unroll loop"),
     ((12, 5, 0), {"_HalfPLR": 3}, None),
     ((12, 5, 0), {"_HalfPLR": 1, "InitCIterWmma": 0}, "split by wave"),
-    # the work-groups that share a 256 B line of D must be in one cluster
+    # the work-groups that share a 256 B line of D must be in one cluster; without clusters none may
+    ((12, 5, 0), {"ClusterDim": [1, 1]}, None),
+    ((12, 5, 0), {"MacroTile0": 64, "ClusterDim": [1, 1]}, "in one cluster"),
     ((12, 5, 0), {"MacroTile0": 64}, None),
     ((12, 5, 0), {"MacroTile0": 64, "ClusterDim": [1, 4]}, "in one cluster"),
     ((12, 5, 0), {"MacroTile0": 192, "ClusterDim": [1, 2]}, "in one cluster"),
     ((12, 5, 0), {"MacroTile0": 192, "ClusterDim": [4, 1]}, None),
     ((12, 5, 0), {"MacroTile0": 128, "DestDataType": DataType("f8"), "ClusterDim": [1, 2]}, "in one cluster"),
     ((12, 5, 0), {"MacroTile0": 32, "DestDataType": DataType("s"), "ClusterDim": [2, 1]}, None),
-    ((12, 5, 0), {"TemporalHintD": 1}, "without cache hints"),
-    ((12, 5, 0), {"NonTemporalD": 4}, "without cache hints"),
+    ((12, 5, 0), {"TemporalHintD": 1}, "non-temporal in GL2"),
+    ((12, 5, 0), {"TemporalHintD": 3}, None),
+    ((12, 5, 0), {"NonTemporalD": 3}, None),   # a scope
 ])
 def test_reject_reason(isa, overrides, reason):
     isa, state = _rejectState(isa, **overrides)
@@ -76,13 +78,14 @@ def test_reject_reason(isa, overrides, reason):
 @pytest.mark.parametrize("value, overrides, mtypeNC, expected, rejected", [
     (-1, {}, False, 1, False), (0, {}, False, 0, False), (1, {}, False, 1, False),
     # where unsupported: auto off, 1 rejected
-    (-1, {"ClusterDim": [1, 1]}, False, 0, False), (1, {"ClusterDim": [1, 1]}, False, 1, True),
     (-1, {"TemporalHintD": 1}, False, 0, False), (1, {"TemporalHintD": 1}, False, 1, True),
-    # NN, TT and NT
+    # without clusters; other data types; NN, TT and NT
+    (-1, {"ClusterDim": [1, 1]}, False, 1, False),
+    (-1, {"DataTypeA": DataType("h"), "DataTypeB": DataType("h"), "DestDataType": DataType("h")}, False, 1, False),
+    (-1, {"DataTypeA": DataType("f8"), "DataTypeB": DataType("f8"), "DestDataType": DataType("s")}, False, 1, False),
     (-1, {"IndexAssignmentsA": [0, 3, 2]}, False, 1, False), (-1, {"IndexAssignmentsB": [1, 3, 2]}, False, 1, False),
     (-1, {"IndexAssignmentsA": [0, 3, 2], "IndexAssignmentsB": [1, 3, 2]}, False, 1, False),
-    # supported, but not taken by auto: other data types, HalfPLR 3, gfx1250-strict
-    (-1, {"DataTypeA": DataType("h"), "DataTypeB": DataType("h")}, False, 0, False),
+    # supported, but not taken by auto: HalfPLR 3, gfx1250-strict
     (-1, {"HalfPLR": 2}, False, 1, False), (-1, {"HalfPLR": 3}, False, 0, False), (1, {"HalfPLR": 3}, False, 1, False),
     (-1, {}, True, 0, False), (1, {}, True, 1, False),
 ])
@@ -151,18 +154,19 @@ def _touches(asm):
     return re.findall(r"^\s*global_atomic_add_u32 ", asm, re.M)
 
 
-# A cluster remap: the work-group ids are not final at entry, so there is no block there.
+# No block at entry: with a cluster remap, as the work-group ids are not final there, and without clusters.
 _REMAP = {"ClusterAIDMapping": -2}
+_NO_CLUSTERS = {"ClusterDim": [1, 1]}
 _NN = {"ProblemType": {"TransposeA": False}, "LDSTrInst": True}
 
 
 def test_auto_is_on_where_supported_and_off_elsewhere(gfx1250_iim, assembler, capsys):
-    """-1 gives the kernel of 1 where auto takes it, named PGLW1; without clusters, and where the work-groups of two
-    clusters share a line of D, the kernel of 0, which has neither the touches nor the name; there 1 is rejected."""
-    for overrides in ({}, _REMAP, _NN):
+    """-1 gives the kernel of 1 where auto takes it, named PGLW1; where work-groups that are not in one cluster share a
+    line of D, the kernel of 0, which has neither the touches nor the name; there 1 is rejected."""
+    for overrides in ({}, _REMAP, _NN, _NO_CLUSTERS, _SHAPES["d_4_bytes"], _SHAPES["mx"]):
         on = _emit(gfx1250_iim, assembler, PrefetchGL2Write=1, **overrides)[1]
         assert _touches(on) and "_PGLW1_" in _name(on) and _emit(gfx1250_iim, assembler, **overrides)[1] == on
-    for overrides, reason in (({"ClusterDim": [1, 1]}, "requires clusters"),
+    for overrides, reason in ((dict(_mi(2, 4), **_NO_CLUSTERS), "in one cluster"),
                               (dict(_mi(2, 4), ClusterDim=[1, 2]), "in one cluster")):
         off = _emit(gfx1250_iim, assembler, PrefetchGL2Write=0, **overrides)[1]
         assert not _touches(off) and "PGLW" not in off and _emit(gfx1250_iim, assembler, **overrides)[1] == off
@@ -185,7 +189,7 @@ def test_auto_off_on_gfx1250_strict(gfx1250_iim, assembler):
 
 
 @pytest.mark.parametrize("value, overrides, expected", [
-    (-1, {}, 1), (-1, {"DepthU": -1}, 1), (-1, {"ClusterDim": [1, 1]}, 0), (1, _REMAP, 1),
+    (-1, {}, 1), (-1, {"DepthU": -1}, 1), (-1, {"TemporalHintD": 1}, 0), (1, _REMAP, 1),
 ])
 def test_pre_derived_solution_resolves_the_input(gfx1250_iim, assembler, value, overrides, expected):
     """A solution loaded with AssignedDerivedParameters=True (--solution-pool) skips the derivation; its
@@ -207,7 +211,7 @@ def test_gfx1250_names_carry_pglw1_when_on(gfx1250_iim, assembler):
     from tensilelite.SolutionStructs.Naming import getKernelNameMin, getSolutionNameMin
     from tensilelite.SolutionStructs.Problem import problemTypeToEnum
     from tensilelite.SolutionStructs.Solution import Solution
-    for overrides, resolved in (({}, 1), ({"ClusterDim": [1, 1]}, 0)):
+    for overrides, resolved in (({}, 1), ({"TemporalHintD": 1}, 0)):
         sol = Solution(_params(gfx1250_iim, **overrides), False, True, False, assembler, gfx1250_iim)
         assert sol["Valid"] and sol["PrefetchGL2Write"] == resolved
         names = (getSolutionNameMin(sol._state, False), getKernelNameMin(sol._state, False))
@@ -289,11 +293,11 @@ _SALU = {
     "mul_i32": (lambda scc, a, b: a * b, KEEP), "mul_hi_u32": (lambda scc, a, b: a * b >> 32, KEEP),
     "bfm": (lambda scc, a, b: (1 << (a & 31)) - 1 << (b & 31), KEEP),
     "add_u32": (lambda scc, a, b: a + b, CARRY), "addc_u32": (lambda scc, a, b: a + b + scc, CARRY),
-    "sub_u32": (lambda scc, a, b: a - b, CARRY),
+    "sub_u32": (lambda scc, a, b: a - b, CARRY), "sub_u64": (lambda scc, a, b: a - b, KEEP),
     "and": (lambda scc, a, b: a & b, NONZERO), "or": (lambda scc, a, b: a | b, NONZERO),
     "lshl": (lambda scc, a, b: a << (b & 63), NONZERO), "lshr": (lambda scc, a, b: a >> (b & 63), NONZERO),
     "bfe_u32": (lambda scc, a, b: a >> (b & 31) & (1 << (b >> 16 & 0x7f)) - 1, NONZERO),
-    "abs_i32": (lambda scc, a: abs(_signed(a)), NONZERO),
+    "abs_i32": (lambda scc, a: abs(_signed(a)), NONZERO), "ff1_i32": (lambda scc, a: (a & -a).bit_length() - 1, KEEP),
     "sub_i32": (lambda scc, a, b: a - b, UNKNOWN), "add_i32": (lambda scc, a, b: a + b, UNKNOWN),
     "min_u32": (lambda scc, a, b: min(a, b), UNKNOWN), "max_u32": (lambda scc, a, b: max(a, b), UNKNOWN),
     "min_i32": (lambda scc, a, b: min(a, b, key=_signed), UNKNOWN),
@@ -325,12 +329,14 @@ class _Wave:
         self.s.update({2 + i: args.get(i, 0) for i in range(code.preload)})
         self.v = {0: [wave * 32 + lane for lane in range(32)]}
         self.scc, self.vcc, self.exec, self.touches, self.events = None, None, M32, [], []
+        self.loading = set()                                 # SGPRs of an s_load that no s_wait_kmcnt 0 followed yet
 
     def get(self, operand, wide=False):
         if isinstance(operand, int):
             return operand & (M64 if wide else M32)
         kind, first, _ = operand
         if kind == "s":
+            assert not self.loading & {first, first + wide}, "s%u is read before the wait for its s_load" % first
             low, high = self.s.get(first), self.s.get(first + 1) if wide else 0
             return None if None in (low, high) else low | high << 32
         return {"exec_lo": self.exec, "vcc_lo": self.vcc}.get(kind, self.ttmp.get(kind))
@@ -373,6 +379,7 @@ class _Wave:
             elif mnemonic == "global_atomic_add_u32":
                 self._touch(operands, line)
             elif _OTHER.match(mnemonic):
+                self.loading -= self.loading if line.startswith("s_wait_kmcnt 0") else set()
                 self.events += ["load"] if mnemonic.startswith("tensor_load") else []
                 if not mnemonic.startswith("s_"):
                     self.forget(operands)
@@ -421,6 +428,7 @@ class _Wave:
             address = self.get(operands[1], wide=True), self.get(operands[2])
             for i in range(operands[0][2]):
                 self.s[operands[0][1] + i] = None if None in address else self.args.get(sum(address) // 4 + i)
+                self.loading.add(operands[0][1] + i)
         elif op == "getreg_b32":
             isClusterId = re.match(r"^hwreg\((28|HW_REG_IB_STS2)$", operands[1][0])
             self.put(operands[0], self.clusterId if isClusterId else None)
@@ -489,8 +497,11 @@ _HALF_PLR = {"HalfPLR": 1}                                   # SuppressNoLoadLoo
 _TAIL = {"DepthU": 96, "LdsPadA": 0, "LdsPadB": 0, "LdsBlockSizePerPadA": 0, "LdsBlockSizePerPadB": 0}   # a tail loop
 _MT0_192 = dict(_mi(6, 4), ClusterDim=[4, 1])
 _F8 = {"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8"}
+_MX = {"ProblemType": dict(_F8, DestDataType="S", MXBlockA=32, MXBlockB=32, DataTypeMXSA="e8", DataTypeMXSB="e8"),
+       "mi": [16, 16, 128, 1, 1, 4, 4, 2, 2], "DepthU": 256}
 _SHAPES = {
     "entry": {}, "remap": _REMAP, "without_pgl2_entry": {"PrefetchGL2Entry": 0}, "clusters_2x2": {"ClusterDim": [2, 2]},
+    "no_clusters": _NO_CLUSTERS, "no_clusters_half_plr": dict(_NO_CLUSTERS, **_HALF_PLR),
     "pgr1": {"PrefetchGlobalRead": 1}, "pgr1_remap": dict(_REMAP, PrefetchGlobalRead=1),
     "half_plr": _HALF_PLR, "half_plr_remap": dict(_REMAP, HalfPLR=2),
     "half_plr_pgr1_remap": dict(_REMAP, HalfPLR=1, PrefetchGlobalRead=1),
@@ -504,12 +515,11 @@ _SHAPES = {
     "nn": _NN,
     "nt": {"ProblemType": {"TransposeA": False, "TransposeB": True}, "LDSTrInst": True},
     "tt_remap": dict(_REMAP, ProblemType={"TransposeB": True}, LDSTrInst=True),
-    # on by 1 only: F8, with D elements of 4 and 1 bytes
+    # D elements of 4 and 1 bytes
     "d_4_bytes": {"ProblemType": dict(_F8, DestDataType="S"), "mi": [16, 16, 64, 1, 1, 4, 4, 2, 2]},
     "d_1_byte": {"ProblemType": dict(_F8, DestDataType="F8"), "mi": [16, 16, 64, 1, 1, 4, 4, 2, 2]},
     # MX scales: the strides of D are not among the preloaded arguments, so no block at entry
-    "mx": {"ProblemType": dict(_F8, DestDataType="S", MXBlockA=32, MXBlockB=32, DataTypeMXSA="e8", DataTypeMXSB="e8"),
-           "mi": [16, 16, 128, 1, 1, 4, 4, 2, 2], "DepthU": 256},
+    "mx": _MX, "mx_no_shadow_init": dict(_MX, ForceDisableShadowInit=True),
 }
 
 
@@ -527,7 +537,7 @@ def test_touches_the_lines_of_the_rule(gfx1250_iim, assembler, shape):
     sol, code = _kernel(gfx1250_iim, assembler, **_SHAPES[shape])
     mt0, mt1, du, (cx, cy) = sol["MacroTile0"], sol["MacroTile1"], sol["DepthU"], sol["ClusterDim"]
     line, atEntry = LINE // int(sol["ProblemType"]["DestDataType"].numBytes()), "label_PGLW_Entry" in code.labels
-    assert atEntry == (sol["ClusterAIDMapping"] == -1 and shape != "mx")
+    assert atEntry == (sol["ClusterAIDMapping"] == -1 and (cx, cy) != (1, 1) and not shape.startswith("mx"))
     rng, touched = random.Random(shape), 0
     for K in (1, du, du + 1, 2 * du - 1, 2 * du, 3 * du + 5, 5 * du) * 2:
         M = rng.choice([line - 1, line + 1, line + 2, mt0, mt0 + 1, mt0 + 4] + [rng.randint(1, 4 * mt0)] * 2)
@@ -535,7 +545,7 @@ def test_touches_the_lines_of_the_rule(gfx1250_iim, assembler, shape):
         ldd = (M + line - 1) // line * line + rng.choice([0, 3 * line])
         D = rng.choice([rng.randrange(1 << 32) << 8, (1 << 40) - LINE])
         ldd, D = rng.choice([(ldd, D)] * 5 + [(ldd + 1, D), (ldd, D + 64)])
-        cluster = rng.choice([(cx, cy)] * 4 + [(1, 1), (8, 1)])
+        cluster = rng.choice([(cx, cy)] * 4 + [(1, 1), (8, 1)]) if (cx, cy) != (1, 1) else (1, 1)
         strideD2 = rng.choice([ldd * N, ldd * N + line, (1 << 24) * line - line])   # the last: 4 GiB less a line
         # The work-groups along M, the last one along N, and those past M and N, which pad a cluster.
         last = (M - 1) // mt0, (N - 1) // mt1
@@ -573,6 +583,16 @@ def test_offsets_past_2gib_skip(gfx1250_iim, assembler, M, N, ldd, touches):
     for K in (64, 128):
         assert _launch(code, sol, M, N, K, ldd, groups=[group]) == \
             [(group, _rule(sol, M, N, ldd, 1 << 40, group) if touches else [])]
+
+
+@pytest.mark.parametrize("N, batches, touches", [(65536, 1, True), (65537, 1, False), (21846, 3, False)])
+def test_many_columns_are_not_touched_without_clusters(gfx1250_iim, assembler, N, batches, touches):
+    """A kernel without clusters touches nothing in a launch of more than 65536 columns of D (N * batches)."""
+    for overrides in ({}, _NO_CLUSTERS):
+        sol, code = _kernel(gfx1250_iim, assembler, **overrides)
+        expected = _rule(sol, 100, N, 128, 1 << 40, (0, 0, 0)) if touches or not overrides else []
+        for K in (64, 128):
+            assert _launch(code, sol, 100, N, K, 128, batches=batches, groups=[(0, 0, 0)]) == [((0, 0, 0), expected)]
 
 
 @pytest.mark.parametrize("overrides", [{}, _REMAP, _HALF_PLR, {"AssertSummationElementMultiple": 128},
