@@ -3579,6 +3579,55 @@ TEST_F(InsertClusterBarrierPassTest, PhaseCloneHandshakeOrderRules) {
     EXPECT_DEATH(run("sBwBswB", "swBsBwB"), error);
 }
 
+// The waves of a split loop meet at every handshake, so both copies of the body have to give it to
+// the same triggers. The copy is not in the cycle map, and choosing on its own it took the first
+// trigger only: wave 0 then sat at a workgroup barrier in front of its signal while the other waves
+// waited for that signal, and the kernel hung.
+TEST_F(InsertClusterBarrierPassTest, ReducedSplitLoopHandshakesAtTheSameTriggersInBothCopies) {
+    appendGsu1Preheader();
+    openLoop();
+    appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+    for (int i = 0; i < 100; ++i) createWMMA(80, 8, 16);
+    appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+    for (int i = 0; i < 250; ++i) createWMMA(88, 16, 24);
+    appendHandshake(/*loadS0=*/32, /*loadS1=*/36);
+    for (int i = 0; i < 20; ++i) createWMMA(96, 24, 32);
+    appendHandshake(/*loadS0=*/16, /*loadS1=*/20);
+    for (int i = 0; i < 10; ++i) createWMMA(104, 32, 40);
+    closeLoop();
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/true,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+
+    // One entry per workgroup barrier of each copy: does a cluster wait stand in front of it?
+    std::vector<bool> wave0, others;
+    std::vector<bool>* copy = nullptr;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (isLabel(*inst)) {
+            const std::string name = inst->getModifier<LabelData>()->label;
+            if (name.ends_with("_CBWave0"))
+                copy = &wave0;
+            else if (copy == &wave0 && name.starts_with("label_skipCBPreSignal_"))
+                copy = &others;
+            else if (name == "label_TestLoopEnd")
+                copy = nullptr;
+        }
+        if (copy != nullptr && isWorkgroupBarrierSignalInst(*inst))
+            copy->push_back(isImmediatelyPrecededByClusterBarrierWait(inst));
+    }
+    EXPECT_EQ(wave0, (std::vector<bool>{false, true, true, false})) << blockListing(*bb);
+    EXPECT_EQ(others, wave0) << blockListing(*bb);
+
+    const std::string once = blockListing(*bb);
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/true,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_EQ(blockListing(*bb), once) << "a second run must add nothing";
+}
+
 TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesEachGetClusterHandshakeWhenKnobOff) {
     const LaterUnrollCopies copies = buildLaterUnrollCopies();
     runPass();
