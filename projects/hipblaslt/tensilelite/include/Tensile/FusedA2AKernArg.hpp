@@ -4,8 +4,8 @@
 #pragma once
 
 // Host side of the fused GEMM.A2A kernarg segment ABI. Must stay
-// byte-identical with the kernel side (tensilelite/Components/Signature.py
-// fusedA2AKernArgLayout + addArg).
+// byte-identical with the kernel side (fusedA2AKernArgLayout in
+// tensilelite/Components/FusedA2ALayout.py, emitted by addArg in Signature.py).
 
 #include <array>
 #include <cstdint>
@@ -15,7 +15,7 @@
 namespace TensileLite
 {
     // Compile-time slot count for the fused-A2A kernarg segment; must match
-    // FUSED_A2A_MAX_RANKS in tensilelite/Components/Signature.py. The host
+    // FUSED_A2A_MAX_RANKS in tensilelite/Components/FusedA2ALayout.py. The host
     // always appends 8 peer groups (unused groups j>=W filled with
     // nullptr), regardless of the runtime world size. 8 is the world size
     // this ABI is built for, not a placeholder: raising it grows the segment
@@ -24,7 +24,7 @@ namespace TensileLite
 
     // FUSED_A2A_MAX_RANKS must fit within what the DRAIN barrier's EXEC
     // mask (tensilelite/Components/GlobalWriteBatch.py _emitFusedA2AHandshake)
-    // can encode; twin-checked at Signature.py's FUSED_A2A_MAX_RANKS.
+    // can encode; twin-checked at FusedA2ALayout.py's FUSED_A2A_MAX_RANKS.
     static_assert(FUSED_A2A_MAX_RANKS <= 31,
                   "FUSED_A2A_MAX_RANKS exceeds the 31 the DRAIN EXEC mask can encode: "
                   "the S_BFM width operand is 5 bits on the wave32 arm and 6 on the "
@@ -42,7 +42,7 @@ namespace TensileLite
                * FUSED_A2A_LINE_BYTES;
     }
 
-    // Twinned with their namesakes in tensilelite/Components/Signature.py.
+    // Twinned with their namesakes in tensilelite/Components/FusedA2ALayout.py.
     constexpr size_t FUSED_A2A_OUTBOUND_OFFSET
         = fusedA2AAlignLine((size_t)FUSED_A2A_MAX_RANKS * sizeof(uint32_t));
     constexpr size_t FUSED_A2A_FLAG_BLOCK_BYTES
@@ -51,6 +51,21 @@ namespace TensileLite
     constexpr uint32_t FUSED_A2A_DRAIN_SEND = 2u;
 
     constexpr size_t FUSED_A2A_TAIL_COPY_BYTES = 65536;
+
+    constexpr const char* FUSED_A2A_COMM_WAIT_KERNEL  = "CommWait_GemmA2A";
+    constexpr uint32_t    FUSED_A2A_COMM_WAIT_THREADS = FUSED_A2A_MAX_RANKS;
+
+    // Number of output tiles along the fused extent, as the kernel computes it.
+    inline uint32_t fusedA2AAmTiles(uint32_t am, uint32_t mt0)
+    {
+        if(mt0 == 0 || (mt0 & (mt0 - 1)) != 0)
+            throw std::runtime_error("[fused-a2a] MT0 " + std::to_string(mt0)
+                                     + " is not a power of two");
+        uint32_t shift = 0;
+        while((mt0 >> shift) != 1)
+            shift++;
+        return am >> shift;
+    }
 
     // One group per peer: flag base, buffer base, then the queue pointers.
     // Order is the contract with SdmaRingEmitter.py FUSED_A2A_PEER_FIELDS.
@@ -86,7 +101,7 @@ namespace TensileLite
     using FusedA2APeerTable = std::array<FusedA2APeerFields, FUSED_A2A_MAX_RANKS>;
 
     // Append the fixed-size fused-A2A kernarg segment to `args`, in the
-    // exact emission order of Signature.py fusedA2AKernArgLayout().
+    // exact emission order of FusedA2ALayout.py fusedA2AKernArgLayout().
     // peer_0_flagPtr is appendAligned<void*> to land on an 8-byte boundary,
     // mirroring the kernel metadata. Every group of `peers` is emitted,
     // including those at or past worldSize.

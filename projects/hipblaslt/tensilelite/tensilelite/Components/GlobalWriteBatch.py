@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import rocisa
 from ..ExecutionPolicy import isPersistent
 from rocisa.code import Label, Module, RegSet, TextBlock
 from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOBALModifiers, \
@@ -39,8 +40,8 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   VAddI32, VAddPKF16, VAddPKF32, VAddU32, VBfeI32, VCmpEQU32, VCmpGEI32, VCmpGtU32, \
   VCmpNeU32, VCmpNeU64, VCndMaskB32, VCvtBF8toF32, VCvtF16toF32, VCvtF32toF16, VCvtF32toI32, \
   VCvtFP8toF32, VCvtI32toF32, VCvtPkBF8toF32, VCvtPkF32toBF16, VCvtPkF32toFP16, VCvtPkFP8toF32, \
-  VFmaF32, VFmaF64, VFmaPKF32, VFmaMixF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
-  VLShiftRightB32, VMacF32, VSubU32, VMadMixF32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
+  VFmaF32, VFmaF64, VFmaPKF32, VMixMacF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
+  VLShiftRightB32, VMacF32, VSubU32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
   VMulLOU32, VMulPKF16, VMulPKF32, VPackF16toB32, VReadfirstlaneB32, VRndneF32, VCvtBF16toFP32
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
@@ -59,12 +60,21 @@ from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
-from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
+from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32, ECvtFP8toF32, ECvtBF8toF32
+# Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
+# so the front-end no longer hard-selects by WavefrontSize.
+from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
-# NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
-# fused-A2A methods (from .Signature) to avoid a circular import at module load time
-# (Component.py does `from .Components import *`, which re-enters this module).
+from ..ir import logical_region, maybe_logical_leaf
+from .FusedA2ALayout import FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET, \
+  FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_RECV, FUSED_A2A_DRAIN_SEND, \
+  FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout
+from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, COPY_PACKET_DWORDS, \
+  SIGNAL_DW_ADDR, SdmaPacketEmitter
+from .SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, PEER_GROUP_BYTES, \
+  SdmaRingEmitter
 
+from copy import deepcopy
 from math import ceil, log2, gcd
 
 
@@ -97,7 +107,8 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
     if not plsinStoreScope(kernel):
         return False
-    if tuple(kernel.get("ISA", ())) != (9, 5, 0):
+    isa = tuple(kernel.get("ISA", ()))
+    if len(isa) < 3 or not rocisa.archCapsForIsa(isa[:3]).get("HasPermlane16Swap"):
         return False
     if kernel.get("MatrixInstM") != 16:
         return False
@@ -118,7 +129,7 @@ def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
     convert into the same pack quad. One wherever the store already uses permlane16;
     two where only the store cacheline align put the serial store on it. Gated on
-    ``plsinStorePermlane16Active`` (ISA (9,5,0)) so the widened fence stays on the
+    ``plsinStorePermlane16Active`` (HasPermlane16Swap archCap) so the widened fence stays on the
     gfx950 cacheline align path -- off gfx950 the serial store keeps ds_bpermute and never needs it."""
     if (_isSerialFenceTile(kernel) and weaveGroups is None and storeCachelineAlignEnabled(kernel)
             and plsinStorePermlane16Active(kernel, weaveGroups)):
@@ -145,7 +156,6 @@ def emitFusedA2AGate(module, kw, localLabelName, amTilesSgpr=None):
 
   Pass amTilesSgpr to keep AM_tiles live for the caller (the handshake's DRAIN
   guard reuses it); otherwise a scratch SGPR is taken and released here."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt0       = kw.states.kernel["MacroTile0"]
@@ -198,8 +208,6 @@ def emitFusedA2ADirectPrologue(module, kw, regs):
   null; then DwStep = n_shard*bpe, SrdRecv = the rows [w1*MT1, min(N, (w1+1)*MT1)) of slab
   src=my_rank in peer_bufPtr[dst_rank], and DwLane = ((coord1 - w1*MT1 - dst_rank)*n_shard
   + coord0)*bpe. Leaves dst_rank in regs.dstRank and its peer group offset in FusedPeerGroupPtr."""
-  from .Signature import fusedA2AKernArgLayout
-  from .SdmaRingEmitter import OFF_bufPtr, OFF_queueBuf, PEER_GROUP_BYTES
   assert OFF_queueBuf == OFF_bufPtr + 8
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
@@ -259,7 +267,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
   shift, which is why it runs here -- the prologue already has kernarg loads
   in flight for the other latches, so the divide's latency overlaps them
   instead of standing exposed in the store epilogue where n_shard is read."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   amSgpr  = kw.sgprPool.checkOut(1, tag="fusedA2A_latchAM", preventOverflow=False)
@@ -282,7 +289,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
 def emitFusedA2ADstRankScan(module, kw, dstRankSgpr, nShardSgpr, tmpSgpr):
   """dst_rank = the highest j < FUSED_A2A_MAX_RANKS with j*n_shard <= WorkGroup0*MT0.
   tmpSgpr: 2 scratch SGPRs."""
-  from .Signature import FUSED_A2A_MAX_RANKS
   mt0 = kw.states.kernel["MacroTile0"]
   module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("WorkGroup0"), shiftHex=int(log2(mt0)),
                             comment=f"n_col_base_wg = WorkGroup0 * MT0({mt0})"))
@@ -304,7 +310,6 @@ def emitFusedA2ACounterPtrLatch(module, kw, sgprName, tokenTilesName):
   """Latch the counter-block base and the band count ceil(N / (MT1 * tiles per
   band)) in the PROLOGUE instead of once per work-group at the tally.
   """
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt1       = kw.states.kernel["MacroTile1"]
@@ -526,16 +531,16 @@ class GlobalWriteBatchWriter:
     return "globalWriteBatch (Atomic)" if self.atomic else "globalWriteBatch (Non atomic)"
 
   def getEdgeMovInstType(self):
-    return SMovB32 if self.wavelen == 32 else SMovB64
+    return SMovMask
 
   def getEdgeOrInstType(self):
-    return SOrB32 if self.wavelen == 32 else SOrB64
+    return SOrMask
 
   def getEdgeAndInstType(self):
-    return SAndB32 if self.wavelen == 32 else SAndB64
+    return SAndMask
 
   def getSOrSaveExecType(self):
-    return SOrSaveExecB32 if self.wavelen == 32 else SOrSaveExecB64
+    return SOrSaveExecMask
 
   @staticmethod
   def clsMaxNIter(kernel) -> int:
@@ -960,12 +965,9 @@ class GlobalWriteBatchWriter:
       if kernel["_GlobalAccumulation"]:
         module.add(VAddF32(dst, src0, src1, comment=comment))
       elif kernel["ProblemType"]["HighPrecisionAccumulate"]:
-        if self.parentWriter.states.asmCaps["v_fma_mix_f32"]:
-          module.add(VFmaMixF32(dst, src0, 1, src1, comment=comment))
-        elif self.parentWriter.states.asmCaps["v_mad_mix_f32"]:
-          module.add(VMadMixF32(dst, src0, 1, src1, comment=comment))
-        else:
-          assert False, "No valid v_mad_mix_f32 equivalent"
+        # Capability-neutral mixed-precision MAC; the v_fma_mix_f32/v_mad_mix_f32
+        # choice is resolved in rocisa's VMixMacF32 ctor from asmCaps.
+        module.add(VMixMacF32(dst, src0, 1, src1, comment=comment))
       else:
         module.add(VAddPKF16(dst, src0, src1, comment))
     elif kernel["ProblemType"]["DataType"].isInt8x4() or kernel["ProblemType"]["DataType"].isInt8():
@@ -1336,6 +1338,14 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 module.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): the Holder is
+              # resolved above by replaceHolder on the rocisa inst (leaf-blind
+              # dynamic_cast), so lower the *resolved* inst to a LogicalLeaf here.
+              # maybe_logical_leaf is a no-op off region/gfx1250/trial; gated off
+              # subtile (which emits pure rocisa via str()).
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               module.add(rh)
 
 
@@ -1744,7 +1754,14 @@ class GlobalWriteBatchWriter:
         for vi in range(self.gwvw):
           # loop over registers within one scalar
           for rIdx in range(0, regsPerScalar):
-            module.add(replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx)))
+            # upstream refactored the staging-reg index into _epilogueStagingReg;
+            # keep the epilogue [G] acc->arch resolve-then-flip (LB-1) on top of it.
+            rh = replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx))
+            # see codeMulAlpha above.
+            if not self.kernel["UseSubtileImpl"]:
+              with logical_region("epilogueAccVgprRead"):
+                rh = maybe_logical_leaf(rh)
+            module.add(rh)
 
       if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
         self.parentWriter.states.c.startVgprValu = tmpStartVgprValuC
@@ -1829,6 +1846,10 @@ class GlobalWriteBatchWriter:
               if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
                 srcRegName = rh.getParams()[2].getCompleteRegName()
                 elementAlpha.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
+              # epilogue [G] acc->arch resolve-then-flip (LB-1): see codeMulAlpha above.
+              if not self.kernel["UseSubtileImpl"]:
+                with logical_region("epilogueMulAlpha"):
+                  rh = maybe_logical_leaf(rh)
               elementAlpha.add(rh)
             if interleaveAlpha:
               self._alphaPerElement[elementIdx] = elementAlpha
@@ -3092,8 +3113,10 @@ class GlobalWriteBatchWriter:
           wovenDest, wovenSrc, wovenTails = [], [], []
     assert not wovenTails, "bf16 store weave: a group was left without its conversion"
 
-    # Close the last N-group OOB skip label (if any) opened by _emitSubtileOobGuard.
-    self._finalizeSubtileOobGuards(storeCode if (self.kernel["GroupLoadStore"] or groupSubtileStores) else module)
+    # Deferred stores run after all the beta math and its load waits.
+    deferStores = self.kernel["GroupLoadStore"] or groupSubtileStores
+    self._finalizeSubtileOobGuards(
+      storeCode if deferStores else module, interleaveStoreVmcnt and not deferStores)
     if self.kernel["ProblemType"]["StochasticRounding"]:
       self.parentWriter.vgprPool.checkIn(vgprRND)
 
@@ -3398,15 +3421,12 @@ class GlobalWriteBatchWriter:
       rankSgpr:     1 SGPR holding the rank index to select.
       groupOffSgpr: 1 SGPR, or the name of one, to receive the group offset.
     """
-    from .SdmaRingEmitter import PEER_GROUP_BYTES
     module.add(SMulI32(dst=sgpr(groupOffSgpr), src0=sgpr(rankSgpr), src1=PEER_GROUP_BYTES,
                        comment="rank * %d (peer group stride)" % PEER_GROUP_BYTES))
     self._fusedA2ALoadFlagBase(module, flagBaseSgpr, groupOffSgpr)
 
   def _fusedA2ALoadFlagBase(self, module, flagBaseSgpr, groupOffSgpr):
     """Load the flag and recv bases of the peer group at groupOffSgpr into flagBaseSgpr."""
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaRingEmitter import OFF_flagPtr
     layout = fusedA2AKernArgLayout()
     fusedBase = self.parentWriter.states.fusedA2AKernArgBase
 
@@ -3576,9 +3596,6 @@ class GlobalWriteBatchWriter:
                     token-tile per band).
       bandRows:     token rows per band, MT1 * token-tiles per band.
     """
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaPacketEmitter import SdmaPacketEmitter, COPY_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3696,9 +3713,6 @@ class GlobalWriteBatchWriter:
       flagBaseSgpr: 2 SGPRs, peer_flagPtr[dst_rank].
       tmpSgpr:      1 scratch SGPR.
     """
-    from .Signature import (FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout)
-    from .SdmaPacketEmitter import SdmaPacketEmitter, ATOMIC_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3782,7 +3796,6 @@ class GlobalWriteBatchWriter:
     if not pkt.gfx1250:
       pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr)
       return
-    from .SdmaPacketEmitter import SIGNAL_DW_ADDR
     pkt.emitBuildAtomicPacketUniformV(module, pktBlock)
     module.add(VMovB32(dst=vgpr(pktBlock + SIGNAL_DW_ADDR), src=sgpr(dstAddrSgpr),
                        comment="ATOMIC DW1: addr lo"))
@@ -3793,7 +3806,6 @@ class GlobalWriteBatchWriter:
                               srcPitchS, sliceS, dstPitchS, rectYS):
     """emitBuildCopyPacket's fields as a VGPR packet in the active lanes;
     dstPitchS is also rect_x."""
-    from .SdmaPacketEmitter import COPY_DW_SRC, COPY_DW_DST
     kw = self.parentWriter
     vFld = kw.vgprPool.checkOut(4, tag="fusedA2A_sdmaFields")
     for i, (s, what) in enumerate(((srcPitchS, "src_pitch"), (sliceS, "slice"),
@@ -3925,12 +3937,6 @@ class GlobalWriteBatchWriter:
     # --- The gate and the three preamble blocks are built as sub-Modules so the
     #     emission order below reads as the structure it implements.  Sub-Modules
     #     render transparently. ---
-    from .Signature import (FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET,
-                            FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES,
-                            FUSED_A2A_DRAIN_RECV,
-                            FUSED_A2A_DRAIN_SEND, FUSED_A2A_OUTBOUND_OFFSET,
-                            fusedA2AKernArgLayout)
-    from .SdmaRingEmitter import SdmaRingEmitter
     layout = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
     mt0 = self.kernel["MacroTile0"]
@@ -4067,7 +4073,6 @@ class GlobalWriteBatchWriter:
     # (5) elected last WG for (dst_rank, j): hand the band to the SDMA engine.
     gfx1250 = kw.states.version[:2] == (12, 5)
     if gfx1250:
-      from .SdmaRingEmitter import OFF_queueBuf
       directNoCopyLabel = Label(kw.labels.getNameInc("fusedA2A_direct_nocopy"),
                                 "fused-A2A: no queue to dst_rank -> no SDMA COPY")
       dstQueueSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_hsDstQueue", preventOverflow=False)
@@ -4276,7 +4281,7 @@ class GlobalWriteBatchWriter:
     # offset 0.  See Signature.py's FUSED_A2A_MAX_RANKS comment for why the S_BFM
     # width field bounds W to 31 and why that bound must not silently drift.
     maskReg  = sgpr(drainTmp) if self.wavelen == 32 else sgpr(drainTmp, 2)
-    maskInst = SBfmB32       if self.wavelen == 32 else SBfmB64
+    maskInst = SBfmMask
     module.add(maskInst(dst=maskReg, src0=sgpr(c3WSgpr), src1=0,
                         comment="fused-A2A: (1 << W) - 1, one lane per peer flag slot"))
     module.add(self.getEdgeMovInstType()(dst=EXEC(), src=maskReg,
@@ -4476,7 +4481,7 @@ class GlobalWriteBatchWriter:
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
 
-  def _finalizeSubtileOobGuards(self, targetModule):
+  def _finalizeSubtileOobGuards(self, targetModule, interleavedStoreWaits):
     """Place the pending N-group end label and end-of-all-stores label after the element loop.
 
     Must be called once after all elements have been emitted to close out the last
@@ -4495,6 +4500,18 @@ class GlobalWriteBatchWriter:
     if (getattr(self.parentWriter.states, "subtileStagedHold", None) is not None
         and self.batchIdx >= self.numBatches - 1):
       targetModule.add(self._flushStagedHold())
+    waitForC = (self._subtileAllStoresEndLabel is not None and interleavedStoreWaits
+                and self.loadsBetaIssued > 0 and not self.tdmStoreLoadC
+                and not self._fusedFullTileNoGuards())
+    if waitForC:
+      # The N exit and the final N group's M exit can skip C-load waits.
+      # Normal completion and the M exit both advance SrdD if needed.
+      if self._subtilePendingSrdDInc is not None and self._pendingPhase2b is None:
+        targetModule.add(deepcopy(self._subtilePendingSrdDInc))
+      done = Label(self.parentWriter.labels.getNameInc("subtile_c_loads_done"),
+                   "subtile store batch complete")
+      targetModule.add(SBranch(labelName=done.getLabelName(),
+                               comment="normal stores already waited for C loads"))
     if self._subtileNGroupSkipLabel is not None:
       targetModule.add(self._subtileNGroupSkipLabel)
       self._subtileNGroupSkipLabel = None
@@ -4502,6 +4519,9 @@ class GlobalWriteBatchWriter:
     if self._subtileAllStoresEndLabel is not None:
       targetModule.add(self._subtileAllStoresEndLabel)
       self._subtileAllStoresEndLabel = None
+    if waitForC:
+      targetModule.add(SWaitCnt(vlcnt=0, comment="drain C loads skipped by subtile store guards"))
+      targetModule.add(done)
 
   def _emitAlign8ExecMask(self, module, tmpS, tmpS2, blockIdxM, blockIdxN, mGuardOffset, rowScaleShift):
     """Emit exec mask for partial M/N blocks in the NonEdge store path.
@@ -6784,15 +6804,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue
@@ -6812,15 +6826,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue
