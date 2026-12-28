@@ -47,6 +47,8 @@ target_sources(stinkytofu_objs PRIVATE
     InsertTensorOpVNopPass.cpp
     InsertClusterBarrierPass.cpp
     TDMLoadWaveSyncPass.cpp
+    DelayWarDsLoadPass.cpp
+    WmmaFlipPlacementPass.cpp
     RaiseVgprMsbPass.cpp
     RemoveDelayAluPass.cpp
     RemoveInstructionPass.cpp

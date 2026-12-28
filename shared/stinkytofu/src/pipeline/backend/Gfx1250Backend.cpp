@@ -44,6 +44,7 @@
 #include "stinkytofu/transforms/asm/AccumulateInstructionSizePass.hpp"
 #include "stinkytofu/transforms/asm/AsmMovePropagationPass.hpp"
 #include "stinkytofu/transforms/asm/CFGBuilderPass.hpp"
+#include "stinkytofu/transforms/asm/DelayWarDsLoadPass.hpp"
 #include "stinkytofu/transforms/asm/EpilogueStoreSinkPass.hpp"
 #include "stinkytofu/transforms/asm/EstimateAsmCyclesPass.hpp"
 #include "stinkytofu/transforms/asm/FlattenCalleesPass.hpp"
@@ -76,6 +77,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaFlipPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
@@ -223,6 +225,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.EnableGirFramePipeline;
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
+                passFeatureConfig.dagFeatures.wmmaParentValuLeadWindows =
+                    moduleOptions.WmmaParentValuLeadWindows;
+                passFeatureConfig.dagFeatures.wmmaParentValuFirst =
+                    moduleOptions.WmmaParentValuFirst;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
                 passFeatureConfig.dagFeatures.dsCatchUpMode =
                     static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
@@ -256,6 +262,9 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 shouldInsertGirFrameWaits(module, moduleOptions.EnableWaitCntInsertion);
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
                                    runScheduler, moduleOptions.DisableWaitCntRemoval);
+            // On the final instruction order, and before the memory waits depend on it.
+            if (runScheduler && moduleOptions.DsWarDelayWmmas > 0)
+                innerPM.addPass(createDelayWarDsLoadPass(moduleOptions.DsWarDelayWmmas));
             PB.applyExtensionPoint(PipelineExtensionPoint::InnerRegionEnd, innerPM, module);
             if (moduleOptions.EnableWaitCntInsertion) {
                 WaitCntInsertionOptions waitCntOptions;
@@ -330,6 +339,13 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
 
         pm.addPass(createRegionClonePass(moduleOptions.CloneList));
 
+        // Each coin of WmmaHiPrec FlipNegate has its own loop only now.
+        if (runScheduler && moduleOptions.WmmaFlipClearWindows > 0) {
+            WmmaFlipPlacementOptions flipOptions;
+            flipOptions.clearWindows = moduleOptions.WmmaFlipClearWindows;
+            pm.addPass(createWmmaFlipPlacementPass(flipOptions));
+        }
+
         // Register allocation (lift to SSA, colour, report, rewrite if Apply mode).
         addRegisterAllocationPasses(pm, module);
 
@@ -356,7 +372,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             gfx1250InsertWaitAluOptions(moduleOptions.EnableESM2TrackValuVsrc)));
     }
 
-    mpm.addPass(createFunctionToModuleAdaptor(createInsertCoexecHazardPass()));
+    mpm.addPass(createFunctionToModuleAdaptor(
+        createInsertCoexecHazardPass(moduleOptions.WmmaDToValuMinSlots)));
 
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));

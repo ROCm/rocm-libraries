@@ -583,6 +583,11 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
             if (data) {
                 mod.reuseA = data->reuseA;
                 mod.reuseB = data->reuseB;
+                if (data->negAcc) {
+                    // Accumulator negate, as for MFMA above.
+                    mod.negBits.numSrcs = 3;
+                    mod.negBits.negLo = {0, 0, 1};
+                }
                 // gfx1250 f8f6f4-family scaled WMMA carries per-matrix input
                 // formats (matrix_a_fmt:MATRIX_FMT_FP4 ...) and per-matrix scale
                 // numeric formats (matrix_a_scale_fmt:N). Without the input format

@@ -1,0 +1,350 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --WmmaFlipPlacementPass=2,1,1 --emit-asm
+#
+# WmmaFlipPlacementPass, with 2 clear windows, 1 WMMA behind the ds_load, 1 XOR per window.
+#
+# @clear_of_barrier: both XORs sat in front of the barrier. One moves up behind its load, the
+# other behind the barrier; the two windows before the barrier and the loop end stay free.
+# @across_back_edge: v40 is flipped in the trip before its use, so the entry gets that flip too.
+# @read_after_loop: v40 is read after the loop, so its flip state must not change: no move.
+# @mask_toggles: the flip mask s5 changes in the loop, so a flip must stay on its side: no move.
+# @two_loops: both loops are placed. The second look-back passes the first loop, whose old wait is
+#   gone by then.
+# @loaded_before_loop: only the entry loads v16, so the first WMMA of the loop keeps its wait.
+
+# @clear_of_barrier
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @clear_of_barrier() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @across_back_edge
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: s_mov_b32 s10, 1
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @across_back_edge() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+^label_LoopBeginL:
+  s10 = "st.s_mov_b32"(1)
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @read_after_loop
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: v_mov_b32 v1, v40
+# CHECK-NEXT: s_endpgm
+
+st.func @read_after_loop() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  v1 = "st.v_mov_b32"(v40)
+  "st.s_endpgm"()
+}
+
+# @mask_toggles
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_xor_b32 s5, s5, -1
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @mask_toggles() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -1)
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @two_loops
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginA
+# CHECK-NEXT: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginB
+# CHECK-NEXT: s_endpgm
+
+st.func @two_loops() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginA:
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginA, SCC0)
+^between:
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginB:
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginB, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @loaded_before_loop
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NEXT: ds_load_b128 v[16:19], v10 offset:0
+# CHECK-NEXT: s_mov_b32 s10, 1
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: ds_load_b128 v[40:43], v10 offset:0
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_wait_dscnt 0
+# CHECK-NEXT: s_barrier_signal -1
+# CHECK-NEXT: s_barrier_wait -1
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_xor_b32 v41, s5, v41
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[80:95], v[16:31], v[0:7] {{.*}}
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @loaded_before_loop() {
+^entry:
+  s9 = "st.s_mov_b32"(0)
+  v[16:19] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+^label_LoopBeginL:
+  s10 = "st.s_mov_b32"(1)
+  "st.s_wait_dscnt"(0)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[40:43] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v41 = "st.v_xor_b32"(s5, v41)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  "st.s_wait_dscnt"(0)
+  "st.s_barrier_signal"(-1)
+  "st.s_barrier_wait"(-1)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[80:95], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}

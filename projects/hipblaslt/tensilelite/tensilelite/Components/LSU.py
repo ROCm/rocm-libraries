@@ -182,6 +182,9 @@ class LSUOn(LSU):
         self.accVgprLdsReduction    = writer.vgprPool.checkOutAligned(numTotalAccVgprLdsReduction, 4, "LsuReduction")
         module.add(RegSet("v", "vgprLsuReduction", self.accVgprLdsReduction))
         module.addComment0("Size of vgprLsuReduction is %u"%(numTotalAccVgprLdsReduction))
+        # The accumulators stay in [oldValuCStart, +numVgprValu) until the last local write below has
+        # copied them to LDS; after that they are dead and can hold the reduction temporaries.
+        oldValuCStart = writer.states.c.startVgprValu
         writer.states.c.startVgprValu = self.accVgprLdsReduction
 
         # Local Read VGPR idx
@@ -304,6 +307,12 @@ class LSUOn(LSU):
 
             # Release local write resource
             writer.vgprPool.checkIn(accVgprRes)
+            # Keep the original allocation for plain solutions, including BF16.
+            if kernel.get("WmmaHiPrec", 0) and reUseIdx == kernel["LocalSplitUReuseLDS"] - 1 \
+               and kernel["MIArchVgpr"] and oldValuCStart >= 0 \
+               and codeAccVgprRead is not None and not codeAccVgprRead:
+                # Every accumulator is now in LDS: hand the old ValuC range back to the pool.
+                writer.vgprPool.add(oldValuCStart, writer.states.c.numVgprValu, "ValuC after LSU local write")
 
             module.addComment1("LocalSplitU: local read %d/%d"%(reUseIdx+1,kernel["LocalSplitUReuseLDS"]))
 

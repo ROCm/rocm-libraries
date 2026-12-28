@@ -61,6 +61,7 @@
 #include "stinkytofu/transforms/asm/CFGBuilderPass.hpp"
 #include "stinkytofu/transforms/asm/DeadCodeEliminationPass.hpp"
 #include "stinkytofu/transforms/asm/DefUseAnalysisCleanup.hpp"
+#include "stinkytofu/transforms/asm/DelayWarDsLoadPass.hpp"
 #include "stinkytofu/transforms/asm/FlattenCFGPass.hpp"
 #include "stinkytofu/transforms/asm/Gfx1250XnackHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
@@ -86,6 +87,7 @@
 #include "stinkytofu/transforms/asm/StinkyUnreachableBlockElimPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyWaitCntInsertionPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaFlipPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/RegisterAllocationPass.hpp"
@@ -294,6 +296,8 @@ TEST(ApiExport, PassFactories) {
     EXPECT_NE(createLongBranchLoweringPass(), nullptr);
     EXPECT_NE(createInsertClusterBarrierPass(), nullptr);
     EXPECT_NE(createTDMLoadWaveSyncPass(), nullptr);
+    EXPECT_NE(createDelayWarDsLoadPass(), nullptr);
+    EXPECT_NE(createWmmaFlipPlacementPass(), nullptr);
     EXPECT_NE(createRemoveWaitAluPass(), nullptr);
     EXPECT_NE(createInsertWaitAluPass(), nullptr);
 }

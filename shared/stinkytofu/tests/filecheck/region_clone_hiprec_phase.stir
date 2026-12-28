@@ -1,0 +1,99 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --RegionClonePass=noInitC,hiPrecPhase --emit-asm
+#
+# RegionClonePass WmmaHiPrecPhase (WmmaHiPrec FlipNegate): one copy of the loop per wave coin, with
+# the phase folded in.
+#
+# @one_loop_per_coin: a wave with coin 0 runs the original, which flips the operand of the second K
+#   step only. A wave with coin 1 runs the copy, which flips the first one. No toggle is left.
+# @odd_steps: three K steps, so the phase changes from one trip to the next: nothing changes.
+# @mask_read_elsewhere: another instruction reads the mask: nothing changes.
+
+# @one_loop_per_coin
+# CHECK: label_WmmaHiPrecPhase_0_dispatch:
+# CHECK-NEXT: s_cmp_eq_u32 s5, 0
+# CHECK-NEXT: s_cbranch_scc1 label_LoopBeginL
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_xor_b32 v40, s5, v40
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_WmmaHiPrecPhase_0_label_LoopBeginL
+# CHECK-NEXT: s_branch label_LoopEndL
+# CHECK-NEXT: s_add_u32 s9, s9, 1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[40:55], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: v_xor_b32 v56, -2139062144, v56
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[56:71], v[16:31], v[0:7] neg_lo:[0,0,1]
+# CHECK-NEXT: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc0 label_LoopBeginL
+# CHECK-NEXT: s_endpgm
+
+st.func @one_loop_per_coin() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @odd_steps
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-3: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @odd_steps() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v72 = "st.v_xor_b32"(s5, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @mask_read_elsewhere
+# CHECK: s_mov_b32 s9, 0
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @mask_read_elsewhere() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  s11 = "st.s_mov_b32"(s5)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}

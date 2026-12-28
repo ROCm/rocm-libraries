@@ -186,6 +186,14 @@ struct PassFeatureConfig {
         /// selection and coexec hazard padding are unaffected. See
         /// CDNA5ReadyQueue::fillQuotaPerWindow_ for the full mechanism.
         bool evenSpreadFillers = false;
+        /// Mirrors ModuleOptions::WmmaParentValuLeadWindows. A VALU feeding a WMMA issues no
+        /// earlier than the WMMA this many windows before its first consumer, and the ds pacer
+        /// moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount.
+        int wmmaParentValuLeadWindows = 2;
+        /// Mirrors ModuleOptions::WmmaParentValuFirst. A ready, RAW-free VALU feeding a WMMA is
+        /// picked before ds_loads and other fillers, past the window fill quota, whenever a VALU
+        /// co-issue slot is free.
+        bool wmmaParentValuFirst = false;
         /// Mirrors ModuleOptions::WaitAluHoldStrictCount. A VALU/other filler that
         /// InsertWaitAlu would put an s_wait_alu of count <= this before (WaitAluTracker
         /// query) is held until just before the next s_barrier_wait; < 0 = off.

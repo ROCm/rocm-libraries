@@ -136,8 +136,9 @@ inline const CDNA5Config& cdna5ConfigForArch(const std::array<int, 3>& arch) {
 
 using WmmaQueueWindow = WmmaQueueTimeline::Window;
 
-// A VALU feeding a WMMA is placed this many matrix windows before that consumer. Queue-fill
-// profitability uses the same effective consumer position instead of maintaining a second lead.
+// Default for dagFeatures.wmmaParentValuLeadWindows: a VALU feeding a WMMA is placed this many
+// matrix windows before that consumer. Queue-fill profitability uses the same effective consumer
+// position instead of maintaining a second lead.
 inline constexpr int kWmmaParentValuLeadWindows = 2;
 
 // Predict the consecutive WMMAs a queue reset can issue before the hardware queue fills. The
@@ -404,7 +405,7 @@ static std::vector<BarrierTokenGroup> groupBarrierTokens(
 //      non-WMMA node with a smaller DAG id (preload / double-buffer).
 //  (1b) WMMA-parent VALU — a VALU/transcendental with a direct matrix DAG
 //      successor is an ordinary valuQueue candidate. A DAG-only edge from the
-//      WMMA two before its first consumer (kWmmaParentValuLeadWindows) holds it to that
+//      WMMA wmmaParentValuLeadWindows() (default 2) before its first consumer holds it to that
 //      WMMA's window (onInitRegion), so it does not hold its VGPR longer.
 //  (2) DS / VGPR latency — block WMMA until modeled ds_load latency for WMMA
 //      src VGPRs has decayed; seed from the BB prefix before each region.
@@ -478,6 +479,14 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool regionNoDsSpread_ = false;
     bool dsSpreadOn() const {
         return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread && !regionNoDsSpread_;
+    }
+    // Windows before its first matrix consumer a WMMA-parent VALU may issue (dagFeatures).
+    int wmmaParentValuLeadWindows() const {
+        return std::max(
+            0, getPassContext().getPassFeatureConfig().dagFeatures.wmmaParentValuLeadWindows);
+    }
+    bool wmmaParentValuFirst() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.wmmaParentValuFirst;
     }
     int dsReadQueueDepth() const {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadQueueDepth;
@@ -1856,6 +1865,19 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
             }
         }
     }
+    // wmmaParentValuFirst: a ready, RAW-free VALU feeding a WMMA outranks every other free
+    // candidate (ds_loads included) and ignores the fill quota, while a VALU slot is free.
+    if (wmmaParentValuFirst() && isValuPickable()) {
+        for (DAGNode* n : valuQueue) {
+            if (!n->feedsWmma || !issuableNow(n) || destOverlapsActiveWmmaSrc(n)) continue;
+            if (getMaxSrcDataWait(n) > 0) continue;
+            if (considerBest(n, std::make_tuple(0, -1, (int)n->id), best, bestKey)) {
+                kind = kValu;
+                bestWait = 0;
+            }
+            break;
+        }
+    }
     // A released prefetch issues on its own schedule (the lead); the filler quota does not apply.
     for (DAGNode* n : prefetchQueue) {
         if (heldBackForLead(n) || prefetchHeldForLead(n)) continue;
@@ -2108,7 +2130,7 @@ bool CDNA5ReadyQueue::loopHeadQueueFillPolicyAllowsBurst() {
             continue;
         const int window =
             std::max(0, wmmaPosByNode_[consumer] -
-                            (ds.dsConsumerThroughValu ? kWmmaParentValuLeadWindows : 0));
+                            (ds.dsConsumerThroughValu ? wmmaParentValuLeadWindows() : 0));
         if (window < firstConsumerWindow ||
             (window == firstConsumerWindow && consumer < firstConsumer)) {
             firstConsumerWindow = window;
@@ -3332,7 +3354,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                 if (isMatrixInstruction(*deps.dag.nodes[succ].inst))
                     firstConsumer = std::min(firstConsumer, succ);
             if (firstConsumer == UINT_MAX || wmmaPos[firstConsumer] <= 0) continue;
-            const int lead = std::max(0, wmmaPos[firstConsumer] - kWmmaParentValuLeadWindows);
+            const int lead = std::max(0, wmmaPos[firstConsumer] - wmmaParentValuLeadWindows());
             deps.requestedConstraints.emplace_back(
                 const_cast<StinkyInstruction*>(deps.dag.nodes[wmmaIds[lead]].inst),
                 const_cast<StinkyInstruction*>(deps.dag.nodes[n].inst));

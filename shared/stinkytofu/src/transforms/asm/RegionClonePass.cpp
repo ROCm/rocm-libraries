@@ -3,11 +3,15 @@
 
 #include "stinkytofu/transforms/asm/RegionClonePass.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,9 +24,11 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
+#include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
+#include "stinkytofu/support/ErrorHandling.hpp"
 
 // Enable per-pass debug logging via PassManagerDebugConfig::addDebugOnly("RegionClonePass")
 // or `StinkyTofuDebugPass: "RegionClonePass"` in YAML.
@@ -585,6 +591,302 @@ bool cloneOneRegion(Function& func, const CloneSpec& spec, size_t jobIdx, const 
     return true;
 }
 
+bool regCovers(const StinkyRegister& r, RegType type, int idx) {
+    if (idx < 0 || !r.isRegister() || r.reg.type != type) return false;
+    const int lo = static_cast<int>(r.reg.idx);
+    return idx >= lo && idx < lo + std::max<int>(1, r.reg.num);
+}
+
+bool readsSgpr(const StinkyInstruction& inst, int idx) {
+    for (const auto& s : inst.getSrcRegs())
+        if (regCovers(s, RegType::S, idx)) return true;
+    return false;
+}
+
+bool writesSgpr(const StinkyInstruction& inst, int idx) {
+    for (const auto& d : inst.getDestRegs())
+        if (regCovers(d, RegType::S, idx)) return true;
+    return false;
+}
+
+bool hiPrecWritesScc(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitWriteSCC)) return true;
+    for (const auto& d : inst.getDestRegs())
+        if (d.isRegister() && d.reg.type == RegType::SCC) return true;
+    return false;
+}
+
+bool hiPrecReadsScc(const StinkyInstruction& inst) {
+    if (inst.is(InstFlag::IF_ImplicitReadSCC)) return true;
+    for (const auto& s : inst.getSrcRegs())
+        if (s.isRegister() && s.reg.type == RegType::SCC) return true;
+    return false;
+}
+
+// The value of an integer literal operand, given as an int or as a numeric string
+// (rocisa passes hex literals such as "0x80808080" as strings).
+std::optional<int32_t> hiPrecLiteral(const StinkyRegister& r) {
+    if (r.dataType == StinkyRegister::Type::LiteralInt) return r.getLiteralInt();
+    if (r.dataType != StinkyRegister::Type::LiteralString) return std::nullopt;
+    const std::string text = r.getLiteralString();
+    char* end = nullptr;
+    const long long v = std::strtoll(text.c_str(), &end, 0);
+    if (text.empty() || *end != '\0' || v < INT32_MIN || v > UINT32_MAX) return std::nullopt;
+    return static_cast<int32_t>(static_cast<uint32_t>(v));
+}
+
+//----------------------------------------------------------------------
+// WmmaHiPrecPhase: loop versioning for WmmaHiPrec FlipNegate
+//----------------------------------------------------------------------
+//
+// FlipNegate seeds sgprHiPrecParity with the wave's coin (0 or the flip literal) and every K step
+// XORs the flipped operand with it, then toggles it (s_xor parity, parity, <flip>). The phase is
+// fixed for the whole loop, so the recipe gives the loop one copy per coin, each with the phase
+// folded in:
+//
+//     dispatch: s_cmp_eq_u32 parity, 0 ; s_cbranch_scc1 loop     (coin 0 -> the original)
+//     copy:     loop with parity == flip: XORs of the steps where the mask is 0 removed,
+//               the others keep reading parity (it holds the flip value) ; s_branch exit
+//     loop:     the original with parity == 0: XORs of the steps where the mask is 0 removed,
+//               the others XOR with the flip literal
+//
+// In both versions the step toggles are removed: parity keeps the coin through the loop, which
+// is the value the original has at every exit when each exit follows an even number of toggles
+// (checked: every branch leaving the loop or the InitCIterWmma head, and every back-edge, must
+// see an even count; otherwise the recipe changes nothing). The InitCIterWmma head right before
+// the loop (its peeled first steps) is part of the region and is copied too.
+//
+// The pass runs after scheduling and the memory wait insertion and before the ALU wait / hazard
+// passes, so removing VALUs here is safe.
+
+constexpr const char* kHiPrecPhaseName = "WmmaHiPrecPhase";
+constexpr const char* kHiPrecParitySym = "sgprHiPrecParity";
+
+/// The numeric SGPR bound to \p name by `.set`, -1 when missing or bound to different values.
+int hiPrecSymIdx(Function& func, const char* name) {
+    int idx = -1;
+    for (BasicBlock& bb : func) {
+        for (IRBase& node : bb) {
+            auto* d = dyn_cast<AsmDirective>(&node);
+            if (d == nullptr || d->kind != AsmDirectiveKind::SET || d->symbol != name) continue;
+            const std::string& v = d->value;
+            char* end = nullptr;
+            const long n = std::strtol(v.c_str(), &end, 0);
+            if (v.empty() || end == nullptr || *end != '\0') continue;  // UNDEF etc.
+            if (idx >= 0 && idx != n) return -1;
+            idx = static_cast<int>(n);
+        }
+    }
+    return idx;
+}
+
+const std::string* labelOf(const StinkyInstruction& inst) {
+    if (!isLabel(inst)) return nullptr;
+    const auto* ld = inst.getModifier<LabelData>();
+    return ld ? &ld->label : nullptr;
+}
+
+bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId, size_t& jobIdx) {
+    auto fail = [&](const std::string& why) {
+        PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
+                             << "): " << why << "; recipe off\n");
+        return false;
+    };
+    const int parity = hiPrecSymIdx(func, kHiPrecParitySym);
+    if (parity < 0) return fail("sgprHiPrecParity not found");
+    BasicBlock* loopBB = findBlockByLabel(func, label);
+    if (loopBB == nullptr) return fail("no loop label");
+    if (isWaveDispatchBlock(loopBB, loopBB->getNext()))
+        return fail("wave-split loop is not supported");
+    BasicBlock* startBB = loopBB;
+    if (BasicBlock* prev = loopBB->getPrev();
+        prev != nullptr && prev->getLabel().rfind("label_InitCIterWmma_", 0) == 0)
+        startBB = prev;
+
+    std::vector<BasicBlock*> region;
+    bool closed = false;
+    for (BasicBlock* bb = startBB; bb != nullptr && !closed; bb = bb->getNext()) {
+        region.push_back(bb);
+        closed = bb != startBB || startBB == loopBB ? terminatorClosesLoop(bb, label) : false;
+    }
+    if (!closed) return fail("no back-edge");
+    BasicBlock* exitBB = region.back()->getNext();
+    if (exitBB == nullptr || exitBB->getLabel().empty()) return fail("no labelled loop exit");
+    std::unordered_set<BasicBlock*> regionSet(region.begin(), region.end());
+
+    // Walk the region in program order. rel = toggles seen since the segment start (mod 2);
+    // the InitCIterWmma head and the loop each start at the coin value (rel 0).
+    enum Action { None, XorRel0, XorRel1, Toggle };
+    std::vector<StinkyInstruction*> seq;
+    std::vector<Action> act;
+    std::map<std::string, int> labelRel;
+    std::vector<std::pair<std::string, int>> branches;
+    std::optional<int32_t> flip;
+    StinkyRegister parityReg;
+    bool haveParityReg = false;
+    bool sccKnown = false;
+    int rel = 0;
+    for (BasicBlock* bb : region) {
+        if (bb == loopBB) rel = 0;
+        if (!bb->getLabel().empty()) labelRel[bb->getLabel()] = rel;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr) continue;
+            if (const std::string* l = labelOf(*inst)) {
+                labelRel[*l] = rel;
+                continue;
+            }
+            if (isPseudoInst(inst)) continue;
+            if (!sccKnown) {
+                // The dispatch clobbers SCC before the region: it must be dead there.
+                if (hiPrecReadsScc(*inst) || isBranch(*inst)) return fail("SCC live at the start");
+                sccKnown = hiPrecWritesScc(*inst);
+            }
+            Action a = None;
+            if (writesSgpr(*inst, parity)) {
+                const auto& srcs = inst->getSrcRegs();
+                std::optional<int32_t> lit;
+                for (const auto& r : srcs)
+                    if (auto v = hiPrecLiteral(r); v && *v != 0) lit = v;
+                if (inst->getUnifiedOpcode() != GFX::s_xor_b32 || !lit || srcs.size() != 2 ||
+                    !readsSgpr(*inst, parity))
+                    return fail("a parity write is not a literal toggle");
+                if (flip && *flip != *lit) return fail("the step toggles use different literals");
+                flip = lit;
+                if (!haveParityReg) {
+                    parityReg = inst->getDestRegs()[0];
+                    haveParityReg = true;
+                }
+                a = Toggle;
+                rel ^= 1;
+            } else if (readsSgpr(*inst, parity)) {
+                if (inst->getUnifiedOpcode() != GFX::v_xor_b32)
+                    return fail("parity read by something other than v_xor_b32");
+                a = rel ? XorRel1 : XorRel0;
+            }
+            if (isBranch(*inst)) branches.emplace_back(getBranchTarget(*inst), rel);
+            seq.push_back(inst);
+            act.push_back(a);
+        }
+    }
+    if (!flip || !haveParityReg) return fail("no step toggle in the loop");
+    if (!sccKnown) return fail("SCC not rewritten in the region");
+    for (const auto& [target, r] : branches) {
+        auto it = labelRel.find(target);
+        const int want = it == labelRel.end() ? 0 : it->second;  // leaving: even toggles
+        if (r != want) return fail("odd toggles at a branch to " + target);
+    }
+    if (rel != 0) return fail("odd toggles at the loop end");
+    // Only the region start may be entered from outside.
+    const std::string startLabel = startBB->getLabel();
+    for (BasicBlock& bb : func) {
+        if (regionSet.count(&bb)) continue;
+        for (IRBase& node : bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || !isBranch(*inst)) continue;
+            const std::string t = getBranchTarget(*inst);
+            if (t != startLabel && labelRel.count(t))
+                return fail("a branch enters the loop at " + t);
+        }
+    }
+
+    // Copy: one flat block before the region start, every label kept (renamed).
+    const std::string tag = std::string(kHiPrecPhaseName) + "_" + std::to_string(jobIdx++);
+    std::map<std::string, std::string> labelMap;
+    for (const auto& [l, r] : labelRel) {
+        (void)r;
+        labelMap[l] = "label_" + tag + "_" + l;
+    }
+    BasicBlock* copyBB = func.createBasicBlockBefore(startBB, labelMap[startLabel]);
+    insertLabelAtStart(*copyBB, labelMap[startLabel], archId);
+    std::vector<StinkyInstruction*> copySeq;
+    {
+        AsmIRBuilder builder(*copyBB, archId);
+        for (BasicBlock* bb : region) {
+            bool first = true;
+            if (bb != startBB && !bb->getLabel().empty()) {
+                builder.createLabel(labelMap[bb->getLabel()], /*alignment=*/1);
+            }
+            for (IRBase& node : *bb) {
+                auto* inst = dyn_cast<StinkyInstruction>(&node);
+                if (inst != nullptr) {
+                    if (const std::string* l = labelOf(*inst)) {
+                        // A block's own label is emitted above (or is the copy header).
+                        if (!(first && *l == bb->getLabel()))
+                            builder.createLabel(labelMap[*l], /*alignment=*/1);
+                        first = false;
+                        continue;
+                    }
+                    first = false;
+                    if (isPseudoInst(inst)) continue;
+                }
+                IRBase* cloned = node.clone();
+                if (cloned == nullptr) continue;
+                copyBB->appendIR(cloned);
+                if (auto* ci = dyn_cast<StinkyInstruction>(cloned)) copySeq.push_back(ci);
+            }
+        }
+    }
+    if (copySeq.size() != seq.size()) {
+        // The copy is already in the function and cannot be undone, so do not go on.
+        STINKY_UNREACHABLE("RegionClonePass: the WmmaHiPrec loop copy does not match its region");
+    }
+    rewriteInternalBranches({copyBB}, labelMap);
+    appendBranchTo(func, *copyBB, exitBB, exitBB->getLabel(), archId);
+
+    // Fold the phase in: the original runs with parity 0, the copy with parity == flip.
+    const StinkyRegister flipLit(static_cast<int>(*flip));
+    size_t removed = 0;
+    for (size_t i = 0; i < seq.size(); ++i) {
+        for (int version = 0; version < 2; ++version) {
+            StinkyInstruction* inst = version == 0 ? seq[i] : copySeq[i];
+            const bool maskZero =
+                (act[i] == XorRel0 && version == 0) || (act[i] == XorRel1 && version == 1);
+            if (act[i] == Toggle || maskZero) {
+                BasicBlock* bb = inst->getParent();
+                bb->eraseIR(BasicBlock::iterator(inst));
+                ++removed;
+            } else if (version == 0 && act[i] == XorRel1) {
+                for (size_t s = 0; s < inst->getSrcRegs().size(); ++s)
+                    if (regCovers(inst->getSrcRegs()[s], RegType::S, parity))
+                        inst->setSrcReg(s, flipLit);
+            }
+        }
+    }
+
+    // Dispatch before the copy: coin 0 skips it.
+    const std::string dispLabel = "label_" + tag + "_dispatch";
+    BasicBlock* prev = copyBB->getPrev();
+    BasicBlock* disp = func.createBasicBlockBefore(copyBB, dispLabel);
+    insertLabelAtStart(*disp, dispLabel, archId);
+    {
+        AsmIRBuilder builder(*disp, archId);
+        StinkyInstruction* cmp = builder.create(getMCIDByUOp(GFX::s_cmp_eq_u32, archId));
+        cmp->addDestReg(StinkyRegister::getSCCRegister());
+        cmp->addSrcReg(parityReg);
+        cmp->addSrcReg(StinkyRegister(0));
+        cmp->addModifier<CommentData>(CommentData{"WmmaHiPrec: wave coin 0 ?"});
+        StinkyInstruction* br = builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, archId));
+        br->addSrcReg(StinkyRegister(startLabel));
+        br->addModifier<LabelData>(LabelData{startLabel});
+        br->addModifier<CommentData>(CommentData{"WmmaHiPrec: coin 0 runs the original loop"});
+    }
+    if (prev != nullptr) {
+        for (BasicBlock& bb : func) {
+            if (&bb == disp || &bb == copyBB || regionSet.count(&bb)) continue;
+            rewriteLabelRefsInBB(bb, startLabel, dispLabel);
+        }
+        prev->removeSuccessor(startBB);
+        startBB->removePredecessor(prev);
+        func.addEdge(prev, disp);
+    }
+    func.addEdge(disp, startBB);
+    func.addEdge(disp, copyBB);
+    PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
+                         << "): 2 versions, " << removed << " instruction(s) removed\n");
+    return true;
+}
+
 //----------------------------------------------------------------------
 // Pass driver
 //----------------------------------------------------------------------
@@ -615,7 +917,12 @@ class RegionClonePass : public StinkyInstPass {
         // kernel compiled in this process and makes otherwise identical emits differ.
         int gateSerial = 0;
         size_t jobIdx = 0;
+        std::vector<std::string> phaseLoops;
         for (const CloneSpec& spec : cloneList_) {
+            if (spec.name == kHiPrecPhaseName) {
+                phaseLoops.push_back(spec.startLabel);
+                continue;
+            }
             const auto regions = findRegions(func, spec.startLabel);
             if (regions.empty()) continue;
 
@@ -629,6 +936,10 @@ class RegionClonePass : public StinkyInstPass {
                 }
             }
         }
+
+        // After InitCIterWmma: the versions include its peeled head.
+        for (const std::string& l : phaseLoops)
+            if (cloneHiPrecPhase(func, l, archId, jobIdx)) mutated = true;
 
         if (insertedSymbolic) {
             std::vector<SymbolicOperandFix> fixes;

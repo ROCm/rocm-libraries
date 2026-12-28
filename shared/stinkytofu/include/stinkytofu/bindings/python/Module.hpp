@@ -162,11 +162,16 @@
 #define MODULE_OPTIONS_WITH_DEFAULTS_LIST(X)                                                       \
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
+    X(WmmaParentValuLeadWindows, int, 2)  /* VALU feeding a WMMA: earliest window before it */     \
+    X(WmmaParentValuFirst, bool, false)   /* VALU feeding a WMMA outranks ds_loads and fillers */  \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
     X(PrefetchLeadCycles, int, 0)         /* > 0: lead in cycles, replaces PrefetchLeadWmmas */    \
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
+    X(DsWarDelayWmmas, int, 0)            /* > 0: move a ds_load off its last WMMA reader */       \
+    X(WmmaFlipClearWindows, int, 0)       /* > 0: no flip XORs this close to a barrier */          \
+    X(WmmaDToValuMinSlots, int, 0)        /* > 0: slots from a WMMA to a VALU on its D */          \
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpMode, int, 0)              /* 0 Manual, 1 Auto */                                   \
