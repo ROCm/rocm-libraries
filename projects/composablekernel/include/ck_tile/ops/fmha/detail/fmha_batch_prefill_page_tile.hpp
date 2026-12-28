@@ -123,9 +123,11 @@ CK_TILE_DEVICE void fmha_page_tile_tensorcnt_barrier()
     fmha_page_tile_block_sync_lds<Fenced, lgkmcnt>();
 }
 
-// Whether the page tiles issue the WMMA operand guard's own waits (full drains, RAW fences): only
-// when the compiler does not protect the hazard
-// (CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS).
+// Baseline software-wait mode for the WMMA operand guard (full drains, RAW fences): true when the
+// compiler does not protect the hazard (!CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS).
+// Specific tile classes (spilling D128 M128, linear soft-cap, P16 D64, and linear P16 D128) still
+// retain explicit waits under COMPILER_GUARDS_WMMA_OPERANDS == 1 via
+// kFmhaBatchPrefillPageTileGuardWaitsFor.
 inline constexpr bool kFmhaBatchPrefillPageTileGuardWaits =
     !CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS;
 
