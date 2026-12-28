@@ -1464,7 +1464,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                   "the pending metadata slot must start aligned to its own size");
 
     // ---- LDS residency launch contract ---------------------------------------------------
-    // KNOWN ISSUE (P16 only; mechanism not established; tracked in CHANGELOG.md):
+    // KNOWN ISSUE (P16 only; mechanism not established; disclosed in CHANGELOG.md Known issues):
     // On gfx1250 a page tile that issues two TDM fragments per wave and operand (P16) was
     // empirically measured nondeterministic when three workgroups are resident per WGP
     // (<= 336 VGPRs on earlier clang revisions), even with fragment-0 retirement and

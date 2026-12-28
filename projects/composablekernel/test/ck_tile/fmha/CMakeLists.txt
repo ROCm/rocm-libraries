@@ -657,8 +657,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     # Batch prefill with a physical page size independent of the N128 tile. One kernel per
     # binary, compiled with the scheduled-TDM FMHA flags, so that each tested code object is the
     # one a single-instance build produces: with several of these kernels in one translation
-    # unit the compiler emitted different code for some of them, and the P16 residency limit
-    # these tests guard is an empirical property of the generated code.
+    # unit the compiler emitted different code for some of them, and P16 VGPR count / residency
+    # (guarded by the ResidencyRequest + CheckLaunch contract and Deterministic regression check)
+    # is an empirical property of the single-instance generated code.
     # add_page_tile_gtest(<name> [definitions...]) adds the binary
     # test_ck_tile_fmha_batch_prefill_page_tile_<name>. <name> starts with
     # p<page>_d<head dim>_<dense|causal>, which select the instance together with the further

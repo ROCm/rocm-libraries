@@ -1876,9 +1876,13 @@ TYPED_TEST(PageTileForward, LargePool)
         << "pages past 5 GiB changed the output of the same logical problem";
 }
 
-// Repeated launches of device-filling grids (aligned KV=32768 and, for P16, non-aligned tail
-// KV=12323) must give bitwise equal outputs under the launch contract, and match the same logical
-// problem in an identity-mapped pool as well as the CPU reference.
+// Regression check under the enforced launch contract: repeated launches of device-filling grids
+// (aligned KV=32768 and, for P16, non-aligned tail KV=12323) must give bitwise equal outputs,
+// match the same logical problem in an identity-mapped pool, and match the CPU reference.
+// Runs capped launches only (ResidencyRequest and CheckLaunch guard the P16 dynamic-LDS cap math
+// and refusal) and does not by itself prove runtime cap efficacy on toolchains where VGPR count
+// already limits occupancy (e.g. ROCm 10.3 compiles p16_d64_dense to 397 VGPRs / 2 WGs/WGP while
+// p16_d64_causal compiles to 322 VGPRs / 3 WGs/WGP without the cap).
 TYPED_TEST(PageTileForward, Deterministic)
 {
     // The bias would be [32, 8192, 32768] (17 GB); the bias does not change the page addressing or

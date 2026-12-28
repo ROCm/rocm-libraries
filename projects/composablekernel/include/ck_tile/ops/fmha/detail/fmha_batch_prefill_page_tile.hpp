@@ -371,7 +371,8 @@ struct FmhaBatchPrefillLinearPageTileWriter
                 clamp(ids.owned[0].valid_rows, index_t{0}, index_t{Traits::kTileRows});
             const index_t view_rows = kPerWavePage ? wave_rows : tile_rows;
             const index_t pad_rows  = kPerWavePage ? kFragmentRows : index_t{Traits::kTileRows};
-            // KNOWN ISSUE (P16 only; mechanism not established; tracked in CHANGELOG.md):
+            // KNOWN ISSUE (P16 only; mechanism not established; disclosed in CHANGELOG.md
+            // Known issues):
             // On gfx1250, with both P16 fragment boxes in flight simultaneously and >1 workgroup
             // resident per WGP, repeated launches can produce differing outputs. Retiring fragment 0
             // (s_wait_tensorcnt<0>(), s_wait_dscnt<0>(), block_sync_lds<0>()) before issuing
