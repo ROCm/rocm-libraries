@@ -189,18 +189,16 @@ _BACKWARD_EXHAUSTIVE_CASES = (
     "(-m 'not exhaustive'); the comprehensive-tier attention backward entries "
     "run them"
 )
-_BACKWARD_SOURCE_LAYOUT = (
-    "it checks the backward compile cache, whose source roots and source hash "
-    "assume the source tree (platform/python/rocke beside library/kernels): in "
-    "the installed test tree they miss the installed rocke package, so the disk "
-    "cache is always bypassed there; run_all.py runs it"
-)
 _CONV_COMPREHENSIVE = (
     "registered only in comprehensive-tier conv entries "
     "(rocke_library_conv_ir_pytest, rocke_library_conv_tf32_pytest, "
     "rocke_library_conv_tf32_lowering_pytest and the forward AOT-packaging "
     "entries), which left the standard tier when the conv engines' tests took the "
     "standard shards past rocKE's 540 s share (TESTING.md S4)"
+)
+_HOST_COMPREHENSIVE = (
+    "registered only in {}, a comprehensive-tier entry since its re-timed tests "
+    "took the standard shards past rocKE's 540 s share again (TESTING.md S4)"
 )
 _BACKWARD_EXHAUSTIVE = (
     "in the exhaustive cohort (library/tests/_affordable_lane.py): too slow for a "
@@ -837,8 +835,6 @@ PENDING: tuple[PendingTest, ...] = (
         _SCHEDULED_TIERS,
         _BACKWARD_EXHAUSTIVE_CASES,
         _LIBRARY,
-        "library/tests/test_attention_bwd_aux.py",
-        "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
     ),
@@ -951,6 +947,88 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_verify_dsl_docs_conv.py",
         whole_file=True,
     ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _HOST_COMPREHENSIVE.format("rocke_library_attention_bwd_cpu_pytest"),
+        _LIBRARY,
+        "library/tests/dispatch/attention_bwd/test_dense_tuning_registry.py",
+        "library/tests/dispatch/attention_bwd/test_gfx950_tuning.py",
+        "library/tests/dispatch/attention_bwd/test_known_wrong_knobs.py",
+        "library/tests/dispatch/attention_bwd/test_registry.py",
+        "library/tests/dispatch/attention_bwd/test_serving_policy.py",
+        "library/tests/dispatch/attention_bwd/test_tuned_table_import_check.py",
+        "library/tests/dispatch/attention_bwd/test_tuned_tables.py",
+        "library/tests/dispatch/attention_bwd/test_tuning_registry.py",
+        "library/tests/dispatch/attention_bwd/test_unified_tuning.py",
+        "library/tests/test_attention_bwd.py",
+        "library/tests/test_attention_bwd_addr.py",
+        "library/tests/test_attention_bwd_aux.py",
+        "library/tests/test_attention_bwd_band.py",
+        "library/tests/test_attention_bwd_barrier_merge.py",
+        "library/tests/test_attention_bwd_bench.py",
+        "library/tests/test_attention_bwd_caps.py",
+        "library/tests/test_attention_bwd_comgr.py",
+        "library/tests/test_attention_bwd_compile.py",
+        "library/tests/test_attention_bwd_dispatch.py",
+        "library/tests/test_attention_bwd_frag.py",
+        "library/tests/test_attention_bwd_fwd_chain.py",
+        "library/tests/test_attention_bwd_host_checks.py",
+        "library/tests/test_attention_bwd_kernel_cases.py",
+        "library/tests/test_attention_bwd_lds.py",
+        "library/tests/test_attention_bwd_mirror.py",
+        "library/tests/test_attention_bwd_noatomic.py",
+        "library/tests/test_attention_bwd_paged_guard.py",
+        "library/tests/test_attention_bwd_plan.py",
+        "library/tests/test_attention_bwd_refusals.py",
+        "library/tests/test_attention_bwd_run.py",
+        "library/tests/test_attention_bwd_sched.py",
+        "library/tests/test_attention_bwd_shared_helpers.py",
+        "library/tests/test_attention_bwd_sinks.py",
+        "library/tests/test_attention_bwd_tiles.py",
+        "library/tests/test_attention_bwd_unified_plan.py",
+        "library/tests/test_attention_bwd_unit_ops.py",
+        "library/tests/test_attention_bwd_worklist.py",
+        "library/tests/test_attention_dense_bwd.py",
+        "library/tests/test_attention_dense_bwd_ir.py",
+        "library/tests/test_attention_dense_bwd_split.py",
+        "library/tests/test_lse_store_ir.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SCHEDULED_TIERS,
+        _HOST_COMPREHENSIVE.format("rocke_library_gdn_pytest"),
+        _LIBRARY,
+        "library/tests/dispatch/gdn/test_cli_args.py",
+        "library/tests/dispatch/gdn/test_gate_rules.py",
+        "library/tests/dispatch/gdn/test_gfx950_prefill_wiring.py",
+        "library/tests/dispatch/gdn/test_gfx950_registry.py",
+        "library/tests/dispatch/gdn/test_gfx950_wiring.py",
+        "library/tests/dispatch/gdn/test_tuning_contract.py",
+        "library/tests/dispatch/kda/test_gfx942_wiring.py",
+        "library/tests/dispatch/kda/test_gfx950_wiring.py",
+        "library/tests/test_family_lowering.py",
+        "library/tests/test_gdn_decode_defaults_report.py",
+        "library/tests/test_gdn_decode_fused.py",
+        "library/tests/test_gdn_decode_golden.py",
+        "library/tests/test_gdn_decode_i32_span.py",
+        "library/tests/test_gdn_decode_knobs.py",
+        "library/tests/test_gdn_decode_load_order.py",
+        "library/tests/test_gdn_decode_prepare.py",
+        "library/tests/test_gdn_decode_spec.py",
+        "library/tests/test_gdn_decode_table_sweep.py",
+        "library/tests/test_gdn_prefill_decay_guard.py",
+        "library/tests/test_kda_chunkwise_gfx942_spec.py",
+        "library/tests/test_kda_chunkwise_spec.py",
+        "library/tests/test_kda_decode_benchmark.py",
+        "library/tests/test_kda_decode_reference.py",
+        "library/tests/test_kda_decode_resources.py",
+        "library/tests/test_kda_gfx942_golden.py",
+        "library/tests/test_kda_gfx950_golden.py",
+        "library/tests/test_kda_hostpack.py",
+        "library/tests/test_kda_i32_span_gfx942.py",
+        "library/tests/test_kda_launch_guards_gfx950.py",
+        whole_file=True,
+    ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_dgrad_correctness.py",
         "its full-sample class is exhaustive: the pull-request entries deselect it "
@@ -969,12 +1047,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_direct_conv_correctness.py",
         "TestDirectConvDgradCorrectness::test_dgrad[bf16-dg_asym_cpg16_kpg32_g4]",
         "TestDirectConvDgradCorrectness::test_dgrad[fp16-dg_32c_N2H8W8_g8]",
-    ),
-    _TORCH_CASES.waiting(
-        "library/tests/test_attention_bwd_bench.py",
-        "its reference cases compare against torch autograd or build torch tensors, "
-        "and skip without torch",
-        _LIBRARY,
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_direct_nongrouped_tf32.py",
@@ -1060,12 +1132,6 @@ PENDING: tuple[PendingTest, ...] = (
         "its torch cases exercise the runtime's torch interop and skip without torch",
         _PLATFORM,
         "platform/tests/runtime/test_device_array.py",
-    ),
-    _SOURCE_CHECKOUT.waiting(
-        "library/tests/test_attention_bwd_compile.py",
-        f"rocke_library_attention_bwd_cpu_pytest deselects it: {_BACKWARD_SOURCE_LAYOUT}",
-        _LIBRARY,
-        node="test_source_files_cover_the_lowering_and_the_kernels",
     ),
     *_waiting(
         _SOURCE_CHECKOUT,

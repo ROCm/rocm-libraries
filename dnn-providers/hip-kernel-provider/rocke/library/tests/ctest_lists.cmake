@@ -566,7 +566,7 @@ else()
     ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
               -v -rs --timeout=60
-    LABELS ckc python attention host standard
+    LABELS ckc python attention host comprehensive full
     ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
@@ -986,7 +986,7 @@ else()
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
     ARGUMENTS -m "not gpu" -v -rs --timeout=120
-    LABELS ckc python gdn host standard
+    LABELS ckc python gdn host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
