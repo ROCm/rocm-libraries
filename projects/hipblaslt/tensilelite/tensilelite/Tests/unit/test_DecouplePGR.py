@@ -761,6 +761,25 @@ def _scaleLessDivergent(pgrA, pgrB):
                 PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
 
 
+@pytest.fixture(params=["tokens", "gir"])
+def ldsOrder(request, _gp_gfx1250):
+    """Who orders the kernel's LDS accesses. With memory tokens the writer relaxes the wait ahead of
+    the thick side's fill in the finished text; GIR counts the fills in flight itself."""
+    from tensilelite.Common.GlobalParameters import globalParameters
+    globalParameters["StinkyTofuGirFrameMode"] = "off" if request.param == "tokens" else ""
+    return request.param
+
+
+def _assertThickGates(gates, count, ldsOrder):
+    """The waits below the thick side's fills. The relaxed count is what the writer's order allows
+    to stay in flight there, so GIR may wait for more but never for less."""
+    assert gates
+    if ldsOrder == "tokens":
+        assert set(gates) == {count}, gates
+    else:
+        assert all(gate is not None and gate <= count for gate in gates), gates
+
+
 def _thickGates(asm, thick):
     """First s_wait_tensorcnt anywhere below each thick fill label, as production reads it."""
     lines = asm.splitlines(keepends=True)
@@ -777,7 +796,7 @@ def _thickGates(asm, thick):
 @pytest.mark.parametrize("initCIterWmma", [0, 1])
 @pytest.mark.parametrize("pgrA, pgrB, thick", [(1, 2, "B"), (2, 1, "A")])
 def test_scale_less_divergent_pair_gates_on_its_single_fill(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
+        _gp_gfx1250, ldsOrder, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
     sol, out = _derive(gfx1250_iim, assembler, capsys, InitCIterWmma=initCIterWmma,
                        **_scaleLessDivergent(pgrA, pgrB))
     assert sol.get("Valid") is True, out
@@ -790,15 +809,14 @@ def test_scale_less_divergent_pair_gates_on_its_single_fill(
     assert prologue.count("tensor_load_to_lds") == 1, (
         "the pre-loop fill issues %d tensor ops, so 1 is the wrong allowance"
         % prologue.count("tensor_load_to_lds"))
-    gates = _thickGates(asm, thick)
-    assert gates and set(gates) == {1}, gates
+    _assertThickGates(_thickGates(asm, thick), 1, ldsOrder)
     assert "s_wait_tensorcnt 2" not in asm
 
 
 @pytest.mark.parametrize("initCIterWmma", [0, 1])
 @pytest.mark.parametrize("pgrA, pgrB, thick", [(1, 2, "B"), (2, 1, "A")])
 def test_mx_divergent_pair_still_gates_on_two(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
+        _gp_gfx1250, ldsOrder, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0,
                        PrefetchGlobalRead=2, InitCIterWmma=initCIterWmma,
                        PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
@@ -810,8 +828,7 @@ def test_mx_divergent_pair_still_gates_on_two(
     assert errs == [0] and asm
     prologue = asm.split("s_wait_tensorcnt", 1)[0]
     assert prologue.count("tensor_load_to_lds") == 2
-    gates = _thickGates(asm, thick)
-    assert gates and set(gates) == {2}, gates
+    _assertThickGates(_thickGates(asm, thick), 2, ldsOrder)
 
 
 def test_solution_rejects_a_plr_that_leaves_no_late_sub_iteration(
@@ -2000,7 +2017,7 @@ def test_schedule_iter_alg_3_refuses_a_divergent_pair_over_the_fill_placement(
 @pytest.mark.parametrize("tdmFuse", [0, 1])
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
 def test_the_relaxed_gate_and_its_side_order_across_every_schedule_iter_alg(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg, tdmFuse,
+        _gp_gfx1250, ldsOrder, gfx1250_iim, assembler, capsys, scheduleIterAlg, tdmFuse,
         pgrA, pgrB):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
                        ScheduleIterAlg=scheduleIterAlg,
@@ -2033,6 +2050,9 @@ def test_the_relaxed_gate_and_its_side_order_across_every_schedule_iter_alg(
 
     below = [(line, count) for line, count in gates if line > fills[0][0]]
     assert below, "no s_wait_tensorcnt anywhere below %s" % fills[0][1]
+    if ldsOrder == "gir":
+        assert below[0][1] <= gate.tensorcnt, (below[0][1], gate.tensorcnt)
+        return
     assert below[0][1] == gate.tensorcnt, (
         "%s at ScheduleIterAlg=%d (_StinkyTofuOptLevel=%s): the first gate below "
         "%s is s_wait_tensorcnt %d, not the relaxed %d that "

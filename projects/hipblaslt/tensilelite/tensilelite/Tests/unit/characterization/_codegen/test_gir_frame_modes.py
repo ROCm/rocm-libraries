@@ -14,6 +14,7 @@ import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
 from tensilelite.Components.GirFrame import Families, Mode
 from tensilelite.Components.GirFrame.FrameDiff import parse
+from tensilelite.Components.GirFrame.Recorder import setMembers
 
 pytestmark = pytest.mark.unit
 
@@ -356,6 +357,34 @@ def test_owning_tdm2_eps_changes_its_ownable_kernels_alone():
                 assert "GIR fence (WAR)" in beforeFill, base
                 assert "GIR fence (RAW)" in after, base
     assert owned >= 3
+
+
+def test_owning_dcp_changes_its_kernels_and_fences_the_single_buffer_on_both_sides_of_its_fill():
+    # The side with one buffer fills it again in the trip that reads it. That fill must follow the
+    # reads of every wave and come ahead of the next ones, so the loop has a fence for each. With
+    # one descriptor set for A and B, half the waves skip a fill: a fence there would hang them.
+    others = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies":
+              sorted(Mode.OWNABLE_FAMILIES - {Families.DCP})}
+    owned = 0
+    for entry in corpus.DCP:
+        before = {base: src for base, src, err, _kernel in _emitEntry(entry, others) if not err}
+        for base, src, err, kernel in _emitEntry(entry):
+            assert err == 0 and base in before and Mode.ownsLegacyLds(kernel), base
+            owned += 1
+            assert corpus.canonicalAsm(src) != corpus.canonicalAsm(before[base])
+            assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+            start = src.index("\nlabel_LoopBeginL:")
+            end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+            loop = src[start:end]
+            kinds = {kind for fence in re.findall(r"GIR fence \((\S+)\)", loop)
+                     for kind in fence.split(",")}
+            assert {"RAW", "WAR"} <= kinds, base
+            arms = re.findall(r"s_cbranch_\w+ +(label_Dcp(?:Early|Late)Fill\w+End)\b(.*?)\n\1:",
+                              loop, re.S)
+            assert bool(arms) == ("B" in setMembers(kernel, "A")), base
+            for label, arm in arms:
+                assert "tensor_load_to_lds" in arm and "s_barrier" not in arm, (base, label)
+    assert owned == 4
 
 
 def test_owning_the_kernels_without_tdm_orders_their_local_writes():

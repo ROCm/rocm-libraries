@@ -505,6 +505,114 @@ def test_a_tdm_load_moves_every_member_its_descriptor_set_moves(k, expected):
     assert {tc: Recorder.setMembers(k, tc) for tc in expected} == expected
 
 
+@pytest.fixture
+def dcpText(monkeypatch):
+    """Decoupled PGR with one descriptor set for A and B: A has two buffers, B one, and each token
+    is 0."""
+    monkeypatch.setattr(Recorder, "decoupledSingleBuffered", lambda k: True)
+    monkeypatch.setattr(Recorder, "decoupledThickGateRelaxation",
+                        lambda k: types.SimpleNamespace(mechanism="text"))
+    monkeypatch.setattr(Recorder, "decouplePGRBlocks", lambda k: (None, 2, 1))
+    states, recorder = recorded()
+    states.kernel.update(_tdmKernel())
+    return states, recorder
+
+
+def _fill(recorder, tc):
+    import tensilelite.Component  # noqa: F401  the package imports the TDM components this way
+    from tensilelite.Components.TensorDataMover import TensorDataMoverLoad
+    load = TensorDataMoverLoad()
+    recorder.tdmIssue(load, Recorder.operand(tc), [0])
+    (fill,) = load.issueLoad("tdmAGroup0", "tdmAGroup1", None, None).flatitems()
+    return fill
+
+
+def _slots(inst):
+    return [(Recorder.OPERANDS[a["operand"]], a["ring"], a["absolute"])
+            for a in inst.getGirActionData()["accesses"]]
+
+
+def test_each_side_of_decoupled_pgr_rotates_through_its_own_buffers(dcpText):
+    states, recorder = dcpText
+    cursor = Recorder.LdsCursor(states)
+    assert not states.ldsTokens.dcpTokenGate
+    assert [recorder.storages.ringOf(tc) for tc in ("A", "MXSA", "B", "MXSB")] == [2, 2, 1, 1]
+    seen = []
+    for _ in range(3):
+        fill = _fill(recorder, "A")
+        reads = [recorder.ldsAccess(_ds_read(), Recorder.operand(tc), Recorder.READ, [0])
+                 for tc in ("MXSA", "B")]
+        seen.append((_slots(fill), [_slots(read)[0] for read in reads]))
+        cursor.swapTensor()
+    # The fills move on with the tensor cursor and the reads stay.
+    assert [fill for fill, _ in seen] == [[("A", 2, slot), ("B", 1, 0)] for slot in (0, 1, 0)]
+    assert all(reads == [("MXSA", 2, 0), ("B", 1, 0)] for _, reads in seen)
+    cursor.swapRead()
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("MXSA"), Recorder.READ, [0])
+    assert _slots(read) == [("MXSA", 2, 1)]
+    cursor.resetForTailLoop()
+    assert states.ldsTokens.slotIdx == {"read": {"A": 0, "B": 0}, "tensor": {"A": 0, "B": 0}}
+
+
+def test_a_storage_that_does_not_rotate_lies_over_every_buffer_of_decoupled_pgr(dcpText):
+    """One buffer of B lies over both of A, so a part of the LDS that starts at zero can reach any."""
+    _, recorder = dcpText
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(store, Recorder.EPILOGUE_LDS, Recorder.WRITE)
+    assert {("A", 2, 0), ("A", 2, 1), ("B", 1, 0)} <= set(_slots(store))
+
+
+def test_a_swap_behind_a_wave_parity_test_counts_once_for_every_wave(dcpText):
+    """Even waves swap A's descriptor and odd waves skip the swap: the test, which each wave runs,
+    is the swap, and the address write on the arm moves nothing."""
+    states, recorder = dcpText
+    test = SNop(0, "parity")
+    write = SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment="")
+    assert Recorder.addressStreams(write, states.kernel)
+    swap = Module("swap")
+    for inst in (test, SNop(0, "branch"), write):
+        swap.add(inst)
+    assert recorder.paritySwap(swap, test, "A") is swap
+    records = recorder.actions.records
+    assert [records[inst.getGirActionData()["action_id"]] for inst in (test, write)] == [
+        Recorder.ActionRecord(Recorder.SWAP, "tensor", True, ("A", "B")),
+        Recorder.ActionRecord(Recorder.REBUILD, "tensor", members=("A", "B"))]
+    assert len(records) == 2 and swap.items()[1].getGirActionData() is None
+    recorder.endRegion()
+    assert recorder.paritySwap(swap, test, "A") is swap and len(records) == 2
+
+
+def test_a_fill_on_the_arm_of_one_side_is_narrowed_to_it_and_a_swap_there_is_refused(dcpText):
+    _, recorder = dcpText
+    fill = _fill(recorder, "A")
+    late = _fill(recorder, "A")
+    assert [operand for operand, _, _ in _slots(fill)] == ["A", "B"]
+    arm = Module("arm")
+    arm.add(SNop(0, ""))
+    arm.add(fill)
+    assert recorder.oneSide(arm, "A") is arm
+    recorder.oneSide(late, "B")
+    assert [_slots(fill), _slots(late)] == [[("A", 2, 0)], [("B", 1, 0)]]
+    with pytest.raises(Recorder.GirFrameCheckError, match="fills nothing of LDS side B"):
+        recorder.oneSide(arm, "B")
+    arm.add(recorder.swap(SNop(0, ""), "A", Recorder.TENSOR_STREAM))
+    with pytest.raises(Recorder.GirFrameCheckError, match="on some waves alone"):
+        recorder.oneSide(arm, "A")
+
+
+def test_an_anchor_gives_its_block_an_action_that_touches_nothing():
+    _, recorder = recorded()
+    test = Module("test")
+    test.add(SNop(0, ""))
+    assert recorder.anchor(test) is test
+    data = test.items()[0].getGirActionData()
+    assert (data["action_id"], list(data["accesses"])) == (0, [])
+    assert recorder.actions.records == {0: Recorder.ActionRecord(Recorder.ANCHOR)}
+    recorder.endRegion()
+    recorder.anchor(test)
+    assert len(recorder.actions.records) == 1
+
+
 def test_a_rebuild_marks_its_tdm_address_writes_and_keeps_a_buffer_of_two_only(monkeypatch):
     """A PAP descriptor refresh writes the base address of each set and adds the buffer it was in
     back; the reset that follows the prefetch writes the base alone."""

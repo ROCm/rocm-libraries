@@ -20,7 +20,7 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import (CORPUS_CONFIG, HALF_PLR, LOCAL_WRITE, MANIFEST, ONE_BUFFER, PAP, RAP,
+from legacy_gir_corpus import (CORPUS_CONFIG, DCP, HALF_PLR, LOCAL_WRITE, MANIFEST, ONE_BUFFER, PAP, RAP,
                                SPARSE, entryName)
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
@@ -28,7 +28,7 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if entry in HALF_PLR + PAP + RAP + LOCAL_WRITE + SPARSE
+            if entry in HALF_PLR + PAP + RAP + LOCAL_WRITE + SPARSE + DCP
             or (entry.config, entry.problem) == (CORPUS_CONFIG, 15)
             or any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
@@ -96,6 +96,24 @@ def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_pa
     coverage = [c for back in backs for c in back.of("coverage")]
     assert crossing and len(coverage) == len(crossing)
     assert {(c["unfenced"], c["paths"] != "0") for c in coverage} == {("0", True)}
+
+
+@pytest.mark.parametrize("fault, refusal", [
+    ("two buffers on each side", "another LDS buffer"),
+    ("swap behind the parity test unmarked", "LDS address"),
+])
+def test_a_wrong_frame_of_decoupled_pgr_is_refused(fault, refusal, monkeypatch, capsys, tmp_path):
+    """The tokens of a kernel with one descriptor set for A and B name no buffer, so the comparator
+    has nothing to hold the frame against. The recorder's own checks compare it with the address."""
+    from tensilelite.Components.GirFrame import Recorder
+    if fault == "two buffers on each side":
+        monkeypatch.setattr(Recorder, "decouplePGRBlocks", lambda kernel: (None, 2, 2))
+    else:
+        monkeypatch.setattr(Recorder.GirFrameRecorder, "paritySwap",
+                            lambda self, item, test, tc: item)
+    results = _emit(CORPUS_CONFIG, 20, 1, str(tmp_path))
+    assert len(results) == 1 and results[0][2] != 0
+    assert refusal in capsys.readouterr().out
 
 
 # --- mutations ------------------------------------------------------------------------------------

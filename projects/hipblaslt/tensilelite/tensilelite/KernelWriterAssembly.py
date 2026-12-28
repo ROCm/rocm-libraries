@@ -18002,7 +18002,7 @@ class KernelWriterAssembly(KernelWriter):
         return module
       with self.allocTmpSgpr(1, tag="tdmSwapLdsOffset_tmpSgprRes") as tmpSgprRes:
         module.add(self._tdmDecoupledSwapArm(kernel, tc, ldsAddrSgprName, tmpSgprRes.idx))
-      return module
+      return recorderOf(self).swap(module, tc, TENSOR_STREAM)
 
     tcEven, tcOdd = self._tdmParityMembers(kernel, tc, partner)
     numBlkEven = self._tdmDecoupledBlocks(kernel, tcEven)[0]
@@ -18016,7 +18016,8 @@ class KernelWriterAssembly(KernelWriter):
       tmpSgprIdx = tmpSgprRes.idx
       lblEnd = Label(self.labels.getNameInc(f"TDMSwap{tcEven}{tcOdd}End"), "")
       module.addComment0(f"TDM decoupled swap: even waves={tcEven}({numBlkEven} blk), odd waves={tcOdd}({numBlkOdd} blk)")
-      module.add(SBitcmp1B32(sgpr("WaveIdx"), 0, "Check parity of wId"))
+      parity = SBitcmp1B32(sgpr("WaveIdx"), 0, "Check parity of wId")
+      module.add(parity)
       if numBlkEven < 2:
         module.add(SCBranchSCC0(lblEnd.getLabelName(), f"even waves hold {tcEven}, single-buffered: skip"))
         module.add(self._tdmDecoupledSwapArm(kernel, tcOdd, ldsAddrSgprName, tmpSgprIdx))
@@ -18031,7 +18032,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(lblOdd)
         module.add(self._tdmDecoupledSwapArm(kernel, tcOdd, ldsAddrSgprName, tmpSgprIdx))
       module.add(lblEnd)
-    return module
+    return recorderOf(self).paritySwap(module, parity, tc)
 
   def tdmSwapLdsOffset(self, kernel, tP, advanceSharedInc=None) -> Module:
     # The scaffold walk calls this with no advance and discards the module. The emit

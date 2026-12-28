@@ -1177,16 +1177,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     parityCheck(late)
     late.add(skipLate(labelName=lblLate.getLabelName(),
                       comment="%s is double-buffered, its fill stays at the top" % doubleTc))
-    lateFill = deepcopy(src)
-    late.add(lateFill)
+    recorder = recorderOf(self)
+    late.add(recorder.oneSide(deepcopy(src), dcpLdsSide(singleTc)))
     late.add(lblLate)
 
     early = Module("TDM decoupled early fill %s" % doubleTc)
     lblEarly = Label(self.labels.getNameInc("DcpEarlyFill%sEnd" % doubleTc), "")
-    parityCheck(early)
+    parity = Module("wave parity")
+    parityCheck(parity)
+    early.add(recorder.anchor(parity))
     early.add(skipEarly(labelName=lblEarly.getLabelName(),
                         comment="%s is single-buffered, its fill moves late" % singleTc))
-    early.add(src)
+    early.add(recorder.oneSide(src, dcpLdsSide(doubleTc)))
     early.add(lblEarly)
     self.codes.unrollLoopHeader = early
 
@@ -9075,7 +9077,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if stModule is not None:
       t2_start = time.perf_counter()
       st_asm = stModule.emitAssembly()
-      st_asm = self._dcpRelaxThickTextGate(kernel, st_asm)
+      if girFrameMode != GirFrameMode.OWN:
+        # GIR's waits count the fills they leave outstanding themselves.
+        st_asm = self._dcpRelaxThickTextGate(kernel, st_asm)
       # Refresh errors after assembly post-processing.
       error = self.states.overflowedResources
       t2_end = time.perf_counter()

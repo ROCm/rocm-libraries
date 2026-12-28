@@ -6,8 +6,9 @@
 # PrefetchLocalRead 2, and LocalSplitU 2 with three LDS buffers on four and on two waves, with two
 # at PGR2 on four and on two waves, with two at PGR1 on two waves,
 # UnrollLoopSwapGlobalReadOrder, PrefetchAcrossPersistent with ExpandPointerSwap and with HalfPLR,
-# a sparse operand, and one LDS buffer. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX
-# scales, complex for UnrollLoopSwapGlobalReadOrder, fp16 for the sparse operand) with the production defaults otherwise
+# a sparse operand, one LDS buffer, and decoupled PGR with one TDM descriptor set for A and B without
+# and with MX scales. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX scales
+# and for decoupled PGR with them, complex for UnrollLoopSwapGlobalReadOrder, fp16 for the sparse operand) with the production defaults otherwise
 # (TDM on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
@@ -575,3 +576,76 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [512, 512, 1, 512]
+
+  # dcp with one descriptor set for A and B: even waves fill A, odd waves B, each on an arm behind a
+  # test of the wave parity. B prefetched two tiles deep, A one.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+        - DepthU: [128]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMFuse: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [1]
+        - PrefetchGlobalReadB: [2]
+        - StaggerU: [0]
+        - LDSTrInst: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 1024]
+
+  # dcp with MX scales: one descriptor set for A and B and one for their scales, then a set for each
+  # operand and its scale.
+  -
+    - # ProblemType
+      OperationType: GEMM
+      MacDataTypeA: F8
+      MacDataTypeB: F4
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: E8
+      DataTypeMXSB: E8
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 4, 2, 2]
+        - DepthU: [256]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - TDMFuse: [0, 1]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - StaggerU: [0]
+        - LDSTrInst: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 512]

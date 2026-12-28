@@ -128,6 +128,17 @@ def test_gir_does_not_own_a_tdm2_pgr1_kernel_it_cannot_order(auto, overrides):
     assert Mode.girFrameMode(state) == Mode.OFF
 
 
+@pytest.mark.parametrize("pair", [(2, 1), (1, 2)])
+def test_gir_owns_decoupled_pgr_with_two_buffers_on_one_side_and_one_on_the_other(auto, pair):
+    auto(["dcp"])
+    state = dict(TDM2_PGR1, PrefetchGlobalReadA=pair[0], PrefetchGlobalReadB=pair[1])
+    assert Families.classify(state) == Families.DCP
+    assert Mode.girFrameMode(state) == Mode.OWN and Mode.ownsLegacyLds(state)
+    assert Mode.girFrameMode(dict(state, _ScheduleIterAlg=3)) == Mode.OFF
+    auto(["tdm3", "tdm2_pgr1"])
+    assert Mode.girFrameMode(state) == Mode.OFF
+
+
 def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
     # GIR orders tdm3 at PGR2 only: a PGR1 kernel that asks for TDMPlusLdsBuf's third buffer falls
     # back to two, and GIR owns it as the tdm2_pgr1 kernel it then is.
@@ -250,7 +261,7 @@ def test_gir_owns_the_legacy_families_listed(auto, families):
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
 
 
-@pytest.mark.parametrize("families", [["dcp"], ["tdm3", "no_such_family"], "tdm3,dcp"])
+@pytest.mark.parametrize("families", [["tdm0"], ["tdm3", "no_such_family"], "tdm3,tdm0"])
 def test_only_an_ownable_family_may_be_listed(auto, families):
     auto(families)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):

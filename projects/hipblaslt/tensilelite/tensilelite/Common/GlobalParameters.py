@@ -526,7 +526,7 @@ globalParameters["StinkyTofuGirFrameMode"] = ""
 # Mode.ownable holds; dropping one hands its kernels back to the memory tokens, and a tdm3 kernel
 # then falls back to two LDS buffers. Changes code.
 globalParameters["StinkyTofuGirFrameOwnFamilies"] = ["tdm3", "tdm2_pgr1", "tdm2_pgr2", "tdm2_eps", "tdm2_pap",
-                                                     "local_write"]
+                                                     "local_write", "dcp"]
 
 globalParameters["DisableSTWaitCnt"] = True
 

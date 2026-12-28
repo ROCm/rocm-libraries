@@ -1437,8 +1437,19 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // The same rule for the branches the producer says only some agents take: the fence stands
         // ahead of the outermost one whose region holds it.
         const auto aheadOfDivergence =
-            [&](StinkyInstruction* marker) -> Expected<StinkyInstruction*> {
+            [&](const StinkyInstruction* target,
+                StinkyInstruction* marker) -> Expected<StinkyInstruction*> {
             using Anchor = Expected<StinkyInstruction*>;
+            // Memory without action data has no hazards to go by, so it counts as covered.
+            const auto covers = [&](const StinkyInstruction* producer) {
+                if (!producer->getModifier<GirActionData>()) return true;
+                const auto& byFrame = finalOwnership[target];
+                return std::any_of(byFrame.begin(), byFrame.end(), [&](const auto& entry) {
+                    return std::any_of(
+                        entry.second.begin(), entry.second.end(),
+                        [&](const GirFrameHazard* h) { return h->producer == producer; });
+                });
+            };
             while (const GirDivergentRegion* region =
                        frames.divergentRegionOf(marker->getParent())) {
                 const std::string where =
@@ -1448,7 +1459,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     return Anchor::Error("GirFencePlacementPass: a fence falls behind " + where +
                                          ", which lies in a loop that agents leave on "
                                          "different trips");
-                // A fence ahead of the branch does not order what the region moves before `marker`.
+                // A fence ahead of the branch does not order what the region moves before `marker`,
+                // so none of that may be what the fence is there for.
                 std::unordered_set<const BasicBlock*> seen;
                 std::vector<const BasicBlock*> work{marker->getParent()};
                 while (!work.empty()) {
@@ -1457,7 +1469,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     for (const IRBase& node : *block) {
                         const auto* inst = dyn_cast<StinkyInstruction>(&node);
                         if (inst == marker) break;
-                        if (inst && counterOfProducer(*inst) != Counter::None)
+                        if (inst && counterOfProducer(*inst) != Counter::None && covers(inst))
                             return Anchor::Error("GirFencePlacementPass: memory moves between " +
                                                  where +
                                                  " and the fence, so the fence cannot be "
@@ -1467,9 +1479,6 @@ class GirFencePlacementPass final : public StinkyInstPass {
                         if (region->blocks.contains(predecessor) && seen.insert(predecessor).second)
                             work.push_back(predecessor);
                 }
-                if (frames.frames(marker->getParent()) != frames.frames(region->source))
-                    return Anchor::Error("GirFencePlacementPass: a generation moves on between " +
-                                         where + " and the fence");
                 StinkyInstruction* branch = nullptr;
                 for (IRBase& node : *region->source)
                     if (auto* inst = dyn_cast<StinkyInstruction>(&node))
@@ -1482,11 +1491,40 @@ class GirFencePlacementPass final : public StinkyInstPass {
             return marker;
         };
 
+        // Agents that swap an LDS address on one arm have the generation move on at the branch, so
+        // the block a fence is hoisted to can run under other frames than the one it was placed in.
+        // File what the fence covers under the frames that lead to its consumers from there.
+        const auto refile = [&](const StinkyInstruction* target, const BasicBlock* source) {
+            std::map<GirFrame, GirFrameHazards> byFrame;
+            for (const auto& [frame, covered] : finalOwnership[target])
+                for (const GirFrameHazard* hazard : covered) {
+                    std::set<size_t> seen;
+                    std::vector<size_t> work;
+                    const auto consumer =
+                        cfg.id.find(Node{hazard->consumer->getParent(), hazard->consumerFrame});
+                    if (consumer != cfg.id.end()) work.push_back(consumer->second);
+                    while (!work.empty()) {
+                        const size_t node = work.back();
+                        work.pop_back();
+                        if (!seen.insert(node).second) continue;
+                        if (cfg.nodes[node].block == source)
+                            byFrame[cfg.nodes[node].frame].insert(hazard);
+                        else
+                            work.insert(work.end(), cfg.preds[node].begin(), cfg.preds[node].end());
+                    }
+                }
+            finalOwnership[target] = std::move(byFrame);
+        };
+
         std::vector<std::pair<const StinkyInstruction*, StinkyInstruction*>> anchors;
         for (const StinkyInstruction* target : inProgramOrder(markers)) {
             Expected<StinkyInstruction*> anchor = rendezvous(target);
-            if (anchor) anchor = aheadOfDivergence(*anchor);
             if (!anchor) return refuse(anchor.getError());
+            const BasicBlock* placedIn = (*anchor)->getParent();
+            anchor = aheadOfDivergence(target, *anchor);
+            if (!anchor) return refuse(anchor.getError());
+            const BasicBlock* source = (*anchor)->getParent();
+            if (source != placedIn) refile(target, source);
             anchors.emplace_back(target, *anchor);
         }
 

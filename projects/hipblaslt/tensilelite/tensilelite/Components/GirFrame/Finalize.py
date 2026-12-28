@@ -12,8 +12,9 @@ the actions densely in program order, copies of one provisional action in differ
 different actions, and gives every action of a block the block's first action as its anchor.
 
 The frame follows the swaps the recorder marked. Each stream of each operand's LDS address is a
-generation of `numLDSBlk` buffers, and its phase on entering a block is the number of its swaps
-control has run through, so a phase is what the hardware address says on every path. The tokens
+generation of the buffers that operand rotates through (`LdsStorageMap.ringOf`), and its phase on
+entering a block is the number of its swaps control has run through, so a phase is what the hardware
+address says on every path. The tokens
 were chosen along the program-order path to a block, its reference path (`referencePredecessors`),
 so an access names its token as a delta from the swaps on that path, its block's text frame. Every
 anchor transition carries a relative incoming of the swaps in the block it leaves, and is declared
@@ -27,7 +28,7 @@ from dataclasses import dataclass, field
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, cfg_edges
 from .Divergence import waveDivergentBranches
 from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM, WRITE_STREAM,
-                       GirFrameCheckError, addressStreams, dropTokens)
+                       GirFrameCheckError, addressStreams, dropTokens, recorderOf)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -456,7 +457,7 @@ def _swapsByBlock(actions):
     return swaps
 
 
-def _generationsOf(actions, stamped, ring):
+def _generationsOf(actions, stamped, ringOf):
     """`{(operand, stream): Generation}` for every stream a swap moves or a rotating access names."""
     keys = {key for counts in _swapsByBlock(actions).values() for key in counts}
     for block, pairs in stamped.items():
@@ -466,10 +467,10 @@ def _generationsOf(actions, stamped, ring):
                 keys.update((OPERANDS[access["operand"]], record.stream)
                             for access in data["accesses"])
     ordered = sorted(keys, key=lambda key: (OPERANDS.index(key[0]), STREAMS.index(key[1])))
-    return {key: Generation(index, ring) for index, key in enumerate(ordered)}
+    return {key: Generation(index, ringOf(key[0])) for index, key in enumerate(ordered)}
 
 
-def textFrames(blocks, references, swaps, generations, ring):
+def textFrames(blocks, references, swaps, generations):
     """`{block index: {generation id: phase}}`: the swaps of each generation on the reference
     path to the block, before it."""
     frames = {}
@@ -483,7 +484,8 @@ def textFrames(blocks, references, swaps, generations, ring):
             reference = references[index]
             frame = dict(frames[reference])
             for key, count in swaps.get(reference, {}).items():
-                frame[generations[key].id] = (frame[generations[key].id] + count) % ring
+                generation = generations[key]
+                frame[generation.id] = (frame[generation.id] + count) % generation.ring
             frames[index] = frame
     return frames
 
@@ -635,7 +637,7 @@ def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName="
                                  % (kernelName, len(wrong), wrong[:3]))
 
 
-def checkFixedPhases(blocks, stamped, actions, ring, kernelName=""):
+def checkFixedPhases(blocks, stamped, actions, ringOf, kernelName=""):
     """K6 for a kernel whose swaps lie in no loop, as when ReuseAcrossPersistent unrolls its main loop:
     each access goes to one buffer however control got there, so its token names that buffer itself
     and StinkyTofu needs no generation. Follow the swaps along every path, not only the reference
@@ -654,12 +656,13 @@ def checkFixedPhases(blocks, stamped, actions, ring, kernelName=""):
                 swapped.add(action)
                 for member in record.members:
                     key = (member, record.stream)
-                    phases[key] = (phases.get(key, 0) + 1) % ring
+                    phases[key] = (phases.get(key, 0) + 1) % ringOf(member)
             if record.kind != ACCESS or not record.rotating or record.stream not in _ADDRESSED_BY:
                 continue
             verb, address = _ADDRESSED_BY[record.stream]
             for access in data["accesses"]:
                 operandName = OPERANDS[access["operand"]]
+                ring = ringOf(operandName)
                 points = (phases.get((operandName, record.stream), 0) + record.ahead) % ring
                 if access["absolute"] % ring != points:
                     wrong["%s %s buffer %d of %s, its %s buffer %d on one path"
@@ -771,15 +774,15 @@ def nameActions(writer, body):
         raise GirFrameCheckError("%s: control never reaches the actions at %s from the start of "
                                  "the region StinkyTofu analyses"
                                  % (kernelName, [block.label or block.index for block in unreached[:3]]))
-    ring = writer.states.numLDSBlk
+    ringOf = recorderOf(writer).storages.ringOf
     back = backEdges(blocks)
-    generations = _generationsOf(actions, stamped, ring)
+    generations = _generationsOf(actions, stamped, ringOf)
     swaps = frame.swaps = _swapsByBlock(actions)
     detours = {block.index for record, block in actions.values() if record.detour}
     loopOf = innermostLoops(blocks, loops(blocks, back))
     rotating = rotatingBlocks(blocks, loopOf, swaps, actions)
     if swaps and not rotating:
-        checkFixedPhases(blocks, stamped, actions, ring, kernelName)
+        checkFixedPhases(blocks, stamped, actions, ringOf, kernelName)
         for block in blocks:
             for (action, _), (inst, data) in zip(block.actions, stamped[block]):
                 inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), data["accesses"])
@@ -791,7 +794,7 @@ def nameActions(writer, body):
         raise GirFrameCheckError("%s: %d compute sections rotate their LDS buffers in a loop, but a "
                                  "generation follows one" % (kernelName, len(sections)))
     frames = textFrames(blocks, referencePredecessors(blocks, back, detours, rotating), swaps,
-                        generations, ring)
+                        generations)
     checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName)
     accessed = {}
     for block in blocks:
@@ -825,7 +828,7 @@ def nameActions(writer, body):
     for source, destination, _ in contract.cfgEdges:
         into = loopOf.get(blockOf[destination].index)
         for key, generation in generations.items():
-            value = swaps.get(blockOf[source].index, {}).get(key, 0) % ring
+            value = swaps.get(blockOf[source].index, {}).get(key, 0) % generation.ring
             if value or into == loop:
                 incomings.add(Incoming(destination, source, generation.id, value, True))
     contract.incomings = sorted(incomings)

@@ -109,6 +109,14 @@ LOCAL_WRITE = (
 #: The kernels with one LDS buffer: each trip reads it and fills it again.
 ONE_BUFFER = (Entry(CORPUS_CONFIG, 19, 2, {(Families.LOCAL_WRITE, _NONE)}),)
 
+#: Decoupled PGR, where one of A and B has two buffers and the other one: with a TDM descriptor set
+#: for each, and with one for both, whose fills lie behind tests of the wave parity.
+DCP = (
+    Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
+    Entry(CORPUS_CONFIG, 20, 1, {(Families.DCP, _NONE)}),
+    Entry(CORPUS_CONFIG, 21, 2, {(Families.DCP, _NONE)}),
+)
+
 #: A2AGemm at PGR2 and at PGR1, and GemmA2A.
 FUSED_A2A = (
     Entry(_COMM + "a2a_gemm.yaml", 0, 3, {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
@@ -149,7 +157,6 @@ MANIFEST = (
     Entry(os.path.join(_DESIGNED, "streamk_tdm_prefetchgl2.yaml"), 0, 4, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 0, 2, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
-    Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(_COMMON + "tdmpluslds_tdm_gfx1250.yaml", 0, 8,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM3, _NONE)}),
@@ -169,7 +176,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE + ONE_BUFFER + SPARSE
+) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE + ONE_BUFFER + SPARSE + DCP
 
 
 def entryName(entry):

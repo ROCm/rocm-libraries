@@ -11,7 +11,7 @@ schedule, and it places the fences and waits.
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import printWarning
-from ..DecouplePGR import pgrLevelsForTensors
+from ..DecouplePGR import decoupledSingleBuffered, pgrLevelsForTensors
 from . import Families
 
 OFF, OBSERVE, OWN = 0, 1, 2
@@ -34,7 +34,7 @@ def forcedMode():
 #: The PrefetchGlobalRead levels at which GIR can order each legacy family it can own.
 _OWNABLE_PGR = {Families.TDM3: (2,), Families.TDM2_PGR1: (0, 1), Families.TDM2_PGR2: (2,),
                 Families.TDM2_EPS: (1, 2), Families.TDM2_PAP: (1, 2),
-                Families.LOCAL_WRITE: (0, 1, 2)}
+                Families.LOCAL_WRITE: (0, 1, 2), Families.DCP: (1,)}
 
 #: The legacy families whose kernels can hand their LDS ordering to GIR;
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
@@ -59,10 +59,10 @@ def ownershipBlockers(state, family=None):
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250: tdm3 and
     tdm2_pgr2 at PGR2, tdm2_pgr1 up to PGR1, tdm2_eps and tdm2_pap at PGR1 and PGR2, local_write at
-    each of the three. A PGR0 kernel
-    prefetches no tile ahead of its loop, so the region StinkyTofu analyses would be its loop body
-    alone, without the back edge; `takeLoopEntry` puts the loop's label into it. A kernel of one
-    wave has no other wave to order and gets waits only. The frame analysis counts the waves
+    each of the three, dcp at the only pair of levels it has. A PGR0 kernel prefetches no tile ahead
+    of its loop, so the region StinkyTofu analyses would be its loop body alone, without the back
+    edge; `takeLoopEntry` puts the loop's label into it. A kernel of one wave has no other wave to
+    order and gets waits only. The frame analysis counts the waves
     LocalSplitU adds along K (`ModuleOptions::numWaves`), so they get cross-wave fences too.
 
     Below O3 StinkyTofu neither schedules nor places waits, decoupled PGR aside: the writer's own
@@ -72,10 +72,11 @@ def ownershipBlockers(state, family=None):
 
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
-    bodies of ExpandPointerSwap on two buffers, tdm2_eps and local_write, but not on three, nor the bodies of
-    DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
-    which brings two buffers back to where the trip began but not three. Decoupled PGR and
-    TDMSplit rotate their buffers otherwise.
+    bodies of ExpandPointerSwap on two buffers, tdm2_eps, local_write and dcp, but not on three, nor
+    the bodies of DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
+    which brings two buffers back to where the trip began but not three. TDMSplit rotates
+    its buffers otherwise. Decoupled PGR gives A and B rings of their own; the writer has one pair
+    of them, two buffers and one, and no other is asked for.
 
     PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
     tile branches past its own first fill. GIR sees the two tiles as one region without the edge
@@ -97,13 +98,14 @@ def ownershipBlockers(state, family=None):
         yield "not StinkyTofu O3"
     if state["PrefetchGlobalRead"] not in _OWNABLE_PGR.get(family, (state["PrefetchGlobalRead"],)):
         yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
-    if state["ExpandPointerSwap"] and family not in (Families.TDM2_EPS, Families.LOCAL_WRITE):
+    if state["ExpandPointerSwap"] and family not in (Families.TDM2_EPS, Families.LOCAL_WRITE,
+                                                  Families.DCP):
         yield "ExpandPointerSwap"
     if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"
     if state.get("PrefetchAcrossPersistent") and state.get("HalfPLR"):
         yield "HalfPLR with PrefetchAcrossPersistent"
-    if pgrLevelsForTensors(state)[0]:
+    if pgrLevelsForTensors(state)[0] and not decoupledSingleBuffered(state):
         yield "decoupled PGR"
     if state.get("ReuseAcrossPersistent") and state.get("PrefetchAcrossPersistent"):
         yield "ReuseAcrossPersistent with PrefetchAcrossPersistent"
