@@ -289,6 +289,7 @@ inline const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
 {
     const auto make = [](auto pointers, auto names, bool groups) {
         std::vector<conv_aot::ArgumentSpec> arguments;
+        arguments.reserve(pointers.size() + names.size() + 1);
         for(const auto name : pointers)
         {
             arguments.push_back({name, true});

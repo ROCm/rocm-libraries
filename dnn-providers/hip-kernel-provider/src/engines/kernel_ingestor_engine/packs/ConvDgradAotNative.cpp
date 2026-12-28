@@ -1887,8 +1887,8 @@ void launchNative(const PreparedNativeDgrad& prepared,
         void* dx = tensors[2];
         const auto& args = plan.scatter->args;
         std::array<void*, 2 + std::tuple_size_v<std::decay_t<decltype(args)>>> params{};
-        params[0] = &xs;
-        params[1] = &dx;
+        params[0] = static_cast<void*>(&xs);
+        params[1] = static_cast<void*>(&dx);
         for(size_t i = 0; i < args.size(); ++i)
         {
             params[2 + i] = const_cast<int32_t*>(&args[i]);

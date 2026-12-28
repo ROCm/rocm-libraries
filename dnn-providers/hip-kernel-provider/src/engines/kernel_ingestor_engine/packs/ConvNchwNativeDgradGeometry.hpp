@@ -381,9 +381,15 @@ inline Launch dgradLaunch(const DgradInstance& s, const Problem& p)
     // single stride S is both strides here (capsServe requires strideH == strideW).
     const auto hp = ceilDiv(p.h, p.strideH);
     const auto wp = ceilDiv(p.w, p.strideW);
-    const auto cTiles = s.grouped        ? p.groups * ceilDiv(p.cpg(), s.tileC)
-                        : s.tapGemm != 0 ? 1
-                                         : ceilDiv(p.c, s.tileC);
+    auto cTiles = ceilDiv(p.c, s.tileC);
+    if(s.grouped)
+    {
+        cTiles = p.groups * ceilDiv(p.cpg(), s.tileC);
+    }
+    else if(s.tapGemm != 0)
+    {
+        cTiles = 1;
+    }
     Launch launch;
     launch.grid[0] = ceilDiv(wp, s.tileJ) * ceilDiv(hp, s.tileI) * p.n * cTiles;
     launch.block = s.wavesM * s.wavesN * WAVE_SIZE;

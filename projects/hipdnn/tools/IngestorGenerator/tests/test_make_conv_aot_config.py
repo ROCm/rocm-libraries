@@ -80,7 +80,7 @@ _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
 _NATIVE_NCHW_PACKS = {
     "product": [
         f"{kind}{dtype}"
-        for kind in ("", "dw_", "kcyx_", "kcyx_split_c_")
+        for kind in ("", "dw_", "kcyx_", "kcyx_split_c_", "pw_", "split_c_")
         for dtype in ("bf16", "fp16")
     ],
     "seed": [],
@@ -94,14 +94,17 @@ _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
 # The gfx950 forward bundle's hand-made packs (tests/helpers.py is_hand_made_pack)
 # beside its catalog shards, in its DVC artifacts/: the direct, label, flex and
 # implicit-GEMM families (make_conv_direct_kdp.py, make_conv_direct_label_kdp.py,
-# make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py); and in git the dispatch of
-# the two-launch label kernels.
+# make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py); and in git the dispatches of
+# the two-launch label kernels and of the native NCHW ``pw:`` recipe pack.
 _GFX950_FWD_EXTRA_PACKS = [
     f"gfx950_conv_fwd_aot_{name}.kdp.json"
     for name in (
+        "c0_bf16",
+        "c0_fp16",
         "fx_bf16",
         "fx_fp16",
         "fx_split_bf16",
+        "fx_split_fp16",
         "ig_bf16",
         "ig_fp16",
         "ig_sk_bf16",
@@ -119,7 +122,7 @@ _GFX950_FWD_EXTRA_PACKS = [
         "nhwc_flex_fp16",
         "nhwc_flex_split_c_bf16",
     )
-] + ["gfx950_conv_fwd_aot_label_rr.udd.json"]
+] + ["gfx950_conv_fwd_aot_label_rr.udd.json", "gfx950_conv_fwd_aot_nchw_pw.udd.json"]
 #: The dispatch (``<slug>_<name>.udd.json``) a gfx950 forward hand-made pack of each
 #: kind launches through; every other kind launches through the bundle's own UDD.
 _GFX950_FWD_HAND_MADE_DISPATCH = {

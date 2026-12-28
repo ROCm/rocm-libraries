@@ -235,10 +235,13 @@ def native_nchw_packs(folder: Path) -> list:
 #: What names a hand-made pack of a conv AOT bundle among its KDPs: the direct, label,
 #: implicit-GEMM and flex packs written by tools/make_conv_direct_kdp.py,
 #: make_conv_direct_label_kdp.py, make_conv_implicit_label_kdp.py and
-#: make_conv_flex_kdp.py, ``<slug>_<kind>_<dtype>.kdp.json``. Their kernels are not
-#: catalog instances (nor what a trained ranker saw), so catalog checks leave them out.
+#: make_conv_flex_kdp.py, ``<slug>_<kind>_<dtype>.kdp.json`` (the ``c0`` and ``pn``
+#: packs are make_conv_implicit_label_kdp.py runs under that --tag). Their kernels are
+#: not catalog instances (nor what a trained ranker saw), so catalog checks leave them
+#: out.
 HAND_MADE_PACK = re.compile(
-    r"_(?P<kind>fx|fx_split|ig|ig_sk|label|label_rr|(?:nchw|nhwc)_flex(?:_[a-z_]+)?)"
+    r"_(?P<kind>c0|pn|fx|fx_split|ig|ig_sk|label|label_rr"
+    r"|(?:nchw|nhwc)_flex(?:_[a-z_]+)?)"
     r"_(?:fp16|bf16)\.kdp\.json$"
 )
 

@@ -2038,6 +2038,8 @@ const std::vector<KernelArgument>& subsampleSignature()
 {
     static const auto s_signature = [] {
         std::vector<conv_aot::ArgumentSpec> arguments;
+        arguments.reserve(native::SUBSAMPLE_POINTER_NAMES.size()
+                          + native::SUBSAMPLE_KERNARG_NAMES.size());
         for(const auto name : native::SUBSAMPLE_POINTER_NAMES)
         {
             arguments.push_back({name, true});
