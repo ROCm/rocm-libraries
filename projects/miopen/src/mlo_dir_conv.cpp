@@ -7,6 +7,7 @@
 #include <miopen/env.hpp>
 #include <miopen/gcn_asm_utils.hpp>
 #include <miopen/mlo_internal.hpp>
+#include <miopen/conv/bf16_via_fp32_solver.hpp>
 #include <miopen/conv/solvers.hpp>
 #include <miopen/readonlyramdb.hpp>
 #include <miopen/datatype.hpp>
@@ -133,7 +134,12 @@ static auto GetWindogradSolvers()
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<3, 3>,
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<4, 3>,
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<5, 3>,
-        miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<6, 3>>{};
+        miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<6, 3>,
+        // FP32 Winograd for BF16
+        miopen::solver::conv::ConvBinWinogradRxSf2x3g1Bf16ViaFp32,
+        miopen::solver::conv::ConvBinWinogradRxSf3x2Bf16ViaFp32,
+        miopen::solver::conv::TransposedConvBinWinogradRxSf2x3g1Bf16ViaFp32,
+        miopen::solver::conv::TransposedConvBinWinogradRxSf3x2Bf16ViaFp32>{};
 }
 
 static auto GetImplicitGemmWrWSolvers()
@@ -196,7 +202,12 @@ static auto GetWindogradWrWSolvers()
         miopen::solver::conv::TransposedConvWinograd3x3MultipassWrW<5, 3>,
         miopen::solver::conv::TransposedConvWinograd3x3MultipassWrW<5, 4>,
         miopen::solver::conv::TransposedConvBinWinoRxS<2, 3>,
-        miopen::solver::conv::TransposedConvBinWinoRxS<3, 2>>{};
+        miopen::solver::conv::TransposedConvBinWinoRxS<3, 2>,
+        // FP32 Winograd for BF16
+        miopen::solver::conv::ConvBinWinogradRxSf2x3g1Bf16ViaFp32,
+        miopen::solver::conv::ConvBinWinogradRxSf3x2Bf16ViaFp32,
+        miopen::solver::conv::TransposedConvBinWinogradRxSf2x3g1Bf16ViaFp32,
+        miopen::solver::conv::TransposedConvBinWinogradRxSf3x2Bf16ViaFp32>{};
 }
 
 static auto GetBwdWrW2DSolvers()

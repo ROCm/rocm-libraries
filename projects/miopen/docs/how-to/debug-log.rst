@@ -283,6 +283,9 @@ Some of the solutions have individual controls, which affect both find and immed
     Fwd/Bwd F(2,3) Winograd, serves group convolutions only
   * ``MIOPEN_DEBUG_AMD_WINOGRAD_RXS_F2X3_G1`` -- ``ConvBinWinogradRxSf2x3g1``, ``FP32``/``FP16``
     Fwd/Bwd F(2,3) Winograd, for non-group convolutions
+  * ``MIOPEN_DEBUG_CONV_BF16_VIA_FP32`` -- ``ConvBinWinogradRxSf2x3g1Bf16ViaFp32``,
+    ``ConvBinWinogradRxSf3x2Bf16ViaFp32``, and their ``Transposed`` versions, ``BF16`` Fwd/Bwd/WrW
+    convolutions that run the ``FP32`` Winograd kernels, on gfx120X only
 
 * Multi-pass Winograd:
 

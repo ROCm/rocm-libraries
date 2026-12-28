@@ -5,6 +5,7 @@
 #include <miopen/adam/solvers.hpp>
 #include <miopen/batchnorm/solvers.hpp>
 #include <miopen/cat/solvers.hpp>
+#include <miopen/conv/bf16_via_fp32_solver.hpp>
 #include <miopen/conv/solvers.hpp>
 #include <miopen/fusion/solvers.hpp>
 #include <miopen/glu/solvers.hpp>
@@ -811,6 +812,18 @@ inline SolverRegistrar::SolverRegistrar(IdRegistryData& registry)
     Register(registry, ++id, Primitive::Softmax, softmax::SoftmaxNoncontiguous{}.SolverDbId());
     RegisterWithSolver(
         registry, ++id, conv::ConvDirectDepthwiseFwd2D{}, miopenConvolutionAlgoDirect);
+    RegisterWithSolver(
+        registry, ++id, conv::ConvBinWinogradRxSf2x3g1Bf16ViaFp32{}, miopenConvolutionAlgoWinograd);
+    RegisterWithSolver(
+        registry, ++id, conv::ConvBinWinogradRxSf3x2Bf16ViaFp32{}, miopenConvolutionAlgoWinograd);
+    RegisterWithSolver(registry,
+                       ++id,
+                       conv::TransposedConvBinWinogradRxSf2x3g1Bf16ViaFp32{},
+                       miopenConvolutionAlgoWinograd);
+    RegisterWithSolver(registry,
+                       ++id,
+                       conv::TransposedConvBinWinogradRxSf3x2Bf16ViaFp32{},
+                       miopenConvolutionAlgoWinograd);
     //  IMPORTANT: New solvers should be added to the end of the function, and don't leave a white
     //  space between this comment and the newly registered solver(s)!
 }
