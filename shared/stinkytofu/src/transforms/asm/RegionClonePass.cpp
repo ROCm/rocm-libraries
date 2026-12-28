@@ -656,8 +656,10 @@ std::optional<int32_t> hiPrecLiteral(const StinkyRegister& r) {
 // see an even count; otherwise the recipe changes nothing). The InitCIterWmma head right before
 // the loop (its peeled first steps) is part of the region and is copied too.
 //
-// The pass runs after scheduling and the memory wait insertion and before the ALU wait / hazard
-// passes, so removing VALUs here is safe.
+// With the scheduler on, the backend runs this recipe before it, so each version is scheduled and
+// gets its memory waits with its own XORs. InitCIterWmma then peels a head for both versions.
+// Without the scheduler it runs with the other jobs. Both are before the ALU wait / hazard passes,
+// so removing VALUs here is safe.
 
 constexpr const char* kHiPrecPhaseName = "WmmaHiPrecPhase";
 constexpr const char* kHiPrecParitySym = "sgprHiPrecParity";
@@ -686,13 +688,15 @@ const std::string* labelOf(const StinkyInstruction& inst) {
     return ld ? &ld->label : nullptr;
 }
 
-bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId, size_t& jobIdx) {
+bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId,
+                      size_t& jobIdx, int preResolvedParity = -1) {
     auto fail = [&](const std::string& why) {
         PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
                              << "): " << why << "; recipe off\n");
         return false;
     };
-    const int parity = hiPrecSymIdx(func, kHiPrecParitySym);
+    const int parity =
+        preResolvedParity >= 0 ? preResolvedParity : hiPrecSymIdx(func, kHiPrecParitySym);
     if (parity < 0) return fail("sgprHiPrecParity not found");
     BasicBlock* loopBB = findBlockByLabel(func, label);
     if (loopBB == nullptr) return fail("no loop label");
@@ -803,7 +807,19 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
     for (BasicBlock* p : startBB->getPredecessors())
         if (!regionSet.count(p)) entering.push_back(p);
 
-    // Copy: one flat block before the region start, every label kept (renamed).
+    // A branch into the middle of a region BB has no CFG edge to add; refuse it.
+    std::unordered_set<std::string> regionBBLabels;
+    for (BasicBlock* bb : region)
+        if (!bb->getLabel().empty()) regionBBLabels.insert(bb->getLabel());
+    for (const auto& [target, r] : branches) {
+        (void)r;
+        if (labelRel.count(target) && !regionBBLabels.count(target))
+            return fail("branch to a mid-block label " + target);
+    }
+
+    // Copy: one BB per region BB, placed before the region start, every label kept
+    // (renamed). The copy gets the same CFG edges CFGBuilderPass would build (branch
+    // targets and fall-through), so WaitDataflow sees the copy's own back-edge.
     const std::string tag = std::string(kHiPrecPhaseName) + "_" + std::to_string(jobIdx++);
     const std::string labelPrefix = "label_" + tag + "_";
     std::map<std::string, std::string> labelMap;
@@ -811,42 +827,66 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         (void)r;
         labelMap[l] = labelPrefix + l;
     }
-    BasicBlock* copyBB = func.createBasicBlockBefore(startBB, labelMap[startLabel]);
-    insertLabelAtStart(*copyBB, labelMap[startLabel], archId);
+    std::vector<BasicBlock*> copyBBs;
+    for (size_t i = 0; i < region.size(); ++i) {
+        const std::string name = region[i]->getLabel().empty()
+                                     ? labelPrefix + "bb" + std::to_string(i)
+                                     : labelMap[region[i]->getLabel()];
+        BasicBlock* cb = func.createBasicBlockBefore(startBB, name);
+        insertLabelAtStart(*cb, name, archId);
+        copyBBs.push_back(cb);
+    }
+    std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
     std::vector<StinkyInstruction*> copySeq;
-    {
-        AsmIRBuilder builder(*copyBB, archId);
-        for (BasicBlock* bb : region) {
-            bool first = true;
-            if (bb != startBB && !bb->getLabel().empty()) {
-                builder.createLabel(labelMap[bb->getLabel()], /*alignment=*/1);
-            }
-            for (IRBase& node : *bb) {
-                auto* inst = dyn_cast<StinkyInstruction>(&node);
-                if (inst != nullptr) {
-                    if (const std::string* l = labelOf(*inst)) {
-                        // A block's own label is emitted above (or is the copy header).
-                        if (!(first && *l == bb->getLabel()))
-                            builder.createLabel(labelMap[*l], /*alignment=*/1);
-                        first = false;
-                        continue;
-                    }
+    for (size_t i = 0; i < region.size(); ++i) {
+        BasicBlock* bb = region[i];
+        BasicBlock* cb = copyBBs[i];
+        AsmIRBuilder builder(*cb, archId);
+        bool first = true;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst != nullptr) {
+                if (const std::string* l = labelOf(*inst)) {
+                    // A block's own label is emitted by insertLabelAtStart.
+                    if (!(first && *l == bb->getLabel()))
+                        builder.createLabel(labelMap[*l], /*alignment=*/1);
                     first = false;
-                    if (isPseudoInst(inst)) continue;
+                    continue;
                 }
-                IRBase* cloned = node.clone();
-                if (cloned == nullptr) continue;
-                copyBB->appendIR(cloned);
-                if (auto* ci = dyn_cast<StinkyInstruction>(cloned)) copySeq.push_back(ci);
+                first = false;
+                if (isPseudoInst(inst)) continue;
             }
+            IRBase* cloned = node.clone();
+            if (cloned == nullptr) continue;
+            cb->appendIR(cloned);
+            if (auto* ci = dyn_cast<StinkyInstruction>(cloned)) copySeq.push_back(ci);
         }
     }
     if (copySeq.size() != seq.size()) {
         // The copy is already in the function and cannot be undone, so do not go on.
         STINKY_UNREACHABLE("RegionClonePass: the WmmaHiPrec loop copy does not match its region");
     }
-    rewriteInternalBranches({copyBB}, labelMap);
-    appendBranchTo(func, *copyBB, exitBB, exitBB->getLabel(), archId);
+    rewriteInternalBranches(copyBBs, labelMap);
+
+    // CFG edges of the copy: branch targets, then fall-through to the next copy BB.
+    for (size_t i = 0; i < copyBBs.size(); ++i) {
+        BasicBlock* cb = copyBBs[i];
+        StinkyInstruction* term = nullptr;
+        for (IRBase& node : *cb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            term = inst;
+            if (!isBranch(*inst)) continue;
+            const std::string target = getBranchTarget(*inst);
+            if (target.empty()) continue;
+            if (BasicBlock* tb = findBlockByLabel(func, target)) func.addEdge(cb, tb);
+        }
+        const bool fallsThrough =
+            term == nullptr || !((isBranch(*term) && !isConditionalBranch(*term)) ||
+                                 isEndOfFunction(*term));
+        if (fallsThrough && i + 1 < copyBBs.size()) func.addEdge(cb, copyBBs[i + 1]);
+    }
+    appendBranchTo(func, *copyBBs.back(), exitBB, exitBB->getLabel(), archId);
 
     // Fold the phase in: the original runs with parity 0, the copy with parity == flip.
     const StinkyRegister flipLit(static_cast<int>(*flip));
@@ -870,7 +910,7 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
 
     // Dispatch before the copy: coin 0 skips it.
     const std::string dispLabel = "label_" + tag + "_dispatch";
-    BasicBlock* disp = func.createBasicBlockBefore(copyBB, dispLabel);
+    BasicBlock* disp = func.createBasicBlockBefore(copyBBs.front(), dispLabel);
     insertLabelAtStart(*disp, dispLabel, archId);
     {
         AsmIRBuilder builder(*disp, archId);
@@ -885,7 +925,7 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         br->addModifier<CommentData>(CommentData{"WmmaHiPrec: coin 0 runs the original loop"});
     }
     for (BasicBlock& bb : func)
-        if (&bb != disp && &bb != copyBB && !regionSet.count(&bb))
+        if (&bb != disp && !copySet.count(&bb) && !regionSet.count(&bb))
             rewriteLabelRefsInBB(bb, startLabel, dispLabel);
     for (BasicBlock* bb : entering) {
         bb->removeSuccessor(startBB);
@@ -893,7 +933,7 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         func.addEdge(bb, disp);
     }
     func.addEdge(disp, startBB);
-    func.addEdge(disp, copyBB);
+    func.addEdge(disp, copyBBs.front());
     PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
                          << "): 2 versions, " << removed << " instruction(s) removed\n");
     return true;
@@ -907,7 +947,8 @@ class RegionClonePass : public StinkyInstPass {
    public:
     static char ID;
 
-    explicit RegionClonePass(std::vector<CloneSpec> cloneList) : cloneList_(std::move(cloneList)) {}
+    explicit RegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr = -1)
+        : cloneList_(std::move(cloneList)), hiPrecParitySgpr_(hiPrecParitySgpr) {}
 
     const char* getName() const override {
         return "RegionClonePass";
@@ -935,23 +976,40 @@ class RegionClonePass : public StinkyInstPass {
                 phaseLoops.push_back(spec.startLabel);
                 continue;
             }
-            const auto regions = findRegions(func, spec.startLabel);
-            if (regions.empty()) continue;
+            // If WmmaHiPrecPhase already cloned this loop before scheduling, apply this
+            // spec (e.g. InitCIterWmma) to both the original loop and its phase copy.
+            std::vector<std::string> targets = {spec.startLabel};
+            const std::string phasePrefix = std::string("label_") + kHiPrecPhaseName + "_";
+            const std::string phaseSuffix = "_" + spec.startLabel;
+            for (BasicBlock& bb : func) {
+                const std::string& l = bb.getLabel();
+                if (l.size() > phasePrefix.size() + phaseSuffix.size() &&
+                    l.rfind(phasePrefix, 0) == 0 &&
+                    l.compare(l.size() - phaseSuffix.size(), phaseSuffix.size(), phaseSuffix) == 0) {
+                    targets.push_back(l);
+                }
+            }
+            for (const std::string& targetLabel : targets) {
+                const auto regions = findRegions(func, targetLabel);
+                if (regions.empty()) continue;
 
-            PASS_DEBUG(std::cerr << "[RegionClonePass] spec '" << spec.name << "' (from "
-                                 << spec.startLabel << "): " << regions.size() << " region(s)\n");
+                PASS_DEBUG(std::cerr << "[RegionClonePass] spec '" << spec.name << "' (from "
+                                     << targetLabel << "): " << regions.size() << " region(s)\n");
 
-            for (const auto& region : regions) {
-                if (cloneOneRegion(func, spec, jobIdx++, region, archId, insertedSymbolic,
-                                   gateSerial)) {
-                    mutated = true;
+                CloneSpec targetSpec = spec;
+                targetSpec.startLabel = targetLabel;
+                for (const auto& region : regions) {
+                    if (cloneOneRegion(func, targetSpec, jobIdx++, region, archId, insertedSymbolic,
+                                       gateSerial)) {
+                        mutated = true;
+                    }
                 }
             }
         }
 
-        // After InitCIterWmma: the versions include its peeled head.
+        // After InitCIterWmma (when run late) or before scheduling (when run early).
         for (const std::string& l : phaseLoops)
-            if (cloneHiPrecPhase(func, l, archId, jobIdx)) mutated = true;
+            if (cloneHiPrecPhase(func, l, archId, jobIdx, hiPrecParitySgpr_)) mutated = true;
 
         if (insertedSymbolic) {
             std::vector<SymbolicOperandFix> fixes;
@@ -963,13 +1021,19 @@ class RegionClonePass : public StinkyInstPass {
 
    private:
     std::vector<CloneSpec> cloneList_;
+    int hiPrecParitySgpr_ = -1;
 };
 
 char RegionClonePass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
-std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList) {
-    return std::make_unique<RegionClonePass>(std::move(cloneList));
+int findHiPrecParitySgpr(Function& func) {
+    return hiPrecSymIdx(func, kHiPrecParitySym);
+}
+
+std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList,
+                                            int hiPrecParitySgpr) {
+    return std::make_unique<RegionClonePass>(std::move(cloneList), hiPrecParitySgpr);
 }
 }  // namespace stinkytofu

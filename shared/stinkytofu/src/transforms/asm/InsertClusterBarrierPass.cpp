@@ -2256,6 +2256,25 @@ class InsertClusterBarrierPassImpl : public Pass {
                     group.push_back(i);
                 }
 
+                // Wave-divergent phase clones (e.g. WmmaHiPrecPhase) execute concurrently
+                // within the same cluster, so paired versions of a loop must emit the exact
+                // same number of cluster handshakes per iteration.
+                auto canonicalLoopLabel = [](const std::string& label) -> std::string {
+                    constexpr std::string_view kPrefix = "label_WmmaHiPrecPhase_";
+                    if (label.rfind(kPrefix, 0) != 0) return label;
+                    const size_t pos = label.find('_', kPrefix.size());
+                    return pos != std::string::npos ? label.substr(pos + 1) : label;
+                };
+                std::unordered_map<std::string, std::optional<uint32_t>> sharedPeriod;
+                for (StinkyInstruction* head : heads) {
+                    const auto* ld = head->getModifier<LabelData>();
+                    if (ld == nullptr) continue;
+                    const std::optional<uint32_t> p = estimateLoopBodyCycles(head, cycleMap);
+                    if (!p) continue;
+                    auto& cur = sharedPeriod[canonicalLoopLabel(ld->label)];
+                    cur = cur ? std::max(*cur, *p) : *p;
+                }
+
                 std::vector<bool> chosen(reduceCandidates.size(), false);
                 for (StinkyInstruction* head : heads) {
                     const std::vector<size_t>& group = byHead[head];
@@ -2280,7 +2299,11 @@ class InsertClusterBarrierPassImpl : public Pass {
                         leads.push_back(cand.lead);
                         cycles.push_back(cand.cycle);
                     }
-                    const std::optional<uint32_t> period = estimateLoopBodyCycles(head, cycleMap);
+                    std::optional<uint32_t> period = estimateLoopBodyCycles(head, cycleMap);
+                    if (const auto* ld = head->getModifier<LabelData>()) {
+                        auto it = sharedPeriod.find(canonicalLoopLabel(ld->label));
+                        if (it != sharedPeriod.end() && it->second) period = it->second;
+                    }
                     const std::vector<size_t> picks = selectReducedHandshakeTriggers(
                         leads, cycles, period, kReducedClusterBarrierIntervalCycles);
                     PASS_DEBUG(std::cerr << "[InsertClusterBarrier] reduce head=" << head

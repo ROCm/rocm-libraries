@@ -102,12 +102,19 @@ bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt
 /// bring-up phase. Once the pipeline stabilizes, pass selection should
 /// be controlled by OptLevel.
 void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptLevel optLevel,
-                            bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval) {
+                            bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval,
+                            std::vector<CloneSpec> earlyPhaseClones = {},
+                            int hiPrecParitySgpr = -1) {
     // Verify IR integrity before running any passes
     // This catches IR corruption early before it propagates through optimization
     pm.addPass(createStinkyIRVerifierPass());
 
     pm.addPass(createCFGBuilderPass());
+    if (runScheduler && !earlyPhaseClones.empty()) {
+        // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
+        // bodies are each scheduled with their actual (post-deletion) v_xor set.
+        pm.addPass(createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr));
+    }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
@@ -193,6 +200,25 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // PASS_DEBUG gated: StinkyTofuDebugPass: "SchedulingKnobHeuristics"
         logResolvedSchedulingKnobsIfDebug(module.getName(), schedulingFeatures, resolvedKnobs);
 
+        std::vector<CloneSpec> earlyPhaseClones;
+        std::vector<CloneSpec> lateClones;
+        for (const CloneSpec& spec : moduleOptions.CloneList) {
+            if (runScheduler && spec.name == "WmmaHiPrecPhase") {
+                earlyPhaseClones.push_back(spec);
+            } else {
+                lateClones.push_back(spec);
+            }
+        }
+        int hiPrecParitySgpr = -1;
+        if (!earlyPhaseClones.empty()) {
+            for (const auto& fn : module.getFunctions()) {
+                if (fn != nullptr) {
+                    hiPrecParitySgpr = findHiPrecParitySgpr(*fn);
+                    if (hiPrecParitySgpr >= 0) break;
+                }
+            }
+        }
+
         if (runScheduler || moduleOptions.EnableWaitCntInsertion) {
             PassFeatureConfig passFeatureConfig;
             // GIR RAW fence placement also consumes the WMMA queue shape in true-SIA0 mode,
@@ -261,7 +287,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             const bool useGirFrameWaits =
                 shouldInsertGirFrameWaits(module, moduleOptions.EnableWaitCntInsertion);
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
-                                   runScheduler, moduleOptions.DisableWaitCntRemoval);
+                                   runScheduler, moduleOptions.DisableWaitCntRemoval,
+                                   std::move(earlyPhaseClones), hiPrecParitySgpr);
             // On the final instruction order, and before the memory waits depend on it.
             if (runScheduler && moduleOptions.DsWarDelayWmmas > 0)
                 innerPM.addPass(createDelayWarDsLoadPass(moduleOptions.DsWarDelayWmmas));
@@ -337,9 +364,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             pm.addPass(createTDMLoadWaveSyncPass());
         }
 
-        pm.addPass(createRegionClonePass(moduleOptions.CloneList));
+        pm.addPass(createRegionClonePass(std::move(lateClones)));
 
-        // Each coin of WmmaHiPrec FlipNegate has its own loop only now.
+        // Each coin of WmmaHiPrec FlipNegate has its own scheduled loop, with its waits and its
+        // peeled head, only now.
         if (runScheduler && moduleOptions.WmmaFlipClearWindows > 0) {
             WmmaFlipPlacementOptions flipOptions;
             flipOptions.clearWindows = moduleOptions.WmmaFlipClearWindows;
