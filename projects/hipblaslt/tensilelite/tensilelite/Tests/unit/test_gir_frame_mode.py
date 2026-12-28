@@ -7,17 +7,20 @@ import pytest
 from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
 from tensilelite.Components.GirFrame import Families, Mode, Recorder
 
+import swizzled_tdm_helpers as solutions
+import test_halfplr_streamk_rejects as halfplr
+
 pytestmark = pytest.mark.unit
+_gp_gfx1250 = halfplr._gp_gfx1250
 
 LOOP_MODEL = {"UseLoopModel": True}
 LEGACY = {"UseLoopModel": False}
 #: A tdm3 kernel GIR can own (`Mode.ownable`): StinkyTofu O3 at PGR2 on gfx1250, on four waves.
 TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3,
         "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 3,
-        "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1, "TDMSplit": False,
+        "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1,
         "PrefetchAcrossPersistent": False, "1LDSBuffer": 0, "HalfPLR": False,
         "ExpandPointerSwap": False, "UnrollLoopSwapGlobalReadOrder": 0,
-        "DirectToVgprA": False, "DirectToVgprB": False,
         "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0}}
 #: A tdm2_pgr2 kernel GIR can own: the tdm3 kernel above on two LDS buffers.
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
@@ -80,12 +83,9 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
     {"PrefetchGlobalRead": 1},
-    {"WaveSplitK": True},
-    {"TDMSplit": True},
     # Two loop bodies per trip, which do not bring three buffers back to where they began.
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
-    {"DirectToVgprA": True},
     # Decoupled PGR, even at equal depths.
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
 ])
@@ -116,9 +116,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
 @pytest.mark.parametrize("overrides", [
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"WaveSplitK": True},
-    {"TDMSplit": True},
-    {"DirectToVgprB": True},
     {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 1},
 ])
 def test_gir_does_not_own_a_tdm2_pgr1_kernel_it_cannot_order(auto, overrides):
@@ -159,9 +156,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
 @pytest.mark.parametrize("overrides", [
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"WaveSplitK": True},
-    {"TDMSplit": True},
-    {"DirectToVgprA": True},
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
 ])
 def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
@@ -191,9 +185,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"PrefetchGlobalRead": 0},
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
-    {"WaveSplitK": True},
-    {"TDMSplit": True},
-    {"DirectToVgprA": True},
 ])
 def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_eps"])
@@ -220,7 +211,6 @@ def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
     {"HalfPLR": True},
     # The reuse copy fills the next tile's first buffer behind the region.
     {"ReuseAcrossPersistent": 1},
-    {"DirectToVgprA": True},
 ])
 def test_gir_does_not_own_a_tdm2_pap_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_pap"])
@@ -346,3 +336,29 @@ def test_a_loop_model_kernel_written_under_a_forced_mode_warns_once(monkeypatch,
     assert "StinkyTofuGirFrameMode=%s" % value in capsys.readouterr().out
     Mode.warnForcedLoopModel(LOOP_MODEL)
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("overrides,reason", [
+    # gfx1250 has no dot2 instruction, the only kernels WaveSplitK supports. Solution prints no
+    # reason for this one.
+    ({"WaveSplitK": True}, "reject: "),
+    # A tensor TDM loads has no coalesced loads to put into registers. Without TDM the kernel would
+    # still need ScheduleIterAlg 3, which is not O3.
+    ({"DirectToVgprA": True}, "A: No NumLoadsCoalesced=1 found"),
+    ({"DirectToVgprB": True}, "B: No NumLoadsCoalesced=1 found"),
+    ({"TDMSplit": True}, "TDMSplit is currently disabled"),
+])
+def test_solution_rejects_what_ownership_does_not_ask_about(_gp_gfx1250, gfx1250_iim, assembler,
+                                                            capsys, overrides, reason):
+    # GIR cannot order these. `Mode.ownershipBlockers` relies on no such kernel being generated: one
+    # that Solution starts to accept needs GIR support, or a blocker, first.
+    def derive(**fork):
+        params = solutions.swizzled_params(gfx1250_iim, side="", **fork)
+        capsys.readouterr()
+        return solutions.derive(params, assembler, gfx1250_iim), capsys.readouterr().out
+
+    accepted, out = derive()
+    assert accepted["Valid"] and Mode.ownable(accepted), out
+    rejected, out = derive(**overrides)
+    assert not rejected["Valid"]
+    assert reason in out

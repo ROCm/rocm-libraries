@@ -61,8 +61,12 @@ def ownershipBlockers(state, family=None):
     prefetches no tile ahead of its loop, so the region StinkyTofu analyses would be its loop body
     alone, without the back edge; `takeLoopEntry` puts the loop's label into it. A kernel of one
     wave has no other wave to order and gets waits only. The frame analysis counts the waves
-    LocalSplitU adds along K (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does
-    not count the waves of WaveSplitK, which stays out.
+    LocalSplitU adds along K (`ModuleOptions::numWaves`), so they get cross-wave fences too.
+
+    Below O3 StinkyTofu neither schedules nor places waits, decoupled PGR aside: the writer's own
+    waits and barriers order the kernel, and nothing reads its memory tokens. Solution rejects
+    WaveSplitK, DirectToVgpr and TDMSplit for every kernel GIR could own, so none of them is asked
+    about here.
 
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
@@ -91,20 +95,14 @@ def ownershipBlockers(state, family=None):
         yield "not StinkyTofu O3"
     if state["PrefetchGlobalRead"] not in _OWNABLE_PGR.get(family, (state["PrefetchGlobalRead"],)):
         yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
-    if state.get("WaveSplitK"):
-        yield "WaveSplitK"
     if state["ExpandPointerSwap"] and family != Families.TDM2_EPS:
         yield "ExpandPointerSwap"
     if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"
     if state.get("PrefetchAcrossPersistent") and state.get("HalfPLR"):
         yield "HalfPLR with PrefetchAcrossPersistent"
-    if state["DirectToVgprA"] or state["DirectToVgprB"]:
-        yield "DirectToVgpr"
     if pgrLevelsForTensors(state)[0]:
         yield "decoupled PGR"
-    if state["TDMSplit"]:
-        yield "TDMSplit"
     if state.get("ReuseAcrossPersistent") and state.get("PrefetchAcrossPersistent"):
         yield "ReuseAcrossPersistent with PrefetchAcrossPersistent"
 
