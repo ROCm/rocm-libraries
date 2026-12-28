@@ -121,6 +121,73 @@ TEST_F(InstructionSizeCostingTest, VCvtBf16_Src255_Mod256_Logical255_PromotesTo8
 }
 
 // ---------------------------------------------------------------------------
+// True16: a 16-bit (.l / .h) VGPR operand above v127 of its bank forces _e64 (8 bytes)
+// on any compact VALU, not only the narrow converts. Regression: the f16 GELU epilogue
+// of tensilelite/Tests/common/gemm/gfx12/fp16_tn_gelu_f4cov.yaml emits
+// `v_exp_f16 v132.l, v132.l`, which llvm-mc encodes as v_exp_f16_e64 (8 B).
+// ---------------------------------------------------------------------------
+
+TEST_F(InstructionSizeCostingTest, VExpF16_True16Vgpr132_PromotesTo8Bytes) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 132, 1));
+    inst->addSrcReg(StinkyRegister("v", 132, 1));
+    inst->addModifier(True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+    EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
+}
+
+TEST_F(InstructionSizeCostingTest, VRcpF16_True16HighHalfVgpr132_PromotesTo8Bytes) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_rcp_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 132, 1));
+    inst->addSrcReg(StinkyRegister("v", 132, 1));
+    inst->addModifier(True16Modifiers(HighBitSel::HIGH, HighBitSel::NONE, {HighBitSel::HIGH}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+}
+
+TEST_F(InstructionSizeCostingTest, VMulF16_True16SrcOnlyAbove127_PromotesTo8Bytes) {
+    // `v_mul_f16 v100.l, v139.l, v101.l`: only src0 is above v127.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_mul_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 100, 1));
+    inst->addSrcReg(StinkyRegister("v", 139, 1));
+    inst->addSrcReg(StinkyRegister("v", 101, 1));
+    inst->addModifier(
+        True16Modifiers(HighBitSel::LOW, HighBitSel::NONE, {HighBitSel::LOW, HighBitSel::LOW}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+}
+
+TEST_F(InstructionSizeCostingTest, VExpF16_True16Vgpr127_Stays4Bytes) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f16, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 127, 1));
+    inst->addSrcReg(StinkyRegister("v", 127, 1));
+    inst->addModifier(True16Modifiers(HighBitSel::HIGH, HighBitSel::NONE, {HighBitSel::HIGH}));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 4);
+}
+
+TEST_F(InstructionSizeCostingTest, VMaxF32_FullVgpr200_NoTrue16_Stays4Bytes) {
+    // 32-bit operands keep the 8-bit field (v0..v255 per bank): no promotion.
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_max_f32, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 200, 1));
+    inst->addSrcReg(StinkyRegister("v", 200, 1));
+    inst->addSrcReg(StinkyRegister("v", 201, 1));
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 4);
+}
+
+// ---------------------------------------------------------------------------
 // abs/neg source modifiers force VOP3 (_e64) on compact VALU (8 bytes).
 // Regression: gfx1250 amax epilogue emits `v_max_num_f32 vD, vD, |vSrc|`
 // (VMaxF32(..., isAbs=True)); the abs modifier is VOP3-only, so the assembler
