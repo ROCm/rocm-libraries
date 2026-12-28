@@ -589,7 +589,7 @@ namespace TensileLite
                 partials.emplace_back(M * N);
                 ContractionInputs inputs = dynamic_cast<ContractionInputs const&>(*m_referenceInputs[d]);
                 inputs.c = inputs.d = partials.back().data();
-                SolveCPU(&unrounded, &inputs, 0);
+                SolveCPU(&unrounded, &inputs, m_elementsToValidate);
             }
             gemmRSReducedReferences(problem, goldenDs(), partials, m_gemmRSReduced);
         }
