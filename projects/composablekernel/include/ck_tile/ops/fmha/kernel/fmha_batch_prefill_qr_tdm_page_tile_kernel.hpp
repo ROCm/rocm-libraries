@@ -674,7 +674,6 @@ CK_TILE_HOST bool CanUseFmhaPageTileD64M256N64Asm(bool ok_base,
                                                   const void* k_ptr,
                                                   const void* v_ptr,
                                                   const void* o_ptr,
-                                                  const void* o_acc_ptr,
                                                   index_t stride_q,
                                                   index_t nhead_stride_q,
                                                   index_t stride_k,
@@ -693,8 +692,7 @@ CK_TILE_HOST bool CanUseFmhaPageTileD64M256N64Asm(bool ok_base,
     if((reinterpret_cast<uintptr_t>(q_ptr) & 15u) != 0u ||
        (reinterpret_cast<uintptr_t>(k_ptr) & 15u) != 0u ||
        (reinterpret_cast<uintptr_t>(v_ptr) & 15u) != 0u ||
-       (reinterpret_cast<uintptr_t>(o_ptr) & 15u) != 0u ||
-       (reinterpret_cast<uintptr_t>(o_acc_ptr) & 15u) != 0u)
+       (reinterpret_cast<uintptr_t>(o_ptr) & 15u) != 0u)
         return false;
     if(stride_q < 64 || (stride_q % 8) != 0 || stride_o < 64 || (stride_o % 8) != 0 ||
        nhead_stride_q != 64 || nhead_stride_o != 64)
@@ -786,7 +784,6 @@ CK_TILE_HOST bool CanUseFmhaPageTileD64M128N64Asm(bool ok_base,
                                                   const void* k_ptr,
                                                   const void* v_ptr,
                                                   const void* o_ptr,
-                                                  const void* o_acc_ptr,
                                                   index_t stride_q,
                                                   index_t nhead_stride_q,
                                                   index_t stride_k,
@@ -805,8 +802,7 @@ CK_TILE_HOST bool CanUseFmhaPageTileD64M128N64Asm(bool ok_base,
     if((reinterpret_cast<uintptr_t>(q_ptr) & 15u) != 0u ||
        (reinterpret_cast<uintptr_t>(k_ptr) & 15u) != 0u ||
        (reinterpret_cast<uintptr_t>(v_ptr) & 15u) != 0u ||
-       (reinterpret_cast<uintptr_t>(o_ptr) & 15u) != 0u ||
-       (reinterpret_cast<uintptr_t>(o_acc_ptr) & 15u) != 0u)
+       (reinterpret_cast<uintptr_t>(o_ptr) & 15u) != 0u)
         return false;
     constexpr index_t kMaxOByteStrideElems = 8388607; // 128 * stride * 4 < 2^32 for 32-bit O off
     if(stride_q < 64 || (stride_q % 8) != 0 || stride_o < 64 || (stride_o % 8) != 0 ||
@@ -1466,51 +1462,10 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
     static_assert(Policy::GetLdsOffsetPageMetadata() % kPageMetadataBytes == 0,
                   "the pending metadata slot must start aligned to its own size");
 
-    // ---- LDS residency launch contract ---------------------------------------------------
-    // KNOWN LIMITATION, AVOIDED AT LAUNCH, NOT FIXED. On gfx1250 a page tile that issues two
-    // TDM fragments per wave and operand (P16) was measured nondeterministic when three
-    // workgroups are resident per WGP; the root cause is unknown. A kernel cannot observe
-    // its own residency, so the limit is a launch contract: every launcher must request
-    // GetLaunchDynamicSmemSize() bytes of dynamic LDS (CheckLaunch and MakeCheckedKernel
-    // refuse less). Under the assumptions below this bounds LDS residency to
-    // kMaxResidentWorkgroups without changing GetSmemSize(), the logical LDS recorded in the
-    // code object; the bound is derived, not measured.
-    //
-    // Derived from resources, not from an instance name: nonzero only when the tile issues more
-    // than one fragment per wave AND the static LDS alone would admit more than
-    // kMaxResidentWorkgroups (so P16/D128, already LDS-bound at two, needs nothing). Both
-    // masks are covered: P16/D64/causal is currently limited to two by its registers, but the
-    // contract must not depend on that margin.
-    //
-    // Assumptions: 320 KiB of LDS per WGP, allocated in 2048-byte granules. The request
-    // fills the reservation to a whole number of granules, so a finer granule cannot
-    // re-admit a third workgroup.
-    static constexpr index_t kLdsBytesPerWgp        = 320 * 1024;
-    static constexpr index_t kLdsAllocGranuleBytes  = 2048;
-    static constexpr index_t kMaxResidentWorkgroups = 2;
-    static constexpr bool kNeedsResidencyCap        = PageTileTraits::kFragmentsPerWave > 1;
-    // Smallest granule-aligned reservation for which kMaxResidentWorkgroups + 1 do not fit.
-    static constexpr index_t kCappedReservationBytes =
-        (kLdsBytesPerWgp / ((kMaxResidentWorkgroups + 1) * kLdsAllocGranuleBytes) + 1) *
-        kLdsAllocGranuleBytes;
-
-    CK_TILE_HOST_DEVICE static constexpr index_t GetLaunchDynamicSmemSize()
-    {
-        if constexpr(kNeedsResidencyCap)
-            return GetSmemSize() >= kCappedReservationBytes
-                       ? index_t{0}
-                       : kCappedReservationBytes - GetSmemSize();
-        else
-            return 0;
-    }
-
-    static_assert(!kNeedsResidencyCap ||
-                      (kMaxResidentWorkgroups + 1) *
-                              integer_divide_ceil(GetSmemSize() + GetLaunchDynamicSmemSize(),
-                                                  kLdsAllocGranuleBytes) *
-                              kLdsAllocGranuleBytes >
-                          kLdsBytesPerWgp,
-                  "the launch contract must exclude a third resident workgroup");
+    // All LDS storage is statically accounted for in GetSmemSize(); no dynamic-LDS residency cap
+    // is requested (P16 multi-fragment ordering is enforced directly in the pipeline via
+    // kKPrefetchTensorCount == 1 / kVPrefetchTensorCount == 1 and uniform SGPR page lookups).
+    CK_TILE_HOST_DEVICE static constexpr index_t GetLaunchDynamicSmemSize() { return 0; }
 
     // Host-side launch contract: the dynamic LDS request above, the runtime arguments the kernel
     // specialises on (page size, head dimensions, mask direction) and the page geometry and tables
@@ -1782,41 +1737,28 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
             ((raw_tag & kLaunchTagCluster4) != 0u);
         const dim3 bdim          = BlockSize();
         const std::size_t smem_b = GetLaunchDynamicSmemSize();
+#if !CK_TILE_ENABLE_CLUSTER_LAUNCH
+        if(launch_hc4)
+            throw std::invalid_argument(
+                "qr_tdm_page_tile launch contract: cluster4 launch requires "
+                "CK_TILE_ENABLE_CLUSTER_LAUNCH");
+#endif
         return [=](const stream_config& s_cfg) {
+            detail::ScopedStreamDevice stream_device_guard(s_cfg.stream_id_);
+#if CK_TILE_ENABLE_CLUSTER_LAUNCH
             if(launch_hc4)
             {
-                static const hipFunction_t cached_fn = []() {
-                    hipFunction_t fn = nullptr;
-                    const void* sym  = reinterpret_cast<const void*>(
-                        &kentry<gfx125_t, kBlockPerCu, FmhaBatchPrefillQrTdmPageTileKernel, Kargs>);
-                    HIP_CHECK_ERROR(hipGetFuncBySymbol(&fn, sym));
-                    return fn;
-                }();
-                hipLaunchAttribute attrs[1];
-                attrs[0].id               = hipLaunchAttributeClusterDimension;
-                attrs[0].val.clusterDim.x = 4u;
-                attrs[0].val.clusterDim.y = 1u;
-                attrs[0].val.clusterDim.z = 1u;
-                HIP_LAUNCH_CONFIG cfg{};
-                cfg.gridDimX       = grids.x;
-                cfg.gridDimY       = grids.y;
-                cfg.gridDimZ       = grids.z;
-                cfg.blockDimX      = bdim.x;
-                cfg.blockDimY      = bdim.y;
-                cfg.blockDimZ      = bdim.z;
-                cfg.sharedMemBytes = static_cast<unsigned int>(smem_b);
-                cfg.hStream        = s_cfg.stream_id_;
-                cfg.attrs          = attrs;
-                cfg.numAttrs       = 1;
-                Kargs k_copy       = kargs;
-                void* params[]     = {&k_copy};
-                HIP_CHECK_ERROR(hipDrvLaunchKernelEx(&cfg, cached_fn, params, nullptr));
+                make_cluster_kernel<kBlockPerCu, gfx125_t>(FmhaBatchPrefillQrTdmPageTileKernel{},
+                                                           dim3(4u, 1u, 1u),
+                                                           grids,
+                                                           bdim,
+                                                           smem_b,
+                                                           kargs)(s_cfg);
+                return;
             }
-            else
-            {
-                make_kernel<kBlockPerCu, gfx125_t>(
-                    FmhaBatchPrefillQrTdmPageTileKernel{}, grids, bdim, smem_b, kargs)(s_cfg);
-            }
+#endif
+            make_kernel<kBlockPerCu, gfx125_t>(
+                FmhaBatchPrefillQrTdmPageTileKernel{}, grids, bdim, smem_b, kargs)(s_cfg);
         };
     }
 
@@ -1911,12 +1853,10 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
             batch, base_kargs.num_head_q, ws_seq_stride, num_splits, &o_bytes);
         if(external_ws_ptr != nullptr)
         {
-            constexpr std::size_t kWsAlign = kUseAsmD64N64 ? 16u : alignof(float);
+            constexpr std::size_t kWsAlign = 16u;
             if(reinterpret_cast<uintptr_t>(external_ws_ptr) % kWsAlign != 0)
                 throw std::invalid_argument(
-                    kUseAsmD64N64
-                        ? "qr_tdm_page_tile launch contract: o_acc_ptr must be 16-byte aligned"
-                        : "qr_tdm_page_tile launch contract: o_acc_ptr must be 4-byte aligned");
+                    "qr_tdm_page_tile launch contract: o_acc_ptr must be 16-byte aligned");
             if(external_ws_bytes > 0 && external_ws_bytes < total_ws_b)
                 throw std::invalid_argument("qr_tdm_page_tile launch contract: o_acc_bytes smaller "
                                             "than required runtime split workspace");
@@ -1985,7 +1925,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                                              sp_str_lse,
                                              base_kargs.stride_o,
                                              base_kargs.nhead_stride_o};
-        MergeKernel::CheckLaunch(mk_probe, batch, merge_rows);
+        MergeKernel::CheckLaunch(mk_probe, batch, merge_rows, s.stream_id_);
 
         detail::FmhaBatchPrefillSplitWorkspaceLease ws_lease{};
         float* po_ptr   = nullptr;
@@ -2030,7 +1970,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                                        sp_str_lse,
                                        base_kargs.stride_o,
                                        base_kargs.nhead_stride_o};
-        auto merge_kernel = MergeKernel::MakeCheckedKernel(mk, batch, merge_rows);
+        auto merge_kernel = MergeKernel::MakeCheckedKernel(mk, batch, merge_rows, s.stream_id_);
         return PreparedRuntimeSplit<decltype(split_kernel), decltype(merge_kernel)>{
             std::move(split_kernel), std::move(merge_kernel), std::move(ws_lease)};
     }
@@ -3348,7 +3288,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                                 plse_base[static_cast<long_index_t>(head) * kargs.nhead_stride_lse +
                                           ws_row] = row_lse;
                             }
-                            if(row_lse > -numeric<float>::infinity())
+                            if(!(row_lse <= -numeric<float>::infinity()))
                             {
                                 po_base[static_cast<long_index_t>(ws_row) * kargs.stride_o_acc +
                                         static_cast<long_index_t>(head) * kargs.nhead_stride_o_acc +

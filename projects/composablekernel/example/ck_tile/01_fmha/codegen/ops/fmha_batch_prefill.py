@@ -363,6 +363,12 @@ auto fmha_batch_prefill_dispatch_impl(fmha_batch_prefill_traits t,
     if ((!t.has_sink || t.mask_type == mask_enum::no_mask) && (a.sink_size != 0 || a.sink_ptr != nullptr)) {{
         return fail();
     }}
+    if constexpr(!kQueryWorkspaceOnly) {{
+        if(a.o_acc_ptr != nullptr && (reinterpret_cast<std::uintptr_t>(a.o_acc_ptr) & 15u) != 0u) {{
+            ck_tile::CK_TILE_ERROR("fmha_batch_prefill: o_acc_ptr must be 16-byte aligned");
+            return fail();
+        }}
+    }}
 
     unsigned num_cus;
     if (!get_num_cus(num_cus, s.stream_id_)) {{
@@ -872,7 +878,6 @@ class FmhaFwdApiPool:
                 a.k_ptr,
                 a.v_ptr,
                 a.o_ptr,
-                a.o_acc_ptr,
                 a.stride_q,
                 a.nhead_stride_q,
                 a.stride_k,
@@ -950,7 +955,6 @@ class FmhaFwdApiPool:
             a.k_ptr,
             a.v_ptr,
             a.o_ptr,
-            a.o_acc_ptr,
             a.stride_q,
             a.nhead_stride_q,
             a.stride_k,

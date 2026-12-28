@@ -718,14 +718,16 @@ struct fmha_batch_prefill_args
     // KV split and workspace contract:
     // 1. Generated fmha_batch_prefill dispatches num_splits == 1 only (num_splits != 1 returns -1).
     //    On gfx1250 (num_splits == 1, BF16/FP16 vLLM 2D block table, P16/P64/P128, D64/D128,
-    //    unmasked or bottom-right causal window without left bound, NO_BIAS, no sink/softcap/LSE
+    //    unmasked or bottom-right causal window without left bound — plus bottom-right sliding
+    //    windows with finite window_size_left on D64 M128xN64 ASM — NO_BIAS, no sink/softcap/LSE
     //    or descales), eligible shapes automatically run a runtime KV split or 2D query-tail split
     //    (up to 24 splits, packing FP32 partial O + partial LSE into a contiguous raw workspace).
     //    - If o_acc_ptr == nullptr (default): uses an internal thread-, stream-, and device-safe
     //      workspace pool (or falls back to unsplit execution during HIP Graph capture).
-    //    - If o_acc_ptr != nullptr: must be 4-byte aligned and hold at least
-    //      fmha_batch_prefill_get_workspace_size(traits, args) bytes; if o_acc_bytes > 0, capacity
-    //      is validated before launch and insufficient capacity returns -1.
+    //    - If o_acc_ptr != nullptr: must be 16-byte aligned (misaligned pointers return -1 before
+    //      arm selection so workspace query and launch always agree on the dispatched arm) and hold
+    //      at least fmha_batch_prefill_get_workspace_size(traits, args, s) bytes; if o_acc_bytes > 0,
+    //      capacity is validated before launch and insufficient capacity returns -1.
     // 2. lse_acc_ptr and *_stride_*_acc are used only by direct C++ callers of static 2-split
     //    page-tile specializations (FmhaBatchPrefillQrTdmPageTileKernel<..., KvSplits_ = 2> via
     //    fmha_batch_prefill_split_launch / fmha_batch_prefill_tail_launch):
@@ -1703,7 +1705,8 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
 // Kernel arguments of a KV-split partial kernel (kKvSplits 2): the output and the LSE go to the
 // caller's workspace (o_acc_ptr, lse_acc_ptr and their strides).
 template <typename FmhaKernel>
-auto fmha_batch_prefill_create_split_kargs_and_grids(fmha_batch_prefill_args args)
+auto fmha_batch_prefill_create_split_kargs_and_grids(fmha_batch_prefill_args args,
+                                                     hipStream_t stream = nullptr)
 {
     static_assert(FmhaKernel::kKvSplits == 2 && FmhaKernel::kIsGroupMode);
     args.o_ptr                = args.o_acc_ptr;
@@ -1711,7 +1714,7 @@ auto fmha_batch_prefill_create_split_kargs_and_grids(fmha_batch_prefill_args arg
     args.stride_o             = args.stride_o_acc;
     args.nhead_stride_o       = args.nhead_stride_o_acc;
     args.nhead_stride_lse     = args.nhead_stride_lse_acc;
-    const auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<FmhaKernel>(args);
+    const auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<FmhaKernel>(args, stream);
     return ck_tile::make_tuple(
         FmhaKernel::MakeSplitKargs(kargs, args.split_stride_o_acc, args.split_stride_lse_acc),
         grids);
@@ -1747,12 +1750,14 @@ float fmha_batch_prefill_split_launch(const ck_tile::stream_config& s,
     // A launch-contract violation (CheckLaunch) is reported as unsupported arguments are: -1.
     try
     {
-        auto [kargs, grids]    = fmha_batch_prefill_create_split_kargs_and_grids<SplitKernel>(args);
+        auto [kargs, grids] =
+            fmha_batch_prefill_create_split_kargs_and_grids<SplitKernel>(args, s.stream_id_);
         const auto merge_kargs = fmha_batch_prefill_create_merge_kargs<MergeKernel>(args);
         return ck_tile::launch_kernel(
             s,
             SplitKernel::MakeCheckedKernel(kargs, grids, s.stream_id_),
-            MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+            MergeKernel::MakeCheckedKernel(
+                merge_kargs, args.batch, args.max_seqlen_q, s.stream_id_));
     }
     catch(const std::invalid_argument& e)
     {
@@ -1778,13 +1783,14 @@ float fmha_batch_prefill_tail_launch(const ck_tile::stream_config& s,
     // A launch-contract violation (CheckLaunch) is reported as unsupported arguments are: -1.
     try
     {
-        auto [main_kargs, main_grids] = fmha_batch_prefill_create_kargs_and_grids<MainKernel>(args);
+        auto [main_kargs, main_grids] =
+            fmha_batch_prefill_create_kargs_and_grids<MainKernel>(args, s.stream_id_);
         (void)main_grids;
         const ck_tile::index_t full_rows = args.max_seqlen_q / rows * rows;
         MainKernel::CheckLaunch(
             main_kargs, MainKernel::GetLaunchDynamicSmemSize(), main_kargs.num_head_q, s.stream_id_);
         auto [tail_kargs, tail_grids] =
-            fmha_batch_prefill_create_split_kargs_and_grids<TailKernel>(args);
+            fmha_batch_prefill_create_split_kargs_and_grids<TailKernel>(args, s.stream_id_);
         const auto merge_kargs = fmha_batch_prefill_create_merge_kargs<MergeKernel>(args);
         if(full_rows > 0)
         {
@@ -1794,13 +1800,15 @@ float fmha_batch_prefill_tail_launch(const ck_tile::stream_config& s,
                 s,
                 MainKernel::MakeCheckedKernel(main_kargs, main_grids, s.stream_id_),
                 TailKernel::MakeCheckedKernel(tail_kargs, tail_grids, s.stream_id_),
-                MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+                MergeKernel::MakeCheckedKernel(
+                    merge_kargs, args.batch, args.max_seqlen_q, s.stream_id_));
         }
         // No full tile (max_seqlen_q < R): the tail kernel covers every row.
         return ck_tile::launch_kernel(
             s,
             TailKernel::MakeCheckedKernel(tail_kargs, tail_grids, s.stream_id_),
-            MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+            MergeKernel::MakeCheckedKernel(
+                merge_kargs, args.batch, args.max_seqlen_q, s.stream_id_));
     }
     catch(const std::invalid_argument& e)
     {

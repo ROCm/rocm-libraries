@@ -88,7 +88,10 @@ struct FmhaBatchPrefillSplitMergeKernel
 
     CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
 
-    CK_TILE_HOST static void CheckLaunch(const Kargs& kargs, index_t batch, index_t max_seqlen_q)
+    CK_TILE_HOST static void CheckLaunch(const Kargs& kargs,
+                                         index_t batch,
+                                         index_t max_seqlen_q,
+                                         hipStream_t stream = nullptr)
     {
         auto require = [](bool ok, const char* what) {
             if(!ok)
@@ -97,7 +100,7 @@ struct FmhaBatchPrefillSplitMergeKernel
         };
         int dev_cnt = 0;
         if(hipGetDeviceCount(&dev_cnt) == hipSuccess && dev_cnt > 0)
-            require(get_device_name() == "gfx1250", "gfx1250 device required");
+            require(get_device_name(stream) == "gfx1250", "gfx1250 device required");
         require(kargs.partial_o != nullptr && kargs.lse != nullptr && kargs.o_ptr != nullptr &&
                     kargs.seqstart_q != nullptr,
                 "partial_o/lse/o_ptr/seqstart_q must not be null");
@@ -124,10 +127,12 @@ struct FmhaBatchPrefillSplitMergeKernel
             FmhaBatchPrefillSplitMergeKernel{}, grids, BlockSize(), 0, kargs);
     }
 
-    CK_TILE_HOST static auto
-    MakeCheckedKernel(const Kargs& kargs, index_t batch, index_t max_seqlen_q)
+    CK_TILE_HOST static auto MakeCheckedKernel(const Kargs& kargs,
+                                               index_t batch,
+                                               index_t max_seqlen_q,
+                                               hipStream_t stream = nullptr)
     {
-        CheckLaunch(kargs, batch, max_seqlen_q);
+        CheckLaunch(kargs, batch, max_seqlen_q, stream);
         return MakeKernel(kargs, GridSize(batch, kargs.nhead, max_seqlen_q));
     }
 
@@ -232,11 +237,14 @@ struct FmhaBatchPrefillSplitMergeNKernel
 
     CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
 
-    CK_TILE_HOST static void CheckLaunch(const Kargs& kargs, index_t batch, index_t merge_rows)
+    CK_TILE_HOST static void CheckLaunch(const Kargs& kargs,
+                                         index_t batch,
+                                         index_t merge_rows,
+                                         hipStream_t stream = nullptr)
     {
         int dev_cnt = 0;
         if(hipGetDeviceCount(&dev_cnt) == hipSuccess && dev_cnt > 0 &&
-           get_device_name() != "gfx1250")
+           get_device_name(stream) != "gfx1250")
             throw std::invalid_argument(
                 "qr_tdm_page_tile SplitMergeNKernel: gfx1250 device required");
         if(kargs.partial_o == nullptr || kargs.lse == nullptr || kargs.o_ptr == nullptr ||
@@ -261,10 +269,12 @@ struct FmhaBatchPrefillSplitMergeNKernel
                 "qr_tdm_page_tile SplitMergeNKernel: invalid per-head strides when nhead > 1");
     }
 
-    CK_TILE_HOST static auto
-    MakeCheckedKernel(const Kargs& kargs, index_t batch, index_t merge_rows)
+    CK_TILE_HOST static auto MakeCheckedKernel(const Kargs& kargs,
+                                               index_t batch,
+                                               index_t merge_rows,
+                                               hipStream_t stream = nullptr)
     {
-        CheckLaunch(kargs, batch, merge_rows);
+        CheckLaunch(kargs, batch, merge_rows, stream);
         return make_kernel<kBlockPerCu, gfx125_t>(FmhaBatchPrefillSplitMergeNKernel{},
                                                   GridSize(batch, kargs.nhead, merge_rows),
                                                   BlockSize(),
@@ -280,6 +290,21 @@ struct FmhaBatchPrefillSplitMergeNKernel
     {
         ODataType v[4];
     };
+
+    CK_TILE_DEVICE static bool is_active_lse(float x)
+    {
+        // Only -inf denotes an empty/fully-masked split; NaN stays active so it propagates.
+        return !(x <= -numeric<float>::infinity());
+    }
+
+    CK_TILE_DEVICE static float nan_propagating_max(float a, float b)
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        return __builtin_elementwise_maximum(a, b);
+#else
+        return (a != a || b != b) ? (a + b) : (a > b ? a : b);
+#endif
+    }
 
     CK_TILE_DEVICE static float fast_exp_f32(float x)
     {
@@ -365,20 +390,20 @@ struct FmhaBatchPrefillSplitMergeNKernel
             float max_lse = kMinusInf;
             bool all_act  = true;
             static_for<0, kSplits, 1>{}([&](auto s) {
-                max_lse = fmaxf(max_lse, ls[s]);
-                all_act = all_act && (ls[s] > kMinusInf);
+                max_lse = nan_propagating_max(max_lse, ls[s]);
+                all_act = all_act && is_active_lse(ls[s]);
             });
 
             float sc[kSplits];
             float denom = 0.0f;
-            if(max_lse > kMinusInf)
+            if(is_active_lse(max_lse))
             {
                 static_for<0, kSplits, 1>{}([&](auto s) {
-                    const float w = (ls[s] > kMinusInf) ? fast_exp_f32(ls[s] - max_lse) : 0.0f;
+                    const float w = is_active_lse(ls[s]) ? fast_exp_f32(ls[s] - max_lse) : 0.0f;
                     sc[s]         = w;
                     denom += w;
                 });
-                const float inv = denom > 0.0f ? fast_rcp_f32(denom) : 0.0f;
+                const float inv = (denom == 0.0f) ? 0.0f : fast_rcp_f32(denom);
                 static_for<0, kSplits, 1>{}([&](auto s) { sc[s] *= inv; });
             }
             else
@@ -410,10 +435,10 @@ struct FmhaBatchPrefillSplitMergeNKernel
                         acc[3] = __builtin_fmaf(sc[s], po[s][3], acc[3]);
                     });
                 }
-                else if(max_lse > kMinusInf)
+                else if(is_active_lse(max_lse))
                 {
                     static_for<0, kSplits, 1>{}([&](auto s) {
-                        if(ls[s] > kMinusInf)
+                        if(is_active_lse(ls[s]))
                         {
                             const float* const p =
                                 kargs.partial_o + s * kargs.split_stride_o_acc + obase + d0;
@@ -471,20 +496,20 @@ struct FmhaBatchPrefillSplitMergeNKernel
                 float m = kMinusInf;
                 bool a  = true;
                 static_for<0, kSplits, 1>{}([&](auto s) {
-                    m = fmaxf(m, ls[r][s]);
-                    a = a && (ls[r][s] > kMinusInf);
+                    m = nan_propagating_max(m, ls[r][s]);
+                    a = a && is_active_lse(ls[r][s]);
                 });
                 aa[r]       = a;
-                any[r]      = (m > kMinusInf);
+                any[r]      = is_active_lse(m);
                 float denom = 0.0f;
-                if(m > kMinusInf)
+                if(any[r])
                 {
                     static_for<0, kSplits, 1>{}([&](auto s) {
-                        const float w = (ls[r][s] > kMinusInf) ? fast_exp_f32(ls[r][s] - m) : 0.0f;
+                        const float w = is_active_lse(ls[r][s]) ? fast_exp_f32(ls[r][s] - m) : 0.0f;
                         sc[r][s]      = w;
                         denom += w;
                     });
-                    const float inv = denom > 0.0f ? fast_rcp_f32(denom) : 0.0f;
+                    const float inv = (denom == 0.0f) ? 0.0f : fast_rcp_f32(denom);
                     static_for<0, kSplits, 1>{}([&](auto s) { sc[r][s] *= inv; });
                 }
                 else
@@ -564,7 +589,7 @@ struct FmhaBatchPrefillSplitMergeNKernel
                         if(any[r])
                         {
                             static_for<0, kSplits, 1>{}([&](auto s) {
-                                if(ls[r][s] > kMinusInf)
+                                if(is_active_lse(ls[r][s]))
                                 {
                                     const f32x4_t v = LoadVec4(
                                         kargs.partial_o + s * kargs.split_stride_o_acc + ob + col);
@@ -596,18 +621,18 @@ struct FmhaBatchPrefillSplitMergeNKernel
             float max_lse = kMinusInf;
             static_for<0, kSplits, 1>{}([&](auto s) {
                 ls[s]   = kargs.lse[s * kargs.split_stride_lse_acc + lbase];
-                max_lse = fmaxf(max_lse, ls[s]);
+                max_lse = nan_propagating_max(max_lse, ls[s]);
             });
             float sc[kSplits];
             float denom = 0.0f;
-            if(max_lse > kMinusInf)
+            if(is_active_lse(max_lse))
             {
                 static_for<0, kSplits, 1>{}([&](auto s) {
-                    const float w = (ls[s] > kMinusInf) ? fast_exp_f32(ls[s] - max_lse) : 0.0f;
+                    const float w = is_active_lse(ls[s]) ? fast_exp_f32(ls[s] - max_lse) : 0.0f;
                     sc[s]         = w;
                     denom += w;
                 });
-                const float inv = denom > 0.0f ? fast_rcp_f32(denom) : 0.0f;
+                const float inv = (denom == 0.0f) ? 0.0f : fast_rcp_f32(denom);
                 static_for<0, kSplits, 1>{}([&](auto s) { sc[s] *= inv; });
             }
             else
@@ -619,10 +644,10 @@ struct FmhaBatchPrefillSplitMergeNKernel
             static_for<0, kVec4Count, 1>{}([&](auto vi) {
                 const index_t d0 = (sub_lane + decltype(vi)::value * kLanesPerRow) * 4;
                 f32x4_t acc{0.0f, 0.0f, 0.0f, 0.0f};
-                if(max_lse > kMinusInf)
+                if(is_active_lse(max_lse))
                 {
                     static_for<0, kSplits, 1>{}([&](auto s) {
-                        if(ls[s] > kMinusInf)
+                        if(is_active_lse(ls[s]))
                         {
                             const float* const p =
                                 kargs.partial_o + s * kargs.split_stride_o_acc + obase + d0;
@@ -680,17 +705,18 @@ struct FmhaBatchPrefillSplitMergeNKernel
                                        static_cast<long_index_t>(head) * kargs.nhead_stride_o_acc;
             float max_lse = kMinusInf;
             for(index_t s = 0; s < kargs.num_splits; ++s)
-                max_lse = fmaxf(max_lse, kargs.lse[s * kargs.split_stride_lse_acc + lbase]);
+                max_lse = nan_propagating_max(max_lse,
+                                              kargs.lse[s * kargs.split_stride_lse_acc + lbase]);
             float denom = 0.0f;
             array<f32x4_t, kVec4Count> acc{};
             static_for<0, kVec4Count, 1>{}(
                 [&](auto vi) { acc(vi) = f32x4_t{0.0f, 0.0f, 0.0f, 0.0f}; });
-            if(max_lse > kMinusInf)
+            if(is_active_lse(max_lse))
             {
                 for(index_t s = 0; s < kargs.num_splits; ++s)
                 {
                     const float ls = kargs.lse[s * kargs.split_stride_lse_acc + lbase];
-                    if(ls > kMinusInf)
+                    if(is_active_lse(ls))
                     {
                         const float w = fast_exp_f32(ls - max_lse);
                         denom += w;
@@ -717,7 +743,7 @@ struct FmhaBatchPrefillSplitMergeNKernel
                     }
                 }
             }
-            const float inv = denom > 0.0f ? fast_rcp_f32(denom) : 0.0f;
+            const float inv = (denom == 0.0f) ? 0.0f : fast_rcp_f32(denom);
             ODataType* out  = static_cast<ODataType*>(kargs.o_ptr) +
                              static_cast<long_index_t>(q_beg + query) * kargs.stride_o +
                              static_cast<long_index_t>(head) * kargs.nhead_stride_o;
@@ -813,16 +839,17 @@ struct FmhaBatchPrefillSplitMergeNKernel
         constexpr float kMinusInf = -numeric<float>::infinity();
         float max_lse             = kMinusInf;
         for(index_t s = 0; s < kargs.num_splits; ++s)
-            max_lse = fmaxf(max_lse, kargs.lse[s * kargs.split_stride_lse_acc + lbase]);
+            max_lse =
+                nan_propagating_max(max_lse, kargs.lse[s * kargs.split_stride_lse_acc + lbase]);
         float denom = 0.0f;
         array<float, kHeadDim / kWaveSize> acc{};
         static_for<0, kHeadDim / kWaveSize, 1>{}([&](auto i) { acc(i) = 0.0f; });
-        if(max_lse > kMinusInf)
+        if(is_active_lse(max_lse))
         {
             for(index_t s = 0; s < kargs.num_splits; ++s)
             {
                 const float ls = kargs.lse[s * kargs.split_stride_lse_acc + lbase];
-                if(ls > kMinusInf)
+                if(is_active_lse(ls))
                 {
                     const float w = fast_exp_f32(ls - max_lse);
                     denom += w;
@@ -835,7 +862,7 @@ struct FmhaBatchPrefillSplitMergeNKernel
                 }
             }
         }
-        const float inv = denom > 0.0f ? fast_rcp_f32(denom) : 0.0f;
+        const float inv = (denom == 0.0f) ? 0.0f : fast_rcp_f32(denom);
         ODataType* out  = static_cast<ODataType*>(kargs.o_ptr) +
                          static_cast<long_index_t>(out_row) * kargs.stride_o +
                          static_cast<long_index_t>(head) * kargs.nhead_stride_o;

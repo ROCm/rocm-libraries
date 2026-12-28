@@ -569,9 +569,15 @@ TEST(BatchPrefillCodegenApi, DispatchesGeneratedM256RuntimeSplitWorkspaceAndGrap
     bad_splits.num_splits = 2;
     EXPECT_LT(fmha_batch_prefill(traits, bad_splits, sc), 0.0f);
 
-    auto misaligned_ws      = ext_args;
-    misaligned_ws.o_acc_ptr = static_cast<char*>(d_ws.GetDeviceBuffer()) + 2; // not 4-byte aligned
-    EXPECT_LT(fmha_batch_prefill(traits, misaligned_ws, sc), 0.0f);
+    for(std::size_t bad_off : {std::size_t{2}, std::size_t{4}, std::size_t{8}})
+    {
+        auto misaligned_ws        = ext_args;
+        misaligned_ws.o_acc_ptr   = static_cast<char*>(d_ws.GetDeviceBuffer()) + bad_off;
+        EXPECT_LT(fmha_batch_prefill(traits, misaligned_ws, sc), 0.0f) << "bad_off=" << bad_off;
+        misaligned_ws.o_acc_bytes = 0u;
+        EXPECT_LT(fmha_batch_prefill(traits, misaligned_ws, sc), 0.0f)
+            << "bad_off=" << bad_off << " o_acc_bytes=0";
+    }
 
     auto undersized_ws        = ext_args;
     undersized_ws.o_acc_bytes = ws_bytes - 1u;
@@ -4081,7 +4087,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 p16,
                                                 p16,
                                                 p16,
-                                                p0,
                                                 16 * 64,
                                                 64,
                                                 2 * 64,
@@ -4105,7 +4110,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 4,
                                                 64,
                                                 64,
-                                                p16,
                                                 p16,
                                                 p16,
                                                 p16,
@@ -4137,7 +4141,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 p16,
                                                 p16,
                                                 p16,
-                                                p0,
                                                 16 * 64,
                                                 64,
                                                 8 * 64,
@@ -4166,7 +4169,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 p16,
                                                 p16,
                                                 p16,
-                                                p0,
                                                 16 * 64,
                                                 64,
                                                 2 * 64,
@@ -4195,7 +4197,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4223,7 +4224,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4253,7 +4253,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4281,7 +4280,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4309,7 +4307,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4337,7 +4334,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4365,7 +4361,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  12 * 64,
                                                  64,
                                                  4 * 64,
@@ -4393,7 +4388,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  64,
                                                  512 * 64,
                                                  2 * 64,
@@ -4421,7 +4415,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -4449,7 +4442,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  33554432,
@@ -5095,7 +5087,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -5123,7 +5114,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 p16,
                                                 p16,
                                                 p16,
-                                                p0,
                                                 16 * 64,
                                                 64,
                                                 2 * 64,
@@ -5151,7 +5141,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
                                                 p16,
                                                 p16,
                                                 p16,
-                                                p0,
                                                 16 * 64,
                                                 64,
                                                 4 * 64,
@@ -5180,7 +5169,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  8 * 64,
                                                  64,
                                                  8 * 64,
@@ -5208,7 +5196,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
                                                  p16,
                                                  p16,
                                                  p16,
-                                                 p0,
                                                  16 * 64,
                                                  64,
                                                  2 * 64,
@@ -6733,3 +6720,236 @@ TEST(BatchPrefillCodegenApi, D64AsmTwoStageEscalatingRowMaxOverflowStress)
 }
 
 } // namespace
+
+TEST(BatchPrefillCodegenApi, WorkspaceQueryAndLaunchAgreeOnOAccPtrAlignment)
+{
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
+
+    // Exact F1 reproducer shape: unmasked BF16 D64 P64 vLLM, B=1, Q=128, K=32768, Hq=8, Hkv=1.
+    // Query with nullptr and launch with 4- or 8-byte aligned o_acc_ptr must never diverge onto
+    // a different split plan; misaligned o_acc_ptr must be refused (< 0) even with o_acc_bytes==0.
+    const int Q = 128, K = 32768, Hq = 8, Hkv = 1, D = 64, P = 64;
+    const int pages = K / P;
+    std::vector<ck_tile::bf16_t> h_q(static_cast<std::size_t>(Q) * Hq * D,
+                                     ck_tile::type_convert<ck_tile::bf16_t>(0.125f));
+    std::vector<ck_tile::bf16_t> h_k_lin(static_cast<std::size_t>(pages) * P * Hkv * D,
+                                         ck_tile::type_convert<ck_tile::bf16_t>(0.125f));
+    std::vector<ck_tile::bf16_t> h_v_lin(static_cast<std::size_t>(pages) * P * Hkv * D,
+                                         ck_tile::type_convert<ck_tile::bf16_t>(0.25f));
+    const auto h_k_vec = VectorizePool(h_k_lin, pages, P, Hkv, D, true);
+    const auto h_v_vec = VectorizePool(h_v_lin, pages, P, Hkv, D, false);
+    const std::vector<int32_t> h_seqstart_q{0, Q};
+    const std::vector<int32_t> h_seqlen_k{K};
+    std::vector<int32_t> h_block_table(pages);
+    for(int i = 0; i < pages; ++i)
+        h_block_table[i] = i;
+
+    ck_tile::DeviceMem d_q(h_q), d_k(h_k_vec), d_v(h_v_vec);
+    ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
+    ck_tile::DeviceMem d_ssq(h_seqstart_q), d_sk(h_seqlen_k), d_bt(h_block_table);
+
+    fmha_batch_prefill_traits traits{};
+    traits.hdim_q              = D;
+    traits.hdim_v              = D;
+    traits.data_type           = "bf16";
+    traits.is_group_mode       = true;
+    traits.is_v_rowmajor       = true;
+    traits.has_logits_soft_cap = false;
+    traits.mask_type           = mask_enum::no_mask;
+    traits.bias_type           = bias_enum::no_bias;
+    traits.has_lse             = false;
+    traits.has_dropout         = false;
+    traits.qscale_type         = quant_scale_enum::no_scale;
+    traits.has_sink            = false;
+    traits.kv_memory_layout    = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
+    traits.kv_lookup_table     = ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D;
+    traits.page_size           = P;
+
+    fmha_batch_prefill_args args{};
+    args.q_ptr                    = d_q.GetDeviceBuffer();
+    args.k_ptr                    = d_k.GetDeviceBuffer();
+    args.v_ptr                    = d_v.GetDeviceBuffer();
+    args.o_ptr                    = d_o.GetDeviceBuffer();
+    args.seqstart_q_ptr           = d_ssq.GetDeviceBuffer();
+    args.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+    args.block_table_ptr          = d_bt.GetDeviceBuffer();
+    args.batch_stride_block_table = pages;
+    args.num_total_pages          = pages;
+    args.page_block_size          = P;
+    args.seqlen_q                 = Q;
+    args.seqlen_k                 = K;
+    args.batch                    = 1;
+    args.max_seqlen_q             = Q;
+    args.hdim_q                   = D;
+    args.hdim_v                   = D;
+    args.nhead_q                  = Hq;
+    args.nhead_k                  = Hkv;
+    args.scale_s                  = 1.0f / std::sqrt(static_cast<float>(D));
+    args.stride_q                 = Hq * D;
+    args.nhead_stride_q           = D;
+    args.stride_k                 = Hkv * D;
+    args.nhead_stride_k           = P * D;
+    args.batch_stride_k           = P * Hkv * D;
+    args.stride_v                 = Hkv * D;
+    args.nhead_stride_v           = P * D;
+    args.batch_stride_v           = P * Hkv * D;
+    args.stride_o                 = Hq * D;
+    args.nhead_stride_o           = D;
+    args.window_size_left         = -1;
+    args.window_size_right        = -1;
+    args.mask_type                = static_cast<int>(mask_enum::no_mask);
+
+    const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
+    const std::size_t ws_null = fmha_batch_prefill_get_workspace_size(traits, args, sc);
+    ASSERT_GT(ws_null, std::size_t{0});
+
+    ck_tile::DeviceMem d_ws(ws_null + 16u);
+    for(std::size_t off : {std::size_t{0}, std::size_t{4}, std::size_t{8}})
+    {
+        auto q_args      = args;
+        q_args.o_acc_ptr = static_cast<char*>(d_ws.GetDeviceBuffer()) + off;
+        EXPECT_EQ(fmha_batch_prefill_get_workspace_size(traits, q_args, sc), ws_null)
+            << "workspace size must not depend on o_acc_ptr alignment (off=" << off << ")";
+    }
+
+    // Aligned launch succeeds with exact queried size.
+    auto ok_args        = args;
+    ok_args.o_acc_ptr   = d_ws.GetDeviceBuffer();
+    ok_args.o_acc_bytes = ws_null;
+    EXPECT_GE(fmha_batch_prefill(traits, ok_args, sc), 0.0f);
+
+    // 4-byte and 8-byte aligned o_acc_ptr must be refused even when o_acc_bytes == 0.
+    for(std::size_t bad_off : {std::size_t{4}, std::size_t{8}})
+    {
+        auto bad_args        = args;
+        bad_args.o_acc_ptr   = static_cast<char*>(d_ws.GetDeviceBuffer()) + bad_off;
+        bad_args.o_acc_bytes = 0u;
+        EXPECT_LT(fmha_batch_prefill(traits, bad_args, sc), 0.0f) << "bad_off=" << bad_off;
+    }
+}
+
+TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
+{
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
+
+    // Compare unsplit (K=256) and runtime-split (K=32768) launches for both NaN-in-Q (all splits
+    // NaN) and NaN-in-K-page (single split NaN, remaining splits finite). Tested on both ASM (D64
+    // BF16 P64) and C++ (D128 BF16 P64) paths so both SplitMergeNKernel and C++ partial O-write
+    // propagate NaN rather than turning NaN rows into zeros or finite values.
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    for(int D : {64, 128})
+    {
+        for(int K : {256, 32768})
+        {
+            const int Q = 128, Hq = 8, Hkv = 1, P = 64;
+            const int pages = K / P;
+            std::vector<ck_tile::bf16_t> h_q(static_cast<std::size_t>(Q) * Hq * D,
+                                             ck_tile::type_convert<ck_tile::bf16_t>(0.125f));
+            std::vector<ck_tile::bf16_t> h_k_lin(static_cast<std::size_t>(pages) * P * Hkv * D,
+                                                 ck_tile::type_convert<ck_tile::bf16_t>(0.125f));
+            std::vector<ck_tile::bf16_t> h_v_lin(static_cast<std::size_t>(pages) * P * Hkv * D,
+                                                 ck_tile::type_convert<ck_tile::bf16_t>(0.5f));
+            // Row 0 head 0 gets NaN in Q -> every KV split has NaN scores for (q=0, h=0).
+            for(int d = 0; d < D; ++d)
+                h_q[d] = ck_tile::type_convert<ck_tile::bf16_t>(qnan);
+            // Put NaN in a single late K page (page = pages - 1, token 0) -> only the last split
+            // sees NaN for all other rows (e.g., row 1 head 0); unsplit and split must both emit NaN.
+            const std::size_t last_k_off =
+                static_cast<std::size_t>(pages - 1) * P * Hkv * D;
+            for(int d = 0; d < D; ++d)
+                h_k_lin[last_k_off + d] = ck_tile::type_convert<ck_tile::bf16_t>(qnan);
+
+            const auto h_k_vec = VectorizePool(h_k_lin, pages, P, Hkv, D, true);
+            const auto h_v_vec = VectorizePool(h_v_lin, pages, P, Hkv, D, false);
+            const std::vector<int32_t> h_seqstart_q{0, Q};
+            const std::vector<int32_t> h_seqlen_k{K};
+            std::vector<int32_t> h_block_table(pages);
+            for(int i = 0; i < pages; ++i)
+                h_block_table[i] = i;
+
+            ck_tile::DeviceMem d_q(h_q), d_k(h_k_vec), d_v(h_v_vec);
+            ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
+            ck_tile::DeviceMem d_ssq(h_seqstart_q), d_sk(h_seqlen_k), d_bt(h_block_table);
+
+            fmha_batch_prefill_traits traits{};
+            traits.hdim_q              = D;
+            traits.hdim_v              = D;
+            traits.data_type           = "bf16";
+            traits.is_group_mode       = true;
+            traits.is_v_rowmajor       = true;
+            traits.has_logits_soft_cap = false;
+            traits.mask_type           = mask_enum::no_mask;
+            traits.bias_type           = bias_enum::no_bias;
+            traits.has_lse             = false;
+            traits.has_dropout         = false;
+            traits.qscale_type         = quant_scale_enum::no_scale;
+            traits.has_sink            = false;
+            traits.kv_memory_layout =
+                ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
+            traits.kv_lookup_table =
+                ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D;
+            traits.page_size = P;
+
+            fmha_batch_prefill_args args{};
+            args.q_ptr                    = d_q.GetDeviceBuffer();
+            args.k_ptr                    = d_k.GetDeviceBuffer();
+            args.v_ptr                    = d_v.GetDeviceBuffer();
+            args.o_ptr                    = d_o.GetDeviceBuffer();
+            args.seqstart_q_ptr           = d_ssq.GetDeviceBuffer();
+            args.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+            args.block_table_ptr          = d_bt.GetDeviceBuffer();
+            args.batch_stride_block_table = pages;
+            args.num_total_pages          = pages;
+            args.page_block_size          = P;
+            args.seqlen_q                 = Q;
+            args.seqlen_k                 = K;
+            args.batch                    = 1;
+            args.max_seqlen_q             = Q;
+            args.hdim_q                   = D;
+            args.hdim_v                   = D;
+            args.nhead_q                  = Hq;
+            args.nhead_k                  = Hkv;
+            args.scale_s                  = 1.0f / std::sqrt(static_cast<float>(D));
+            args.stride_q                 = Hq * D;
+            args.nhead_stride_q           = D;
+            args.stride_k                 = Hkv * D;
+            args.nhead_stride_k           = P * D;
+            args.batch_stride_k           = P * Hkv * D;
+            args.stride_v                 = Hkv * D;
+            args.nhead_stride_v           = P * D;
+            args.batch_stride_v           = P * Hkv * D;
+            args.stride_o                 = Hq * D;
+            args.nhead_stride_o           = D;
+            args.window_size_left         = -1;
+            args.window_size_right        = -1;
+            args.mask_type                = static_cast<int>(mask_enum::no_mask);
+
+            const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
+            const std::size_t ws = fmha_batch_prefill_get_workspace_size(traits, args, sc);
+            if(K == 32768)
+                ASSERT_GT(ws, std::size_t{0}) << "expected runtime split for D=" << D;
+            else
+                EXPECT_EQ(ws, std::size_t{0}) << "expected unsplit for D=" << D;
+
+            ASSERT_GE(fmha_batch_prefill(traits, args, sc), 0.0f) << "D=" << D << " K=" << K;
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            std::vector<ck_tile::bf16_t> h_o(h_q.size());
+            d_o.FromDevice(h_o.data());
+
+            // Row 0 head 0 (NaN in Q) and Row 1 head 0 (NaN in single K split) must both be NaN.
+            for(int q_row : {0, 1})
+            {
+                const std::size_t base = static_cast<std::size_t>(q_row) * Hq * D;
+                for(int d = 0; d < D; ++d)
+                {
+                    const float val = ck_tile::type_convert<float>(h_o[base + d]);
+                    EXPECT_TRUE(std::isnan(val))
+                        << "D=" << D << " K=" << K << " q_row=" << q_row << " d=" << d
+                        << " got=" << val;
+                }
+            }
+        }
+    }
+}
