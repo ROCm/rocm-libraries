@@ -23,6 +23,14 @@ size-1 s: both are ``(h*d, d, 0, 1)`` on b, h, s, d. Both are ``sbhd``, so
 an expand along s of a bhsd q is ``sbhd`` too. An expand along h,
 ``(s*d, 0, d, 1)``, would be the uncatalogued ``hbsd``, so it is ``bhsd``.
 
+The forward catalog also compares q's strides with the dense strides of its
+order. A larger stride adds ``_padded`` to the name: a packed QKV buffer, a
+batch slice, a padded token stride, a head-dim stride above 1. A smaller one,
+where two indices reach one element, is ``overlapping`` whatever the order. A
+stride-0 dim placed in a gap fills it; one that no gap fits takes no memory.
+The backward catalog lists ``bhsd`` and ``bshd`` only and reads no padding, so
+a padded backward q stays ``bhsd`` or ``bshd``.
+
 Exclusive groups (exactly one feature per graph): ``dtype``, ``head_dim``,
 ``heads``, ``layout``, ``mask``, ``seq``, ``scale``. ``dtype`` is q's. The rest
 are optional inputs and outputs, each present or not, and two precision
@@ -101,12 +109,17 @@ HEAD_DIMS = {
     for v in vs
 }
 # Order of q's dims by decreasing stride -> layout name. Dims are (b, h, s, d).
+# The backward catalog lists the first two.
 LAYOUTS = {
     (0, 1, 2, 3): "bhsd",
     (0, 2, 1, 3): "bshd",
     (0, 2, 3, 1): "bsdh",
     (2, 0, 1, 3): "sbhd",
 }
+# Forward only: a LAYOUTS name -> its name when a stride is larger than the dense
+# product, and the name of a q whose strides overlap.
+PADDED_LAYOUTS = {name: f"{name}_padded" for name in LAYOUTS.values()}
+OVERLAPPING_LAYOUT = "overlapping"
 
 FEATURES = (
     Feature("dtype:bf16", ("q_tensor_uid",)),
@@ -121,6 +134,19 @@ FEATURES = (
     Feature("heads:gqa", QK_FIELDS, "fewer k/v heads than q heads, more than one"),
     Feature("heads:mqa", QK_FIELDS, "one k/v head"),
     *(Feature(f"layout:{name}", ("q_tensor_uid",)) for name in LAYOUTS.values()),
+    *(
+        Feature(
+            f"layout:{name}",
+            ("q_tensor_uid",),
+            f"{plain} order, a stride larger than the dense product",
+        )
+        for plain, name in PADDED_LAYOUTS.items()
+    ),
+    Feature(
+        f"layout:{OVERLAPPING_LAYOUT}",
+        ("q_tensor_uid",),
+        "a stride smaller than the dense product: two indices reach one element",
+    ),
     Feature("layout:ragged", ("q_tensor_uid",), "q packed by per-batch offsets"),
     *(
         Feature(
@@ -242,6 +268,15 @@ def stride_order(
     no gap fits goes outermost if that order is in ``layouts``, else in its
     bhsd place.
     """
+    return _placed_stride_order(dims, strides, layouts)[0]
+
+
+def _placed_stride_order(
+    dims: list[int],
+    strides: list[int],
+    layouts: Container[tuple[int, ...]],
+) -> tuple[tuple[int, ...], frozenset[int]]:
+    """``stride_order``, and the stride-0 dims of extent > 1 no gap fits."""
     known = sorted((dim for dim in range(4) if strides[dim]), key=lambda d: -strides[d])
     # slots[i] holds the stride-0 dims placed just inside known[i - 1].
     slots: list[list[int]] = [[] for _ in range(len(known) + 1)]
@@ -273,10 +308,11 @@ def stride_order(
             order += [dim, *placed[index]]
         return tuple(order)
 
+    unfitted = frozenset(dim for dim, _ in gapless)
     outermost = order_with([0] * len(gapless))
     if outermost in layouts:
-        return outermost
-    return order_with([slot for _, slot in gapless])
+        return outermost, unfitted
+    return order_with([slot for _, slot in gapless]), unfitted
 
 
 def broadcast(tensor: dict) -> bool:
@@ -285,6 +321,35 @@ def broadcast(tensor: dict) -> bool:
         not stride and extent > 1
         for stride, extent in zip(tensor["strides"], tensor["dims"])
     )
+
+
+def q_layout(q: dict, layouts: dict[tuple[int, ...], str], *, padding: bool) -> str:
+    """The ``layout`` value of a q tensor that is not ragged.
+
+    ``layouts`` names q's ``stride_order``. ``padding`` adds the forward check
+    against the dense strides of that order, a dim of extent one ignored: a
+    larger stride gives the ``PADDED_LAYOUTS`` name, a smaller one (two indices
+    reach one element) ``OVERLAPPING_LAYOUT``. A stride-0 dim placed in a gap
+    fills its extent of the gap; one no gap fits takes no memory.
+    """
+    dims, strides = q["dims"], q["strides"]
+    order, unfitted = _placed_stride_order(dims, strides, layouts)
+    if order not in layouts:
+        raise FeatureError(f"q stride order {order} is not a catalogued layout")
+    name = layouts[order]
+    if not padding:
+        return name
+    dense, extent = [0] * 4, 1
+    for dim in reversed(order):
+        dense[dim] = extent
+        if dim not in unfitted:
+            extent *= dims[dim]
+    real = [dim for dim in range(4) if dims[dim] != 1 and strides[dim]]
+    if any(strides[dim] < dense[dim] for dim in real):
+        return OVERLAPPING_LAYOUT
+    if all(strides[dim] == dense[dim] for dim in real):
+        return name
+    return PADDED_LAYOUTS[name]
 
 
 def core_features(
@@ -298,6 +363,7 @@ def core_features(
     decode: bool,
     ragged: bool,
     mixed_input: bool,
+    padding: bool = False,
 ) -> set[str]:
     """The exclusive groups shared by forward and backward.
 
@@ -309,6 +375,8 @@ def core_features(
     ``precision:mixed_input`` or raises. ``dtypes`` maps a data_type as
     serialized to its dtype value; ``head_dims`` and ``layouts`` are the
     catalogued values of their groups, keyed as ``HEAD_DIMS`` and ``LAYOUTS``.
+    ``padding`` says whether ``layout`` also tells padded and overlapping
+    strides from dense ones (``q_layout``), as the forward catalog does.
     """
     inputs = node.get("inputs") or {}
     q, k, v = (tensors_by_uid[inputs[f"{port}_tensor_uid"]] for port in "qkv")
@@ -341,10 +409,7 @@ def core_features(
             raise FeatureError("ragged q is not catalogued")
         layout = "ragged"
     else:
-        order = stride_order(q["dims"], q["strides"], layouts)
-        if order not in layouts:
-            raise FeatureError(f"q stride order {order} is not a catalogued layout")
-        layout = layouts[order]
+        layout = q_layout(q, layouts, padding=padding)
 
     features = {
         f"dtype:{dtypes[dtype]}",
@@ -406,6 +471,7 @@ def extract(node: dict, tensors_by_uid: dict) -> set[str]:
         decode=True,
         ragged=True,
         mixed_input=True,
+        padding=True,
     )
 
     for port in "qkv":

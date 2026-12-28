@@ -7,7 +7,12 @@
 
 #pragma once
 
+// Workgroup / LDS tile size shared between host launchers (GpuFpReferenceSdpa.cpp) and
+// HipRTC row-tiled kernels (GpuRefSdpaFwd.cpp, GpuRefSdpaBwd.cpp). Must be a power of two.
+constexpr int SDPA_REF_TILE_SIZE = 128;
+
 // --- Stride struct for stride-based indexing ---
+
 // Distinct from Strides4 (defined in GpuRefConvArgs.h) to avoid an ODR clash:
 // the SDPA kernel pulls in GpuRefConvArgs.h transitively via GpuRefTypes.h.
 
@@ -75,6 +80,8 @@ struct SdpaFwdArgs
     const int* seqLenQ;
     const int* seqLenKv;
     long long seqLenQStride, seqLenKvStride;
+    int seqLenQIsCumulative;
+    int seqLenKvIsCumulative;
     // Optional paged K / V (cuDNN): the k / v tensors are containers [blocks, H, blockSize, D]
     // and logical key j of batch b is block table[b * tableStrB + (j / blockSize) * tableStrT],
     // slot j % blockSize. nullptr means that side is dense [B, H, seqKv, D].
@@ -205,6 +212,8 @@ struct SdpaRaggedFwdArgs
     const int* seqLenKv;
     long long seqLenQStride;
     long long seqLenKvStride;
+    int seqLenQIsCumulative;
+    int seqLenKvIsCumulative;
     // Sequence extents (S_max) of Q and of K/V.
     long long seqMaxQ;
     long long seqMaxKv;
@@ -253,6 +262,7 @@ struct SdpaDequantArgs
     long long headsPerKv;
     const int* seqLen;
     long long seqLenStride;
+    int seqLenIsCumulative;
     const int* pageTable;
     long long pageTableStrB, pageTableStrT, blockSize;
 };

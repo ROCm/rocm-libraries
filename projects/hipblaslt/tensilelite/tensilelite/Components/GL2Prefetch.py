@@ -166,11 +166,13 @@ class GL2PrefetchLoad(GL2Prefetch):
         byte increment. That keeps the chunk-layout math in one place instead of
         repeating it per tensor and per TLU/MX/metadata layout.
 
+        tmpSgprRes must be an even-aligned pair: a non-power-of-2 DepthU divide
+        shifts it as one 64-bit register.
+
         Clobbers GSUSumIdx+1, which the GSU component also uses as scratch;
         computeLoadSrd and calculateLoopNumIterGsu both recompute it later.
         """
         mod = Module("gl2 prefetch GSU start iteration")
-        depthU: int = kernel["DepthU"]
         gsucLabel = Label(writer.labels.getNameInc("GL2PrefetchGSUC"), "")
         gsucLabelEnd = Label(writer.labels.getNameInc("GL2PrefetchGSUC_End"), "")
 
@@ -182,15 +184,7 @@ class GL2PrefetchLoad(GL2Prefetch):
             comment="interleaved chunks: startIter = GSUSumIdx"))
         mod.add(SBranch(gsucLabelEnd.getLabelName()))
         mod.add(gsucLabel)
-        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
-            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
-            mod.add(SAddU32(dst=sgpr(dstSgprIdx), src0=sgpr("SizesSum"), src1=depthU - 1, \
-                comment="TailFolding: SizesSum + DepthU - 1"))
-            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
-                comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
-        else:
-            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
-                comment="numIter = SizesSum / DepthU(%u)" % depthU))
+        mod.add(writer.calculateGsuNumIter(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
             comment="contiguous chunks: startIter = accumulated iters of lower groups"))
@@ -515,6 +509,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(VCmpGtU32(VCC(), vgpr(kIdx), sgpr(kLimIdx), comment="TailFolding: past K?"))
                     mod.add(VCndMaskB32(vgpr(kIdx), vgpr(kIdx), sgpr(kLimIdx), VCC()))
                 if useSAddr:
+                    if tc == "B" and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and writer.a2aGL2(kernel):
+                        mod.add(VMovB32(vgpr(f"GL2PrefetchRowB_{i}"), vgpr(vgprAddrName), comment="token row"))
                     # the per-lane byte offset must fit in 32 bits
                     mod.add(VMulLOU32(vgpr(vgprAddrName), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
                     mod.add(VAddU32(vgpr(vgprAddrName), vgpr(vgprAddrName), vgpr(tmpVgprCoalIdx), comment="coal + perp"))

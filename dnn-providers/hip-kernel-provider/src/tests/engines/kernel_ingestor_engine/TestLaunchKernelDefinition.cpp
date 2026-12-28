@@ -393,7 +393,8 @@ TEST(TestEntryPointKernelDefinitionDevice, LaunchesTwoEntryPointsOutOfOneProgram
     auto fill = buildIngestorKernelCode(
         compiler, loader, graph.context(), kernel, options, noRecordedSignature);
     const size_t afterFirst = HiprtcKernelCompiler::moduleCache().size();
-    EXPECT_TRUE(HiprtcKernelCompiler::moduleCache().contains(TWO_ENTRY_POINTS_FILE, options));
+    EXPECT_TRUE(
+        HiprtcKernelCompiler::moduleCache().binaryCache().contains(TWO_ENTRY_POINTS_FILE, options));
 
     auto add = buildIngestorKernelCode(compiler,
                                        loader,

@@ -10,7 +10,7 @@ There are two references, checked against each other and against PyTorch:
 |---|---|---|
 | Code | `projects/hipdnn/test_sdk/include/hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp` (dense), `CpuFpReferenceSdpaRagged.hpp` (packed) | `dnn-providers/integration-tests/gpu-ref/include/hipdnn-gpu-ref/GpuFpReferenceSdpa.hpp`, `src/GpuFpReferenceSdpa.cpp`, kernels `gpu-ref/kernels/sdpa/` |
 | Graph plans | `test_sdk/.../cpu_graph_executor/detail/SdpaFwdPlan.hpp`, `SdpaBwdPlan.hpp`, `SdpaRaggedFwdPlan.hpp` | `integration-tests/src/harness/gpu-graph-executor/detail/GpuSdpa*Plan.hpp` |
-| Executes | host C++, one parallel task per query row | hipRTC kernels, one thread per output element |
+| Executes | host C++, one parallel task per query row | hipRTC kernels: dense forward and backward (`dQ`/`dK`/`dV`) use one 128-thread workgroup per output row with LDS-tiled score/probability sharing (native ragged forward and auxiliary kernels remain one thread per element/row) |
 | Speed | small and medium shapes (the golden lane caps it at 4M-element Q/K, quick tier) | every shape the bundles use |
 
 The contract is cuDNN's. Where a use case disagrees with cuDNN, the decision is recorded in
@@ -36,9 +36,12 @@ The forward computes, for each query row `(b, h, sq)`:
 3. **P @ V**: `P_j = exp(s_j - Max) / Sum_exp`, optionally stored as fp8 (cuDNN `sdpa_fp8`, see
    below), then times the dropout mask and scale.
 
-Everything is computed in FP32, directly and without tiling. The softmax runs as three passes over the
-row (max, sum, weighted sum), so no reference ever depends on a tile size or a rescaling trick an
-engine might use.
+Everything is computed in FP32. The softmax runs as three passes over the row (max, sum, weighted sum)
+in exact sequence order without online rescaling, so no reference ever depends on a flash-attention
+rescaling trick an engine might use. The dense GPU forward and backward (`dQ`/`dK`/`dV`) kernels share
+key/query scores across each 128-thread row workgroup in LDS to avoid redundant `Q · K^T` recomputation
+across `D`/`Dv` while preserving the exact three-pass FP32 accumulation order (native ragged forward
+remains one thread per output element).
 
 ### 1.2 Features layered around the core
 
@@ -50,7 +53,7 @@ call:
 | fp8 dequantize | fp8 Q/K/V times their descales (scalar or `[B, H_kv, 1, 1]`) to FP32, then the float core runs | CPU `forward`, GPU `fprop` + `sdpaDequantRef` |
 | fp8 output scaling | core writes FP32 `O_f`; `amax_o = max \|O_f\|`, `O = O_f * scale_o` in O's dtype | CPU `forward`, GPU `sdpaScaleOutRef` |
 | Paged K/V | CPU: gather pages into dense K/V (`gatherPagedKv`). GPU: the kernel reads pages in place through the table | plans / kernel |
-| Ragged (RFC 0014) | native forward for bf16 and fp8 over any layout the container accepts, with the `seq_len_q/kv` pair; other ragged graphs (including `Max` / `Sum_exp`) are rewritten to their dense padded form, run dense, and packed back (`RaggedSdpaDensify.hpp`) when the rewrite accepts them (what it declines: RFC 0014 §4.10) | both executors |
+| Ragged (RFC 0014) | native forward for bf16 and fp8 over any layout the container accepts, with optional `seq_len_q/kv` or `cu_seq_len_q/kv` lengths; other ragged graphs (including `Max` / `Sum_exp`) are rewritten to their dense padded form, run dense, and packed back (`RaggedSdpaDensify.hpp`) when the rewrite accepts them (what it declines: RFC 0014 §4.10) | both executors |
 | Philox dropout | the engine's `rng_dump` keep mask is applied as an explicit dropout mask with scale `1 / (1 - p)` | plans (`RngDumpHandoff.hpp` in the harness) |
 
 ### 1.3 What the references share
@@ -83,9 +86,9 @@ listed as an accepted hint (the last row).
 | Additive bias (`attn_mask`) | FLOAT, HALF, BF16; rank 1-4, broadcast on size-1 dims | SEM-006 |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`; deprecated causal flags) | Yes; bottom-right measured from each batch's live lengths | SEM-001, 003, 004, 005 |
 | Padding (`seq_len_q/kv`, `padding_mask`) | INT32 `[B, 1, 1, 1]`, both; pad rows give `O = 0`, `LSE = -inf` | SEM-008, 010 |
-| Cumulative lengths (`cu_seq_len_q/kv`, forward only) | declined by every reference (CPU dense, GPU dense and ragged); no reference reads them yet | - |
+| Cumulative lengths (`cu_seq_len_q/kv`, forward only) | Yes: INT32 `[B + 1, 1, 1, 1]`, stride 1, requires `padding_mask = true`; mutually exclusive with `seq_len_*` per side; mixed forms supported on CPU and GPU dense and ragged references | SEM-028 |
 | Paged K/V (`page_table_k/v`, `max_seq_len_kv`) | K, V or both paged, each with its own block size; table INT32 `[B, 1, ceil(max/block), 1]`; extent inferred as cuDNN does when unset; needs padding | SEM-009 |
-| Ragged tensors (`ragged_offset` on any primary) | native forward for BF16 and FP8 E4M3, any container-valid layout, `seq_len_q/kv` bound as lengths; everything else (other dtypes, bias, sinks, `Max` / `Sum_exp`, ragged Q over non-ragged paged K/V, backward) through the dense rewrite; the dense rewrite declines what it cannot rewrite (RFC 0014 §4.10) | RFC 0014, SEM-026 |
+| Ragged tensors (`ragged_offset` on any primary) | native forward for BF16 and FP8 E4M3, any container-valid layout, `seq_len_q/kv` or `cu_seq_len_q/kv` bound as lengths; everything else (other dtypes, bias, sinks, `Max` / `Sum_exp`, ragged Q over non-ragged paged K/V, backward) through the dense rewrite; the dense rewrite declines what it cannot rewrite (RFC 0014 §4.10) | RFC 0014, SEM-026 |
 | Attention sink (`sink_token`) | FLOAT, or BFLOAT16 or HALF equal to Q's data type (the graph I/O data type when Q's is unset), `[1, H_q, 1, 1]`; read in either dtype | SEM-022 |
 | ALiBi (`alibi_mask`) | cuDNN slopes, `+ (skv - sq) * slope(h)`; top-left causal only (as cuDNN). The frontend accepts other alignments; the references decline them | SEM-021 |
 | Block-sparse mask (`block_mask`) | UINT8, one bit per 128 x 128 tile | SEM-025 |
@@ -267,9 +270,12 @@ Why it is split this way:
 
 - The CPU reference is `O(B · H · Sq · Skv · D)` per pass, which is minutes for 4K-token GQA shapes.
   The golden lane skips such bundles on the CPU, with a recorded reason, rather than time out.
-- The GPU reference uses one thread per output element and recomputes the score row for every output
-  column. It is correct but slow at very long rows; bundles beyond the full tier would need a faster
-  oracle.
+- The dense GPU forward and backward (`dQ`/`dK`/`dV`) reference kernels use one 128-thread workgroup
+  per output row with LDS-tiled score/probability sharing, keeping three-pass FP32 softmax without
+  online rescaling. This avoids `D`/`Dv`-way score recomputation for dense graphs (native ragged forward
+  still runs one thread per output element), though very long rows (`Sq, Skv >= 4096` with large
+  `B * H`) are still bounded by three full passes over the row.
+
 - Some bundles quantize with cuDNN's fp8 scaling and have more than 128 keys. There they match cuDNN
   up to the tiling artifact described in SEM-024.
 

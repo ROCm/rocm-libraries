@@ -59,9 +59,9 @@ _DEFAULT_SCHED = "max-memory-clause"
 # A per-row timing screen on the real objects replaces these rows.
 POLICY = {
     16: (32, 16, 4),
-    32: (32, 16, 4),
+    32: (16, 16, 8),
     48: (32, 16, 4),
-    64: (32, 16, 4),
+    64: (16, 16, 8),
     80: (32, 16, 4),
     96: (16, 16, 4),
     128: (16, 16, 4),
@@ -70,8 +70,8 @@ POLICY = {
     224: (32, 16, 8),
     256: (32, 16, 8),
 }
-# gfx12-generic: the gfx11 rows plus the 512 rung, a copy of the hd 256 row.
-POLICY_GFX12 = {**POLICY, 512: POLICY[256]}
+# gfx12-generic: keep dkdv D=64 at (32, 16, 4) to avoid bge_m3/memeff regression; D=32 inherits (16, 16, 8).
+POLICY_GFX12 = {**POLICY, 64: (32, 16, 4), 512: POLICY[256]}
 
 
 def chunks(hd):

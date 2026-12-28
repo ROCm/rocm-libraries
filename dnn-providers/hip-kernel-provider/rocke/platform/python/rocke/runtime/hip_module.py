@@ -15,6 +15,8 @@ We expose only what the GEMM kernel needs:
 - `Runtime.load_module(blob)` returns a `Module` with `get_function`.
 - `Module.launch(fn, grid, block, args_bytes)` issues a launch.
 - `Runtime.event()` / `Event.record()` / `Event.elapsed_to(other)` for timing.
+- `Runtime.capture_graph(stream, enqueue)` records a stream's work into a
+  `Graph`, and `Graph.launch(stream)` replays it with one host call.
 """
 
 from __future__ import annotations
@@ -270,6 +272,19 @@ _hipEventElapsedTime = _b(
     _HipEventHandle,
     _HipEventHandle,
 )
+_hipStreamBeginCapture = _b("hipStreamBeginCapture", ctypes.c_void_p, ctypes.c_int)
+_hipStreamEndCapture = _b(
+    "hipStreamEndCapture", ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+)
+_hipGraphInstantiateWithFlags = _b(
+    "hipGraphInstantiateWithFlags",
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_void_p,
+    ctypes.c_ulonglong,
+)
+_hipGraphLaunch = _b("hipGraphLaunch", ctypes.c_void_p, ctypes.c_void_p)
+_hipGraphExecDestroy = _b("hipGraphExecDestroy", ctypes.c_void_p)
+_hipGraphDestroy = _b("hipGraphDestroy", ctypes.c_void_p)
 
 
 # hipError values relevant to event-based launch fencing. Kept here (not
@@ -281,6 +296,9 @@ HIP_ERROR_NOT_READY = 600
 HIP_STREAM_CAPTURE_STATUS_NONE = 0
 # hipStreamCreateWithFlags: no implicit ordering against the null stream.
 HIP_STREAM_NON_BLOCKING = 1
+# hipStreamCaptureMode: while a capture runs, a call that would wait on the
+# device (hipStreamSynchronize, hipMalloc, ...) fails, from any thread.
+HIP_STREAM_CAPTURE_MODE_GLOBAL = 0
 
 
 def _check(s: int, where: str) -> None:
@@ -788,6 +806,56 @@ class Event:
         _check(_hipEventDestroy(self.handle), "hipEventDestroy")
 
 
+class Graph:
+    """A replayable recording of the work queued on one stream: an instantiated
+    HIP graph (``hipGraphExec_t``), made by :meth:`Runtime.capture_graph`.
+
+    :meth:`launch` queues every recorded operation again, in the recorded
+    order, with one host call. A replay reuses the recorded arguments, so it
+    reads and writes the same device addresses as the capture named. The graph
+    holds the ``enqueue`` callable it was captured from, and so whatever that
+    references (the args buffers of :meth:`Runtime.prepare_launch` callables,
+    for example), until :meth:`destroy`.
+    """
+
+    def __init__(self, handle: int, enqueue: Callable[[], None]) -> None:
+        self._handle: int | None = handle
+        self._enqueue: Callable[[], None] | None = enqueue
+
+    @property
+    def destroyed(self) -> bool:
+        """Whether :meth:`destroy` has released the graph."""
+        return self._handle is None
+
+    def launch(self, stream: int) -> None:
+        """Queue one replay on ``stream`` (``hipGraphLaunch``), any stream,
+        the null stream included. The host does not wait.
+
+        Raises ``RuntimeError`` for a destroyed graph and :class:`HipError`
+        when HIP refuses the launch."""
+        if self._handle is None:
+            raise RuntimeError(
+                "Graph.launch failed - graph=destroyed, expected a graph that "
+                "Graph.destroy has not released (capture it again)"
+            )
+        _check(
+            _hipGraphLaunch(
+                ctypes.c_void_p(self._handle), ctypes.c_void_p(int(stream))
+            ),
+            "hipGraphLaunch",
+        )
+
+    def destroy(self) -> None:
+        """Release the graph (``hipGraphExecDestroy``) and the ``enqueue`` it
+        holds. Wait for its queued replays first (:meth:`Runtime.wait_stream`
+        on their streams): what ``enqueue`` kept alive may back them. A second
+        call does nothing."""
+        if self._handle is None:
+            return
+        handle, self._handle, self._enqueue = self._handle, None, None
+        _check(_hipGraphExecDestroy(ctypes.c_void_p(handle)), "hipGraphExecDestroy")
+
+
 class Runtime:
     # Per-stream FIFO of ``(refs_tuple, completion_event_or_None)``
     # entries: a backend-agnostic, stream-scoped **lifetime manager**.
@@ -1170,6 +1238,67 @@ class Runtime:
         h = _HipEventHandle()
         _check(_hipEventCreate(ctypes.byref(h)), "hipEventCreate")
         return Event(h)
+
+    def capture_graph(self, stream: int, enqueue: Callable[[], None]) -> Graph:
+        """Record what ``enqueue()`` queues on ``stream`` into a :class:`Graph`,
+        without running it (``hipStreamBeginCapture`` / ``hipStreamEndCapture`` /
+        ``hipGraphInstantiateWithFlags``).
+
+        ``stream`` is a stream of :meth:`create_stream`; the null stream cannot
+        be captured and is refused with ``ValueError`` before HIP is called.
+        While ``enqueue`` runs, ``stream`` records instead of executing:
+        ``enqueue`` queues its kernel launches there (:meth:`prepare_launch`
+        callables) and must not wait on the device. HIP refuses a wait
+        (``hipStreamSynchronize``, ``hipMalloc``, a blocking ``hipMemcpy``)
+        from any thread during the capture, which then raises
+        :class:`HipError`.
+
+        When ``enqueue`` raises, the capture is ended, what it recorded is
+        discarded, and the exception propagates; ``stream`` executes again,
+        except after a HIP refusal inside the capture (a wait, as above): HIP
+        can then leave ``stream`` in its invalidated capture state, where later
+        work on it fails, so destroy it (:meth:`destroy_stream`) rather than
+        reuse it. Release the returned graph with :meth:`Graph.destroy`."""
+        if int(stream) == 0:
+            raise ValueError(
+                "capture_graph failed - stream=0, expected a stream of "
+                "Runtime.create_stream (the null stream cannot be captured)"
+            )
+        handle = ctypes.c_void_p(int(stream))
+        _check(
+            _hipStreamBeginCapture(handle, HIP_STREAM_CAPTURE_MODE_GLOBAL),
+            "hipStreamBeginCapture",
+        )
+        recorded = ctypes.c_void_p(0)
+        try:
+            enqueue()
+        except BaseException:
+            # End the capture whatever its state; the original exception is the
+            # one worth reporting. An invalidated capture fails to end and leaves
+            # that status for hipGetLastError: clear it, or the next caller that
+            # checks it reports this capture's failure as its own.
+            if _hipStreamEndCapture(handle, ctypes.byref(recorded)) != HIP_SUCCESS:
+                _hipGetLastError()
+            if recorded.value:
+                _hipGraphDestroy(recorded)
+            raise
+        _check(
+            _hipStreamEndCapture(handle, ctypes.byref(recorded)), "hipStreamEndCapture"
+        )
+        executable = ctypes.c_void_p(0)
+        instantiated = _hipGraphInstantiateWithFlags(
+            ctypes.byref(executable), recorded, 0
+        )
+        # The executable graph is independent of the recording it was made from.
+        released = _hipGraphDestroy(recorded)
+        _check(instantiated, "hipGraphInstantiateWithFlags")
+        # Own the executable before the last check, so a failed release of the
+        # recording cannot leak it.
+        graph = Graph(int(executable.value), enqueue)
+        if released != HIP_SUCCESS:
+            graph.destroy()
+            _check(released, "hipGraphDestroy")
+        return graph
 
     @staticmethod
     def _enqueue(

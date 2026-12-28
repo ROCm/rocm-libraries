@@ -121,6 +121,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     static constexpr bool kSequenceFeatures = Problem::kHasSink;
     static constexpr bool kGeneralArguments = kScoreTransform || kSequenceFeatures;
     static constexpr int kHeadDim           = BlockFmhaShape::kQKHeaddim;
+    static constexpr int kQKHeaddim         = kHeadDim;
     static constexpr int kValueDim          = BlockFmhaShape::kN1;
     static constexpr bool kSupportsFlatHeadOrder =
         kCausal && !kIsGroupMode && !kPadHeadDimQ && !kPadHeadDimV && !kGeneralArguments &&

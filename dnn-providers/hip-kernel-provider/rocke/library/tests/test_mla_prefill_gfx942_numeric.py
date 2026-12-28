@@ -207,8 +207,11 @@ def test_packed_absorbed_refusal_is_a_failure_not_a_skip():
     assert result is False
 
 
+# Three verifier runs of a long scenario: rough gfx942 CI seconds, so the CI
+# shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(4)
 def test_negative_control_one_zeroed_page_fails_the_bars():
     """A kernel that loses one 16-key tile must fail the verifier.
 

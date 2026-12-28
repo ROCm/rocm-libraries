@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers, MemTokenData
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
+from rocisa.instruction import SMovMask, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
 from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
     tensorLoadNoopAtomic
@@ -289,6 +289,9 @@ class WorkAssignment(Component):
                 unaligned.append("PersistentTileID")
             if writer.isPrefetchAcrossPersistentEnabled(kernel):
                 unaligned.append("PersistentPrefetchState")
+            from .WorkGroupMappingAlgos import persistentClusterAIDRemap
+            if persistentClusterAIDRemap(kernel):
+                unaligned.append("ClusterAIDStart")
             if kernel["ReuseAcrossPersistent"]:
                 unaligned.append("RAPResidentBatch")
                 unaligned.append(writer.rapResidentTileSgpr(kernel))
@@ -375,7 +378,7 @@ class WorkAssignment(Component):
         sSavedExec  = writer.sgprPool.checkOutAligned(writer.states.laneSGPRCount,
                                                       writer.states.laneSGPRCount,
                                                       "SavedExec")
-        execMovInst = SMovB32 if kernel["WavefrontSize"] == 32 else SMovB64
+        execMovInst = SMovMask
 
         module.add(VMovB32(dst=vgpr(vZeroOffset), src=0,
                            comment="Zero per-lane offset; queue base stays in saddr"))
@@ -842,6 +845,8 @@ class StaticGrid(WorkAssignment):
                                    comment="DP fold: peerX"))
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"),
                                            comment="DP fold: cluster"))
+                from .WorkGroupMappingAlgos import loadClusterAIDStart
+                module.add(loadClusterAIDStart(writer, kernel, "WorkGroup0"))
                 module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs * ck)), src=sgpr("WorkGroup0"),
                                           comment="DP fold: cluster * Cs*Ck"))
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
@@ -1275,7 +1280,8 @@ class Hybrid(WorkAssignment):
 
         # No USO prologue. Bit 30 must still be extracted and cleared above:
         # WorkAssignmentMode's dispatch is a plain SCmpEQU32==0 and the SKTiles
-        # alias needs a clean tile count. Bit 29 needs neither.
+        # alias needs a clean tile count. Bit 29 is not USO here (see
+        # _HYBRID_DYNAMIC_PARALLEL_BIT in StreamK.py).
 
         module.add(processing.initializePartition(writer, kernel))
         return module

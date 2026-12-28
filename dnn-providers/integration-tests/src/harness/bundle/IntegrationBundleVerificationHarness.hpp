@@ -23,6 +23,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "harness/BenchmarkReport.hpp"
@@ -267,6 +268,10 @@ public:
         if(_capture.has_value())
         {
             reportCapture(*_capture);
+        }
+        for(const auto& [mode, result] : _firstExecuteCaptures)
+        {
+            reportCapture(result, firstExecutePropertyKey(mode));
         }
         // An attempt still pending here ended in a throw that skipped the code that
         // settles it, and reporting it as pending would read as "still running".
@@ -566,6 +571,14 @@ private:
     VerificationOutcome runComparison(GraphSession& session);
     VerificationOutcome runGoldenMode(GraphSession& session);
     VerificationOutcome runReferenceMode(GraphSession& session);
+    // Under --graph-capture-first-execute: the engine's own first execute is never
+    // run eagerly. runEngineViaFirstExecuteCapture() supplies engine.outputs instead,
+    // so the rest of each mode's comparison logic is unchanged.
+    VerificationOutcome runGoldenModeViaFirstExecuteCapture(GraphSession& session);
+    VerificationOutcome runReferenceModeViaFirstExecuteCapture(GraphSession& session);
+    // Reference mode's verdict on output the engine already produced: golden data first
+    // under auto mode when the bundle has it, otherwise the reference oracle chain.
+    VerificationOutcome verifyAgainstReferenceOracles(OutputTensors& engineOutputs);
     VerificationOutcome runOracleChain(OutputTensors& engineOutputs, OracleChain& chain);
 
     // The two ways a spent chain ends, both after the engine ran (EXECUTED).
@@ -587,13 +600,16 @@ private:
     std::optional<VerificationOutcome> fillBundleInputs();
     // Fails the test when a ragged tensor has no valid layout or reaches past its
     // filled input buffer. Runs before any engine or reference reads the inputs.
-    std::optional<VerificationOutcome>
-        checkRaggedLayouts(const std::unordered_map<int64_t, int64_t>& lengthUids) const;
+    std::optional<VerificationOutcome> checkRaggedLayouts(
+        const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
+        const;
     // raggedLengthUids(), computed once per bundle and reused by every later call site
     // (the graph does not change once the bundle is set). Propagates the same exception
     // raggedLengthUids() would throw; nothing is cached on a throwing call.
-    const std::unordered_map<int64_t, int64_t>& cachedRaggedLengthUids() const;
-    mutable std::optional<std::unordered_map<int64_t, int64_t>> _raggedLengthUidsCache;
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>&
+        cachedRaggedLengthUids() const;
+    mutable std::optional<std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>>
+        _raggedLengthUidsCache;
 
     OutputTensors allocateSentinelOutputs(bool onDevice) const;
     // The input set that a variant pack reads: the packed set for a device pack of a
@@ -606,6 +622,16 @@ private:
                                                  OutputTensors& outputs,
                                                  bool useDevice);
     EngineRunResult runEngine(GraphSession& session);
+    // Like runEngine(), but the engine's first execution of a plan that was built
+    // and never run before is captured in `mode` instead of run eagerly; `captureResult`
+    // receives the capture's outcome (including its allocation-during-capture check).
+    // A throw propagates, same as runEngine(): this is the test's one required engine
+    // run under --graph-capture-first-execute, not an optional add-on.
+    EngineRunResult runEngineViaFirstExecuteCapture(GraphSession& session,
+                                                    hipStreamCaptureMode mode,
+                                                    CaptureResult& captureResult);
+    // The DECLINED result for a graph openGraph() found no engine to accept.
+    EngineRunResult declinedByApplicability(const GraphSession& session) const;
     VerificationOutcome engineDidNotRun(const EngineRunResult& run) const;
 
     RefRunResult runReferenceCapturingOutputs(const ResolvedReference& ref,
@@ -621,6 +647,15 @@ private:
     void captureIfVerified(GraphSession& session,
                            OutputTensors& engineOutputs,
                            const VerificationOutcome& outcome);
+
+    // Under --graph-capture-first-execute, after the Global-mode capture already
+    // produced the test's verdict: captures a fresh plan's first execute in
+    // ThreadLocal and Relaxed mode too, each on a session of its own, verifying every
+    // replay with _replayVerifier. Best-effort: a throw here is caught and recorded
+    // as a failed capture rather than overturning the already-decided verdict.
+    void captureRemainingFirstExecuteModes();
+    // Labels `result` with `mode` and appends it to _firstExecuteCaptures.
+    void recordFirstExecuteCapture(hipStreamCaptureMode mode, CaptureResult result);
 
     // Under --benchmark, times the engine on the outputs `outcome` just verified and
     // keeps the result for TestBody() to report. Does nothing for any other outcome.
@@ -688,8 +723,13 @@ private:
     std::optional<hipdnn_frontend::AutotuneResult> _benchmark;
     // Set by captureIfVerified(); reported at the end of TestBody().
     std::optional<CaptureResult> _capture;
-    // Re-runs the comparison that verified the eager outputs, on `outputs`. Set with
-    // every verified comparison; _oracleOutputs backs it for a reference oracle.
+    // Set by runGoldenModeViaFirstExecuteCapture() / runReferenceModeViaFirstExecuteCapture()
+    // and captureRemainingFirstExecuteModes(), one per capture mode; reported at the end
+    // of TestBody(), each under the property key of its mode.
+    std::vector<std::pair<hipStreamCaptureMode, CaptureResult>> _firstExecuteCaptures;
+    // Re-runs the comparison that verified the engine's first output (eager, or the
+    // first-execute capture's replay), on `outputs`. Set with every verified
+    // comparison; _oracleOutputs backs it for a reference oracle.
     std::function<VerificationOutcome(OutputTensors&)> _replayVerifier;
     OutputTensors _oracleOutputs;
     std::vector<ReferenceBenchmarkResult> _referenceBenchmarks;

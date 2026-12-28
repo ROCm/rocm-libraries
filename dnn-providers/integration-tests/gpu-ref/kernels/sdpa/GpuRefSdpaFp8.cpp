@@ -38,7 +38,10 @@ extern "C" __global__ void sdpaDequantRef(SdpaDequantArgs args)
     // reads it either.
     if(args.seqLen != nullptr)
     {
-        long long live = static_cast<long long>(args.seqLen[b * args.seqLenStride]);
+        long long live = args.seqLenIsCumulative != 0
+                             ? static_cast<long long>(args.seqLen[(b + 1) * args.seqLenStride])
+                                   - static_cast<long long>(args.seqLen[b * args.seqLenStride])
+                             : static_cast<long long>(args.seqLen[b * args.seqLenStride]);
         live = live < 0 ? 0 : (live > args.dims[2] ? args.dims[2] : live);
         if(s >= live)
         {

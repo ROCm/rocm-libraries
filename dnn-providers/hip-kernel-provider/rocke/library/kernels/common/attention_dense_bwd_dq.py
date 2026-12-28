@@ -84,8 +84,8 @@ from kernels.common.attention_bwd_dq import (
     validate_attn_bwd_dq_spec,
 )
 from kernels.common.attention_dense_bwd_spec import (
-    DENSE_BWD_ARCHS,
     AttentionDenseBwdSpec,
+    check_dense_bwd_arch,
     dense_bwd_band,
     dense_layout_strides,
 )
@@ -261,8 +261,7 @@ def validate_attn_dense_bwd_dq_spec(
     error of the general dQ validator, a head group that does not divide the
     row tile of ``head_loop = "group"``, and a slab past the 32-bit offset.
     """
-    if arch not in DENSE_BWD_ARCHS:
-        raise ValueError(f"arch={arch!r} not in {DENSE_BWD_ARCHS}")
+    check_dense_bwd_arch(arch)
     dq = validate_attn_bwd_dq_spec(spec.dq, arch)
     dq_rows_per_head(dq, spec.group)
     for tensor in ("q", "k"):

@@ -1769,13 +1769,11 @@ TEST(TestSdpaFwdPlanRowStats, ExecuteWritesMaxAndSumExpConsistentWithLse)
     }
 }
 
-TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsCuSeqLen)
+TEST(TestSdpaFwdPlanBuilder, IsApplicableCuSeqLenRules)
 {
-    // The reference does not implement cu_seq_len_*. padding_mask stays false so only the
-    // cu_seq_len reject can decline the graph and keep it from running as full-length attention.
     const SdpaFwdPlanBuilder planBuilder;
 
-    // Control: the same graph without cu_seq_len is accepted, so the reject below declines it.
+    // Control: the same graph without cu_seq_len is accepted.
     {
         const auto baseline = makeRawSdpaFwdGraph(SdpaAttributesT{});
         const GraphWrapper baselineWrapper(baseline.GetBufferPointer(), baseline.GetSize());
@@ -1783,23 +1781,222 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsCuSeqLen)
             planBuilder.isApplicable(baselineWrapper.getNode(0), baselineWrapper.getTensorMap()));
     }
 
-    for(const bool useKv : {false, true})
-    {
+    const auto checkCu = [&](bool paddingMask,
+                             bool useCuQ,
+                             bool useCuKv,
+                             bool useSeqQ,
+                             bool useSeqKv,
+                             const std::vector<int64_t>& cuDims = {2, 1, 1, 1},
+                             const std::vector<int64_t>& cuStrides = {1, 1, 1, 1}) {
         SdpaAttributesT attrs;
-        if(useKv)
+        attrs.padding_mask = paddingMask;
+        std::vector<RawExtraTensor> extras;
+        if(useCuQ)
         {
-            attrs.cu_seq_len_kv_tensor_uid = 52;
+            attrs.cu_seq_len_q_tensor_uid = 52;
+            extras.push_back({52, "CuSeqLenQ", DataType::INT32, cuDims});
+        }
+        if(useCuKv)
+        {
+            attrs.cu_seq_len_kv_tensor_uid = 53;
+            extras.push_back({53, "CuSeqLenKv", DataType::INT32, cuDims});
+        }
+        std::optional<RawSeqLenSpec> seqSpec;
+        if(useSeqQ || useSeqKv)
+        {
+            seqSpec = RawSeqLenSpec{DataType::INT32, {1, 1, 1, 1}, true};
+        }
+        auto graphBuffer
+            = makeRawSdpaFwdGraph(attrs, std::nullopt, seqSpec, std::nullopt, extras).Release();
+        if(!useSeqQ && seqSpec.has_value())
+        {
+            auto graphT = UnPackGraph(graphBuffer.data());
+            graphT->nodes[0]->attributes.AsSdpaAttributes()->seq_len_q_tensor_uid.reset();
+            flatbuffers::FlatBufferBuilder fbb;
+            fbb.Finish(CreateGraph(fbb, graphT.get()));
+            graphBuffer = fbb.Release();
+        }
+        if(!useSeqKv && seqSpec.has_value())
+        {
+            auto graphT = UnPackGraph(graphBuffer.data());
+            graphT->nodes[0]->attributes.AsSdpaAttributes()->seq_len_kv_tensor_uid.reset();
+            flatbuffers::FlatBufferBuilder fbb;
+            fbb.Finish(CreateGraph(fbb, graphT.get()));
+            graphBuffer = fbb.Release();
+        }
+        if(cuStrides != std::vector<int64_t>{1, 1, 1, 1})
+        {
+            auto graphT = UnPackGraph(graphBuffer.data());
+            for(auto& t : graphT->tensors)
+            {
+                if(t->uid == 52 || t->uid == 53)
+                {
+                    t->strides = cuStrides;
+                }
+            }
+            flatbuffers::FlatBufferBuilder fbb;
+            fbb.Finish(CreateGraph(fbb, graphT.get()));
+            graphBuffer = fbb.Release();
+        }
+        const GraphWrapper graphWrapper(graphBuffer.data(), graphBuffer.size());
+        return planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap());
+    };
+
+    // padding_mask == false with cu_seq_len is rejected on each side and both.
+    EXPECT_FALSE(checkCu(false, true, false, false, false));
+    EXPECT_FALSE(checkCu(false, false, true, false, false));
+    EXPECT_FALSE(checkCu(false, true, true, false, false));
+
+    // padding_mask == true with both cu_seq_len and both mixed forms is accepted.
+    EXPECT_TRUE(checkCu(true, true, true, false, false));
+    EXPECT_TRUE(checkCu(true, true, false, false, true));
+    EXPECT_TRUE(checkCu(true, false, true, true, false));
+
+    // Single-side cu_seq_len and same-side seq_len + cu_seq_len are rejected.
+    EXPECT_FALSE(checkCu(true, true, false, false, false));
+    EXPECT_FALSE(checkCu(true, false, true, false, false));
+    EXPECT_FALSE(checkCu(true, true, false, true, true));
+    EXPECT_FALSE(checkCu(true, false, true, true, true));
+
+    // Invalid cu_seq_len shape or non-unit stride is rejected.
+    EXPECT_FALSE(checkCu(true, true, true, false, false, {1, 1, 1, 1}));
+    EXPECT_FALSE(checkCu(true, true, true, false, false, {2, 1, 1, 1}, {2, 1, 1, 1}));
+}
+
+TEST(TestSdpaFwdPlanBuilder, ExecutesWithCuSeqLenAndMixedFormsBitForBitIdenticalToSeqLen)
+{
+    const std::vector<int64_t> qDims = {2, 2, 4, 8};
+    const std::vector<int64_t> kvDims = {2, 2, 5, 8};
+    SdpaFwdTensorBundle<float> refBundle(qDims, kvDims, kvDims, /*seed=*/17);
+
+    Tensor<int32_t> seqLenQ({2, 1, 1, 1});
+    Tensor<int32_t> seqLenKv({2, 1, 1, 1});
+    seqLenQ.setHostValue(3, 0, 0, 0, 0);
+    seqLenQ.setHostValue(1, 1, 0, 0, 0);
+    seqLenKv.setHostValue(4, 0, 0, 0, 0);
+    seqLenKv.setHostValue(2, 1, 0, 0, 0);
+
+    // Prefix sums matching seqLenQ = {3, 1} and seqLenKv = {4, 2}.
+    Tensor<int32_t> cuSeqLenQ({3, 1, 1, 1});
+    Tensor<int32_t> cuSeqLenKv({3, 1, 1, 1});
+    cuSeqLenQ.setHostValue(0, 0, 0, 0, 0);
+    cuSeqLenQ.setHostValue(3, 1, 0, 0, 0);
+    cuSeqLenQ.setHostValue(4, 2, 0, 0, 0);
+    cuSeqLenKv.setHostValue(0, 0, 0, 0, 0);
+    cuSeqLenKv.setHostValue(4, 1, 0, 0, 0);
+    cuSeqLenKv.setHostValue(6, 2, 0, 0, 0);
+
+    Tensor<float> oRef({2, 2, 4, 8});
+    Tensor<float> lseRef({2, 2, 4, 1});
+    CpuFpReferenceSdpa::forward(
+        refBundle.qTensor,
+        refBundle.kTensor,
+        refBundle.vTensor,
+        oRef,
+        SdpaFwdOptions<float>{}.setSeqLens(&seqLenQ, &seqLenKv).setLse(&lseRef));
+
+    const auto runVariant = [&](bool cuQ, bool cuKv) {
+        const auto baseGraph = makeRawSdpaFwdGraph(SdpaAttributesT{});
+        auto graphT = UnPackGraph(baseGraph.GetBufferPointer());
+        const auto qStrides = hipdnn_data_sdk::utilities::generateStrides(qDims);
+        const auto kvStrides = hipdnn_data_sdk::utilities::generateStrides(kvDims);
+        for(auto& t : graphT->tensors)
+        {
+            if(t->uid == 1 || t->uid == 4)
+            {
+                t->dims = qDims;
+                t->strides = qStrides;
+            }
+            else if(t->uid == 2 || t->uid == 3)
+            {
+                t->dims = kvDims;
+                t->strides = kvStrides;
+            }
+        }
+        auto lseTensor = std::make_unique<TensorAttributesT>();
+        lseTensor->uid = 50;
+        lseTensor->name = "Stats";
+        lseTensor->data_type = DataType::FLOAT;
+        lseTensor->dims = {2, 2, 4, 1};
+        lseTensor->strides = hipdnn_data_sdk::utilities::generateStrides(lseTensor->dims);
+        graphT->tensors.push_back(std::move(lseTensor));
+
+        const auto addLenTensor = [&](int64_t uid, const std::vector<int64_t>& dims) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = dims;
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
+        attrs->padding_mask = true;
+        attrs->stats_tensor_uid = 50;
+        if(cuQ)
+        {
+            addLenTensor(60, {3, 1, 1, 1});
+            attrs->cu_seq_len_q_tensor_uid = 60;
         }
         else
         {
-            attrs.cu_seq_len_q_tensor_uid = 52;
+            addLenTensor(60, {2, 1, 1, 1});
+            attrs->seq_len_q_tensor_uid = 60;
         }
-        const auto graphBuilder = makeRawSdpaFwdGraph(attrs);
-        const GraphWrapper graphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        if(cuKv)
+        {
+            addLenTensor(61, {3, 1, 1, 1});
+            attrs->cu_seq_len_kv_tensor_uid = 61;
+        }
+        else
+        {
+            addLenTensor(61, {2, 1, 1, 1});
+            attrs->seq_len_kv_tensor_uid = 61;
+        }
 
-        EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()))
-            << "SdpaFwdPlanBuilder must reject cu_seq_len_" << (useKv ? "kv" : "q");
-    }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+
+        Tensor<float> oOut(qDims);
+        Tensor<float> lseOut({2, 2, 4, 1});
+        oOut.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+        lseOut.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+        const std::unordered_map<int64_t, void*> pack = {
+            {1, refBundle.qTensor.memory().hostData()},
+            {2, refBundle.kTensor.memory().hostData()},
+            {3, refBundle.vTensor.memory().hostData()},
+            {4, oOut.memory().hostData()},
+            {50, lseOut.memory().hostData()},
+            {60, cuQ ? cuSeqLenQ.memory().hostData() : seqLenQ.memory().hostData()},
+            {61, cuKv ? cuSeqLenKv.memory().hostData() : seqLenKv.memory().hostData()},
+        };
+        CpuReferenceGraphExecutor executor;
+        ASSERT_TRUE(executor.isApplicable(const_cast<uint8_t*>(buf.data()), buf.size()));
+        executor.execute(const_cast<uint8_t*>(buf.data()), buf.size(), pack);
+
+        const CpuFpReferenceValidation<float> exact(0.0F, 0.0F);
+        const CpuFpReferenceValidation<float> exactLse(0.0F, 0.0F, MatchingInfinities::ACCEPTED);
+        EXPECT_TRUE(exact.allClose(oOut, oRef)) << "cuQ=" << cuQ << " cuKv=" << cuKv;
+        EXPECT_TRUE(exactLse.allClose(lseOut, lseRef)) << "cuQ=" << cuQ << " cuKv=" << cuKv;
+    };
+
+    runVariant(true, true);
+    runVariant(true, false);
+    runVariant(false, true);
+    // Clamping: cu[b+1] - cu[b] > maxSeq clamps to maxSeq, and cu[b+1] < cu[b] clamps to 0.
+    cuSeqLenQ.setHostValue(10, 1, 0, 0, 0); // batch 0: 10 - 0 -> clamped to 4; batch 1: 4 - 10 -> 0
+    cuSeqLenKv.setHostValue(9, 1, 0, 0, 0); // batch 0: 9 - 0 -> clamped to 5; batch 1: 6 - 9 -> 0
+    seqLenQ.setHostValue(4, 0, 0, 0, 0);
+    seqLenQ.setHostValue(0, 1, 0, 0, 0);
+    seqLenKv.setHostValue(5, 0, 0, 0, 0);
+    seqLenKv.setHostValue(0, 1, 0, 0, 0);
+    CpuFpReferenceSdpa::forward(
+        refBundle.qTensor,
+        refBundle.kTensor,
+        refBundle.vTensor,
+        oRef,
+        SdpaFwdOptions<float>{}.setSeqLens(&seqLenQ, &seqLenKv).setLse(&lseRef));
+    runVariant(true, true);
 }
 
 TEST(TestSdpaFwdPlanBuilder, IsApplicableAndExecutesWithStatsOutput)

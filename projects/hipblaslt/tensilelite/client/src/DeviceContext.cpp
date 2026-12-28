@@ -29,7 +29,7 @@ namespace TensileLite
             //   +256  counter1  W * tokenTiles * u32  counter1[dst_rank*tokenTiles + j]
             //
             // Twinned with FUSED_A2A_CURSOR_BYTES / FUSED_A2A_COUNTER*_OFFSET in
-            // tensilelite/Components/Signature.py.
+            // tensilelite/Components/FusedA2ALayout.py.
             constexpr size_t kCursorsPerQueue = 2;
             constexpr size_t kCursorBytes     = fusedA2AAlignLine(
                 (size_t)FUSED_A2A_MAX_RANKS * kCursorsPerQueue * sizeof(uint64_t));
@@ -46,8 +46,9 @@ namespace TensileLite
             //   ...   tally     (tokenBlocks+1) * u32          block tallies, grid tally
             //   ...   counter   batches * u32                  counter[iB]
             //
-            // Twinned with FUSED_A2A_A2AGEMM_FLAG_OFFSET in tensilelite/Components/Signature.py
-            // and a2aFlagBlockBytes / a2aTallyBytes / a2aBatchSpan in KernelWriterAssembly.py.
+            // Twinned with FUSED_A2A_A2AGEMM_FLAG_OFFSET in
+            // tensilelite/Components/FusedA2ALayout.py and a2aFlagBlockBytes / a2aTallyBytes /
+            // a2aBatchSpan in KernelWriterAssembly.py.
             constexpr size_t kA2AGemmFlagOffset = kCursorBytes;
 
             size_t a2aGemmCounterBytes(ContractionProblemGemm const& gemm,
@@ -259,9 +260,6 @@ namespace TensileLite
                     = mode == FusedA2A::GemmA2A && ((devices[rank]->directMask >> j) & 1u)
                           ? nullptr
                           : devices[rank]->sdmaQueues[j];
-                if(mode == FusedA2A::A2AGemm && j != rank && !queue)
-                    throw std::runtime_error(concatenate(
-                        "[fused-a2a] device ", rank, " has no SDMA queue to rank ", j, "."));
                 const HsaQueueResource* q = queue ? &queue->queueResource() : nullptr;
                 scratch.fusedA2APeers[j]
                     = {(char*)devices[j]->commFlags + channel * FUSED_A2A_FLAG_BLOCK_BYTES,
@@ -271,6 +269,15 @@ namespace TensileLite
                        q ? (void*)q->Queue_read_ptr_aql : nullptr,
                        q ? (void*)q->Queue_write_ptr_aql : nullptr,
                        q ? (void*)q->Queue_DoorBell_aql : nullptr};
+            }
+            if(mode == FusedA2A::A2AGemm && world > 1)
+            {
+                bool remote = false;
+                for(size_t j = 0; j < world; j++)
+                    remote = remote || (j != rank && devices[rank]->sdmaQueues[j]);
+                if(!remote)
+                    throw std::runtime_error(
+                        concatenate("[fused-a2a] device ", rank, " has no SDMA queue to a peer."));
             }
 #endif
             scratch.fusedA2ACounter = scratch.Synchronizer;

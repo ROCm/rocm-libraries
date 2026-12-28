@@ -576,6 +576,19 @@ namespace
                                  &bytes,
                                  nullptr),
                   rocsparse_status_invalid_value);
+        // A compute type other than the data type is not implemented.
+        EXPECT_EQ(rocsparse_spsv(handle,
+                                 op,
+                                 &alpha,
+                                 mat.d,
+                                 vx.d,
+                                 vy.d,
+                                 rocsparse_datatype_f64_r,
+                                 alg,
+                                 sz,
+                                 &bytes,
+                                 nullptr),
+                  rocsparse_status_not_implemented);
         EXPECT_EQ(rocsparse_spsv(handle,
                                  op,
                                  &alpha,

@@ -186,12 +186,12 @@ values = run_values(spec, inp, launcher_for(spec), 8)
 
 ### Performance knobs
 
-Eleven spec fields change how the warp-tiled kernel computes, not what it
+Twelve spec fields change how the warp-tiled kernel computes, not what it
 computes (the two state hints and `waves_per_eu` also apply on the reference
 path): `state_load_hint`, `state_store_hint`, `dpp_reduce`, `xcd_remap`,
 `stream_rows`, `interleave_cols`, `conv_once`, `norm_gate_once`, `out_lds`,
-`waves_per_eu` and `row_loads`. Every one defaults to the code the kernel
-emitted before it existed, so a default spec keeps its name and its IR.
+`state_saddr`, `waves_per_eu` and `row_loads`. Every one defaults to the code
+the kernel emitted before it existed, so a default spec keeps its name and its IR.
 `row_loads` (`"auto"`, `"first"`, `"late"`) forces where a single-wave
 `fuse_conv` kernel loads its rows' late inputs (§4.3, "One exception"); `auto`
 dispatch never sets it. `auto` runs its case's knob stack (§4.6); a bare
@@ -203,8 +203,10 @@ and/or `tuning_id`. On single-wave `fuse_conv` tiles each knob set at each
 `waves_per_eu` value is also listed in the `row_loads` order auto does not
 choose there. Adding `row_loads` changed every `config_key` and every result's
 `spec_hash`, `compile_key` and `selection_key` (`auto`'s included; its kernel
-name and IR are unchanged, so it costs one recompile): re-sweep a
-`tuning_id` recorded before it. A knob that changes no code on another shape
+name and IR are unchanged, so it costs one recompile): re-sweep a `tuning_id`
+recorded before `row_loads`. Default-off `state_saddr` (`False`) is omitted from
+`GdnDecodeSpace.defaults()` and `GdnDecodeTunedSpec.identity()`, so stored pins
+and compile keys stay unchanged (`state_saddr=True` stays distinct). A knob that changes no code on another shape
 (one that shape does not read, or a `row_loads` that restates auto's order
 there) is dropped from `tuning_knobs`; a stored `tuning_id` replays only where
 none of its knobs is dropped. The sweep levels and pin rules are in

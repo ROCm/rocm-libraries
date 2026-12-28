@@ -248,12 +248,7 @@ static void test_refusals(void)
     spec = fast_kv_desc_spec();
     expect_accepted("fast_kv_desc_base", &GFX942_TILED_2D, &spec);
     spec = sliced_k_ring_spec();
-    expect_refused("sliced_k_ring_base",
-                   &GFX942_TILED_2D,
-                   &spec,
-                   ROCKE_ERR_NOTIMPL,
-                   "use_k_sliced_ring: the gfx942 C twin does not emit the sliced-K ring "
-                   "schedule (not yet ported)");
+    expect_accepted("sliced_k_ring_base", &GFX942_TILED_2D, &spec);
 
     spec = transposed_x8_spec();
     spec.use_transposed_qk_32x32 = false;
@@ -292,9 +287,9 @@ static void test_refusals(void)
                    &spec,
                    ROCKE_ERR_VALUE,
                    "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
-                   "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the "
-                   "direct K read is an i32 offset into one K cache buffer "
-                   "resource, which cannot reach pages past 2 GiB");
+                   "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the direct K "
+                   "read is an i32 offset into one K cache buffer resource, which cannot "
+                   "reach pages past 2 GiB");
 
     spec = fast_kv_desc_spec();
     spec.use_k_hbm_direct = true;
@@ -325,12 +320,7 @@ static void test_refusals(void)
 
     spec = transposed_x8_spec();
     spec.use_v_hbm_direct = true;
-    expect_refused("v_not_ported",
-                   &GFX942_TILED_2D,
-                   &spec,
-                   ROCKE_ERR_NOTIMPL,
-                   "use_v_hbm_direct: the gfx942 C twin does not emit the direct "
-                   "V reads (not yet ported)");
+    expect_accepted("v_from_hbm", &GFX942_TILED_2D, &spec);
 }
 
 static void test_k_from_hbm_is_named_in_the_kernel(void)

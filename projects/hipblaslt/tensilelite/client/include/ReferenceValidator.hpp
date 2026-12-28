@@ -95,6 +95,7 @@ namespace TensileLite
                                           TimingEvents const&        startEvents,
                                           TimingEvents const&        stopEvents) override;
 
+            // Returns true when any output tensor mismatches the reference.
             bool validate(ContractionProblemGemm const& problem,
                           ContractionInputs const&      reference,
                           ContractionInputs const&      result);
@@ -206,6 +207,7 @@ namespace TensileLite
             bool   m_executedSolution  = false;
             size_t m_errorsReported    = 0;
 
+            // Returns true when any validated output on this card mismatches the reference.
             bool validateSolution(size_t card, std::shared_ptr<ProblemInputs> inputs);
             void referenceRecvs(ContractionProblemGemm const& problem);
             void interleaveA2AGemmReferences(ContractionProblemGemm const& problem);

@@ -58,6 +58,7 @@
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/dag/HazardRules.hpp"
 
@@ -393,6 +394,9 @@ static std::vector<BarrierTokenGroup> groupBarrierTokens(
 // timeline during which VALU can only execute in specific cycle slots given
 // by HwInstDesc::coIssueWindow.  Memory ops (ds_load, global_read, tensor_load)
 // and SALU use independent pipelines and have no co-issue constraint with WMMA.
+// A tensor op is one node that issues together with its trailing v_nops
+// (trailingVNops): those are VALU, so they take co-issue slots, count as slot
+// fills, and stall when the tensor op leaves them off a slot (trailingValuStall).
 //
 // Scheduling rules (every pick still respects the DAG: in-degree 0 only):
 //
@@ -450,6 +454,8 @@ class CDNA5ReadyQueue : public ReadyQueue {
     int crossBBGlobalReadResidual_ = 0;
 
     InFlightQueue dsReadInflight_;
+    // Lifetime of the credits this region's ds_loads take; 0 = dsReadCreditLifetime().
+    int dsCreditLifetimeThisRegion_ = 0;
     // Each ds_load credit's own remaining drain latency, carried whole from the
     // predecessor BB (see BBScheduleState::dsReadResiduals). Not collapsed to a
     // count/worst-case pair -- see InFlightQueue::seed(vector<int>).
@@ -465,8 +471,13 @@ class CDNA5ReadyQueue : public ReadyQueue {
         return globalReadInflight_.full();
     }
 
+    // DsSpread paces this region's ds_loads, unless every one of them is marked NoDsSpreadData:
+    // in a loop without local-read prefetch (unroll, no-global-load or no-load loop) each ds_load
+    // feeds a WMMA of the same trip, so a held load has no later trip to hide behind. Then the
+    // credit queue alone paces.
+    bool regionNoDsSpread_ = false;
     bool dsSpreadOn() const {
-        return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread;
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread && !regionNoDsSpread_;
     }
     int dsReadQueueDepth() const {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadQueueDepth;
@@ -480,10 +491,24 @@ class CDNA5ReadyQueue : public ReadyQueue {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadDrainLatency;
         return cfg > 0 ? cfg : hw_.lds.readDrainLatency;
     }
-    // Lifetime of one in-flight ds_read credit.
-    int dsReadCreditLifetime() const {
+    // Auto frees a ds_read credit every this many cycles, the rate of a region planned at one
+    // ds_load per this many cycles.
+    static constexpr int kAutoDsReadCyclesPerCredit = 3;
+    bool autoCatchUp() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpMode ==
+               PassFeatureConfig::DsCatchUpMode::Auto;
+    }
+    // Lifetime of one in-flight ds_read credit in the hardware model.
+    int hwDsReadCreditLifetime() const {
         if (hw_.lds.readCreditLifetime > 0) return hw_.lds.readCreditLifetime;
         return 4 * dsReadQueueDepth();
+    }
+    // Lifetime of one in-flight ds_read credit. In Auto, onInitRegion keeps the hardware lifetime
+    // for the credits of every region planned at another rate.
+    int dsReadCreditLifetime() const {
+        if (autoCatchUp() && dsReadQueueDepth() > 0)
+            return kAutoDsReadCyclesPerCredit * dsReadQueueDepth();
+        return hwDsReadCreditLifetime();
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the
     // ds issue pipe is shared, so resident waves round-robin it and one wave's
@@ -893,8 +918,11 @@ class CDNA5ReadyQueue : public ReadyQueue {
     //              span stalls it for one more (queue model only, queued windows are concatenated).
     //  ValuIssue - the same for a VALU, which can only issue in the window's co-issue slots.
     enum class TimeKind { Elapsed, Issue, ValuIssue };
+    WmmaQueueTimeline::AdvanceKind timelineKind(TimeKind kind) const;
     void advanceTime(int cycles, TimeKind kind);
     void modelInstIssue(const StinkyInstruction& inst);
+    int trailingValuStall(const StinkyInstruction& inst, int waitBefore) const;
+    int issueWait(DAGNode* node) const;
     void modelMatrixIssue(const StinkyInstruction& inst);
     void stampDataReady(const StinkyInstruction& inst, int extraDelay = 0);
     void touchOperands(const StinkyInstruction& inst);
@@ -1253,15 +1281,17 @@ int CDNA5ReadyQueue::preFirstWmmaStallShadow() const {
     return std::max(0, findMostReadyWMMA().second);
 }
 
+// The queue timeline's step for a span of \p kind.
+WmmaQueueTimeline::AdvanceKind CDNA5ReadyQueue::timelineKind(TimeKind kind) const {
+    if (kind == TimeKind::ValuIssue) return WmmaQueueTimeline::AdvanceKind::ValuIssue;
+    if (kind == TimeKind::Issue && wmmaQueueOn()) return WmmaQueueTimeline::AdvanceKind::Issue;
+    return WmmaQueueTimeline::AdvanceKind::Elapsed;
+}
+
 // Advance the co-issue timeline and the elapse-time clock, and decay the RAW
 // data-ready counters. \p kind says what \p cycles is (see TimeKind).
 void CDNA5ReadyQueue::advanceTime(int cycles, TimeKind kind) {
-    WmmaQueueTimeline::AdvanceKind timelineKind = WmmaQueueTimeline::AdvanceKind::Elapsed;
-    if (kind == TimeKind::ValuIssue)
-        timelineKind = WmmaQueueTimeline::AdvanceKind::ValuIssue;
-    else if (kind == TimeKind::Issue && wmmaQueueOn())
-        timelineKind = WmmaQueueTimeline::AdvanceKind::Issue;
-    cycles = wmmaQueueTimeline().advance(cycles, timelineKind);
+    cycles = wmmaQueueTimeline().advance(cycles, timelineKind(kind));
     clock_ += cycles;
     globalReadInflight_.advance(cycles);
     dsReadInflight_.advance(cycles);
@@ -1289,6 +1319,32 @@ void CDNA5ReadyQueue::modelInstIssue(const StinkyInstruction& inst) {
         cycles = dsIssueCost(inst);
     }
     advanceTime(cycles, kind);
+    // A tensor op's trailing v_nops issue right after it, one VALU issue cycle each.
+    if (const int vnops = trailingVNops(inst, getPassContext()); vnops > 0)
+        advanceTime(vnops, TimeKind::ValuIssue);
+}
+
+// Cycles the trailing v_nops of \p inst (trailingVNops) would stall for a co-issue slot if
+// \p inst issued after \p waitBefore cycles: a VALU issues only on a slot of the active window.
+// Waiting that long first lands them on the slot instead; the time is the same either way, so
+// it ranks the tensor op like any work that still has to wait. Runs modelInstIssue's steps on
+// a copy of the timeline. 0 for an instruction without trailing v_nops.
+int CDNA5ReadyQueue::trailingValuStall(const StinkyInstruction& inst, int waitBefore) const {
+    const int vnops = trailingVNops(inst, getPassContext());
+    if (vnops == 0 || coIssueCyclePos_ >= activeWmmaLatency_) return 0;
+    WmmaQueueTimeline::State state{coIssueCyclePos_, activeWmmaLatency_, activeWindowSlots_,
+                                   queuedEnds_};
+    WmmaQueueTimeline timeline(state);
+    timeline.advance(waitBefore, WmmaQueueTimeline::AdvanceKind::Elapsed);
+    timeline.advance(inst.issueCycles, timelineKind(TimeKind::Issue));
+    return timeline.valuAdvanceCycles(vnops) - vnops;
+}
+
+// Cycles before \p node issues without a stall: its source data, then the co-issue slot its
+// trailing v_nops need (trailingValuStall).
+int CDNA5ReadyQueue::issueWait(DAGNode* node) const {
+    const int srcWait = getMaxSrcDataWait(node);
+    return srcWait + trailingValuStall(*node->inst, srcWait);
 }
 
 // WMMA window update: wait until the hardware queue has room, append its
@@ -1331,7 +1387,8 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     } else if (pickKind == kLocalRead) {
         localReadQueue.erase(node);
         ++dsIssuedThisRegion_;
-        dsReadInflight_.push(dsReadCreditLifetime());
+        dsReadInflight_.push(dsCreditLifetimeThisRegion_ > 0 ? dsCreditLifetimeThisRegion_
+                                                             : dsReadCreditLifetime());
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
     } else if (pickKind == kOther) {
         otherQueue.erase(node);
@@ -1357,8 +1414,11 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
             }
         }
     }
-    // Only VALU-pipe ops fill a coexec slot.
+    // Only VALU-pipe ops fill a coexec slot: a VALU, or a tensor op's trailing v_nops.
     if (pickKind == kValu) nonWmmaFillsSinceActiveWmma_++;
+    const int vnops = trailingVNops(*node->inst, getPassContext());
+    nonWmmaFillsSinceActiveWmma_ += vnops;
+    fillsThisWindow_ += vnops;  // and take a slot of this window
     if (pickKind == kOther || pickKind == kValu) {
         fillsThisWindow_++;  // a prefetch issued from otherQueue (no lead) still takes a slot
         if (!isGlobalPrefetch(*node->inst)) fillersIssuedThisRegion_++;  // as regionFillerCount
@@ -1580,7 +1640,7 @@ DAGNode* CDNA5ReadyQueue::pickFreeBest(const ReadySetByDAGid& queue, int* outWai
         if (heldBackForLead(n) || needsWaitAlu(n, need) || prefetchHeldForLead(n) ||
             unplacedMemWaitsOut(n))
             continue;
-        const int wait = getMaxSrcDataWait(n);
+        const int wait = issueWait(n);
         // Tolerate a wait only if it fits the WMMA latency shadow and the dest does
         // not clobber a live WMMA src, or if the node finishes issuing before the
         // first WMMA's own source stall ends (then the stall is free).
@@ -1765,8 +1825,10 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
     if (!globalReadQueue.empty() && !globalReadQueueFull() &&
         (globalReadCounter < globalReadPerWMMA || otherQueue.empty() || fillQuotaMet())) {
         // The RANK is the scoreboard's -- `getHazardWait` went with the s_wait_alu filler
-        // placement -- so a load competes at 0 like any other free candidate.
-        consider(globalReadQueue.top(), kGlobalRead, 0);
+        // placement -- so a load competes at 0 like any other free candidate, unless its
+        // trailing v_nops would stall for a co-issue slot.
+        DAGNode* load = globalReadQueue.top();
+        consider(load, kGlobalRead, trailingValuStall(*load->inst, 0));
         memWorkFitsWindow_ = true;
     }
     // SALU/other allows hidden stalls (see pickFreeBest); VALU stays
@@ -1835,7 +1897,7 @@ bool CDNA5ReadyQueue::findOldestFallbackNonWmma(DAGNode* pickedDS, DAGNode** out
 
     auto consider = [&](DAGNode* cand, int candKind) {
         if (cand == nullptr) return;
-        const int wait = getMaxSrcDataWait(cand);
+        const int wait = issueWait(cand);
         if (considerBest(cand, std::make_tuple(wait, (int)cand->id), best, bestKey))
             kind = candKind;
     };
@@ -3196,6 +3258,16 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                    IRList::iterator blockBegin, const RegionDependencies& deps) {
     regionDag_ = &deps.dag;
     carryQueuedWar();
+    {
+        bool anyDs = false;
+        bool allMarked = true;
+        for (const auto& n : deps.dag.nodes) {
+            if (!isDSRead(*n.inst)) continue;
+            anyDs = true;
+            if (n.inst->getModifier<NoDsSpreadData>() == nullptr) allMarked = false;
+        }
+        regionNoDsSpread_ = anyDs && allMarked;
+    }
     hardwareWmmaQueueDepth_ = 1;
     for (const auto& n : deps.dag.nodes) {
         if (!isMatrixInstruction(*n.inst)) continue;
@@ -4246,7 +4318,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     auto planDsSpread = [&]() {
         dsSpread_.reset();
         dsOverflow_ = false;
-        if (!dagFeatures.dsSpread) return;
+        if (!dsSpreadOn()) return;
         const int windowCycles = std::max(1, wmmaIssueConfig.latency);
         // The ds_loads in the order they issue: the scheduler chains them by dsReadPriority (the
         // hard constraints are merged into the DAG only after this runs), not by node id.
@@ -4475,7 +4547,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
              dsReadCreditLifetime() - 1) /
             std::max(1, dsReadCreditLifetime()));
         dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
-                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles);
+                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles,
+                       dagFeatures.dsCatchUpMode);
         dsOverflow_ =
             !loads.empty() && static_cast<long long>(loads.size()) *
                                       dsIssueCost(*deps.dag.nodes[loads.front().nodeId].inst) >
@@ -4490,6 +4563,13 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                              << " wmmas=" << wmmaTotalThisRegion_ << " batch=" << batch
                              << " catchUp=" << dagFeatures.dsCatchUpPace << "\n");
     };
+    // Auto's faster credits only serve a region planned at their rate. A region planned faster is
+    // LDS-bound, and faster credits bunch its loads up in front of its barriers; a region planned
+    // slower has no use for them. Both keep the hardware lifetime.
+    dsCreditLifetimeThisRegion_ =
+        autoCatchUp() && effectiveDsCyclesPerLoad(dsTotalThisRegion_) != kAutoDsReadCyclesPerCredit
+            ? hwDsReadCreditLifetime()
+            : 0;
     planDsSpread();
     // The loop header owns the policy decision. Later barrier resets reuse it rather than
     // switching scheduling policy from one segment to the next.

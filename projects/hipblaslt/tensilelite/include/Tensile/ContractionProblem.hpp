@@ -164,7 +164,9 @@ namespace TensileLite
         //   0 = OFF  (default; SK3 static unless smCountTarget() > 0, then
         //             the origami hybrid heuristic runs like AUTO),
         //   1 = ON   (SK4 dynamic per-XCD work-queue),
-        //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode).
+        //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode;
+        //             with smCountTarget() <= 0 contention is unknown, so the
+        //             heuristic judges all CUs instead of answering static).
         // Ignored when the chosen solution is not a StreamK=5 hybrid kernel.
         void setStreamKTileSchedulingMode(int streamKTileSchedulingMode)
         {
@@ -174,6 +176,13 @@ namespace TensileLite
         int streamKTileSchedulingMode() const
         {
             return m_streamKTileSchedulingMode;
+        }
+
+        // AUTO without a CU hint: other work may share the device
+        // (origami::problem_t::contention_unknown).
+        bool cuContentionUnknown() const
+        {
+            return m_streamKTileSchedulingMode == 2 && m_smCountTarget <= 0;
         }
 
         // HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT.

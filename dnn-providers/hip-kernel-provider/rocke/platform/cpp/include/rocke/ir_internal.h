@@ -45,6 +45,12 @@ void* rocke_i_set_err(rocke_ir_builder_t* b, rocke_status_t st, const char* fmt,
  * (the throw is the authoritative failure). Always returns NULL. */
 void* rocke_i_set_err_msg(rocke_ir_builder_t* b, rocke_status_t code, const char* msg);
 
+/* Python repr of a tuple of ints -- "()", "(2,)", "(2, 4, 8)" -- written to
+ * out (truncated to cap, always terminated when cap > 0), for refusal
+ * messages that list the legal values. Returns the length of the whole repr,
+ * as snprintf does, so a caller may size its buffer with (NULL, 0) first. */
+size_t rocke_i_int_tuple_repr(const int* values, int count, char* out, size_t cap);
+
 /* True if the builder is in the OK state (status == ROCKE_OK). Inline-able fast
  * path that every builder entry point calls first; a failed builder makes all
  * subsequent calls no-ops returning NULL / the zero handle. */

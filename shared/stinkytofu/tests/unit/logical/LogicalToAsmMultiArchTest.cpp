@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -12,10 +13,12 @@
 #include <vector>
 
 #include "TestHelpers.hpp"
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/ir/logical/LogicalOpcode.hpp"
 #include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/SetMatrixReusePass.hpp"
 #include "stinkytofu/transforms/logical/CompositeInstructionLoweringPass.hpp"
 #include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 
@@ -201,6 +204,25 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return VAccvgprWriteB32(vgpr(0), vgpr(1));
         case logical::VReadfirstlaneB32:
             return VReadfirstlaneB32(vgpr(0), vgpr(1));
+        case logical::VReadfirstlaneB32Crosslane:
+            // Composite: CompositeInstructionLoweringPass expands it to a bare
+            // v_readfirstlane_b32 on gfx1250 (the do-nothing CDNA cross-lane-wait seam).
+            return VReadfirstlaneB32Crosslane(sgpr(0), vgpr(1));
+        case logical::SNopCrosslaneWait:
+            // Composite: expands to *nothing* on gfx1250, the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass (defensive seam -- gfx1250 never
+            // builds site 3 in practice).
+            return SNopCrosslaneWait();
+        case logical::SNopTransOpWait:
+            // Composite: expands to *nothing* on gfx1250 (HasSchedMode -> delay-alu
+            // TRANS32_DEP covers the hazard), exercising the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass.
+            return SNopTransOpWait();
+        case logical::SNopSdwaWait:
+            // Composite: expands to *nothing* on gfx1250 (NoSDWA -> no SDWA op, and
+            // HasSchedMode interlocks the VALU->VALU dependency), exercising the
+            // empty-expansion = delete path in CompositeInstructionLoweringPass.
+            return SNopSdwaWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:
@@ -551,6 +573,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return GlobalLoadB32(vgpr(0), vgpr(1), sgpr(0, 2));
         case logical::GlobalLoadB64:
             return GlobalLoadB64(vgpr(0, 2), vgpr(2), sgpr(0, 2));
+        case logical::GlobalLoadB128:
+            return GlobalLoadB128(vgpr(0, 4), vgpr(4), sgpr(0, 2));
         case logical::GlobalStoreB32:
             return GlobalStoreB32(vgpr(0), vgpr(1), sgpr(0, 2));
         case logical::GlobalStoreB64:
@@ -651,6 +675,20 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SGetPCB64(sgpr(0));
         case logical::SSetMask:
             return SSetMask(sgpr(0), sgpr(1));
+        case logical::SMovMask:
+            return SMovMask(sgpr(0), sgpr(1));
+        case logical::SBfmMask:
+            return SBfmMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SAndMask:
+            return SAndMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SOrMask:
+            return SOrMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SCMovMask:
+            return SCMovMask(sgpr(0), sgpr(1));
+        case logical::SAndSaveExecMask:
+            return SAndSaveExecMask(sgpr(0), sgpr(1));
+        case logical::SOrSaveExecMask:
+            return SOrSaveExecMask(sgpr(0), sgpr(1));
         case logical::SFf1B32:
             return SFf1B32(sgpr(0), sgpr(1));
         case logical::SBfmB32:
@@ -826,6 +864,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
     {logical::GlobalLoadB32, "global_load_b32"},
     {logical::GlobalLoadB64, "global_load_b64"},
+    {logical::GlobalLoadB128, "global_load_b128"},
     {logical::GlobalStoreB32, "global_store_b32"},
     {logical::GlobalStoreB64, "global_store_b64"},
     {logical::GlobalStoreB128, "global_store_b128"},
@@ -837,6 +876,10 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::SLoadB256, "s_load_b256"},
     {logical::SLoadB512, "s_load_b512"},
     {logical::SNop, "s_nop"},
+    // Hazard-wait composites whose cap is set on gfx1250: they lower to a single
+    // s_nop here, mirroring the rocisa composite's bare-cap predicate.
+    {logical::SNopTransOpWait, "s_nop"},
+    {logical::SNopSdwaWait, "s_nop"},
     {logical::DSStoreB32, "ds_store_b32"},
     {logical::DSStoreB64, "ds_store_b64"},
     // Scalar Arithmetic
@@ -871,6 +914,14 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::SAndSaveExecB64, "s_and_saveexec_b64"},
     {logical::SOrSaveExecB32, "s_or_saveexec_b32"},
     {logical::SOrSaveExecB64, "s_or_saveexec_b64"},
+    // Width-neutral wave-mask ops: gfx1250 is wave32 so they lower to the b32 form.
+    {logical::SMovMask, "s_mov_b32"},
+    {logical::SBfmMask, "s_bfm_b32"},
+    {logical::SAndMask, "s_and_b32"},
+    {logical::SOrMask, "s_or_b32"},
+    {logical::SCMovMask, "s_cmov_b32"},
+    {logical::SAndSaveExecMask, "s_and_saveexec_b32"},
+    {logical::SOrSaveExecMask, "s_or_saveexec_b32"},
     // Scalar Control
     // gfx1250 has no plain s_barrier; ToStinkyAsmPass legalizes SBarrier into an
     // s_barrier_signal -1 / s_barrier_wait -1 pair (mirrors rocisa's legalizeBarrier),
@@ -1188,6 +1239,17 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
+    // Composites that intentionally lower to zero instructions on the listed
+    // architectures (empty-expansion = delete). For these, 0 StinkyTofu
+    // instructions is the correct, expected result -- not a lowering failure.
+    std::map<logical::Opcode, std::set<ArchTuple>> EXPECTED_EMPTY = {
+        // gfx1250: CrosslaneWait is false, so this hazard s_nop composite collapses
+        // to nothing. SNopTransOpWait / SNopSdwaWait are NOT listed here: their caps
+        // (TransOpWait / SDWAWait) are set on gfx1250, so they lower to a single
+        // s_nop (see EXPECTED_LOWERING_GFX1250), matching the rocisa lazy path.
+        {logical::SNopCrosslaneWait, {{12, 5, 0}}},
+    };
+
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
               << " architectures...\n";
 
@@ -1242,6 +1304,23 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
                 for (IRBase& ir : block) {
                     if (ir.getType() == IRBase::IRType::StinkyTofu) stinkyInsts++;
                 }
+            }
+
+            // Some composites intentionally expand to nothing on certain archs
+            // (empty-expansion = delete); there 0 instructions is expected.
+            bool expectEmpty = false;
+            auto emptyIt = EXPECTED_EMPTY.find(opcode);
+            if (emptyIt != EXPECTED_EMPTY.end()) {
+                ArchTuple current = {arch.major, arch.minor, arch.stepping};
+                expectEmpty = emptyIt->second.find(current) != emptyIt->second.end();
+            }
+
+            if (expectEmpty) {
+                EXPECT_EQ(stinkyInsts, 0u) << arch.name << ": " << opName
+                                           << " is expected to expand to nothing but produced "
+                                           << stinkyInsts << " instructions";
+                passedTests++;
+                continue;
             }
 
             EXPECT_GT(stinkyInsts, 0)
@@ -1700,6 +1779,167 @@ TEST(LogicalToAsmComprehensive, MfmaInstructionLowering) {
                   << " MFMA lowering tests passed\n";
     }
 }
+
+/**
+ * MFMA negate modifiers: MFMAData.neg sets the A/B bits, MFMAData.negAcc sets
+ * only the accumulator bit. The two are exclusive (see MfmaNegAccRejected).
+ */
+TEST(LogicalToAsmComprehensive, MfmaNegateModifierLowering) {
+    struct NegTestCase {
+        bool neg;
+        bool negAcc;
+        std::array<uint8_t, 3> expectedNegLo;
+        uint8_t expectedNumSrcs;
+    };
+
+    std::vector<NegTestCase> testCases = {
+        {false, false, {0, 0, 0}, 0},
+        {true, false, {1, 1, 0}, 2},
+        {false, true, {0, 0, 1}, 3},
+    };
+
+    for (const auto& testCase : testCases) {
+        SCOPED_TRACE("neg=" + std::to_string(testCase.neg) +
+                     " negAcc=" + std::to_string(testCase.negAcc));
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst = MFMA("bf16", "f32", 16, 16, 32, 1, false,
+                                            vgpr(0),   // acc
+                                            vgpr(4),   // a
+                                            vgpr(8));  // b
+        ASSERT_NE(mfmaInst->asMFMA(), nullptr);
+        mfmaInst->asMFMA()->neg = testCase.neg;
+        mfmaInst->asMFMA()->negAcc = testCase.negAcc;
+
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{1});
+        ASSERT_NE(lowered[0]->getHwInstDesc(), nullptr);
+        EXPECT_EQ(std::string(lowered[0]->getHwInstDesc()->mnemonic), "v_wmma_f32_16x16x32_bf16");
+
+        const MFMAModifiers* mod = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(mod, nullptr);
+        EXPECT_EQ(mod->negBits.numSrcs, testCase.expectedNumSrcs);
+        EXPECT_EQ(mod->negBits.negLo, testCase.expectedNegLo);
+        EXPECT_FALSE(mod->negBits.hasNegHi());
+    }
+}
+
+/**
+ * negAcc is refused together with neg and on an accumulator other than f16,
+ * bf16 or f32; the lowering aborts instead of dropping one of the two.
+ */
+TEST(LogicalToAsmComprehensiveDeathTest, MfmaNegAccRejected) {
+    auto lower = [](const std::string& instType, const std::string& accType, int k, bool neg) {
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst =
+            MFMA(instType, accType, 16, 16, k, 1, false, vgpr(0), vgpr(4), vgpr(8));
+        mfmaInst->asMFMA()->neg = neg;
+        mfmaInst->asMFMA()->negAcc = true;
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+    };
+
+    EXPECT_DEATH(lower("bf16", "f32", 32, true), "negAcc cannot be combined with neg");
+    EXPECT_DEATH(lower("iu8", "i32", 64, false),
+                 "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
+}
+
+#ifdef STINKYTOFU_ARCH_GFX1251
+/**
+ * gfx1251 lowers an f64 MFMA to v_wmma_f64_16x16x4_f64, and SetMatrixReusePass
+ * never sets reuse on it. A bf16 pair with the same operands shows the pass
+ * does set reuse on gfx1251 otherwise.
+ */
+TEST(LogicalToAsmComprehensive, Gfx1251F64WmmaLoweringSkipsMatrixReuse) {
+    struct ReuseCase {
+        std::string instType;
+        std::string accType;
+        int k;
+        std::string expectedMnemonic;
+        bool expectReuse;
+    };
+
+    const std::vector<ReuseCase> cases = {
+        {"f64", "f64", 4, "v_wmma_f64_16x16x4_f64", false},
+        {"bf16", "f32", 32, "v_wmma_f32_16x16x32_bf16", true},
+    };
+
+    for (const auto& testCase : cases) {
+        SCOPED_TRACE(testCase.expectedMnemonic);
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 1};
+        pm.setGemmTileConfig(config);
+
+        // Two WMMAs on the same A and B, so reuse would apply to the first.
+        for (int acc : {0, 16}) {
+            LogicalInstruction* mfmaInst =
+                MFMA(testCase.instType, testCase.accType, 16, 16, testCase.k, 1, false,
+                     vgpr(acc, 16), vgpr(32, 8), vgpr(40, 8));
+            mfmaInst->asMFMA()->reuseA = true;
+            mfmaInst->asMFMA()->reuseB = true;
+            bb->appendIR(static_cast<IRBase*>(mfmaInst));
+        }
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.addPass(createSetMatrixReusePass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{2});
+        for (StinkyInstruction* inst : lowered) {
+            ASSERT_NE(inst->getHwInstDesc(), nullptr);
+            EXPECT_EQ(std::string(inst->getHwInstDesc()->mnemonic), testCase.expectedMnemonic);
+        }
+
+        const MFMAModifiers* first = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(first, nullptr);
+        EXPECT_EQ(first->reuseA, testCase.expectReuse);
+        EXPECT_EQ(first->reuseB, testCase.expectReuse);
+
+        const MFMAModifiers* last = lowered[1]->getModifier<MFMAModifiers>();
+        ASSERT_NE(last, nullptr);
+        EXPECT_FALSE(last->reuseA);
+        EXPECT_FALSE(last->reuseB);
+    }
+}
+#endif
 
 // ==============================================================================
 // SMFMA (Sparse MFMA) Instruction Lowering Test

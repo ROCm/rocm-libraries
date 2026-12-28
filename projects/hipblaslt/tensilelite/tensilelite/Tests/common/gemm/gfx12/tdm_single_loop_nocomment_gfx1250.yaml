@@ -86,6 +86,7 @@ BenchmarkProblems:
         - WorkGroupMapping: [1]
         - ActivationFuncCall: [True]
         - NonTemporalD: [3]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

@@ -598,3 +598,66 @@ TEST(DsSpreadPacer, AnUnplannedPacerSummarisesNothing) {
     DsSpreadPacer p;
     EXPECT_EQ(p.planSummary(), "");
 }
+
+// ---- Auto: back on the even line in the batch that is behind ---------------------------------
+
+namespace {
+using Mode = PassFeatureConfig::DsCatchUpMode;
+
+// Issues the pending loads in the batches at WMMA from, from + step, ... < to; the loads per batch.
+std::vector<int> runBatches(DsSpreadPacer& p, const Loads& v, int from, int to, int step = 4) {
+    auto pending = ids(v);
+    std::vector<int> per;
+    for (int w = from; w < to; w += step) per.push_back(issueBatch(p, w, pending));
+    return per;
+}
+
+// 20 loads to the region end over 20 WMMAs: 5 batches of 4 WMMAs, an even line of 4 per batch.
+// Nothing issues before WMMA 8 (a dependency), so the batch at 8 begins two batches behind.
+Loads behindStage() {
+    Loads v;
+    add(v, 20, 0);
+    return v;
+}
+}  // namespace
+
+TEST(DsSpreadPacerAuto, ABehindBatchTakesAllTheStageIsBehindAndEndsOnItsLine) {
+    // At WMMA 8 the stage is 8 behind: the batch takes its quota (4) and those 8, so it ends on
+    // the line (12), and the batches after it take the plain share. No pace: catchUp=2 is unused.
+    const Loads v = behindStage();
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/20, /*batch=*/4, /*catchUp=*/2, /*maxPerBatch=*/0,
+           /*cyclesPerLoad=*/0, /*windowCycles=*/0, Mode::Auto);
+    EXPECT_EQ(runBatches(p, v, 8, 20), (std::vector<int>{12, 4, 4}));
+}
+
+TEST(DsSpreadPacerAuto, IgnoresTheLdsBatchCap) {
+    // 24 loads over 16 WMMAs, an even line of 6 per batch; nothing issues in the first two
+    // batches. At WMMA 8 the batch takes the line's 18 even though the LDS cap is 4.
+    Loads v;
+    add(v, 24, 0, 0, INT_MAX);
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/16, /*batch=*/4, /*catchUp=*/0, /*maxPerBatch=*/4,
+           /*cyclesPerLoad=*/0, /*windowCycles=*/0, Mode::Auto);
+    EXPECT_EQ(runBatches(p, v, 8, 16), (std::vector<int>{18, 6}));
+}
+
+TEST(DsSpreadPacerAuto, WhatABatchCouldNotIssueIsOwedByTheNext) {
+    // The batch at WMMA 8 may take 12 but issues only 5 (the credits or the dependencies held
+    // the rest). The batch at 12 begins 7 behind its line, so it takes its quota and those 7.
+    const Loads v = behindStage();
+    DsSpreadPacer p;
+    p.plan(v, /*wmmaTotal=*/20, /*batch=*/4, /*catchUp=*/2, /*maxPerBatch=*/0,
+           /*cyclesPerLoad=*/0, /*windowCycles=*/0, Mode::Auto);
+    auto pending = ids(v);
+    EXPECT_EQ(issueBatch(p, 8, pending, /*cap=*/5), 5);
+    EXPECT_EQ(issueBatch(p, 12, pending), 11);
+    EXPECT_EQ(issueBatch(p, 16, pending), 4);
+}
+
+TEST(DsSpreadPacerAuto, OnItsLineItTakesThePlainShare) {
+    const Loads v = behindStage();
+    DsSpreadPacer p;
+    p.plan(v, 20, 4, 2, /*maxPerBatch=*/0, /*cyclesPerLoad=*/0, /*windowCycles=*/0, Mode::Auto);
+    EXPECT_EQ(runBatches(p, v, 0, 20), (std::vector<int>{4, 4, 4, 4, 4}));
+}

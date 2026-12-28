@@ -56,8 +56,8 @@ The following table lists the operations currently executable through the GPU gr
 | Convolution Backward Data | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
 | Convolution Backward Weights | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
 | Matmul | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; rank 2 to 5 |
-| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs |
-| BatchNorm Forward Inference with Variance | Same as inference | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp` |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs |
+| BatchNorm Forward Inference with Variance | Same as inference | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp` |
 | BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean/variance outputs optional; see [BatchNormalization Operations](#batchnormalization-operations) for the node shapes the plan declines |
 | BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last | GPU Reference | Rule: `BatchnormRules.hpp`; saved mean/inv-variance optional, as a pair |
 | BlockScale Quantize / Dequantize | FP32, FP16, BFP16, FP8, FP6 E2M3/E3M2, FP4 E2M1; FP8 E8M0 scales | Stride-based | GPU Reference | Rule: `BlockScaleRules.hpp`; compact MX formats use FP8 E8M0 scales; FP32 compute |
@@ -204,8 +204,11 @@ Builder-level limits, which are not data-type questions: the training and backwa
 peer statistics tensors; the training plan requires `momentum`, takes `mean` and `inv_variance` together or not
 at all, and takes the four running-statistics tensors together or not at all; the backward plan takes the saved
 `mean` and `inv_variance` together or not at all. Without saved statistics the backward operation computes mean
-and variance internally. Tensor dimensions and layouts are validated by the operation at execution time, not by
-the graph plan's applicability check.
+and variance internally. The two forward inference plans decline in their applicability check any shape the
+operation would reject: a rank other than 3 to 5, a zero dimension, strides that are not packed channel-first or
+channel-last, a y whose stride order differs from x's (unless at most one of y's dimensions is above 1), or
+statistics that are not channel-only. The training and backward plans validate tensor dimensions
+and layouts at execution time, not in the graph plan's applicability check.
 
 The direct `GpuFpReferenceBatchnorm` API has run-time typed entry points that take the same data types as the
 rule and compile the kernel for the combination on first use. Its static type checks accept `double`, `float`,
@@ -293,7 +296,7 @@ Notes:
 
 **Where the references differ.** Data types are not a difference: both executors call the same rule. The
 differences are builder-level mode and feature limits. The GPU lacks the sixteen modes in the table above, addresses
-at most 5 dimensions, and declines ragged tensors and runtime pass-by-value operands. The CPU reference
+at most 5 dimensions, and declines ragged tensors and all pass-by-value operands (both compile-time baked constant scalars and runtime pass-by-value scalars). The CPU reference
 implements every mode and has no rank limit. See the
 [CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions).
 
@@ -307,8 +310,7 @@ deeper is declined in `isApplicable`, which is a capability miss: the default `a
 on to the CPU reference, and `--verification-mode gpu` fails the bundle, as it does for any op the GPU cannot
 run. The node never reaches the kernel launch, which would throw.
 
-A pointwise node with a runtime pass-by-value operand is rejected, as are Convolution Forward, Backward Data and
-Backward Weights nodes with such an operand.
+A pointwise node with any pass-by-value operand (compile-time baked constant scalar or runtime pass-by-value scalar) is declined in `GpuPointwisePlanBuilder`, falling back to the CPU reference executor; Convolution Forward, Backward Data and Backward Weights nodes decline runtime pass-by-value operands.
 
 `TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
 check that both executors accept a pointwise graph exactly when the rule accepts its data types, with the GPU
@@ -331,11 +333,11 @@ Design, the full feature table for both references, and how they are tested:
 |---------|--------------------|---------------------|
 | Log-sum-exp `stats` output | Supported | Supported (`FP32`): dense `[B, H, Sq, 1]`, or ragged with its own `INT32` `ragged_offset` in any layout the ragged container accepts (`[H, T]` or `[T, H]`), with Q's per-batch lengths |
 | Variable sequence lengths (`seq_len_q` / `seq_len_kv`, padding) | Supported: both INT32 tensors, one value per batch; matches the CPU reference | Supported, both or neither: they bound the per-batch lengths. Without them each `ragged_offset` block, clamped to `S_max`, is the length |
-| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Not supported | Not supported |
+| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Supported: INT32 `[B + 1, 1, 1, 1]` with stride 1; requires `padding_mask = true` and a length tensor on both sides (`cu_seq_len_*` or `seq_len_*`); effective length `clamp(cu[b + 1] - cu[b], 0, S_max)` | Supported under the same validation rules (native and through the dense rewrite) |
 | FP8 (descale) inputs | `FP8_E4M3`, `FP8_E5M2` and their FNUZ forms (Q = K = V one type; `O` any float storage type, per the rule); requires all three `FLOAT` Q/K/V descales (scalar or `[B, H_kv, 1, 1]`; a paged K or V needs a scalar), rejected for other inputs. Q/K/V are dequantized on the device first, as in the CPU reference. cuDNN `sdpa_fp8` softmax and output scaling (`scale_s` with `descale_s`, `scale_o`, `amax_s`, `amax_o`; one-element `FLOAT`; not with dropout) as in the CPU reference (SEM-024) | `FP8_E4M3` Q/K/V with `BFP16` output natively. Optional `FLOAT` Q/K/V descales (scalar `[1]` or per KV head `[B, H_kv, 1, 1]`) for any Q/K/V type; softmax descale, softmax/output scales and amax go through the dense rewrite |
 | Paged KV cache (cuDNN layout; requires both seq_len tensors) | Supported: K/V read in place through INT32 page tables, as the CPU reference (SEM-009) | Through the dense rewrite (ragged Q over paged K/V) |
 | ALiBi (`alibi_mask`) | Supported: cuDNN slopes, `(skv - sq) * slope(h)` added after the bias; needs top-left causal (`right_bound = 0`) (SEM-021) | Through the dense rewrite |
-| `padding_mask` without both seq_len tensors | Not supported | Not supported |
+| `padding_mask` without both length tensors (`seq_len_q/kv` or `cu_seq_len_q/kv`) | Not supported | Not supported |
 | Attention sink (`sink_token`: absent, FLOAT, or Q's data type; `[1, H, 1, 1]`; backward `dsink_token`: absent, FLOAT, or Q's data type) | Supported | Through the dense rewrite |
 | Dropout with an explicit mask (`dropout_mask` + `dropout_scale`; backward `dropout_scale_inv`) | Supported (forward and backward) | Through the dense rewrite |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`) | cuDNN semantics: `left_bound = L` keeps L keys up to and including the diagonal, `right_bound = R` keeps R keys past it; `left_bound = 0` is rejected | Same (band anchored per the ragged batch's lengths) |
@@ -347,8 +349,9 @@ Design, the full feature table for both references, and how they are tested:
 The ragged plan requires RFC-0014 tensors with logical `[B, H, S, D]` dims, an `INT32` `ragged_offset`
 aux on every primary, and strides the ragged container accepts: token-major, head-major, a padded token
 stride, and shifted or non-monotonic origins with `seq_len`. The container rejects layouts that alias. Applicability sees only graph attributes, not offset values: layouts that depend on the values are rejected when the tensor is built (bundle load), or with `std::invalid_argument` at execute for callers passing raw pointers.
-Per-batch lengths come from `seq_len_q/kv` when bound (both or neither; a `padding_mask` only with
-both), else from the `ragged_offset` blocks clamped to `S_max`. A node is keyed as ragged when any of
+Per-batch lengths come from `seq_len_q/kv` or `cu_seq_len_q/kv` when bound (both sides when
+cumulative or with `padding_mask`, else both or neither for `seq_len_*`), else from the
+`ragged_offset` blocks clamped to `S_max`. A node is keyed as ragged when any of
 its Q/K/V/O tensors has a `ragged_offset`. The ragged plan needs all four to be ragged, and the dense
 plan rejects any ragged tensor. So a partly ragged node is declined by both plans and goes to the dense
 rewrite. The CPU reference keys and gates ragged nodes the same way. "Through the dense rewrite" in the

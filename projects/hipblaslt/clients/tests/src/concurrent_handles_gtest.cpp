@@ -602,7 +602,7 @@ namespace
             GTEST_SKIP() << "No solution for one of the test shapes on this device";
     }
 
-    TEST(ConcurrentHandles, smoke_MixedGemmAndGroupedGemm)
+    TEST(ConcurrentHandles, pre_checkin_MixedGemmAndGroupedGemm)
     {
         if(!gpuAvailable())
             GTEST_SKIP() << "No GPU available";
@@ -613,7 +613,7 @@ namespace
     // The same mixed workload in a fresh process, where no library shard has
     // been loaded yet. The child counts the lazy shard loads it saw, so a run
     // that was not cold fails instead of passing on warm libraries.
-    TEST(ConcurrentHandles, smoke_ColdLibrariesMixedGemmAndGroupedGemm)
+    TEST(ConcurrentHandles, pre_checkin_ColdLibrariesMixedGemmAndGroupedGemm)
     {
         if(!gpuAvailable())
             GTEST_SKIP() << "No GPU available";

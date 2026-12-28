@@ -16,7 +16,7 @@ which only applies to single-wave ``fuse_conv`` tiles, has its own tests: each
 forced order on every such BPV=1 tile at DK = DV = 128, and on a set of them at
 DK = DV = 64 and with an f16 state; at DK = DV = 256, where dispatch
 declines every forced order (the state does not fit one wave's registers), the
-single-wave kernels it admits run against the reference. All eleven knobs also
+single-wave kernels it admits run against the reference. All twelve knobs also
 run at once.
 
 The sweeps above use bf16 I/O. f16 I/O runs every knob with a bf16 and an
@@ -73,6 +73,7 @@ KNOBS = {
     "conv_once": dict(conv_once=True),
     "norm_gate_once": dict(conv_once=True, norm_gate_once=True),
     "out_lds": dict(out_lds=True),
+    "state_saddr": dict(state_saddr=True),
     "waves_per_eu": dict(waves_per_eu=4),
 }
 
@@ -106,6 +107,7 @@ def _applies(spec, knob) -> bool:
         "xcd_remap": g.xcd_remap_applies,
         "stream_rows": g.stream_rows_applies,
         "interleave_cols": g.interleave_cols_applies,
+        "state_saddr": g.state_saddr_applies,
     }.get(knob)
     return pred is None or pred(spec)
 
@@ -199,7 +201,7 @@ def test_xcd_remap_on_a_grid_that_is_not_a_multiple_of_8(fused, batch):
 @pytest.mark.parametrize("gate", ["gdn", "kda"])
 @pytest.mark.parametrize("state_dtype", ["bf16", "f32"])
 def test_every_knob_together(gate, state_dtype):
-    """All eleven knobs on at once, at the fused (4,16,1) and (1,16,1) tiles
+    """All twelve knobs on at once, at the fused (4,16,1) and (1,16,1) tiles
     (``row_loads`` forces ``"first"``, the order auto does not choose there;
     it changes code only on the one-wave tile). The one wave's state, loaded
     first, does not fit the registers of a waves_per_eu=4 wave
@@ -240,6 +242,7 @@ _BITWISE_KNOBS = [
     "stream_rows",
     "conv_once",
     "out_lds",
+    "state_saddr",
     "waves_per_eu",
 ]
 

@@ -35,7 +35,7 @@ def _gp_gfx1250(gfx1250_iim):
         target.update(state)
 
 
-def _params(iim, vwb, rotate, tilespan=False, miwt1=4):
+def _params(iim, vwb, rotate, tilespan=False, miwt1=4, interleave=1):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
@@ -60,7 +60,7 @@ def _params(iim, vwb, rotate, tilespan=False, miwt1=4):
         "GlobalReadVectorWidthA": -1, "GlobalReadVectorWidthB": -1, "LocalReadVectorWidth": -1,
         "SourceSwap": not tilespan, "ExpandPointerSwap": False,
         "GlobalSplitUAlgorithm": "MultipleBuffer", "TDMInst": 3, "TDMIterateMode": -1,
-        "HalfPLR": 1, "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": 1,
+        "HalfPLR": 1, "_HalfPLR": 1, "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": interleave,
         "LDSSegmentBRotate": rotate, "StreamK": 0, "PrefetchAcrossPersistent": 0,
         "UseSubtileImpl": False, "StoreRemapVectorWidth": 0, "DirectToVgprA": False,
         "DirectToVgprB": False, "DirectToVgprSparseMetadata": False, "WorkGroupMapping": 1,
@@ -71,7 +71,7 @@ def _params(iim, vwb, rotate, tilespan=False, miwt1=4):
     return params
 
 
-def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False, miwt1=4):
+def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False, miwt1=4, interleave=1):
     import contextlib
     import sys
     import unittest.mock
@@ -87,7 +87,8 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False, miwt1=4):
     solutionModule = sys.modules[Solution.__module__]
     with unittest.mock.patch.object(solutionModule, "tailFoldable", lambda state: False) if tail \
             else contextlib.nullcontext():
-        sol = Solution(_params(iim, vwb, rotate, tilespan, miwt1), False, True, False, assembler, iim)
+        sol = Solution(_params(iim, vwb, rotate, tilespan, miwt1, interleave),
+                       False, True, False, assembler, iim)
     assert sol.get("Valid"), "solution did not validate"
     pieces = []
     with preserve_rocisa_kernel_state():
@@ -105,18 +106,19 @@ def _emit_asm(iim, assembler, vwb, rotate, tail=False, tilespan=False, miwt1=4):
             if isinstance(src, (bytes, bytearray)):
                 src = src.decode(errors="replace")
             pieces.append(src or "")
-    return "\n".join(pieces)
+    return "\n".join(pieces), sol
 
 
 @pytest.fixture(scope="module")
 def asm_cache(_gp_gfx1250, gfx1250_iim, assembler):
     cache = {}
 
-    def get(vwb, rotate, tail=False, tilespan=False, miwt1=4):
-        key = (vwb, rotate, tail, tilespan, miwt1)
+    def get(vwb, rotate, tail=False, tilespan=False, miwt1=4, interleave=1, with_solution=False):
+        key = (vwb, rotate, tail, tilespan, miwt1, interleave)
         if key not in cache:
-            cache[key] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail, tilespan, miwt1)
-        return cache[key]
+            cache[key] = _emit_asm(gfx1250_iim, assembler, vwb, rotate, tail, tilespan, miwt1,
+                                   interleave)
+        return cache[key] if with_solution else cache[key][0]
 
     return get
 
@@ -180,10 +182,18 @@ def test_tilespan_mxsb_rotate_flips_half_wave_for_any_group_count(asm_cache, miw
     assert imms == [g * unit for g in range(groups)]
 
 
-def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache):
-    asm = asm_cache(2, 0, tilespan=8)
+@pytest.mark.parametrize("interleave,contiguous_b,hi_offset", [(0, False, 256), (1, False, 256), (2, True, 128)])
+def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache, interleave, contiguous_b, hi_offset):
+    asm, sol = asm_cache(2, 0, tilespan=8, interleave=interleave, with_solution=True)
+    assert sol["LDSSegmentInterleave"] == interleave
+    assert sol["_WaveTileContiguousB"] is contiguous_b
+    assert sol["LDSSegmentBRotate"] == 0
     assert "(B-rotate) hiSel ^= wave id" not in asm
-    assert set(_hi_offset(asm)) == {16 * 2 * 2 * (128 // 32)}
+    assert "MXSBRotateLRDelta" not in asm
+    # The two halves still load adjacent vectors. Contiguous B removes the
+    # wave-group factor from their separation and from successive group offsets.
+    assert set(_hi_offset(asm)) == {hi_offset}
+    assert sorted({int(x) for x in _mxsb_imms(asm)}) == [0, 2 * hi_offset]
 
 
 def _mxsb_first_loads(asm, nV):

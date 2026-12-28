@@ -5,24 +5,13 @@
  * task-named symbols from rocke/instances/gfx942/attention_tiled_2d.py.
  *
  * Ported: UnifiedAttention2DTiledSpec (-> rocke_attention_tiled_2d_spec_t +
- * default/validate/derived-property helpers), the build-head config derivation
- * (-> rocke_unified_attention_2d_tiled_config_from_spec), _mfma_32x32_c_row /
- * _mfma_32x32_c_col, and the kernel build entry (stub-to-link).
- *
- * The two 32x32 C helpers reproduce the Python builder-call sequence
- * byte-faithfully: same div/mod constants, same calculate_x ys/ps wiring, same
- * trailing add for the N-tile base. _C32_DIST (built once at Python module
- * import from make_static_tile_distribution(make_c_warp_dstr_encoding(
- * MfmaAtom.f16_32x32x16()))) is reproduced as a lazily-built, process-lifetime
- * cached distribution off rocke_mfma_atom("f16", 32, 32, 16).
+ * default/validate/derived-property helpers) and the build-head config
+ * derivation (-> rocke_unified_attention_2d_tiled_config_from_spec). The kernel
+ * build entry lives in the attention_tiled_2d_* part-files; the arch-neutral
+ * 32x32 MFMA C-warp mapping helpers live in helpers/attention_ext.cpp.
  *
  * Lifetime: every IR node is arena-owned (rocke_ir_builder_t.arena). Nothing is
- * freed individually. The cached _C32_DIST is built on the first call's builder
- * arena and is dtype-independent host-side analysis state (the Python caches it
- * at module scope). Because the C builder/arena is freed at the end of each
- * build, the cache is per-build (not process-lifetime): rocke_attn2d_c32_dist_reset()
- * clears it at every build entry so build N+1 never reads build N's freed arena.
- *
+ * freed individually.
  * Error model: pure helpers return a sentinel (NULL/false); builder variants
  * latch the first Python ValueError/NotImplementedError onto the sticky-error
  * IRBuilder and return the sentinel. A dead/NULL builder is a no-op.
@@ -34,7 +23,9 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
+#include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
 #include "rocke/ir.h"
 
 /* ------------------------------------------------------------- error latch */
@@ -117,20 +108,83 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* gfx950-only experimental knobs rejected up front on gfx942.
+    if(s->block_size <= 0)
+    {
+        rocke_attn2d_set_err(
+            b, ROCKE_ERR_VALUE, "block_size must be positive, got %d", s->block_size);
+        return false;
+    }
+
+    /* The window literal and context_len + qb_start_pos - sliding_window are i32. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
+    }
+
+    /* The Python gfx942 spec has no band fields; only a hand-built C spec can
+     * carry one, so this message has no Python counterpart. */
+    if(s->causal_top_left || s->right_bound != 0)
+    {
+        char label[64];
+        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
+        rocke_attn2d_set_err(
+            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
+        return false;
+    }
+
+    /* gfx950-only experimental knobs rejected up front on gfx942, named in
+     * Python's order.
      * NOTE: use_agpr_alloc_zero is NOT an ISA feature -- it is a backend codegen
      * hint ("amdgpu-agpr-alloc"="0,0" + -amdgpu-mfma-vgpr-form) that keeps MFMA
      * accumulators in VGPR. It is legal on the gfx942 wide x8 transposed path;
-     * the detailed pairing guard below enforces that (mirrors Python
-     * attention_tiled_2d.py line 765). So it is gated there, not blanket-rejected
-     * here. */
-    if(s->use_mfma_32x32 || s->use_transposed_half_local_pv || s->use_mfma32_skip_legacy_qreg
-       || s->use_grouped_kv2_softmax || s->use_fp8_mfma_qk || s->use_fp8_mfma_pv)
+     * the detailed pairing guard below enforces that. So it is gated there, not
+     * blanket-rejected here. */
     {
-        rocke_attn2d_set_err(b,
-                             ROCKE_ERR_VALUE,
-                             "gfx942 tiled-2D attention supports only the narrow 16x16x16 "
-                             "default path; gfx950-only knobs are not available on gfx942");
+        const char* const names[] = {"use_mfma_32x32",
+                                     "use_transposed_half_local_pv",
+                                     "use_mfma32_skip_legacy_qreg",
+                                     "use_grouped_kv2_softmax",
+                                     "use_fp8_mfma_qk",
+                                     "use_fp8_mfma_pv"};
+        const bool on[] = {s->use_mfma_32x32,
+                           s->use_transposed_half_local_pv,
+                           s->use_mfma32_skip_legacy_qreg,
+                           s->use_grouped_kv2_softmax,
+                           s->use_fp8_mfma_qk,
+                           s->use_fp8_mfma_pv};
+        char knobs[256] = "";
+        size_t len = 0;
+        for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        {
+            if(on[i])
+            {
+                len += (size_t)snprintf(
+                    knobs + len, sizeof(knobs) - len, "%s%s", len ? ", " : "", names[i]);
+            }
+        }
+        if(len > 0)
+        {
+            /* All six knobs exceed ROCKE_ERR_MSG_CAP, so raise directly rather
+             * than through rocke_attn2d_set_err's buffer. */
+            char msg[512];
+            snprintf(msg,
+                     sizeof(msg),
+                     "gfx942 tiled-2D attention supports only the narrow 16x16x16 default path "
+                     "and the K=8 32x32x8 wide path; these are not available on gfx942: %s",
+                     knobs);
+            ckc::raise_status(ROCKE_ERR_VALUE, msg);
+        }
+    }
+
+    /* The gfx942 Python spec has no additive-bias field. */
+    if(s->use_additive_bias)
+    {
+        rocke_attn2d_set_err(
+            b, ROCKE_ERR_VALUE, "use_additive_bias is not implemented on gfx942 yet");
         return false;
     }
 
@@ -147,8 +201,8 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
     {
         rocke_attn2d_set_err(b,
                              ROCKE_ERR_VALUE,
-                             "gfx942 tiled-2D attention has no fp8 K/V cache path "
-                             "(kv_storage_dtype must be None on gfx942)");
+                             "gfx942 tiled-2D attention does not support the fp8 K/V cache "
+                             "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)");
         return false;
     }
 
@@ -239,8 +293,10 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
     {
         if(!(s->use_mfma_32x32x8 && s->use_transposed_qk_32x32))
         {
-            rocke_attn2d_set_err(
-                b, ROCKE_ERR_VALUE, "use_k_single_buffer requires the transposed-x8 path");
+            rocke_attn2d_set_err(b,
+                                 ROCKE_ERR_VALUE,
+                                 "use_k_single_buffer requires the transposed-x8 PV orientation "
+                                 "(use_mfma_32x32x8 + use_transposed_qk_32x32)");
             return false;
         }
         if(!(rocke_streq(s->dtype, "fp16") || rocke_streq(s->dtype, "bf16")))
@@ -251,8 +307,12 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         block_m = rocke_attention_tiled_2d_spec_block_m(s);
         if(block_m > t_eff)
         {
-            rocke_attn2d_set_err(
-                b, ROCKE_ERR_VALUE, "use_k_single_buffer requires BLOCK_M <= tile_size_eff");
+            rocke_attn2d_set_err(b,
+                                 ROCKE_ERR_VALUE,
+                                 "use_k_single_buffer requires BLOCK_M <= tile_size so Q still "
+                                 "aliases the single K slot (BLOCK_M=%d, tile_size=%d)",
+                                 block_m,
+                                 t_eff);
             return false;
         }
     }
@@ -395,6 +455,32 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
+    /* A direct K or V read is an i32 offset into the one cache buffer resource,
+     * so it cannot reach the pages past 2 GiB that i64 addressing exists for:
+     * they would read as zero. */
+    {
+        const char* const hbm_names[] = {"use_k_hbm_direct", "use_v_hbm_direct"};
+        const char* const operands[] = {"K", "V"};
+        const bool hbm_on[] = {s->use_k_hbm_direct, s->use_v_hbm_direct};
+        for(int i = 0; i < 2; ++i)
+        {
+            if(hbm_on[i] && s->use_i64_kv_addr)
+            {
+                rocke_attn2d_set_err(b,
+                                     ROCKE_ERR_VALUE,
+                                     "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
+                                     "%s=True, expected %s=False: the direct %s read is an i32 "
+                                     "offset into one %s cache buffer resource, which cannot "
+                                     "reach pages past 2 GiB",
+                                     hbm_names[i],
+                                     hbm_names[i],
+                                     operands[i],
+                                     operands[i]);
+                return false;
+            }
+        }
+    }
+
     if(s->use_k_hbm_direct)
     {
         if(!(s->use_mfma_32x32x8 && s->use_transposed_qk_32x32))
@@ -421,19 +507,6 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                 "use_k_hbm_direct is mutually exclusive with use_global_load_lds_k");
             return false;
         }
-        /* The direct K read is an i32 offset into the one K cache buffer
-         * resource, so it cannot reach the pages past 2 GiB that i64 addressing
-         * exists for: they would read as zero. */
-        if(s->use_i64_kv_addr)
-        {
-            rocke_attn2d_set_err(b,
-                                 ROCKE_ERR_VALUE,
-                                 "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
-                                 "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the "
-                                 "direct K read is an i32 offset into one K cache buffer "
-                                 "resource, which cannot reach pages past 2 GiB");
-            return false;
-        }
     }
     if(s->use_global_load_lds_k && s->kv_storage_dtype != NULL)
     {
@@ -454,6 +527,17 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
             rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", reason);
             return false;
         }
+    }
+    if(s->use_fast_paged_kv_desc
+       && !(rocke_streq(s->dtype, "bf16") && s->kv_storage_dtype == NULL && s->head_size == 64
+            && s->block_size == 32 && t_eff == 64 && s->num_query_heads == 64
+            && s->num_kv_heads == 8 && s->num_warps == 4))
+    {
+        rocke_attn2d_set_err(b,
+                             ROCKE_ERR_VALUE,
+                             "use_fast_paged_kv_desc is restricted to bf16 h64kv8 "
+                             "HD=64 BS=32 T=64 num_warps=4");
+        return false;
     }
     if(s->use_fast_paged_kv_desc
        && !rocke_attention_tiled_2d_spec_check_no_kv_hbm_direct(
@@ -485,6 +569,41 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                                  "(use_mfma_32x32x8 + use_transposed_qk_32x32)");
             return false;
         }
+    }
+
+    /* The use_mfma_32x32 and fp8 K/V arms of the Python check are unreachable
+     * here: both are rejected up front on gfx942. */
+    if(s->use_register_pv)
+    {
+        if(!rocke_streq(s->dtype, "bf16"))
+        {
+            rocke_attn2d_set_err(
+                b, ROCKE_ERR_VALUE, "use_register_pv v1 is restricted to dtype='bf16'");
+            return false;
+        }
+        if(s->sliding_window > 0 || s->has_softcap)
+        {
+            rocke_attn2d_set_err(
+                b, ROCKE_ERR_VALUE, "use_register_pv v1 requires no sliding window and no softcap");
+            return false;
+        }
+        if(s->use_alibi || s->use_qq_bias)
+        {
+            rocke_attn2d_set_err(
+                b, ROCKE_ERR_VALUE, "use_register_pv v1 does not support ALiBi or QQ bias");
+            return false;
+        }
+    }
+
+    if(s->has_tile_size && (s->tile_size <= 0 || s->tile_size % s->block_size != 0))
+    {
+        rocke_attn2d_set_err(b,
+                             ROCKE_ERR_VALUE,
+                             "tile_size must be a positive multiple of block_size "
+                             "(got tile_size=%d, block_size=%d)",
+                             s->tile_size,
+                             s->block_size);
+        return false;
     }
 
     return true;
@@ -558,171 +677,7 @@ bool rocke_unified_attention_2d_tiled_config_from_spec(
     return true;
 }
 
-/* ------------------------------------------------------ _C32_DIST (cached) */
-/* make_static_tile_distribution(make_c_warp_dstr_encoding(MfmaAtom.f16_32x32x16()))
- * -- a host-side distribution the Python caches at module scope. Built lazily on
- * the first 32x32-C-helper call of a build.
- *
- * Re-entrancy: the cached rocke_tile_distribution_t (and all its inner nodes) is
- * arena-allocated off the *current build's* rocke_ir_builder. When that builder is
- * freed at the end of a build, this pointer dangles; reusing it on the next
- * build feeds freed memory into calculate_x. So the cache is per-build, not
- * process-lifetime: rocke_attn2d_c32_dist_reset() clears it at each build entry.
- * Concurrent native builders must not share pointers into each other's arenas. */
-static thread_local const rocke_tile_distribution_t* g_c32_dist = NULL;
-
-/* Re-entrancy reset: drop the dangling per-build cache before a new build. */
-void rocke_attn2d_c32_dist_reset(void)
-{
-    g_c32_dist = NULL;
-}
-
-static const rocke_tile_distribution_t* rocke_attn2d_c32_dist(rocke_ir_builder_t* b)
-{
-    const rocke_mfma_atom_t* atom;
-    const rocke_tile_distribution_encoding_t* enc;
-    const rocke_tile_distribution_t* dist;
-
-    if(g_c32_dist != NULL)
-    {
-        return g_c32_dist;
-    }
-    if(b == NULL)
-    {
-        return NULL;
-    }
-
-    atom = rocke_mfma_atom("f16", 32, 32, 16);
-    if(atom == NULL)
-    {
-        rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "_C32_DIST: no f16 32x32x16 MFMA atom");
-        return NULL;
-    }
-    enc = rocke_make_c_warp_dstr_encoding(b, atom);
-    if(enc == NULL)
-    {
-        return NULL;
-    }
-    dist = rocke_make_static_tile_distribution(b, enc);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-    g_c32_dist = dist;
-    return g_c32_dist;
-}
-
-/* ------------------------------------------------ _mfma_32x32_c_row / _col */
-
-rocke_value_t* rocke__mfma_32x32_c_row(rocke_ir_builder_t* b, rocke_value_t* lane, int elem_idx)
-{
-    const rocke_tile_distribution_t* dist;
-    rocke_value_t* m_blk;
-    rocke_value_t* n;
-    rocke_value_t* ys[2];
-    rocke_value_t* ps0[2];
-    rocke_value_t* const* ps[1];
-    int ps_counts[1];
-    rocke_value_t* out_x[2];
-
-    if(b == NULL)
-    {
-        return NULL;
-    }
-    /* if not (0 <= elem_idx < 16): raise ValueError */
-    if(!(elem_idx >= 0 && elem_idx < 16))
-    {
-        return (rocke_value_t*)rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "mfma_32x32x16 elem_idx must be 0..15, got %d", elem_idx);
-    }
-
-    dist = rocke_attn2d_c32_dist(b);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-
-    /* m_blk = b.div(lane, 32); n = b.mod(lane, 32) */
-    m_blk = rocke_b_div(b, lane, rocke_b_const_i32(b, 32));
-    n = rocke_b_mod(b, lane, rocke_b_const_i32(b, 32));
-
-    /* y0 = const(elem_idx // 4); y1 = const(elem_idx % 4) */
-    ys[0] = rocke_b_const_i32(b, (int64_t)(elem_idx / 4));
-    ys[1] = rocke_b_const_i32(b, (int64_t)(elem_idx % 4));
-
-    /* ps=[[m_blk, n]] */
-    ps0[0] = m_blk;
-    ps0[1] = n;
-    ps[0] = ps0;
-    ps_counts[0] = 2;
-
-    /* row, _col = _C32_DIST.calculate_x(b, ys=[y0, y1], ps=[[m_blk, n]]) */
-    if(!rocke_tile_distribution_calculate_x(b, dist, ys, 2, ps, ps_counts, 1, out_x, 2))
-    {
-        return NULL;
-    }
-    return out_x[0]; /* row */
-}
-
-rocke_value_t* rocke__mfma_32x32_c_col(rocke_ir_builder_t* b, rocke_value_t* lane, int n_tile32)
-{
-    const rocke_tile_distribution_t* dist;
-    rocke_value_t* m_blk;
-    rocke_value_t* n;
-    rocke_value_t* ys[2];
-    rocke_value_t* ps0[2];
-    rocke_value_t* const* ps[1];
-    int ps_counts[1];
-    rocke_value_t* out_x[2];
-    rocke_value_t* col;
-
-    if(b == NULL)
-    {
-        return NULL;
-    }
-
-    dist = rocke_attn2d_c32_dist(b);
-    if(dist == NULL)
-    {
-        return NULL;
-    }
-
-    /* m_blk = b.div(lane, 32); n = b.mod(lane, 32) */
-    m_blk = rocke_b_div(b, lane, rocke_b_const_i32(b, 32));
-    n = rocke_b_mod(b, lane, rocke_b_const_i32(b, 32));
-
-    /* ys=[const(0), const(0)] */
-    ys[0] = rocke_b_const_i32(b, 0);
-    ys[1] = rocke_b_const_i32(b, 0);
-
-    /* ps=[[m_blk, n]] */
-    ps0[0] = m_blk;
-    ps0[1] = n;
-    ps[0] = ps0;
-    ps_counts[0] = 2;
-
-    /* _row, col = _C32_DIST.calculate_x(b, ys=[0, 0], ps=[[m_blk, n]]) */
-    if(!rocke_tile_distribution_calculate_x(b, dist, ys, 2, ps, ps_counts, 1, out_x, 2))
-    {
-        return NULL;
-    }
-    col = out_x[1];
-
-    /* if n_tile32 == 0: return col; else return add(const(n_tile32*32), col) */
-    if(n_tile32 == 0)
-    {
-        return col;
-    }
-    return rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n_tile32 * 32)), col);
-}
-
-/* ------------------------------------------------- kernel build (stub) */
-
 /* NOTE: the kernel build entry ``rocke_build_unified_attention_2d_tiled_scalar``
- * formerly lived here as a STUB-TO-LINK placeholder. The faithful, full
- * IR-emitting port now lives in the chunked instance part-files
- * (instance_gfx942_attention_tiled_2d_*_public_entry_glue.c drives the phase
- * functions). This TU keeps only the host-side spec/config/derivation helpers
- * and the two 32x32 C-row/C-col helpers that the part-files consume
- * (rocke__mfma_32x32_c_row / rocke__mfma_32x32_c_col); the build entry is defined
- * once, by the part-file, to avoid a duplicate-symbol link error. */
+ * lives in the chunked instance part-files (attention_tiled_2d_public_entry_glue.cpp
+ * drives the phase functions). This TU keeps only the host-side
+ * spec/config/derivation helpers. */

@@ -27,6 +27,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -46,6 +48,7 @@
 #include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/EnumStrings.hpp>
 #include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
@@ -208,18 +211,29 @@ namespace TensileLite
     };
 
     // None selects ordinary GEMM; DataParallel and StreamK use persistent workgroups.
-    enum class TileProcessingStrategy { None, DataParallel, StreamK };
-
-    inline char const* toString(TileProcessingStrategy strategy)
+    enum class TileProcessingStrategy
     {
-        switch(strategy)
-        {
-        case TileProcessingStrategy::None: return "None";
-        case TileProcessingStrategy::DataParallel: return "DataParallel";
-        case TileProcessingStrategy::StreamK: return "StreamK";
-        }
-        throw std::runtime_error("Invalid TileProcessingStrategy");
-    }
+        None,
+        DataParallel,
+        StreamK,
+        Count,
+    };
+
+    template <>
+    struct EnumStringTraits<TileProcessingStrategy>
+    {
+        static constexpr std::string_view typeName = "TileProcessingStrategy";
+        static constexpr auto entries = std::to_array<EnumStringEntry<TileProcessingStrategy>>(
+            {
+                {TileProcessingStrategy::None, "None"},
+                {TileProcessingStrategy::DataParallel, "DataParallel"},
+                {TileProcessingStrategy::StreamK, "StreamK"},
+            });
+    };
+
+    static_assert(EnumStrings<TileProcessingStrategy>::size()
+                  == static_cast<std::size_t>(TileProcessingStrategy::Count));
+
     inline char const* toString(StreamK::WorkAssignment assignment)
     {
         switch(assignment)
@@ -229,16 +243,6 @@ namespace TensileLite
         case StreamK::WorkAssignment::Hybrid: return "Hybrid";
         }
         throw std::runtime_error("Invalid WorkAssignment");
-    }
-
-    inline TileProcessingStrategy parseTileProcessingStrategy(std::string const& name)
-    {
-        for(auto strategy : {TileProcessingStrategy::None,
-                             TileProcessingStrategy::DataParallel,
-                             TileProcessingStrategy::StreamK})
-            if(name == toString(strategy))
-                return strategy;
-        throw std::runtime_error("Invalid TileProcessingStrategy");
     }
 
     inline StreamK::WorkAssignment parseWorkAssignment(std::string const& name)
@@ -426,6 +430,17 @@ namespace TensileLite
     struct GSUSettings
     {
         size_t globalAccumulation = 0;
+    };
+
+    /**
+     * Which of a launch's C and D operands go through the workspace, and whether
+     * its C/D strides are the packed workspace strides.
+     */
+    struct WorkspaceRouting
+    {
+        bool useWsC      = false;
+        bool useWsD      = false;
+        bool useWsStride = false;
     };
 
     /**
@@ -667,6 +682,7 @@ namespace TensileLite
 
         void                 calculateTiles(dim3& tiles,
                                             ContractionSolution::Problem const& problem) const;
+        size_t               customTilesK(ContractionSolution::Problem const& problem) const;
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
@@ -720,6 +736,8 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // Threads in one workgroup of the kernel.
+        size_t threadsPerWorkGroup() const;
         // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
         // Every consumer of the dynamic decomposition calls it, so they agree.
         // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
@@ -942,10 +960,11 @@ namespace TensileLite
                                                       uint32_t                    gsu) const;
 
         template <bool T_Debug>
-        KernelInvocation generateCustomCall(Problem const&           problem,
-                                            ContractionInputs const& inputs,
-                                            Hardware const&          hardware,
-                                            PersistentLaunchSettings const&   launch) const;
+        KernelInvocation generateCustomCall(Problem const&                  problem,
+                                            ContractionInputs const&        inputs,
+                                            Hardware const&                 hardware,
+                                            PersistentLaunchSettings const& launch,
+                                            GSUSettings const&              gsuSettings) const;
 
         // Temporary: the proven per-feature argument-packing path, restored from
         // develop and used for all Tensile-generated kernels while the generic
@@ -1024,6 +1043,9 @@ namespace TensileLite
         KernelInvocation generateReductionCall(Problem const&           problem,
                                                ContractionInputs const& inputs) const;
 
+        KernelInvocation generateCommWaitCall(Problem const&           problem,
+                                              ContractionInputs const& inputs) const;
+
         std::string outputReductionKernelName(Problem const&           problem,
                                               ContractionInputs const& inputs,
                                               size_t                   mt0,
@@ -1050,10 +1072,15 @@ namespace TensileLite
             // tiles split into exactly the parts asked for. Older/custom kernels
             // decode equal parts and leave this false.
             bool dynamicUnevenParts = false;
+            // SupportStreamKDynamicParallel (GlobalParameters.py): the parallel
+            // bit is set only for these. Older/custom kernels leave this false.
+            bool dynamicParallel = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
             bool pureGemmArgBit     = false;
+            // Grouped kernel can read the native argument block instead of packed records.
+            bool groupedNativeArgs  = false;
             bool useUniversalArgs   = true;
             bool useSFC             = false;
         };
@@ -1240,6 +1267,10 @@ namespace TensileLite
                                                   Hardware const& hardware) const;
 
     private:
+        WorkspaceRouting workspaceRouting(size_t                          resolvedAccumulation,
+                                          size_t                          gsu,
+                                          PersistentLaunchSettings const& launch) const;
+
         void validateStreamKClusterDescriptor() const;
 
         [[nodiscard]] StreamK::ArgumentSlots
@@ -1364,6 +1395,16 @@ namespace TensileLite
         // Whether the decomposition, not the grid, sizes the partials: true on
         // the dynamic-queue path, except for handwritten kernels.
         bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
+
+        // The reduction the launch runs: on the dynamic-queue path the
+        // decomposition's (dynamicSplit, nullptr elsewhere), otherwise
+        // getSKReduction(). Grid selection reads it (the tree-fixup bound and
+        // the flag-region clamp), so the workspace query, launch settings and
+        // launch summary all pass it to getPersistentGridImpl().
+        origami::reduction_t
+            streamKLaunchReduction(Problem const&                           problem,
+                                   Hardware const&                          hardware,
+                                   StreamK::Dynamic::KernelArguments const* dynamicSplit) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the

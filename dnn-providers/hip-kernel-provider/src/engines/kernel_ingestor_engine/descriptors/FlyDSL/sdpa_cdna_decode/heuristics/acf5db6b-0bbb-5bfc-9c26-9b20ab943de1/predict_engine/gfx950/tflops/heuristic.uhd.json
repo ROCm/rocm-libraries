@@ -1,13 +1,14 @@
 {
-  "version": "1.0",
-  "id": "8449d970-71df-4384-8efc-2d6030954cfd",
-  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx950, 44 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "4623ecee-06ec-4dec-9124-46073012fec8",
+  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx950, 31 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
     "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.v.heads",
     "$flydsl_sdpa_cdna.window_lo",
@@ -426,7 +427,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:a4687621393dd9be",
+  "features_hash": "sha256:411ccb533c935577",
   "trained_against": {
     "ued": {
       "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
@@ -442,26 +443,9 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/8afbe81647455e377757160f5472bb11eb00e288c3f5d8286f55bcfb1c03cf3d",
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "selector_revision": "generic-untuned-v1/8be464b9b4a6b4882101f1ea3dd33fb737fc839b293e25410c8db35bf39163a2",
+    "codegen_revision": "generic-codegen-v1/08b897a267747b4e4a9c3724adaafcf2dffb4f3c094332a503d45878c1034ee1",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -469,8 +453,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "cd90d6d0aca95d77471fd6cdb701e727cad4ead46fbb6907be29bc138c3fc509"
+    "hash": "43cb3d35f70e6157ae0c43dde88446597aaf685728ce25cfa8f8bcd2986ccee4"
   }
 }

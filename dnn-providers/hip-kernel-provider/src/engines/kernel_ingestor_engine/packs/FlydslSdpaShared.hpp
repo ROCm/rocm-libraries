@@ -105,9 +105,9 @@ using sdpa_graph::computesInFloat;
  *
  * The engines claim every graph schema through 1.6.0 (their UEDs' `sdk_version`), so every
  * field up to it is gated: these two here, and the rest where each tensor is read --
- * pass-by-value (1.2.0), ragged offsets and declared alignments (1.3.0), and a ragged
- * tensor's multiplier (1.4.0, isPackedThrough); cumulative sequence lengths (1.6.0) are declined
- * in the CDNA and RDNA matchers.
+ * pass-by-value (1.2.0), ragged offsets and declared alignments (1.3.0), ragged offset
+ * multipliers (1.4.0, >= 1 on forward prefill and backward engines), and cumulative sequence
+ * lengths (1.6.0, served by forward prefill/aiw/head-pad and declined by decode/dualwave).
  */
 inline bool usesUnreadSchemaFields(const MatchContext& context)
 {
@@ -130,8 +130,8 @@ inline bool usesUnreadSchemaFields(const MatchContext& context)
 /**
  * @brief Whether an output UID (`o`, and `stats` and `rng_dump` when present) aliases another
  *        output, an input or auxiliary operand (q, k, v, attn_mask, scale, seq_len_q,
- *        seq_len_kv, seed, offset, sink_token), or the ragged offset table of q, k, v, o or
- *        stats.
+ *        seq_len_kv, cu_seq_len_q, cu_seq_len_kv, seed, offset, sink_token), or the ragged
+ *        offset table of q, k, v, o or stats.
  *
  * Input-input aliasing (k == v, q == k) is allowed: the kernels only read those operands.
  * Every optional UID is gated on `has_value()`, so no UID value is reserved as "absent".
@@ -165,6 +165,8 @@ inline bool hasAliasedOutputUid(const MatchContext& context,
                                    attributes.scale_tensor_uid(),
                                    attributes.seq_len_q_tensor_uid(),
                                    attributes.seq_len_kv_tensor_uid(),
+                                   attributes.cu_seq_len_q_tensor_uid(),
+                                   attributes.cu_seq_len_kv_tensor_uid(),
                                    attributes.seed_tensor_uid(),
                                    attributes.offset_tensor_uid(),
                                    attributes.sink_token_tensor_uid()})
@@ -248,12 +250,13 @@ inline std::optional<double> constantScaleTensorValue(const MatchContext& contex
 
 /// The bytes of the zero bias the raw-score objects' bias twins read when a graph without a
 /// bias needs scaled scores (needsScaledScores): one row of @p seqLenKv zeros in the query's
-/// 16-bit dtype, as a [1, 1, 1, Skv] bias broadcast over B, H and Sq, padded to 16 bytes, the
-/// alignment every bias object reads. An f32 graph's strided objects read it as one f32 at
-/// stride 0 on every axis (CDNA), within those 16 bytes.
-inline size_t zeroBiasBytes(int64_t seqLenKv)
+/// @p elementBytes dtype (defaulting to 16-bit BYTES_PER_ELEMENT, 4 bytes for CDNA f32
+/// vectorized zero-bias), as a [1, 1, 1, Skv] bias broadcast over B, H and Sq, padded to 16
+/// bytes, the alignment every bias object reads.
+inline size_t zeroBiasBytes(int64_t seqLenKv, int64_t elementBytes = BYTES_PER_ELEMENT)
 {
-    const auto bytes = static_cast<size_t>(std::max<int64_t>(seqLenKv, 1)) * BYTES_PER_ELEMENT;
+    const auto bytes
+        = static_cast<size_t>(std::max<int64_t>(seqLenKv, 1)) * static_cast<size_t>(elementBytes);
     return (bytes + 15) / 16 * 16;
 }
 
@@ -264,11 +267,16 @@ inline size_t zeroBiasOffset(size_t used)
     return (used + 15) / 16 * 16;
 }
 
-/// Zeroes the zero bias, zeroBiasBytes(@p seqLenKv) at @p offset in @p workspace, on @p stream
-/// ahead of the launch that reads it, and returns its address. A memset on the launch stream,
-/// so the launch stays capturable into a graph. @p engine names the engine in an error.
-inline void* stageZeroBias(
-    void* workspace, size_t offset, int64_t seqLenKv, hipStream_t stream, std::string_view engine)
+/// Zeroes the zero bias, zeroBiasBytes(@p seqLenKv, @p elementBytes) at @p offset in
+/// @p workspace, on @p stream ahead of the launch that reads it, and returns its address. A
+/// memset on the launch stream, so the launch stays capturable into a graph. @p engine names
+/// the engine in an error.
+inline void* stageZeroBias(void* workspace,
+                           size_t offset,
+                           int64_t seqLenKv,
+                           hipStream_t stream,
+                           std::string_view engine,
+                           int64_t elementBytes = BYTES_PER_ELEMENT)
 {
     if(workspace == nullptr)
     {
@@ -278,7 +286,7 @@ inline void* stageZeroBias(
                 + ": a scale that needs scaled scores needs the engine's workspace");
     }
     void* bias = static_cast<char*>(workspace) + offset;
-    if(hipMemsetAsync(bias, 0, zeroBiasBytes(seqLenKv), stream) != hipSuccess)
+    if(hipMemsetAsync(bias, 0, zeroBiasBytes(seqLenKv, elementBytes), stream) != hipSuccess)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
