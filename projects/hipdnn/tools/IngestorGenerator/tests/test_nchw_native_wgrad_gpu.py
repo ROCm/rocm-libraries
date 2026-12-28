@@ -55,10 +55,12 @@ from rocke.runtime.hip_module import get_device_arch  # noqa: E402
 
 _DEVICE = get_device_arch(0)
 _ARCH = _DEVICE if _DEVICE in _ARCHES else "gfx950"
-pytestmark = pytest.mark.skipif(
-    _DEVICE not in _ARCHES,
-    reason=f"needs a {' or '.join(_ARCHES)} GPU (found {_DEVICE or 'none'})",
-)
+_NO_GPU = f"needs a {' or '.join(_ARCHES)} GPU (found {_DEVICE or 'none'})"
+#: The superbuild lanes run this suite strict (hipdnn_strict_skips) on GPU-less hosts.
+pytestmark = [
+    pytest.mark.skipif(_DEVICE not in _ARCHES, reason=_NO_GPU),
+    pytest.mark.allow_skip(reason=f"a GPU check: {_NO_GPU}"),
+]
 
 #: One entry of every shipped pack: its harness label ("<instance_id>@split=<the
 #: catalog's split>", from tests/fixtures/nchw_native/wgrad_labels.txt; two in
