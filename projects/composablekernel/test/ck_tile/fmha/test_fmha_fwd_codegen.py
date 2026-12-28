@@ -5834,6 +5834,48 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     quiet=True,
                     kernel_tag="TransClassify",
                 )
+        # WAR:WMMA->VALU when no second WMMA intervened (wc < 16) must measure intervening
+        # non-WMMA cycles (oc), rejecting 0c and 1c hazards even under relaxed BP floor >= 4c
+        # while passing at >= 4c intervening or after a second intervening WMMA (wc = 16).
+        for bad_nops, exp_min in (([], 0), (["v_nop"], 1)):
+            with self.assertRaisesRegex(
+                AssertionError,
+                f"WarWmmaValuOc WSM=2 hazard violation WAR:WMMA->VALU: min={exp_min} < 4",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                        *bad_nops,
+                        "v_mov_b32 v47, 0",
+                    ]),
+                    quiet=True,
+                    kernel_tag="WarWmmaValuOc",
+                    min_rules_override={"WAR:WMMA->VALU": 4},
+                )
+        mins_4c = shared_audit.audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                "v_exp_f32 v60, v61",
+                "v_mov_b32 v47, 0",
+            ]),
+            quiet=True,
+            kernel_tag="WarWmmaValuOc",
+            min_rules_override={"WAR:WMMA->VALU": 4},
+        )
+        self.assertEqual(mins_4c["WAR:WMMA->VALU"], 4)
+        mins_2wmma = shared_audit.audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0",
+                "v_wmma_f32_16x16x32_bf16 v[56:63], v[48:55], v[48:55], 0",
+                "v_mov_b32 v47, 0",
+            ]),
+            quiet=True,
+            kernel_tag="WarWmmaValuOc",
+        )
+        self.assertEqual(mins_2wmma["WAR:WMMA->VALU"], 16)
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (

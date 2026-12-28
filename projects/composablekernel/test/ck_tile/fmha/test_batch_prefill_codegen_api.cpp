@@ -7221,8 +7221,13 @@ TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
 // Reproducible gfx1250 WAVE_SCHED_MODE=2 hardware hazard-floor probe kernel backing the
 // per-hazard overrides in gen_bp_d64_m256n64_occ2_asm.py, gen_bp_d64_m256n64_occ2_nolm_asm.py,
 // and gen_bp_d64_m128n64_occ4_asm.py.
-// Probes 0..1 are positive controls at 0c (must observe errors under WSM=2); probes 2..7 verify
-// each relaxed WSM=2 floor used by the hand-scheduled BP inline-ASM mainloops observes 0 errors.
+// Probes 0..2 are positive controls proving WSM=2 disables hardware interlocks:
+//   - Probe 0: RAW:WMMA->VALU @ 0c (must fail)
+//   - Probe 1: WAR:WMMA->VALU @ 0c reverse-order v47..v40 overwrite (must fail)
+//   - Probe 2: WAR:WMMA->VALU @ 1c reverse-order v47..v40 overwrite (must fail)
+// Probes 3..9 verify the sharp silicon pass boundary (WAR:WMMA->VALU @ 2c reverse) and every
+// relaxed WSM=2 floor audited across the hand-scheduled BP inline-ASM mainloops observe 0 errors
+// across all 8 WMMA output VGPRs v[32:39].
 __global__ __launch_bounds__(128, 4) void Gfx1250Wsm2HazardFloorProbeKernel(
     uint32_t* __restrict__ err_counts, int iters)
 {
@@ -7236,30 +7241,43 @@ __global__ __launch_bounds__(128, 4) void Gfx1250Wsm2HazardFloorProbeKernel(
 
     const uint32_t lds_zero = static_cast<uint32_t>(reinterpret_cast<std::uintptr_t>(&smem[0]));
     const uint32_t lds_pat  = static_cast<uint32_t>(reinterpret_cast<std::uintptr_t>(&smem[32]));
-    uint32_t local_err[8]   = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint32_t local_err[10]  = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx1250__) && !defined(__gfx1250_strict__)
-    for(int it = 0; it < iters; ++it)
-    {
-        uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u, r4 = 0u, r5a = 0u, r5b = 0u, r6 = 0u, r7 = 0u;
+    auto check_all8 = [&](int probe_idx, const uint32_t o[8], uint32_t expect_u32) {
+        if(o[0] != expect_u32 || o[1] != expect_u32 || o[2] != expect_u32 || o[3] != expect_u32 ||
+           o[4] != expect_u32 || o[5] != expect_u32 || o[6] != expect_u32 || o[7] != expect_u32)
+            ++local_err[probe_idx];
+    };
+#define WSM2_INIT_AB_ONES                                                                        \
+    "v_mov_b32 v32, 0\n\t v_mov_b32 v33, 0\n\t v_mov_b32 v34, 0\n\t v_mov_b32 v35, 0\n\t"        \
+    "v_mov_b32 v36, 0\n\t v_mov_b32 v37, 0\n\t v_mov_b32 v38, 0\n\t v_mov_b32 v39, 0\n\t"        \
+    "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"                                \
+    "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+#define WSM2_OUT8_SAVE                                                                           \
+    "v_mov_b32 %0, v32\n\t v_mov_b32 %1, v33\n\t v_mov_b32 %2, v34\n\t v_mov_b32 %3, v35\n\t"    \
+    "v_mov_b32 %4, v36\n\t v_mov_b32 %5, v37\n\t v_mov_b32 %6, v38\n\t v_mov_b32 %7, v39\n\t"
 #define WSM2_PROBE_CLOBBERS                                                                       \
     "s30", "v32", "v33", "v34", "v35", "v36", "v37", "v38", "v39", "v40", "v41", "v42", "v43",    \
         "v44", "v45", "v46", "v47", "v48", "v49", "v50", "v51", "v52", "v53", "v54", "v55",       \
         "v60", "v61", "v62", "v63", "memory"
 
+    for(int it = 0; it < iters; ++it)
+    {
+        uint32_t o[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        uint32_t r0 = 0u, r7a = 0u, r8 = 0u, r9 = 0u;
+
         // Probe 0 (positive control): RAW:WMMA->VALU at 0c must fail under WSM=2.
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
-            "v_mov_b32 v32, 0\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+            WSM2_INIT_AB_ONES
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
@@ -7273,145 +7291,158 @@ __global__ __launch_bounds__(128, 4) void Gfx1250Wsm2HazardFloorProbeKernel(
         if(r0 != 0x42000000u)
             ++local_err[0];
 
-        // Probe 1 (positive control): WAR:WMMA->VALU at 0c must fail under WSM=2.
+        // Probe 1 (positive control): WAR:WMMA->VALU at 0c intervening (reverse v47..v40 hits
+        // WMMA's late operand-read passes) must fail under WSM=2.
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
-            "v_mov_b32 v32, 0\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+            WSM2_INIT_AB_ONES
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
-            "v_mov_b32 v40, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v43, 0\n\t"
-            "v_mov_b32 v44, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v47, 0\n\t"
+            "v_mov_b32 v47, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v44, 0\n\t"
+            "v_mov_b32 v43, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v40, 0\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
-            "v_mov_b32 %0, v32\n\t"
-            : "=v"(r1)
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
             :
             : WSM2_PROBE_CLOBBERS);
-        if(r1 != 0x42000000u)
-            ++local_err[1];
+        check_all8(1, o, 0x42000000u);
 
-        // Probe 2: RAW:VALU->WMMA at 1c (audit_wsm2_hazards floor >= 1c) must pass with 0 errors.
+        // Probe 2 (positive control): WAR:WMMA->VALU at 1c intervening (1x v_nop, reverse
+        // v47..v40) must still fail under WSM=2, pinpointing the silicon boundary at 1c -> 2c.
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
-            "v_mov_b32 v32, 0\n\t"
-            "v_mov_b32 v40, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v43, 0\n\t"
-            "v_mov_b32 v44, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v47, 0\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+            WSM2_INIT_AB_ONES
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
+            "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
+            "v_nop\n\t"
+            "v_mov_b32 v47, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v44, 0\n\t"
+            "v_mov_b32 v43, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v40, 0\n\t"
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
+            :
+            : WSM2_PROBE_CLOBBERS);
+        check_all8(2, o, 0x42000000u);
+
+        // Probe 3: RAW:VALU->WMMA at 1c (earliest-read operand v40 written immediately before
+        // v_wmma; check all 8 output VGPRs v[32:39]) must pass with 0 errors.
+        asm volatile(
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
+            WSM2_INIT_AB_ONES
+            "v_mov_b32 v40, 0\n\t"
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
+            "v_mov_b32 v40, 0x3f803f80\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
-            "v_mov_b32 %0, v32\n\t"
-            : "=v"(r2)
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
             :
             : WSM2_PROBE_CLOBBERS);
-        if(r2 != 0x42000000u)
-            ++local_err[2];
+        check_all8(3, o, 0x42000000u);
 
-        // Probe 3: WAR:WMMA->VALU at 8c with 5c intervening VALU+TRANS (matching M256xN64 .L_dr1).
+        // Probe 4: WAR:WMMA->VALU at 2c intervening (2x v_nop, worst-case reverse v47..v40) must
+        // pass with 0 errors across all 8 outputs (sharp silicon pass boundary right above Probe 2).
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
-            "v_mov_b32 v32, 0\n\t v_mov_b32 v61, 0x3f800000\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+            WSM2_INIT_AB_ONES
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
-            "v_add_f32 v62, v61, v61\n\t"
+            "v_nop\n\t v_nop\n\t"
+            "v_mov_b32 v47, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v44, 0\n\t"
+            "v_mov_b32 v43, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v40, 0\n\t"
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
+            :
+            : WSM2_PROBE_CLOBBERS);
+        check_all8(4, o, 0x42000000u);
+
+        // Probe 5: WAR:WMMA->VALU at 4c intervening TRANS (tightest BP q_prescaled floor >= 4c;
+        // guarded_max/nolm enforce >= 5c, m128 enforces >= 9c) with worst-case reverse v47..v40.
+        asm volatile(
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
+            WSM2_INIT_AB_ONES
+            "v_mov_b32 v61, 0x3f800000\n\t"
+            "s_wait_alu depctr_va_vdst(0)\n\t"
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
+            "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
             "v_exp_f32 v63, v61\n\t"
-            "v_mov_b32 v40, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v43, 0\n\t"
-            "v_mov_b32 v44, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v47, 0\n\t"
+            "v_mov_b32 v47, 0\n\t v_mov_b32 v46, 0\n\t v_mov_b32 v45, 0\n\t v_mov_b32 v44, 0\n\t"
+            "v_mov_b32 v43, 0\n\t v_mov_b32 v42, 0\n\t v_mov_b32 v41, 0\n\t v_mov_b32 v40, 0\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
-            "v_mov_b32 %0, v32\n\t"
-            : "=v"(r3)
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
             :
             : WSM2_PROBE_CLOBBERS);
-        if(r3 != 0x42000000u)
-            ++local_err[3];
+        check_all8(5, o, 0x42000000u);
 
-        // Probe 4: WAR:WMMA->DS at 8c (1 WMMA issue slot before ds_load_b128; ~20c+ LDS round-trip).
+        // Probe 6: WAR:WMMA->DS at 8c (0 intervening insns before reverse ds_load_b128 v[44:47]
+        // then v[40:43]; ~20c+ LDS round-trip delays writeback well past WMMA read passes).
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
-            "v_mov_b32 v32, 0\n\t v_mov_b32 v60, %1\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
+            WSM2_INIT_AB_ONES
+            "v_mov_b32 v60, %8\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
-            "ds_load_b128 v[40:43], v60\n\t"
             "ds_load_b128 v[44:47], v60\n\t"
+            "ds_load_b128 v[40:43], v60\n\t"
             "s_wait_dscnt 0\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
-            "v_mov_b32 %0, v32\n\t"
-            : "=v"(r4)
+            WSM2_OUT8_SAVE
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7])
             : "v"(lds_zero)
             : WSM2_PROBE_CLOBBERS);
-        if(r4 != 0x42000000u)
-            ++local_err[4];
+        check_all8(6, o, 0x42000000u);
 
-        // Probe 5: WAR:TRANS->WMMA at 4c (q_prescaled floor: v_exp reads src at issue, WMMA writes >=24c later).
+        // Probe 7: WAR:TRANS->WMMA at 4c (q_prescaled floor: v_exp reads src at issue, WMMA
+        // writes destination >=24c later; verify both v_exp output and all 8 WMMA outputs).
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
+            WSM2_INIT_AB_ONES
             "v_mov_b32 v32, 0x40000000\n\t v_mov_b32 v60, 0\n\t"
-            "v_mov_b32 v40, 0x3f803f80\n\t v_mov_b32 v41, 0x3f803f80\n\t"
-            "v_mov_b32 v42, 0x3f803f80\n\t v_mov_b32 v43, 0x3f803f80\n\t"
-            "v_mov_b32 v44, 0x3f803f80\n\t v_mov_b32 v45, 0x3f803f80\n\t"
-            "v_mov_b32 v46, 0x3f803f80\n\t v_mov_b32 v47, 0x3f803f80\n\t"
-            "v_mov_b32 v48, 0x3f803f80\n\t v_mov_b32 v49, 0x3f803f80\n\t"
-            "v_mov_b32 v50, 0x3f803f80\n\t v_mov_b32 v51, 0x3f803f80\n\t"
-            "v_mov_b32 v52, 0x3f803f80\n\t v_mov_b32 v53, 0x3f803f80\n\t"
-            "v_mov_b32 v54, 0x3f803f80\n\t v_mov_b32 v55, 0x3f803f80\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2\n\t"
             "v_exp_f32 v60, v32\n\t"
             "v_wmma_f32_16x16x32_bf16 v[32:39], v[40:47], v[48:55], 0\n\t"
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
-            "v_mov_b32 %0, v60\n\t"
-            "v_mov_b32 %1, v32\n\t"
-            : "=v"(r5a), "=v"(r5b)
+            WSM2_OUT8_SAVE
+            "v_mov_b32 %8, v60\n\t"
+            : "=v"(o[0]), "=v"(o[1]), "=v"(o[2]), "=v"(o[3]),
+              "=v"(o[4]), "=v"(o[5]), "=v"(o[6]), "=v"(o[7]),
+              "=v"(r7a)
             :
             : WSM2_PROBE_CLOBBERS);
-        if(r5a != 0x40800000u || r5b != 0x42000000u)
-            ++local_err[5];
+        if(r7a != 0x40800000u || o[0] != 0x42000000u || o[1] != 0x42000000u ||
+           o[2] != 0x42000000u || o[3] != 0x42000000u || o[4] != 0x42000000u ||
+           o[5] != 0x42000000u || o[6] != 0x42000000u || o[7] != 0x42000000u)
+            ++local_err[7];
 
-        // Probe 6: WAW:VALU->DS at 3c (nolm/m128 floor: 4c VALU retires well before ~20c+ DS writeback).
+        // Probe 8: WAW:VALU->DS at 3c (nolm/m128 floor: 4c VALU retires well before ~20c+ DS).
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
@@ -7425,13 +7456,13 @@ __global__ __launch_bounds__(128, 4) void Gfx1250Wsm2HazardFloorProbeKernel(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
             "v_mov_b32 %0, v40\n\t"
-            : "=v"(r6)
+            : "=v"(r8)
             : "v"(lds_pat)
             : WSM2_PROBE_CLOBBERS);
-        if(r6 != 0x22222222u)
-            ++local_err[6];
+        if(r8 != 0x22222222u)
+            ++local_err[8];
 
-        // Probe 7: RAW:TRANS->VALU at 7c (m128 floor: v_exp 4c + 3x v_nop = 7c before VALU read).
+        // Probe 9: RAW:TRANS->VALU at 7c (m128 floor: v_exp 4c + 3x v_nop = 7c before VALU read).
         asm volatile(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_getreg_b32 s30, hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2)\n\t"
@@ -7444,15 +7475,17 @@ __global__ __launch_bounds__(128, 4) void Gfx1250Wsm2HazardFloorProbeKernel(
             "s_wait_alu depctr_va_vdst(0)\n\t"
             "s_setreg_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), s30\n\t"
             "v_mov_b32 %0, v62\n\t"
-            : "=v"(r7)
+            : "=v"(r9)
             :
             : WSM2_PROBE_CLOBBERS);
-        if(r7 != 0x41000000u)
-            ++local_err[7];
-#undef WSM2_PROBE_CLOBBERS
+        if(r9 != 0x41000000u)
+            ++local_err[9];
     }
+#undef WSM2_INIT_AB_ONES
+#undef WSM2_OUT8_SAVE
+#undef WSM2_PROBE_CLOBBERS
 
-    for(int p = 0; p < 8; ++p)
+    for(int p = 0; p < 10; ++p)
     {
         if(local_err[p] != 0u)
             atomicAdd(&err_counts[p], local_err[p]);
@@ -7471,7 +7504,7 @@ TEST(BatchPrefillCodegenApi, Gfx1250Wsm2HazardFloorsContract)
     if(ck_tile::get_device_name() != "gfx1250")
         GTEST_SKIP() << "gfx1250 device required";
 #if defined(__gfx1250__) || !defined(__HIP_DEVICE_COMPILE__)
-    constexpr int kNumProbes = 8;
+    constexpr int kNumProbes = 10;
     constexpr int kGridWgs   = 256;
     constexpr int kIters     = 64;
     ck_tile::DeviceMem d_errs(kNumProbes * sizeof(uint32_t));
@@ -7485,16 +7518,18 @@ TEST(BatchPrefillCodegenApi, Gfx1250Wsm2HazardFloorsContract)
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     std::vector<uint32_t> h_errs(kNumProbes, 0u);
     d_errs.FromDevice(h_errs.data());
-    // Positive controls: WSM=2 truly disables VA_VDST interlocks at 0c.
+    // Positive controls: WSM=2 truly disables VA_VDST interlocks at 0c (RAW/WAR) and 1c (WAR).
     EXPECT_GT(h_errs[0], 0u) << "positive control RAW:WMMA->VALU @ 0c must fail under WSM=2";
-    EXPECT_GT(h_errs[1], 0u) << "positive control WAR:WMMA->VALU @ 0c must fail under WSM=2";
-    // Relaxed floors audited across BP inline-ASM mainloops must observe 0 errors.
-    EXPECT_EQ(h_errs[2], 0u) << "RAW:VALU->WMMA @ 1c failed";
-    EXPECT_EQ(h_errs[3], 0u) << "WAR:WMMA->VALU @ 8c (5c VALU+TRANS) failed";
-    EXPECT_EQ(h_errs[4], 0u) << "WAR:WMMA->DS @ 8c failed";
-    EXPECT_EQ(h_errs[5], 0u) << "WAR:TRANS->WMMA @ 4c failed";
-    EXPECT_EQ(h_errs[6], 0u) << "WAW:VALU->DS @ 3c failed";
-    EXPECT_EQ(h_errs[7], 0u) << "RAW:TRANS->VALU @ 7c failed";
+    EXPECT_GT(h_errs[1], 0u) << "positive control WAR:WMMA->VALU @ 0c (rev) must fail under WSM=2";
+    EXPECT_GT(h_errs[2], 0u) << "positive control WAR:WMMA->VALU @ 1c (rev) must fail under WSM=2";
+    // Sharp silicon pass boundary and every relaxed BP floor must observe 0 errors across v[32:39].
+    EXPECT_EQ(h_errs[3], 0u) << "RAW:VALU->WMMA @ 1c (v40 last) failed";
+    EXPECT_EQ(h_errs[4], 0u) << "WAR:WMMA->VALU @ 2c (rev) silicon pass boundary failed";
+    EXPECT_EQ(h_errs[5], 0u) << "WAR:WMMA->VALU @ 4c (rev, q_prescaled floor) failed";
+    EXPECT_EQ(h_errs[6], 0u) << "WAR:WMMA->DS @ 8c (rev v[44:47] first) failed";
+    EXPECT_EQ(h_errs[7], 0u) << "WAR:TRANS->WMMA @ 4c failed";
+    EXPECT_EQ(h_errs[8], 0u) << "WAW:VALU->DS @ 3c failed";
+    EXPECT_EQ(h_errs[9], 0u) << "RAW:TRANS->VALU @ 7c failed";
 #endif
 #endif
 }

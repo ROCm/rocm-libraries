@@ -698,9 +698,16 @@ def audit_wsm2_hazards(
                     rkm = r_ages.get(vr)
                     if rkm:
                         for rk, (wc, oc) in rkm.items():
-                            record_min(
-                                f"WAR:{rk}->{kind}", wc if wc >= oc else oc, b, vr, ln
+                            # When no second WMMA intervened (wc < 16), a VALU/TRANS issues on
+                            # the non-WMMA pipe concurrently with WMMA operand reads rather than
+                            # waiting for WMMA's 8c issue slot; use intervening non-WMMA cycles
+                            # (oc) so 0c/1c WAR hazards are not masked behind WMMA's own 8c wcost.
+                            war_dist = (
+                                oc
+                                if (rk == "WMMA" and kind in ("VALU", "TRANS") and wc < 16)
+                                else (wc if wc >= oc else oc)
                             )
+                            record_min(f"WAR:{rk}->{kind}", war_dist, b, vr, ln)
                     wkm = w_ages.get(vr)
                     if wkm:
                         for wk, (wc, oc) in wkm.items():

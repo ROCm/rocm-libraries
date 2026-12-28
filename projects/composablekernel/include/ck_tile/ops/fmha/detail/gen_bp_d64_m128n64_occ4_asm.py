@@ -2015,14 +2015,18 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
 # gfx1250 WAVE_SCHED_MODE=2 effective floor overrides for M128xN64 occ=4.
 # Reproducibly verified on gfx1250 silicon by TEST(BatchPrefillCodegenApi, Gfx1250Wsm2HazardFloorsContract)
 # in test/ck_tile/fmha/test_batch_prefill_codegen_api.cpp (positive controls RAW:WMMA->VALU @ 0c and
-# WAR:WMMA->VALU @ 0c fail under WSM=2; all relaxed floors below pass with 0 errors across 256x128x64
-# trials) and cross-checked against the ROCm 10.3 LLVM WSM=2 codegen oracle:
+# worst-case reverse-order WAR:WMMA->VALU @ 0c and @ 1c fail under WSM=2; reverse WAR:WMMA->VALU passes
+# with 0 errors starting at 2c intervening non-WMMA cycles, and all relaxed floors below pass with 0
+# errors across 256x128x64 trials checking all 8 WMMA output VGPRs) and cross-checked against the
+# ROCm 10.3 LLVM WSM=2 codegen oracle:
 # - RAW:VALU->WMMA >= 3c: 0 errors at 1c (3x margin); LLVM WSM=2 emits no s_wait_alu.
 # - RAW:TRANS->VALU >= 7c (actual min site .L_t0_mask_done): 0 errors at 7c.
-# - WAR:WMMA->VALU >= 9c (actual min site .L_dr1 has 9c intervening VALU+TRANS): 0 errors at 8c.
-# - WAR:WMMA->DS >= 8c (1 full WMMA issue slot before ds_load_b128 issue; LDS round-trip adds ~20c+
-#   before VGPR writeback, long after WMMA source-operand read completes). Reconciled with the C++
-#   policy full-drain notes (block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_*page_tile_policy.hpp):
+# - WAR:WMMA->VALU >= 9c intervening non-WMMA cycles (actual min site .L_dr1 has 9c VALU+TRANS;
+#   audit measures oc directly when wc < 16 so 0c/1c hazards fail closed; hardware passes reverse
+#   overwrite at >= 2c, giving 4.5x margin).
+# - WAR:WMMA->DS >= 8c (0 intervening insns before ds_load_b128; LDS round-trip adds ~20c+ before
+#   VGPR writeback, 0 errors even on reverse-order v[44:47] first). Reconciled with the C++ policy
+#   full-drain notes (block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_*page_tile_policy.hpp):
 #   in compiler-scheduled C++ without KeepOperandLive, clang can free an operand VGPR immediately and
 #   schedule a 0c VALU/DS overwrite behind a counted depctr_va_vdst(k>=1) while an older out-of-order
 #   WMMA is still reading operands; hand-scheduled ASM never relies on counted va_vdst(k>=1) for
