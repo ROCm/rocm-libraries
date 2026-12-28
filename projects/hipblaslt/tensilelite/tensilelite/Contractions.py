@@ -503,6 +503,10 @@ class ProblemType:
             predicates.append(ProblemPredicate("UseScaleCD", value=self.useScaleCD))
             predicates.append(ProblemPredicate("UseScaleAlphaVec", value=self.useScaleAlphaVec))
             predicates.append(ProblemPredicate("Sparse", value=self.sparse))
+            if self.sparse:
+                # Only sparse libraries carry a metadata layout; emitting this for
+                # dense problem types would change every existing library file.
+                predicates.append(ProblemPredicate("MetadataLayout", value=self.metadataLayout))
             predicates.append(ProblemPredicate("F32XdlMathOp", value=self.f32XdlMathOp))
             predicates.append(ProblemPredicate("SupportDeviceUserArguments", value=self.supportDeviceUserArguments))
             predicates.append(ProblemPredicate("SwizzleTensorA", value=self.swizzleTensorA))

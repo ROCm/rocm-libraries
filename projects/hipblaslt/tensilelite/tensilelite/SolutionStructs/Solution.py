@@ -232,9 +232,9 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject was emitted, in which case ``state["Valid"]`` is also ``False``
       and the caller should propagate the early return upstream.
   """
-  hasMXBlock   = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
-  hasMxSwizCap = bool(archCaps.get("HasMXScaleSwizzle", False))
-  isGfx950     = state["ISA"] == (9, 5, 0)
+  hasMXBlock      = bool(state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
+  hasMxSwizCap    = bool(archCaps.get("HasMXScaleSwizzle", False))
+  hasHostPreSwiz  = bool(archCaps.get("SupportsHostPreSwizzleMxScale", False))
 
   if not validateHostPreSwizzle128x4(state, False, printRejectionReason):
     return False
@@ -270,7 +270,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
   if state["MXScaleFormat"] == "Auto":
     if state["MXLoadInst"] == "TDM":
       state["MXScaleFormat"] = "InMemorySwizzle"
-    elif hasMXBlock and isGfx950:
+    elif hasMXBlock and hasHostPreSwiz:
       state["MXScaleFormat"] = "HostPreSwizzle"
     else:
       state["MXScaleFormat"] = "NoSwizzle"
@@ -293,7 +293,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle requires MXLoadInst=BufferLoad")
       return False
-    if state["MXScaleFormat"] == "HostPreSwizzle" and not isGfx950:
+    if state["MXScaleFormat"] == "HostPreSwizzle" and not hasHostPreSwiz:
       reject(state, printRejectionReason,
              "MXScaleFormat=HostPreSwizzle is only implemented on the gfx950 host pipeline")
       return False
@@ -316,7 +316,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
 
     # gfx1250 MX scales require a swizzled format (InMemorySwizzle via TDM).
     # NoSwizzle is not supported on this arch.
-    if (state["ISA"] == (12, 5, 0) or state["ISA"] == (12, 5, 1)) and state["MXScaleFormat"] == "NoSwizzle":
+    if state["MXScaleFormat"] == "NoSwizzle" and not archCaps.get("SupportsNoSwizzleMxScale", True):
       reject(state, printRejectionReason,
              "MXScaleFormat=NoSwizzle is not supported on gfx1250")
       return False
@@ -2119,24 +2119,24 @@ class Solution(collections.abc.Mapping):
     # KernelWriterConversion helper emits invalid HIP for Batch{C,D}. Runtime
     # general-batch is still available via ArgType==3 on StridedBatched
     # SupportUserArgs kernels. See AIHPBLAS-4369.
-    if (not state["ProblemType"]["StridedBatched"]) and tuple(state["ISA"])[:2] == (12, 5):
+    if (not state["ProblemType"]["StridedBatched"]) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsNonStridedBatched"]:
       reject(state, printRejectionReason, "StridedBatched=False is not supported on gfx1250")
 
     # Batched=False has no batch index, but computeLoadSrd still branches to the
     # StridedBatchedGemmLoad labels that are only created for a batch index, and
     # KernelWriterConversion still emits batchIdx = id2.
-    if (not state["ProblemType"].get("Batched", True)) and tuple(state["ISA"])[:2] == (12, 5):
+    if (not state["ProblemType"].get("Batched", True)) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsNonBatched"]:
       reject(state, printRejectionReason, "Batched=False is not supported on gfx1250")
 
     # The KernelWriterConversion / KernelWriterBetaOnly helpers hard-code
     # stride0 == 1 and assert on UseInitialStridesCD. See AIHPBLAS-4390.
-    if state["ProblemType"].get("UseInitialStridesCD", False) and tuple(state["ISA"])[:2] == (12, 5):
+    if state["ProblemType"].get("UseInitialStridesCD", False) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsInitialStridesCD"]:
       reject(state, printRejectionReason, "UseInitialStridesCD=True is not supported on gfx1250")
 
     # UseInitialStridesAB needs len(IndexAssignments) strides (e.g. 3) per A/B,
     # but rocisa's kernarg loader has no 3-dword form and DeviceUserArguments
     # holds only two strides per tensor.
-    if state["ProblemType"].get("UseInitialStridesAB", False) and tuple(state["ISA"])[:2] == (12, 5):
+    if state["ProblemType"].get("UseInitialStridesAB", False) and not isaInfoMap[tuple(state["ISA"])].archCaps["SupportsInitialStridesAB"]:
       reject(state, printRejectionReason, "UseInitialStridesAB=True is not supported on gfx1250")
 
     ### ---> This is where we previously called matrixInstructionToMIParameters
@@ -2189,8 +2189,8 @@ class Solution(collections.abc.Mapping):
       # which leaves gfx1250 MX-fp8 below one tile per scale read and makes those
       # kernels fail to generate at all, so keep it on the path that wants it.
       # UseSubtileImpl is still the requested value here (the ISA restriction runs
-      # further down), hence the explicit gfx950 check.
-      if isMxf4SubtilePath(state) and tuple(state["ISA"])[:2] == (9, 5):
+      # further down), hence the gfx950 gate -- now the PinsMxScaleInputPerThread archCap.
+      if isMxf4SubtilePath(state) and isaInfoMap[tuple(state["ISA"])].archCaps["PinsMxScaleInputPerThread"]:
         if state["ProblemType"]["MXBlockA"]:
           state['MIInputPerThreadMXSA'] = 1
         if state["ProblemType"]["MXBlockB"]:
@@ -2236,12 +2236,14 @@ class Solution(collections.abc.Mapping):
           or state["MacroTile1"] != state["MacroTile"][1]:
         reject(state, printRejectionReason, "MacroTile mismatch")
 
-    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11
+    # dot2: currently only support fp16 with HPA on gfx942 or fp16 &bf16 on gfx950/gfx11.
+    # The per-dtype arch sets live in archCaps (HasDotInstructionHalf / HasDotInstructionBF16).
+    _dotArchCaps = isaInfoMap[tuple(state["ISA"])].archCaps
+    _dotDataType = state["ProblemType"]["DataType"]
     state["UseDotInstruction"] = (not state["EnableMatrixInstruction"]) \
       and state["ProblemType"]["HighPrecisionAccumulate"] \
-      and ((state["ISA"] == IsaVersion(9,4,2) and state["ProblemType"]["DataType"].isHalf()) \
-      or ((state["ISA"] == IsaVersion(9,5,0) or state["ISA"][0] == 11) \
-          and (state["ProblemType"]["DataType"].isBFloat16() or state["ProblemType"]["DataType"].isHalf())))
+      and ((_dotDataType.isHalf() and bool(_dotArchCaps["HasDotInstructionHalf"])) \
+      or (_dotDataType.isBFloat16() and bool(_dotArchCaps["HasDotInstructionBF16"])))
     if state["UseDotInstruction"]:
       # need modification for dot4 or dot8
       state["NumDotElements"] = 2
@@ -2397,17 +2399,21 @@ class Solution(collections.abc.Mapping):
     # Enable UseSubtileImpl on gfx950 and gfx1250; ignore user request on other ISAs.
     isa = tuple(state["ISA"])
     isgfx950 = isa[:2] == (9, 5)
-    isgfx1250 = isa[:2] == (12, 5)
-    state["UseSubtileImpl"] = state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
+    # bool(): archCaps values are ints (0/1); the old (isgfx950 or isgfx1250)
+    # literal was a Python bool, so keep the derived flag a bool for identity
+    # checks and byte-identical naming/serialization.
+    state["UseSubtileImpl"] = bool(state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"])
 
-    if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
+    if isaInfoMap[isa].archCaps["RequiresSubtileImplForMxScale"] \
+        and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")
 
     # The subtile swizzle (K stride = the pre-shuffled block stride, swizzleGeometry layoutK) is validated on
     # gfx950 only; gfx1250 swizzles go through the swizzled-TDM path (UseSubtileImpl=0, K stride 64 B). The
     # client pads the K of a swizzled F4 by UseSubtileImpl alone, so do not leave this combination open.
-    if isgfx1250 and state["UseSubtileImpl"] \
-        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]):
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isaInfoMap[isa].archCaps["SupportsSubtileSwizzleTensor"]:
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
 
     if state["UseSubtileImpl"]:
@@ -3365,7 +3371,8 @@ class Solution(collections.abc.Mapping):
       # plsinStoreDataTypes). Block scheduling does not follow -- it hangs off
       # isMxf4SubtilePath, which stays fp4-only.
       isMxIn = plsinStoreDataTypes(state)
-      isgfx950 = isa[:2] == (9, 5)
+      import rocisa
+      supportsPairedStore = rocisa.archCapsForIsa(isa)["SupportsSubtilePairedStore"]
       # _emit16bitSubtilePairedStore needs HPA on wave64 and cannot run on the
       # StreamK workspace accumulation paths. The dest type goes through
       # plsinDataTypes rather than being spelled out, so this cannot drift from
@@ -3421,7 +3428,7 @@ class Solution(collections.abc.Mapping):
       structuralFail = ((not isMxIn)
                         or (state.get("LocalSplitU", 1) > 1)
                         or (not state["UseSubtileImpl"])
-                        or (not isgfx950)
+                        or (not supportsPairedStore)
                         or (not state["EnableMatrixInstruction"])
                         or (state["PrefetchGlobalRead"] < 1)
                         or (not state["BufferStore"])
@@ -3545,9 +3552,10 @@ class Solution(collections.abc.Mapping):
     The second D store is added to the plain buffer-store epilogue only (addStore, tc 'D'),
     and it is a system-scope store, which only gfx1250 is validated for.
     """
+    import rocisa
     problemType = state["ProblemType"]
     limits = (
-      (tuple(state.get("ISA", (0, 0, 0))) == (12, 5, 0), "gfx1250"),
+      (rocisa.archCapsForIsa(tuple(state.get("ISA", (0, 0, 0))))["SupportsOutputPeerD"], "gfx1250"),
       (state.get("BufferStore", 1) == 1, "BufferStore=1"),
       # SCOPE_SYS with the LU/WB hint is not accepted by the assembler.
       (state.get("TemporalHintD", 0) != 3, "TemporalHintD != 3"),
@@ -3596,7 +3604,12 @@ class Solution(collections.abc.Mapping):
       state["BatchSizeEqual"] = 1
     # The limit that needs derived state (the decoupled pair) is checked where it exists.
     if _oneSidedMX(state):
-      if tuple(state["ISA"])[:2] != (12, 5):
+      # archCapsForIsa (a pure function of the ISA version) rather than the
+      # isaInfoMap registry: this reject is version-specific (gfx1250 12.5.x
+      # only), so a hypothetical arch that borrows gfx1250's IsaInfo entry must
+      # still be rejected. Mirrors the old tuple(state["ISA"])[:2] != (12,5).
+      import rocisa
+      if not rocisa.archCapsForIsa(tuple(state["ISA"]))["SupportsOneSidedMxScale"]:
         reject(state, printRejectionReason,
                "%s are implemented only for gfx1250 (ISA 12.5.x) TDM kernels; got ISA %s, whose MX "
                "scale path (UseSubtileImpl or buffer scale loads) has no one-sided support. Put MX "
@@ -3797,7 +3810,11 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if isa[:2] not in ((9, 4), (9, 5), (12, 5)):
+      if fusedA2A == "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsGemmA2A"]:
+        reject(state, printRejectionReason,
+               "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
+        return
+      if fusedA2A != "GemmA2A" and not isaInfoMap[isa].archCaps["SupportsFusedA2A"]:
         reject(state, printRejectionReason,
                "FusedA2A=%s requires a gfx94x/gfx95x/gfx1250 ISA" % fusedA2A)
         return
@@ -4270,13 +4287,13 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "Matrix instruction doesn't support InterleaveAlpha")
         return
       if state["ProblemType"]["DataType"].isInt8():
-        if isa[:2] == (9, 4):
+        if not isaInfoMap[isa].archCaps["SupportsSmallKInt8Mfma"]:
           if tuple(state["MatrixInstruction"])[:3] in ((32, 32, 8), (16, 16, 16)):
             reject(state, printRejectionReason, "v_mfma_i32_32x32x8 and v_mfma_i32_16x16x16 have been deprecated in gfx94x")
             return
       if state["ProblemType"]["ComputeDataType"].isDouble():
         # See [4,4,4,4] snop for more info
-        if state["MatrixInstruction"] == [4,4,4,4] and (not state['ISA'] == IsaVersion(9,0,10)) and state["_ScheduleIterAlg"] == 3:
+        if state["MatrixInstruction"] == [4,4,4,4] and (not isaInfoMap[isa].archCaps["SupportsMfma4x4x4x4"]) and state["_ScheduleIterAlg"] == 3:
           reject(state, printRejectionReason, "Currently Matrix instructions [4,4,4,4] is disabled.")
           return
       if state["UseF32XEmulation"]:
@@ -5410,7 +5427,7 @@ class Solution(collections.abc.Mapping):
       state["ValidDepthU"] = True
       state.pop(Solution.DCP_LDS_CAPACITY_REFUSED, None)
       state["DepthU"]      = depthuList[index[0]]
-      if (layoutInputs is None and tuple(state["ISA"]) == (12, 5, 0)
+      if (layoutInputs is None and isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
           and state["LDSSegmentInterleave"] != 0):
         layoutInputs = copy.deepcopy(state)
       selected, output = state, ""
@@ -5446,7 +5463,7 @@ class Solution(collections.abc.Mapping):
     # TODO: remove this if edge and tail are supported for fp4/fp6/bf6
     isFloat4 = state["ProblemType"]["DataTypeA"].isFloat4() or state["ProblemType"]["DataTypeB"].isFloat4()
     isFloat6 = state["ProblemType"]["DataTypeA"].is6bitFloat() or state["ProblemType"]["DataTypeB"].is6bitFloat()
-    if isa[:2] == (12, 5) and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
+    if isaInfoMap[isa].archCaps["AppliesFp4Fp6WmmaRestrictions"] and state["KernelLanguage"] == "Assembly" and (isFloat4 or isFloat6):
       # gfx1250 v0 silicon lacks the fp4 32x16 WMMA opcode. Gate on the *physical* opcode dims
       # MIBlock[0]/[1], not the effective MatrixInstM/N: under SourceSwap the effective extents
       # transpose (32x16 -> 16x32) while the physical opcode is unchanged. Real 32x16 fp4 configs
@@ -5714,7 +5731,7 @@ class Solution(collections.abc.Mapping):
     state["EnableESM2TrackValuVsrc"] = evaluateEnableESM2TrackValuVsrc()
     state["DisableXdlArbStall"] = evaluateDisableXdlArbStall()
 
-    state["ESMRuntimeGate"] = tuple(state["ISA"])[:2] == (12, 0)
+    state["ESMRuntimeGate"] = bool(isaInfoMap[isa].archCaps["NeedsEsmRuntimeGate"])
 
     # A 2D scaling tile divides the free dimension of the scale tensor, so a
     # partial last tile would need a scale covering fewer than MXBlockFree
@@ -6387,7 +6404,8 @@ class Solution(collections.abc.Mapping):
 
       # Check the final widths after iterate/VW resolution. Only mode 2 can select WTCB.
       mode = state["LDSSegmentInterleave"]
-      state["_WaveTileContiguousA"] = (mode in (-1, 1) and tuple(state["ISA"]) == (12, 5, 0)
+      state["_WaveTileContiguousA"] = (mode in (-1, 1)
+                                      and bool(isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"])
                                       and state["EnableMatrixInstruction"]
                                       and state["MIWaveGroup"] == [2, 2]
                                       and not TDMSplit.any_split(state)
@@ -7211,7 +7229,7 @@ class Solution(collections.abc.Mapping):
           return
 
       # Default LocalReadVectorWidth
-      if state["ISA"] == IsaVersion(9,5,0) and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
+      if isaInfoMap[isa].archCaps["UsesMxBlockLrvwCalc"] and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
         calLRVWFor950MX()
       else:
         calLRVW()
@@ -8577,7 +8595,7 @@ class Solution(collections.abc.Mapping):
     # Set 3 for MX (number of GRInc is doubled)
     if state["MinGRIncPerMfma"] == -1:
       state["MinGRIncPerMfma"] = 1
-      if isa == (9, 5, 0):
+      if isaInfoMap[isa].archCaps["TunesMinGRIncPerMfma"]:
         if state["EnableMatrixInstruction"] and state["MatrixInstM"] == 16 and state["MatrixInstB"] == 1:
           if numMFMA<=16 or (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
             state["MinGRIncPerMfma"] = 3
@@ -9207,7 +9225,7 @@ class Solution(collections.abc.Mapping):
     # lds max occupancy
     # MaxOccupancy counts workgroups per CU (CDNA) / per WGP (RDNA), so the floor must divide
     # the same pool getOccupancy does: gfx11 shares one 128 KB pool per WGP (2x DeviceLDS).
-    ldsPoolOccupancy = (2 if isa[0] == 11 else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
+    ldsPoolOccupancy = (2 if isaInfoMap[isa].archCaps["SharesLdsPoolAcrossWGP"] else 1) * isaInfoMap[isa].archCaps["DeviceLDS"]
     ldsSizeOccupancy = ldsPoolOccupancy // state["MaxOccupancy"]
     ldsNumBytesOccupancy = ldsSizeOccupancy
 
@@ -9713,7 +9731,7 @@ class Solution(collections.abc.Mapping):
                f"WTC{contiguousTc} bias gradient requires UseLoopModel=False "
                f"and HalfPLR disabled for BiasSrc={pt['BiasSrc']}")
         return
-      supported = (tuple(state["ISA"]) == (12, 5, 0)
+      supported = (isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
                    and segContiguousMISupported(state)
                    and state["WavefrontSize"] == 32 and state["MIWaveGroup"] == [2, 2]
                    and state["MIArchVgpr"] and state["LocalSplitU"] == 1
