@@ -1149,8 +1149,8 @@ TEST_F(PrecondGeneric, spildlt0_csr_value_and_index_type_combinations)
                                                             rocsparse_index_base_one);
 }
 
-// An integer matrix with a matching compute type passes the analysis, the binary-search
-// kernel then rejects the value type and the matrix is left untouched.
+// The compute type of an integer matrix is rejected by set_input, the analysis then
+// rejects the matrix because the compute type is unset, and the matrix is left untouched.
 TEST_F(PrecondGeneric, spildlt0_binsearch_unsupported_value_type)
 {
     using A                       = api<Kind::ildlt>;
@@ -1183,35 +1183,72 @@ TEST_F(PrecondGeneric, spildlt0_binsearch_unsupported_value_type)
     auto&                    descr = guard.descr;
     ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
     const rocsparse_datatype dtype = rocsparse_datatype_i32_r;
-    ASSERT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
-              rocsparse_status_success);
+    EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
+              rocsparse_status_not_implemented);
     const rocsparse_analysis_policy policy = rocsparse_analysis_policy_reuse;
     ASSERT_EQ(A::set(handle, descr, A::input(In::policy), &policy, sizeof(policy)),
               rocsparse_status_success);
 
-    size_t size = 0;
-    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::analysis), &size),
-              rocsparse_status_success);
-    device_vector<char> buffer{size ? size : size_t{1}};
+    device_vector<char> buffer{size_t{64}};
     ASSERT_TRUE(buffer.ptr);
-    ASSERT_EQ(A::run(handle, descr, mat, mat, A::stage(Stage::analysis), size, buffer.ptr),
-              rocsparse_status_success);
-
-    size_t compute_size = 0;
-    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::compute), &compute_size),
-              rocsparse_status_success);
-    device_vector<char> compute_buffer{compute_size ? compute_size : size_t{1}};
-    ASSERT_TRUE(compute_buffer.ptr);
-    EXPECT_EQ(A::run(handle,
-                     descr,
-                     mat,
-                     mat,
-                     A::stage(Stage::compute),
-                     compute_size,
-                     compute_size ? compute_buffer.ptr : nullptr),
-              rocsparse_status_invalid_value);
+    EXPECT_EQ(A::run(handle, descr, mat, mat, A::stage(Stage::analysis), 64, buffer.ptr),
+              rocsparse_status_not_implemented);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     EXPECT_EQ(to_host(val), hval);
+}
+
+namespace
+{
+    // A rejected compute type leaves the descriptor configurable.
+    template <Kind K>
+    void check_compute_types(rocsparse_handle handle)
+    {
+        using A = api<K>;
+        for(const rocsparse_datatype dtype : {rocsparse_datatype_f16_r,
+                                              rocsparse_datatype_bf16_r,
+                                              rocsparse_datatype_i8_r,
+                                              rocsparse_datatype_u8_r,
+                                              rocsparse_datatype_i32_r,
+                                              rocsparse_datatype_u32_r})
+        {
+            SCOPED_TRACE(dtype);
+            descr_guard<K> guard(handle);
+            auto&          descr = guard.descr;
+            ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
+                      rocsparse_status_not_implemented);
+            const rocsparse_datatype f64 = rocsparse_datatype_f64_r;
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &f64, sizeof(f64)),
+                      rocsparse_status_success);
+        }
+        for(const rocsparse_datatype dtype : {rocsparse_datatype_f32_r,
+                                              rocsparse_datatype_f64_r,
+                                              rocsparse_datatype_f32_c,
+                                              rocsparse_datatype_f64_c})
+        {
+            SCOPED_TRACE(dtype);
+            descr_guard<K> guard(handle);
+            auto&          descr = guard.descr;
+            ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+            EXPECT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
+                      rocsparse_status_success);
+        }
+    }
+}
+
+TEST_F(PrecondGeneric, spilu0_unsupported_compute_types)
+{
+    check_compute_types<Kind::ilu>(handle);
+}
+
+TEST_F(PrecondGeneric, spic0_unsupported_compute_types)
+{
+    check_compute_types<Kind::ic>(handle);
+}
+
+TEST_F(PrecondGeneric, spildlt0_unsupported_compute_types)
+{
+    check_compute_types<Kind::ildlt>(handle);
 }
 
 namespace
