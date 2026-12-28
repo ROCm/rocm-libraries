@@ -26,6 +26,8 @@ _OWN_TDM2_PGR2 = {"StinkyTofuGirFrameMode": "",
                   "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1", "tdm2_pgr2"]}
 _OWN_TDM2_EPS = {"StinkyTofuGirFrameMode": "",
                  "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1", "tdm2_pgr2", "tdm2_eps"]}
+#: The families of the kernels that prefetch across persistent tiles.
+_OWN_PAP = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm2_pap", "tdm2_eps"]}
 
 
 def _mode(value):
@@ -377,3 +379,36 @@ def test_an_owned_half_plr_kernel_leaves_each_copy_of_its_loop_with_the_fill_in_
             assert "GIR fence (WAR)" in copy and "GIR fence (RAW)" in copy, base
             assert "s_wait_tensorcnt" in copy, base
             assert "s_wait_tensorcnt 0" not in copy.rsplit("tensor_load_to_lds", 1)[1], base
+
+
+def _ownedPapKernels():
+    return [(base, src, kernel) for entry in corpus.PAP
+            for base, src, err, kernel in _emitEntry(entry, _OWN_PAP)
+            if not err and kernel["PrefetchAcrossPersistent"] and Mode.ownsLegacyLds(kernel)]
+
+
+def test_an_owned_pap_kernel_orders_the_first_fill_on_both_paths_into_the_tile():
+    # The tile before may have issued the first fill, in which case this one branches past its own.
+    # The wait and the fence ahead of the first read must therefore lie behind the join.
+    kernels = _ownedPapKernels()
+    assert {kernel["PrefetchGlobalRead"] for _, _, kernel in kernels} == {1, 2}
+    for base, src, _ in kernels:
+        assert "s_cbranch_scc1 label_SK_PrefetchPrimed" in src, base
+        joined = src.index("\nlabel_SK_PrefetchPrimedMerge:")
+        ahead = src[joined:src.index("\nds_load", joined)]
+        assert "GIR fence (RAW)" in ahead, base
+        assert "s_wait_tensorcnt" in ahead[:ahead.index("GIR fence (RAW)")], base
+
+
+def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_cluster():
+    # The signal lets a peer workgroup write this one's LDS, and wave 0 posts it for all: they must
+    # have met after their reads, and the fill they wait for must have landed.
+    kernels = [(base, src, kernel) for base, src, kernel in _ownedPapKernels()
+               if kernel["ClusterBarrier"]]
+    assert {kernel["PrefetchGlobalRead"] for _, _, kernel in kernels} == {1, 2}
+    for base, src, _ in kernels:
+        end = src.index("\nlabel_PersistentMC_SkipPapSignal")
+        handshake = src[src.rindex("s_cbranch_scc1 label_PersistentSkipPrefetch", 0, end):end]
+        order = re.findall(r"^s_(?:wait_dscnt 0|barrier_(?:signal|wait) -\d)", handshake, re.M)
+        assert order == ["s_wait_dscnt 0", "s_barrier_signal -1", "s_barrier_wait -1",
+                         "s_barrier_signal -3"], base

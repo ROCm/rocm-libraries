@@ -166,6 +166,7 @@ class _ClassicPapWriter:
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
+_ClassicPapWriter._papWriteBuffer = KernelWriter._papWriteBuffer
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -1186,16 +1187,17 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     """A DataParallel spatial cluster orders the group behind its cluster
     handoff (drain, barrier, cluster sync), so the group keeps the tensor
     token: a bank tag would make the planner and the cluster barrier pass add
-    a second barrier and cluster sync."""
+    a second barrier and cluster sync. GIR is told the bank the group writes."""
     writer = _ClassicPapWriter()
     writer.states.numItersPLR = plr
     # Outside a cluster the group would be tagged with bank 0 for both PLRs.
     writer.states.ldsTokens.readIdx = 0 if plr == 0 else 1
     writer.states.ldsTokens.tensorIdx = 1
-    tags = []
+    tags, fills = [], []
 
     def global_read_do(kernel, offset, tensor_parameters):
         tags.append(writer.states.ldsTokens.tensorIdx)
+        fills.append(writer.states.ldsTokens.fillIdx)
         return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
 
     writer.globalReadDo = global_read_do
@@ -1205,6 +1207,7 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
 
     assert len(tags) == 2 and set(tags) == {1}
+    assert fills == [0, 0] and writer.states.ldsTokens.fillIdx is None
     assert writer.states.ldsTokens.tensorIdx == recorderOf(writer).cursor.next(1)
 
 

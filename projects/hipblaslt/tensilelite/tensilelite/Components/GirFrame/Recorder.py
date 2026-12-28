@@ -46,7 +46,7 @@ cursor. They are kept; the plain cursor is a fill candidate for this reason.
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from .. import TDMSplit as _tdm_split
 from ..DecouplePGR import (DCP_THICK_GATE_TOKENS, dcpLdsSide, decoupledSingleBuffered,
@@ -88,7 +88,7 @@ LOCAL_WRITES = Storage(OPERAND)
 
 #: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
 RECORDED_FAMILIES = frozenset({Families.TDM2_PGR1, Families.TDM2_PGR2, Families.TDM2_EPS,
-                               Families.TDM3})
+                               Families.TDM2_PAP, Families.TDM3})
 
 #: Streams: each moves one kind of LDS address through an operand's buffers.
 READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
@@ -138,6 +138,8 @@ class LdsTokenState:
     dcpTokenGate: bool = False
     readIdx: int = 0
     tensorIdx: int = 0
+    # The token of the buffer a TDM fill writes where `tensorIdx` names another (`tensorTagged`).
+    fillIdx: Optional[int] = None
     writeIdx: int = 0
     directToLdsIdx: int = 0
     # Under the DCP token gate, the read and tensor cursors of each side.
@@ -183,9 +185,12 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Observe or Own, for the families in RECORDED_FAMILIES."""
+    Observe or Own, for the families in RECORDED_FAMILIES. HalfPLR emits the fill of
+    PrefetchAcrossPersistent once for all copies of its loop body, behind the region, where
+    StinkyTofu takes no action, so a kernel with both is not described."""
     return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
-        and Families.classify(kernel) in RECORDED_FAMILIES
+        and Families.classify(kernel) in RECORDED_FAMILIES \
+        and not (kernel.get("PrefetchAcrossPersistent") and kernel.get("HalfPLR"))
 
 
 def _stamp(inst, data):
@@ -460,19 +465,20 @@ class LdsCursor:
         self.states.ldsTokens.lockReadSwap = True
 
     @contextmanager
-    def tensorTagged(self, token):
+    def tensorTagged(self, token, buffer):
         """Tag the tensor loads issued inside the block with `token`, then restore the cursor.
 
         A PAP prefetch group writes the bank its own token names, not the one the tensor cursor
-        holds, and the cursor is the same afterwards.
+        holds, and the cursor is the same afterwards. `buffer` is the token of the bank the group
+        does write, which StinkyTofu is told: a spatial cluster's `token` names another.
         """
         t = self.states.ldsTokens
-        previous = t.tensorIdx
-        t.tensorIdx = token
+        previous = t.tensorIdx, t.fillIdx
+        t.tensorIdx, t.fillIdx = token, buffer
         try:
             yield
         finally:
-            t.tensorIdx = previous
+            t.tensorIdx, t.fillIdx = previous
 
     def resetForTailLoop(self):
         """Point every cursor at buffer 0 before tail-loop codegen."""
@@ -603,6 +609,8 @@ class GirFrameRecorder:
         # not rotate: two of its writes never conflict across waves, while a read of it still may.
         crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
             and (rotating or role not in (WRITE, FILL))
+        if rotating and role == FILL and self.states.ldsTokens.fillIdx is not None:
+            tokens = (self.states.ldsTokens.fillIdx,)
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}

@@ -33,7 +33,7 @@ def forcedMode():
 
 #: The PrefetchGlobalRead levels at which GIR can order each legacy family it can own.
 _OWNABLE_PGR = {Families.TDM3: (2,), Families.TDM2_PGR1: (1,), Families.TDM2_PGR2: (2,),
-                Families.TDM2_EPS: (1, 2)}
+                Families.TDM2_EPS: (1, 2), Families.TDM2_PAP: (1, 2)}
 
 #: The legacy families whose kernels can hand their LDS ordering to GIR;
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
@@ -57,8 +57,8 @@ def ownershipBlockers(state, family=None):
     without the loop model, as a kernel of `family`, by default the family `state` is in.
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250, and
-    they order more than one wave: tdm3 and tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1, tdm2_eps at
-    either. A PGR0 kernel prefetches no tile ahead of its loop, so the region StinkyTofu analyses
+    they order more than one wave: tdm3 and tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1, tdm2_eps and
+    tdm2_pap at either. A PGR0 kernel prefetches no tile ahead of its loop, so the region StinkyTofu analyses
     is its loop body alone, without the back edge. The frame analysis counts the waves LocalSplitU
     adds along K (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count
     the waves of WaveSplitK, which stays out.
@@ -67,8 +67,15 @@ def ownershipBlockers(state, family=None):
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
     bodies of ExpandPointerSwap on two buffers, tdm2_eps, but not on three, nor the bodies of
     DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
-    which brings two buffers back to where the trip began but not three. Decoupled PGR, TDMSplit
-    and PrefetchAcrossPersistent rotate their buffers otherwise.
+    which brings two buffers back to where the trip began but not three. Decoupled PGR and
+    TDMSplit rotate their buffers otherwise.
+
+    PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
+    tile branches past its own first fill. GIR sees the two tiles as one region without the edge
+    between them. The fence and the storage wait it places for the first fill lie behind the join of
+    both paths, so they serve the tile that was prefetched as well. HalfPLR emits that fill once
+    for all copies of its loop body, behind the loop: which buffer it writes depends on the copy
+    that jumps to it, and the region ends before it, so the two together stay out.
 
     Three features put LDS accesses or address writes in the region that the recorder does not
     describe. A fused all-to-all kernel passes its election ticket through LDS.
@@ -95,14 +102,14 @@ def ownershipBlockers(state, family=None):
         yield "ExpandPointerSwap"
     if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"
+    if state.get("PrefetchAcrossPersistent") and state.get("HalfPLR"):
+        yield "HalfPLR with PrefetchAcrossPersistent"
     if state["DirectToVgprA"] or state["DirectToVgprB"]:
         yield "DirectToVgpr"
     if pgrLevelsForTensors(state)[0]:
         yield "decoupled PGR"
     if state["TDMSplit"]:
         yield "TDMSplit"
-    if state["PrefetchAcrossPersistent"]:
-        yield "PrefetchAcrossPersistent"
     if state.get("ReuseAcrossPersistent"):
         yield "ReuseAcrossPersistent"
     if state.get("TDMStoreInst"):

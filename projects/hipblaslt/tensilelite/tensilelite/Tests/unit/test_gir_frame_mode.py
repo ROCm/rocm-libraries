@@ -25,6 +25,8 @@ TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 TDM2_PGR1 = dict(TDM2_PGR2, PrefetchGlobalRead=1)
 #: A tdm2_eps kernel GIR can own: the tdm2_pgr1 kernel above with two copies of its loop.
 TDM2_EPS = dict(TDM2_PGR1, ExpandPointerSwap=True)
+#: A tdm2_pap kernel GIR can own: the tdm2_pgr2 kernel above, prefetching the next tile.
+TDM2_PAP = dict(TDM2_PGR2, PrefetchAcrossPersistent=True)
 
 
 @pytest.fixture
@@ -55,6 +57,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
     assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=0)) == Mode.OFF
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
     assert Mode.girFrameMode(TDM2_EPS) == Mode.OWN
+    assert Mode.girFrameMode(TDM2_PAP) == Mode.OWN
     assert Mode.ownedFamilies() == Mode.OWNABLE_FAMILIES
 
 
@@ -79,7 +82,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    {"PrefetchAcrossPersistent": True},
     # The reuse copy of the compute section moves the resident operand's LDS address differently.
     {"ReuseAcrossPersistent": 1},
     # The recorder names the stores of the staged D tile as slot 0 of A and B.
@@ -181,7 +183,7 @@ def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {}, {"PrefetchGlobalRead": 2}, {"LocalSplitU": 2},
+    {}, {"PrefetchGlobalRead": 2}, {"LocalSplitU": 2}, {"PrefetchAcrossPersistent": True},
     {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
 ])
 def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
@@ -201,7 +203,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"NumThreads": 32},
     {"WaveSplitK": True},
     {"TDMSplit": True},
-    {"PrefetchAcrossPersistent": True},
     {"ReuseAcrossPersistent": 1},
     {"TDMStoreInst": True},
     {"DirectToVgprA": True},
@@ -210,6 +211,33 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
 def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_eps"])
     state = dict(TDM2_EPS, **overrides)
+    assert not Mode.ownable(state)
+    assert Mode.girFrameMode(state) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"PrefetchGlobalRead": 1}, {"UnrollLoopSwapGlobalReadOrder": 1},
+    {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+])
+def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
+    auto(["tdm2_pap"])
+    state = dict(TDM2_PAP, **overrides)
+    assert Mode.ownable(state)
+    assert Mode.ownsLegacyLds(state)
+    assert Mode.girFrameMode(dict(state, PrefetchAcrossPersistent=False)) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", [
+    {"_ScheduleIterAlg": 3},
+    {"NumThreads": 32},
+    # All copies of the loop body share one prefetch, which writes the buffer of the copy it left.
+    {"HalfPLR": True},
+    {"ReuseAcrossPersistent": 1},
+    {"DirectToVgprA": True},
+])
+def test_gir_does_not_own_a_tdm2_pap_kernel_it_cannot_order(auto, overrides):
+    auto(["tdm2_pap"])
+    state = dict(TDM2_PAP, **overrides)
     assert not Mode.ownable(state)
     assert Mode.girFrameMode(state) == Mode.OFF
 
@@ -231,7 +259,7 @@ def test_gir_owns_the_legacy_families_listed(auto, families):
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
 
 
-@pytest.mark.parametrize("families", [["tdm2_pap"], ["tdm3", "no_such_family"], "tdm3,tdm2_pap"])
+@pytest.mark.parametrize("families", [["dcp"], ["tdm3", "no_such_family"], "tdm3,dcp"])
 def test_only_an_ownable_family_may_be_listed(auto, families):
     auto(families)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):

@@ -79,6 +79,21 @@ HALF_PLR = (
     Entry(_COMMON + "wave_tile_contiguous_gfx1250.yaml", 3, 1, {(Families.TDM2_PGR2, _NONE)}),
 )
 
+#: The kernels that prefetch the next persistent tile's first buffer: with a cluster handshake ahead
+#: of that fill at PGR1 and at PGR2, and without a cluster at both.
+PAP = (
+    Entry(os.path.join(_DESIGNED, "streamk_pap_cluster_multicast.yaml"), 0, 4,
+          {(Families.TDM2_PAP, _DP)}),
+    Entry("tensilelite/Tests/common/streamk/gfx1250/data_parallel_cluster_aid_mapping.yaml", 0, 8,
+          {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
+    Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
+    Entry(CORPUS_CONFIG, 16, 1, {(Families.TDM2_EPS, _SK)}),
+    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 8,
+          {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
+    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 1, 2, {(Families.TDM2_PAP, _SK)}),
+    Entry(_STREAMK + "sk_sgemm_pap.yaml", 1, 4, {(Families.TDM2_PAP, _SK)}),
+)
+
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
@@ -96,11 +111,8 @@ MANIFEST = (
           {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "segment_b_rotate_mx_scale_gfx1250.yaml", 0, 2, {(Families.TDM2_PGR1, _NONE)}),
     Entry(os.path.join(_DESIGNED, "streamk.yaml"), 0, 1, {(Families.TDM2_PGR1, _SK)}),
-    Entry(os.path.join(_DESIGNED, "streamk_pap_cluster_multicast.yaml"), 0, 4,
-          {(Families.TDM2_PAP, _DP)}),
     Entry(os.path.join(_DESIGNED, "streamk_tdm_prefetchgl2.yaml"), 0, 4, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 0, 2, {(Families.TDM2_PGR2, _SK)}),
-    Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
@@ -112,10 +124,6 @@ MANIFEST = (
     Entry(_COMMON + "cgemm_gfx1250.yaml", 0, 4,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
-    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 8,
-          {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
-    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 1, 2, {(Families.TDM2_PAP, _SK)}),
-    Entry(_STREAMK + "sk_sgemm_pap.yaml", 1, 4, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 7, 1, {(Families.TDM2_PAP, _SK)}),
     Entry(_COMMON + "stinky_sia4_gfx1250-strict.yaml", 1, 2, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 8, 1, {(Families.TDM2_EPS, _SK)}),
@@ -126,7 +134,8 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 13, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
-) + HALF_PLR
+    Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
+) + HALF_PLR + PAP
 
 
 def entryName(entry):

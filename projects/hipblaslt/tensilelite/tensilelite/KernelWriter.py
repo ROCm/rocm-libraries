@@ -81,7 +81,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import handOver, nameActions
+from .Components.GirFrame.Finalize import clusterHandshakeBarriers, handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
@@ -230,7 +230,9 @@ def stripGirFencedBarriers(rootModule):
   """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
   how many: those between its first and last action. A barrier before the first one orders LDS
   accesses the frame contract does not describe; one after the last action (the tail loop, the
-  epilogue), a cluster-scope barrier and a scaffold-owned sync stay as well."""
+  epilogue), a cluster-scope barrier, the local barrier of a cluster handshake
+  (`clusterHandshakeBarriers`) and a scaffold-owned sync stay as well."""
+  handshakes = clusterHandshakeBarriers(rootModule)
   actions = [index for index, item in enumerate(rootModule.flatitems())
              if sched_is_instruction(item) and item.getGirActionData() is not None]
   first = actions[0] if actions else -1
@@ -248,7 +250,7 @@ def stripGirFencedBarriers(rootModule):
         continue
       index, position = position, position + 1
       if sched_is_barrier(item) and not owned and not sched_rocisa_view(item).clusterScope \
-         and first < index < last:
+         and first < index < last and id(item) not in handshakes:
         removed += 1
         continue
       keptItems.append(item)
@@ -4119,7 +4121,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
       # Tag the loads with the bank they write (_papWriteToken); the token
       # state after the issue is unchanged.
-      with recorderOf(self).cursor.tensorTagged(self._papWriteToken(kernel)):
+      with recorderOf(self).cursor.tensorTagged(self._papWriteToken(kernel),
+                                                self._papWriteBuffer()):
         _emitGlobalReadsSplatFirst(
           kernel, tensorParameters1st, tensorParameters2nd,
           lambda: emitTensorLoad(tensorParameters1st),
@@ -9047,7 +9050,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
-        handOver(legacyFrame)
+        handOver(legacyFrame, clusterHandshakeBarriers(moduleKernelBody.body))
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
@@ -13651,6 +13654,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     assert not self.states.ldsTokens.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
     if persistentSpatialCluster(kernel):
       return self.states.ldsTokens.tensorIdx
+    return self._papWriteBuffer()
+
+  def _papWriteBuffer(self):
+    """Token of the LDS bank a PAP group writes, a spatial cluster's too (_papWriteToken)."""
     if self.states.numItersPLR == 0:
       return self.states.ldsTokens.readIdx
     return recorderOf(self).cursor.next(self.states.ldsTokens.readIdx)

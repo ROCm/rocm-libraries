@@ -118,17 +118,37 @@ def spanWithModules(body):
     return [(item, names) for _, item, names in flat[first:last + 1]]
 
 
-def handOver(frame):
+def clusterHandshakeBarriers(body):
+    """`{id: barrier}` of the workgroup barriers of `body` that belong to a cluster handshake: those in a
+    module that holds a cluster-scope barrier itself. Every wave must have finished its reads before
+    the elected one releases a peer's LDS buffer, so the barrier has to stay ahead of the cluster
+    signal, where a fence GIR places next to the fill would not be."""
+    from rocisa.code import Module
+    from ...ir import sched_is_barrier, sched_rocisa_view
+    found, modules = {}, [body]
+    while modules:
+        items = modules.pop().items()
+        modules += [item for item in items if isinstance(item, Module)]
+        barriers = [item for item in items if sched_is_barrier(item)]
+        if any(sched_rocisa_view(item).clusterScope for item in barriers):
+            found.update((id(item), item) for item in barriers
+                         if not sched_rocisa_view(item).clusterScope)
+    return found
+
+
+def handOver(frame, handshakes=()):
     """Hand the region of `frame` to GIR, for a legacy kernel it owns: no workgroup barrier may be
     left between GIR's first and last action, since GIR's fence placement would take it for a fence
     it did not place, and the region's instructions lose their memory tokens, which the GIR action
-    data replaces. Returns how many instructions lost them."""
+    data replaces. `handshakes` holds the ids of the barriers that stay
+    (`clusterHandshakeBarriers`), which GIR takes for the fences they are. Returns how many instructions lost their tokens."""
     from ...ir import sched_is_barrier, sched_rocisa_view
     span = [inst for block in frame.blocks for inst in block.instructions]
     actions = [index for index, inst in enumerate(span) if inst.getGirActionData() is not None]
     if actions:
         left = [_text(inst) for inst in span[actions[0]:actions[-1]]
-                if sched_is_barrier(inst) and not sched_rocisa_view(inst).clusterScope]
+                if sched_is_barrier(inst) and not sched_rocisa_view(inst).clusterScope
+                and id(inst) not in handshakes]
         if left:
             raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
                                      "fences, such as %s" % (frame.kernelName, len(left), left[:3]))

@@ -63,7 +63,8 @@ def test_owners_agrees_with_the_mode_and_says_why_a_kernel_is_on_tokens():
     assert result["failures"] == []
     reasons = {(k["entry"].rsplit("-", 1)[1], k["family"]): k["tokens"] for k in result["kernels"]}
     assert reasons["0", Families.TDM2_PGR2] == []
-    assert "PrefetchAcrossPersistent" in reasons["1", Families.TDM2_PAP]
+    assert reasons["1", Families.TDM2_PAP] == []
+    assert "family dcp" in reasons["3", Families.DCP]
     assert reasons["4", Families.TDM2_EPS] == []
     off = corpus.owners([corpus.CORPUS_CONFIG], overrides={"StinkyTofuGirFrameMode": "off"})
     assert all(kernel["tokens"] for kernel in off["kernels"])
@@ -78,7 +79,7 @@ def test_every_ownership_blocker_keeps_a_kernel_on_tokens():
     # `owners` counts by the blockers, so a kernel with one must not be ownable, and one without
     # must be.
     from config_harness import map_config_kernels
-    for problem in range(12):
+    for problem in range(18):
         for base, (blockers, ownable) in map_config_kernels(
                 corpus.CORPUS_CONFIG, lambda k: (list(Mode.ownershipBlockers(k)), Mode.ownable(k)),
                 problem_index=problem):
