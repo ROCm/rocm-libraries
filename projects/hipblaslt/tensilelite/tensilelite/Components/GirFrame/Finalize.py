@@ -25,6 +25,7 @@ as an edge.
 from dataclasses import dataclass, field
 
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, cfg_edges
+from .Divergence import waveDivergentBranches
 from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM, WRITE_STREAM,
                        GirFrameCheckError, addressStreams, dropTokens)
 
@@ -555,6 +556,29 @@ def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName="
                                  % (kernelName, len(wrong), wrong[:3]))
 
 
+def divergentLabels(body, blocks, kernelName=""):
+    """The labels of `blocks`, the blocks of `body`'s analysed span, that a branch only some waves take
+    jumps to (`waveDivergentBranches`), in program order. The wave index a branch of the span tests
+    can come from code ahead of the span, so this looks at the whole body."""
+    leaves = [item for item, _ in _walk(body)]
+    targets = {id(leaves[branch]): leaves[label].getLabelName()
+               for branch, label in waveDivergentBranches(leaves).items()}
+    inSpan = {block.label for block in blocks if block.label}
+    out = []
+    for position, block in enumerate(blocks):
+        last = block.instructions[-1] if block.instructions else None
+        if id(last) not in targets:
+            continue
+        label = targets[id(last)]
+        if label in inSpan:
+            out.append(label)
+        elif any(after.anchor is not None for after in blocks[position + 1:]):
+            raise GirFrameCheckError("%s: only some waves branch to %s, past the end of the region "
+                                     "StinkyTofu analyses, so no fence may follow the branch"
+                                     % (kernelName, label))
+    return list(dict.fromkeys(out))
+
+
 def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
@@ -622,6 +646,7 @@ def nameActions(writer, body):
 
     contract = frame.contract
     contract.cfgEdges = anchorTransitions(blocks, back)
+    contract.divergentLabels = divergentLabels(body, blocks, kernelName)
     if not generations:
         return frame
     frame.streams = {generation.id: key for key, generation in generations.items()}

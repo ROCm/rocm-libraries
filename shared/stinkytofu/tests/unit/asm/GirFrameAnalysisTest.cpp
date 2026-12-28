@@ -3085,6 +3085,102 @@ TEST(GirFrameAnalysisTest, AFenceNeverStandsInASeamOnlySomeAgentsEnter) {
     EXPECT_EQ(barriers(head), 1);
 }
 
+// entry -> outer -> inner -> drain -> innerEnd -> outerEnd, where `outer` and `inner` can branch to
+// their ends. `entry` stores into LDS and `drain` reads it.
+struct DivergentBranches {
+    Function function{"divergent_branches"};
+    std::map<std::string, BasicBlock*> blocks;
+
+    explicit DivergentBranches(const char* contract, bool movesInside = false) {
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        setFunctionNumWaves(function, 2);
+        const std::vector<std::string> names = {"entry", "outer",    "inner",
+                                                "drain", "innerEnd", "outerEnd"};
+        for (const std::string& name : names) blocks[name] = function.createBasicBlock(name);
+        for (size_t i = 0; i + 1 < names.size(); ++i)
+            function.addEdge(blocks[names[i]], blocks[names[i + 1]]);
+        function.addEdge(blocks["outer"], blocks["outerEnd"]);
+        function.addEdge(blocks["inner"], blocks["innerEnd"]);
+
+        StinkyInstruction* fill =
+            createTensorLoadInBlock(blocks["entry"], GfxArchID::Gfx1250, 0, 8);
+        fill->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+        for (const char* name : {"outer", "inner"}) {
+            AsmIRBuilder builder(*blocks[name], GfxArchID::Gfx1250);
+            if (movesInside && blocks[name] == blocks["inner"])
+                createTensorLoadInBlock(blocks[name], GfxArchID::Gfx1250, 16, 24);
+            builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+        }
+        StinkyInstruction* read =
+            createDsReadB128InBlock(blocks["drain"], GfxArchID::Gfx1250, 0, 20);
+        read->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        function.setStringMetaData(kGirFrameContractKey, contract);
+    }
+
+    /// The labels of the blocks that hold a workgroup barrier once the fences are placed, or the
+    /// refusal.
+    std::vector<std::string> fences() {
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        PassContext context;
+        context.setGemmTileConfig(function.getGemmTileConfig());
+        createGirFencePlacementPass()->run(function, context, analyses);
+        if (context.isKernelRejected()) return {"refused"};
+        std::vector<std::string> out;
+        for (BasicBlock& block : function)
+            for (IRBase& node : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&node))
+                    if (isBarrierSignal(*inst)) out.push_back(block.getLabel());
+        return out;
+    }
+};
+
+// Each block here is its own GIR block, so no seam says that only some agents reach `drain`. The
+// producer does: a fence there would keep the agents that did not branch waiting for the others.
+TEST(GirFrameAnalysisTest, AFenceStandsAheadOfTheOutermostDivergentBranch) {
+    using Labels = std::vector<std::string>;
+    EXPECT_EQ(DivergentBranches("gir-frame-contract\n").fences(), Labels{"drain"});
+    EXPECT_EQ(DivergentBranches("gir-frame-contract\ndivergent label=innerEnd\n").fences(),
+              Labels{"inner"});
+    EXPECT_EQ(DivergentBranches("gir-frame-contract\ndivergent label=innerEnd\n"
+                                "divergent label=outerEnd\n")
+                  .fences(),
+              Labels{"outer"});
+}
+
+TEST(GirFrameAnalysisTest, AFenceDoesNotLeaveADivergentRegionPastMemoryItMoves) {
+    EXPECT_EQ(DivergentBranches("gir-frame-contract\ndivergent label=outerEnd\n", true).fences(),
+              std::vector<std::string>{"refused"});
+}
+
+// The two arms of an if/else are both divergent, and the block they join in is not.
+TEST(GirFrameAnalysisTest, ADivergentRegionHoldsBothArmsUpToTheirJoin) {
+    Function function("divergent_arms");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* head = function.createBasicBlock("head");
+    BasicBlock* even = function.createBasicBlock("even");
+    BasicBlock* odd = function.createBasicBlock("odd");
+    BasicBlock* join = function.createBasicBlock("join");
+    function.addEdge(head, even);
+    function.addEdge(head, odd);
+    function.addEdge(even, join);
+    function.addEdge(odd, join);
+    StinkyInstruction* fill = createTensorLoadInBlock(head, GfxArchID::Gfx1250, 0, 8);
+    fill->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, "gir-frame-contract\ndivergent label=odd\n");
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    ASSERT_EQ(frames.divergentRegions.size(), 1u);
+    EXPECT_EQ(frames.divergentRegions[0].source, head);
+    EXPECT_EQ(frames.divergentRegions[0].blocks,
+              (std::unordered_set<const BasicBlock*>{even, odd}));
+    EXPECT_EQ(frames.divergentRegionOf(join), nullptr);
+}
+
 constexpr const char* kPrunedStateContract =
     "gir-frame-contract\n"
     "gen 0  ring=2 entry=0\n"

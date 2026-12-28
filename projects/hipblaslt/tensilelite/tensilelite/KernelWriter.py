@@ -82,6 +82,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import clusterHandshakeBarriers, handOver, nameActions
+from .Components.GirFrame.Divergence import UNCONDITIONAL_BRANCHES, waveDivergentBranches
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
@@ -13874,81 +13875,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       {beginIdx for beginIdx, _branchIdx in loopSpanByLabel.values()} |
       {branchIdx for _beginIdx, branchIdx in loopSpanByLabel.values()})
 
-    # Track only wave-divergent SCC guards (parity / named wave), not trip-count
-    # branches that the whole workgroup takes together.
-    sccCompareClassPrefixes = ("SBitcmp", "SCmp")
-    sccClobberClassPrefixes = (
-      "SAdd", "SSub", "SAnd", "SOr", "SXor", "SNand", "SNor", "SXnor",
-      "SNot", "SLShift", "SAShift", "SBfe", "SAbs", "SBcnt", "SFf",
-      "SFlbit", "SQuadmask", "SWqm", "SBitset", "SPack", "SMin", "SMax",
-    )
-
-    # List unconditional branches explicitly; unknown branch types are treated
-    # as conditional (safe to hoist once, unsafe to ignore).
-    unconditionalBranchClassNames = (
-      "SBranch", "SLongBranch", "SLongBranchPositive", "SLongBranchNegative",
-    )
-
-    # A flipped region may feed this SCC/sgpr dataflow analysis LogicalLeaf items;
-    # read each item's rocisa view so type-name / .dst / .srcs introspection matches
-    # the rocisa instruction it replaced, instead of being silently blind to the leaf
-    # (sched_rocisa_view). Byte-identical for a pure-rocisa tree.
-    def _isConditionalBranch(leaf):
-      leaf = sched_rocisa_view(leaf)
-      return isinstance(leaf, BranchInstruction) and \
-             type(leaf).__name__ not in unconditionalBranchClassNames
-
-    def _writtenSgprNumbers(leaf):
-      leaf = sched_rocisa_view(leaf)
-      dst = getattr(leaf, "dst", None)
-      if not isinstance(dst, RegisterContainer) or dst.regType != "s" or \
-         dst.regName is not None or dst.regIdx < 0:
-        return ()
-      return range(dst.regIdx, dst.regIdx + max(dst.regNum, 1))
-
-    def _readsAnySgprNumber(leaf, numbers):
-      leaf = sched_rocisa_view(leaf)
-      for src in (getattr(leaf, "srcs", None) or []):
-        if isinstance(src, RegisterContainer) and src.regType == "s" and \
-           src.regName is None and src.regIdx >= 0 and \
-           any(n in numbers
-               for n in range(src.regIdx, src.regIdx + max(src.regNum, 1))):
-          return True
-      return False
-
-    sgprNumberPattern = re.compile(r"\bs\[?(\d+)")
-    waveIdSgprs = set()
-    guardEndByIndex = {}
-    sccIsWaveDivergent = False
-    for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
-      if not sched_is_instruction(leaf):
-        continue
-      # rocisa view of the (possibly leaf) item for all raw type/text introspection.
-      leafView = sched_rocisa_view(leaf)
-      if _isConditionalBranch(leaf):
-        endIdx = labelDefIndex.get(getattr(leafView, "labelName", None))
-        # A backward branch is a loop back-edge, and a target this tree does not
-        # define is not a region that closes at a known point either.
-        if sccIsWaveDivergent and endIdx is not None and endIdx > idx:
-          guardEndByIndex[idx] = endIdx
-        continue
-      className = type(leafView).__name__
-      if className.startswith(sccCompareClassPrefixes):
-        text = str(leafView)
-        # ArgType bits 8+ are the released WaveIdx; domain tests mask into a temp, naming it in a comment only.
-        sccIsWaveDivergent = "WaveIdx" in text or "sgprArgType" in text or \
-            any(int(n) in waveIdSgprs for n in sgprNumberPattern.findall(text))
-      elif className.startswith(sccClobberClassPrefixes):
-        sccIsWaveDivergent = False
-
-      # Track numbered sgpr temporaries that hold a recomputed WaveIdx between
-      # v_readfirstlane_b32(vgprSerial) and the parity compare that consumes them.
-      written = _writtenSgprNumbers(leaf)
-      if written:
-        if isinstance(leafView, VReadfirstlaneB32) and "vgprSerial" in str(leafView):
-          waveIdSgprs.update(written)
-        elif not _readsAnySgprNumber(leaf, waveIdSgprs):
-          waveIdSgprs.difference_update(written)
+    # Only the branches some waves of the workgroup take, not the trip-count branches it takes together.
+    guardEndByIndex = waveDivergentBranches([leaf for leaf, _leafMod, _leafPos in flatLeaves])
 
     def _detectLoopHeadInfo():
       # Returns beginLabelName -> {token: [firstAccess, tailState]} where:
@@ -14011,7 +13939,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # unconditional branch / end of program).
     forwardBranchStates = {}
     fallthroughDead = False
-    unconditionalEndClassNames = unconditionalBranchClassNames + ("SEndpgm",)
+    unconditionalEndClassNames = UNCONDITIONAL_BRANCHES + ("SEndpgm",)
 
     def _mergeBranchStates(dst, src):
         # Tokens whose state differs between two incoming edges are dropped, so

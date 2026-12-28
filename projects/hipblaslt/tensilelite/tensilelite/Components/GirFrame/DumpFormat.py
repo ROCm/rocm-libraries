@@ -32,4 +32,5 @@ def contractText(contract) -> str:
                      % (need.dst, need.src, need.gen, join(need.values)))
     for edge in contract.cfgEdges:
         lines.append("edge src=%d dst=%d back=%d" % edge)
+    lines += ["divergent label=%s" % label for label in contract.divergentLabels]
     return "\n".join(lines) + "\n"

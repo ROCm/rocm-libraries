@@ -10,10 +10,11 @@ import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
 from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
-                                SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
-                                SSwapPCB64, TensorLoadToLds, VMovB32)
+                                SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, SEndpgm,
+                                SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from tensilelite.Components.GirFrame.Recorder import GirFrameCheckError
 from tensilelite.Lowering.gir.st_contract import (CfgEdge, FrameContract, Generation, Incoming,
                                                   install_contract)
 from toolchain_test_helpers import use_isa
@@ -320,15 +321,15 @@ def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_
 
 def test_the_gir_view_marks_an_action_that_moves_no_buffer_with_its_instruction():
     rec = _Recording()
-    other = rec._new(Recorder.ActionRecord(Recorder.OTHER))
+    mailbox = rec._new(Recorder.ActionRecord(Recorder.ACCESS, "", False, storage=Recorder.MAILBOX))
     unnamed = rec._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False,
                                              storage=Recorder.EPILOGUE))
     body = _module("body",
-                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(other, "Other"))),
+                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(mailbox, "Tensor"))),
                    _module("loopBody", Recorder._stamp(_read(), Recorder.Stamp(unnamed, "Ds"))))
     text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
     assert "# generations: -" in text
-    assert "  Mark  other {'inst': 'tensor_load_to_lds'}" in text
+    assert "  Mark  access {'inst': 'tensor_load_to_lds', 'storage': 'mailbox'}" in text
     assert "  Mark  access {'inst': 'ds_read_b64', 'stream': 'read', 'storage': 'epilogue'}" in text
 
 
@@ -708,3 +709,27 @@ def test_a_recorded_frame_hands_stinkytofu_one_contract_of_its_records(monkeypat
         ("addIncoming", {"dst": 3, "src": 1, "gen": 0, "value": 1, "relative": True}),
         ("addEdge", {"src": 1, "dst": 3, "back": False}),
         ("addEdge", {"src": 3, "dst": 3, "back": True})]
+
+
+def _waveTest():
+    return SBitcmp1B32(src0=sgpr("WaveIdx"), src1=0, comment="wave parity")
+
+
+def test_the_contract_names_the_labels_only_some_waves_branch_to():
+    """The wave index can be tested ahead of the span. A trip-count branch is taken by all waves."""
+    blocks = [SCBranchSCC1(labelName="label_Odd", comment=""), _read(), Label("Odd", ""),
+              SCmpEQU32(src0=sgpr("LoopCounterK"), src1=0, comment=""),
+              SCBranchSCC1(labelName="label_Done", comment=""), _read(), Label("Done", ""), _read()]
+    body = _module("body", _waveTest(), *blocks)
+    assert Finalize.divergentLabels(body, Finalize.splitBlocks(blocks)) == ["label_Odd"]
+
+
+def test_only_some_waves_may_not_branch_past_the_region():
+    rec = _Recording()
+    span = [_waveTest(), SCBranchSCC1(labelName="label_Far", comment=""), rec.epilogueRead()]
+    blocks = Finalize.splitBlocks(span)
+    body = _module("body", *span, Label("Far", ""))
+    assert Finalize.divergentLabels(body, blocks) == []
+    blocks[-1].actions.append((0, 0))
+    with pytest.raises(GirFrameCheckError, match="only some waves branch to label_Far"):
+        Finalize.divergentLabels(body, blocks)

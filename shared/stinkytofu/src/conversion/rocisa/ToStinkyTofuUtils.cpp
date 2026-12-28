@@ -2784,7 +2784,13 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
                 c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
             },
-            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"))
+        .def(
+            "addDivergentLabel",
+            [](GirFrameContract& c, const std::string& label) {
+                c.divergentLabels.push_back(label);
+            },
+            nb::arg("label"));
 
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
     // Used by Tensile to declare per-kernel region-clone jobs (e.g. InitCIterWmma).

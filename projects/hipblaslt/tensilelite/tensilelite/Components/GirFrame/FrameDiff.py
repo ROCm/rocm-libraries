@@ -130,6 +130,8 @@ def _contract_records(lines):
                      int(fields.get("relative", 0)) != 0))
         elif words[0] == "edge":
             out.add(("edge", int(fields["src"]), int(fields["dst"]), int(fields["back"]) != 0))
+        elif words[0] == "divergent":
+            out.add(("divergent", fields["label"]))
     return out
 
 

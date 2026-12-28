@@ -96,6 +96,16 @@ struct GirFrameContract {
     std::vector<GirFrameIncomingSpec> incomings;
     std::vector<GirFrameRequiresSpec> requires_;
     std::vector<GirFrameEdgeSpec> cfgEdges;
+    /// The labels that branches only some agents of a workgroup take jump to. Only the producer can
+    /// tell such a branch from one the whole workgroup takes together.
+    std::vector<std::string> divergentLabels;
+};
+
+/// The blocks only some agents run after the divergent branch that ends `source`: both of its arms,
+/// up to the first block every agent reaches again.
+struct GirDivergentRegion {
+    BasicBlock* source = nullptr;
+    std::unordered_set<const BasicBlock*> blocks;
 };
 
 /// A `gir.frame_contract` metadata blob, for hand-written `.stir` tests. `text` is the body
@@ -200,6 +210,8 @@ struct GirFrameAnalysis {
         /// `(operand, generation)` key that named the slot. Two storages share a ring iff they are
         /// slots of one operand's LDS buffer set.
         std::unordered_map<int, int> storageRing;
+        /// One per branch to one of the contract's `divergentLabels`, in program order.
+        std::vector<GirDivergentRegion> divergentRegions;
 
         bool empty() const {
             return !contract.loaded;
@@ -219,6 +231,9 @@ struct GirFrameAnalysis {
         /// every agent that enters that GIR block runs \p block. A conditionally-issued movement
         /// branches over itself, so its seam is a place only some agents reach.
         BasicBlock* girSkipSource(const BasicBlock* block) const;
+        /// The region of a divergent branch that holds \p block, or null when every agent that
+        /// reaches it runs it. Regions can nest, so the source can lie in another one.
+        const GirDivergentRegion* divergentRegionOf(const BasicBlock* block) const;
         const std::vector<GirFrame>& frames(const BasicBlock* block) const;
     };
 

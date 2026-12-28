@@ -176,6 +176,8 @@ class GirFrameDumpPass final : public GirFrameRecordPass {
             out << "edge src=" << external(edge.sourceAction)
                 << " dst=" << external(edge.destinationAction) << " back=" << (edge.back ? 1 : 0)
                 << "\n";
+        for (const std::string& label : contract.divergentLabels)
+            out << "divergent label=" << label << "\n";
         out << "contract-end\n";
     }
 

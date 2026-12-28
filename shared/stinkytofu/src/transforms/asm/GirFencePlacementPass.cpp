@@ -1426,10 +1426,53 @@ class GirFencePlacementPass final : public StinkyInstPass {
             }
             return branch;
         };
+        // The same rule for the branches the producer says only some agents take: the fence stands
+        // ahead of the outermost one whose region holds it.
+        const auto aheadOfDivergence =
+            [&](StinkyInstruction* marker) -> Expected<StinkyInstruction*> {
+            using Anchor = Expected<StinkyInstruction*>;
+            while (const GirDivergentRegion* region =
+                       frames.divergentRegionOf(marker->getParent())) {
+                const std::string where =
+                    "the divergent branch of '" + region->source->getLabel() + "'";
+                // A fence ahead of the branch does not order what the region moves before `marker`.
+                std::unordered_set<const BasicBlock*> seen;
+                std::vector<const BasicBlock*> work{marker->getParent()};
+                while (!work.empty()) {
+                    const BasicBlock* block = work.back();
+                    work.pop_back();
+                    for (const IRBase& node : *block) {
+                        const auto* inst = dyn_cast<StinkyInstruction>(&node);
+                        if (inst == marker) break;
+                        if (inst && counterOfProducer(*inst) != Counter::None)
+                            return Anchor::Error("GirFencePlacementPass: memory moves between " +
+                                                 where +
+                                                 " and the fence, so the fence cannot be "
+                                                 "hoisted ahead of it");
+                    }
+                    for (const BasicBlock* predecessor : block->getPredecessors())
+                        if (region->blocks.contains(predecessor) && seen.insert(predecessor).second)
+                            work.push_back(predecessor);
+                }
+                if (frames.frames(marker->getParent()) != frames.frames(region->source))
+                    return Anchor::Error("GirFencePlacementPass: a generation moves on between " +
+                                         where + " and the fence");
+                StinkyInstruction* branch = nullptr;
+                for (IRBase& node : *region->source)
+                    if (auto* inst = dyn_cast<StinkyInstruction>(&node))
+                        if (isBranch(*inst)) branch = inst;
+                if (!branch)
+                    return Anchor::Error("GirFencePlacementPass: no branch ends '" +
+                                         region->source->getLabel() + "'");
+                marker = branch;
+            }
+            return marker;
+        };
 
         std::vector<std::pair<const StinkyInstruction*, StinkyInstruction*>> anchors;
         for (const StinkyInstruction* target : inProgramOrder(markers)) {
             Expected<StinkyInstruction*> anchor = rendezvous(target);
+            if (anchor) anchor = aheadOfDivergence(*anchor);
             if (!anchor) return refuse(anchor.getError());
             anchors.emplace_back(target, *anchor);
         }

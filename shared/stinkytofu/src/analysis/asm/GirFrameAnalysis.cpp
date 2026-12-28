@@ -347,6 +347,7 @@ std::string_view unknownKey(const Record& record) {
         {"incoming", {"dst", "src", "gen", "value", "relative"}},
         {"requires", {"dst", "src", "gen", "values"}},
         {"edge", {"src", "dst", "back"}},
+        {"divergent", {"label"}},
     };
     const auto tag = allowed.find(record.tag);
     if (tag == allowed.end()) return {};  // an unknown TAG is reported by the dispatch
@@ -363,6 +364,32 @@ bool readAction(const Record& record, std::string_view key, uint64_t& out) {
     const std::string_view text = found->second;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), out);
     return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+}
+
+/// The blocks that run after \p source but not on every path: those reached from it without passing
+/// its nearest post-dominator, or every block it reaches when it has none.
+std::unordered_set<const BasicBlock*> divergentBlocks(const BasicBlock& source) {
+    // What `source` reaches without passing `join`, and whether that includes an exit.
+    const auto reach = [&source](const BasicBlock* join) {
+        std::unordered_set<const BasicBlock*> seen;
+        bool exits = false;
+        std::vector<const BasicBlock*> work(source.getSuccessors().begin(),
+                                            source.getSuccessors().end());
+        while (!work.empty()) {
+            const BasicBlock* block = work.back();
+            work.pop_back();
+            if (block == join || !seen.insert(block).second) continue;
+            exits = exits || block->getSuccessors().empty();
+            work.insert(work.end(), block->getSuccessors().begin(), block->getSuccessors().end());
+        }
+        return std::pair{std::move(seen), exits};
+    };
+    std::unordered_set<const BasicBlock*> nearest = reach(nullptr).first;
+    for (const BasicBlock* join : std::unordered_set<const BasicBlock*>(nearest)) {
+        auto [blocks, exits] = reach(join);
+        if (!exits && blocks.size() < nearest.size()) nearest = std::move(blocks);
+    }
+    return nearest;
 }
 
 }  // namespace
@@ -449,6 +476,11 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
                 return fail("edge needs src=, dst= and back=0 or back=1");
             edge.back = back == 1;
             contract->cfgEdges.push_back(edge);
+        } else if (record.tag == "divergent") {
+            auto label = record.fields.find("label");
+            if (label == record.fields.end() || label->second.empty())
+                return fail("divergent needs a non-empty label=");
+            contract->divergentLabels.emplace_back(label->second);
         } else {
             return fail("unknown record '" + std::string(record.tag) + "'");
         }
@@ -622,6 +654,13 @@ BasicBlock* GirFrameAnalysis::Result::girSkipSource(const BasicBlock* block) con
     return nullptr;
 }
 
+const GirDivergentRegion* GirFrameAnalysis::Result::divergentRegionOf(
+    const BasicBlock* block) const {
+    for (const GirDivergentRegion& region : divergentRegions)
+        if (region.blocks.contains(block)) return &region;
+    return nullptr;
+}
+
 const std::vector<GirFrame>& GirFrameAnalysis::Result::frames(const BasicBlock* block) const {
     static const std::vector<GirFrame> empty;
     auto it = blockFrames.find(const_cast<BasicBlock*>(block));
@@ -706,6 +745,25 @@ Expected<GirFrameAnalysis::Result> GirFrameAnalysis::build(Function& function,
     if (!result.contract.actions.empty() && result.actionInstructions.empty())
         return refuse(
             "GirFrameAnalysis: frame contract imported but no GirActionData survived lowering");
+
+    for (const std::string& label : result.contract.divergentLabels) {
+        const auto target =
+            std::find_if(function.begin(), function.end(),
+                         [&](const BasicBlock& block) { return block.getLabel() == label; });
+        // Overlooking the branch would let a fence stand where only some agents arrive.
+        if (target == function.end())
+            return refuse("GirFrameAnalysis: no block has the divergent label " + label);
+        for (BasicBlock& source : function) {
+            const auto& successors = source.getSuccessors();
+            if (std::find(successors.begin(), successors.end(), &*target) == successors.end())
+                continue;
+            GirDivergentRegion region{&source, divergentBlocks(source)};
+            if (region.blocks.contains(&source))
+                return refuse("GirFrameAnalysis: the agents that take the divergent branch to " +
+                              label + " and those that do not only meet again past a loop");
+            if (!region.blocks.empty()) result.divergentRegions.push_back(std::move(region));
+        }
+    }
 
     struct IncomingValue {
         int value = 0;
