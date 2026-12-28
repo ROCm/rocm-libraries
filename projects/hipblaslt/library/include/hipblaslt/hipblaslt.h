@@ -1606,7 +1606,14 @@ hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t     
  *  heuristic selects a compatible algorithm, and allocate at least this many
  *  bytes for the workspace pointer supplied to \ref hipblasLtMatmul.
  *
+ *  A return value of ``SIZE_MAX`` means the required workspace is too large to
+ *  be represented in ``size_t``: treat the problem as unsatisfiable.  Do not
+ *  pass ``SIZE_MAX`` on as \c HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES (where
+ *  ``SIZE_MAX`` means "no limit"), and do not round it up (it would wrap to a
+ *  small value).
+ *
  *  @param[in]  handle           hipBLASLt handle (provides device selection).
+ *                               May be NULL, in which case 0 is returned.
  *  @param[in]  matmulDesc       Matmul descriptor carrying emulation settings
  *                               (reads its compute type, the emulation
  *                               descriptor attached via
@@ -1626,9 +1633,11 @@ hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t     
  *                          ``batch_count=1`` is supported; any other value
  *                          returns 0 (reserved for future batched support).
  *
- *  \retval  Workspace size in bytes, or 0 if emulation is not applicable
- *           (device not supported, emulation disabled, unsupported
- *           \p computeInputType, or ``batch_count != 1``).
+ *  \retval  Workspace size in bytes; 0 if emulation is not applicable
+ *           (\p handle is NULL, device not supported, emulation disabled,
+ *           unsupported \p computeInputType, a negative \p m, \p n or \p k,
+ *           or ``batch_count != 1``); or ``SIZE_MAX`` if the size does not fit
+ *           in ``size_t`` (too large, treat as unsatisfiable).
  */
 HIPBLASLT_EXPORT
 size_t hipblasLtEmulationWorkspaceSize(hipblasLtHandle_t     handle,

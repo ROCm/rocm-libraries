@@ -4302,106 +4302,31 @@ namespace
 
 #endif // HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
 
-// These only use the hipBLASLt emulation API, which is declared whatever the
-// hipblas-common version, so they run on every build.
+// The host-only public API tests (NULL handle, NULL create, special-values
+// masks, exact attribute sizes) live in clients/tests/unit/emulation_api_gtest.cpp
+// so the smoke tier runs them.  The internal-function test below uses the
+// rocblaslt internals and runs in the pre_checkin tier.
 namespace
 {
-    // A NULL handle has no device, so emulation does not apply and the query
-    // returns 0 (it used to dereference the handle and crash).
-    TEST(FixedPointEmulationApi, WorkspaceSizeNullHandleReturnsZero)
-    {
-        EXPECT_EQ(hipblasLtEmulationWorkspaceSize(nullptr, nullptr, HIP_R_64F, 512, 512, 512, 1),
-                  0u);
-        EXPECT_EQ(hipblasLtEmulationWorkspaceSize(nullptr, nullptr, HIP_R_32F, 512, 512, 512, 1),
-                  0u);
-    }
-
-    TEST(FixedPointEmulationApi, CreateNullIsInvalidValue)
-    {
-        EXPECT_EQ(hipblasLtEmulationDescCreate(nullptr), HIPBLAS_STATUS_INVALID_VALUE);
-    }
-
-    TEST(FixedPointEmulationApi, SpecialValuesOnlyDocumentedMasks)
-    {
-        hipblasLtEmulationDesc_t ed = nullptr;
-        ASSERT_EQ(hipblasLtEmulationDescCreate(&ed), HIPBLAS_STATUS_SUCCESS);
-
-        auto get = [&]() {
-            int32_t got = -1;
-            EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
-                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &got, sizeof(got), nullptr),
-                      HIPBLAS_STATUS_SUCCESS);
-            return got;
-        };
-
-        for(int32_t v : {0, 1, 2, 3, 0xFFFF})
-        {
-            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
-                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &v, sizeof(v)),
-                      HIPBLAS_STATUS_SUCCESS)
-                << "mask " << v;
-            EXPECT_EQ(get(), v);
-        }
-
-        const int32_t before = 3;
-        ASSERT_EQ(hipblasLtEmulationDescSetAttribute(
-                      ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &before, sizeof(before)),
-                  HIPBLAS_STATUS_SUCCESS);
-        for(int32_t v : {4, 5, 8, 0xFFFE, 0x10000, -1})
-        {
-            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
-                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &v, sizeof(v)),
-                      HIPBLAS_STATUS_INVALID_VALUE)
-                << "mask " << v;
-            EXPECT_EQ(get(), before) << "rejected mask " << v << " must not be stored";
-        }
-        hipblasLtEmulationDescDestroy(ed);
-    }
-
-    TEST(FixedPointEmulationApi, SetRequiresExactSize)
-    {
-        hipblasLtEmulationDesc_t ed = nullptr;
-        ASSERT_EQ(hipblasLtEmulationDescCreate(&ed), HIPBLAS_STATUS_SUCCESS);
-
-        /* An 8-byte buffer for an int32_t attribute is rejected for every
-         * int32_t attribute. */
-        const int64_t wide = 1;
-        for(auto attr : {HIPBLASLT_EMULATION_DESC_STRATEGY,
-                         HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT,
-                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL,
-                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT,
-                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET})
-        {
-            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(ed, attr, &wide, sizeof(wide)),
-                      HIPBLAS_STATUS_INVALID_VALUE)
-                << "attribute " << static_cast<int>(attr);
-        }
-
-        /* And a buffer larger than a pointer for the pointer attribute. */
-        struct
-        {
-            int32_t* p;
-            int32_t  pad;
-        } big{};
-        EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
-                      ed, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, &big, sizeof(big)),
-                  HIPBLAS_STATUS_INVALID_VALUE);
-
-        /* Strategy was never stored: still DEFAULT (0). */
-        int32_t strategy = -1;
-        EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
-                      ed, HIPBLASLT_EMULATION_DESC_STRATEGY, &strategy, sizeof(strategy), nullptr),
-                  HIPBLAS_STATUS_SUCCESS);
-        EXPECT_EQ(strategy, 0);
-
-        hipblasLtEmulationDescDestroy(ed);
-    }
-
     // The internal size computation saturates at SIZE_MAX instead of wrapping,
     // so it never shrinks as the problem grows (m=n=k=2^34 used to give 206 GB,
     // 2^62 134 MB).  It does not touch the device, but needs a valid handle.
-    TEST(FixedPointEmulationApi, InternalWorkspaceSizeSaturates)
+    TEST(FixedPointEmulationApi_pre_checkin, InternalWorkspaceSizeSaturates)
     {
+        /* Without a handle there is no device: the decision does not apply,
+         * even for an explicitly emulated compute type (a plain 64F/32F
+         * compute type returns before the handle is looked at).            */
+        for(auto ct :
+            {rocblaslt_compute_f64_emulated_fixedpoint, rocblaslt_compute_f32_emulated_fixedpoint})
+        {
+            const hipDataType t = (ct == rocblaslt_compute_f32_emulated_fixedpoint) ? HIP_R_32F
+                                                                                     : HIP_R_64F;
+            const FixedPointEmulationSettings nd = fixedPointEmulationDecision(
+                nullptr, nullptr, ct, t, t, t, t, 512, 512, 512, 1, ~size_t{0});
+            EXPECT_FALSE(nd.apply) << "compute type " << static_cast<int>(ct);
+            EXPECT_EQ(nd.status, rocblaslt_status_success);
+        }
+
         hipblasLtHandle_t handle = nullptr;
         if(hipblasLtCreate(&handle) != HIPBLAS_STATUS_SUCCESS)
             GTEST_SKIP() << "hipblasLtCreate failed (no device?)";
@@ -4421,6 +4346,13 @@ namespace
                 prev = ws;
             }
             EXPECT_EQ(prev, SIZE_MAX) << "type " << static_cast<int>(t);
+
+            /* m = -1 converts to SIZE_MAX, which pad() wraps to 0: the
+             * overflow is detected and the cap (here SIZE_MAX) is returned. */
+            EXPECT_EQ(fixedPointEmulationWorkspaceSize(
+                          h, t, HIPBLAS_OP_N, HIPBLAS_OP_N, -1, 512, 512, d),
+                      SIZE_MAX)
+                << "type " << static_cast<int>(t);
         }
         hipblasLtDestroy(handle);
     }

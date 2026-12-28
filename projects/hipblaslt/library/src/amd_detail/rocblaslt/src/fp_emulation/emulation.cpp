@@ -56,6 +56,23 @@ namespace FixedPointEmulation
     static constexpr size_t OZ2_INT8_WS_RESERVE
         = OZ2_INT8_GEMM_WS_BYTES + (OZ2_INT8_GEMM_WS_BYTES > 0 ? OZ2_INT8_WS_ALIGN : 0u);
 
+    /* Saturating size arithmetic for the workspace-size computations: a size
+     * that does not fit in size_t is reported as SIZE_MAX rather than wrapping
+     * to a small, apparently sufficient value.                                */
+    static constexpr size_t sat_mul(size_t a, size_t b) noexcept
+    {
+        return (a != 0 && b > SIZE_MAX / a) ? SIZE_MAX : a * b;
+    }
+    static constexpr size_t sat_add(size_t a, size_t b) noexcept
+    {
+        return (b > SIZE_MAX - a) ? SIZE_MAX : a + b;
+    }
+    /* pad() that saturates instead of wrapping for sizes near SIZE_MAX. */
+    static size_t sat_pad(size_t n) noexcept
+    {
+        return (n > SIZE_MAX - (ALIGN - 1u)) ? SIZE_MAX : pad(n);
+    }
+
     /* Number of moduli processed per pass: the largest value ≤ s such that
      * the simultaneous allocation of A8i + B8i + C32i fits in the total budget.
      * Scale and GEMM share the same chunk — one scale launch followed by one
@@ -66,10 +83,11 @@ namespace FixedPointEmulation
      * layout in emulated_gemm_impl.                                           */
     static size_t bytes_per_modulus(int64_t m, int64_t n, int64_t k)
     {
-        const size_t lda8i  = pad(static_cast<size_t>(k));
-        const size_t cola8i = pad(static_cast<size_t>(m));
+        const size_t lda8i  = sat_pad(static_cast<size_t>(k));
+        const size_t cola8i = sat_pad(static_cast<size_t>(m));
         const size_t nn     = static_cast<size_t>(n);
-        return lda8i * cola8i + lda8i * nn + cola8i * nn * sizeof(int32_t);
+        return sat_add(sat_add(sat_mul(lda8i, cola8i), sat_mul(lda8i, nn)),
+                       sat_mul(sat_mul(cola8i, nn), sizeof(int32_t)));
     }
 
     /* True when at least one modulus fits in the budget.  When false, the
@@ -96,11 +114,12 @@ namespace FixedPointEmulation
      * row/col max, the ADP buffer, and the INT8 GEMM reserve.                 */
     static size_t fixed_overhead_bytes(int64_t m, int64_t n)
     {
-        const size_t co = pad(static_cast<size_t>(m));
-        const size_t pn = pad(static_cast<size_t>(n));
-        return co * sizeof(int16_t) + pn * sizeof(int16_t) + sizeof(uint32_t)
-               + co * sizeof(int32_t) + pn * sizeof(int32_t) + 2 * sizeof(float)
-               + OZ2_INT8_WS_RESERVE;
+        const size_t co = sat_pad(static_cast<size_t>(m));
+        const size_t pn = sat_pad(static_cast<size_t>(n));
+        /* sftA/sftB (int16), row/col max (int32), nan_flag, ADP buffer, reserve. */
+        const size_t per_row_col = sat_mul(sat_add(co, pn), sizeof(int16_t) + sizeof(int32_t));
+        return sat_add(per_row_col,
+                       sizeof(uint32_t) + 2 * sizeof(float) + OZ2_INT8_WS_RESERVE);
     }
 
     /* Compute the effective INT8 workspace budget for the monolithic path given
@@ -111,14 +130,16 @@ namespace FixedPointEmulation
     static size_t
         compute_budget_from_ws(int64_t m, int64_t n, int64_t k, unsigned s, size_t workspace_bytes)
     {
-        const size_t   co  = pad(static_cast<size_t>(m));
+        const size_t   co  = sat_pad(static_cast<size_t>(m));
         const size_t   boh = fixed_overhead_bytes(m, n);
         const size_t   W1  = (workspace_bytes > boh) ? workspace_bytes - boh : 0u;
         const unsigned cs1 = compute_chunk_size(m, n, k, s, W1);
         if(cs1 < s)
         {
-            const size_t zoh = 2u * co * static_cast<size_t>(n) * sizeof(double);
-            return (workspace_bytes > boh + zoh) ? workspace_bytes - boh - zoh : 0u;
+            const size_t zoh = sat_mul(sat_mul(co, static_cast<size_t>(n)), 2u * sizeof(double));
+            /* boh + zoh saturates, so a huge overhead leaves no budget. */
+            const size_t oh = sat_add(boh, zoh);
+            return (workspace_bytes > oh) ? workspace_bytes - oh : 0u;
         }
         return W1;
     }
@@ -131,9 +152,10 @@ namespace FixedPointEmulation
     static size_t min_workspace_bytes(int64_t m, int64_t n, int64_t k, unsigned s)
     {
         const size_t per = bytes_per_modulus(m, n, k);
-        const size_t zoh
-            = 2u * pad(static_cast<size_t>(m)) * static_cast<size_t>(n) * sizeof(double);
-        return fixed_overhead_bytes(m, n) + std::min(static_cast<size_t>(s) * per, zoh + per);
+        const size_t zoh = sat_mul(sat_mul(sat_pad(static_cast<size_t>(m)), static_cast<size_t>(n)),
+                                   2u * sizeof(double));
+        return sat_add(fixed_overhead_bytes(m, n),
+                       std::min(sat_mul(static_cast<size_t>(s), per), sat_add(zoh, per)));
     }
 
     struct PerfModelKernelEffs
@@ -1456,8 +1478,9 @@ namespace FixedPointEmulation
         const bool tA = (opA != HIPBLAS_OP_N);
         const bool tB = (opB != HIPBLAS_OP_N);
 
-        /* sv_support is a bitmask (bit 0 = Inf, bit 1 = NaN); keep only the
-         * bits the kernels understand (the env-var mask may carry others).  */
+        /* sv_support is a bitmask (bit 0 = Inf, bit 1 = NaN).
+         * fixedPointEmulationDecision() already masks it to 0..3 and the
+         * descriptor only accepts 0..3, so this mask is purely defensive.    */
         const uint32_t svmask = decision.sv_support & 0x3u;
 
         if(svmask != 0u)
@@ -2311,34 +2334,31 @@ size_t fixedPointEmulationWorkspaceSize(const _rocblaslt_handle*           h,
     /* chunk_ws = num_moduli: optimal single-pass workspace (no budget constraint). */
     const size_t chunk_ws = num_moduli;
 
-    /* Saturating arithmetic: a size that does not fit in size_t is reported as
-     * SIZE_MAX rather than wrapping to a small, apparently sufficient value. */
-    auto mul = [](size_t a, size_t b) -> size_t {
-        return (a != 0 && b > SIZE_MAX / a) ? SIZE_MAX : a * b;
-    };
-    auto add = [](size_t a, size_t b) -> size_t { return (b > SIZE_MAX - a) ? SIZE_MAX : a + b; };
-    /* pad() itself wraps for sizes near SIZE_MAX: a padded size smaller than
+    /* Saturating arithmetic (sat_mul / sat_add): a size that does not fit in
+     * size_t is reported as SIZE_MAX rather than wrapping.
+     * pad() itself wraps for sizes near SIZE_MAX: a padded size smaller than
      * the unpadded one means it overflowed.                                */
     if(lda8i < static_cast<size_t>(k) || cola8i < static_cast<size_t>(m)
        || padn < static_cast<size_t>(n))
         return decision.workspace_bytes; /* = min(SIZE_MAX, workspace_bytes) */
 
-    const size_t szC32i = mul(ldc32i, static_cast<size_t>(n));
+    const size_t szC32i = sat_mul(ldc32i, static_cast<size_t>(n));
     /* Zhi/Zlo accumulators are only needed when there are multiple passes
      * (chunk_ws < num_moduli).  Single-pass finalize writes D directly.  */
     const size_t szZhi_ws = (chunk_ws < num_moduli) ? szC32i : 0u;
 
     size_t optimal = OZ2_INT8_WS_RESERVE; /* INT8 GEMM workspace (preliminary + batch) */
-    optimal        = add(optimal, mul(mul(chunk_ws, lda8i), cola8i)); /* A8i (int8)  */
-    optimal = add(optimal, mul(mul(chunk_ws, ldb8i), static_cast<size_t>(n))); /* B8i (int8) */
+    optimal = sat_add(optimal, sat_mul(sat_mul(chunk_ws, lda8i), cola8i)); /* A8i (int8) */
+    optimal = sat_add(optimal,
+                      sat_mul(sat_mul(chunk_ws, ldb8i), static_cast<size_t>(n))); /* B8i (int8) */
     /* C32i production slots: chunk_ws slots for the batched INT8 GEMMs. */
-    optimal = add(optimal, mul(mul(chunk_ws, szC32i), sizeof(int32_t)));
-    optimal = add(optimal, mul(szZhi_ws, 2 * sizeof(double))); /* Zhi + Zlo */
-    optimal = add(optimal, mul(add(cola8i, padn), sizeof(int16_t))); /* sftA, sftB */
-    optimal = add(optimal, sizeof(uint32_t)); /* nan_flag */
+    optimal = sat_add(optimal, sat_mul(sat_mul(chunk_ws, szC32i), sizeof(int32_t)));
+    optimal = sat_add(optimal, sat_mul(szZhi_ws, 2 * sizeof(double))); /* Zhi + Zlo */
+    optimal = sat_add(optimal, sat_mul(sat_add(cola8i, padn), sizeof(int16_t))); /* sftA, sftB */
+    optimal = sat_add(optimal, sizeof(uint32_t)); /* nan_flag */
     /* row_max[m], col_max[n] (precomputed by the partial kernel) */
-    optimal = add(optimal, mul(add(cola8i, padn), sizeof(int32_t)));
-    optimal = add(optimal, 2 * sizeof(float)); /* ADP float buffer: adp_buf[0..1] (bias ±200) */
+    optimal = sat_add(optimal, sat_mul(sat_add(cola8i, padn), sizeof(int32_t)));
+    optimal = sat_add(optimal, 2 * sizeof(float)); /* ADP float buffer: adp_buf[0..1] (bias ±200) */
     return std::min(optimal, decision.workspace_bytes);
 }
 
