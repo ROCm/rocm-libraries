@@ -1300,6 +1300,36 @@ TEST(MainKernelArguments, EpilogueArguments)
     auto bc           = solveMain(s, problem, bf);
     EXPECT_EQ(argValue<float>(bc.args, "activation_1"), -2.0f);
 
+    // The assembly signature reserves a packed pair of halves for each argument.
+    auto activationOffset
+        = static_cast<uint8_t const*>(KernelArguments::const_iterator(a, "activation_0")->first)
+          - static_cast<uint8_t const*>(a.data());
+    s.problemType.activationComputeDataType = DT::Half;
+    for(bool provideArgs : {false, true})
+    {
+        SCOPED_TRACE(provideArgs);
+        auto halfInputs = inputs;
+        // Too few arguments means both slots must be zero-filled.
+        halfInputs.activationArgs = {static_cast<Half>(0.25f)};
+        if(provideArgs)
+            halfInputs.activationArgs.emplace_back(-2.0f);
+
+        auto hc = solveMain(s, problem, halfInputs);
+        ASSERT_EQ(hc.args.size(), a.size());
+        auto const* bytes = static_cast<uint8_t const*>(hc.args.data());
+        EXPECT_EQ(KernelArguments::const_iterator(hc.args, "activationType")->first,
+                  bytes + activationOffset + 8);
+        EXPECT_EQ(KernelArguments::const_iterator(hc.args, "DeltaPeerD")->first,
+                  bytes + activationOffset + 12);
+        EXPECT_EQ(argValue<uint32_t>(hc.args, "activationType"),
+                  static_cast<uint32_t>(ActivationType::Clippedrelu));
+
+        std::array<uint32_t, 2> packed;
+        std::memcpy(packed.data(), bytes + activationOffset, sizeof(packed));
+        EXPECT_EQ(packed[0], provideArgs ? 0x34003400u : 0u);
+        EXPECT_EQ(packed[1], provideArgs ? 0xc000c000u : 0u);
+    }
+
     // An unfused activation emits no activation arguments.
     s.sizeMapping.activationFused = false;
     EXPECT_FALSE(hasArg(solveMain(s, problem, inputs).args, "activation_0"));
@@ -1739,6 +1769,104 @@ TEST(SolutionQueries, GroupedHostAndSynchronizerSizes)
     s.sizeMapping.globalAccumulation    = 3;
     s.sizeMapping.synchronizerSizePerWG = 3;
     EXPECT_EQ(s.requiredSynchronizerSize(problem, hw), 2u * 2u * 2u * 3u * sizeof(int));
+}
+
+TEST(SolutionQueries, Int32ClampParametersHaveTypedConstantDescriptors)
+{
+    auto problem = makeProblem(16, 16, 64);
+    problem.setBetaType(DT::Int32);
+    problem.setActivationComputeType(DT::Int32);
+    problem.setParams().setActivationEnum(ActivationType::Clamp);
+    for(auto type : {ActivationType::Clamp, ActivationType::All, ActivationType::Hipblaslt_all})
+    {
+        SCOPED_TRACE(ToString(type));
+        problem.setActivationType(type);
+        auto constants = problem.constants();
+        ASSERT_EQ(constants.size(), ContractionProblemGemm::CONST_COUNT);
+        EXPECT_EQ(constants[ContractionProblemGemm::ACTALPHA].dataType, DT::Int32);
+        EXPECT_EQ(constants[ContractionProblemGemm::ACTBETA].dataType, DT::Int32);
+    }
+}
+
+TEST(SolutionQueries, GroupedActivationWorkspaceMatchesSerializedArguments)
+{
+    struct Case
+    {
+        DT              type;
+        ConstantVariant lower;
+        ConstantVariant upper;
+        size_t          mainArgSize;
+        size_t          conversionArgSize;
+    };
+    const Case cases[] = {{DT::Int32, int32_t(-2), int32_t(3), 4, 4},
+                          {DT::Half, static_cast<Half>(-2.0f), 3.0f, 4, 2},
+                          {DT::Float, -2.0f, 3.0f, 4, 4},
+                          {DT::Double, -2.0, 3.0, 8, 8}};
+
+    auto    hw      = gpu();
+    auto    problem = makeProblem(16, 16, 64);
+    Buffers buf;
+    // Include room for every problem's reduction workspace in the SplitK case.
+    buf.ws.resize(1 << 17);
+    problem.setGroupedGemm(true);
+    problem.setGroupedGemmCount(3);
+    problem.setParams().setActivationEnum(ActivationType::Clamp);
+    std::vector<ContractionProblemGemm> problems(3, problem);
+
+    for(auto const& tc : cases)
+        for(bool convert : {false, true})
+        {
+            SCOPED_TRACE(::testing::Message() << "type=" << int(tc.type) << " convert=" << convert);
+            ContractionSolution s;
+            configure(s, problem, convert ? 2 : 1, convert ? 2 : 0);
+            s.problemType.groupedGemm                = true;
+            s.problemType.activationType            = ActivationType::Clamp;
+            s.problemType.activationArgLength       = 2;
+            s.problemType.activationComputeDataType = tc.type;
+            s.sizeMapping.activationFused           = true;
+
+            ContractionGroupedInputs inputs;
+            inputs.ws      = buf.ws.data();
+            inputs.grouped = {buf.inputs(), buf.inputs(), buf.inputs()};
+            // Sizing sees empty arguments even when dispatch gets a complete or partial list.
+            inputs.grouped[0].activationArgs = {tc.lower, tc.upper};
+            inputs.grouped[2].activationArgs = {tc.lower};
+
+            const auto groupSize = problems.size();
+            const auto hostSize  = s.requiredHostSizeGroupedGemmSingle(problem, hw);
+            s.requiredHostWorkspaceSizePerProblem = hostSize;
+            KernelArguments args(true);
+            s.generateSingleCallGroupedGemm<true>(problems, inputs, hw, args);
+            if(convert)
+                s.generateOutputConversionCallGroupedGemm<true>(problems, inputs, hw, args);
+
+            EXPECT_EQ(hostSize * groupSize, args.size());
+            EXPECT_EQ(s.requiredWorkspaceSizeGroupedGemm(problems, hw),
+                      s.requiredWorkspaceSize(problem, hw) * groupSize + args.size());
+            if(tc.type == DT::Int32)
+            {
+                EXPECT_EQ(argValue<int32_t>(args, "activation_0"), -2);
+                EXPECT_EQ(argValue<int32_t>(args, "activation_1"), 3);
+                EXPECT_EQ(argValue<int32_t>(args, "activation_0_1"), 0);
+                EXPECT_EQ(argValue<int32_t>(args, "activation_0_2"), 0);
+            }
+            if(tc.type == DT::Half)
+            {
+                // The high half of problem 0 must not alias problem 2's debug name.
+                EXPECT_EQ(static_cast<float>(argValue<Half>(args, "activation_0_hi")), -2.0f);
+                EXPECT_EQ(static_cast<float>(argValue<Half>(args, "activation_0_2")), 0.0f);
+            }
+
+            s.sizeMapping.activationFused = false;
+            KernelArguments noActivationArgs(false);
+            s.generateSingleCallGroupedGemm<true>(problems, inputs, hw, noActivationArgs);
+            if(convert)
+                s.generateOutputConversionCallGroupedGemm<true>(
+                    problems, inputs, hw, noActivationArgs);
+            EXPECT_EQ(args.size(),
+                      noActivationArgs.size()
+                          + groupSize * 2 * (tc.mainArgSize + (convert ? tc.conversionArgSize : 0)));
+        }
 }
 
 TEST(SolutionQueries, StaticPerformanceModelByteCounts)

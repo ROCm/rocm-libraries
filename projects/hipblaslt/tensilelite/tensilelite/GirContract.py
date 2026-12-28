@@ -19,9 +19,18 @@ import bisect
 
 import rocisa
 from rocisa.code import Label
-from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
+from rocisa.instruction import BranchInstruction, GirActionKind, TensorLoadToLds
 
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
+# Seam helpers so the contract walk sees through a LogicalLeaf (eager trial path):
+# an eager-flipped ds_read / tensor_load is a rocisa.LogicalLeaf, not a rocisa
+# Instruction, so a bare isinstance() would skip it and drop its GIR action (the
+# lazy path, which converts the whole tree later, keeps it). sched_is_instruction
+# counts a leaf as a schedulable instruction; sched_rocisa_view unwraps a leaf to
+# the rocisa instruction it stands in for, for concrete-class isinstance checks.
+# The setGirActionData / getGirActionData / setMemToken calls below already work on
+# a leaf (they forward to the wrapped rocisa inst and mirror onto its logical form).
+from .ir import sched_is_instruction, sched_rocisa_view
 
 _LDS_OPERAND = {"A": 0, "B": 1, "MXSA": 2, "MXSB": 3}
 _LDS_GENERATION = 0
@@ -41,8 +50,8 @@ def girFrameSupports(state, decoupled) -> bool:
   which derives the waits, and the token barrier planner, which strips the barriers
   StinkyTofu fences instead. Tokens equal buffer indices only on the plain rotation, so
   split halves, decoupled sides, the PAP bank bit and sparse metadata are out; MX scales
-  rotate with their data tiles and are declared like them. Split-K waves (LocalSplitU,
-  WaveSplitK) reduce through LDS, which the contract does not model. The ring advances
+  rotate with their data tiles and are declared like them. Split-K waves (WaveSplitK)
+  reduce through LDS, which the contract does not model. The ring advances
   once per trip only with one emitted loop body.
   """
   problemType = state["ProblemType"]
@@ -51,7 +60,7 @@ def girFrameSupports(state, decoupled) -> bool:
     and state["PrefetchGlobalRead"] == 2 \
     and state["enableTDMA"] and state["enableTDMB"] \
     and state["NumThreads"] > state["WavefrontSize"] \
-    and state["LocalSplitU"] == 1 and not state.get("WaveSplitK") \
+    and not state.get("WaveSplitK") \
     and not decoupled and not state["TDMSplit"] \
     and not state["PrefetchAcrossPersistent"] and state["1LDSBuffer"] != 1 \
     and not problemType["Sparse"] \
@@ -113,7 +122,7 @@ def girTagTensorLoads(writer, module, tcs, tokens) -> None:
   assert len(tokens) == 1, "a rotating-buffer TDM load names one buffer, got tokens %s" % tokens
   accesses = [_access(writer, tc, True, tokens[0]) for tc in tcs]
   for item in module.flatitems():
-    if isinstance(item, TensorLoadToLds):
+    if isinstance(sched_rocisa_view(item), TensorLoadToLds):
       item.setGirActionData(0, 0, GirActionKind.Tensor, accesses)
 
 
@@ -166,14 +175,14 @@ def finalizeGirContract(module, ring, edges):
   pendingLabels = []
   pendingFallthroughs = []
   for position, item in enumerate(module.flatitems()):
-    if not isinstance(item, Instruction):
+    if not sched_is_instruction(item):
       if isinstance(item, Label) and item.getLabelName() in targets:
         pendingLabels.append(item.getLabelName())
         labelPositions[item.getLabelName()] = position
       continue
     data = item.getGirActionData()
     anchors = (pendingLabels or pendingFallthroughs) \
-      and (data is not None or isinstance(item, BranchInstruction))
+      and (data is not None or isinstance(sched_rocisa_view(item), BranchInstruction))
     if data is None and not anchors:
       continue
     kind = GirActionKind(data["kind"]) if data else GirActionKind.Other
