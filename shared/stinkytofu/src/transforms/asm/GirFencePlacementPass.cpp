@@ -1224,25 +1224,35 @@ class GirFencePlacementPass final : public StinkyInstPass {
                        std::any_of(covered->second.begin(), covered->second.end(),
                                    [](const GirFrameHazard* h) { return isLdsRaw(*h); });
             };
-            // An LDS RAW with no dscnt wait here was retired at an earlier fence: a later read of
-            // storage whose store a nearer read already waited for. Drop it only when the other
-            // fences cover every path of the hazard; otherwise it stays and the final check refuses
-            // the kernel.
-            const auto dropFencedLdsRaw = [&](const StinkyInstruction* fence) {
-                markers.erase(fence);
-                const GirPlanFenceCoverage others =
-                    buildGirPlanFenceCoverage(frames, hazards, marked);
-                markers.insert(fence);
-                HazardClasses& covered = markerCoverage.at(fence);
-                for (size_t h = 0; h < hazards.hazards.size(); ++h) {
-                    const GirHazardFenceCover& cover = others.byHazard[h];
-                    if (isLdsRaw(hazards.hazards[h]) && cover.hasHazardPath &&
-                        !cover.hasUnfencedPath)
-                        covered.erase(&hazards.hazards[h]);
-                }
-            };
             waitcnt::WaitInsertionPlan virtualWaits =
                 waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
+
+            const auto waitsForDs = [&](const StinkyInstruction* fence) {
+                return dsCountAt(virtualWaits, fence) != waitcnt::WaitCountSpec::kUnused;
+            };
+            // An LDS RAW with no dscnt wait here was retired at an earlier fence: a later read of
+            // storage whose store a nearer read already waited for. Hand it to the fences that wait
+            // for it, as a tensor RAW below: dropped without an owner, it would look unfenced to
+            // the cut, which would put this fence back every round. It stays when those fences miss
+            // one of its paths, and the final check refuses the kernel.
+            const auto handOverLdsRaw = [&](const StinkyInstruction* fence) {
+                const Markers standing = markers;
+                std::erase_if(markers, [&](const StinkyInstruction* m) { return !waitsForDs(m); });
+                const GirPlanFenceCoverage waiting =
+                    buildGirPlanFenceCoverage(frames, hazards, marked);
+                markers = standing;
+                for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+                    const GirFrameHazard& hazard = hazards.hazards[h];
+                    const GirHazardFenceCover& cover = waiting.byHazard[h];
+                    if (!isLdsRaw(hazard) || !cover.hasHazardPath || cover.hasUnfencedPath)
+                        continue;
+                    if (markerCoverage.at(fence).erase(&hazard) == 0) continue;
+                    for (const GirHazardFenceOwner& owner : cover.owners) {
+                        markerCoverage[owner.anchor].insert(&hazard);
+                        finalOwnership[owner.anchor][hazard.consumerFrame].insert(&hazard);
+                    }
+                }
+            };
 
             bool removed = false;
             for (const StinkyInstruction* candidate : inProgramOrder(markers)) {
@@ -1252,9 +1262,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     wait != virtualWaits.anchorWaits.end() &&
                     wait->second.tensorCount != waitcnt::WaitCountSpec::kUnused;
 
-                const bool hasDsWait = wait != virtualWaits.anchorWaits.end() &&
-                                       wait->second.dsCount != waitcnt::WaitCountSpec::kUnused;
-                if (!hasDsWait && ownsDsRaw(candidate)) dropFencedLdsRaw(candidate);
+                if (!waitsForDs(candidate) && ownsDsRaw(candidate)) handOverLdsRaw(candidate);
 
                 // A marker that still owns LDS RAWs keeps them, with their dscnt wait, and so stays
                 // a fence when its tensor RAWs go.

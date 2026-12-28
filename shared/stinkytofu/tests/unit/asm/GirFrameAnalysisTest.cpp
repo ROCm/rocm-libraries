@@ -456,6 +456,49 @@ TEST(GirFrameAnalysisTest, UnwaitedTensorRawFenceIsRemoved) {
     EXPECT_EQ(firstWaits, (std::vector<int>{1}));
 }
 
+// The wait for the later store retires the earlier one as well, so the second read's own fence has
+// no wait. The first fence takes that RAW over; were it only dropped, the cut would put the second
+// fence back every round and the pass would refuse the kernel.
+TEST(GirFrameAnalysisTest, AnLdsRawAnEarlierFenceWaitedForMovesToThatFence) {
+    constexpr GfxArchID arch = GfxArchID::Gfx1250;
+    Function function("lds_raw_handover");
+    setFunctionArch(function, arch);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* block = function.createBasicBlock("entry");
+    const auto access = [](uint64_t id, bool isWrite, int operand) {
+        return GirActionData{
+            id, 0, GirActionKind::Ds, {GirAccessData{isWrite, operand, 1, -1, 0, 0, true}}};
+    };
+    createDSWriteInBlock(block, arch, 0, 4)->addModifier<GirActionData>(access(0, true, 1));
+    createDSWriteInBlock(block, arch, 0, 8)->addModifier<GirActionData>(access(1, true, 0));
+    StinkyInstruction* firstRead = createDsReadB128InBlock(block, arch, 12, 0);
+    firstRead->addModifier<GirActionData>(access(2, false, 0));
+    StinkyInstruction* secondRead = createDsReadB128InBlock(block, arch, 16, 0);
+    secondRead->addModifier<GirActionData>(access(3, false, 1));
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFencePlacementPass()->run(function, context, analyses);
+    EXPECT_EQ(context.getKernelRejection(), "");
+    insertGirFrameWaits(function, context, analyses);
+
+    // One fence, ahead of the first read, whose dscnt covers both stores.
+    std::vector<std::string> order;
+    for (IRBase& node : *block) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (const auto* wait = inst->getModifier<SWaitCntData>(); wait && wait->dlcnt >= 0)
+            order.push_back("dscnt " + std::to_string(wait->dlcnt));
+        if (isBarrierSignal(*inst)) order.push_back("fence");
+        if (inst == firstRead) order.push_back("first");
+        if (inst == secondRead) order.push_back("second");
+    }
+    EXPECT_EQ(order, (std::vector<std::string>{"dscnt 0", "fence", "first", "second"}));
+}
+
 TEST(GirFrameAnalysisTest, UnwaitedRawOwnershipDropsFromWarFence) {
     Function function("raw_to_war_fence");
     setFunctionArch(function, GfxArchID::Gfx1250);
