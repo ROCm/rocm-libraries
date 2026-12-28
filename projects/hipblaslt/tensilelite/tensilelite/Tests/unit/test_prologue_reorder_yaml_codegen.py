@@ -52,10 +52,6 @@ def _check_prologue(kernel, name, source):
   # RAP_IterN for ReuseAcrossPersistent's second copy).
   entries = [i for i, line in enumerate(lines) if re.match(r"^label_(PersistentLoopStart|RAP_IterN):", line)]
   assert len(shadowInits) == (2 if kernel["ReuseAcrossPersistent"] else 1), name
-  if kernel.get("UseLoopModel", False):
-    # The GIR prologue issues the first loads after ShadowInitStart, so the setup stays in front of it.
-    assert any(re.search(r"vgprLocal(Read|Write)Addr", lines[i]) for i in range(start, shadowInits[0])), name
-    shadowInits = []
   for shadowInit in shadowInits:
     entry = max([i for i in entries if i < shadowInit], default=start)
     sectionStart = start if shadowInit == shadowInits[0] else entry
