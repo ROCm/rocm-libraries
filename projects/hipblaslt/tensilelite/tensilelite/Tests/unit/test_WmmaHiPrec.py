@@ -126,15 +126,15 @@ def test_flipnegate_sign_alternates_along_k(coin):
 # ---- Generated kernels --------------------------------------------------------------------------
 
 _CONFIG = Path(__file__).resolve().parents[1] / "common/gemm/gfx1250/wmma_hiprec.yaml"
-_LAYOUTS = [((2, 2), 256), ((8, 8), 256), ((8, 8), 128)]  # (MIWaveTile, DepthU)
+_LAYOUTS = [((2, 2), 256), ((8, 8), 256), ((8, 8), 128), ((1, 1), 256)]  # (MIWaveTile, DepthU)
 _FLIP_LITERALS = {"0x80808080", "-2139062144"}
 
 
 @pytest.fixture(scope="module", params=[0, 1], ids=["f8", "mxf8"])
 def kernels(request):
   """{(WmmaHiPrec, MIWaveTile, DepthU): (name, assembly lines)} of one problem of the config."""
-  results = emit_kernels_from_config(_CONFIG, limit=9, arch="gfx1250", canonical=False,
-                                     problem_index=request.param, expected_fork_count=9)
+  results = emit_kernels_from_config(_CONFIG, limit=12, arch="gfx1250", canonical=False,
+                                     problem_index=request.param, expected_fork_count=12)
   indexed = {}
   for name, source, error in results:
     assert error == 0, name
@@ -239,7 +239,7 @@ def test_kernels_assemble_and_negate_c(kernels, tile, depthU):
       assert "WmmaHiPrec" not in source and "HiPrecParity" not in source
 
 
-@pytest.mark.parametrize("tile", [(2, 2), (8, 8)])
+@pytest.mark.parametrize("tile", [(2, 2), (8, 8), (1, 1)])
 def test_flipnegate_has_one_loop_per_coin(kernels, tile):
   """Two K steps per iteration: each coin's loop flips the operand of one of them, no toggle left."""
   _, source = kernels["FlipNegate", tile, 256]
@@ -309,6 +309,108 @@ def test_accumulator_signs_are_restored(kernels, value, tile, depthU):
     op, (sign, *sources) = ops[cmp + 1]
     assert (op, sources) == ("s_cselect_b32", ["0x80000000", "0"])  # negative when the mask is 0
     assert {a[1] for _, a in restores} == {sign}
+
+
+# ---- Register reuse -----------------------------------------------------------------------------
+
+def _emitVariant(tmp_path, problem, value, group, **params):
+  """The assembly of one kernel: problem `problem` of the config with other parameters."""
+  config = yaml.safe_load(_CONFIG.read_text())
+  forks = config["BenchmarkProblems"][problem][1]["ForkParameters"]
+  params = {"WmmaHiPrec": value, "Groups": [group], **params}
+  forks[:] = [f for f in forks if not set(f) & set(params)] + [{k: [v]} for k, v in params.items()]
+  path = tmp_path / "variant.yaml"
+  path.write_text(yaml.safe_dump(config))
+  (name, source, error), = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False,
+                                                    problem_index=problem, expected_fork_count=1)
+  assert error == 0, name  # also an SGPR or VGPR overflow
+  assert_assembles(source, name)
+  return source
+
+
+def _registers(operand, kind, symbols):
+  """The indices of the `kind` (v or s) registers of an operand such as `v[vgprValuC+8:vgprValuC+15]`."""
+  m = re.match(kind + r"(?:(\d+)|\[([^]:]+)(?::([^]]+))?\])", operand)
+  if not m:
+    return range(0)
+  first, last = m[1] or m[2], m[3] or m[1] or m[2]
+  value = lambda x: sum(symbols[t] if t in symbols else int(t) for t in x.split("+"))
+  return range(value(first), value(last) + 1)
+
+
+def _accesses(lines, kind, symbols):
+  """(line, registers read, registers written) of every instruction; follows `.set`."""
+  for line in lines:
+    if m := re.match(r"\.set (\w+), (\w+)", line):
+      symbols[m[1]] = int(m[2]) if m[2].isdigit() else symbols.get(m[2], -1)
+      continue
+    op, operands = _split(line)
+    if not re.match(r"[a-z]+_\w+$", op):
+      continue
+    regs = [_registers(x.split(" ")[0], kind, symbols) for x in operands]
+    noDest = "store" in op or op.startswith(("s_cmp", "s_bitcmp", "s_setpc", "global_prefetch"))
+    yield line, {r for x in regs[0 if noDest else 1:] for r in x}, set() if noDest else set(regs[0])
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+def test_lsu_reuses_the_accumulators_after_their_last_read(tmp_path, value):
+  """LocalSplitU returns the VGPRs of the accumulators once they are in LDS. From there on, in this
+  tile and in the next one of the persistent loop, each of them is written before it is read."""
+  source = _emitVariant(tmp_path, 0, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 8, 8, 1, 1], "DepthU": 512,
+                         "HalfPLR": 0, "WorkGroup": [32, 1, 4]},
+                        LDSSegmentInterleave=0, TileProcessingStrategy="StreamK")
+  lines, symbols = source.splitlines(), {}
+  start = lambda label: next(i for i, l in enumerate(lines) if l.startswith(label + ":"))
+  tile, stored, close = map(start, ("label_PersistentLoopStart", "label_localSplitULocalRead_1",
+                                    "label_PersistentLoopClose"))
+  assert tile < stored < close
+  list(_accesses(lines[:tile], "v", symbols))
+  accumulators = set(range(symbols["vgprValuC"], symbols["vgprValuC"] + 8 * 8 * 8))
+  atTile = dict(symbols)
+  store = start("label_localSplitULocalWriteAndRead_1")
+  assert tile < store < stored
+  list(_accesses(lines[tile:store], "v", symbols))
+  for line, _, writes in _accesses(lines[store:stored], "v", symbols):
+    assert not writes & accumulators, "overwrites an accumulator before it is stored: " + line
+
+  written = set()
+  for line, reads, writes in _accesses(lines[stored:close], "v", symbols):
+    assert not (reads & accumulators) - written, "reads a returned accumulator: " + line
+    written |= writes
+  assert written & accumulators  # reused
+  written = set()
+  for line, reads, writes in _accesses(lines[tile:stored], "v", atTile):
+    assert not (reads & accumulators) - written, "reads the last tile's register: " + line
+    written |= writes
+
+
+def test_streamk_mapping_borrows_the_gl2_prefetch_base(tmp_path):
+  """Clustered StreamK with MX operands: FlipNegate's mask leaves too few SGPRs for the work-group
+  mapping, so the mapping uses the GL2 prefetch base of MXSB, which is set behind it."""
+  source = _emitVariant(tmp_path, 1, "FlipNegate",
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2], "DepthU": 256,
+                         "HalfPLR": 1},
+                        TileProcessingStrategy="StreamK", GlobalSplitU=0, PrefetchGL2=2,
+                        PrefetchGL2SAddr=True, PrefetchGL2Inc64Bit=True, ForceDisableShadowInit=True)
+  lines, symbols = source.splitlines(), {}
+  name = "sgprGL2PrefetchBaseMXSB"
+  tile = next(i for i, l in enumerate(lines) if l.startswith("label_PersistentLoopStart:"))
+  init = next(i for i, l in enumerate(lines) if l.startswith("s_mov_b64 s[%s:" % name))
+  undef = next(i for i, l in enumerate(lines) if l == ".set %s, UNDEF" % name)
+  assert tile < init < undef
+  list(_accesses(lines[:tile], "s", symbols))
+  base = {symbols[name], symbols[name] + 1}
+
+  borrowed, written = False, set()
+  for line, reads, writes in _accesses(lines[tile:init], "s", symbols):
+    assert name not in line  # not live before it is set for this tile
+    assert not (reads & base) - written, "reads the last tile's base: " + line
+    borrowed |= bool(writes & base)
+    written |= writes
+  assert borrowed
+  for line, _, writes in _accesses(lines[init:undef], "s", symbols):
+    assert name in line or not writes & base, "overwrites the live base: " + line
 
 
 # ---- Rejected configurations --------------------------------------------------------------------

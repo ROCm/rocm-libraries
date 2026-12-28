@@ -308,10 +308,13 @@ class LSUOn(LSU):
             # Release local write resource
             writer.vgprPool.checkIn(accVgprRes)
             # Keep the original allocation for plain solutions, including BF16.
+            # MultipleBufferSingleKernel still reads the accumulators below (codeAccVgprRead).
             if kernel.get("WmmaHiPrec", 0) and reUseIdx == kernel["LocalSplitUReuseLDS"] - 1 \
                and kernel["MIArchVgpr"] and oldValuCStart >= 0 \
-               and codeAccVgprRead is not None and not codeAccVgprRead:
+               and kernel["GlobalSplitUAlgorithm"] != "MultipleBufferSingleKernel":
                 # Every accumulator is now in LDS: hand the old ValuC range back to the pool.
+                # Nothing after this reads the accumulators there: ValuC moves to the reduction
+                # result, and a persistent loop initializes C again for the next tile.
                 writer.vgprPool.add(oldValuCStart, writer.states.c.numVgprValu, "ValuC after LSU local write")
 
             module.addComment1("LocalSplitU: local read %d/%d"%(reUseIdx+1,kernel["LocalSplitUReuseLDS"]))

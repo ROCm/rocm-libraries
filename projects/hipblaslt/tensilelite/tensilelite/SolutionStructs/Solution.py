@@ -686,6 +686,7 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
 def _wmmaHiPrecRejectReason(state):
   """Why the state cannot run WmmaHiPrec FlipNegate or DoubleStep, None when it can."""
   pt = state["ProblemType"]
+  # gfx1250-strict has the same ISA and the same WMMAs, so it is accepted too.
   if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
     return "gfx1250 WMMA only"
   if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):

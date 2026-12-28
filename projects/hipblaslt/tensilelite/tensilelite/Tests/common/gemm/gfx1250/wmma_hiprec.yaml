@@ -3,6 +3,7 @@
 # WmmaHiPrec: every value, for FP8 and for FP8 with MX block 32. DepthU 256 has two K steps per
 # loop iteration, so FlipNegate gets one loop per wave coin; DepthU 128 has one, so its loop
 # keeps the mask toggle. MIWaveTile 8x8 also turns on the flip placement and the delayed ds_loads.
+# With MIWaveTile 1x1 every WMMA of a wave writes the same accumulator.
 # Loaded by unit/test_WmmaHiPrec.py as well as common tests.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201]
@@ -64,6 +65,7 @@ BenchmarkProblems:
       - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
         - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
         - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 128, HalfPLR: 0}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU: 256, HalfPLR: 0}
     BenchmarkFinalParameters:
     - ProblemSizes:
       - Exact: [512, 512, 1, 256]
@@ -114,6 +116,7 @@ BenchmarkProblems:
       - - {MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2], DepthU: 256, HalfPLR: 1}
         - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 256, HalfPLR: 1}
         - {MatrixInstruction: [16, 16, 128, 1, 1, 8, 8, 2, 2], DepthU: 128, HalfPLR: 0}
+        - {MatrixInstruction: [16, 16, 128, 1, 1, 1, 1, 2, 2], DepthU: 256, HalfPLR: 0}
     BenchmarkFinalParameters:
     - ProblemSizes:
       - Exact: [512, 512, 1, 256]
