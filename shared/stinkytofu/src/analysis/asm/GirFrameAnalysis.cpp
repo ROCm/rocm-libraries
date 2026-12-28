@@ -1092,7 +1092,7 @@ static GirHazardFenceCover coverOfHazard(
                 }
                 break;
             }
-            if (!(isFence(*inst) || isBarrier(*inst) || (alsoFences && alsoFences(*inst))))
+            if (!(isFence(*inst) || isWorkgroupBarrier(*inst) || (alsoFences && alsoFences(*inst))))
                 continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
