@@ -45,8 +45,11 @@
 // so TryLoad always calls the regenerator (FindCore / EvaluateInvokers).
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -55,6 +58,7 @@
 #include <miopen/convolution.hpp>
 #include <miopen/find_db.hpp>
 #include <miopen/solver_id.hpp>
+#include <miopen/conv/data_invoke_params.hpp>
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv/solver_finders.hpp>
 
@@ -65,6 +69,7 @@
 
 MIOPEN_LIB_ENV_VAR(MIOPEN_NAIVE_TIMEOUT)
 MIOPEN_LIB_ENV_VAR(MIOPEN_NAIVE_TIMEOUT_FACTOR)
+MIOPEN_LIB_ENV_VAR(MIOPEN_NAIVE_TIMEOUT_MAX_MS)
 MIOPEN_LIB_ENV_VAR(MIOPEN_NAIVE_BOUND_SKIP)
 
 namespace {
@@ -842,6 +847,172 @@ TEST_P(GPU_NaiveTimeout_FP32, NaivePrecompiledWhenBoundCannotSkipIt)
         << "naive was left out of the precompile although the bound cannot skip it";
 }
 
+// Regression test for #18503: when a naive warmup completes inside the timeout budget
+// but already exceeds skip_time (find_search_best_time * MIOPEN_FIND_SKIP_PCT / 100),
+// EvaluateInvokers must not re-launch the naive kernel unguarded on the main stream.
+TEST_P(GPU_NaiveTimeout_FP32, NaiveWarmupExceedingSkipTimeIsNotRelaunched)
+{
+    auto& handle_ref = get_handle();
+
+    ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
+    ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, false);
+    ScopedEnvironment<uint64_t> guard_factor(MIOPEN_NAIVE_TIMEOUT_FACTOR, 300);
+    ScopedEnvironment<uint64_t> guard_max_ms(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 1500);
+
+    tensor<float> x{1, 1, 1, 1};
+    tensor<float> w{1, 1, 1, 1};
+    tensor<float> y{1, 1, 1, 1};
+    const miopen::ConvolutionDescriptor conv_desc;
+    const miopen::conv::ProblemDescription problem{
+        x.desc, w.desc, y.desc, conv_desc, miopen::conv::Direction::Forward};
+
+    ConvBuffers buffers;
+    ASSERT_EQ(hipMalloc(&buffers.x, x.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.w, w.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.y, y.desc.GetNumBytes()), hipSuccess);
+
+    const miopen::conv::DataInvokeParams invoke_ctx{
+        {x.desc, buffers.x, w.desc, buffers.w, y.desc, buffers.y}, nullptr, 0, false};
+
+    auto launch_count = std::make_shared<std::atomic<int>>(0);
+    miopen::solver::ConvSolution sol;
+    sol.solver_id       = "ConvDirectNaiveConvFwd";
+    sol.workspace_sz    = 0;
+    sol.invoker_factory = [launch_count](const std::vector<miopen::Kernel>&) {
+        return [launch_count](const miopen::Handle&, const miopen::AnyInvokeParams&) {
+            ++(*launch_count);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        };
+    };
+
+    miopen::FindCoreResult core_result;
+    core_result.find_search_best_time = 10.0f; // skip_time = 13 ms, NaiveBudgetMs = 30 ms
+    core_result.is_optimal            = true;
+    bool non_naive_succeeded          = true;
+
+    const auto ret = miopen::EvaluateInvokers(handle_ref,
+                                              {sol},
+                                              miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                                              problem.BuildConfKey(),
+                                              invoke_ctx,
+                                              core_result,
+                                              false,
+                                              non_naive_succeeded);
+
+    EXPECT_EQ(launch_count->load(), 1);
+    ASSERT_EQ(ret.size(), 1u);
+}
+
+// Regression test for #18503: when the best non-naive solver is slow (e.g. ~2000 ms),
+// NaiveBudgetMs must be capped rather than scaling unboundedly to 6000+ ms, so
+// bound-skip drops huge naive shapes before launching them.
+TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetCappedForSlowBestTime)
+{
+    auto& handle_ref = get_handle();
+
+    ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
+    ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, true);
+    ScopedEnvironment<uint64_t> guard_factor(MIOPEN_NAIVE_TIMEOUT_FACTOR, 300);
+    ScopedEnvironment<uint64_t> guard_max_ms(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 1500);
+
+    tensor<float> x{1, 1, 1, 2};
+    tensor<float> w{1, 1, 1, 1};
+    tensor<float> y{1, 1, 1, 2};
+    const miopen::ConvolutionDescriptor conv_desc;
+    const miopen::conv::ProblemDescription problem{
+        x.desc, w.desc, y.desc, conv_desc, miopen::conv::Direction::Forward};
+
+    ConvBuffers buffers;
+    ASSERT_EQ(hipMalloc(&buffers.x, x.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.w, w.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.y, y.desc.GetNumBytes()), hipSuccess);
+
+    const miopen::conv::DataInvokeParams invoke_ctx{
+        {x.desc, buffers.x, w.desc, buffers.w, y.desc, buffers.y}, nullptr, 0, false};
+
+    auto launch_count = std::make_shared<std::atomic<int>>(0);
+    miopen::solver::ConvSolution sol;
+    sol.solver_id       = "ConvDirectNaiveConvFwd";
+    sol.workspace_sz    = 0;
+    sol.invoker_factory = [launch_count](const std::vector<miopen::Kernel>&) {
+        return [launch_count](const miopen::Handle&, const miopen::AnyInvokeParams&) {
+            ++(*launch_count);
+        };
+    };
+
+    miopen::FindCoreResult core_result;
+    core_result.find_search_best_time = 2000.0f; // uncapped 3x = 6000 ms, capped <= 1500 ms
+    core_result.naive_floor_ms        = 2000.0f;
+    core_result.is_optimal            = true;
+    bool non_naive_succeeded          = true;
+
+    const auto ret = miopen::EvaluateInvokers(handle_ref,
+                                              {sol},
+                                              miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                                              problem.BuildConfKey(),
+                                              invoke_ctx,
+                                              core_result,
+                                              false,
+                                              non_naive_succeeded);
+
+    EXPECT_EQ(launch_count->load(), 0);
+    EXPECT_TRUE(ret.empty());
+}
+
+// Verify MIOPEN_NAIVE_TIMEOUT_MAX_MS=0 disables the absolute cap so NaiveBudgetMs falls back
+// to best_time * MIOPEN_NAIVE_TIMEOUT_FACTOR / 100.
+TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetUncappedWhenMaxMsIsZero)
+{
+    auto& handle_ref = get_handle();
+
+    ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
+    ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, true);
+    ScopedEnvironment<uint64_t> guard_factor(MIOPEN_NAIVE_TIMEOUT_FACTOR, 300);
+    ScopedEnvironment<uint64_t> guard_max_ms(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 0);
+
+    tensor<float> x{1, 1, 1, 3};
+    tensor<float> w{1, 1, 1, 1};
+    tensor<float> y{1, 1, 1, 3};
+    const miopen::ConvolutionDescriptor conv_desc;
+    const miopen::conv::ProblemDescription problem{
+        x.desc, w.desc, y.desc, conv_desc, miopen::conv::Direction::Forward};
+
+    ConvBuffers buffers;
+    ASSERT_EQ(hipMalloc(&buffers.x, x.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.w, w.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.y, y.desc.GetNumBytes()), hipSuccess);
+
+    const miopen::conv::DataInvokeParams invoke_ctx{
+        {x.desc, buffers.x, w.desc, buffers.w, y.desc, buffers.y}, nullptr, 0, false};
+
+    auto launch_count = std::make_shared<std::atomic<int>>(0);
+    miopen::solver::ConvSolution sol;
+    sol.solver_id       = "ConvDirectNaiveConvFwd";
+    sol.workspace_sz    = 0;
+    sol.invoker_factory = [launch_count](const std::vector<miopen::Kernel>&) {
+        return [launch_count](const miopen::Handle&, const miopen::AnyInvokeParams&) {
+            ++(*launch_count);
+        };
+    };
+
+    miopen::FindCoreResult core_result;
+    core_result.find_search_best_time = 2000.0f; // uncapped 3x = 6000 ms > naive_floor_ms
+    core_result.naive_floor_ms        = 2000.0f;
+    core_result.is_optimal            = true;
+    bool non_naive_succeeded          = true;
+
+    miopen::EvaluateInvokers(handle_ref,
+                             {sol},
+                             miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                             problem.BuildConfKey(),
+                             invoke_ctx,
+                             core_result,
+                             false,
+                             non_naive_succeeded);
+
+    EXPECT_GE(launch_count->load(), 1);
+}
+
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_NaiveTimeout_FP32, ::testing::Values(0));
 
 using CPU_NaiveTimeout_NONE = testing::TestWithParam<int>;
@@ -857,6 +1028,14 @@ TEST_P(CPU_NaiveTimeout_NONE, EnvVarRoundTrips)
     {
         ScopedEnvironment<bool> guard(MIOPEN_NAIVE_TIMEOUT, false);
         EXPECT_FALSE(lib_env::value<bool>(MIOPEN_NAIVE_TIMEOUT));
+    }
+    {
+        ScopedEnvironment<uint64_t> guard(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 2500);
+        EXPECT_EQ(lib_env::value<uint64_t>(MIOPEN_NAIVE_TIMEOUT_MAX_MS), 2500u);
+    }
+    {
+        ScopedEnvironment<uint64_t> guard(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 0);
+        EXPECT_EQ(lib_env::value<uint64_t>(MIOPEN_NAIVE_TIMEOUT_MAX_MS), 0u);
     }
 }
 

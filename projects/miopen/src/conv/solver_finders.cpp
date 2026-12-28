@@ -39,6 +39,7 @@ MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_FIND_CONV_INSUFFICIENT_WORKSPACE_ALLOW_FINDDB
 
 MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_NAIVE_TIMEOUT, true)
 MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_NAIVE_TIMEOUT_FACTOR, 300)
+MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_NAIVE_TIMEOUT_MAX_MS, 1500)
 MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_NAIVE_BOUND_SKIP, true)
 MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_SEARCH_CUTOFF, false)
 MIOPEN_DECLARE_ENV_VAR_UINT64(MIOPEN_FIND_SKIP_PCT, 130)
@@ -256,13 +257,23 @@ private:
     bool prev_profiling;
 };
 
+/// Time, in ms, a naive solver may take before TryNaiveWithTimeout() gives up on it.
+float NaiveBudgetMs(float best_time)
+{
+    const float budget =
+        best_time * static_cast<float>(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) / 100.0f;
+    const auto max_ms = env::value(MIOPEN_NAIVE_TIMEOUT_MAX_MS);
+    return max_ms > 0 ? std::min(budget, static_cast<float>(max_ms)) : budget;
+}
+
 std::string NaiveSkipReason(NaiveWarmup::Status status, float best_time)
 {
     switch(status)
     {
     case NaiveWarmup::Status::TimedOut:
-        return "exceeded " + std::to_string(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) +
-               "% of best non-naive time (" + std::to_string(best_time) + " ms)";
+        return "exceeded naive budget " + std::to_string(NaiveBudgetMs(best_time)) + " ms (" +
+               std::to_string(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) +
+               "% of best non-naive time " + std::to_string(best_time) + " ms)";
     case NaiveWarmup::Status::ScratchUnavailable:
         return "output tensor exceeds the scratch buffer cap";
     case NaiveWarmup::Status::UnsupportedInvokeParams:
@@ -270,12 +281,6 @@ std::string NaiveSkipReason(NaiveWarmup::Status status, float best_time)
     case NaiveWarmup::Status::Completed: break;
     }
     return "completed";
-}
-
-/// Time, in ms, a naive solver may take before TryNaiveWithTimeout() gives up on it.
-float NaiveBudgetMs(float best_time)
-{
-    return best_time * static_cast<float>(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) / 100.0f;
 }
 
 bool IsNaiveSolution(const solver::ConvSolution& s)
@@ -452,9 +457,10 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
             MIOPEN_LOG_I("Skipped naive solver "
                          << algorithm_name.ToString() << ":" << sol.solver_id
                          << ": run time lower bound " << core_result.naive_floor_ms
-                         << " ms exceeds " << std::dec << env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)
-                         << "% of best non-naive time (" << core_result.find_search_best_time
-                         << " ms)");
+                         << " ms exceeds naive budget "
+                         << NaiveBudgetMs(core_result.find_search_best_time) << " ms (" << std::dec
+                         << env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR) << "% of best non-naive time "
+                         << core_result.find_search_best_time << " ms)");
             continue;
         }
 
@@ -520,7 +526,15 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                     continue;
                 }
                 first_elapsed = warmup.elapsed;
+                elapsed       = warmup.elapsed;
                 i             = 1;
+                if(first_elapsed > 1.0f && first_elapsed > skip_time)
+                {
+                    MIOPEN_LOG_I("Skipping (Slow) Naive Solver: "
+                                 << algorithm_name.ToString() << ":" << sol.solver_id << " "
+                                 << first_elapsed << " > " << skip_time);
+                    i = N_RUNS_MAX;
+                }
             }
 
             while(i < N_RUNS_MAX && elapsed < TIME_MS_MAX)
@@ -530,7 +544,9 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                 // don't include warm-up run in our samples.
                 if(i > 0)
                 {
-                    samples.push_back(handle.GetKernelTime());
+                    const auto sample = handle.GetKernelTime();
+                    samples.push_back(sample);
+                    elapsed += sample;
                     if(i == 1 && using_search_cutoff && samples.front() > 1.0f &&
                        samples.front() > skip_time)
                     {
@@ -544,23 +560,13 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                 {
                     // Keep first run just in case we go over the limit, and have no samples.
                     first_elapsed = handle.GetKernelTime();
+                    elapsed += first_elapsed;
                 }
                 ++i;
             }
 
             if(samples.size() > 0)
             {
-                if(IsLoggingKernel())
-                {
-                    // Update the performance config with the collected samples
-                    AddInvokerTimes(samples);
-                    // Emit this solver's record now. Relying on the *next* LogSolutionName() to
-                    // flush loses the record of the last solver evaluated in a Find -- which is
-                    // always a Direct-algorithm solver, i.e. ConvDirectNaiveConv*, because the
-                    // Direct finder runs last. Flushing here makes every evaluated solver
-                    // observable in the performance logs.
-                    FlushJsonAccumulator();
-                }
                 // Remove outliers that are more than 2 positive modified z-score's away, and get
                 // the mean.
                 elapsed = miopen::removeHighOutliersAndGetMean(samples, 2.0f);
@@ -571,6 +577,19 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
             }
 
             MIOPEN_THROW_IF(elapsed <= 0, "Invalid elapsed time detected in EvaluateInvokers");
+
+            if(IsLoggingKernel())
+            {
+                // Update the performance config with the collected samples (or warmup time when
+                // only the warmup sample was collected).
+                AddInvokerTimes(!samples.empty() ? samples : std::vector<float>{elapsed});
+                // Emit this solver's record now. Relying on the *next* LogSolutionName() to
+                // flush loses the record of the last solver evaluated in a Find -- which is
+                // always a Direct-algorithm solver, i.e. ConvDirectNaiveConv*, because the
+                // Direct finder runs last. Flushing here makes every evaluated solver
+                // observable in the performance logs.
+                FlushJsonAccumulator();
+            }
 
             MIOPEN_LOG_I("solution(current vs best):" << sol << ": " << elapsed
                                                       << (elapsed < best ? " < " : " >= ") << best);
