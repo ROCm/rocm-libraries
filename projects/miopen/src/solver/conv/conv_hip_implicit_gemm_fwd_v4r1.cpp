@@ -307,17 +307,12 @@ ConvHipImplicitGemmV4R1Fwd::GetSolution(const ExecutionContext& ctx,
     {
         // For fp32, E = C*Y*X
         // For fp16, E = C/EPack * Y * X
-        // Since C/EPack are not in contiguous memory along with Y*X, vector length
-        // can' be more than Y*X
-        if(KernelFilterHeightY(problem) * KernelFilterWidthX(problem) >= WeiBlockCopySubLengths_E)
-        {
-            WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(WeiBlockCopySubLengths_E);
-        }
-        else
-        {
-            WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(
-                static_cast<int>(KernelFilterHeightY(problem) * KernelFilterWidthX(problem)));
-        }
+        // Only Y*X consecutive elements of E are contiguous in memory (EPack sits between C/EPack
+        // and Y*X), so the vector length must divide Y*X. Otherwise a read that starts inside one
+        // filter runs into the next one and returns weights of the wrong input channel.
+        WeiBlockCopySrcDataPerRead_E = GetReadWriteVectorSize(
+            gcd(WeiBlockCopySubLengths_E,
+                static_cast<int>(KernelFilterHeightY(problem) * KernelFilterWidthX(problem))));
     }
 
     const auto& InBlockCopySubLengths_B  = b_per_block / config.InBlockCopyClusterLengths_B;

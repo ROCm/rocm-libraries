@@ -53,8 +53,23 @@ auto GetConvTestCases(miopenDataType_t datatype)
     };
 }
 
+// FP16/BF16 weights are read in vectors of up to 4 taps. The first two filters have a number of
+// taps (Y*X) that is not a multiple of 4, the last one has.
+auto GetConvTestCasesMultiTapFilter(miopenDataType_t datatype)
+{
+    using TestCase = miopen::unit_tests::ConvTestCase;
+
+    return std::vector{
+        // clang-format off
+        TestCase{{16, 64, 16, 16}, {128, 64, 3, 3}, {1, 1}, {1, 1}, {1, 1}, datatype},
+        TestCase{{8, 32, 94, 2}, {128, 32, 5, 1}, {2, 0}, {3, 1}, {1, 1}, datatype},
+        TestCase{{16, 64, 32, 32}, {128, 64, 4, 4}, {1, 1}, {2, 2}, {1, 1}, datatype},
+        // clang-format on
+    };
+}
+
 template <miopenDataType_t datatype>
-miopen::unit_tests::UnitTestConvSolverParams GetTestParams()
+miopen::unit_tests::UnitTestConvSolverParams GetTestParams(std::size_t tuning_iterations = 5)
 {
     Gpu supported_gpus = Gpu::gfx900 | Gpu::gfx906 | Gpu::gfx908 | Gpu::gfx90A | Gpu::gfx103X;
     if constexpr(datatype != miopenFloat)
@@ -64,7 +79,7 @@ miopen::unit_tests::UnitTestConvSolverParams GetTestParams()
         supported_gpus = supported_gpus | Gpu::gfx120X;
     }
     auto p = miopen::unit_tests::UnitTestConvSolverParams(supported_gpus);
-    p.Tunable(5);
+    p.Tunable(tuning_iterations);
     p.SetConvAttrFp16Alt(0);
     /// \todo 250.0f is too much. The solver needs to be checked.
     p.SetTolerance(Gpu::gfx908, miopenHalf, 250.0f);
@@ -85,6 +100,14 @@ miopen::unit_tests::UnitTestConvSolverParams GetTestParamsBFP16()
 miopen::unit_tests::UnitTestConvSolverParams GetTestParamsFP32()
 {
     return GetTestParams<miopenFloat>();
+}
+
+// The search picks a config by time, so it may or may not land on one that reads vectors. The
+// default config always does for these cases.
+template <miopenDataType_t datatype>
+miopen::unit_tests::UnitTestConvSolverParams GetTestParamsDefaultConfig()
+{
+    return GetTestParams<datatype>(0);
 }
 
 } // namespace
@@ -140,6 +163,20 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          testing::Combine(testing::Values(GetTestParamsFP32()),
                                           testing::Values(miopenConvolutionAlgoImplicitGEMM),
                                           testing::ValuesIn(GetConvTestCases(miopenFloat))));
+
+INSTANTIATE_TEST_SUITE_P(
+    QuickMultiTapFilter,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1Fwd_FP16,
+    testing::Combine(testing::Values(GetTestParamsDefaultConfig<miopenHalf>()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesMultiTapFilter(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    QuickMultiTapFilter,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1Fwd_BFP16,
+    testing::Combine(testing::Values(GetTestParamsDefaultConfig<miopenBFloat16>()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesMultiTapFilter(miopenBFloat16))));
 
 // Device applicability test
 INSTANTIATE_TEST_SUITE_P(Quick,
