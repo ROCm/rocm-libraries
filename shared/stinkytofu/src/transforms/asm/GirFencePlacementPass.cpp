@@ -414,16 +414,18 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
     return in;
 }
 
-/// The earliest consumer still seeing its own producer, and every hazard violating there.
+/// The earliest consumer still seeing its own producer, and every hazard violating there but those
+/// in \p settled.
 bool firstViolation(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
                     const HazardIndex& index, const std::vector<Live>& in, const Markers& markers,
-                    const MarkerCoverage& markerCoverage, size_t& node, size_t& slot,
-                    std::vector<size_t>& violating) {
+                    const MarkerCoverage& markerCoverage, const std::set<size_t>& settled,
+                    size_t& node, size_t& slot, std::vector<size_t>& violating) {
     for (size_t n = 0; n < cfg.nodes.size(); ++n) {
         size_t found = cfg.body[n].size();
         std::vector<size_t> here;
         transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage, false,
                  [&](size_t i, size_t h) {
+                     if (settled.count(h)) return;
                      if (i < found) {
                          found = i;
                          here.clear();
@@ -696,6 +698,16 @@ class ProducerClasses {
 
     const GirFrameHazardAnalysis::Result& reps() const {
         return representatives;
+    }
+
+    /// The representatives whose members all lie in \p members.
+    std::set<size_t> repsWithin(const std::set<size_t>& members) const {
+        std::set<size_t> out;
+        for (size_t r = 0; r < memberLists.size(); ++r)
+            if (std::all_of(memberLists[r].begin(), memberLists[r].end(),
+                            [&](size_t m) { return members.count(m) != 0; }))
+                out.insert(r);
+        return out;
     }
 
     /// The members of the representatives in \p reps still live where those are.
@@ -1015,6 +1027,12 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // happen to cut a WAR/WAW path. If its tensor wait later proves redundant, deleting that
         // marker must expose the other hazard to Phase 1 instead of turning the incomplete
         // ownership summary into a fatal error. Returns why the cut cannot be closed, or nothing.
+        //
+        // `settled` holds the RAWs that the wait-aware shrink found fenced on every path they have,
+        // by fences that wait for them. The cut follows control alone, also down a path no agent
+        // takes: past the second prefetch, which one trip skips, and then past the main loop, which
+        // only one trip skips. It would put their fence back at each of their reads in turn.
+        std::set<size_t> settled, settledReps;
         const auto closeFenceCut = [&]() -> std::string {
             // Phase 1: cut every violating hazard, greedily, at the slot with the deepest
             // residual.
@@ -1022,8 +1040,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 const std::vector<Live> in = solve(cfg, reps, repIndex, markers, markerCoverage);
                 size_t node = 0, slot = 0;
                 std::vector<size_t> violatingReps;
-                if (!firstViolation(cfg, reps, repIndex, in, markers, markerCoverage, node, slot,
-                                    violatingReps))
+                if (!firstViolation(cfg, reps, repIndex, in, markers, markerCoverage, settledReps,
+                                    node, slot, violatingReps))
                     break;
                 const std::vector<size_t> violating =
                     classes.expand(violatingReps, markers, markerCoverage);
@@ -1086,7 +1104,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     std::vector<size_t> v;
                     if (!firstViolation(cfg, reps, repIndex,
                                         solve(cfg, reps, repIndex, markers, markerCoverage),
-                                        markers, markerCoverage, n, sl, v)) {
+                                        markers, markerCoverage, settledReps, n, sl, v)) {
                         markerCoverage.erase(candidate);
                         finalOwnership.erase(candidate);
                         shrinking = true;
@@ -1230,39 +1248,44 @@ class GirFencePlacementPass final : public StinkyInstPass {
             const auto waitsForDs = [&](const StinkyInstruction* fence) {
                 return dsCountAt(virtualWaits, fence) != waitcnt::WaitCountSpec::kUnused;
             };
-            // An LDS RAW with no dscnt wait here was retired at an earlier fence: a later read of
-            // storage whose store a nearer read already waited for. Hand it to the fences that wait
-            // for it, as a tensor RAW below: dropped without an owner, it would look unfenced to
-            // the cut, which would put this fence back every round. It stays when those fences miss
-            // one of its paths, and the final check refuses the kernel.
-            const auto handOverLdsRaw = [&](const StinkyInstruction* fence) {
+            const auto waitsForTensor = [&](const StinkyInstruction* fence) {
+                auto wait = virtualWaits.anchorWaits.find(const_cast<StinkyInstruction*>(fence));
+                return wait != virtualWaits.anchorWaits.end() &&
+                       wait->second.tensorCount != waitcnt::WaitCountSpec::kUnused;
+            };
+            // A RAW with no wait of its counter here was retired at an earlier fence: a later read
+            // of storage whose store a nearer read already waited for. Hand it to the fences that
+            // wait for it: dropped without an owner, it would look unfenced to the cut, which would
+            // put a fence back at this read or the next one, every round. It stays when those
+            // fences miss one of its paths; an LDS RAW then has the final check refuse the kernel.
+            const auto handOver = [&](const StinkyInstruction* fence, const auto& isRaw,
+                                      const auto& waits) {
+                const HazardClasses owned = markerCoverage.at(fence);
                 const Markers standing = markers;
-                std::erase_if(markers, [&](const StinkyInstruction* m) { return !waitsForDs(m); });
+                std::erase_if(markers, [&](const StinkyInstruction* m) { return !waits(m); });
                 const GirPlanFenceCoverage waiting =
                     buildGirPlanFenceCoverage(frames, hazards, marked);
                 markers = standing;
                 for (size_t h = 0; h < hazards.hazards.size(); ++h) {
                     const GirFrameHazard& hazard = hazards.hazards[h];
                     const GirHazardFenceCover& cover = waiting.byHazard[h];
-                    if (!isLdsRaw(hazard) || !cover.hasHazardPath || cover.hasUnfencedPath)
-                        continue;
+                    if (!isRaw(hazard) || !cover.hasHazardPath || cover.hasUnfencedPath) continue;
+                    if (coversHazard(owned, hazard)) settled.insert(h);
                     if (markerCoverage.at(fence).erase(&hazard) == 0) continue;
                     for (const GirHazardFenceOwner& owner : cover.owners) {
                         markerCoverage[owner.anchor].insert(&hazard);
                         finalOwnership[owner.anchor][hazard.consumerFrame].insert(&hazard);
                     }
                 }
+                settledReps = classes.repsWithin(settled);
             };
 
             bool removed = false;
             for (const StinkyInstruction* candidate : inProgramOrder(markers)) {
-                auto wait =
-                    virtualWaits.anchorWaits.find(const_cast<StinkyInstruction*>(candidate));
-                const bool hasTensorWait =
-                    wait != virtualWaits.anchorWaits.end() &&
-                    wait->second.tensorCount != waitcnt::WaitCountSpec::kUnused;
+                const bool hasTensorWait = waitsForTensor(candidate);
 
-                if (!waitsForDs(candidate) && ownsDsRaw(candidate)) handOverLdsRaw(candidate);
+                if (!waitsForDs(candidate) && ownsDsRaw(candidate))
+                    handOver(candidate, isLdsRaw, waitsForDs);
 
                 // A marker that still owns LDS RAWs keeps them, with their dscnt wait, and so stays
                 // a fence when its tensor RAWs go.
@@ -1279,11 +1302,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                         for (const StinkyInstruction* earlier : inProgramOrder(markers)) {
                             if (earlier == candidate) break;
                             if (earlier->getParent() != candidate->getParent()) continue;
-                            auto earlierWait = virtualWaits.anchorWaits.find(
-                                const_cast<StinkyInstruction*>(earlier));
-                            if (earlierWait != virtualWaits.anchorWaits.end() &&
-                                earlierWait->second.tensorCount != waitcnt::WaitCountSpec::kUnused)
-                                heir = earlier;
+                            if (waitsForTensor(earlier)) heir = earlier;
                         }
                         if (heir != nullptr)
                             for (const GirFrameHazard* hazard : covered->second)
@@ -1291,6 +1310,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                     markerCoverage[heir].insert(hazard);
                                     finalOwnership[heir][hazard->consumerFrame].insert(hazard);
                                 }
+                        // The other fences that wait for it take it as well, in other blocks too.
+                        handOver(candidate, isTensorRaw, waitsForTensor);
                         eraseTensorRaw(covered->second);
                     }
                 }

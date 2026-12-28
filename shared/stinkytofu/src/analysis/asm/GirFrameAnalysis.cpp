@@ -1085,24 +1085,68 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return *std::move(result);
 }
 
+namespace {
+/// What the walks of one plan coverage read of the function: the fences of each block and the nodes
+/// it runs under. Each hazard walks the same blocks, so these are looked up once.
+class FenceIndex {
+   public:
+    struct Fence {
+        size_t index;  ///< Its position among the instructions of the block.
+        StinkyInstruction* inst;
+        bool planned;  ///< `alsoFences` names it.
+    };
+
+    FenceIndex(const GirFrameAnalysis::Result& frames,
+               const std::function<bool(const StinkyInstruction&)>& alsoFences)
+        : alsoFences(alsoFences) {
+        const auto remember = [&](const GirFrameNode& node) {
+            std::vector<GirFrameNode>& of = nodes[node.block];
+            if (std::find(of.begin(), of.end(), node) == of.end()) of.push_back(node);
+        };
+        for (const auto& [node, successors] : frames.edges) {
+            remember(node);
+            for (const GirFrameNode& successor : successors) remember(successor);
+        }
+    }
+
+    const std::vector<GirFrameNode>& nodesOf(const BasicBlock* block) const {
+        static const std::vector<GirFrameNode> none;
+        auto found = nodes.find(block);
+        return found == nodes.end() ? none : found->second;
+    }
+
+    const std::vector<Fence>& fencesOf(BasicBlock* block) {
+        auto [entry, fresh] = fences.try_emplace(block);
+        if (fresh) {
+            size_t index = 0;
+            for (IRBase& ir : *block) {
+                auto* inst = dyn_cast<StinkyInstruction>(&ir);
+                if (!inst) continue;
+                const bool planned = alsoFences && alsoFences(*inst);
+                if (planned || isFence(*inst) || isWorkgroupBarrier(*inst))
+                    entry->second.push_back({index, inst, planned});
+                ++index;
+            }
+        }
+        return entry->second;
+    }
+
+   private:
+    const std::function<bool(const StinkyInstruction&)>& alsoFences;
+    std::unordered_map<const BasicBlock*, std::vector<GirFrameNode>> nodes;
+    std::unordered_map<const BasicBlock*, std::vector<Fence>> fences;
+};
+}  // namespace
+
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so
 /// nothing outside asks a per-hazard path question for itself.
-static GirHazardFenceCover coverOfHazard(
-    const GirFrameAnalysis::Result& frames, const GirFrameHazard& hazard,
-    const std::function<bool(const StinkyInstruction&)>& alsoFences) {
+static GirHazardFenceCover coverOfHazard(const GirFrameAnalysis::Result& frames,
+                                         const GirFrameHazard& hazard, FenceIndex& fences) {
     GirHazardFenceCover cover;
 
     std::vector<GirFrameNode> producerNodes;
-    const auto rememberProducer = [&](const GirFrameNode& node) {
-        if (node.block != hazard.producer->getParent() || !(node.frame == hazard.producerFrame))
-            return;
-        if (std::find(producerNodes.begin(), producerNodes.end(), node) == producerNodes.end())
-            producerNodes.push_back(node);
-    };
-    for (const auto& [node, successors] : frames.edges) {
-        rememberProducer(node);
-        for (const GirFrameNode& successor : successors) rememberProducer(successor);
-    }
+    for (const GirFrameNode& node : fences.nodesOf(hazard.producer->getParent()))
+        if (node.frame == hazard.producerFrame) producerNodes.push_back(node);
 
     struct Step {
         GirFrameNode producerNode;
@@ -1148,23 +1192,17 @@ static GirHazardFenceCover coverOfHazard(
         return wait == entry->second.end() ? std::nullopt : std::optional<size_t>{wait->second};
     };
     const auto scan = [&](Step& step, size_t end, bool includeVirtualAtEnd) {
-        size_t index = 0;
-        for (IRBase& ir : *step.node.block) {
-            auto* inst = dyn_cast<StinkyInstruction>(&ir);
-            if (!inst) continue;
-            const size_t here = index++;
+        for (const auto& [here, inst, planned] : fences.fencesOf(step.node.block)) {
             if (here < step.begin) continue;
             if (here > end || (here == end && !includeVirtualAtEnd)) break;
             if (here == end) {
-                if (alsoFences && alsoFences(*inst)) {
+                if (planned) {
                     step.anchor = inst;
                     step.anchorNode = step.node;
                     step.anchorGap = step.gap;
                 }
                 break;
             }
-            if (!(isFence(*inst) || isWorkgroupBarrier(*inst) || (alsoFences && alsoFences(*inst))))
-                continue;
             // A signal is only the name of a completed split fence. If this path reaches its
             // consumer before the matching wait, keep the preceding completed fence as owner.
             if (opensPair(*inst) && end != std::numeric_limits<size_t>::max()) {
@@ -1257,8 +1295,9 @@ GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const std::function<bool(const StinkyInstruction&)>& alsoFences) {
     GirPlanFenceCoverage coverage;
     coverage.byHazard.reserve(hazards.hazards.size());
+    FenceIndex fences(frames, alsoFences);
     for (const GirFrameHazard& hazard : hazards.hazards)
-        coverage.byHazard.push_back(coverOfHazard(frames, hazard, alsoFences));
+        coverage.byHazard.push_back(coverOfHazard(frames, hazard, fences));
     return coverage;
 }
 

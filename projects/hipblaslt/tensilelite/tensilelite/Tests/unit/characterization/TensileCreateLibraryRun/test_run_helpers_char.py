@@ -277,15 +277,15 @@ def test_wants_loop_model_dump_off_by_default(monkeypatch):
 def test_wants_loop_model_dump_only_for_a_loop_model_kernel(monkeypatch):
     monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
     assert M._wantsLoopModelDump({"UseLoopModel": True}) is True
-    assert M._wantsLoopModelDump({"UseLoopModel": False}) is False
-    assert M._wantsLoopModelDump({}) is False
+    assert M._wantsLoopModelDump({"UseLoopModel": False, "ISA": [9, 0, 10]}) is False
+    assert M._wantsLoopModelDump({"ISA": [9, 0, 10]}) is False
 
 
 def test_failed_dumps_write_nothing_for_a_non_loop_model_kernel(tmp_path, monkeypatch):
     monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
     monkeypatch.setattr(M, "_loopModelDumpTexts", lambda w: ("ir", "gir"))
     irDir = tmp_path / "ir"
-    M._writeFailedLoopModelDumps(object(), {"UseLoopModel": False}, "k", irDir)
+    M._writeFailedLoopModelDumps(object(), {"UseLoopModel": False, "ISA": [9, 0, 10]}, "k", irDir)
     assert not irDir.exists()  # lazy: no LoopModel kernel leaves no dir either
 
 
