@@ -2385,6 +2385,32 @@ TEST(GirFrameAnalysisTest, RingOneKeepsItsWawThroughTheRead) {
               (std::multiset{GirHazardKind::WAW}));
 }
 
+// A wave writes its share of a buffer with several stores, each its own part of it.  The stores of
+// one action keep their order, which is what holds the second one behind the reads the first waits
+// for, but no other wave has to be fenced between them.  Two fills do.
+TEST(GirFrameAnalysisTest, TheStoresOfOneFillAreOrderedWithoutAnotherWave) {
+    for (const bool oneFill : {true, false}) {
+        Function function("waw_one_fill");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        setFunctionNumWaves(function, 2);
+        BasicBlock* block = function.createBasicBlock("entry");
+        StinkyInstruction* first = createDSWriteInBlock(block, GfxArchID::Gfx1250, 0, 4);
+        first->addModifier<GirActionData>(
+            GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+        StinkyInstruction* second = createDSWriteInBlock(block, GfxArchID::Gfx1250, 0, 8);
+        second->addModifier<GirActionData>(GirActionData{
+            oneFill ? 0u : 1u, 0, GirActionKind::Ds, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+        function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function).hazards;
+        ASSERT_EQ(hazards.size(), 1u);
+        EXPECT_EQ(hazards[0].kind, GirHazardKind::WAW);
+        EXPECT_EQ(hazards[0].crossAgent, !oneFill);
+    }
+}
+
 // A Ds action is realized by whichever DS op performs it. Recognising only ds_read dropped a
 // ds_write's occurrences, and with them every hazard the later PRs place fences from.
 TEST(GirFrameAnalysisTest, DsActionRealizedByADsWriteIsNotDropped) {
