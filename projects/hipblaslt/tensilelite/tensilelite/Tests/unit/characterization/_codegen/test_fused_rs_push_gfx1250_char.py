@@ -25,7 +25,7 @@ _MARKERS = (
     "fused-RS: W == 1 -> nothing to drain",
 )
 _RECV_WAIT = ("fused-RS RECV wait: own segment?", "global_inv", "fused-RS RECV: poll flag[lane]",
-              "fused-RS RECV: load slot src")
+              "fused-RS RECV: load slot src", "fused-RS: += slot src")
 
 
 @pytest.mark.parametrize("cluster_dim", [None, (2, 2), (4, 2), (2, 4)])
