@@ -20,9 +20,10 @@ Verifies:
      fallthroughs and loop backedges across 10-bit v0..v1023 banks), backed by synthetic and
      stripped-ISA negative controls;
    - exec_lo = 0x3f precedes v_mov_b32 in the 6-lane PLAT-216123 LDS Write-Q flush;
-   - FP8 M128 vectorized and linear/vec BF16 D64 M128 stay within <= 336 VGPRs (occupancy >= 3),
-     FP8 M128 linear stays within <= 512 VGPRs (occupancy >= 2, 0 scratch), and FP8 M64 / BF16 D64
-     M64 stay within <= 256 VGPRs (occupancy >= 4).
+   - unmasked FP8 M128 vectorized and compiler-guarded (guard=1) linear/vec BF16 D64 M128 stay
+     within <= 336 VGPRs (occupancy >= 3), masked FP8 M128 (vectorized and linear) and unmasked FP8
+     M128 linear stay within <= 512 VGPRs (occupancy >= 2, 0 scratch), and FP8 M64 / BF16 D64 M64
+     stay within <= 256 VGPRs (occupancy >= 4).
 """
 
 import argparse

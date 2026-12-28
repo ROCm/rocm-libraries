@@ -437,15 +437,21 @@ TYPED_TEST_SUITE(PageTileContract, Models, ModelNames);
 TYPED_TEST(PageTileContract, ResidencyRequest)
 {
     using Kernel = typename TypeParam::Kernel;
-    // All LDS is statically accounted for in GetSmemSize(); no dynamic-LDS residency cap is
-    // requested (P16 multi-fragment ordering is enforced directly by kKPrefetchTensorCount == 1,
-    // kVPrefetchTensorCount == 1, and uniform SGPR page lookups).
-    EXPECT_EQ(Kernel::GetLaunchDynamicSmemSize(), 0);
-    const auto reserved = ck_tile::integer_divide_ceil(Kernel::GetSmemSize(), 2048) * 2048;
-    EXPECT_LE(2 * reserved, 320 * 1024) << "at least two workgroups must fit in 320 KiB WGP LDS";
+    // Only a P16 tile issues two TDM fragments per wave and operand. P16/D64 would admit three
+    // resident workgroups on its static LDS alone, so the contract asks for dynamic LDS until
+    // the reservation is 54 granules (110592 B); P16/D128 and all P>=64 tiles request 0.
+    const index_t expected =
+        (kPage == 16 && TypeParam::kHeadDim == 64) ? 110592 - Kernel::GetSmemSize() : 0;
+    EXPECT_EQ(Kernel::kNeedsResidencyCap, kPage == 16);
+    EXPECT_EQ(Kernel::GetLaunchDynamicSmemSize(), expected);
     if(kPage == 16 && TypeParam::kHeadDim == 64)
-        EXPECT_LE(3 * reserved, 320 * 1024)
-            << "uncapped P16/D64 static LDS admits 3 resident workgroups per WGP";
+        EXPECT_EQ(Kernel::GetLaunchDynamicSmemSize(), 32720);
+    const auto reserved = ck_tile::integer_divide_ceil(
+                              Kernel::GetSmemSize() + Kernel::GetLaunchDynamicSmemSize(), 2048) *
+                          2048;
+    EXPECT_LE(2 * reserved, 320 * 1024) << "two workgroups must stay resident";
+    if(Kernel::kNeedsResidencyCap)
+        EXPECT_GT(3 * reserved, 320 * 1024) << "a third workgroup must not fit";
 }
 
 template <typename K>
@@ -1870,9 +1876,9 @@ TYPED_TEST(PageTileForward, LargePool)
         << "pages past 5 GiB changed the output of the same logical problem";
 }
 
-// Repeated launches of device-filling grids (both aligned KV=32768 and non-aligned tail KV=4097)
-// must give bitwise equal outputs without any dynamic-LDS residency cap, and match the same
-// logical problem in an identity-mapped pool as well as the CPU reference.
+// Repeated launches of device-filling grids (aligned KV=32768 and, for P16, non-aligned tail
+// KV=12323) must give bitwise equal outputs under the launch contract, and match the same logical
+// problem in an identity-mapped pool as well as the CPU reference.
 TYPED_TEST(PageTileForward, Deterministic)
 {
     // The bias would be [32, 8192, 32768] (17 GB); the bias does not change the page addressing or
@@ -1932,7 +1938,7 @@ TYPED_TEST(PageTileForward, Deterministic)
     }
     if constexpr(kPage == 16)
     {
-        // Odd KV length exercises multi-fragment partial-page tail under uncapped 3-WG/WGP launch.
+        // Odd KV length exercises the P16 multi-fragment partial-page tail on a device-filling grid.
         // Keep K > Q so all sampled bottom-right causal rows (up to 8191) are active, and pick
         // 12323 = 96 * 128 + 2 * 16 + 3 so the final tile has 2 full P16 fragments + a 3-token tail.
         const Case tail_shape{"race_kv12323", 32, 8, {8192}, {12323}};

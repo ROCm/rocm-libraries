@@ -1462,10 +1462,51 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
     static_assert(Policy::GetLdsOffsetPageMetadata() % kPageMetadataBytes == 0,
                   "the pending metadata slot must start aligned to its own size");
 
-    // All LDS storage is statically accounted for in GetSmemSize(); no dynamic-LDS residency cap
-    // is requested (P16 multi-fragment ordering is enforced directly in the pipeline via
-    // kKPrefetchTensorCount == 1 / kVPrefetchTensorCount == 1 and uniform SGPR page lookups).
-    CK_TILE_HOST_DEVICE static constexpr index_t GetLaunchDynamicSmemSize() { return 0; }
+    // ---- LDS residency launch contract ---------------------------------------------------
+    // KNOWN ISSUE (P16 only; mechanism not established; tracked in CHANGELOG.md):
+    // On gfx1250 a page tile that issues two TDM fragments per wave and operand (P16) was
+    // empirically measured nondeterministic when three workgroups are resident per WGP
+    // (<= 336 VGPRs on earlier clang revisions), even with fragment-0 retirement and
+    // kKPrefetchTensorCount == 1 / kVPrefetchTensorCount == 1. Because VGPR counts shift across
+    // compiler revisions (e.g. ROCm 10.3 compiles P16/D64/dense to 397 VGPRs / 2 WGs/WGP while
+    // P16/D64/causal compiles to 322 VGPRs / 3 WGs/WGP), every launcher must request
+    // GetLaunchDynamicSmemSize() bytes of dynamic LDS (CheckLaunch and MakeCheckedKernel refuse
+    // less), capping LDS residency to kMaxResidentWorkgroups = 2 for all kFragmentsPerWave > 1
+    // (P16) launches without changing GetSmemSize().
+    //
+    // Derived from resources, not from an instance name: nonzero only when the tile issues more
+    // than one fragment per wave AND the static LDS alone would admit more than
+    // kMaxResidentWorkgroups (so P>=64, including all M256xN64/M128xN64 ASM kernels, and P16/D128
+    // which is already LDS-bound at two, request 0 dynamic LDS).
+    //
+    // Assumptions: 320 KiB of LDS per WGP, allocated in 2048-byte granules. The request fills the
+    // reservation to a whole number of granules so a finer granule cannot re-admit a third WG.
+    static constexpr index_t kLdsBytesPerWgp        = 320 * 1024;
+    static constexpr index_t kLdsAllocGranuleBytes  = 2048;
+    static constexpr index_t kMaxResidentWorkgroups = 2;
+    static constexpr bool kNeedsResidencyCap        = PageTileTraits::kFragmentsPerWave > 1;
+    // Smallest granule-aligned reservation for which kMaxResidentWorkgroups + 1 do not fit.
+    static constexpr index_t kCappedReservationBytes =
+        (kLdsBytesPerWgp / ((kMaxResidentWorkgroups + 1) * kLdsAllocGranuleBytes) + 1) *
+        kLdsAllocGranuleBytes;
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetLaunchDynamicSmemSize()
+    {
+        if constexpr(kNeedsResidencyCap)
+            return GetSmemSize() >= kCappedReservationBytes
+                       ? index_t{0}
+                       : kCappedReservationBytes - GetSmemSize();
+        else
+            return 0;
+    }
+
+    static_assert(!kNeedsResidencyCap ||
+                      (kMaxResidentWorkgroups + 1) *
+                              integer_divide_ceil(GetSmemSize() + GetLaunchDynamicSmemSize(),
+                                                  kLdsAllocGranuleBytes) *
+                              kLdsAllocGranuleBytes >
+                          kLdsBytesPerWgp,
+                  "the launch contract must exclude a third resident workgroup");
 
     // Host-side launch contract: the dynamic LDS request above, the runtime arguments the kernel
     // specialises on (page size, head dimensions, mask direction) and the page geometry and tables

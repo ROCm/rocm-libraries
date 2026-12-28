@@ -6912,6 +6912,16 @@ TEST(BatchPrefillCodegenApi, DirectCppRoutingPredicatesContract)
         true, true, -1, 0, 96u, 1, 512, 49664, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
     EXPECT_FALSE(CanUseFmhaPageTileM256W8(
         true, true, -1, 0, 96u, 1, 512, 49663, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    // 256-CU (128 WGPs): 128 WGs <= 128 requires prefix >= 12288; 192 WGs in (128, 256) requires
+    // prefix >= 49152.
+    EXPECT_TRUE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 256u, 1, 1024, 13312, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 256u, 1, 1024, 13311, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_TRUE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 256u, 1, 1536, 50688, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 256u, 1, 1536, 50687, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
     // Rejects finite left window, non-zero right window, or GQA=4 (< 8).
     EXPECT_FALSE(CanUseFmhaPageTileM256W8(
         true, true, 2048, 0, 96u, 1, 256, 16384, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
@@ -6927,9 +6937,16 @@ TEST(BatchPrefillCodegenApi, DirectCppRoutingPredicatesContract)
     EXPECT_TRUE(CanUseFmhaPageTileD128M256W8(true, false, true, -1, 0, 96u, 1, 2048, 26624, 32));
     EXPECT_FALSE(CanUseFmhaPageTileD128M256W8(true, false, true, 2048, 0, 96u, 1, 2048, 26624, 32));
 
-    // 4. CanUseFmhaPageTileD64M128N64: validates non-empty GQA packing path directly in C++.
+    // 4. CanUseFmhaPageTileD64M128N64: rejects plain MHA (Hq == Hkv), accepts packed GQA=8 above
+    //    the min_wgs threshold, and rejects packed GQA=8 below the min_wgs threshold.
     EXPECT_FALSE(CanUseFmhaPageTileD64M128N64(
         true, true, -1, 0, 96u, 1, 128, 128, 8, 8, 64, 64, 8 * 64, 64, 8 * 64, 64));
+    EXPECT_TRUE(CanUseFmhaPageTileD64M128N64(
+        true, true, -1, 0, 96u, 32, 128, 128, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_TRUE(CanUseFmhaPageTileD64M128N64(
+        true, true, -1, 0, 256u, 32, 128, 128, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileD64M128N64(
+        true, true, -1, 0, 96u, 1, 128, 128, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
 }
 
 } // namespace

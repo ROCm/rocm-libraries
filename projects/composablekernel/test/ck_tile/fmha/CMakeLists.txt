@@ -689,6 +689,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     # `${TEST_NAME}` via add_qr_tdm_sched_gtest() so the unanchored `-R test_ck_tile_fmha`
     # regex never encounters an unbuilt executable (#17257).
     set(FMHA_BATCH_PREFILL_SMOKE_PAGE_TILES
+        p16_d64_dense
         p16_d64_causal
         p64_d64_causal
         p128_d64_dense
