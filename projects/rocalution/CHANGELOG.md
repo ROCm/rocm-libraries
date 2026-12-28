@@ -7,6 +7,8 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ### Resolved issues
 * Fixed `LocalMatrix::ZeroBlockPermutation()` treating an explicitly stored zero on the diagonal as nonzero. It now moves that row to the last block just as it does for a missing diagonal, including when used by `DiagJacobiSaddlePointPrecond`.
 * Fixed `LocalMatrix::Permute()` on HIP selecting a column permutation kernel with too little storage when the longest CSR row moved to the last position. This could corrupt the matrix or cause a GPU memory fault.
+* Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
+* Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
 * Fixed `LocalMatrix::ReadFileMTX()` and `GlobalMatrix::ReadFileMTX()` accepting invalid Matrix Market sizes and entries outside the declared dimensions. These errors and non-square symmetric or Hermitian matrices now cause the program to exit with an error.
 * Fixed `LocalMatrix::ReadFileMTX()` and `GlobalMatrix::ReadFileMTX()` copying real and integer values into the imaginary part of complex matrices and mirroring Hermitian entries without conjugating them. A nonzero imaginary part on a Hermitian diagonal now causes the program to exit with an error.
 * Fixed AMG solvers leaking the hierarchy created by `BuildHierarchy()` when `Build()` was not called. `Clear()` now releases that hierarchy so the solver can be reconfigured and built again.
