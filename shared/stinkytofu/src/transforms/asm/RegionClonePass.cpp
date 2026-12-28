@@ -792,10 +792,11 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
 
     // Copy: one flat block before the region start, every label kept (renamed).
     const std::string tag = std::string(kHiPrecPhaseName) + "_" + std::to_string(jobIdx++);
+    const std::string labelPrefix = "label_" + tag + "_";
     std::map<std::string, std::string> labelMap;
     for (const auto& [l, r] : labelRel) {
         (void)r;
-        labelMap[l] = "label_" + tag + "_" + l;
+        labelMap[l] = labelPrefix + l;
     }
     BasicBlock* copyBB = func.createBasicBlockBefore(startBB, labelMap[startLabel]);
     insertLabelAtStart(*copyBB, labelMap[startLabel], archId);
