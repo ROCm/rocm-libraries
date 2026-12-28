@@ -371,15 +371,23 @@ def qr_tdm_cr_default_range() -> CppConstraint:
                 )
             )
         layouts.append("(" + " && ".join(strides) + ")")
-    contiguous = " || ".join(layouts)
-    # Short dense queries with sparse heads or padded layouts favor the fallback.
-    # Multi-batch causal MHA also falls back once its M128 grid reaches two blocks per CU.
+    bshd, bhsd = layouts
+    # CR favors contiguous BSHD dense and medium BHSD dense. Masked launches
+    # defer to sched's wide tile and avoid short sparse grids.
+    dense = (
+        f"(({bshd}) && (a.max_seqlen_q > 2048 || int64_t{{a.batch}} * a.nhead_q > 32)) || "
+        f"(({bhsd}) && a.seqlen_q == a.seqlen_k && "
+        "a.max_seqlen_q > 2048 && a.max_seqlen_q <= 4096)"
+    )
+    masked = (
+        f"!({GFX125_D128_SCHED_M256_N128_CONSTRAINT}) && "
+        "!(a.max_seqlen_q <= 2048 && int64_t{a.batch} * a.nhead_q <= 32) && "
+        "!(a.window_size_left < 0 && a.window_size_right == 0 && "
+        "(int64_t{a.batch} * a.nhead_q <= 16 || "
+        "(a.max_seqlen_q < 2048 && int64_t{a.batch} * a.nhead_q < 128)))"
+    )
     return CppConstraint(
-        "!(a.max_seqlen_q <= 2048 && "
-        f"((a.mask_type == 0 && (int64_t{{a.batch}} * a.nhead_q <= 32 || !({contiguous}))) || "
-        "(a.mask_type != 0 && a.window_size_left < 0 && a.window_size_right == 0 && "
-        "a.seqlen_q == a.seqlen_k && a.batch > 1 && a.nhead_q == a.nhead_k && "
-        "int64_t{a.batch} * a.nhead_q <= 32 && get_num_blocks(128) >= 2 * num_cus)))"
+        f"(a.mask_type == 0 && ({dense})) || (a.mask_type != 0 && ({masked}))"
     )
 
 

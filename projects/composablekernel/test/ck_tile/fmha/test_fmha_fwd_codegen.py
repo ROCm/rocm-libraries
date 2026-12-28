@@ -593,6 +593,7 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                     dtype == "bf16"
                     and dq == dv == 128
                     and not (group or lse or dropout)
+                    and (mask or layout == 0)
                 ):
                     expected = cr_only.run(**args)[0]
                     self.assertGreater(actual, 0)
@@ -643,6 +644,10 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 (3, 16, 16, 2048, True),
                 (1, 32, 8, 2176, True),
                 (2, 24, 24, 256, True),
+                (1, 24, 24, 4096, True),
+                (1, 24, 24, 4224, True),
+                (2, 32, 8, 8192, True),
+                (2, 32, 8, 65536, True),
             ):
                 case = args | dict(
                     bshd=layout + 1,
@@ -661,9 +666,13 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                     explicit = cr_only.run(**case)[0]
                     self.assertGreater(actual, 0)
                     self.assertIn("_qr_tdm_cr_", names[2][explicit])
-                    if use_cr and not (padding and length <= 2048):
+                    if (
+                        use_cr
+                        and not padding
+                        and (layout == 0 or 2048 < length <= 4096)
+                    ):
                         self.assertEqual(names[0][actual], names[2][explicit])
-                        self.assertIn("_batch_b128x128x", names[0][actual])
+                        self.assertIn("_qr_tdm_cr_", names[0][actual])
                     else:
                         previous = original.run(**case)[0]
                         self.assertEqual(names[0][actual], names[1][previous])
@@ -671,14 +680,22 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
 
         for cus, layout in itertools.product((96, 256), (0, 1)):
             for batch, heads, kv_heads, length, left, fallback_cus in (
-                (1, 16, 16, 2048, -1, ()),
+                (1, 16, 16, 2048, -1, (96, 256)),
                 (2, 16, 16, 2048, -1, (96, 256)),
                 (4, 8, 8, 2048, -1, (96, 256)),
-                (2, 12, 12, 2048, -1, (96,)),
-                (2, 8, 8, 2048, -1, (96,)),
-                (2, 16, 8, 2048, -1, ()),
+                (2, 12, 12, 2048, -1, (96, 256)),
+                (2, 8, 8, 2048, -1, (96, 256)),
+                (2, 16, 8, 2048, -1, (96, 256)),
                 (2, 16, 16, 2176, -1, ()),
-                (2, 16, 16, 2048, 2048, ()),
+                (2, 16, 16, 2048, 2048, (96, 256)),
+                (2, 32, 8, 1024, -1, (96, 256)),
+                (1, 128, 8, 1024, -1, ()),
+                (2, 32, 8, 2048, -1, ()),
+                (1, 8, 8, 8192, -1, (96, 256)),
+                (1, 8, 8, 8192, 2048, ()),
+                (2, 32, 8, 16384, -1, (96,)),
+                (2, 32, 8, 32768, -1, (96, 256)),
+                (2, 32, 8, 65536, 2048, ()),
             ):
                 case = args | dict(
                     num_cus=cus,
@@ -739,9 +756,7 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                     explicit = names[2][cr_only.run(**case)[0]]
                     self.assertIn("_qr_tdm_cr_", explicit)
                     expected = (
-                        explicit
-                        if contiguous or length > 2048
-                        else names[1][original.run(**case)[0]]
+                        explicit if contiguous else names[1][original.run(**case)[0]]
                     )
                     self.assertEqual(actual, expected)
 
@@ -806,6 +821,15 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                             previous = original.run(**case)[0]
                             self.assertIn(selected, names)
                             self.assertIn(previous, original_names)
+                            if filter_fn is None and (
+                                length <= 2048
+                                or (left < 0 and (heads <= 16 or length >= 32768))
+                            ):
+                                self.assertEqual(
+                                    names[selected], original_names[previous]
+                                )
+                                self.assertIn("_qr_tdm_sched_", names[selected])
+                                continue
                             self.assertIn("_batch_b128x128x", names[selected])
                             self.assertIn("_qr_tdm_cr_", names[selected])
                             self.assertIn("_batch_b64x64x", original_names[previous])
@@ -834,6 +858,12 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 )
                 with self.subTest(cr_only=filter_fn is not None, **case):
                     selected = names[dispatch.run(**case)[0]]
+                    if filter_fn is None:
+                        self.assertEqual(
+                            selected, original_names[original.run(**case)[0]]
+                        )
+                        self.assertIn("_qr_tdm_sched_", selected)
+                        continue
                     self.assertIn(f"_batch_b{expected_m}x{expected_m}x", selected)
                     self.assertIn("_qr_tdm_cr_", selected)
 
