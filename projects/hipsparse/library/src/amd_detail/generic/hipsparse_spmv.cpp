@@ -226,6 +226,9 @@ hipsparseStatus_t hipsparseSpMV_preprocess(hipsparseHandle_t           handle,
         return HIPSPARSE_STATUS_SUCCESS;
     }
 
+    // rocsparse_v2_spmv rejects a non-null buffer with a zero size
+    void* analysis_buffer = (entry->buffer_size_stage_analysis > 0) ? externalBuffer : nullptr;
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_v2_spmv((rocsparse_handle)handle,
                                                 entry->spmv_descr,
                                                 alpha,
@@ -235,7 +238,7 @@ hipsparseStatus_t hipsparseSpMV_preprocess(hipsparseHandle_t           handle,
                                                 (rocsparse_dnvec_descr)vecY,
                                                 rocsparse_v2_spmv_stage_analysis,
                                                 entry->buffer_size_stage_analysis,
-                                                externalBuffer,
+                                                analysis_buffer,
                                                 nullptr));
     entry->is_stage_analysis_called = true;
     return HIPSPARSE_STATUS_SUCCESS;
@@ -377,6 +380,8 @@ hipsparseStatus_t hipsparseSpMV(hipsparseHandle_t           handle,
                 // We can use the externalBuffer since the user is allocating
                 // a buffer for the analysis phase only, but the user does not
                 // know it.
+                void* analysis_buffer
+                    = (entry->buffer_size_stage_analysis > 0) ? externalBuffer : nullptr;
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_v2_spmv((rocsparse_handle)handle,
                                                             entry->spmv_descr,
                                                             alpha,
@@ -386,7 +391,7 @@ hipsparseStatus_t hipsparseSpMV(hipsparseHandle_t           handle,
                                                             (const rocsparse_dnvec_descr)vecY,
                                                             rocsparse_v2_spmv_stage_analysis,
                                                             entry->buffer_size_stage_analysis,
-                                                            externalBuffer,
+                                                            analysis_buffer,
                                                             nullptr));
             }
 
