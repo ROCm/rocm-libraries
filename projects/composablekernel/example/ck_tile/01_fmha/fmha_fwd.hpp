@@ -1687,9 +1687,9 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
                                         kargs,
                                         stream);
         }
-        if constexpr(fmha_batch_prefill_detail::has_grid_size_with_kargs<
-                         FmhaKernel,
-                         ck_tile::remove_cvref_t<decltype(kargs)>>::value)
+        else if constexpr(fmha_batch_prefill_detail::has_grid_size_with_kargs<
+                              FmhaKernel,
+                              ck_tile::remove_cvref_t<decltype(kargs)>>::value)
         {
             return FmhaKernel::GridSize(
                 args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k, kargs);
