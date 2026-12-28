@@ -309,6 +309,49 @@ def audit_wsm2_hazards(
                     lv_changed = True
 
     def decode_inst(ln: str, msb: int):
+        b_s0, b_s1, b_s2, b_d = (
+            (msb >> 0) & 3,
+            (msb >> 2) & 3,
+            (msb >> 4) & 3,
+            (msb >> 6) & 3,
+        )
+        if "::" in ln or ln.startswith("v_dual_"):
+            halves = [h.strip() for h in ln.split("::")]
+            if len(halves) != 2:
+                raise AssertionError(
+                    f"{name} WSM=2 audit malformed VOPD instruction: {ln!r}"
+                )
+            if not (b_s0 == b_s1 == b_s2 == b_d):
+                raise AssertionError(
+                    f"{name} WSM=2 audit VOPD requires uniform bank MSB ({hex(msb)}): {ln!r}"
+                )
+            w_all: list[int] = []
+            r_all: list[int] = []
+            for half in halves:
+                h_parts = half.split(None, 1)
+                h_op = h_parts[0]
+                if not h_op.startswith("v_dual_") or len(h_parts) < 2:
+                    raise AssertionError(
+                        f"{name} WSM=2 audit malformed VOPD half {half!r} in {ln!r}"
+                    )
+                h_op_str = re.sub(
+                    r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b",
+                    "",
+                    h_parts[1],
+                )
+                h_ops = [x.strip() for x in h_op_str.split(",")]
+                if len(h_ops) < 2:
+                    raise AssertionError(
+                        f"{name} WSM=2 audit VOPD half missing operands {half!r} in {ln!r}"
+                    )
+                w_all.extend(parse_vregs_for_audit(h_ops[0], b_d))
+                for idx, tok in enumerate(h_ops[1:]):
+                    r_all.extend(
+                        parse_vregs_for_audit(
+                            tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else b_s0
+                        )
+                    )
+            return ("VALU", 0, 1, w_all, r_all, [])
         parts = ln.split(None, 1)
         op = parts[0]
         if len(parts) > 1:
@@ -321,12 +364,9 @@ def audit_wsm2_hazards(
             ops = [x.strip() for x in op_str.split(",")]
         else:
             ops = []
-        b_s0, b_s1, b_s2, b_d = (
-            (msb >> 0) & 3,
-            (msb >> 2) & 3,
-            (msb >> 4) & 3,
-            (msb >> 6) & 3,
-        )
+        # Known VGPR-free scalar / barrier / TDM instructions.
+        if op.startswith("s_") or op in ("tensor_load_to_lds", "tensor_store_from_lds"):
+            return None
         if op.startswith("v_wmma_"):
             return (
                 "WMMA",
@@ -360,6 +400,20 @@ def audit_wsm2_hazards(
                         )
                     )
                 return ("VALU", 0, 1, [], r, [])
+            if op.startswith(("v_add_co", "v_sub_co")):
+                # ops[0] = vdst, ops[1] = scalar carry-out (vcc_lo / sK), ops[2:] = src0, src1, [src2]
+                if len(ops) < 4 or parse_vregs_for_audit(ops[1], b_d):
+                    raise AssertionError(
+                        f"{name} WSM=2 audit unexpected carry-out operand in {ln!r}"
+                    )
+                r: list[int] = []
+                for idx, tok in enumerate(ops[2:]):
+                    r.extend(
+                        parse_vregs_for_audit(
+                            tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
+                        )
+                    )
+                return ("VALU", 0, 1, parse_vregs_for_audit(ops[0], b_d), r, [])
             r: list[int] = []
             for idx, tok in enumerate(ops[1:]):
                 r.extend(
@@ -397,7 +451,9 @@ def audit_wsm2_hazards(
                 + parse_vregs_for_audit(ops[1], b_s1),
                 [],
             )
-        return None
+        raise AssertionError(
+            f"{name} WSM=2 audit unrecognized instruction: {ln!r}"
+        )
 
     # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
     # Maps are indexed as vr -> {op_kind: (wmma_cycles, other_cycles)} for O(1) per-VGPR lookup.

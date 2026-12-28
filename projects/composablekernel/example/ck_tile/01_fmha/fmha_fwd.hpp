@@ -1453,6 +1453,58 @@ auto fmha_fwd_appendkv_create_kargs_and_grids(fmha_fwd_appendkv_args args)
     return ck_tile::make_tuple(kargs, grids);
 }
 
+namespace fmha_batch_prefill_detail {
+
+template <typename Pipeline, typename = void>
+struct has_pipeline_sink : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct has_pipeline_sink<Pipeline, std::void_t<decltype(Pipeline::kHasSink)>>
+    : std::integral_constant<bool, Pipeline::kHasSink>
+{
+};
+
+template <typename Kernel, typename Kargs, typename = void>
+struct has_grid_size_with_stream : std::false_type
+{
+};
+
+template <typename Kernel, typename Kargs>
+struct has_grid_size_with_stream<
+    Kernel,
+    Kargs,
+    std::void_t<decltype(Kernel::GridSize(std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<const Kargs&>(),
+                                          std::declval<hipStream_t>()))>> : std::true_type
+{
+};
+
+template <typename Kernel, typename Kargs, typename = void>
+struct has_grid_size_with_kargs : std::false_type
+{
+};
+
+template <typename Kernel, typename Kargs>
+struct has_grid_size_with_kargs<
+    Kernel,
+    Kargs,
+    std::void_t<decltype(Kernel::GridSize(std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<ck_tile::index_t>(),
+                                          std::declval<const Kargs&>()))>> : std::true_type
+{
+};
+
+} // namespace fmha_batch_prefill_detail
+
 template <typename FmhaKernel>
 auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
                                                hipStream_t stream = nullptr)
@@ -1596,12 +1648,8 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
 
     if(args.q_prescaled)
     {
-        constexpr bool kHasSink_ = []() constexpr {
-            if constexpr(requires { FmhaKernel::FmhaPipeline::kHasSink; })
-                return FmhaKernel::FmhaPipeline::kHasSink;
-            else
-                return false;
-        }();
+        constexpr bool kHasSink_ =
+            fmha_batch_prefill_detail::has_pipeline_sink<typename FmhaKernel::FmhaPipeline>::value;
         constexpr bool kUnsupportedQPrescaled =
             FmhaKernel::FmhaPipeline::kHasLogitsSoftCap ||
             (FmhaKernel::FmhaPipeline::BiasEnum != ck_tile::BlockAttentionBiasEnum::NO_BIAS) ||
@@ -1625,15 +1673,9 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
     }
 
     dim3 grids = [&]() {
-        if constexpr(requires {
-                         FmhaKernel::GridSize(args.batch,
-                                              args.nhead_q,
-                                              args.max_seqlen_q,
-                                              args.hdim_v,
-                                              args.seqlen_k,
-                                              kargs,
-                                              stream);
-                     })
+        if constexpr(fmha_batch_prefill_detail::has_grid_size_with_stream<
+                         FmhaKernel,
+                         ck_tile::remove_cvref_t<decltype(kargs)>>::value)
         {
             return FmhaKernel::GridSize(args.batch,
                                         args.nhead_q,
@@ -1643,14 +1685,9 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
                                         kargs,
                                         stream);
         }
-        if constexpr(requires {
-                         FmhaKernel::GridSize(args.batch,
-                                              args.nhead_q,
-                                              args.max_seqlen_q,
-                                              args.hdim_v,
-                                              args.seqlen_k,
-                                              kargs);
-                     })
+        if constexpr(fmha_batch_prefill_detail::has_grid_size_with_kargs<
+                         FmhaKernel,
+                         ck_tile::remove_cvref_t<decltype(kargs)>>::value)
         {
             return FmhaKernel::GridSize(
                 args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k, kargs);

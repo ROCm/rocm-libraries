@@ -169,9 +169,12 @@ struct FmhaBatchPrefillPageTileTraits
     static constexpr index_t kFlushScratchBytes =
         NumScratchWaves * static_cast<index_t>(sizeof(uint32_t));
     static constexpr index_t kSidebandLdsBytes = kMetadataBytes + kFlushScratchBytes;
-    // Native tensor issues per wave per K/V load group.
-    static constexpr index_t kKPrefetchTensorCount = kFragmentsPerWave;
-    static constexpr index_t kVPrefetchTensorCount = kFragmentsPerWave;
+    // Native tensor issues per wave left in flight after a K/V load group returns.
+    // P16 retires fragment 0 (s_wait_tensorcnt<0>() + s_wait_dscnt<0>() + block_sync_lds<0>())
+    // before issuing fragment 1, so every page size leaves exactly 1 descriptor in flight per
+    // operand and never exceeds 2 in-flight per-wave TDM transfers (matching P>=64).
+    static constexpr index_t kKPrefetchTensorCount = 1;
+    static constexpr index_t kVPrefetchTensorCount = 1;
 
     static_assert(PageSize % TileRows == 0 || TileRows % PageSize == 0,
                   "supported pages satisfy P % N == 0 or N % P == 0");
@@ -367,25 +370,20 @@ struct FmhaBatchPrefillLinearPageTileWriter
                 clamp(ids.owned[0].valid_rows, index_t{0}, index_t{Traits::kTileRows});
             const index_t view_rows = kPerWavePage ? wave_rows : tile_rows;
             const index_t pad_rows  = kPerWavePage ? kFragmentRows : index_t{Traits::kTileRows};
-            // Retire the previous fragment's tensor traffic before the next fragment's
-            // descriptor is issued. P16 only: a P16 wave emits two 16-row boxes per operand
-            // (fragments 2w and 2w+1, each with its own page base); P>=128 has one fragment
-            // per wave, so this compiles out.
+            // Retire fragment 0 before issuing fragment 1 so P16 obeys the same per-wave
+            // in-flight TENSORcnt invariant as P>=64: at most 2 TDM descriptors ever overlap
+            // per wave (previous operand's fragment 1 + current operand's fragment 0), and
+            // exactly 1 descriptor per operand (kKPrefetchTensorCount = kVPrefetchTensorCount = 1)
+            // remains live when load_tile_tdm returns. Without retiring fragment 0 first, a P16
+            // wave would queue 4-5 disjoint-page TDM boxes simultaneously in kEarlyKvPrologue
+            // (Q + K0_f0/f1 + V0_f0/f1) and wait on partial TENSORcnt=2/4 across multi-fragment
+            // bursts. P>=64 has kFragmentsPerWave == 1 so this compiles out.
             //
-            // Without this step, with both boxes in flight and more than one workgroup resident
-            // per WGP, the output can differ between launches on gfx1250, independently of page
-            // ids, page mapping and base addresses; with the fragments serialized it does not.
-            // The mechanism is not established. This is separate from the three-workgroup
-            // residency limit of the kernel's launch contract (GetLaunchDynamicSmemSize).
-            //
-            // What each step covers (documented ISA behaviour):
-            //  - s_wait_tensorcnt 0: the fragment's TDM transfer, including its writes to
-            //    LDS, is complete. Tensor instructions are tracked only by TENSORcnt and are
-            //    unordered with respect to other memory instructions.
-            //  - s_wait_dscnt 0: drains the wave's own outstanding ordinary LDS operations;
-            //    it does not track TDM-to-LDS writes.
-            //  - barrier: the workgroup is at a common epoch before the next fragment
-            //    publishes into the same LDS tile.
+            // Each step enforces a documented ISA ordering boundary:
+            //  - s_wait_tensorcnt 0: retires fragment 0's TDM-to-LDS writes before fragment 1
+            //    issues into the adjacent 16-row slice of the same LDS tile.
+            //  - s_wait_dscnt 0: drains the wave's own ordinary LDS accesses before the barrier.
+            //  - barrier: aligns all waves before publishing fragment 1 into the shared tile.
             if constexpr(PageSize == 16)
             {
                 if constexpr(kFragment != 0)
@@ -500,10 +498,37 @@ struct FmhaBatchPrefillLinearPageTileWriter
 
 namespace detail {
 
+template <typename QWindow, typename = void>
+struct fmha_page_tile_has_q_pack_shift : std::false_type
+{
+};
+
+template <typename QWindow>
+struct fmha_page_tile_has_q_pack_shift<
+    QWindow,
+    std::void_t<decltype(std::declval<const QWindow&>().get_q_pack_shift())>> : std::true_type
+{
+};
+
+template <typename QWindow, typename TdmConfig, typename LdsWindow, typename = void>
+struct fmha_page_tile_has_load_to_lds : std::false_type
+{
+};
+
+template <typename QWindow, typename TdmConfig, typename LdsWindow>
+struct fmha_page_tile_has_load_to_lds<
+    QWindow,
+    TdmConfig,
+    LdsWindow,
+    std::void_t<decltype(std::declval<QWindow&>().load_to_lds(
+        std::declval<const TdmConfig&>(), std::declval<LdsWindow&>()))>> : std::true_type
+{
+};
+
 template <typename QWindow>
 CK_TILE_HOST_DEVICE constexpr index_t fmha_page_tile_q_pack_shift(const QWindow& q_win)
 {
-    if constexpr(requires { q_win.get_q_pack_shift(); })
+    if constexpr(fmha_page_tile_has_q_pack_shift<QWindow>::value)
         return amd_wave_read_first_lane(q_win.get_q_pack_shift());
     else
         return 0;

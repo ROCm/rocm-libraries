@@ -169,6 +169,25 @@ using FmhaTdmSchedScheduleFor = std::conditional_t<
     FmhaTdmSchedExplicitRowReadSchedule<Geometry, FmhaTdmSchedGfx125Bf16D192ReadPlacement>,
     FmhaTdmSchedEvenlyInterleavedReadSchedule<Geometry>>;
 
+namespace detail {
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_tdm_sched_early_output_rescale
+{
+    static constexpr bool value = Policy::kEarlyOutputRescale;
+};
+
+template <typename Policy, typename Problem>
+struct fmha_tdm_sched_early_output_rescale<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UseEarlyOutputRescale<Problem>())>>
+{
+    static constexpr bool value = Policy::template UseEarlyOutputRescale<Problem>();
+};
+
+} // namespace detail
+
 // Resolve the output-rescale placement from the selected geometry and policy.
 template <typename Problem, typename Policy>
 struct FmhaTdmSchedMode
@@ -178,12 +197,8 @@ struct FmhaTdmSchedMode
     using Geometry        = typename Policy::Geometry;
 
     static constexpr bool kStreamOutputRescale = Policy::kStreamOutputRescale;
-    static constexpr bool kEarlyOutputRescale  = []() constexpr {
-        if constexpr(requires { Policy::template UseEarlyOutputRescale<Problem>(); })
-            return Policy::template UseEarlyOutputRescale<Problem>();
-        else
-            return Policy::kEarlyOutputRescale;
-    }();
+    static constexpr bool kEarlyOutputRescale =
+        detail::fmha_tdm_sched_early_output_rescale<Policy, Problem>::value;
     static constexpr bool kPostSoftmaxFragmentRescale =
         !kEarlyOutputRescale && !kStreamOutputRescale;
     static constexpr bool kDeferTensorReady = Policy::template DeferTensorReady<Problem>();

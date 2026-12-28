@@ -846,7 +846,8 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTilePolicy
                                                               Geometry::kN>;
         return Base::template DeferTensorReady<Problem>() &&
                detail::fmha_page_tile_d128_prepared_bases_v<Problem, Geometry> &&
-               !Problem::kHasLogitsSoftCap && PageTileTraits::kKPrefetchTensorCount == 1 &&
+               !Problem::kHasLogitsSoftCap && PageTileTraits::kFragmentsPerWave == 1 &&
+               PageTileTraits::kKPrefetchTensorCount == 1 &&
                PageTileTraits::kVPrefetchTensorCount == 1;
     }
 

@@ -1056,9 +1056,10 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             static_cast<uint32_t>(PageTileTraits::kMetadataBytes) +
             static_cast<uint32_t>(get_warp_id()) * 4u);
         block_sync_lds<0>();
-        if constexpr(requires {
-                         q_dram_block_window_tmp.load_to_lds(tdm_config_q, q_lds_store_window);
-                     })
+        if constexpr(detail::fmha_page_tile_has_load_to_lds<
+                         remove_cvref_t<decltype(q_dram_block_window_tmp)>,
+                         remove_cvref_t<decltype(tdm_config_q)>,
+                         remove_cvref_t<decltype(q_lds_store_window)>>::value)
             q_dram_block_window_tmp.load_to_lds(tdm_config_q, q_lds_store_window);
         else
             load_tile_tdm(tdm_config_q,
@@ -2653,9 +2654,10 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             w.template tdm_issue_lean<kFullTile>(tdm_config_v, v_lds_write_window, st);
         };
 
-        if constexpr(requires {
-                         q_dram_block_window_tmp.load_to_lds(tdm_config_q, q_lds_store_window);
-                     })
+        if constexpr(detail::fmha_page_tile_has_load_to_lds<
+                         remove_cvref_t<decltype(q_dram_block_window_tmp)>,
+                         remove_cvref_t<decltype(tdm_config_q)>,
+                         remove_cvref_t<decltype(q_lds_store_window)>>::value)
             q_dram_block_window_tmp.load_to_lds(tdm_config_q, q_lds_store_window);
         else
             load_tile_tdm(tdm_config_q,

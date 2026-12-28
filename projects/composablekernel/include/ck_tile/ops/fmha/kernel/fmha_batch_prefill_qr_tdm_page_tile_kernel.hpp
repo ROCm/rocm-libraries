@@ -874,6 +874,72 @@ CK_TILE_HOST bool CanUseFmhaPageTileD64M128N64Asm(bool ok_base,
 // translation unit, as generated: the generated code depends on what shares the unit, and the
 // measured code is that of such units (a query-tail unit also holds its M128 main kernel, with the
 // same code as in its own unit).
+namespace detail {
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_page_tile_use_m256_three_slot : std::false_type
+{
+};
+
+template <typename Policy, typename Problem>
+struct fmha_page_tile_use_m256_three_slot<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UseM256ThreeSlot<Problem>())>>
+    : std::integral_constant<bool, Policy::template UseM256ThreeSlot<Problem>()>
+{
+};
+
+template <typename Pipeline, typename = void>
+struct fmha_page_tile_use_asm_d64_m256n64 : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct fmha_page_tile_use_asm_d64_m256n64<Pipeline,
+                                          std::void_t<decltype(Pipeline::kUseAsmD64M256N64)>>
+    : std::integral_constant<bool, Pipeline::kUseAsmD64M256N64>
+{
+};
+
+template <typename Pipeline, typename = void>
+struct fmha_page_tile_use_asm_d64_m128n64 : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct fmha_page_tile_use_asm_d64_m128n64<Pipeline,
+                                          std::void_t<decltype(Pipeline::kUseAsmD64M128N64)>>
+    : std::integral_constant<bool, Pipeline::kUseAsmD64M128N64>
+{
+};
+
+template <typename Kargs, typename = void>
+struct fmha_page_tile_has_sink_size : std::false_type
+{
+};
+
+template <typename Kargs>
+struct fmha_page_tile_has_sink_size<Kargs,
+                                    std::void_t<decltype(std::declval<const Kargs&>().sink_size)>>
+    : std::true_type
+{
+};
+
+template <typename Pipeline, typename = void>
+struct fmha_page_tile_has_make_lse_block_tile : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct fmha_page_tile_has_make_lse_block_tile<
+    Pipeline,
+    std::void_t<decltype(Pipeline::MakeLSEBlockTile())>> : std::true_type
+{
+};
+
+} // namespace detail
+
 template <typename FmhaPipeline_,
           typename EpiloguePipeline_,
           index_t KvSplits_      = 1,
@@ -936,26 +1002,12 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                                                    FmhaPipeline::kPadSeqLenQ,
                                                    FmhaPipeline::kPadHeadDimV>>;
 
-    static constexpr bool kIsM256ThreeSlot = []() constexpr {
-        if constexpr(requires {
-                         Policy::template UseM256ThreeSlot<typename FmhaPipeline::Problem>();
-                     })
-            return Policy::template UseM256ThreeSlot<typename FmhaPipeline::Problem>();
-        else
-            return false;
-    }();
-    static constexpr bool kUseAsmD64M256N64 = []() constexpr {
-        if constexpr(requires { FmhaPipeline::kUseAsmD64M256N64; })
-            return FmhaPipeline::kUseAsmD64M256N64;
-        else
-            return false;
-    }();
-    static constexpr bool kUseAsmD64M128N64 = []() constexpr {
-        if constexpr(requires { FmhaPipeline::kUseAsmD64M128N64; })
-            return FmhaPipeline::kUseAsmD64M128N64;
-        else
-            return false;
-    }();
+    static constexpr bool kIsM256ThreeSlot =
+        detail::fmha_page_tile_use_m256_three_slot<Policy, typename FmhaPipeline::Problem>::value;
+    static constexpr bool kUseAsmD64M256N64 =
+        detail::fmha_page_tile_use_asm_d64_m256n64<FmhaPipeline>::value;
+    static constexpr bool kUseAsmD64M128N64 =
+        detail::fmha_page_tile_use_asm_d64_m128n64<FmhaPipeline>::value;
     static constexpr bool kUseAsmD64N64 = kUseAsmD64M256N64 || kUseAsmD64M128N64;
     static constexpr bool kQPrescaled          = QPrescaled_;
     static constexpr bool kGuardedMax          = GuardedMax_;
@@ -1602,7 +1654,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
         }
         if constexpr(!kHasSink)
         {
-            if constexpr(requires { kargs.sink_size; })
+            if constexpr(detail::fmha_page_tile_has_sink_size<Kargs>::value)
                 require(kargs.sink_size == 0, "sink tokens need a sink instance");
             require(kargs.sink_ptr == nullptr, "sink logits need a sink instance");
         }
@@ -1768,20 +1820,13 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
         };
     }
 
-    static constexpr bool kSupportsRuntimeSplitLaunch = []() constexpr {
-        if constexpr(requires { FmhaPipeline::MakeLSEBlockTile(); })
-        {
-            return KvSplits_ == 1 && QueryTailRows_ == 0 && !kIsM256ThreeSlot &&
-                   (FmhaPipeline::kN0 == 128 || kUseAsmD64N64) && !kSglangTable &&
-                   !kPerTensorDescales && !kHasLogitsSoftCap && !kStoreLSE && !kHasSink &&
-                   BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
-                   std::is_same_v<EpiloguePipeline, DefaultRawOStoreEpilogue>;
-        }
-        else
-        {
-            return false;
-        }
-    }();
+    static constexpr bool kSupportsRuntimeSplitLaunch =
+        detail::fmha_page_tile_has_make_lse_block_tile<FmhaPipeline>::value && KvSplits_ == 1 &&
+        QueryTailRows_ == 0 && !kIsM256ThreeSlot &&
+        (FmhaPipeline::kN0 == 128 || kUseAsmD64N64) && !kSglangTable && !kPerTensorDescales &&
+        !kHasLogitsSoftCap && !kStoreLSE && !kHasSink &&
+        BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        std::is_same_v<EpiloguePipeline, DefaultRawOStoreEpilogue>;
 
     CK_TILE_HOST static index_t GetCachedDeviceCus(hipStream_t stream = nullptr)
     {
@@ -3231,7 +3276,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
                     return 0;
             }();
             auto o_acc_tile = [&]() {
-                if constexpr(requires { FmhaPipeline::MakeLSEBlockTile(); })
+                if constexpr(detail::fmha_page_tile_has_make_lse_block_tile<FmhaPipeline>::value)
                 {
                     const auto lse_tile_ptr = [&]() {
                         if constexpr(SplitPartial_)

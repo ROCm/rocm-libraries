@@ -641,7 +641,8 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
 
         static_for<0, kFragmentsPerWave, 1>{}([&](auto i_fragment) {
             constexpr index_t kFragment = decltype(i_fragment)::value;
-            // Same P16 fragment serialization as the linear writer.
+            // Same P16 fragment-0 retirement as the linear writer: keeps per-wave in-flight
+            // TENSORcnt <= 2 and exactly 1 live descriptor per operand at return.
             if constexpr(PageSize_ == 16 && kFragment != 0)
             {
                 s_wait_tensorcnt<0>();

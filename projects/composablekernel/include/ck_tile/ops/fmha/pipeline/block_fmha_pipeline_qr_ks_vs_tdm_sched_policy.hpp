@@ -22,6 +22,35 @@
 namespace ck_tile {
 
 namespace detail {
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_tdm_sched_use_combined_pv_qk_k_base : std::false_type
+{
+};
+
+template <typename Policy, typename Problem>
+struct fmha_tdm_sched_use_combined_pv_qk_k_base<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UseCombinedPvQkKBase<Problem>())>>
+    : std::integral_constant<bool, Policy::template UseCombinedPvQkKBase<Problem>()>
+{
+};
+
+template <typename Policy, typename Problem, typename = void>
+struct fmha_tdm_sched_use_prepared_qk_stage_bases : std::false_type
+{
+};
+
+template <typename Policy, typename Problem>
+struct fmha_tdm_sched_use_prepared_qk_stage_bases<
+    Policy,
+    Problem,
+    std::void_t<decltype(Policy::template UsePreparedQkStageBases<Problem>())>>
+    : std::integral_constant<bool, Policy::template UsePreparedQkStageBases<Problem>()>
+{
+};
+
 template <bool HasVHi>
 struct FmhaTdmPreparedLdsReadContext
 {
@@ -1123,26 +1152,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                       (Stage == SelectedSchedule::kNumQkStages - 1 &&
                        BTileWindow::NumAccessPerCoord == Geometry::kVStageLoadCount));
         constexpr bool kUseAffineKRead = Stage < Geometry::kQkStages - 1;
-        constexpr bool kReusePvK0Base  = [&]() constexpr {
-            if constexpr(requires {
-                             Mode::SelectedPolicy::template UseCombinedPvQkKBase<
-                                  typename Mode::SelectedProblem>();
-                         })
-                return Mode::SelectedPolicy::template UseCombinedPvQkKBase<
-                     typename Mode::SelectedProblem>();
-            else
-                return false;
-        }();
-        constexpr bool kUsePreparedQkStageBases = [&]() constexpr {
-            if constexpr(requires {
-                             Mode::SelectedPolicy::template UsePreparedQkStageBases<
-                                 typename Mode::SelectedProblem>();
-                         })
-                return Mode::SelectedPolicy::template UsePreparedQkStageBases<
-                    typename Mode::SelectedProblem>();
-            else
-                return false;
-        }();
+        constexpr bool kReusePvK0Base = detail::fmha_tdm_sched_use_combined_pv_qk_k_base<
+            typename Mode::SelectedPolicy,
+            typename Mode::SelectedProblem>::value;
+        constexpr bool kUsePreparedQkStageBases =
+            detail::fmha_tdm_sched_use_prepared_qk_stage_bases<
+                typename Mode::SelectedPolicy,
+                typename Mode::SelectedProblem>::value;
         static_assert(!(kReusePvK0Base && kUsePreparedQkStageBases));
         constexpr index_t kExtraKRowOrigin =
             kUseAffineKRead

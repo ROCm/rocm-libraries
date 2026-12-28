@@ -5738,6 +5738,78 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 quiet=True,
                 kernel_tag="AliasedTagReject",
             )
+        # VOPD (::) second-half destination & source operands must be audited fail-closed.
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfDstWaw WSM=2 hazard violation WAW:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[28:35]",
+                    "v_dual_mov_b32 v40, 0 :: v_dual_mov_b32 v13, 0",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfDstWaw",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfSrcRaw WSM=2 hazard violation RAW:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[12:19]",
+                    "v_dual_add_f32 v30, v32, v34 :: v_dual_add_f32 v31, v33, v13",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfSrcRaw",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdSecondHalfWar WSM=2 hazard violation WAR:WMMA->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[12:19], v[4:11], v[20:27], v[12:19]",
+                    "v_dual_mov_b32 v30, 0 :: v_dual_mov_b32 v5, 0",
+                ]),
+                quiet=True,
+                kernel_tag="VopdSecondHalfWar",
+            )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "VopdNonUniformMsb WSM=2 audit VOPD requires uniform bank MSB",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "s_set_vgpr_msb 0x40",
+                    "v_dual_mov_b32 v30, v32 :: v_dual_mov_b32 v31, v33",
+                ]),
+                quiet=True,
+                kernel_tag="VopdNonUniformMsb",
+            )
+        # Unrecognized opcodes must fail closed rather than being silently skipped.
+        for bad_insn in (
+            "global_load_b32 v10, v[2:3], off",
+            "buffer_load_b32 v10, v0, s[4:7], 0",
+            "ds_swizzle_b32 v10, v11",
+            "unknown_op v10, v11",
+        ):
+            with self.assertRaisesRegex(
+                AssertionError,
+                "UnknownOpReject WSM=2 audit unrecognized instruction",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        bad_insn,
+                    ]),
+                    quiet=True,
+                    kernel_tag="UnknownOpReject",
+                )
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (
