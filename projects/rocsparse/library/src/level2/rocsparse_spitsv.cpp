@@ -359,6 +359,29 @@ try
     ROCSPARSE_CHECKARG(7, x, (x->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
     ROCSPARSE_CHECKARG(8, y, (y->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
 
+    if(stage != rocsparse_spitsv_stage_buffer_size && temp_buffer == nullptr)
+    {
+        size_t required_size = 0;
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::spitsv_dynamic_dispatch(mat->row_type,
+                                               mat->col_type,
+                                               compute_type,
+                                               handle,
+                                               host_nmaxiter,
+                                               host_tol,
+                                               host_history,
+                                               trans,
+                                               alpha,
+                                               mat,
+                                               x,
+                                               y,
+                                               alg,
+                                               rocsparse_spitsv_stage_buffer_size,
+                                               &required_size,
+                                               nullptr));
+        ROCSPARSE_CHECKARG(13, temp_buffer, (required_size != 0), rocsparse_status_invalid_pointer);
+    }
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spitsv_dynamic_dispatch(mat->row_type,
                                                                  mat->col_type,
                                                                  compute_type,

@@ -391,8 +391,7 @@ try
     ROCSPARSE_CHECKARG_ENUM(7, alg);
     ROCSPARSE_CHECKARG_ENUM(8, stage);
 
-    // Check for valid buffer_size pointer only if temp_buffer is nullptr
-    if(temp_buffer == nullptr)
+    if(stage == rocsparse_spsv_stage_buffer_size)
     {
         ROCSPARSE_CHECKARG_POINTER(9, buffer_size);
     }
@@ -417,6 +416,22 @@ try
     ROCSPARSE_CHECKARG(3, mat, (!rocsparse::is_square(mat)), rocsparse_status_invalid_size);
     ROCSPARSE_CHECKARG(4, x, (x->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
     ROCSPARSE_CHECKARG(5, y, (y->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+
+    if(stage != rocsparse_spsv_stage_buffer_size && temp_buffer == nullptr && mat->rows != 0)
+    {
+        size_t required_size = 0;
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsv(handle,
+                                                  trans,
+                                                  alpha,
+                                                  mat,
+                                                  x,
+                                                  y,
+                                                  alg,
+                                                  rocsparse_spsv_stage_buffer_size,
+                                                  &required_size,
+                                                  nullptr));
+        ROCSPARSE_CHECKARG(10, temp_buffer, (required_size != 0), rocsparse_status_invalid_pointer);
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::spsv(handle, trans, alpha, mat, x, y, alg, stage, buffer_size, temp_buffer));
