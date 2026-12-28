@@ -631,8 +631,10 @@ def emit_fast_wave_skip_mask_only(
 
     When track_m_flags=True (strict online softmax / nolm), uses dead V_KBUF(3) (V_T0[0..3])
     to preserve R3[0..3], performs an m-level 64-key ALL-VALID / ALL-MASKED fast check, and
-    records any_modified in S_TMP5 and any_unmasked in S_TMP6. Both modes wait on
-    depctr_va_sdst(0) between v_cmp_*_e64 and SALU reads of S_TMP0/S_TMP1 under WSM=2.
+    records any_modified in S_TMP5 and any_unmasked in S_TMP6. On gfx1250, WSM=2 disables only
+    VA_VDST and VM_VSRC checks (leaving VA_SDST/VA_VCC hardware-interlocked, and gfx1250 lacks
+    gfx1200/gfx1201's VALUReadSGPRHazard, verified against ROCm 10.3 amdclang++ WSM=2 codegen),
+    so no depctr_va_sdst(0) wait is needed between v_cmp_* and SALU/VALU consumers.
     """
     # V_K_LO, V_K_LEN (precomputed in prologue), V_HALF_BIT, and scratch all live in Bank 1.
     if track_m_flags:
@@ -659,14 +661,12 @@ def emit_fast_wave_skip_mask_only(
             # Fast m-level ALL-VALID check across all 64 keys (skips all 4 n=0..3 loops!)
             e.raw(f"v_cmp_lt_u32_e64 s{S_TMP0}, v{B1_UB & 255}, v{v_len}")
             e.raw(f"v_cmp_lt_u32_e64 s{S_TMP1}, v{B1_U15 & 255}, v{v_len}")
-            e.raw("s_wait_alu depctr_va_sdst(0)")
             e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
             e.raw(f"s_cmp_eq_u32 s{S_TMP0}, exec_lo")
             e.raw(f"s_cbranch_scc1 {m_lbl}_m_all_valid")
             # Fast m-level ALL-MASKED check across all 64 keys!
             e.raw(f"v_cmp_lt_i32_e64 s{S_TMP0}, v{B1_U15 & 255}, 0")
             e.raw(f"v_cmp_ge_i32_e64 s{S_TMP1}, v{B1_UB & 255}, v{v_len}")
-            e.raw("s_wait_alu depctr_va_sdst(0)")
             e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
             e.raw(f"s_cmp_eq_u32 s{S_TMP0}, exec_lo")
             e.raw(f"s_cbranch_scc0 {m_lbl}_m_partial")
@@ -691,7 +691,6 @@ def emit_fast_wave_skip_mask_only(
             e.raw(f"v_add_nc_u32 v{B1_U15 & 255}, {n * 16 + 15}, v{B1_UB & 255}")
             e.raw(f"v_cmp_lt_u32_e64 s{S_TMP0}, v{B1_U0 & 255}, v{v_len}")
             e.raw(f"v_cmp_lt_u32_e64 s{S_TMP1}, v{B1_U15 & 255}, v{v_len}")
-            e.raw("s_wait_alu depctr_va_sdst(0)")
             e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
             e.raw(f"s_cmp_eq_u32 s{S_TMP0}, exec_lo")
             if track_m_flags:
@@ -700,7 +699,6 @@ def emit_fast_wave_skip_mask_only(
                 e.raw(f"s_cbranch_scc1 {n_lbl}_done")
             e.raw(f"v_cmp_lt_i32_e64 s{S_TMP0}, v{B1_U15 & 255}, 0")
             e.raw(f"v_cmp_ge_i32_e64 s{S_TMP1}, v{B1_U0 & 255}, v{v_len}")
-            e.raw("s_wait_alu depctr_va_sdst(0)")
             e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
             e.raw(f"s_cmp_eq_u32 s{S_TMP0}, exec_lo")
             e.raw(f"s_cbranch_scc0 {n_lbl}_part")
@@ -1594,10 +1592,8 @@ def verify_cfg_msb_and_banks(lines: List[str], *, check_pkmul: bool = False) -> 
 
 def emit_variant_prologue_and_tile0(
     layout: str,
-    split_partial: bool,
     wsm_mode: int,
     q_prescaled: bool,
-    mask_fn,
 ) -> Tuple[AsmEmitter, dict]:
     cfg = get_lds_layout(layout)
     e = AsmEmitter()
@@ -1875,7 +1871,6 @@ def emit_variant_prologue_and_tile0(
             e.raw(f"v_cmp_le_f32_e64 s{S_TMP0}, v{vr}, s{S_TMP4}")
             e.raw(f"v_cmp_ge_f32_e64 s{S_TMP1}, v{vr}, s{S_TMP5}")
             e.raw(f"v_cmp_eq_f32_e64 s{S_TMP2}, v{vr}, s{S_NEG_INF}")
-            e.raw("s_wait_alu depctr_va_sdst(0)")
             e.raw(f"s_or_b32 s{S_TMP1}, s{S_TMP1}, s{S_TMP2}")
             e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
             e.raw(f"s_and_b32 s{S_TMP7}, s{S_TMP7}, s{S_TMP0}")

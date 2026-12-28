@@ -288,9 +288,7 @@ def build_variant_asm(
     wsm_mode: int = 2,
     q_prescaled: bool = False,
 ) -> Tuple[List[str], dict]:
-    e, cfg = emit_variant_prologue_and_tile0(
-        layout, split_partial, wsm_mode, q_prescaled, emit_fast_wave_skip_mask_only
-    )
+    e, cfg = emit_variant_prologue_and_tile0(layout, wsm_mode, q_prescaled)
     if q_prescaled:
         e.raw(f"s_cmp_eq_u32 s{S_TMP7}, 0")
         e.raw("s_cbranch_scc0 .L_ex_main_u1")

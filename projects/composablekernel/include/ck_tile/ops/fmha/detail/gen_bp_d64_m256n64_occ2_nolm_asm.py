@@ -28,7 +28,7 @@ import re
 from collections import Counter
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 _DETAIL_DIR = str(Path(__file__).resolve().parent)
 if _DETAIL_DIR not in sys.path:
@@ -55,11 +55,9 @@ from bp_d64_m256n64_common import (  # noqa: E402
     S_TMP1,
     S_TMP5,
     S_TMP6,
-    S_TMP7,
     S_WAVE_ID_S,
     V_B1_TMP,
     V_KBUF,
-    V_K_BASE,
     V_LSUM,
     V_L_OLD_B1,
     V_MSCL_HI,
@@ -258,7 +256,6 @@ def emit_per_m_update_from_vrm(e: AsmEmitter, lbl: str, cfg=None, v_slot_cur=Non
     if cfg is not None:
         emit_v_ds_pair(e, cfg, v_slot_cur, 3, 0, 3)
         e.set_msb_bank(1)
-    e.raw("s_wait_alu depctr_va_sdst(0)")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_CHG[0]}, s{S_CHG[1]}")
     e.raw(f"s_or_b32 s{S_TMP1}, s{S_CHG[2]}, s{S_CHG[3]}")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_TMP1}")
@@ -336,7 +333,6 @@ def emit_mchg_body(e: AsmEmitter) -> None:
     e.set_msb(dst=0, src0=0, src1=1)
     for m in range(4):
         e.raw(f"v_xor_b32 v{V_MSCL_LO[m]}, 0x80000000, v{V_M_LOG2[m] & 255}")
-    e.raw("s_wait_alu depctr_va_sdst(0)")
     e.set_msb_bank(0)
     for m in range(4):
         e.raw(f"v_cndmask_b32_e64 v{V_MSCL_LO[m]}, v{V_MSCL_LO[m]}, 0, s{S_TMP0 + m}")
@@ -427,9 +423,7 @@ def build_variant_asm(
     split_partial: bool,
     wsm_mode: int = 2,
 ) -> Tuple[List[str], dict]:
-    e, cfg = emit_variant_prologue_and_tile0(
-        layout, split_partial, wsm_mode, False, emit_nolm_mask_only
-    )
+    e, cfg = emit_variant_prologue_and_tile0(layout, wsm_mode, False)
     for n_ in range(4):
         for m_ in range(4):
             sb_ = V_S(m_, n_)

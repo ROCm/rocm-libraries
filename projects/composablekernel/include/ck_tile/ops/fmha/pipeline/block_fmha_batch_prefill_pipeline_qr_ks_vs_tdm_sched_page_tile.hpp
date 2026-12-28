@@ -2285,24 +2285,18 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
-              typename BiasDramBlockWindowTmp,
-              typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename LSEaccDramBlockWindowTmp>
     CK_TILE_HOST_DEVICE auto
     run_m256_3slot(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                    const KDramBlockWindowTmp& k_dram_block_window_tmp,
                    const VDramBlockWindowTmp& v_dram_block_window_tmp,
-                   const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
                    LSEaccDramBlockWindowTmp& lse_acc_dram_window_tmp,
                    FmhaMask mask,
-                   PositionEncoding position_encoding,
                    float scale_s,
                    void* smem_ptrk0,
                    void* smem_ptrv1,
                    void* page_id_slot) const
     {
-        ignore = bias_dram_block_window_tmp;
-        ignore = position_encoding;
         static_assert(Policy::template UseM256ThreeSlot<Problem>(),
                       "run_m256_3slot requires 8-wave D128 M256xN128 3-slot policy geometry");
         static_assert(!kHasSink && !kEnableVirtualSink &&
@@ -3094,18 +3088,18 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
     {
         if constexpr(Policy::template UseM256ThreeSlot<Problem>())
         {
-            ignore           = sink_v;
-            ignore           = logits_soft_cap;
-            ignore           = lse_out_ptr;
+            ignore = bias_dram_block_window_tmp;
+            ignore = position_encoding;
+            ignore = sink_v;
+            ignore = logits_soft_cap;
+            ignore = lse_out_ptr;
             ignore = smem_ptrk1;
             ignore = smem_ptrv0;
             return run_m256_3slot(q_dram_block_window_tmp,
                                   k_dram_block_window_tmp,
                                   v_dram_block_window_tmp,
-                                  bias_dram_block_window_tmp,
                                   lse_acc_dram_window_tmp,
                                   mask,
-                                  position_encoding,
                                   scale_s,
                                   smem_ptrk0,
                                   smem_ptrv1,
