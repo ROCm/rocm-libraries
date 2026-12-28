@@ -1772,8 +1772,9 @@ using FmhaBatchPrefillFp8PageTileGeometryFor =
 // Code-generation options of the FP8 M128 page tiles (both vectorized and linear KV layouts):
 // scalar row clamp 1 keeps valid-row clamping on SALU (preserving occupancy >= 3 within <= 336
 // VGPRs), kWmmaOperandGuard stays enabled with explicit software drains/RAW fences gated by
-// kFmhaBatchPrefillPageTileGuardWaits (=0 on clang 23 / uncharacterized builds, =1 on verified
-// clang >= 24), and kDrainLdsBeforeTdmIssue stays off as in the BF16 vectorized M128 tile.
+// kFmhaBatchPrefillPageTileGuardWaits (=1 on clang 23 / uncharacterized builds when software
+// waits are active, =0 on verified clang >= 24), and kDrainLdsBeforeTdmIssue stays off (verified
+// bit-exact across repeated launches on gfx1250 for all FP8 M128/M64 linear & vectorized tiles).
 // QkKOuter, KReadKMajor and RowMaxMaximum have no FP8 implementation.
 using FmhaBatchPrefillFp8PageTileOptions =
     FmhaTdmSchedTuningOptions<false,
@@ -1784,19 +1785,18 @@ using FmhaBatchPrefillFp8PageTileOptions =
                               false,
                               kFmhaBatchPrefillPageTileGuardWaits>;
 
-// Code-generation options of the FP8 M64 page tile: those of the BF16 P64 D64 M64 page tile, the
-// WMMA operand guard with scalar row clamp 0 (M64 already fits within <= 256 VGPRs at occupancy 4
-// without needing ScalarClamp<128>), and the LDS drain before every K / V TDM issue, which every
-// 16-bit D64 M64 tile runs (kDrainLdsBeforeTdmIssue of the scheduled-TDM policy: a stale-fragment
-// event at P64 without it); the guard's own waits run when the compiler does not protect the
-// hazard (kFmhaBatchPrefillPageTileGuardWaits).
+// Code-generation options of the FP8 M64 page tile: WMMA operand guard with scalar row clamp 0
+// (M64 fits within <= 256 VGPRs at occupancy 4 without ScalarClamp<128>) and
+// kDrainLdsBeforeTdmIssue = false matching M128 (verified bit-exact across repeated launches on
+// gfx1250 after switching page-id prefetch to the async global-to-LDS builtin); software guard
+// waits run when the compiler does not protect the hazard (kFmhaBatchPrefillPageTileGuardWaits).
 using FmhaBatchPrefillFp8PageTileM64Options =
     FmhaTdmSchedTuningOptions<false,
                               false,
                               false,
                               0,
                               true,
-                              true,
+                              false,
                               kFmhaBatchPrefillPageTileGuardWaits>;
 
 template <typename Problem, typename Geometry = FmhaBatchPrefillFp8PageTileGeometryFor<Problem>>

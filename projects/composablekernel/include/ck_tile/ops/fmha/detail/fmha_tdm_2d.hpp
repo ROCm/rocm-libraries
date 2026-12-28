@@ -53,19 +53,22 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups_for_type(std::uint32_t lds_addr,
         .getGroups();
 }
 
-// Build a 2D gfx125 TDM descriptor through TDMDescriptor<ElemType, 2>::getGroups() with explicit
-// pad_enable (false for unpadded O stores, true for bank-conflict-free padded Q/K/V loads) and
-// element size code:
-//   - data_size_code = 0u:  8-bit elements (FP8 / INT8)
-//   - data_size_code = 1u: 16-bit elements (BF16 / FP16)
-//   - data_size_code = 2u: 32-bit elements (FP32, e.g. SplitPartial O stores)
-//   - data_size_code = 3u: 64-bit elements
+// Build a 2D gfx125 TDM descriptor through TDMDescriptor<ElemType, 2>::getGroups() with
+// compile-time validated element size code and LDS padding bitfields (no silent runtime masking):
+//   - DataSizeCode = 0u:  8-bit elements (FP8 / INT8)
+//   - DataSizeCode = 1u: 16-bit elements (BF16 / FP16)
+//   - DataSizeCode = 2u: 32-bit elements (FP32, e.g. SplitPartial O stores)
+//   - DataSizeCode = 3u: 64-bit elements
 //
 // Unit contract:
 //   - tensor_dim0, tensor_dim1, tile_dim0, tile_dim1, row_stride_elems are in ELEMENTS
-//     (scaled by data_size_code).
-//   - pad_interval (log2(bytes / 8)) and pad_amount (bytes / 4 - 1) are in BYTES / DWORDS
-//     (independent of data_size_code).
+//     (scaled by DataSizeCode).
+//   - PadInterval (log2(bytes / 8)) and PadAmount (bytes / 4 - 1) are in BYTES / DWORDS
+//     (independent of DataSizeCode).
+template <std::uint32_t DataSizeCode = 1u,
+          bool PadEnable             = false,
+          std::uint32_t PadInterval  = 0u,
+          std::uint32_t PadAmount    = 0u>
 CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                std::uint64_t global_addr,
                                                std::uint32_t tensor_dim0,
@@ -73,21 +76,23 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                std::uint16_t tile_dim0,
                                                std::uint16_t tile_dim1,
                                                std::uint64_t row_stride_elems,
-                                               std::uint16_t wg_mask,
-                                               bool pad_enable,
-                                               std::uint32_t pad_interval   = 0u,
-                                               std::uint32_t pad_amount     = 0u,
-                                               std::uint32_t data_size_code = 1u)
+                                               std::uint16_t wg_mask)
 {
+    static_assert(DataSizeCode <= 3u, "TDM DataSizeCode must be in [0, 3]");
+    static_assert(PadInterval <= 7u && PadAmount <= 0x7Fu,
+                  "TDM LDS padding bitfield exceeds hardware range");
+    static_assert(PadEnable || (PadInterval == 0u && PadAmount == 0u),
+                  "Non-zero TDM LDS padding fields require PadEnable == true");
+
     TDMLdsPaddingConfig pad_cfg{};
-    if(pad_enable)
+    if constexpr(PadEnable)
     {
-        pad_cfg.pad_interval = pad_interval & 7u;
-        pad_cfg.pad_amount   = pad_amount & 0x7Fu;
+        pad_cfg.pad_interval = PadInterval;
+        pad_cfg.pad_amount   = PadAmount;
     }
-    switch(data_size_code & 3u)
+
+    if constexpr(DataSizeCode == 0u)
     {
-    case 0u:
         return make_qr_tdm_2d_groups_for_type<std::uint8_t>(lds_addr,
                                                             global_addr,
                                                             tensor_dim0,
@@ -96,9 +101,11 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                             tile_dim1,
                                                             row_stride_elems,
                                                             wg_mask,
-                                                            pad_enable,
+                                                            PadEnable,
                                                             pad_cfg);
-    case 2u:
+    }
+    else if constexpr(DataSizeCode == 2u)
+    {
         return make_qr_tdm_2d_groups_for_type<float>(lds_addr,
                                                      global_addr,
                                                      tensor_dim0,
@@ -107,9 +114,11 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                      tile_dim1,
                                                      row_stride_elems,
                                                      wg_mask,
-                                                     pad_enable,
+                                                     PadEnable,
                                                      pad_cfg);
-    case 3u:
+    }
+    else if constexpr(DataSizeCode == 3u)
+    {
         return make_qr_tdm_2d_groups_for_type<std::uint64_t>(lds_addr,
                                                              global_addr,
                                                              tensor_dim0,
@@ -118,10 +127,11 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                              tile_dim1,
                                                              row_stride_elems,
                                                              wg_mask,
-                                                             pad_enable,
+                                                             PadEnable,
                                                              pad_cfg);
-    case 1u:
-    default:
+    }
+    else
+    {
         return make_qr_tdm_2d_groups_for_type<bf16_t>(lds_addr,
                                                       global_addr,
                                                       tensor_dim0,
@@ -130,7 +140,7 @@ CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_groups(std::uint32_t lds_addr,
                                                       tile_dim1,
                                                       row_stride_elems,
                                                       wg_mask,
-                                                      pad_enable,
+                                                      PadEnable,
                                                       pad_cfg);
     }
 }
@@ -145,6 +155,10 @@ CK_TILE_DEVICE void store_qr_tdm_groups(std::uint32_t* dst, const TDMGroups& gro
         dst[4 + i] = g1[i];
 }
 
+template <std::uint32_t DataSizeCode = 1u,
+          bool PadEnable             = false,
+          std::uint32_t PadInterval  = 0u,
+          std::uint32_t PadAmount    = 0u>
 CK_TILE_DEVICE void write_qr_tdm_2d(std::uint32_t* dst,
                                     std::uint32_t lds_addr,
                                     std::uint64_t global_addr,
@@ -153,54 +167,18 @@ CK_TILE_DEVICE void write_qr_tdm_2d(std::uint32_t* dst,
                                     std::uint16_t tile_dim0,
                                     std::uint16_t tile_dim1,
                                     std::uint64_t row_stride_elems,
-                                    std::uint16_t wg_mask,
-                                    bool pad_enable,
-                                    std::uint32_t pad_interval   = 0u,
-                                    std::uint32_t pad_amount     = 0u,
-                                    std::uint32_t data_size_code = 1u)
+                                    std::uint16_t wg_mask)
 {
     store_qr_tdm_groups(dst,
-                        make_qr_tdm_2d_groups(lds_addr,
-                                              global_addr,
-                                              tensor_dim0,
-                                              tensor_dim1,
-                                              tile_dim0,
-                                              tile_dim1,
-                                              row_stride_elems,
-                                              wg_mask,
-                                              pad_enable,
-                                              pad_interval,
-                                              pad_amount,
-                                              data_size_code));
-}
-
-template <amd_buffer_coherence_enum coherence = amd_buffer_coherence_enum::coherence_default>
-CK_TILE_DEVICE void fire_qr_tdm_2d_load(std::uint32_t lds_addr,
-                                        std::uint64_t global_addr,
-                                        std::uint32_t tensor_dim0,
-                                        std::uint32_t tensor_dim1,
-                                        std::uint16_t tile_dim0,
-                                        std::uint16_t tile_dim1,
-                                        std::uint64_t row_stride_elems,
-                                        std::uint16_t wg_mask,
-                                        bool pad_enable,
-                                        std::uint32_t pad_interval   = 0u,
-                                        std::uint32_t pad_amount     = 0u,
-                                        std::uint32_t data_size_code = 1u)
-{
-    const auto groups = make_qr_tdm_2d_groups(lds_addr,
-                                              global_addr,
-                                              tensor_dim0,
-                                              tensor_dim1,
-                                              tile_dim0,
-                                              tile_dim1,
-                                              row_stride_elems,
-                                              wg_mask,
-                                              pad_enable,
-                                              pad_interval,
-                                              pad_amount,
-                                              data_size_code);
-    amd_tdm_load<coherence>(groups.g0, groups.g1, groups.g2);
+                        make_qr_tdm_2d_groups<DataSizeCode, PadEnable, PadInterval, PadAmount>(
+                            lds_addr,
+                            global_addr,
+                            tensor_dim0,
+                            tensor_dim1,
+                            tile_dim0,
+                            tile_dim1,
+                            row_stride_elems,
+                            wg_mask));
 }
 
 template <amd_buffer_coherence_enum coherence = amd_buffer_coherence_enum::coherence_default>
@@ -216,35 +194,6 @@ CK_TILE_DEVICE void fire_qr_tdm_2d_store([[maybe_unused]] const TDM_GROUP0& grou
                                            uint32x8_t{},
                                            static_cast<index_t>(coherence));
 #endif
-}
-
-template <amd_buffer_coherence_enum coherence = amd_buffer_coherence_enum::coherence_default>
-CK_TILE_DEVICE void fire_qr_tdm_2d_store(std::uint32_t lds_addr,
-                                         std::uint64_t global_addr,
-                                         std::uint32_t tensor_dim0,
-                                         std::uint32_t tensor_dim1,
-                                         std::uint16_t tile_dim0,
-                                         std::uint16_t tile_dim1,
-                                         std::uint64_t row_stride_elems,
-                                         std::uint16_t wg_mask,
-                                         bool pad_enable,
-                                         std::uint32_t pad_interval   = 0u,
-                                         std::uint32_t pad_amount     = 0u,
-                                         std::uint32_t data_size_code = 1u)
-{
-    const auto groups = make_qr_tdm_2d_groups(lds_addr,
-                                              global_addr,
-                                              tensor_dim0,
-                                              tensor_dim1,
-                                              tile_dim0,
-                                              tile_dim1,
-                                              row_stride_elems,
-                                              wg_mask,
-                                              pad_enable,
-                                              pad_interval,
-                                              pad_amount,
-                                              data_size_code);
-    fire_qr_tdm_2d_store<coherence>(groups.g0, groups.g1, groups.g2);
 }
 
 // Symmetric to write_qr_tdm_2d: fire a 2D TDM load/store from a pre-built 12-dword

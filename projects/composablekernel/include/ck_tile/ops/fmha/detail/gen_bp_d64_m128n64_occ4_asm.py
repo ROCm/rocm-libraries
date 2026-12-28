@@ -10,8 +10,8 @@ Generates block_fmha_batch_prefill_pipeline_d64_m128n64_occ4_asm.hpp with:
     Half B: QK(t+1) + Softmax(t, pk=1) + RSUM(pk=1) + Guard) with 4K/3V 2-tile-ahead TDM ring
   - 100% Exact Online Softmax via LazyMax-Exact + 2^19 Pigeonhole + Unified Single-Tile Cold Exact Handler
     (no fixed-max assumption, no Anchor-Max rerun, no BF16 Q prescaling)
-  - Coalesced wave-private XOR-swizzled LDS transpose -> 100%-coalesced global_store_b128 epilogue
-    (zero bank conflicts, zero partial-line RFOs, zero epilogue TDM store, zero second epilogue barrier)
+  - Wave-private XOR-swizzled LDS transpose -> vectorized 128-bit global_store_b128 epilogue
+    (16-byte aligned; zero LDS bank conflicts, zero epilogue TDM store, zero second epilogue barrier)
   - Four compile-time specializations: {vectorized/shuffled, linear} x {unsplit BF16 O, SplitPartial FP32 O}
   - Built-in static verifiers: Half-A/Half-B schedule hazard audit, CFG bank-MSB=0 uniqueness,
     max physical VGPR < 256, 0 %8 register-bank conflicts on v_pk_fma_f32, and 0 %8/%16 WMMA conflicts.
@@ -79,13 +79,13 @@ def V_VBUF(d: int) -> int:
 
 
 def V_LSUM_HA(m: int) -> int:
-    """Half-A RSUM(pk=0) accumulator: m=0 -> B1 (bi=4), m=1 -> B3 (bi=5), leaving B0/B2 free for Half B."""
+    """Half-A RSUM(pk=0) accumulator: m=0 -> B3 (bi=4, d=2), m=1 -> B2 (bi=5, d=3), leaving B0/B1 free for Half B."""
     assert 0 <= m < 2
     return (B3, B2)[m]
 
 
 def V_LSUM_HB(m: int) -> int:
-    """Half-B RSUM(pk=1) accumulator: m=0 -> B0 (si=4), m=1 -> B3 (si=5)."""
+    """Half-B RSUM(pk=1) accumulator: m=0 -> B0 (si=4), m=1 -> B1 (si=5)."""
     assert 0 <= m < 2
     return (B0, B1)[m]
 
@@ -745,11 +745,11 @@ def emit_softmax_op(e: AsmEmitter, op: tuple) -> None:
 # Half A & Half B Schedules (18 WMMAs each, closed 4-buffer fixed-point ring)
 # ---------------------------------------------------------------------------
 
-# Half A d_order = (0, 2, 3, 1) -> V_VBUF = (B1, B3, B2, B0):
-#   - B1 (d=0) & B3 (d=2) BOTH pre-issued at Half B w=17 (untouched by mask_only which uses B0!);
-#     B2 (d=3) & B0 (d=1) issued at start of Half A -> zero Half-A s_wait_dscnt stalls!
-#   - bi=4..7 read B1, B3, B2, B0; RSUM(pk=0) writes B1 (dist=7) & B3 (dist=6),
-#     leaving B0 & B2 100% free for Half B Pair 0 & Pair 1 immediately after s_barrier_wait!
+# Half A d_order = (2, 3, 1, 0) -> V_VBUF = (B3, B2, B0, B1):
+#   - B3 (d=2) is pre-issued at Half B w=16; B2 (d=3), B0 (d=1), and B1 (d=0) are issued at the
+#     start of emit_half_a before pre_ops -> overlaps V ds_load latency with softmax pre_ops!
+#   - bi=4..7 read B3, B2, B0, B1; RSUM(pk=0) at w=16,17 writes B3 (dist=7) & B2 (dist=6),
+#     leaving B0 & B1 100% free for Half B Pair 0 & Pair 1 immediately after s_barrier_wait!
 HALF_A_D_ORDER = (2, 3, 1, 0)
 
 
@@ -883,8 +883,8 @@ def emit_half_a(
     is_drain: bool = False,
 ) -> None:
     pre_ops, wmmas, post = build_half_a_schedule()
-    # Dual pre-issued entry (d=0->B1, d=2->B3 already in flight from Half B w=17) +
-    # 5-WMMA-deep ds_load prefetch: refill V(pk=1) after w=3,5,7,9.
+    # Pre-issued entry (d=2->B3 already in flight from Half B w=16; d=3,1,0 issued below) +
+    # 5-WMMA-deep ds_load prefetch: refill V(pk=1) for d=2,3,1,0 after w=3,5,7,9.
     wait_cnt = [6, 4, 4, 4, 4, 4, 2, 0]
     refill_after_w = {3: 2, 5: 3, 7: 1, 9: 0}
     emit_v_ds_pair(e, cfg, v_slot_prev, 3, 0)
@@ -1868,8 +1868,8 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
     e.raw(f"s_add_co_i32 s{S_TMP5}, s{S_TMP5}, -1")       # pack_mask = (1 << ps) - 1
 
     if split_partial:
-        # Wave-private XOR-swizzled LDS (8 KB/wave = 32 KB total) -> 100%-coalesced FP32 global_store_b128!
-        # Zero bank conflicts, zero ds_or_b32, zero epilogue TDM store, zero second barrier!
+        # Wave-private XOR-swizzled LDS (8 KB/wave = 32 KB total) -> vectorized FP32 global_store_b128
+        # (16-byte aligned; zero LDS bank conflicts, zero epilogue TDM store, zero second barrier).
         e.raw(f"s_lshl_b32 s{S_TMP7}, s{S_WAVE_ID_S}, 13")
         e.raw(f"s_add_co_u32 s{S_TMP7}, s{S_SMEM_BASE}, s{S_TMP7}")       # wave_base = smem + wave * 8192
         e.raw(f"v_and_b32 v200, 15, v{V_LANE}")                           # lane_row = 0..15
@@ -1943,8 +1943,8 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
                 e.raw(f"global_store_b128 v[212:213], v[{dst0 + 4}:{dst0 + 7}], off offset:128")
                 e.raw(f"s_mov_b32 exec_lo, s{S_TMP6}")
     else:
-        # Wave-private XOR-swizzled LDS (4 KB/wave = 16 KB total) -> 100%-coalesced BF16 global_store_b128!
-        # Zero bank conflicts, zero partial-line RFOs, zero ds_or_b32, zero epilogue TDM store!
+        # Wave-private XOR-swizzled LDS (4 KB/wave = 16 KB total) -> vectorized BF16 global_store_b128
+        # (16-byte aligned; zero LDS bank conflicts, zero epilogue TDM store, zero second barrier).
         e.raw(f"s_lshl_b32 s{S_TMP7}, s{S_WAVE_ID_S}, 12")
         e.raw(f"s_add_co_u32 s{S_TMP7}, s{S_SMEM_BASE}, s{S_TMP7}")       # wave_base = smem + wave * 4096
         e.raw(f"v_and_b32 v200, 15, v{V_LANE}")                           # lane_row = 0..15
@@ -2114,6 +2114,10 @@ def render_header() -> Tuple[str, Dict[str, dict]]:
         f"    static constexpr std::uint32_t kLdsTotalBytes = {cfg_lin['lds_total']}u;",
         "};",
         "",
+        "template <std::uint32_t DataSizeCode,",
+        "          bool PadEnable,",
+        "          std::uint32_t PadInterval = 0u,",
+        "          std::uint32_t PadAmount   = 0u>",
         "CK_TILE_DEVICE void write_tdm_2d(std::uint32_t* dst,",
         "                                 std::uint32_t lds_addr,",
         "                                 std::uint64_t global_addr,",
@@ -2122,25 +2126,18 @@ def render_header() -> Tuple[str, Dict[str, dict]]:
         "                                 std::uint16_t tile_dim0,",
         "                                 std::uint16_t tile_dim1,",
         "                                 std::uint64_t row_stride_elems,",
-        "                                 std::uint16_t wg_mask,",
-        "                                 std::uint32_t data_size_code,",
-        "                                 std::uint32_t pad_enable,",
-        "                                 std::uint32_t pad_interval,",
-        "                                 std::uint32_t pad_amount)",
+        "                                 std::uint16_t wg_mask)",
         "{",
-        "    ::ck_tile::detail::write_qr_tdm_2d(dst,",
-        "                                       lds_addr,",
-        "                                       global_addr,",
-        "                                       tensor_dim0,",
-        "                                       tensor_dim1,",
-        "                                       tile_dim0,",
-        "                                       tile_dim1,",
-        "                                       row_stride_elems,",
-        "                                       wg_mask,",
-        "                                       pad_enable != 0u,",
-        "                                       pad_interval,",
-        "                                       pad_amount,",
-        "                                       data_size_code);",
+        "    ::ck_tile::detail::write_qr_tdm_2d<DataSizeCode, PadEnable, PadInterval, PadAmount>(",
+        "        dst,",
+        "        lds_addr,",
+        "        global_addr,",
+        "        tensor_dim0,",
+        "        tensor_dim1,",
+        "        tile_dim0,",
+        "        tile_dim1,",
+        "        row_stride_elems,",
+        "        wg_mask);",
         "}",
         "",
         "CK_TILE_DEVICE void fire_tdm_load(const std::uint32_t* tdm)",

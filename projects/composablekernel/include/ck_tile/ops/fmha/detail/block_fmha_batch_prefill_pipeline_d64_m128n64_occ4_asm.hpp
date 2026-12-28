@@ -67,6 +67,10 @@ struct LdsConfig<false>
     static constexpr std::uint32_t kLdsTotalBytes = 69632u;
 };
 
+template <std::uint32_t DataSizeCode,
+          bool PadEnable,
+          std::uint32_t PadInterval = 0u,
+          std::uint32_t PadAmount   = 0u>
 CK_TILE_DEVICE void write_tdm_2d(std::uint32_t* dst,
                                  std::uint32_t lds_addr,
                                  std::uint64_t global_addr,
@@ -75,25 +79,18 @@ CK_TILE_DEVICE void write_tdm_2d(std::uint32_t* dst,
                                  std::uint16_t tile_dim0,
                                  std::uint16_t tile_dim1,
                                  std::uint64_t row_stride_elems,
-                                 std::uint16_t wg_mask,
-                                 std::uint32_t data_size_code,
-                                 std::uint32_t pad_enable,
-                                 std::uint32_t pad_interval,
-                                 std::uint32_t pad_amount)
+                                 std::uint16_t wg_mask)
 {
-    ::ck_tile::detail::write_qr_tdm_2d(dst,
-                                       lds_addr,
-                                       global_addr,
-                                       tensor_dim0,
-                                       tensor_dim1,
-                                       tile_dim0,
-                                       tile_dim1,
-                                       row_stride_elems,
-                                       wg_mask,
-                                       pad_enable != 0u,
-                                       pad_interval,
-                                       pad_amount,
-                                       data_size_code);
+    ::ck_tile::detail::write_qr_tdm_2d<DataSizeCode, PadEnable, PadInterval, PadAmount>(
+        dst,
+        lds_addr,
+        global_addr,
+        tensor_dim0,
+        tensor_dim1,
+        tile_dim0,
+        tile_dim1,
+        row_stride_elems,
+        wg_mask);
 }
 
 CK_TILE_DEVICE void fire_tdm_load(const std::uint32_t* tdm)

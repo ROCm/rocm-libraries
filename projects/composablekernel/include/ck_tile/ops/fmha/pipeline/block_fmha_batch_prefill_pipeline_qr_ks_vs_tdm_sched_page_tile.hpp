@@ -351,65 +351,53 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
 
             if constexpr(kIsShf)
             {
-                asm_ns::write_tdm_2d(br + 0,
-                                     smem_base + LdsCfg::kLdsK0,
-                                     k_base_addr,
-                                     256u,
-                                     8u,
-                                     256u,
-                                     8u,
-                                     64ull * 8ull,
-                                     kv_wg_mask,
-                                     1u,
-                                     0u,
-                                     0u,
-                                     0u);
-                asm_ns::write_tdm_2d(br + 16,
-                                     smem_base + LdsCfg::kLdsV0,
-                                     v_base_addr,
-                                     512u,
-                                     4u,
-                                     512u,
-                                     4u,
-                                     512ull,
-                                     kv_wg_mask,
-                                     1u,
-                                     0u,
-                                     0u,
-                                     0u);
+                asm_ns::template write_tdm_2d<1u, false>(br + 0,
+                                                         smem_base + LdsCfg::kLdsK0,
+                                                         k_base_addr,
+                                                         256u,
+                                                         8u,
+                                                         256u,
+                                                         8u,
+                                                         64ull * 8ull,
+                                                         kv_wg_mask);
+                asm_ns::template write_tdm_2d<1u, false>(br + 16,
+                                                         smem_base + LdsCfg::kLdsV0,
+                                                         v_base_addr,
+                                                         512u,
+                                                         4u,
+                                                         512u,
+                                                         4u,
+                                                         512ull,
+                                                         kv_wg_mask);
                 br[54] = 512u;
                 br[55] = 4096u;
             }
             else
             {
+                constexpr auto kPadK       = detail::make_qr_tdm_lds_padding_config<128, 16>();
+                constexpr auto kPadV       = detail::make_qr_tdm_lds_padding_config<128, 32>();
                 const uint64_t kv_stride_k = static_cast<uint64_t>(stride_k);
                 const uint64_t kv_stride_v = static_cast<uint64_t>(stride_v);
-                asm_ns::write_tdm_2d(br + 0,
-                                     smem_base + LdsCfg::kLdsK0,
-                                     k_base_addr,
-                                     64u,
-                                     32u,
-                                     64u,
-                                     32u,
-                                     kv_stride_k,
-                                     kv_wg_mask,
-                                     1u,
-                                     1u,
-                                     4u,
-                                     3u);
-                asm_ns::write_tdm_2d(br + 16,
-                                     smem_base + LdsCfg::kLdsV0,
-                                     v_base_addr,
-                                     64u,
-                                     32u,
-                                     64u,
-                                     32u,
-                                     kv_stride_v,
-                                     kv_wg_mask,
-                                     1u,
-                                     1u,
-                                     4u,
-                                     7u);
+                asm_ns::template write_tdm_2d<1u, true, kPadK.pad_interval, kPadK.pad_amount>(
+                    br + 0,
+                    smem_base + LdsCfg::kLdsK0,
+                    k_base_addr,
+                    64u,
+                    32u,
+                    64u,
+                    32u,
+                    kv_stride_k,
+                    kv_wg_mask);
+                asm_ns::template write_tdm_2d<1u, true, kPadV.pad_interval, kPadV.pad_amount>(
+                    br + 16,
+                    smem_base + LdsCfg::kLdsV0,
+                    v_base_addr,
+                    64u,
+                    32u,
+                    64u,
+                    32u,
+                    kv_stride_v,
+                    kv_wg_mask);
                 br[54] = 32u * static_cast<uint32_t>(kv_stride_k) * 2u;
                 br[55] = 32u * static_cast<uint32_t>(kv_stride_v) * 2u;
             }
@@ -440,35 +428,30 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             br[52] = 0xFFFFFFFFu;
             br[53] = 64u | (ps << 16u);
 
+            constexpr auto kPadQ = detail::make_qr_tdm_lds_padding_config<128, 16>();
             const QDataType* const q_tile_ptr =
                 q_ptr + static_cast<long_index_t>(q_origin) * stride_q;
-            asm_ns::write_tdm_2d(br + 56,
-                                 smem_base + asm_ns::kLdsQ,
-                                 reinterpret_cast<uintptr_t>(q_tile_ptr),
-                                 64u * pack_g,
-                                 static_cast<uint32_t>(valid_q),
-                                 static_cast<uint16_t>(64u * pack_g),
-                                 static_cast<uint16_t>(q_tile_r),
-                                 static_cast<uint64_t>(stride_q),
-                                 0u,
-                                 1u,
-                                 1u,
-                                 4u,
-                                 3u);
+            asm_ns::template write_tdm_2d<1u, true, kPadQ.pad_interval, kPadQ.pad_amount>(
+                br + 56,
+                smem_base + asm_ns::kLdsQ,
+                reinterpret_cast<uintptr_t>(q_tile_ptr),
+                64u * pack_g,
+                static_cast<uint32_t>(valid_q),
+                static_cast<uint16_t>(64u * pack_g),
+                static_cast<uint16_t>(q_tile_r),
+                static_cast<uint64_t>(stride_q),
+                0u);
 
-            asm_ns::write_tdm_2d(br + 68,
-                                 smem_base,
-                                 reinterpret_cast<uintptr_t>(o_tile_ptr),
-                                 64u * pack_g,
-                                 static_cast<uint32_t>(valid_q),
-                                 static_cast<uint16_t>(64u * pack_g),
-                                 static_cast<uint16_t>(q_tile_r),
-                                 static_cast<uint64_t>(o_row_stride),
-                                 0u,
-                                 SplitPartial_ ? 2u : 1u,
-                                 0u,
-                                 0u,
-                                 0u);
+            asm_ns::template write_tdm_2d<SplitPartial_ ? 2u : 1u, false>(
+                br + 68,
+                smem_base,
+                reinterpret_cast<uintptr_t>(o_tile_ptr),
+                64u * pack_g,
+                static_cast<uint32_t>(valid_q),
+                static_cast<uint16_t>(64u * pack_g),
+                static_cast<uint16_t>(q_tile_r),
+                static_cast<uint64_t>(o_row_stride),
+                0u);
 
             if constexpr(SplitPartial_)
             {
@@ -610,53 +593,49 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             {
                 const QDataType* const q_tile_ptr =
                     q_ptr + static_cast<long_index_t>(q_origin) * stride_q;
+                constexpr auto kPadQ = detail::make_qr_tdm_lds_padding_config<128, 16>();
                 uint32_t qd[12];
-                asm_ns::write_tdm_2d(qd,
-                                     smem_base + LdsCfg::kLdsQ,
-                                     reinterpret_cast<uintptr_t>(q_tile_ptr),
-                                     64u * pack_g,
-                                     static_cast<uint32_t>(valid_q),
-                                     static_cast<uint16_t>(64u * pack_g),
-                                     static_cast<uint16_t>(q_tile_r),
-                                     static_cast<uint64_t>(stride_q),
-                                     0u,
-                                     1u,
-                                     1u,
-                                     4u,
-                                     3u);
+                asm_ns::template write_tdm_2d<1u, true, kPadQ.pad_interval, kPadQ.pad_amount>(
+                    qd,
+                    smem_base + LdsCfg::kLdsQ,
+                    reinterpret_cast<uintptr_t>(q_tile_ptr),
+                    64u * pack_g,
+                    static_cast<uint32_t>(valid_q),
+                    static_cast<uint16_t>(64u * pack_g),
+                    static_cast<uint16_t>(q_tile_r),
+                    static_cast<uint64_t>(stride_q),
+                    0u);
                 asm_ns::fire_tdm_load(qd);
             }
             if(lane == 0u)
             {
                 const uint64_t k_base_addr = reinterpret_cast<uintptr_t>(k_ptr);
                 if constexpr(kIsShf)
-                    asm_ns::write_tdm_2d(br + 0,
-                                         smem_base + LdsCfg::kLdsK0,
-                                         k_base_addr,
-                                         256u,
-                                         8u,
-                                         256u,
-                                         8u,
-                                         64ull * 8ull,
-                                         0u,
-                                         1u,
-                                         0u,
-                                         0u,
-                                         0u);
+                {
+                    asm_ns::template write_tdm_2d<1u, false>(br + 0,
+                                                             smem_base + LdsCfg::kLdsK0,
+                                                             k_base_addr,
+                                                             256u,
+                                                             8u,
+                                                             256u,
+                                                             8u,
+                                                             64ull * 8ull,
+                                                             0u);
+                }
                 else
-                    asm_ns::write_tdm_2d(br + 0,
-                                         smem_base + LdsCfg::kLdsK0,
-                                         k_base_addr,
-                                         64u,
-                                         32u,
-                                         64u,
-                                         32u,
-                                         static_cast<uint64_t>(stride_k),
-                                         0u,
-                                         1u,
-                                         1u,
-                                         4u,
-                                         3u);
+                {
+                    constexpr auto kPadK = detail::make_qr_tdm_lds_padding_config<128, 16>();
+                    asm_ns::template write_tdm_2d<1u, true, kPadK.pad_interval, kPadK.pad_amount>(
+                        br + 0,
+                        smem_base + LdsCfg::kLdsK0,
+                        k_base_addr,
+                        64u,
+                        32u,
+                        64u,
+                        32u,
+                        static_cast<uint64_t>(stride_k),
+                        0u);
+                }
             }
         }
         else if(wave_id == 1u)
@@ -665,33 +644,31 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             {
                 const uint64_t v_base_addr = reinterpret_cast<uintptr_t>(v_ptr);
                 if constexpr(kIsShf)
-                    asm_ns::write_tdm_2d(br + 16,
-                                         smem_base + LdsCfg::kLdsV0,
-                                         v_base_addr,
-                                         512u,
-                                         4u,
-                                         512u,
-                                         4u,
-                                         512ull,
-                                         0u,
-                                         1u,
-                                         0u,
-                                         0u,
-                                         0u);
+                {
+                    asm_ns::template write_tdm_2d<1u, false>(br + 16,
+                                                             smem_base + LdsCfg::kLdsV0,
+                                                             v_base_addr,
+                                                             512u,
+                                                             4u,
+                                                             512u,
+                                                             4u,
+                                                             512ull,
+                                                             0u);
+                }
                 else
-                    asm_ns::write_tdm_2d(br + 16,
-                                         smem_base + LdsCfg::kLdsV0,
-                                         v_base_addr,
-                                         64u,
-                                         32u,
-                                         64u,
-                                         32u,
-                                         static_cast<uint64_t>(stride_v),
-                                         0u,
-                                         1u,
-                                         1u,
-                                         4u,
-                                         7u);
+                {
+                    constexpr auto kPadV = detail::make_qr_tdm_lds_padding_config<128, 32>();
+                    asm_ns::template write_tdm_2d<1u, true, kPadV.pad_interval, kPadV.pad_amount>(
+                        br + 16,
+                        smem_base + LdsCfg::kLdsV0,
+                        v_base_addr,
+                        64u,
+                        32u,
+                        64u,
+                        32u,
+                        static_cast<uint64_t>(stride_v),
+                        0u);
+                }
             }
         }
         else if(wave_id == 2u)

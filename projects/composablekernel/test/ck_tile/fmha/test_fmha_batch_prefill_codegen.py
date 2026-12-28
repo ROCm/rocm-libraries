@@ -1018,7 +1018,7 @@ class BatchPrefillCodegenTest(unittest.TestCase):
             )
             blobs = [Path(ln).name for ln in blob_list.read_text().splitlines() if ln]
             bp_blobs = [b for b in blobs if b.startswith("fmha_batch_prefill_")]
-            # 1 api file + 324 kernel files (316 16-bit + 8 FP8).
+            # 1 api file + 358 kernel files (350 16-bit + 8 FP8).
             self.assertEqual(
                 len(bp_blobs), 1 + _PAGE_TILE_KERNELS + _FP8_PAGE_TILE_KERNELS
             )

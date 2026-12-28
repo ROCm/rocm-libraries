@@ -660,9 +660,17 @@ struct SimplifiedGenericAttentionMask
         }
         else
         {
+#if defined(__HIP_DEVICE_COMPILE__)
+            // Keep per-element device masking in 32-bit arithmetic across all architectures,
+            // matching GenericAttentionMask::IsOutOfBound while avoiding signed overflow when
+            // x approaches INT32_MAX.
+            const index_t x_start = (index_t{1} - y) + i_y;
+            const index_t x_end   = min(i_y + min(x, x_total), x_total);
+#else
             const long_index_t x_start = static_cast<long_index_t>(i_y) - y + 1;
             const long_index_t x_end =
                 min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
+#endif
             return i_x < x_start || i_x >= x_end || i_y >= y_total;
         }
     }

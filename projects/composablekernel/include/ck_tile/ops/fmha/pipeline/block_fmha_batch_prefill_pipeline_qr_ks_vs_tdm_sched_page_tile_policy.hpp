@@ -140,8 +140,9 @@ inline constexpr bool fmha_page_tile_d128_m256_3slot_v =
     !Problem::kHasSink && Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
     !Problem::kHasLogitsSoftCap && !fmha_tdm_is_split_partial_v<Problem>;
 
-// 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop (100% Exact Online Softmax via LazyMax-Exact
-// + Unified Single-Tile Cold Exact Handler, 104,960 B dedicated LDS arena).
+// 4-wave D64 BF16 M256xN64 Occ=2 inline-ASM mainloop family (104,960 B dedicated LDS arena):
+// defaults to the 100% strict textbook online-softmax kernel (nolm), with opt-in guarded_max
+// (LazyMax-Exact + Cold Exact Handler) and q_prescaled (Dual-Loop Spike-Safe Zero-FMA) variants.
 template <typename Geometry>
 inline constexpr bool fmha_page_tile_d64_m256_n64_asm_v =
     std::is_same_v<typename Geometry::QDataType, bf16_t> && Geometry::kM == 256 &&

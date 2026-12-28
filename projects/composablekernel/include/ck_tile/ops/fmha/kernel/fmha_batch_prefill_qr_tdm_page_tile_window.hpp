@@ -111,14 +111,20 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
         return logical_tile_origin_of(tile_index, first_origin);
     }
 
+    // Coerce a wave-uniform logical page index and its fetched physical page id into SGPRs so
+    // page-table indexing and subsequent TDM global base-address math stay on SALU (preserving
+    // VGPR budget; the earlier P64 launch-to-launch nondeterminism stemmed from the pre-builtin
+    // opaque async global-to-LDS inline asm under WSM=2, not from vector vs. scalar page loads).
+    CK_TILE_DEVICE index_t load_uniform_page_id(index_t logical_page) const
+    {
+        const index_t s_logical_page = amd_wave_read_first_lane(logical_page);
+        return amd_wave_read_first_lane(page_row_[s_logical_page]);
+    }
+
     // Physical page lookup for one owned fragment.
     // P>=128: fragment 0 only, table column t / P.
     // P64   : fragment 0 only, table column (t + 32*w) / 64; valid_rows stays tile-level.
     // P16   : fragment f = 2*w + r, table column (t + 16*f) / 16.
-    // The id is the same in every lane of the wave and is read into an SGPR (scalar load). Left
-    // to the compiler, the read becomes a vector load and the page address of the TDM issue is
-    // formed with VALU; that schedule gave launch-to-launch different outputs on gfx1250 (P64
-    // KV-split and linear tiles), the scalar form does not.
     CK_TILE_DEVICE FmhaBatchPrefillPageFragmentId load_fragment_id(long_index_t tile_origin,
                                                                    index_t wave,
                                                                    index_t fragment) const
@@ -134,8 +140,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
             if(valid_rows <= 0)
                 return result; // absent: no table read, dummy id, zero rows
             const index_t logical_page  = static_cast<index_t>(fragment_origin / kFragmentRows);
-            const index_t physical_page = amd_wave_read_first_lane(page_row_[logical_page]);
-            result.physical_page        = physical_page;
+            result.physical_page        = load_uniform_page_id(logical_page);
             result.valid_rows           = valid_rows;
         }
         else if constexpr(PageSize_ == 64 && kTileRows == 128)
@@ -150,8 +155,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
                 return result;
             const index_t logical_page =
                 static_cast<index_t>(tile_origin / PageSize_) + page_in_tile;
-            const index_t physical_page = amd_wave_read_first_lane(page_row_[logical_page]);
-            result.physical_page        = physical_page;
+            result.physical_page = load_uniform_page_id(logical_page);
         }
         else
         {
@@ -162,8 +166,7 @@ struct FmhaBatchPrefillQrTdmPageTileWindow
             if(valid_rows <= 0)
                 return result;
             const index_t logical_page  = static_cast<index_t>(tile_origin / PageSize_);
-            const index_t physical_page = amd_wave_read_first_lane(page_row_[logical_page]);
-            result.physical_page        = physical_page;
+            result.physical_page        = load_uniform_page_id(logical_page);
             result.valid_rows           = valid_rows;
         }
         return result;
