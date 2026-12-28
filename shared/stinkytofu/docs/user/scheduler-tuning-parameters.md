@@ -177,6 +177,13 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 | `PrefetchLeadMinStageWmmas` | 64 | `--prefetch-lead-min-stage-wmmas=N` | Blocks whose stages are shorter than N WMMAs run with no prefetch lead of 8 or more. A single-stage lead (below 8) is kept at any stage length. |
 | `WaitAluHoldStrictCount` | 2 (only with `EnableESM2`) | `--wait-alu-hold-strict-count=N` | A filler that would get an `s_wait_alu` of count ≤ N is held until the two windows before the next `s_barrier_wait`. < 0 = off. |
 
+## VALUs that feed a WMMA
+
+| Module option | Default | CLI | Meaning |
+|---|---|---|---|
+| `WmmaParentValuLeadWindows` | 2 | – | How many WMMA windows before its first consumer a VALU that feeds a WMMA may issue. The ds pacer moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount. `WmmaHiPrec` kernels set 48 for large wave tiles. |
+| `WmmaParentValuFirst` | false | – | A ready VALU that feeds a WMMA goes before ds_loads and other fillers, past the fill quota, while a VALU slot is free. Use it with a larger lead. `WmmaHiPrec` DoubleStep kernels set it for large wave tiles. |
+
 ## Hazards and barriers
 
 | Module option | Default | CLI | Meaning |

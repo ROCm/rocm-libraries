@@ -136,11 +136,6 @@ inline const CDNA5Config& cdna5ConfigForArch(const std::array<int, 3>& arch) {
 
 using WmmaQueueWindow = WmmaQueueTimeline::Window;
 
-// Default for dagFeatures.wmmaParentValuLeadWindows: a VALU feeding a WMMA is placed this many
-// matrix windows before that consumer. Queue-fill profitability uses the same effective consumer
-// position instead of maintaining a second lead.
-inline constexpr int kWmmaParentValuLeadWindows = 2;
-
 // Predict the consecutive WMMAs a queue reset can issue before the hardware queue fills. The
 // issue cycles (including blocked scale cycles) retire older entries while the burst is forming,
 // so the answer is deliberately not just `queueDepth`. It runs the same timeline model as the
@@ -3334,7 +3329,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     regionNodeId_.clear();
 
     // A VALU feeding a WMMA (splat v_perm) issues no earlier than the WMMA
-    // kWmmaParentValuLeadWindows before its first consumer: a v_perm in the window right before
+    // wmmaParentValuLeadWindows before its first consumer: a v_perm in the window right before
     // its consumer delays it; one window earlier hides that. A DAG-only edge: the VALU stays an
     // ordinary valuQueue candidate.
     {
