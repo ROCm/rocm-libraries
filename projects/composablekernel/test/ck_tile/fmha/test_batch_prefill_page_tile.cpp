@@ -1881,7 +1881,7 @@ TYPED_TEST(PageTileForward, LargePool)
 // match the same logical problem in an identity-mapped pool, and match the CPU reference.
 // Runs capped launches only (ResidencyRequest and CheckLaunch guard the P16 dynamic-LDS cap math
 // and refusal) and does not by itself prove runtime cap efficacy on toolchains where VGPR count
-// already limits occupancy (e.g. ROCm 10.3 compiles p16_d64_dense to 397 VGPRs / 2 WGs/WGP while
+// already limits occupancy (e.g. ROCm 10.3 compiles p16_d64_dense to 422 VGPRs / 2 WGs/WGP while
 // p16_d64_causal compiles to 322 VGPRs / 3 WGs/WGP without the cap).
 TYPED_TEST(PageTileForward, Deterministic)
 {

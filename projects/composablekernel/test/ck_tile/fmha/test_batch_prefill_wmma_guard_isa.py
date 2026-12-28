@@ -1217,6 +1217,15 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (0, 36),
             ),
             (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_*_vllm",
+                2,
+                2,
+                512,
+                False,
+                guard_val,
+                (24, 24),
+            ),
+            (
                 "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm",
                 2,
                 2 if guard_val == "1" else 0,
@@ -1768,6 +1777,15 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
                         sw_expected,
                         f"{fname}: linear soft-cap guard=1 must retain expected RAW fences",
+                    )
+                elif "_d64_" in fname and "_ps16_" in fname:
+                    # P16 D64 tiles run at Occ=2 and retain GroupedDrain / WaitWmmaOperandsRead
+                    # full drains under guard=1 (fmha_page_tile_p16_d64_guard_waits_v) to force
+                    # depctr_va_vdst(0) instead of counted depctr_va_vdst(5..7) ds_load refills.
+                    self.assertEqual(
+                        (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
+                        sw_expected,
+                        f"{fname}: P16 D64 guard=1 must retain expected GroupedDrain/RAW fences",
                     )
                 else:
                     self.assertEqual(

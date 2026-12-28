@@ -1469,7 +1469,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
     // empirically measured nondeterministic when three workgroups are resident per WGP
     // (<= 336 VGPRs on earlier clang revisions), even with fragment-0 retirement and
     // kKPrefetchTensorCount == 1 / kVPrefetchTensorCount == 1. Because VGPR counts shift across
-    // compiler revisions (e.g. ROCm 10.3 compiles P16/D64/dense to 397 VGPRs / 2 WGs/WGP while
+    // compiler revisions (e.g. ROCm 10.3 compiles P16/D64/dense to 422 VGPRs / 2 WGs/WGP while
     // P16/D64/causal compiles to 322 VGPRs / 3 WGs/WGP), every launcher must request
     // GetLaunchDynamicSmemSize() bytes of dynamic LDS (CheckLaunch and MakeCheckedKernel refuse
     // less), capping LDS residency to kMaxResidentWorkgroups = 2 for all kFragmentsPerWave > 1
