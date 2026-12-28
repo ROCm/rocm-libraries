@@ -281,7 +281,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                                                 void* __restrict__ o_tile_ptr,
                                                 float* __restrict__ lse_tile_ptr,
                                                 const int32_t* __restrict__ page_row,
-                                                index_t seqlen_q,
                                                 index_t seqlen_k,
                                                 index_t q_origin,
                                                 index_t valid_q,
@@ -300,7 +299,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
     {
         static_assert(kUseAsmD64M256N64);
         static_assert(!(QPrescaled_ && GuardedMax_));
-        ignore = seqlen_q;
         namespace asm_ns = detail::bp_d64_m256n64_occ2_asm;
         constexpr bool kIsShf =
             kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
@@ -475,6 +473,10 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             }
         }
 
+        // Flush every wave's SIMD/LDSI Write-Q (prior workgroup + Wave-0 bridge stores) and
+        // synchronize across the workgroup before the mainloop's first TDM load (PLAT-216123).
+        amd_gfx1250_lds_flush_scratch_direct_copy(smem_base + asm_ns::kLdsBridge +
+                                                  asm_ns::kBridgeFlushScratch + (tid >> 5) * 4u);
         block_sync_lds<0>();
         if(kv_wg_mask != 0u)
         {
@@ -544,7 +546,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                                                 void* __restrict__ o_tile_ptr,
                                                 float* __restrict__ lse_tile_ptr,
                                                 const int32_t* __restrict__ page_row,
-                                                index_t seqlen_q,
                                                 index_t seqlen_k,
                                                 index_t q_origin,
                                                 index_t valid_q,
@@ -561,7 +562,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                                                 float scale_s)
     {
         static_assert(kUseAsmD64M128N64);
-        ignore           = seqlen_q;
         namespace asm_ns = detail::bp_d64_m128n64_occ4_asm;
         constexpr bool kIsShf =
             kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
@@ -591,6 +591,11 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
         {
             if(!is_empty)
             {
+                // Flush any queued LDS writes from prior workgroups on this WGP before Wave 0
+                // fires the first Q TDM load into kLdsQ (PLAT-216123; wave-private scratch is
+                // disjoint from br[0..87] populated concurrently by waves 1..3).
+                amd_gfx1250_lds_flush_scratch_direct_copy(smem_base + LdsCfg::kLdsBridge +
+                                                          asm_ns::kBridgeFlushScratch);
                 const QDataType* const q_tile_ptr =
                     q_ptr + static_cast<long_index_t>(q_origin) * stride_q;
                 constexpr auto kPadQ = detail::make_qr_tdm_lds_padding_config<128, 16>();
@@ -748,9 +753,24 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             }
         }
 
+        // Flush all 4 waves' bridge DS stores before the mainloop fires K/V TDM loads (PLAT-216123).
+        amd_gfx1250_lds_flush_scratch_direct_copy(smem_base + LdsCfg::kLdsBridge +
+                                                  asm_ns::kBridgeFlushScratch + wave_id * 4u);
         block_sync_lds<0>();
         asm_ns::run_d64_m128n64_occ4_mainloop<kIsShf, SplitPartial_>(smem_base + LdsCfg::kLdsBridge,
                                                                      tid);
+
+        // Epilogue exit flush: re-read smem_base from br_ep[51] (0 live VGPRs across mainloop)
+        // and drain mainloop LDS epilogue writes before kernel exit (PLAT-216123).
+        uint32_t ep_off = LdsCfg::kLdsBridge;
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx1250__) && !defined(__gfx1250_strict__)
+        asm volatile("s_mov_b32 %0, %0" : "+s"(ep_off)::"memory");
+#endif
+        const auto* const br_ep = reinterpret_cast<const uint32_t*>(smem_ptr + ep_off);
+        const uint32_t sb_ep    = br_ep[51];
+        amd_gfx1250_lds_flush_scratch_direct_copy(sb_ep + ep_off + asm_ns::kBridgeFlushScratch +
+                                                  (tid >> 5) * 4u);
+        block_sync_lds<0>();
 
         if constexpr(SplitPartial_)
         {
@@ -1065,8 +1085,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
         const auto kv_load_start = (sink_seq_end == 0 && aligned_k_start > 0) ? aligned_k_start : 0;
         const index_t physical_seqlen_k_start = aligned_k_start;
         const index_t physical_seqlen_k_end   = logical_seqlen_k_end;
-        auto execute_kv_mainloop              = [&](auto fixed_max_tag, bool skip_q_load) {
-            constexpr bool kFixedMaxPass = decltype(fixed_max_tag)::value;
+        auto execute_kv_mainloop              = [&]() {
             // Bias tile window (prefill path)
             const auto bias_origin = bias_dram_block_window_tmp.get_window_origin();
             auto bias_dram_window =
@@ -1230,8 +1249,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                 fmha_page_tile_tensorcnt_barrier<kFencedBarriers,
                                                               PagedTransfer::kKPrefetchTensorCount +
                                                                   PagedTransfer::kVPrefetchTensorCount>();
-                if(!skip_q_load)
-                    q_tile = load_tile(q_lds_read_window);
+                q_tile = load_tile(q_lds_read_window);
             }
             k_lds_write_window.set_bottom_tensor_view_data_ptr(
                 static_cast<KDataType* __restrict__>(smem_ptrk1));
@@ -1273,9 +1291,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             auto mainloop = [&](KDataType* __restrict__ k_lds_write_ptr,
                                 KDataType* __restrict__ k_lds_read_ptr,
                                 VDataType* __restrict__ v_lds_write_ptr,
-                                VDataType* __restrict__ v_lds_read_ptr,
-                                auto anchor_tile_tag) {
-                constexpr bool kAnchorTile = decltype(anchor_tile_tag)::value;
+                                VDataType* __restrict__ v_lds_read_ptr) {
                 // LDS read bases of the tile, formed in begin_iteration (Policy::PrepareTileBases).
                 typename Policy::TileBases bases{};
                 SaccBlockTileType s_acc;
@@ -1928,72 +1944,55 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                         static_assert(kNWarp == 1);
                         static_assert(std::is_same_v<SaccDataType, float> &&
                                       std::is_same_v<SMPLComputeDataType, float>);
-                        if constexpr(kAnchorTile)
-                        {
-                            static_assert(
-                                !Policy::kReadsV0InSoftmax,
-                                "LoadV0InSoftmax relies on Part01 reading QK WMMA results");
-                            if constexpr(Mode::kDeferTensorReady && !Mode::kFuseNextKBarrier)
-                            {
+                        float delta_m0;
+                        float delta_m1;
+                        bool need_rescale_m0 = true;
+                        bool need_rescale_m1 = true;
+                        Schedule::template RunSplitSoftmax<Mode>(
+                            [&]() {
+                                Policy::template RunSplitSoftmaxPart01<Problem>(
+                                    s_new,
+                                    m,
+                                    kScoresInLog2Domain ? 1.0f : scale_s,
+                                    delta_m0,
+                                    delta_m1,
+                                    need_rescale_m0,
+                                    need_rescale_m1);
+                            },
+                            [&]() {
                                 fmha_page_tile_tensorcnt_barrier<
                                     kFencedBarriers,
                                     PagedTransfer::kVPrefetchTensorCount>();
-                            }
-                            Policy::template RunSplitSoftmaxAnchorPart2<Problem>(
-                                s_new, m, l, kScoresInLog2Domain ? 1.0f : scale_s);
-                        }
-                        else
-                        {
-                            float delta_m0;
-                            float delta_m1;
-                            bool need_rescale_m0 = true;
-                            bool need_rescale_m1 = true;
-                            Schedule::template RunSplitSoftmax<Mode>(
-                                [&]() {
-                                    Policy::template RunSplitSoftmaxPart01<Problem>(
-                                        s_new,
-                                        m,
-                                        kScoresInLog2Domain ? 1.0f : scale_s,
-                                        delta_m0,
-                                        delta_m1,
-                                        need_rescale_m0,
-                                        need_rescale_m1);
-                                },
-                                [&]() {
-                                    fmha_page_tile_tensorcnt_barrier<
-                                        kFencedBarriers,
-                                        PagedTransfer::kVPrefetchTensorCount>();
-                                },
-                                [&](auto ordinal) {
-                                    const float scale_m0 = Mode::kEarlyOutputRescale
-                                                               ? SplitSoftmax::Exp2(delta_m0)
-                                                               : pv_output_scale_m0;
-                                    const float scale_m1 = Mode::kEarlyOutputRescale
-                                                               ? SplitSoftmax::Exp2(delta_m1)
-                                                               : pv_output_scale_m1;
-                                    Policy::template RescaleOutputFragmentWithSkip<
-                                        Problem,
-                                        decltype(ordinal)::value>(o_acc,
-                                                                  scale_m0,
-                                                                  scale_m1,
-                                                                  need_rescale_m0,
-                                                                  need_rescale_m1);
-                                },
-                                [&](auto) {
-                                    if constexpr(Policy::kReadsV0InSoftmax)
-                                        Policy::template LoadV0InSoftmax<Problem>(
-                                            v_tile, v_lds_read_window, bases);
-                                    Policy::template RunSplitSoftmaxPart2AndGetScale<Problem>(
-                                        s_new,
-                                        m,
-                                        l,
-                                        kScoresInLog2Domain ? 1.0f : scale_s,
-                                        delta_m0,
-                                        delta_m1,
-                                        pv_output_scale_m0,
-                                        pv_output_scale_m1);
-                                });
-                        }
+                            },
+                            [&](auto ordinal) {
+                                const float scale_m0 = Mode::kEarlyOutputRescale
+                                                           ? SplitSoftmax::Exp2(delta_m0)
+                                                           : pv_output_scale_m0;
+                                const float scale_m1 = Mode::kEarlyOutputRescale
+                                                           ? SplitSoftmax::Exp2(delta_m1)
+                                                           : pv_output_scale_m1;
+                                Policy::template RescaleOutputFragmentWithSkip<
+                                    Problem,
+                                    decltype(ordinal)::value>(o_acc,
+                                                              scale_m0,
+                                                              scale_m1,
+                                                              need_rescale_m0,
+                                                              need_rescale_m1);
+                            },
+                            [&](auto) {
+                                if constexpr(Policy::kReadsV0InSoftmax)
+                                    Policy::template LoadV0InSoftmax<Problem>(
+                                        v_tile, v_lds_read_window, bases);
+                                Policy::template RunSplitSoftmaxPart2AndGetScale<Problem>(
+                                    s_new,
+                                    m,
+                                    l,
+                                    kScoresInLog2Domain ? 1.0f : scale_s,
+                                    delta_m0,
+                                    delta_m1,
+                                    pv_output_scale_m0,
+                                    pv_output_scale_m1);
+                            });
                         return MakePForGemm1<decltype(gemm_1)>(s_new);
                     }();
                     return p_tile;
@@ -2100,133 +2099,37 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             }; // mainloop
 
             const index_t num_pipeline_loop = num_total_loop;
-            if constexpr(kFixedMaxPass)
+            do
             {
-                static_assert(kUseCountdownLoop);
-                for(index_t warm_i = 0; warm_i < Policy::kAnchorMaxWarmupTiles; ++warm_i)
+                bool is_even_loop    = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
+                auto k_lds_write_ptr = is_even_loop
+                                           ? static_cast<KDataType* __restrict__>(smem_ptrk0)
+                                           : static_cast<KDataType* __restrict__>(smem_ptrk1);
+                auto k_lds_read_ptr  = is_even_loop
+                                           ? static_cast<KDataType* __restrict__>(smem_ptrk1)
+                                           : static_cast<KDataType* __restrict__>(smem_ptrk0);
+                auto v_lds_write_ptr = is_even_loop
+                                           ? static_cast<VDataType* __restrict__>(smem_ptrv1)
+                                           : static_cast<VDataType* __restrict__>(smem_ptrv0);
+                auto v_lds_read_ptr  = is_even_loop
+                                           ? static_cast<VDataType* __restrict__>(smem_ptrv0)
+                                           : static_cast<VDataType* __restrict__>(smem_ptrv1);
+                mainloop(k_lds_write_ptr, k_lds_read_ptr, v_lds_write_ptr, v_lds_read_ptr);
+                if constexpr(kUseCountdownLoop)
                 {
-                    auto k_lds_write_ptr = even_buffer
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk1);
-                    auto k_lds_read_ptr  = even_buffer
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk0);
-                    auto v_lds_write_ptr = even_buffer
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv0);
-                    auto v_lds_read_ptr  = even_buffer
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv1);
-                    mainloop(k_lds_write_ptr,
-                             k_lds_read_ptr,
-                             v_lds_write_ptr,
-                             v_lds_read_ptr,
-                             bool_constant<false>{});
                     even_buffer = !even_buffer;
                     --remaining_loops;
                 }
-                do
+                else
                 {
-                    auto k_lds_write_ptr = even_buffer
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk1);
-                    auto k_lds_read_ptr  = even_buffer
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk0);
-                    auto v_lds_write_ptr = even_buffer
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv0);
-                    auto v_lds_read_ptr  = even_buffer
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv1);
-                    mainloop(k_lds_write_ptr,
-                             k_lds_read_ptr,
-                             v_lds_write_ptr,
-                             v_lds_read_ptr,
-                             bool_constant<true>{});
-                    even_buffer = !even_buffer;
-                    --remaining_loops;
-                } while(remaining_loops > 0);
-            }
-            else
-            {
-                do
-                {
-                    bool is_even_loop    = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
-                    auto k_lds_write_ptr = is_even_loop
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk1);
-                    auto k_lds_read_ptr  = is_even_loop
-                                               ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                               : static_cast<KDataType* __restrict__>(smem_ptrk0);
-                    auto v_lds_write_ptr = is_even_loop
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv0);
-                    auto v_lds_read_ptr  = is_even_loop
-                                               ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                               : static_cast<VDataType* __restrict__>(smem_ptrv1);
-                    mainloop(k_lds_write_ptr,
-                             k_lds_read_ptr,
-                             v_lds_write_ptr,
-                             v_lds_read_ptr,
-                             bool_constant<false>{});
-                    if constexpr(kUseCountdownLoop)
-                    {
-                        even_buffer = !even_buffer;
-                        --remaining_loops;
-                    }
-                    else
-                    {
-                        i_total_loops++;
-                    }
-                } while(kUseCountdownLoop ? remaining_loops > 0
-                                          : i_total_loops < num_pipeline_loop);
-            }
+                    i_total_loops++;
+                }
+            } while(kUseCountdownLoop ? remaining_loops > 0
+                                      : i_total_loops < num_pipeline_loop);
             Policy::template FinalizeRowSum<Problem>(l);
         }; // execute_kv_mainloop
 
-        if constexpr(Policy::template UseAnchorMaxRerun<Problem>())
-        {
-            const index_t init_total_loop =
-                integer_divide_ceil(physical_seqlen_k_end - physical_seqlen_k_start, kN0) +
-                num_sink_loop;
-            // Both unsplit launches (lse_out_ptr == nullptr) and runtime SplitKernel partial
-            // launches (lse_out_ptr != nullptr) compute partial LSE as
-            // mi * scale_s * log2e_rcp + logf(li), which is algebraically invariant to any
-            // finite anchor mi when li stays within [2^-32, 2^+48].
-            bool need_online = !(init_total_loop >= Policy::kAnchorMaxMinTotalTiles);
-            bool is_rerun    = false;
-            if(!need_online)
-            {
-                execute_kv_mainloop(bool_constant<true>{}, false);
-                if(__builtin_expect(
-                       Policy::template AnchorMaxNeedsRerun<Problem>(m, l, o_acc, page_id_slot),
-                       false))
-                {
-                    s_wait_tensorcnt<0>();
-                    fmha_page_tile_wait_page_id_dma();
-                    block_sync_lds<0>();
-                    amd_gfx1250_lds_flush_scratch_direct_copy(
-                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(page_id_slot)) +
-                        static_cast<uint32_t>(PageTileTraits::kMetadataBytes) +
-                        static_cast<uint32_t>(get_warp_id()) * 4u);
-                    block_sync_lds<0>();
-                    o_acc = Policy::OutputFragments::MakeZero();
-                    set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-                    clear_tile(l);
-                    need_online = true;
-                    is_rerun    = true;
-                }
-            }
-            if(__builtin_expect(need_online, false))
-            {
-                execute_kv_mainloop(bool_constant<false>{}, is_rerun);
-            }
-        }
-        else
-        {
-            execute_kv_mainloop(bool_constant<false>{}, false);
-        }
+        execute_kv_mainloop();
 
         // Reconstruct the CK tensor only at the final normalization boundary.
         auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
@@ -2389,11 +2292,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                    PositionEncoding position_encoding,
                    float scale_s,
                    void* smem_ptrk0,
-                   void* smem_ptrk1,
-                   void* smem_ptrk2,
-                   void* smem_ptrv0,
                    void* smem_ptrv1,
-                   void* smem_ptrv2,
                    void* page_id_slot) const
     {
         ignore = bias_dram_block_window_tmp;
@@ -2468,10 +2367,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             tdm_config_v.pad_config.pad_interval = LdsPaddingConfigV[number<2>{}];
         }
 
-        ignore                            = smem_ptrk1;
-        ignore                            = smem_ptrk2;
-        ignore                            = smem_ptrv0;
-        ignore                            = smem_ptrv2;
         char* const smem_base             = static_cast<char*>(smem_ptrk0);
         constexpr uint32_t k_slot_offs[3] = {static_cast<uint32_t>(Policy::GetLdsOffsetK0()),
                                              static_cast<uint32_t>(Policy::GetLdsOffsetK1()),
@@ -2976,8 +2871,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                                VDataType* v_prev_ptr,
                                KDataType* k_curr_ptr,
                                auto is_final_c) {
-            if constexpr(!Policy::template UseM256UnifiedUnroll3<Problem>())
-                Policy::template EnterM256PvWavePriority<Problem>();
+            Policy::template EnterM256PvWavePriority<Problem>();
             v_lds_read_window.set_bottom_tensor_view_data_ptr(v_prev_ptr);
             TileBasesType pv_bases{};
             pv_bases.qk_v0        = FmhaTdmPreparedKRead::Prepare<0>(v_lds_read_window);
@@ -3024,8 +2918,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
 
         auto run_pv_final_tile =
             [&](const PTileType& p_in, VTileType v_tile_in, VDataType* v_last_ptr) {
-                if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
-                    Policy::template EnterM256PvWavePriority<Problem>();
                 ignore = run_pv_tile(p_in,
                                      v_tile_in,
                                      v_last_ptr,
@@ -3041,119 +2933,6 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             PTileType p0 = run_softmax_tile(s_acc0);
             s_wait_dscnt<0>();
             run_pv_final_tile(p0, v_tile0, v_slot_ptr(0));
-        }
-        else if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
-        {
-            if(is_hi_wave)
-                issue_v_prefetch(v_slot_ptr(1), 1, bool_constant<false>{});
-
-            auto k_su0_cur = k_su0_init;
-            enter_qk_prio();
-
-            auto run_steady_step = [&](auto slot_curr_c, index_t u_step) {
-                constexpr index_t kSlotCurr  = decltype(slot_curr_c)::value;
-                constexpr index_t kSlotNext  = (kSlotCurr + 1) % 3;
-                constexpr index_t kSlotNext2 = (kSlotCurr + 2) % 3;
-                KDataType* const k_curr_ptr =
-                    (kSlotCurr == 0) ? k_ptr_at(0u) : k_slot_ptr(kSlotCurr);
-                VDataType* const v_curr_ptr = v_slot_ptr(kSlotCurr);
-                KDataType* const k_next_ptr =
-                    (kSlotNext == 0) ? k_ptr_at(0u) : k_slot_ptr(kSlotNext);
-                KDataType* const k_next2_ptr = k_slot_ptr(kSlotNext2);
-                VDataType* const v_next2_ptr = v_slot_ptr(kSlotNext2);
-
-                TileBasesType slot_k_bases{};
-                if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
-                {
-                    auto k_curr_su0_win = initial_k_su_window;
-                    k_curr_su0_win.set_bottom_tensor_view_data_ptr(k_curr_ptr);
-                    slot_k_bases.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(k_curr_su0_win);
-                }
-                const auto qk_bases = chain_qk_bases(slot_k_bases, k_curr_ptr, v_curr_ptr);
-                auto [s_acc, v_tile0] =
-                    run_qk_with_bases(k_su0_cur, k_curr_ptr, v_curr_ptr, qk_bases);
-
-                enter_score_prio();
-                Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
-
-                if(is_hi_wave)
-                    issue_v_prefetch(v_next2_ptr, u_step + 2, bool_constant<true>{});
-                else
-                    issue_k_prefetch(k_next2_ptr, u_step + 2, bool_constant<true>{});
-                PTileType p_tile = run_softmax_tile(s_acc);
-
-                Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
-                Policy::template EnterM256PvWavePriority<Problem>();
-
-                auto [next_k_su0, next_pv_bases] =
-                    run_pv_tile(p_tile, v_tile0, v_curr_ptr, k_next_ptr, bool_constant<false>{});
-                ignore    = next_pv_bases;
-                k_su0_cur = next_k_su0;
-            };
-
-            index_t u = 0;
-#pragma unroll 1
-            for(; u + 5 < num_total_loop; u += 3)
-            {
-                run_steady_step(number<0>{}, u);
-                run_steady_step(number<1>{}, u + 1);
-                run_steady_step(number<2>{}, u + 2);
-            }
-
-            TileBasesType cur_k_bases{};
-            if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
-                cur_k_bases.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(initial_k_su_window);
-            uint32_t k_curr_off  = k_slot_offs[0];
-            uint32_t k_next_off  = k_slot_offs[1];
-            uint32_t k_next2_off = k_slot_offs[2];
-            uint32_t v_curr_off  = v_slot_offs[0];
-            uint32_t v_next_off  = v_slot_offs[1];
-            uint32_t v_next2_off = v_slot_offs[2];
-#pragma unroll 1
-            for(; u < num_total_loop; ++u)
-            {
-                const bool has_next      = (u + 1 < num_total_loop);
-                const bool has_prefetch2 = (u + 2 < num_total_loop);
-                KDataType* const k_c_ptr = k_ptr_at(k_curr_off);
-                VDataType* const v_c_ptr = v_ptr_at(v_curr_off);
-                KDataType* const k_n_ptr = k_ptr_at(k_next_off);
-
-                const auto qk_bases   = chain_qk_bases(cur_k_bases, k_c_ptr, v_c_ptr);
-                auto [s_acc, v_tile0] = run_qk_with_bases(k_su0_cur, k_c_ptr, v_c_ptr, qk_bases);
-                mask_score_tile(s_acc, k_start + u * kN0, !has_next);
-
-                enter_score_prio();
-                if(has_next)
-                    Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
-
-                if(has_prefetch2)
-                {
-                    if(is_hi_wave)
-                        issue_v_prefetch(v_ptr_at(v_next2_off), u + 2, bool_constant<false>{});
-                    else
-                        issue_k_prefetch(k_ptr_at(k_next2_off), u + 2, bool_constant<false>{});
-                }
-                PTileType p_tile = run_softmax_tile(s_acc);
-
-                if(has_next)
-                    Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
-                Policy::template EnterM256PvWavePriority<Problem>();
-
-                auto [next_k_su0, next_pv_bases] =
-                    run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr, bool_constant<false>{});
-                k_su0_cur   = next_k_su0;
-                cur_k_bases = next_pv_bases;
-
-                uint32_t kt = k_curr_off;
-                k_curr_off  = k_next_off;
-                k_next_off  = k_next2_off;
-                k_next2_off = kt;
-                uint32_t vt = v_curr_off;
-                v_curr_off  = v_next_off;
-                v_next_off  = v_next2_off;
-                v_next2_off = vt;
-            }
-            s_wait_dscnt<0>();
         }
         else
         {
@@ -3312,7 +3091,8 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
             ignore           = sink_v;
             ignore           = logits_soft_cap;
             ignore           = lse_out_ptr;
-            auto* const base = static_cast<char*>(smem_ptrk0);
+            ignore = smem_ptrk1;
+            ignore = smem_ptrv0;
             return run_m256_3slot(q_dram_block_window_tmp,
                                   k_dram_block_window_tmp,
                                   v_dram_block_window_tmp,
@@ -3322,11 +3102,7 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                                   position_encoding,
                                   scale_s,
                                   smem_ptrk0,
-                                  smem_ptrk1,
-                                  base + Policy::GetLdsOffsetK2(),
-                                  smem_ptrv0,
                                   smem_ptrv1,
-                                  base + Policy::GetLdsOffsetV2(),
                                   page_id_slot);
         }
         return run(q_dram_block_window_tmp,

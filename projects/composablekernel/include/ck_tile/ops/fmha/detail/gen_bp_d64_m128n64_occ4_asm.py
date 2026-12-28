@@ -1384,7 +1384,7 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
     emit_wsm(e, 0)
     e.raw(f"s_mov_b32 s{S_BR_ADDR}, %[br_addr]")
     # Entry sentinel (kAsmEntrySentinel == v_permlanex16_b32 lo mask) for check_qr_tdm_sched_resources.cmake.
-    e.raw(f"s_mov_b32 s{S_PERM_LO}, 0x76543210")
+    e.raw(f"s_mov_b32 s{S_PERM_LO}, %[entry_sentinel]")
     e.raw(f"v_and_b32 v{V_LANE}, 31, %[tid]")
     e.raw(f"v_lshrrev_b32 v{V_SCR[2]}, 5, %[tid]")
     e.raw(f"v_readfirstlane_b32 s{S_WAVE_ID_S}, v{V_SCR[2]}")
@@ -1999,7 +1999,7 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
             e.raw(f"s_mov_b32 exec_lo, s{S_TMP6}")
 
     # Unique exit sentinel surviving into llvm-objdump disassembly for check_qr_tdm_sched_resources.cmake.
-    e.raw(f"s_mov_b32 s{S_PERM_LO}, 0x7654321f")
+    e.raw(f"s_mov_b32 s{S_PERM_LO}, %[exit_sentinel]")
 
     vinfo = verify_cfg_and_banks(e.lines)
     wsm2_mins = audit_wsm2_hazards(
@@ -2221,7 +2221,9 @@ def render_header() -> Tuple[str, Dict[str, dict]]:
                 lines.append(f'        "{suff(ln)}\\n\\t"')
             lines += [
                 "        :",
-                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid)',
+                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid),',
+                '          [entry_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmEntrySentinel),',
+                '          [exit_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmExitSentinel)',
                 f'        : {clob_s}, {clob_v}, "vcc", "scc", "memory"',
                 "    );",
                 "#if defined(__clang__)",

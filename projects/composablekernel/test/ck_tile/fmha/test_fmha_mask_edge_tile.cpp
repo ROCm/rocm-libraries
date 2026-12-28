@@ -225,9 +225,9 @@ TEST(FmhaMask, GenericMaskEdgeTileForValidRows)
     CheckGenericMaskEdgeTileForValidRows<ck_tile::GenericAttentionMask<true, true>>();
 }
 
-// IsOutOfBoundUnsignedStoredRow must equal IsOutOfBound on every row that is written out
-// (row < y_total; other rows are unspecified). The columns extend past both ends of the key
-// range: the unsigned compare also has to reject the columns left of the window.
+// IsOutOfBoundUnsignedStoredRowNonNegKey must equal IsOutOfBound on every stored row
+// (0 <= row < y_total) and non-negative key column (c >= 0), including columns left of the
+// sliding window and past x_total.
 TEST(FmhaMask, OutOfBoundUnsignedStoredRow)
 {
     using Mask = ck_tile::SimplifiedGenericAttentionMask<true>;
@@ -242,19 +242,13 @@ TEST(FmhaMask, OutOfBoundUnsignedStoredRow)
                         const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
                             left, right, 0, y_total, x_total, top_left);
                         for(index_t r = 0; r < y_total; ++r)
-                            for(index_t c = -8; c < x_total + 8; ++c)
+                            for(index_t c = 0; c < x_total + 8; ++c)
                             {
-                                ASSERT_EQ(mask.IsOutOfBoundUnsignedStoredRow(r, c),
+                                ASSERT_EQ(mask.IsOutOfBoundUnsignedStoredRowNonNegKey(r, c),
                                           mask.IsOutOfBound(r, c))
                                     << "y_total=" << y_total << " x_total=" << x_total
                                     << " left=" << left << " right=" << right << " r=" << r
                                     << " c=" << c;
-                                if(c >= 0)
-                                    ASSERT_EQ(mask.IsOutOfBoundUnsignedStoredRowNonNegKey(r, c),
-                                              mask.IsOutOfBound(r, c))
-                                        << "y_total=" << y_total << " x_total=" << x_total
-                                        << " left=" << left << " right=" << right << " r=" << r
-                                        << " c=" << c;
                             }
                     }
 }

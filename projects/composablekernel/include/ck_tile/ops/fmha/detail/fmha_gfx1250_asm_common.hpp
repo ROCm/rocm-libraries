@@ -41,7 +41,10 @@ reserve_512_vgprs_cold_impl(FloatPtr sink_ptr, std::uint32_t tid, std::uint32_t 
     if(__builtin_expect(cold_flag == kColdReserveFlag, 0))
     {
         std::uint32_t cold_marker = 0u;
-        asm volatile("s_mov_b32 %0, 0x7654322e" : "=s"(cold_marker), "+v"(tid)::"memory");
+        asm volatile("s_mov_b32 %0, %[cold_sentinel]"
+                     : "=s"(cold_marker), "+v"(tid)
+                     : [cold_sentinel] "i"(kColdReserveSentinel)
+                     : "memory");
         (void)cold_marker;
         constexpr int NV = 125;
         const Vec4Ptr p4 = reinterpret_cast<Vec4Ptr>(sink_ptr + tid * 4u);
@@ -99,7 +102,10 @@ reserve_1024_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_f
     if(__builtin_expect(cold_flag == kColdReserveFlag, 0))
     {
         std::uint32_t cold_marker = 0u;
-        asm volatile("s_mov_b32 %0, 0x7654322e" : "=s"(cold_marker), "+v"(tid)::"memory");
+        asm volatile("s_mov_b32 %0, %[cold_sentinel]"
+                     : "=s"(cold_marker), "+v"(tid)
+                     : [cold_sentinel] "i"(kColdReserveSentinel)
+                     : "memory");
         (void)cold_marker;
         constexpr int NV   = 126;
         const f32x8_t* p8  = reinterpret_cast<const f32x8_t*>(sink_ptr + tid * 8u);

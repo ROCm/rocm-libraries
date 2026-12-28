@@ -103,52 +103,23 @@ def emit_half_b_and_guard(
     cfg: dict,
     k_slot_nxt: int,
     v_slot_cur: int,
-    go_cold_lbl: str,
-    cold_done_lbl: str,
     tdm_lds_sgpr: int,
     tdm_lbl: str,
-    u: int,
-    mode: str = "fma",
 ) -> None:
+    mode = "fma"
     pre_b, pre_a, wmmas, post = build_half_b_schedule(mode, qk7_before_rsum=True)
     wait_cnt = [6, 4, 2, 2, 2, 2, 2, 0]
     issue_nxt = {2: (2, 0, 0), 3: (2, 1, 1), 4: (3, 0, 2), 5: (3, 1, 3)}
 
-    if mode == "fast":
-        # Interleave pre_b's 8 single exp1s (k=0..3) 1-by-1 after the 8 K ds_load_b128s (all Bank-1 0x55)!
-        # 10 pre-loop exp1s (k=0..4) separated by 8 K ds_load_b128s + global KV TDM (0 back-to-back v_exp_f32!):
-        #   exp(0.lo) -> ds0 -> exp(0.hi) -> ds1 -> exp(1.lo) -> ds2 -> exp(1.hi) -> ds3 ->
-        #   exp(2.lo) -> ds4 -> exp(2.hi) -> ds5 -> exp(3.lo) -> ds6 -> exp(3.hi) -> ds7 ->
-        #   exp(4.lo) -> TDM -> exp(4.hi) -> [w=0 QK WMMA]!
-        pre10 = pre_b + pre_a
-        assert len(pre10) == 10
-        k_pairs = [(0, 0, 0), (1, 0, 1), (2, 1, 0), (3, 1, 1)]
-        emit_softmax_op(e, pre10[0], mode)
-        for pi, (kb, n, kc) in enumerate(k_pairs):
-            slot_off = cfg["lds_k"][k_slot_nxt]
-            dst = V_KBUF(kb)
-            if cfg["layout"] == "lin":
-                base_off = slot_off + n * 16 * cfg["k_stride_b"] + kc * 64
-                half_off = 32
-            else:
-                base_off = slot_off + (n >> 1) * 4096 + (n & 1) * 256 + kc * 2048
-                half_off = 1024
-            e.ds_load_b128(dst, V_K_BASE, base_off)
-            emit_softmax_op(e, pre10[2 * pi + 1], mode)
-            e.ds_load_b128(dst + 4, V_K_BASE, base_off + half_off)
-            emit_softmax_op(e, pre10[2 * pi + 2], mode)
-        emit_wave_tdm_step_and_advance(e, tdm_lds_sgpr, cfg, tdm_lbl)
-        emit_softmax_op(e, pre10[9], mode)
-    else:
-        emit_k_ds_pair(e, cfg, k_slot_nxt, 0, 0, 0)
-        emit_k_ds_pair(e, cfg, k_slot_nxt, 1, 0, 1)
-        emit_k_ds_pair(e, cfg, k_slot_nxt, 2, 1, 0)
-        emit_k_ds_pair(e, cfg, k_slot_nxt, 3, 1, 1)
-        emit_wave_tdm_step_and_advance(e, tdm_lds_sgpr, cfg, tdm_lbl)
-        for op in pre_b:
-            emit_softmax_op(e, op, mode)
-        for op in pre_a:
-            emit_softmax_op(e, op, mode)
+    emit_k_ds_pair(e, cfg, k_slot_nxt, 0, 0, 0)
+    emit_k_ds_pair(e, cfg, k_slot_nxt, 1, 0, 1)
+    emit_k_ds_pair(e, cfg, k_slot_nxt, 2, 1, 0)
+    emit_k_ds_pair(e, cfg, k_slot_nxt, 3, 1, 1)
+    emit_wave_tdm_step_and_advance(e, tdm_lds_sgpr, cfg, tdm_lbl)
+    for op in pre_b:
+        emit_softmax_op(e, op, mode)
+    for op in pre_a:
+        emit_softmax_op(e, op, mode)
 
     for w, wm in enumerate(wmmas):
         if wm[0] == "qk":
@@ -398,59 +369,11 @@ def emit_rsc_body(e: AsmEmitter, pfx: str, ret_bank: int = 0) -> None:
     e.set_msb_bank(ret_bank)
 
 
-def emit_local_1hop_steady_helpers(e: AsmEmitter) -> None:
-    # Placed IMMEDIATELY after `s_branch .L_main_u1` -> 1-hop (< 2 KB!), ZERO trampoline/return-ladder!
-    for u in (1, 2, 0):
-        e.msb = None
-        e.label_bank1(f".L_u{u}_go_mchg")
-        emit_mchg_body(e)
-        e.raw(f"s_branch .L_u{u}_no_m_chg")
-    for u in (1, 2, 0):
-        e.msb = None
-        e.label_bank0(f".L_u{u}_go_rsc")
-        emit_rsc_body(e, f".L_rh_u{u}")
-        e.raw(f"s_branch .L_u{u}_no_any_rsc")
-
-
-def emit_shared_cold_t1_dr_helpers(e: AsmEmitter) -> None:
-    # Cold 1-time callers (t1, dr1, dr2, dr0) kept out-of-line at bottom!
-    e.msb = None
-    e.label_bank1(".L_t1_go_mchg")
-    emit_mchg_body(e)
-    e.raw("s_branch .L_t1_no_m_chg")
-    dr_callers = [
-        (".L_dr1_go_rsc", ".L_dr1_no_any_rsc"),
-        (".L_dr2_go_rsc", ".L_dr2_no_any_rsc"),
-        (".L_dr0_go_rsc", ".L_dr0_no_any_rsc"),
-    ]
-    for rid, (go_lbl, _) in enumerate(dr_callers):
-        e.msb = None
-        e.label_bank0(go_lbl)
-        e.raw(f"s_mov_b32 s{S_SUB_RET}, {rid}")
-        if rid < len(dr_callers) - 1:
-            e.raw("s_branch .L_dr_rsc_helper")
-    e.label_bank0(".L_dr_rsc_helper")
-    emit_rsc_body(e, ".L_rh_dr")
-    for rid, (_, ret_lbl) in enumerate(dr_callers):
-        if rid < len(dr_callers) - 1:
-            e.raw(f"s_cmp_eq_u32 s{S_SUB_RET}, {rid}")
-            e.raw(f"s_cbranch_scc1 {ret_lbl}")
-        else:
-            e.raw(f"s_branch {ret_lbl}")
-
-def emit_steady_iter(
-    e: AsmEmitter,
-    cfg: dict,
-    u: int,
-    mode: str = "fma",
-    lbl_prefix: str = ".L_",
-    go_cold_prefix: Optional[str] = None,
-) -> None:
+def emit_steady_iter(e: AsmEmitter, cfg: dict, u: int) -> None:
     s_prev = (u + 2) % 3
     s_cur = u
     s_nxt = (u + 1) % 3
-    lbl = f"{lbl_prefix}u{u}"
-    gc_lbl = f"{go_cold_prefix or lbl_prefix}u{u}_go_cold"
+    lbl = f".L_u{u}"
     if u == 0:
         # Split-phase hardware cluster pacing barrier (every 3 K-tiles, active iff kv_wg_mask bit0==1
         # in S_MY_G1 = s40): wave 0 signals -3 before Half A so 36 WMMAs (~450 cyc) hide cross-WG
@@ -461,7 +384,7 @@ def emit_steady_iter(
         e.raw(f"s_cbranch_scc0 {lbl}_cl_sig_skip")
         e.raw("s_barrier_signal -3")
         e.label(f"{lbl}_cl_sig_skip")
-    emit_half_a(e, cfg, s_prev, is_drain=False, mode=mode)
+    emit_half_a(e, cfg, s_prev, is_drain=False, mode="fma")
     e.raw("s_barrier_wait -1")
     if u == 0:
         e.raw(f"s_bitcmp0_b32 s{S_MY_G1}, 0")
@@ -469,18 +392,7 @@ def emit_steady_iter(
         e.raw("s_barrier_wait -3")
         e.label(f"{lbl}_cl_wait_skip")
     emit_deferred_per_m_ol_rescale(e, lbl, ret_bank=1)
-    emit_half_b_and_guard(
-        e,
-        cfg,
-        s_nxt,
-        s_cur,
-        gc_lbl,
-        f"{lbl}_cold_done",
-        S_MY_LDS[u],
-        f"{lbl}_tdm",
-        u,
-        mode=mode,
-    )
+    emit_half_b_and_guard(e, cfg, s_nxt, s_cur, S_MY_LDS[u], f"{lbl}_tdm")
     e.raw(f"s_add_co_i32 s{S_TILE_IDX}, s{S_TILE_IDX}, 1")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_NUM_LEFT}")
     e.raw(f"s_cbranch_scc1 {lbl}_go_mask")
@@ -491,23 +403,15 @@ def emit_steady_iter(
     e.label_bank1(f"{lbl}_upd_done")
 
 
-def emit_drain_slot(
-    e: AsmEmitter,
-    cfg: dict,
-    u: int,
-    mode: str = "fma",
-    lbl_prefix: str = ".L_",
-    expose_guard_lbl: bool = False,
-    jump_to_guard_lbl: Optional[str] = None,
-) -> None:
+def emit_drain_slot(e: AsmEmitter, cfg: dict, u: int) -> None:
     s_prev = (u + 2) % 3
     s_cur = u
-    lbl = f"{lbl_prefix}dr{u}"
+    lbl = f".L_dr{u}"
     e.label(lbl)
-    emit_half_a(e, cfg, s_prev, is_drain=True, mode=mode)
+    emit_half_a(e, cfg, s_prev, is_drain=True, mode="fma")
     e.set_msb_bank(0)
     emit_deferred_per_m_ol_rescale(e, lbl)
-    emit_softmax_wmma_rsum_serial(e, (1,), init_lsum=False, mode=mode)
+    emit_softmax_wmma_rsum_serial(e, (1,), init_lsum=False, mode="fma")
     e.raw("s_barrier_wait -1")
     e.set_msb_bank(0)
     e.raw("s_wait_alu depctr_va_vdst(0)")
@@ -522,10 +426,9 @@ def build_variant_asm(
     layout: str,
     split_partial: bool,
     wsm_mode: int = 2,
-    q_prescaled: bool = False,
 ) -> Tuple[List[str], dict]:
     e, cfg = emit_variant_prologue_and_tile0(
-        layout, split_partial, wsm_mode, q_prescaled, emit_nolm_mask_only
+        layout, split_partial, wsm_mode, False, emit_nolm_mask_only
     )
     for n_ in range(4):
         for m_ in range(4):
@@ -543,59 +446,29 @@ def build_variant_asm(
         for m_ in range(4):
             e.v_max3_num(V_RM[m_], V_RM[m_], V_T0[m_], V_T1[m_])
     emit_per_m_update_from_vrm(e, ".L_t1")
-    if q_prescaled:
-        e.raw(f"s_cmp_eq_u32 s{S_TMP7}, 0")
-        e.raw("s_cbranch_scc0 .L_ex_main_u1")
 
     # ---- Period-3 Unrolled Steady Mainloop (u = 1, 2, 0) ----
-    main_mode = "fast" if q_prescaled else "fma"
     e.label_bank1(".L_main_u1")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
     e.raw("s_cbranch_scc0 .L_dr1")
-    emit_steady_iter(e, cfg, 1, mode=main_mode)
+    emit_steady_iter(e, cfg, 1)
 
     e.label_bank1(".L_main_u2")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
     e.raw("s_cbranch_scc0 .L_dr2")
-    emit_steady_iter(e, cfg, 2, mode=main_mode)
+    emit_steady_iter(e, cfg, 2)
 
     e.label_bank1(".L_main_u0")
     e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
     e.raw("s_cbranch_scc0 .L_dr0")
-    emit_steady_iter(e, cfg, 0, mode=main_mode)
+    emit_steady_iter(e, cfg, 0)
     e.raw("s_branch .L_main_u1")
 
     # ---- Drain Blocks & Final PV-Only Blocks ----
     for u in (1, 2, 0):
-        emit_drain_slot(e, cfg, u, mode=main_mode, expose_guard_lbl=q_prescaled)
+        emit_drain_slot(e, cfg, u)
     for vs in (0, 1, 2):
         emit_final_pv_only(e, cfg, vs)
-
-    if q_prescaled:
-        # ---- Out-of-Line Secondary Exact Online-Softmax Loop (v_pk_add_f32) ----
-        # Placed after Fast Loop + Drains + Final PV so 99.9%+ normal WGs never fetch it into I-cache.
-        # Keeps identical u==0 cluster barrier -3 cadence so divergent WGs in an hc4 cluster stay lockstep.
-        e.msb = None
-        e.label_bank1(".L_ex_main_u1")
-        e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
-        e.raw("s_cbranch_scc0 .L_ex_dr1")
-        emit_steady_iter(e, cfg, 1, mode="exact_add", lbl_prefix=".L_ex_", go_cold_prefix=".L_")
-
-        e.label_bank1(".L_ex_main_u2")
-        e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
-        e.raw("s_cbranch_scc0 .L_ex_dr2")
-        emit_steady_iter(e, cfg, 2, mode="exact_add", lbl_prefix=".L_ex_", go_cold_prefix=".L_")
-
-        e.label_bank1(".L_ex_main_u0")
-        e.raw(f"s_cmp_lt_i32 s{S_TILE_IDX}, s{S_LAST_TILE}")
-        e.raw("s_cbranch_scc0 .L_ex_dr0")
-        emit_steady_iter(e, cfg, 0, mode="exact_add", lbl_prefix=".L_ex_", go_cold_prefix=".L_")
-        e.raw("s_branch .L_ex_main_u1")
-
-        for u in (1, 2, 0):
-            emit_drain_slot(
-                e, cfg, u, mode="exact_add", lbl_prefix=".L_ex_", jump_to_guard_lbl=f".L_dr{u}_guard"
-            )
 
     # ---- Out-of-Line Shared Mask-Only Helper ----
     mask_callers = [
@@ -605,12 +478,6 @@ def build_variant_asm(
         (".L_u2_go_mask", ".L_u2_mask_done"),
         (".L_u0_go_mask", ".L_u0_mask_done"),
     ]
-    if q_prescaled:
-        mask_callers += [
-            (".L_ex_u1_go_mask", ".L_ex_u1_mask_done"),
-            (".L_ex_u2_go_mask", ".L_ex_u2_mask_done"),
-            (".L_ex_u0_go_mask", ".L_ex_u0_mask_done"),
-        ]
     for mid, (go_lbl, _) in enumerate(mask_callers):
         e.label(go_lbl)
         e.raw(f"s_mov_b32 s{S_SUB_RET}, {mid}")
@@ -666,14 +533,14 @@ def build_variant_asm(
         e.raw(f"s_branch .L_u{u_mk}_upd_done")
 
     emit_variant_epilogue(
-        e, split_partial, wsm_mode, q_prescaled, use_nc_rescale=True
+        e, split_partial, wsm_mode, False, use_nc_rescale=True
     )
 
     vinfo = verify_cfg_msb_and_banks(e.lines, check_pkmul=True)
     wsm2_mins = audit_wsm2_hazards(
         "\n".join(e.lines),
         quiet=True,
-        kernel_tag=f"BP D64 M256N64 occ2 nolm ({layout}, sp={split_partial}, qpre={q_prescaled})",
+        kernel_tag=f"BP D64 M256N64 occ2 nolm ({layout}, sp={split_partial})",
         min_rules_override=BP_M256N64_NOLM_WSM2_MIN_RULES_OVERRIDE,
     )
     vinfo["wsm2_mins"] = wsm2_mins
@@ -745,7 +612,7 @@ def render_nolm_header() -> Tuple[str, Dict[str, dict]]:
     stats: Dict[str, dict] = {}
     for is_shf, layout in ((True, "shf"), (False, "lin")):
         for split_partial in (False, True):
-            asm_lines, vinfo = build_variant_asm(layout, split_partial, wsm_mode=2, q_prescaled=False)
+            asm_lines, vinfo = build_variant_asm(layout, split_partial, wsm_mode=2)
             tag = f"{layout}_{'sp' if split_partial else 'unsplit'}_nolm"
             u1_s = asm_lines.index(".L_main_u1:")
             dr_s = asm_lines.index(".L_dr1:")
@@ -776,7 +643,9 @@ def render_nolm_header() -> Tuple[str, Dict[str, dict]]:
                 lines.append(f'        "{suff(ln)}\\n\\t"')
             lines += [
                 "        :",
-                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid)',
+                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid),',
+                '          [entry_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmEntrySentinel),',
+                '          [exit_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmExitSentinel)',
                 f'        : {clob_s}, {clob_v}, "vcc", "scc", "memory"',
                 "    );",
                 "#if defined(__clang__)",

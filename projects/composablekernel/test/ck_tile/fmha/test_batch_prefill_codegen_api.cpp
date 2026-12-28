@@ -3847,7 +3847,7 @@ TEST(BatchPrefillCodegenApi, DispatchesD64M128N64ShortKvSpecialistAndGpuCorrectn
     run_n64_gpu(128, ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT, -1);
 }
 
-TEST(BatchPrefillCodegenApi, D64AnchorMaxSteadyAndPostWarmupJumpRerunParity)
+TEST(BatchPrefillCodegenApi, D64OnlineSoftmaxSteadyAndPostWarmupSpikeParity)
 {
     if(ck_tile::get_device_name() != "gfx1250")
         GTEST_SKIP() << "gfx1250 device required";
@@ -3889,8 +3889,8 @@ TEST(BatchPrefillCodegenApi, D64AnchorMaxSteadyAndPostWarmupJumpRerunParity)
 
         // Scale 1.0f with D=64 dot product over 64 dims: setting Q[:, :, 0] = 8.0f and
         // K[t < 768, :, 0] = -4.0f (score ~ -32) vs K[t >= K - 256, :, 0] = +8.0f (score ~ +64)
-        // creates a +96 natural-unit (+138.5 log2-unit > 48) jump well past warmup tiles 0..2
-        // (on both unsplit and split 0 / last split), forcing AnchorMaxNeedsRerun -> online rerun.
+        // creates a +96 natural-unit (+138.5 log2-unit > 127) late logit spike across distant KV
+        // tiles (both unsplit and runtime Split-KV), verifying exact online softmax rescale parity.
         const float scale_s = post_warmup_jump ? 1.0f : 0.125f;
         for(int q = 0; q < Q; ++q)
         {
@@ -3957,7 +3957,9 @@ TEST(BatchPrefillCodegenApi, D64AnchorMaxSteadyAndPostWarmupJumpRerunParity)
         d_q.ToDevice(h_q.data());
         d_k.ToDevice(h_k_dev.data());
         d_v.ToDevice(h_v_dev.data());
-        d_o.SetZero();
+        const std::vector<ck_tile::bf16_t> h_o_nan(
+            h_q.size(), ck_tile::type_convert<ck_tile::bf16_t>(std::numeric_limits<float>::quiet_NaN()));
+        d_o.ToDevice(h_o_nan.data());
         d_sq.ToDevice(h_sq.data());
         d_sk.ToDevice(h_sk.data());
         d_bt.ToDevice(h_bt.data());
@@ -4017,8 +4019,15 @@ TEST(BatchPrefillCodegenApi, D64AnchorMaxSteadyAndPostWarmupJumpRerunParity)
             a.o_acc_ptr   = d_ws.GetDeviceBuffer();
             a.o_acc_bytes = ws_bytes;
         }
-        const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
-        ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f);
+        const ck_tile::stream_config sc{nullptr, false, 1, 0, 1};
+        testing::internal::CaptureStdout();
+        const float launch_ms        = fmha_batch_prefill(t, a, sc);
+        const std::string launch_log = testing::internal::GetCapturedStdout();
+        ASSERT_GE(launch_ms, 0.0f) << launch_log;
+        EXPECT_NE(launch_log.find("fmha_batch_prefill_d64_bf16_"), std::string::npos)
+            << "unexpected dispatched kernel log: " << launch_log;
+        EXPECT_NE(launch_log.find("b128x64"), std::string::npos)
+            << "expected D64 M128xN64 ASM kernel for GQA=4 Q=" << Q << " log=" << launch_log;
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
         std::vector<ck_tile::bf16_t> h_o(h_q.size());

@@ -1581,7 +1581,7 @@ def verify_cfg_msb_and_banks(lines: List[str], *, check_pkmul: bool = False) -> 
     assert pkfma_bank8_conflicts == 0, f"Found {pkfma_bank8_conflicts} %8 bank conflicts!"
     assert max_vgpr_seen < 504, f"Max physical VGPR v{max_vgpr_seen} >= 504!"
     assert lines[-2] == "s_set_vgpr_msb 0x00"
-    assert lines[-1] == f"s_mov_b32 s{S_PERM_LO}, 0x7654321f"
+    assert lines[-1] == f"s_mov_b32 s{S_PERM_LO}, %[exit_sentinel]"
     return dict(
         missing_labels=0,
         msb_conflicts=0,
@@ -1611,7 +1611,7 @@ def emit_variant_prologue_and_tile0(
     e.reset_msb(0)
     e.raw(f"s_mov_b32 s{S_BR_ADDR}, %[br_addr]")
     # Entry sentinel (kAsmEntrySentinel == v_permlanex16_b32 lo mask) for check_qr_tdm_sched_resources.cmake.
-    e.raw(f"s_mov_b32 s{S_PERM_LO}, 0x76543210")
+    e.raw(f"s_mov_b32 s{S_PERM_LO}, %[entry_sentinel]")
     e.set_msb(dst=1, src0=0)
     e.raw(f"v_and_b32 v{V_LANE & 255}, 31, %[tid]")
     e.raw(f"v_lshrrev_b32 v{V_WAVE_ID & 255}, 5, %[tid]")
@@ -2040,4 +2040,4 @@ def emit_variant_epilogue(
     e.raw("s_wait_dscnt 0x0")
     e.reset_msb(0)
     # Unique exit sentinel surviving into llvm-objdump disassembly for check_qr_tdm_sched_resources.cmake.
-    e.raw(f"s_mov_b32 s{S_PERM_LO}, 0x7654321f")
+    e.raw(f"s_mov_b32 s{S_PERM_LO}, %[exit_sentinel]")

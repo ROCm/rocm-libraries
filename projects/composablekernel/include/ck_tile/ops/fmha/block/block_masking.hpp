@@ -708,29 +708,7 @@ struct SimplifiedGenericAttentionMask
         return ck_tile::make_tuple(x_start, width);
     }
 
-    // IsOutOfBoundUnsigned for rows that are written out (i_y < y_total); for rows at or past
-    // y_total the answer is unspecified. Without the row test the width is plain arithmetic, so
-    // per element only the subtract, the unsigned compare and the select remain, all in VALU,
-    // instead of lane masks ORed in SALU (each OR waits on the VALU compare it reads).
-    CK_TILE_HOST_DEVICE constexpr bool IsOutOfBoundUnsignedStoredRow(index_t i_y, index_t i_x) const
-    {
-        if constexpr(!IsMasking)
-        {
-            return IsOutOfBound(i_y, i_x);
-        }
-        else
-        {
-            // Keep (1 - y) and min(x, x_total) wave-uniform in SGPRs while preventing signed
-            // 32-bit overflow when right_size / x approaches INT32_MAX on stored rows (i_y >= 0).
-            const index_t x_start = (index_t{1} - y) + i_y;
-            const index_t x_end   = min(i_y + min(x, x_total), x_total);
-            const uint32_t width =
-                x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : uint32_t{0};
-            return uint32_t(i_x) - uint32_t(x_start) >= width;
-        }
-    }
-
-    // Variant of IsOutOfBoundUnsignedStoredRow for non-negative key columns (i_x >= 0, satisfied
+    // IsOutOfBoundUnsigned for non-negative key columns (i_x >= 0, satisfied
     // by every FMHA tile loop) on stored rows (0 <= i_y < y_total). Clamping x_start >= 0 bounds
     // x_end - x_start within [-INT32_MAX, INT32_MAX] (zero signed 32-bit overflow) while avoiding
     // a per-element ternary select so D64 M128/M256 masked page tiles stay <= 336 VGPRs (Occ=3).

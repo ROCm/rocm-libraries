@@ -10,14 +10,6 @@ namespace ck_tile {
 
 struct FmhaTdmAffineVRead
 {
-    template <index_t IAccess, index_t VPhysicalStride = 144, index_t NumAccess = 16>
-    CK_TILE_HOST_DEVICE static constexpr index_t ByteDelta()
-    {
-        static_assert(NumAccess == 8 || NumAccess == 16);
-        static_assert(IAccess >= 0 && IAccess < NumAccess);
-        return (IAccess % 2) * 16 * VPhysicalStride * 2 + (IAccess / 2) * 32;
-    }
-
     template <index_t IAccess, typename TileWindow>
     CK_TILE_HOST_DEVICE static constexpr index_t WindowByteDelta()
     {

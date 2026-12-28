@@ -746,7 +746,9 @@ def render_header() -> Tuple[str, Dict[str, dict]]:
                 lines.append(f'        "{suff(ln)}\\n\\t"')
             lines += [
                 "        :",
-                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid)',
+                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid),',
+                '          [entry_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmEntrySentinel),',
+                '          [exit_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmExitSentinel)',
                 f'        : {clob_s}, {clob_v}, "vcc", "scc", "memory"',
                 "    );",
                 "#if defined(__clang__)",
@@ -839,7 +841,9 @@ def render_qpre_header() -> Tuple[str, Dict[str, dict]]:
                 lines.append(f'        "{suff(ln)}\\n\\t"')
             lines += [
                 "        :",
-                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid)',
+                '        : [br_addr] "s"(bridge_addr), [tid] "v"(tid),',
+                '          [entry_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmEntrySentinel),',
+                '          [exit_sentinel] "i"(::ck_tile::detail::gfx1250_asm::kAsmExitSentinel)',
                 f'        : {clob_s}, {clob_v}, "vcc", "scc", "memory"',
                 "    );",
                 "#if defined(__clang__)",
