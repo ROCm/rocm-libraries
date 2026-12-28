@@ -1006,8 +1006,8 @@ TEST(GirFrameAnalysisTest, AFenceInAnActionlessJoinServesOnlyThePathOfItsHazard)
     function.addEdge(join, fill);
 
     createDsReadB128InBlock(entry, GfxArchID::Gfx1250, 0, 20)
-        ->addModifier<GirActionData>(GirActionData{
-            0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+        ->addModifier<GirActionData>(
+            GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
     AsmIRBuilder(*turn, GfxArchID::Gfx1250)
         .createFence()
         ->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
@@ -2408,6 +2408,52 @@ TEST(GirFrameAnalysisTest, DsActionRealizedByADsWriteIsNotDropped) {
               1);
     EXPECT_EQ(hazardKindsBetween(analyses, function, write, read),
               (std::multiset{GirHazardKind::RAW}));
+}
+
+// A Tensor action is a load into LDS or a store out of it. The store reads the buffer, so it waits
+// for the writes ahead of it on their counter, and a write after it waits for the store on its own.
+TEST(GirFrameAnalysisTest, ATensorStoreReadsTheBufferOnTheTensorCounter) {
+    constexpr GfxArchID arch = GfxArchID::Gfx1250;
+    Function function("tensor_store_reads");
+    setFunctionArch(function, arch);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* block = function.createBasicBlock("entry");
+    const auto access = [](uint64_t id, GirActionKind kind, bool isWrite) {
+        return GirActionData{id, 0, kind, {GirAccessData{isWrite, 0, 1, -1, 0, 0, true}}};
+    };
+    StinkyInstruction* stage = createDSWriteInBlock(block, arch, 0, 4);
+    stage->addModifier<GirActionData>(access(0, GirActionKind::Ds, true));
+    AsmIRBuilder builder(*block, arch);
+    StinkyInstruction* store = builder.create(getMCIDByUOp(GFX::tensor_store_from_lds, arch));
+    store->addSrcReg(StinkyRegister("s", 0, 4));
+    store->addSrcReg(StinkyRegister("s", 8, 8));
+    store->addModifier<GirActionData>(access(1, GirActionKind::Tensor, false));
+    StinkyInstruction* reuse = createDSWriteInBlock(block, arch, 8, 12);
+    reuse->addModifier<GirActionData>(access(2, GirActionKind::Ds, true));
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_EQ(hazardKindsBetween(analyses, function, stage, store),
+              (std::multiset{GirHazardKind::RAW}));
+    EXPECT_EQ(hazardKindsBetween(analyses, function, store, reuse),
+              (std::multiset{GirHazardKind::WAR}));
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+    std::string order;
+    for (IRBase& node : *block) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (inst->getModifier<SWaitTensorCntData>()) order += "tensorcnt ";
+        if (inst->getModifier<SWaitCntData>()) order += "dscnt ";
+        if (isBarrierWait(*inst)) order += "barrier ";
+        if (inst == store) order += "store ";
+        if (inst == reuse) order += "reuse";
+    }
+    EXPECT_EQ(order, "dscnt barrier store tensorcnt barrier reuse");
 }
 
 // A kind that matches none of its action's instructions used to drop the access without a word,

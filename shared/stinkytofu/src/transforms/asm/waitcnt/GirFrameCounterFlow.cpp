@@ -133,11 +133,9 @@ using TailProducerMap = std::map<TailSite, std::set<IssueKey>>;
 using PotentialMap = std::map<DynamicSite, std::vector<Potential>>;
 using RequirementMap = std::map<StaticSite, RequirementSummary>;
 
+// Whatever the kind, the consumer waits until the producer is done with the buffer.
 CounterKind counterFor(const GirFrameHazard& hazard) {
-    if (hazard.kind == GirHazardKind::RAW) return classifyMemOp(*hazard.producer);
-    if (classifyMemOp(*hazard.producer) == CK_DS) return CK_DS;
-    if (classifyMemOp(*hazard.consumer) == CK_DS) return CK_DS;
-    return CK_Tensor;
+    return classifyMemOp(*hazard.producer);
 }
 
 /// Which hazard a fatal frame-graph check is about; without it the abort names a rule and no case.
