@@ -40,8 +40,8 @@ test_categories:
   # snapshots as failures.
   # `--snapshot-warn-unused` downgrades those to warnings instead of errors.
   #
-  # The quick, standard and hw-common categories also pass `--dist=worksteal`. It
-  # only takes effect when pytest-xdist runs (parallel_workers > 1), and it needs
+  # Host unit tests use `--dist=worksteal`. It only takes effect when
+  # pytest-xdist runs (parallel_workers > 1), and it needs
   # pytest-xdist 3.2 or newer. xdist's default `load` scheduler
   # sends each worker a fixed block of consecutive tests sized by count and never
   # takes tests back, and about half of the unit suite's runtime sits in one
@@ -57,8 +57,8 @@ test_categories:
   # its "N snapshots passed" summary and cannot report unused snapshots. Mismatches
   # still fail the tests, and unused snapshots were only warnings here.
   #
-  # The quick category runs eight xdist workers (parallel_workers:
-  # 8), overriding the global 1. The job's CPU allocation is 25 CPUs
+  # The quick tier and the host pass of comprehensive and full use eight xdist
+  # workers, overriding the global 1. The job's CPU allocation is 25 CPUs
   # (KUBE_CPU_REQUEST), which the host's CPU count does not reflect. Each worker
   # repeats its own startup (collecting the whole tree and priming ISA
   # capabilities), so more workers stop paying for themselves: measured locally
@@ -67,10 +67,9 @@ test_categories:
   # CpuThreads to 1, so the tests no longer fan out their own process pools on
   # top of the xdist workers.
   #
-  # standard, comprehensive and full stay at one worker: they run the GPU unit
-  # tests (marker `gpu`), which take no per-GPU lock, so eight workers would all
-  # use the runner's one GPU. standard's `--dist=worksteal` is inert at one
-  # worker. See execution_settings below.
+  # The unit_ci plugin splits comprehensive and full into serial GPU-marked
+  # tests and parallel host tests. Both passes use both test paths so the
+  # serial pass also covers the gpu-marked rocISA assembler tests.
   quick:
     description: "Fast host-only sanity checks (rocisa + TensileLite unit, no GPU)"
     parallel_workers: 8
@@ -105,13 +104,16 @@ test_categories:
 
   comprehensive:
     description: "Nightly comprehensive run (rocisa + TensileLite unit, incl. GPU)"
+    parallel_workers: 8
     test_paths:
       - "rocisa_tests"
       - "tensilelite/Tests/unit"
     pytest_args:
       - "--snapshot-warn-unused"
-      # Fail when hip-python or a GPU is missing, instead of skipping every gpu test.
+      - "--dist=worksteal"
       - "--require-gpu"
+      - "-p"
+      - "tensilelite.Tests.unit_ci"
     labels:
       - "comprehensive"
       - "nightly"
@@ -119,13 +121,16 @@ test_categories:
 
   full:
     description: "Complete suite (rocisa + TensileLite unit, incl. GPU)"
+    parallel_workers: 8
     test_paths:
       - "rocisa_tests"
       - "tensilelite/Tests/unit"
     pytest_args:
       - "--snapshot-warn-unused"
-      # Fail when hip-python or a GPU is missing, instead of skipping every gpu test.
+      - "--dist=worksteal"
       - "--require-gpu"
+      - "-p"
+      - "tensilelite.Tests.unit_ci"
     labels:
       - "full"
       - "all"
