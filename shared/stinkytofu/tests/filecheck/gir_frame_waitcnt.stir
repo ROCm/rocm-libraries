@@ -50,6 +50,9 @@ requires  dst=901 src=900 gen=990 values=0,1
 requires  dst=902 src=900 gen=990 values=0,2
 requires  dst=905 src=904 gen=990 values=1
 requires  dst=906 src=904 gen=990 values=2
+gen 1000  ring=2 entry=0
+incoming  dst=1001 src=1000 gen=1000 value=0
+incoming  dst=1001 src=1004 gen=1000 value=1 relative=1
 }
 
 #
@@ -424,5 +427,50 @@ st.func @gir_frame_waitcnt_scaffold_diamond_after_guard_join() {
 ^after:
   "st.tensor_load_to_lds"(s[16:19], s[20:27]) { mod.gir_action = { action = 907, anchor = 907, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_abs = 0 } }
   v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 908, anchor = 908, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 4, access0_abs = 0 } }
+^done:
+}
+
+#
+# An unmodelled scaffold diamond (such as SRD init or an optional PrefetchGL2 branch) reached
+# BEFORE any modelled guard branch (`step.pred == nullptr`) must not invent bogus arms inside the
+# scaffold and plant per-edge drains there. Both sides of ^entry stay inside the same GIR block
+# with an unchanged frame, so the walk ignores the diamond and keeps the wait at ^join.
+#
+# CHECK-LABEL: @gir_frame_waitcnt_scaffold_diamond_before_any_arm
+# CHECK: ^scaf_a:
+# CHECK-NOT: s_wait_tensorcnt
+# CHECK: ^scaf_b:
+# CHECK-NOT: s_wait_tensorcnt
+# CHECK: ^join:
+# CHECK: "st.s_wait_tensorcnt"(0)
+# CHECK-SAME: tlcnt = 0
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_frame_waitcnt_scaffold_diamond_before_any_arm() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[20:27]) { mod.gir_action = { action = 1000, anchor = 1000, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 1000, access0_gdelta = 0 } }
+  "st.s_cbranch_scc1"("scaf_b", SCC0)
+  Successors: ^scaf_a, ^scaf_b
+^scaf_a:
+  "st.s_nop"(0)
+  "st.s_branch"("scaf_join")
+  Successors: ^scaf_join
+^scaf_b:
+  "st.s_nop"(0)
+  "st.s_branch"("scaf_join")
+  Successors: ^scaf_join
+^scaf_join:
+  "st.s_branch"("join")
+  Successors: ^join
+^join:
+  v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1001, anchor = 1001, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 1000, access0_gdelta = 0 } }
+  "st.tensor_load_to_lds"(s[4:7], s[20:27]) { mod.gir_action = { action = 1002, anchor = 1002, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 1000, access0_gdelta = 1 } }
+  "st.tensor_load_to_lds"(s[8:11], s[20:27]) { mod.gir_action = { action = 1003, anchor = 1003, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 2, access0_gen = 1000, access0_gdelta = 1 } }
+  "st.s_cbranch_scc0"("latch", SCC0)
+  Successors: ^latch, ^done
+^latch:
+  "st.s_nop"(0) { mod.gir_action = { action = 1004, anchor = 1004, kind = other } }
+  "st.s_branch"("join")
+  Successors: ^join
 ^done:
 }

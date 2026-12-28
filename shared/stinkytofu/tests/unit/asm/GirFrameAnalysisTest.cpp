@@ -1721,7 +1721,12 @@ TEST(GirFrameAnalysisTest, PredecessorPromotionRerunsDownstreamCounterflow) {
     a->addModifier<GirActionData>(
         GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
     createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 32, 40);
-    createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    AsmIRBuilder shortBuilder(*shortPath, GfxArchID::Gfx1250);
+    StinkyInstruction* shortAnchor =
+        shortBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    shortAnchor->addModifier<GirActionData>(GirActionData{4, 4, GirActionKind::Other, {}});
+    StinkyInstruction* fullLoad = createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    fullLoad->addModifier<GirActionData>(GirActionData{5, 5, GirActionKind::Tensor, {}});
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 64, 72);
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 80, 88);
 
