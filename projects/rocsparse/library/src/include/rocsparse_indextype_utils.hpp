@@ -55,4 +55,6 @@ namespace rocsparse
     rocsparse_indextype get_indextype();
 
     size_t indextype_sizeof(rocsparse_indextype that);
+
+    int64_t indextype_max(rocsparse_indextype that);
 }

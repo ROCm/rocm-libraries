@@ -23,7 +23,8 @@
  * ************************************************************************ */
 
 //
-// Tier-0 unit tests: rocsparse::get_indextype<T>() and indextype_sizeof().
+// Tier-0 unit tests: rocsparse::get_indextype<T>(), indextype_sizeof() and
+// indextype_max().
 //
 // These are host-only functions defined in
 //   library/src/common/rocsparse_indextype_utils.cpp
@@ -34,6 +35,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 
 TEST(indextype_utils, get_indextype)
 {
@@ -57,4 +59,14 @@ TEST(indextype_utils, get_indextype_sizeof_roundtrip)
     EXPECT_EQ(rocsparse::indextype_sizeof(rocsparse::get_indextype<int32_t>()), sizeof(int32_t));
     EXPECT_EQ(rocsparse::indextype_sizeof(rocsparse::get_indextype<int64_t>()), sizeof(int64_t));
     EXPECT_EQ(rocsparse::indextype_sizeof(rocsparse::get_indextype<uint16_t>()), sizeof(uint16_t));
+}
+
+TEST(indextype_utils, indextype_max)
+{
+    EXPECT_EQ(rocsparse::indextype_max(rocsparse_indextype_i32),
+              std::numeric_limits<int32_t>::max());
+    EXPECT_EQ(rocsparse::indextype_max(rocsparse_indextype_i64),
+              std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(rocsparse::indextype_max(deprecated_rocsparse_indextype_u16),
+              std::numeric_limits<uint16_t>::max());
 }

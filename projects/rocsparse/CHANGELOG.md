@@ -6,6 +6,7 @@ Documentation for rocSPARSE is available at
 ## (Unreleased) rocSPARSE 5.4.0
 
 ### Changed
+* The sparse matrix descriptor creators (`rocsparse_create_coo_descr`, `rocsparse_create_coo_aos_descr`, `rocsparse_create_csr_descr`, `rocsparse_create_csc_descr`, `rocsparse_create_ell_descr`, `rocsparse_create_bell_descr`, `rocsparse_create_sell_descr`, `rocsparse_create_bsr_descr`, and their `const` variants) now return `rocsparse_status_invalid_size` when a size does not fit the index type that stores it. Before, they returned `rocsparse_status_success` and later routines worked on truncated sizes, for example 5 rows for `rows = 2^32 + 5` with `rocsparse_indextype_i32`. With 32-bit index types, the rows, columns, block counts, block dimension, the element rows and columns of BSR, the element columns of BELL, and the counts stored in 32-bit offsets are now limited to `INT32_MAX`. The deprecated 16-bit index type now limits the same sizes to 65535. Calls with such sizes that used to succeed now fail and need `rocsparse_indextype_i64`.
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
 
 ### Resolved issues

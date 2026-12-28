@@ -35,6 +35,11 @@ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/unit_test_bfloat16.cpp P
   COMPILE_OPTIONS "-x;hip;--offload-host-only"
 )
 
+# Host only, the descriptors point at a dummy host buffer.
+target_sources(rocsparse-unit-test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/unit_test_descr_index_range.cpp
+)
+
 list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   unit_test_internal_common_blas.cpp
   unit_test_host_auxiliary_branches.cpp
