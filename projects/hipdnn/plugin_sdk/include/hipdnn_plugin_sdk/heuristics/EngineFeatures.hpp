@@ -844,10 +844,12 @@ inline std::optional<double> elementBits(hipdnn_flatbuffers_sdk::data_objects::D
 
 /// Elements of each paged K or V cache [blocks, heads, block size, D] at the declared problem:
 /// batch x heads x keys x D, the keys being the ones keyExtent infers, capped at the cache's
-/// own size, since each tensor counts once and a problem cannot hold more than its cache. The
+/// own size, since each tensor counts once and a problem cannot hold more than its cache. When
+/// several nodes read one cache as a paged cache, the largest of these counts is kept, in any
+/// node order; a node whose keys cannot be inferred does not take part. The
 /// cache's spare blocks belong to no sequence of the graph, as a ragged tensor's padding
-/// belongs to none of its rows. A cache whose keys cannot be inferred is left out and counts
-/// in full.
+/// belongs to none of its rows. A cache whose keys no node can infer is left out and
+/// counts in full.
 inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& graph)
 {
     std::vector<std::pair<int64_t, double>> declared;
@@ -875,10 +877,7 @@ inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& g
             // and an init-capture named like the binding shadows it (-Wshadow).
             const auto uid = cacheUid;
             const auto* cache = tensor(graph, uid);
-            if(!paged || !shaped(cache, 4) || cache->dims()->size() != 4
-               || std::any_of(declared.begin(), declared.end(), [uid](const auto& entry) {
-                      return entry.first == uid;
-                  }))
+            if(!paged || !shaped(cache, 4) || cache->dims()->size() != 4)
             {
                 continue;
             }
@@ -886,7 +885,19 @@ inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& g
                                       * static_cast<double>(cache->dims()->Get(1))
                                       * static_cast<double>(extent->keys)
                                       * static_cast<double>(cache->dims()->Get(3));
-            declared.emplace_back(uid, std::min(declaredKeys, elements(*cache)));
+            const auto count = std::min(declaredKeys, elements(*cache));
+            const auto counted
+                = std::find_if(declared.begin(), declared.end(), [uid](const auto& entry) {
+                      return entry.first == uid;
+                  });
+            if(counted == declared.end())
+            {
+                declared.emplace_back(uid, count);
+            }
+            else
+            {
+                counted->second = std::max(counted->second, count);
+            }
         }
     }
     return declared;
