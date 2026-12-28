@@ -7,6 +7,7 @@
 #include "ck_tile/host/kernel_launch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -115,25 +116,34 @@ mla_decode_legal_num_splits(ck_tile::index_t n, ck_tile::index_t max_cluster, in
     return std::min(n / kMlaClusterSplits, kMlaMaxClusters) * kMlaClusterSplits;
 }
 
-// What a workgroup takes, fitted to timings of launches of many shapes. Only the ratios matter.
+// What a workgroup takes, fitted to timings of launches of many shapes. Only the ratios matter,
+// which are those of the kernels of a data type.
 struct mla_tile_cost
 {
     ck_tile::index_t rows_per_tile;
     int64_t start; // of a launch, up to the combined result
     int64_t token; // of the workgroup's KV
 };
-inline constexpr mla_tile_cost kMlaTileCosts[] = {
-    {16, 58000, 142}, {32, 75000, 156}, {64, 120000, 185}, {128, 280000, 300}};
+using mla_tile_costs                          = std::array<mla_tile_cost, 4>;
+inline constexpr mla_tile_costs kMlaTileCosts = {
+    {{16, 58000, 142}, {32, 75000, 156}, {64, 120000, 185}, {128, 280000, 300}}};
+inline constexpr mla_tile_costs kMlaTileCostsFp8 = {
+    {{16, 43000, 85}, {32, 59000, 90}, {64, 108000, 110}, {128, 233000, 155}}};
 // more for combining several clusters, and for a balanced plan
 inline constexpr int64_t kMlaClustersCost = 25000;
 inline constexpr int64_t kMlaBalanceCost  = 100000;
 
-inline mla_tile_cost mla_decode_tile_cost(ck_tile::index_t rows_per_tile)
+inline const mla_tile_costs& mla_decode_tile_costs(mla_data_type data_type)
 {
-    for(const auto& cost : kMlaTileCosts)
+    return data_type == mla_data_type::fp8 ? kMlaTileCostsFp8 : kMlaTileCosts;
+}
+inline mla_tile_cost mla_decode_tile_cost(mla_data_type data_type, ck_tile::index_t rows_per_tile)
+{
+    const auto& costs = mla_decode_tile_costs(data_type);
+    for(const auto& cost : costs)
         if(cost.rows_per_tile >= rows_per_tile)
             return cost;
-    return kMlaTileCosts[3];
+    return costs.back();
 }
 
 // Splits for sequences of that many tokens: one workgroup per CU, as far as there is enough to cut.
@@ -157,7 +167,7 @@ mla_decode_choose_num_splits(int64_t tokens, int64_t num_tiles, const mla_decode
 }
 
 // A tile of many rows reads the KV less often, one of few rows starts faster and leaves more CUs to
-// the splits: the plan is the one that takes least by kMlaTileCosts.
+// the splits: the plan is the one that takes least by mla_decode_tile_costs.
 inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
                                            const mla_decode_limits& limits)
 {
@@ -177,11 +187,11 @@ inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
     ck_tile::index_t balanced_rows = a.rows_per_tile;
     if(balanced_rows <= 0)
     {
-        const int64_t work             = total_k * rows / 64 / limits.num_cu;
-        constexpr int64_t kLeastWork[] = {
-            384, 1536, 5000}; // from which on 32, 64 and 128 are faster
-        balanced_rows = 16;
-        for(const int64_t least : kLeastWork)
+        const int64_t work = total_k * rows / 64 / limits.num_cu;
+        // from which on 32, 64 and 128 are faster
+        const int64_t least_work[] = {384, 1536, a.data_type == mla_data_type::fp8 ? 24000 : 5000};
+        balanced_rows              = 16;
+        for(const int64_t least : least_work)
             if(work >= least && balanced_rows < rows)
                 balanced_rows *= 2;
     }
@@ -200,10 +210,11 @@ inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
     const int64_t tokens = a.max_seqlen_k > 0 ? a.max_seqlen_k : total_k / a.batch;
     mla_decode_plan best{};
     int64_t best_cost = -1;
-    for(const auto& tile : kMlaTileCosts)
+    for(const auto& tile : mla_decode_tile_costs(a.data_type))
     {
         if(a.rows_per_tile > 0
-               ? tile.rows_per_tile != mla_decode_tile_cost(a.rows_per_tile).rows_per_tile
+               ? tile.rows_per_tile !=
+                     mla_decode_tile_cost(a.data_type, a.rows_per_tile).rows_per_tile
                : tile.rows_per_tile > 16 && tile.rows_per_tile >= 2 * rows)
             continue;
         const int64_t num_tiles = tiles_of(tile.rows_per_tile);
@@ -235,7 +246,7 @@ inline mla_decode_plan mla_decode_get_plan(const mla_decode_args& a,
             work = std::max(work,
                             total_k / a.batch *
                                 ck_tile::integer_divide_ceil(int64_t{a.batch}, num_shares));
-        const auto tile    = mla_decode_tile_cost(balanced_rows);
+        const auto tile    = mla_decode_tile_cost(a.data_type, balanced_rows);
         const int64_t cost = tile.start + kMlaBalanceCost + tile.token * work;
         if(cost < best_cost)
             return balanced;

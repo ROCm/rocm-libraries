@@ -53,7 +53,7 @@ gaps in the assembly: run it after every change to a kernel and with every new c
 
 * **Rows per tile** (16, 32, 64 or 128): a row is a head of a query token. A tile reads the KV once for all
   its rows, so tall tiles suit long KV and launches that fill the device; low ones start faster and leave
-  more CUs to the splits. The plan estimates both (`kMlaTileCosts`).
+  more CUs to the splits. The plan estimates both, by data type (`mla_decode_tile_costs`).
 * **KV splits per sequence**: workgroups work on ranges of a sequence's KV and combine their partial
   results in the same launch (`MlaDecodeKernel`).
 * **Balanced** (`-num_splits=-1`): for sequences of different lengths, each gets as many workgroups as

@@ -173,6 +173,22 @@ TEST(MlaDecodePlan, SplitsFillTheDevice)
     expect_plan(make_args(128, 32, 1, 8192), 32, 2);
 }
 
+// In fp8 a token takes about half as long: it is worth fewer rows a tile.
+TEST(MlaDecodePlan, Fp8HasItsOwnCosts)
+{
+    const auto expect_rows = [](mla_decode_args a, int bf16, int fp8) {
+        EXPECT_EQ(mla_decode_get_plan(a, kFullDevice).rows_per_tile, bf16);
+        a.data_type = mla_data_type::fp8;
+        EXPECT_EQ(mla_decode_get_plan(a, kFullDevice).rows_per_tile, fp8);
+    };
+    expect_rows(make_args(1, 96, 1, 8192), 32, 16);
+    expect_rows(make_args(1, 64, 1, 131072), 64, 32);
+    expect_rows(make_args(128, 128, 1, 8192), 128, 128);
+    auto uneven         = make_args(128, 128, 1, 8192);
+    uneven.max_seqlen_k = 0;
+    expect_rows(uneven, 128, 64);
+}
+
 // A group of 16 CUs holds one cluster of 9 to 16 splits, two of 6 to 8, three of 5.
 TEST(MlaDecodePlan, ClustersOfAllTilesFitTheGroups)
 {

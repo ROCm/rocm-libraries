@@ -113,6 +113,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         typename Base::TokenWalk next(range, first_token(0));
         const auto issue_tile = [&](index_t i_tile) {
             Base::IssueTokens(next, tile_at(i_tile) + i_wave * kBlockBytes);
+            next.Advance(kN0);
         };
         const auto wait_blocks = [](index_t in_flight) {
             static_for<0, kStages, 1>{}([&](auto i) {
@@ -142,10 +143,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         }
         static_for<0, kStages - 1, 1>{}([&](auto i) {
             if(i < num_tiles)
-            {
                 issue_tile(i);
-                next.Advance(kN0);
-            }
         });
         wait_blocks(min(num_tiles, kStages - 1));
         block_sync_lds();
@@ -288,6 +286,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
 
             __builtin_amdgcn_sched_barrier(0);
 
+            // while the reads above are on their way
             if constexpr(kSteady)
                 issue_tile(i_tile + Base::kAheadTiles);
 
@@ -426,8 +425,6 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                             static_for<0, kSteps, 1>{}([&](auto d) { o[g][d] *= shrink[g]; });
                     });
             }
-            if constexpr(kSteady)
-                next.Advance(kN0);
         };
 
         if(num_tiles > 0)
