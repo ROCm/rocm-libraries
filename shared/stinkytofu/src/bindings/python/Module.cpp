@@ -76,6 +76,9 @@ struct StinkyAsmModule::Impl {
     // Total instruction encoding size in bytes (for .amdhsa_inst_pref_size). -1 if not set.
     int64_t totalInstructionBytes = -1;
 
+    // Why the last optimization run refused the kernel; empty when it did not.
+    std::string kernelRejection;
+
     // Plugin data: opaque key-value stores for pass plugins.
     std::unordered_map<std::string, int64_t> pluginDataI64;
     std::unordered_map<std::string, std::string> pluginDataStr;
@@ -248,9 +251,17 @@ std::string StinkyAsmModule::emitAssembly() const {
     return result;
 }
 
-void StinkyAsmModule::runOptimizationPipeline() {
+bool StinkyAsmModule::runOptimizationPipeline() {
     Backend backend(*this);
-    backend.runOptimization();
+    return backend.runOptimization();
+}
+
+const std::string& StinkyAsmModule::getKernelRejection() const {
+    return pImpl->kernelRejection;
+}
+
+void StinkyAsmModule::setKernelRejection(std::string reason) {
+    pImpl->kernelRejection = std::move(reason);
 }
 
 std::optional<uint64_t> StinkyAsmModule::getMetaDataU64(const std::string& key) const {

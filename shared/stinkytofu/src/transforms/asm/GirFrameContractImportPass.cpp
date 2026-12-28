@@ -14,7 +14,6 @@
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
-#include "stinkytofu/support/ErrorHandling.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -36,21 +35,31 @@ class GirFrameContractImportPass final : public Pass {
         return &ID;
     }
 
-    PreservedAnalyses run(Function& function, PassContext&, AnalysisManager&) override {
+    PreservedAnalyses run(Function& function, PassContext& ctx, AnalysisManager& AM) override {
         if (!contract || !contract->loaded) {
-            refuse("the module carries no frame contract");
+            refuse(ctx, "the module carries no frame contract");
             return PreservedAnalyses::all();
         }
-        if (actionTagCount == 0) refuse("rocisa conversion produced no GIR action tags");
+        if (actionTagCount == 0) refuse(ctx, "rocisa conversion produced no GIR action tags");
         function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, contract);
+        // The one look at the contract before any pass edits the region: what is wrong here is the
+        // producer's, and later the same error means that a pass broke the actions.
+        const auto frames = GirFrameAnalysis::build(function, AM);
+        if (!frames) {
+            function.eraseStructMetaData(kGirFrameContractKey);
+            refuse(ctx, frames.getError());
+        }
         return PreservedAnalyses::none();
     }
 
    private:
-    /// Own cannot order LDS without what its producer promised, so this is fatal there; Observe
+    /// Own cannot order LDS without what its producer promised, so the kernel is refused; Observe
     /// only looks, so it warns and goes on.
-    void refuse(const std::string& what) const {
-        if (!observe) STINKY_UNREACHABLE(("GirFrameMode Own, but " + what).c_str());
+    void refuse(PassContext& ctx, const std::string& what) const {
+        if (!observe) {
+            ctx.rejectKernel("GirFrameMode Own, but " + what);
+            return;
+        }
         std::cerr << "[StinkyTofu] WARNING: GirFrameMode Observe, but " << what << "\n";
     }
 

@@ -53,6 +53,8 @@ class STINKYTOFU_EXPORT Backend {
 
     /// Run the full pipeline on the member module.
     /// Looks up the PipelineBuilder, populates a PM, configures, and runs.
+    /// \return false when a pass refused the kernel (PassContext::rejectKernel).
+    /// StinkyAsmModule::getKernelRejection() has the reason, and the module must not be emitted.
     bool runOptimization();
 
    private:

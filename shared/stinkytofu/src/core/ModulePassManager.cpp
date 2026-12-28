@@ -27,6 +27,7 @@ void ModulePassManager::run(StinkyAsmModule& M) {
         PreservedAnalyses PA = pass->run(M, passCtx, moduleAnalysisManager);
         for (auto& inst : instrumentations) inst->afterModulePass(passName, M, passCtx);
         moduleAnalysisManager.invalidate(M, PA);
+        if (passCtx.isKernelRejected()) break;
     }
 }
 }  // namespace stinkytofu

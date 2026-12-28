@@ -56,7 +56,8 @@ bool Backend::runOptimization() {
 
     configurePassManager(mpm);
     mpm.run(module);
-    return true;
+    module.setKernelRejection(mpm.getPassContext().getKernelRejection());
+    return !mpm.getPassContext().isKernelRejected();
 }
 
 void Backend::configurePassManager(ModulePassManager& pm) {

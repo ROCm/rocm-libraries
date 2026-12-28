@@ -628,7 +628,9 @@ const std::vector<GirFrame>& GirFrameAnalysis::Result::frames(const BasicBlock* 
     return it == blockFrames.end() ? empty : it->second;
 }
 
-GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManager& AM) {
+Expected<GirFrameAnalysis::Result> GirFrameAnalysis::build(Function& function,
+                                                           AnalysisManager& AM) {
+    const auto refuse = [](std::string why) { return Expected<Result>::Error(std::move(why)); };
     Result result;
     const auto* encoded = function.getStructMetaData<GirFrameContract>(kGirFrameContractKey);
     std::shared_ptr<const GirFrameContract> parsed;
@@ -638,7 +640,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         if (!text || text->empty()) return result;
         std::string problem;
         parsed = parseGirFrameContract(*text, &problem);
-        if (!parsed) STINKY_UNREACHABLE(("GirFrameAnalysis: " + problem).c_str());
+        if (!parsed) return refuse("GirFrameAnalysis: " + problem);
         encoded = parsed.get();
     }
     if (!encoded->loaded) return result;
@@ -681,7 +683,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
                 if (fresh) {
                     for (const GirAccessData& touch : action->accesses) {
                         if (touch.ring < 1)
-                            STINKY_UNREACHABLE("GirFrameAnalysis: access ring must be positive");
+                            return refuse("GirFrameAnalysis: access ring must be positive");
                         spec->second.accesses.push_back(result.contract.accesses.size());
                         result.contract.accesses.push_back(GirAccessSpec{
                             actionId, touch.isWrite, touch.genId, touch.ring, touch.gdelta,
@@ -702,7 +704,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         }
     }
     if (!result.contract.actions.empty() && result.actionInstructions.empty())
-        STINKY_UNREACHABLE(
+        return refuse(
             "GirFrameAnalysis: frame contract imported but no GirActionData survived lowering");
 
     struct IncomingValue {
@@ -748,7 +750,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
 
     for (const GirFrameIncomingSpec& incoming : result.contract.incomings) {
         if (!result.contract.generations.contains(incoming.genId))
-            STINKY_UNREACHABLE("GirFrameAnalysis: INCOMING names unknown generation");
+            return refuse("GirFrameAnalysis: INCOMING names unknown generation");
         auto destinations = anchorEntries.find(incoming.destinationAction);
         const bool source = realizedAnchors.contains(incoming.sourceAction);
         const bool destination = destinations != anchorEntries.end();
@@ -758,16 +760,14 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         if (!source && !destination) continue;
         if (!namedActions.contains(incoming.sourceAction) ||
             !namedActions.contains(incoming.destinationAction))
-            STINKY_UNREACHABLE(
-                ("GirFrameAnalysis: INCOMING names unknown action (src=" +
-                 std::to_string(girExternalActionId(incoming.sourceAction)) +
-                 (source ? " here" : " ABSENT") +
-                 ", dst=" + std::to_string(girExternalActionId(incoming.destinationAction)) +
-                 (destination ? " here" : " ABSENT") + ", function " + function.getName() + ")")
-                    .c_str());
+            return refuse(
+                "GirFrameAnalysis: INCOMING names unknown action (src=" +
+                std::to_string(girExternalActionId(incoming.sourceAction)) +
+                (source ? " here" : " ABSENT") +
+                ", dst=" + std::to_string(girExternalActionId(incoming.destinationAction)) +
+                (destination ? " here" : " ABSENT") + ", function " + function.getName() + ")");
         if (!source || !destination)
-            STINKY_UNREACHABLE(
-                "GirFrameAnalysis: INCOMING action anchor has no physical realization");
+            return refuse("GirFrameAnalysis: INCOMING action anchor has no physical realization");
         const int ring = result.contract.generations.at(incoming.genId).ring;
         int value = incoming.value % ring;
         if (value < 0) value += ring;
@@ -775,8 +775,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
             auto [stored, inserted] = incomingValues[block][incoming.sourceAction].emplace(
                 incoming.genId, IncomingValue{value, incoming.relative});
             if (!inserted && stored->second != IncomingValue{value, incoming.relative})
-                STINKY_UNREACHABLE(
-                    "GirFrameAnalysis: conflicting INCOMING values for physical block");
+                return refuse("GirFrameAnalysis: conflicting INCOMING values for physical block");
         }
     }
 
@@ -828,7 +827,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         } else if (chosen && !tied) {
             genLoops[genId] = chosen;
         } else if (!votes.empty()) {
-            STINKY_UNREACHABLE("GirFrameAnalysis: generation maps ambiguously to ST loops");
+            return refuse("GirFrameAnalysis: generation maps ambiguously to ST loops");
         } else if (std::any_of(result.contract.incomings.begin(), result.contract.incomings.end(),
                                [genId](const GirFrameIncomingSpec& in) {
                                    return in.genId == genId && in.relative;
@@ -836,7 +835,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
             // Dropping it silently leaves its phase at 0 for the whole function, so every access
             // collapses onto `gdelta % ring` and distinct buffers alias onto one storage id.
             // A generation rotates exactly when a relative incoming advances it; a guard has none.
-            STINKY_UNREACHABLE("GirFrameAnalysis: rotating generation maps to no ST loop");
+            return refuse("GirFrameAnalysis: rotating generation maps to no ST loop");
         }
     }
 
@@ -901,7 +900,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
             GirFrameNode next = advanceNode(node, succ);
             if (frameSets[succ].insert({next.frame, next.incomingAction}).second) {
                 if (++stateCount > kMaxFrameStates)
-                    STINKY_UNREACHABLE("GirFrameAnalysis: finite frame graph exceeds bound");
+                    return refuse("GirFrameAnalysis: finite frame graph exceeds bound");
                 work.push_back(std::move(next));
             }
         }
@@ -984,8 +983,7 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
                 int generation = access.absoluteGeneration;
                 if (generation < 0) {
                     if (access.genId < 0)
-                        STINKY_UNREACHABLE(
-                            "GirFrameAnalysis: relative shared access has no generation");
+                        return refuse("GirFrameAnalysis: relative shared access has no generation");
                     generation = frame.phaseOf(access.genId) + access.gdelta;
                 }
                 generation %= access.ring;
@@ -1001,15 +999,19 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
         // Either the kind is mislabelled (an unknown `.stir` spelling parses to `Other`) or the
         // family above is missing the opcode that realizes it.
         if (!realized)
-            STINKY_UNREACHABLE(("GirFrameAnalysis: action " +
-                                std::to_string(girExternalActionId(access.actionId)) +
-                                " declares kind " +
-                                std::to_string(static_cast<int>(actionSpec->second.kind)) +
-                                " but none of its instructions performs that access")
-                                   .c_str());
+            return refuse("GirFrameAnalysis: action " +
+                          std::to_string(girExternalActionId(access.actionId)) + " declares kind " +
+                          std::to_string(static_cast<int>(actionSpec->second.kind)) +
+                          " but none of its instructions performs that access");
     }
 
     return result;
+}
+
+GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManager& AM) {
+    Expected<Result> result = build(function, AM);
+    if (!result) STINKY_UNREACHABLE(result.getError().c_str());
+    return *std::move(result);
 }
 
 /// One hazard's cover. Internal: the walk is an implementation detail of the plan coverage, so

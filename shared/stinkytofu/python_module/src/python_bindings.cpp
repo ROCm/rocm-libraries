@@ -90,8 +90,15 @@ NB_MODULE(_stinkytofu, m) {
              "Get uint64 metadata from function by key")
         .def("setMetaDataU64", &StinkyAsmModule::setMetaDataU64, nb::arg("key"), nb::arg("value"),
              "Set uint64 metadata on the function by key")
-        .def("runOptimizationPipeline", &StinkyAsmModule::runOptimizationPipeline,
-             "Run the optimization pipeline on this module")
+        .def(
+            "runOptimizationPipeline",
+            [](StinkyAsmModule& self) {
+                if (!self.runOptimizationPipeline())
+                    throw std::runtime_error("StinkyTofu refused the kernel: " +
+                                             self.getKernelRejection());
+            },
+            "Run the optimization pipeline on this module. Raises RuntimeError when a pass refuses "
+            "the kernel; the module must not be emitted then.")
         .def("setPluginDataI64", &StinkyAsmModule::setPluginDataI64, nb::arg("key"),
              nb::arg("value"), "Set an integer plugin data value accessible by plugin passes")
         .def("getPluginDataI64", &StinkyAsmModule::getPluginDataI64, nb::arg("key"),

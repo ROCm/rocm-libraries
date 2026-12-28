@@ -138,6 +138,8 @@ void PassManager::run(Function& F) {
         analysisManager.invalidate(F, PA);
 
         for (auto& inst : instrumentations) inst->afterPass(passName, F, passCtx);
+
+        if (passCtx.isKernelRejected()) break;
     }
 
     for (auto& inst : instrumentations) inst->runEnd(F, passCtx);

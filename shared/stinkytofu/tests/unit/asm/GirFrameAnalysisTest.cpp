@@ -2413,7 +2413,7 @@ TEST(GirFrameAnalysisTest, ObserveImportWarnsInsteadOfAborting) {
     EXPECT_TRUE(hasGirFrameContract(function));
 }
 
-TEST(GirFrameAnalysisDeathTest, OwnImportWithoutAContractIsFatal) {
+TEST(GirFrameAnalysisTest, OwnImportWithoutAContractRefusesTheKernel) {
     StinkyAsmModule::ModuleOptions options{};
     options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
     StinkyAsmModule module("own_without", {12, 5, 0}, options);
@@ -2423,8 +2423,34 @@ TEST(GirFrameAnalysisDeathTest, OwnImportWithoutAContractIsFatal) {
     PassContext context;
     AnalysisManager analyses;
     registerAllAnalyses(analyses);
-    EXPECT_DEATH(createGirFrameContractImportPass(module)->run(function, context, analyses),
-                 "carries no frame contract");
+    createGirFrameContractImportPass(module)->run(function, context, analyses);
+    EXPECT_NE(context.getKernelRejection().find("carries no frame contract"), std::string::npos);
+}
+
+// What is wrong with a contract is its producer's mistake while no pass has edited the region: Own
+// refuses the kernel, Observe warns, and neither leaves the contract for a later pass to abort on.
+TEST(GirFrameAnalysisTest, ImportRefusesAContractItCannotAnalyse) {
+    GirFrameContract contract;
+    contract.incomings.push_back(GirFrameIncomingSpec{.genId = 7});
+    for (GirFrameMode mode : {GirFrameMode::Own, GirFrameMode::Observe}) {
+        StinkyAsmModule::ModuleOptions options{};
+        options.GirFrameMode = static_cast<int>(mode);
+        StinkyAsmModule module("malformed", {12, 5, 0}, options);
+        module.setGirFrameContract(declareGirFrameContract(contract));
+        module.setPluginDataI64("gir.action_tag_count", 1);
+        Function function("malformed");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        function.createBasicBlock("entry");
+        PassContext context;
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        createGirFrameContractImportPass(module)->run(function, context, analyses);
+        EXPECT_FALSE(hasGirFrameContract(function));
+        EXPECT_EQ(context.isKernelRejected(), mode == GirFrameMode::Own);
+        if (mode == GirFrameMode::Own)
+            EXPECT_NE(context.getKernelRejection().find("INCOMING names unknown generation"),
+                      std::string::npos);
+    }
 }
 
 TEST(GirFrameAnalysisDeathTest, AModeOutsideTheEnumIsFatal) {
@@ -2666,20 +2692,23 @@ TEST(GirFrameAnalysisTest, ObserveHandsTheRegionOnAsOffDoes) {
     EXPECT_NE(emit(/*contract=*/true, /*drop=*/false), off);
 }
 
-TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
+TEST(GirFrameAnalysisTest, AnUndeclaredAnchorTransitionRefusesTheKernel) {
     const std::string contract = std::string(kEnteredLoopFrames) + "edge src=0 dst=1 back=0\n";
     Function function("missing_back_edge");
     buildEnteredLoop(function, contract.c_str());
     PassContext context;
     AnalysisManager analyses;
     registerAllAnalyses(analyses);
-    EXPECT_DEATH(createGirFrameEdgeCheckPass()->run(function, context, analyses),
-                 "does not declare: 1->1 \\(back edge\\)");
+    createGirFrameEdgeCheckPass()->run(function, context, analyses);
+    EXPECT_NE(context.getKernelRejection().find("does not declare: 1->1 (back edge)"),
+              std::string::npos);
     StinkyAsmModule::ModuleOptions options{};
     options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
     StinkyAsmModule module("own_undeclared", {12, 5, 0}, options);
-    EXPECT_DEATH(createGirFrameEdgeCheckPass(module)->run(function, context, analyses),
-                 "does not declare: 1->1 \\(back edge\\)");
+    PassContext owned;
+    createGirFrameEdgeCheckPass(module)->run(function, owned, analyses);
+    EXPECT_NE(owned.getKernelRejection().find("does not declare: 1->1 (back edge)"),
+              std::string::npos);
 }
 
 // The coverage dump only reads the frame analysis: it writes an uncovered cross-agent hazard

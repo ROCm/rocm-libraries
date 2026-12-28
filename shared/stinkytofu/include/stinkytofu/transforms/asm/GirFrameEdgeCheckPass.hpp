@@ -12,8 +12,8 @@ namespace stinkytofu {
 class Pass;
 class StinkyAsmModule;
 
-/// Makes a physical anchor-to-anchor transition that the contract's `edge` records do not name a
-/// fatal error: a scaffold branch GIR has no edge for would otherwise leave that path's frame
+/// Refuses a kernel with a physical anchor-to-anchor transition that the contract's `edge` records
+/// do not name: a scaffold branch GIR has no edge for would otherwise leave that path's frame
 /// unchanged, and every slot on it wrong. A contract without `edge` records is not checked.
 /// Changes no IR.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFrameEdgeCheckPass();

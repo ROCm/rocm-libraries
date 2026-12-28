@@ -2559,9 +2559,11 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
 
         // Forward all StinkyAsmModule methods
         void runOptimizationPipeline() {
-            module_->runOptimizationPipeline();
-            // StinkyTofu is built without exceptions; raise the verifier's verdict here, so
-            // only this kernel fails.
+            // StinkyTofu is built without exceptions; raise its refusal of the kernel, and the
+            // verifier's verdict, here, so only this kernel fails.
+            if (!module_->runOptimizationPipeline())
+                throw std::runtime_error("StinkyTofu refused the kernel: " +
+                                         module_->getKernelRejection());
             if (auto report =
                     module_->getFunction().getStringMetaData(stinkytofu::kHazardVerifierReportKey))
                 throw std::runtime_error(*report);

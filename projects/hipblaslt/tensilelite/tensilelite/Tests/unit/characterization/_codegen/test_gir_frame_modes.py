@@ -4,6 +4,7 @@
 come out exactly as with the mode off. CPU-only: gfx1250 assembly is emitted, nothing runs on a
 GPU."""
 
+import dataclasses
 import os
 import re
 
@@ -100,6 +101,42 @@ def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatc
     # kernel of the entry is refused.
     assert sum(kernel["err"] != 0 for kernel in kernels) == 1
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("refused", [1, 2])
+def test_a_kernel_stinkytofu_refuses_fails_alone(monkeypatch, capsys, refused):
+    """StinkyTofu refuses the contract of one of two owned kernels that one writer emits. That
+    kernel gets an error code, with the reason, and the other comes out as it does without the
+    refusal, also when it is written after the refused one."""
+    from tensilelite.Components.GirFrame import Attach
+    install, installs = Attach.install_contract, []
+
+    def withoutBackEdges(stModule, contract):
+        installs.append(contract)
+        if len(installs) == refused:
+            assert any(edge.back for edge in contract.cfgEdges)
+            contract = dataclasses.replace(
+                contract, cfgEdges=[edge for edge in contract.cfgEdges if not edge.back])
+        install(stModule, contract)
+
+    def emit():
+        return emit_kernels_from_config(corpus.CORPUS_CONFIG, limit=2, arch="gfx1250",
+                                        canonical=False, problem_index=0,
+                                        global_overrides=_OWN_TDM2_PGR2)
+
+    whole = emit()
+    assert len(whole) == 2 and all(err == 0 and src for _, src, err in whole)
+    capsys.readouterr()
+    monkeypatch.setattr(Attach, "install_contract", withoutBackEdges)
+    partial = emit()
+    assert len(installs) == 2
+    [failed] = [result for result in partial if result[2] != 0]
+    assert failed[1] == ""
+    assert [result for result in partial if result != failed] \
+        == [result for result in whole if result[0] != failed[0]]
+    out = capsys.readouterr().out
+    assert "StinkyTofu refused the kernel: GirFrameEdgeCheck: " in out
+    assert "does not declare:" in out
 
 
 def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch):

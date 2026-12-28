@@ -343,8 +343,16 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
 
     /**
      * @brief Run optimization pipeline on the module
+     * @return false when a pass refused the kernel; see getKernelRejection()
      */
-    void runOptimizationPipeline();
+    [[nodiscard]] bool runOptimizationPipeline();
+
+    /**
+     * @brief Why the last runOptimizationPipeline() refused the kernel, empty when it did not.
+     * A refused module holds partly optimized IR and must not be emitted.
+     */
+    const std::string& getKernelRejection() const;
+    void setKernelRejection(std::string reason);
 
     /**
      * @brief Read uint64 metadata from the underlying Function by key.

@@ -333,14 +333,13 @@ class ScopeAdaptor : public Pass {
 
         if (groupNames.empty()) {
             runWholeKernel();
-            return PreservedAnalyses::none();
-        }
-
-        if (groupNames.size() == 1) {
+        } else if (groupNames.size() == 1) {
             runSingleRegion(groupNames[0]);
         } else {
             runMultiRegion();
         }
+        if (innerPM.getPassContext().isKernelRejected())
+            outerCtx.rejectKernel(innerPM.getPassContext().getKernelRejection());
         return PreservedAnalyses::none();
     }
 

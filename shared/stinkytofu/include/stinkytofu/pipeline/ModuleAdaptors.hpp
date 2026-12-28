@@ -53,7 +53,12 @@ class FunctionToModuleAdaptor : public ModulePass {
                           ModuleAnalysisManager& /*MAM*/) override {
         propagateConfig(outerCtx);
         for (Function* F : M.getFunctions()) {
-            if (F) innerPM.run(*F);
+            if (!F) continue;
+            innerPM.run(*F);
+            if (innerPM.getPassContext().isKernelRejected()) {
+                outerCtx.rejectKernel(innerPM.getPassContext().getKernelRejection());
+                break;
+            }
         }
         return PreservedAnalyses::none();
     }
@@ -89,6 +94,8 @@ class MainOnlyAdaptor : public ModulePass {
                           ModuleAnalysisManager& /*MAM*/) override {
         propagateConfig(outerCtx);
         innerPM.run(M.getFunction());
+        if (innerPM.getPassContext().isKernelRejected())
+            outerCtx.rejectKernel(innerPM.getPassContext().getKernelRejection());
         return PreservedAnalyses::none();
     }
 

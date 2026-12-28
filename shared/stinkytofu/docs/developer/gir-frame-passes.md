@@ -49,14 +49,17 @@ flowchart TD
 
 `GirFrameContractImportPass` runs before ST region scheduling and only moves
 data: it copies the module's contract onto each function as struct metadata.
-Under Own it fails loudly when the module carries no contract or no instruction
-carries an action tag; under Observe both are warnings. See
-[How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function).
+It then builds the frame analysis once. Under Own it refuses the kernel when the
+module carries no contract, no instruction carries an action tag, or the
+analysis cannot make sense of the contract; under Observe these are warnings, and
+a contract the analysis rejects is not installed. See
+[How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function)
+and [Refusing a kernel](#refusing-a-kernel).
 
 `GirFrameEdgeCheckPass` runs right after the import and the dump. When the
 contract carries `edge` records, a physical anchor-to-anchor transition that is
-not one of them is fatal under Own: a branch GIR has no edge for would otherwise
-leave the frame unchanged on that path. Under Observe it is a warning, since the
+not one of them refuses the kernel under Own: a branch GIR has no edge for would
+otherwise leave the frame unchanged on that path. Under Observe it is a warning, since the
 contract is dropped before anything reads it. It runs after the dump so the dump
 is still written.
 
@@ -96,6 +99,20 @@ source of GIR workgroup barriers on this path, and the GIR wait pass anchors on
 them at every optimisation level. When scheduling is enabled, however, the
 scheduler also consumes the hazard analysis; see
 [Scheduler integration](#scheduler-integration).
+
+### Refusing a kernel
+
+StinkyTofu is built without exceptions, and one kernel must not stop a build of
+thousands. A pass that is given something it cannot compile calls
+`PassContext::rejectKernel(reason)` and returns. Every pass manager stops after
+that pass, `Backend::runOptimization` returns false, and the Python bindings raise
+a `RuntimeError`. TensileLite then reports that kernel with its reason, and writes
+the others. The refused module holds partly optimized IR and must not be emitted.
+
+The GIR passes refuse a kernel only while its region is still as it was handed
+over: at import, at the edge check, and while fence placement's plan is virtual.
+Later the same finding means that a pass broke the frame, so
+`GirFrameAnalysis::run`, the scheduler's dependencies and the counter flow abort.
 
 ### Enabling
 
@@ -204,7 +221,7 @@ string metadata beginning with `gir-frame-contract`;
 `parseGirFrameContract` parses `gen`, `incoming` and `requires` records. Actions
 and accesses are not duplicated in that text: they are reconstructed from the
 `GirActionData` on instructions. A malformed record, unknown tag or missing
-marker is fatal.
+marker is an error.
 
 A *frame* is an assignment of a phase to every generation. A *frame node* is a
 `(BasicBlock, frame, incomingAction)` tuple. `incomingAction` preserves which
@@ -234,7 +251,7 @@ A generation must know which loop rotates it. An `incoming` destination gives
 the exact containing loop when all matching records agree. Otherwise the
 analysis votes: for every access naming that generation, it finds the containing
 loop of each realizing instruction and takes the strict majority. Ambiguous
-mapping, or a rotating generation with no loop at all, is fatal rather than a
+mapping, or a rotating generation with no loop at all, is an error rather than a
 default — see [Validation](gir-frame-contract.md#validation).
 
 ### Guard generations

@@ -500,9 +500,11 @@ GirFrameHazards firstReads(const FrameCFG& cfg, const GirFrameHazardAnalysis::Re
 /// that read only an older copy: one wait there would drain this trip's copy before reads that do
 /// not need it. Different groups that land on the same instruction naturally share one marker.
 /// \p first is `firstReads`: only those RAWs need a publication point.
-GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
-                               const GirFrameHazards& first, int wmmaLead,
-                               FenceDischarge* discharge = nullptr) {
+/// An error names a RAW whose consumer cannot be fenced at all.
+Expected<GirRawPlacementPlan> rawMarkers(const FrameCFG& cfg,
+                                         const GirFrameHazardAnalysis::Result& hazards,
+                                         const GirFrameHazards& first, int wmmaLead,
+                                         FenceDischarge* discharge = nullptr) {
     using Group = std::tuple<BasicBlock*, uint64_t, Counter>;
     using ByDeadline = std::map<size_t, std::vector<const GirFrameHazard*>>;
     std::map<Group, ByDeadline> deadlines;
@@ -536,7 +538,9 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
             if (slot >= instructions.size() ||
                 !std::all_of(edges.begin(), edges.end(),
                              [&](const GirFrameHazard* hazard) { return legalAt(*hazard, slot); }))
-                STINKY_UNREACHABLE("GirFencePlacementPass: RAW has no legal consumer deadline");
+                return Expected<GirRawPlacementPlan>::Error(
+                    "GirFencePlacementPass: RAW has no legal consumer deadline: " +
+                    describeHazard(*edges.front()));
         }
 
         auto deadline = byDeadline.rbegin();
@@ -940,13 +944,20 @@ class GirFencePlacementPass final : public StinkyInstPass {
                          [](const GirFrameHazard& hazard) { return hazard.crossAgent; }))
             return PreservedAnalyses::all();
 
+        // The plan is virtual until the last phase, so a kernel it cannot fence is refused with its
+        // IR unchanged.
+        const auto refuse = [&passCtx](std::string why) {
+            passCtx.rejectKernel(std::move(why));
+            return PreservedAnalyses::all();
+        };
+
         const GfxArchID archId =
             getGfxArchID(passCtx.getGemmTileConfig().arch[0], passCtx.getGemmTileConfig().arch[1],
                          passCtx.getGemmTileConfig().arch[2]);
         const HwInstDesc* signalDesc = getMCIDByUOp(GFX::s_barrier_signal, archId);
         const HwInstDesc* waitDesc = getMCIDByUOp(GFX::s_barrier_wait, archId);
         if (!signalDesc || !waitDesc)
-            STINKY_UNREACHABLE("GirFencePlacementPass: no workgroup barrier on this architecture");
+            return refuse("GirFencePlacementPass: no workgroup barrier on this architecture");
 
         const NodesByKey byKey = collectNodes(frames);
         SpanIssues issues(frames);
@@ -962,9 +973,10 @@ class GirFencePlacementPass final : public StinkyInstPass {
         const int wmmaLead = std::max(0, hardwareWmmaQueueDepth(function));
         FenceDischarge finalOwnership;
         const GirFrameHazards first = firstReads(cfg, hazards);
-        const GirRawPlacementPlan rawPlan =
+        const Expected<GirRawPlacementPlan> rawPlan =
             rawMarkers(cfg, hazards, first, wmmaLead, &finalOwnership);
-        const Markers& mandatoryRawMarkers = rawPlan.markers;
+        if (!rawPlan) return refuse(rawPlan.getError());
+        const Markers& mandatoryRawMarkers = rawPlan->markers;
         Markers markers = mandatoryRawMarkers;
         MarkerCoverage markerCoverage;
         auto fenceCoverage = std::make_shared<GirFenceCoverage>();
@@ -1002,8 +1014,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // Close the fence cut after every wait-aware removal. A mandatory RAW marker can also
         // happen to cut a WAR/WAW path. If its tensor wait later proves redundant, deleting that
         // marker must expose the other hazard to Phase 1 instead of turning the incomplete
-        // ownership summary into a fatal error.
-        const auto closeFenceCut = [&] {
+        // ownership summary into a fatal error. Returns why the cut cannot be closed, or nothing.
+        const auto closeFenceCut = [&]() -> std::string {
             // Phase 1: cut every violating hazard, greedily, at the slot with the deepest
             // residual.
             for (;;) {
@@ -1033,7 +1045,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 // A marker already at the consumer can acquire another storage class. If neither
                 // the marker set nor its coverage changed, the transfer should have discharged
                 // this violation and the fixpoint cannot make progress.
-                if (!extended) STINKY_UNREACHABLE("GirFencePlacementPass failed to converge");
+                if (!extended) return "GirFencePlacementPass failed to converge";
             }
 
             // Phase 2: the cut fixpoint answers LIVENESS; the wait pass asks POSITION -- does a
@@ -1047,10 +1059,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 if (!passCtx.shouldProcessBasicBlock(*hazard.consumer->getParent())) continue;
                 const GirHazardFenceCover& cover = positionPlan.byHazard[h];
                 if (!cover.hasHazardPath)
-                    STINKY_UNREACHABLE(("GirFencePlacementPass found no exact frame path for a "
-                                        "GIR hazard: " +
-                                        describeHazard(hazard))
-                                           .c_str());
+                    return "GirFencePlacementPass found no exact frame path for a GIR hazard: " +
+                           describeHazard(hazard);
                 if (!cover.hasUnfencedPath) continue;
                 size_t index = 0;
                 for (IRBase& node : *hazard.consumer->getParent()) {
@@ -1085,8 +1095,9 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     markers.insert(candidate);
                 }
             }
+            return {};
         };
-        closeFenceCut();
+        if (std::string why = closeFenceCut(); !why.empty()) return refuse(std::move(why));
 
         const auto dsCountAt = [](const waitcnt::WaitInsertionPlan& plan,
                                   const StinkyInstruction* marker) {
@@ -1215,7 +1226,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
             };
             // An LDS RAW with no dscnt wait here was retired at an earlier fence: a later read of
             // storage whose store a nearer read already waited for. Drop it only when the other
-            // fences cover every path of the hazard; otherwise it stays and the final check aborts.
+            // fences cover every path of the hazard; otherwise it stays and the final check refuses
+            // the kernel.
             const auto dropFencedLdsRaw = [&](const StinkyInstruction* fence) {
                 markers.erase(fence);
                 const GirPlanFenceCoverage others =
@@ -1287,7 +1299,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 break;
             }
             if (removed) {
-                closeFenceCut();
+                if (std::string why = closeFenceCut(); !why.empty()) return refuse(std::move(why));
                 for (const StinkyInstruction* retired : waitRetiredMarkers) {
                     if (!markers.count(retired)) continue;
                     auto covered = markerCoverage.find(retired);
@@ -1306,7 +1318,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
             break;
         }
         if (!waitAwareShrinkConverged)
-            STINKY_UNREACHABLE("GirFencePlacementPass wait-aware shrink failed to converge");
+            return refuse("GirFencePlacementPass wait-aware shrink failed to converge");
 
         for (const auto& [marker, coverage] : markerCoverage) {
             auto wait = finalVirtualWaits.anchorWaits.find(const_cast<StinkyInstruction*>(marker));
@@ -1318,9 +1330,9 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                             [](const GirFrameHazard* h) { return isLdsRaw(*h); });
             if (ownsTensor &&
                 (!hasWait || wait->second.tensorCount == waitcnt::WaitCountSpec::kUnused))
-                STINKY_UNREACHABLE("GirFencePlacementPass stamped RAW without a tensorcnt");
+                return refuse("GirFencePlacementPass stamped RAW without a tensorcnt");
             if (ownsDs && (!hasWait || wait->second.dsCount == waitcnt::WaitCountSpec::kUnused))
-                STINKY_UNREACHABLE("GirFencePlacementPass stamped LDS RAW without a dscnt");
+                return refuse("GirFencePlacementPass stamped LDS RAW without a dscnt");
         }
 
         // A pure WAR marker is movable toward the write it guards: a tensor fill, or a DS store
@@ -1337,7 +1349,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     const HazardKinds kinds = hazardKinds(markerCoverage.at(inst));
                     if (kinds.contains(GirHazardKind::WAR)) {
                         if (earlierPureWar && !ldsWritten)
-                            STINKY_UNREACHABLE("GirFencePlacementPass left mergeable WAR barriers");
+                            return refuse("GirFencePlacementPass left mergeable WAR barriers");
                         earlierPureWar = kinds.size() == 1
                                              ? inst
                                              : static_cast<const StinkyInstruction*>(nullptr);
@@ -1382,7 +1394,9 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // half the waves then signal once more per trip than the rest. The GIR block is the unit:
         // move such a fence ahead of the branch that does the skipping. Nothing but that branch
         // is crossed, so the cut is the same one, taken a step earlier.
-        const auto rendezvous = [&](const StinkyInstruction* target) -> StinkyInstruction* {
+        const auto rendezvous =
+            [&](const StinkyInstruction* target) -> Expected<StinkyInstruction*> {
+            using Anchor = Expected<StinkyInstruction*>;
             auto* marker = const_cast<StinkyInstruction*>(target);
             BasicBlock* source = frames.girSkipSource(marker->getParent());
             if (!source) return marker;
@@ -1394,34 +1408,38 @@ class GirFencePlacementPass final : public StinkyInstPass {
                         branch = inst;
                         break;
                     }
-            // An arm that cannot hoist ABORTS: returning the marker leaves the barrier where only
-            // some agents reach it, which hangs.
+            // An arm that cannot hoist refuses the kernel: returning the marker leaves the barrier
+            // where only some agents reach it, which hangs.
             if (!branch)
-                STINKY_UNREACHABLE(("GirFencePlacementPass: skip source '" + source->getLabel() +
-                                    "' forks in the CFG but has no branch")
-                                       .c_str());
+                return Anchor::Error("GirFencePlacementPass: skip source '" + source->getLabel() +
+                                     "' forks in the CFG but has no branch");
             // Only the skipped seam's own prefix may be passed over, and only if it moves no
             // memory; anything else would be a different cut, not the same one placed earlier.
             for (IRBase& node : *marker->getParent()) {
                 auto* inst = dyn_cast<StinkyInstruction>(&node);
                 if (!inst || inst == marker) break;
                 if (counterOfProducer(*inst) != Counter::None)
-                    STINKY_UNREACHABLE(("GirFencePlacementPass: skippable seam '" +
-                                        marker->getParent()->getLabel() +
-                                        "' moves memory before the fence, so the fence cannot be "
-                                        "hoisted out of it")
-                                           .c_str());
+                    return Anchor::Error("GirFencePlacementPass: skippable seam '" +
+                                         marker->getParent()->getLabel() +
+                                         "' moves memory before the fence, so the fence cannot be "
+                                         "hoisted out of it");
             }
             return branch;
         };
+
+        std::vector<std::pair<const StinkyInstruction*, StinkyInstruction*>> anchors;
+        for (const StinkyInstruction* target : inProgramOrder(markers)) {
+            Expected<StinkyInstruction*> anchor = rendezvous(target);
+            if (!anchor) return refuse(anchor.getError());
+            anchors.emplace_back(target, *anchor);
+        }
 
         // Phase 4: and only now does the plan become instructions.
         const size_t placed = markers.size();
         const size_t erased = 0;
         std::unordered_map<StinkyInstruction*, StinkyInstruction*> rendezvousWait;
         std::map<StinkyInstruction*, HazardKinds, std::less<StinkyInstruction*>> waitKinds;
-        for (const StinkyInstruction* target : inProgramOrder(markers)) {
-            auto* anchor = rendezvous(target);
+        for (const auto& [target, anchor] : anchors) {
             // Two seams of one GIR block answer at the same branch; that is one rendezvous, and a
             // second signal there would reintroduce the count every agent has to match.
             StinkyInstruction* wait = rendezvousWait[anchor];
@@ -1467,7 +1485,10 @@ GirRawPlacementPlan computeGirRawPlacementPlan(Function& function,
                                                int wmmaLead) {
     const FrameCFG cfg = buildFrameCFG(function, frames);
     if (cfg.nodes.empty()) return {};
-    return rawMarkers(cfg, hazards, firstReads(cfg, hazards), std::max(0, wmmaLead));
+    Expected<GirRawPlacementPlan> plan =
+        rawMarkers(cfg, hazards, firstReads(cfg, hazards), std::max(0, wmmaLead));
+    if (!plan) STINKY_UNREACHABLE(plan.getError().c_str());
+    return *std::move(plan);
 }
 
 std::unique_ptr<Pass> createGirFencePlacementPass() {

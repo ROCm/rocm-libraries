@@ -24,6 +24,7 @@
 #include "stinkytofu/core/AnalysisManager.hpp"
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/support/ErrorHandling.hpp"
 
 namespace stinkytofu {
 struct StinkyInstruction;
@@ -223,6 +224,12 @@ struct GirFrameAnalysis {
 
     // Exported per-member, not on the struct: STINKYTOFU_ANALYSIS_KEY already marks Key
     // dllexport, which MSVC rejects inside an exported class.
+    /// The analysis, or what is wrong with the contract and the actions it was given. Ask this when
+    /// the contract is first imported, where a mistake is the producer's and the kernel is refused.
+    STINKYTOFU_EXPORT static Expected<Result> build(Function& function, AnalysisManager& AM);
+
+    /// The analysis passes read. Aborts where build() returns an error: the contract was checked at
+    /// import, so a failure here means that a pass broke the actions afterwards.
     STINKYTOFU_EXPORT static Result run(Function& function, AnalysisManager& AM);
 };
 

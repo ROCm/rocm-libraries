@@ -55,6 +55,29 @@ class RecordingPass : public Pass {
 };
 char RecordingPass::ID = 0;
 
+// Refuses the kernel on the Function named `target`.
+class RefusingPass : public Pass {
+   public:
+    static char ID;
+    explicit RefusingPass(std::string target) : target(std::move(target)) {}
+
+    const char* getName() const override {
+        return "RefusingPass";
+    }
+    Pass::ID getPassID() const override {
+        return &ID;
+    }
+
+    PreservedAnalyses run(Function& func, PassContext& ctx, AnalysisManager&) override {
+        if (func.getName() == target) ctx.rejectKernel("cannot compile " + target);
+        return PreservedAnalyses::all();
+    }
+
+   private:
+    std::string target;
+};
+char RefusingPass::ID = 0;
+
 class ModuleAdaptorsTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -120,6 +143,40 @@ TEST_F(ModuleAdaptorsTest, AdaptorPropagatesConfigToInnerPM) {
     // Every run saw the configured arch (12), i.e. config reached the inner PM.
     ASSERT_EQ(archMajor.size(), 3u);
     for (int major : archMajor) EXPECT_EQ(major, 12);
+}
+
+// A refusal stops the inner PassManager, the functions still to come and every later module pass,
+// and its reason reaches the module pass manager's context.
+TEST_F(ModuleAdaptorsTest, ARefusedKernelRunsNothingMore) {
+    PassManager refusing;
+    refusing.addPass(std::make_unique<RefusingPass>("callee_a"));
+    refusing.addPass(std::make_unique<RecordingPass>(&visited, &archMajor));
+    PassManager later;
+    later.addPass(std::make_unique<RecordingPass>(&visited, &archMajor));
+
+    ModulePassManager mpm = makeConfiguredMPM();
+    mpm.addPass(createFunctionToModuleAdaptor(std::move(refusing)));
+    mpm.addPass(createMainOnlyAdaptor(std::move(later)));
+    mpm.run(*module);
+
+    EXPECT_EQ(visited, (std::vector<std::string>{"entry_func"}));
+    EXPECT_EQ(mpm.getPassContext().getKernelRejection(), "cannot compile callee_a");
+
+    PassManager onMain;
+    onMain.addPass(std::make_unique<RefusingPass>("entry_func"));
+    ModulePassManager outer = makeConfiguredMPM();
+    outer.addPass(createMainOnlyAdaptor(std::move(onMain)));
+    outer.run(*module);
+    EXPECT_EQ(outer.getPassContext().getKernelRejection(), "cannot compile entry_func");
+}
+
+// The first reason is the cause; what a pass says after it is a consequence.
+TEST(PassContextTest, KeepsTheFirstRejection) {
+    PassContext ctx;
+    EXPECT_FALSE(ctx.isKernelRejected());
+    ctx.rejectKernel("first");
+    ctx.rejectKernel("second");
+    EXPECT_EQ(ctx.getKernelRejection(), "first");
 }
 
 }  // namespace

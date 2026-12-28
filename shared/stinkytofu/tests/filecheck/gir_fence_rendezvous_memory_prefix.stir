@@ -4,12 +4,12 @@
 # Error case: the skippable seam moves memory BEFORE the fence's deadline, so hoisting the fence
 # ahead of the branch would move it across that movement -- a different cut, not the same one
 # placed earlier. There is nowhere legal to put it, and leaving it in `^seam` would hand the
-# bypassing waves one signal fewer per trip, which hangs. The pass aborts naming the block.
+# bypassing waves one signal fewer per trip, which hangs. The pass refuses the kernel, naming the block.
 #
 # Nothing the emitter produces today reaches this: the sparse wave-parity seam is exactly one
 # tensor_load, so the prefix is always empty.
 #
-# CHECK: UNREACHABLE executed: GirFencePlacementPass: skippable seam 'seam' moves memory before the fence
+# CHECK: Error: refused 'gir_fence_rendezvous_memory_prefix': GirFencePlacementPass: skippable seam 'seam' moves memory before the fence
 
 st.metadata "gir.frame_contract" {
 gir-frame-contract

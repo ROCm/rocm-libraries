@@ -1032,7 +1032,11 @@ int main(int argc, char** argv) {
             }
 
             stinkytofu::Backend backend(module);
-            backend.runOptimization();
+            if (!backend.runOptimization()) {
+                std::cerr << "Error: refused '" << parsedFunc->funcName
+                          << "': " << module.getKernelRejection() << "\n";
+                return 1;
+            }
             if (func.getStringMetaData(stinkytofu::kHazardVerifierReportKey)) analysisFailed = true;
 
             emitFunction(func);
@@ -1099,6 +1103,11 @@ int main(int argc, char** argv) {
             }
 
             passManager.run(func);
+            if (passManager.getPassContext().isKernelRejected()) {
+                std::cerr << "Error: refused '" << parsedFunc->funcName
+                          << "': " << passManager.getPassContext().getKernelRejection() << "\n";
+                return 1;
+            }
             if (passManager.getPassContext().getAnalysisFailed()) analysisFailed = true;
 
             emitFunction(func);

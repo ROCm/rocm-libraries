@@ -114,8 +114,8 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         // Before any pass edits the region, so the dump states the contract as imported.
         if (!module.getModuleOptions().GirFrameDumpPath.empty())
             pm.addPass(createGirFrameDumpPass(module));
-        // After the dump, so an undeclared transition is still written down before Own aborts on
-        // it. Observe only warns: it drops the contract next.
+        // After the dump, so an undeclared transition is still written down before Own refuses the
+        // kernel for it. Observe only warns: it drops the contract next.
         pm.addPass(createGirFrameEdgeCheckPass(module));
         // Observe ends here. Scheduling, dependencies, barrier pairing and waits all change
         // once a contract is present, so it is gone before any of them runs.

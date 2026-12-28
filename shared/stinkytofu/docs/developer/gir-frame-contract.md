@@ -58,7 +58,8 @@ The module-scoped portion contains:
 - `incomings`: phase assignment or relative advance on a CFG edge
 - `requires_`: phase constraints that make CFG edges feasible or infeasible
 - `cfgEdges`: optional; when present, every CFG edge between two anchors, so
-  that an undeclared physical transition is fatal (a warning under Observe)
+  that an undeclared physical transition refuses the kernel (a warning under
+  Observe)
 
 The instruction-scoped portion contains:
 
@@ -340,8 +341,9 @@ edge src=20 dst=20 back=1
 
 A physical edge with no `incoming` forwards the frame unchanged, so a branch the
 producer has no edge for would silently give that path wrong slots. When a
-contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
-physical anchor-to-anchor transition that is not declared fatal, and names it.
+contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore refuses a
+kernel with a physical anchor-to-anchor transition that is not declared, and names
+it.
 Under GirFrameMode Observe, which drops the contract before anything reads it,
 the transition is a warning instead. A contract without `edge` records is not
 checked. TensileLite states them for UseLoopModel kernels and for the kernels its

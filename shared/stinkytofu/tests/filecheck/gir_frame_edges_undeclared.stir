@@ -3,7 +3,7 @@
 #
 # The contract declares the edge into the loop but not the loop's back edge, so the trip around
 # the loop is a branch GIR has no edge for. Unchecked, its frame would stay unchanged across the
-# back edge and every slot on it would be wrong; the check aborts and names the transition.
+# back edge and every slot on it would be wrong; the check refuses the kernel and names the transition.
 
 st.metadata "gir.frame_contract" {
 gir-frame-contract

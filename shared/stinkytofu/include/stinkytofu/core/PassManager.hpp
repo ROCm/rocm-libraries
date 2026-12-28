@@ -118,6 +118,7 @@ class STINKYTOFU_EXPORT PassContext {
     AsmCapsConfig asmCapsConfig;
     bool enableRemarks_ = false;
     bool analysisFailed_ = false;
+    std::string kernelRejection_;
     uint32_t wavefrontSize = 0;         ///< Computed from gemmConfig.arch
     const HWModel* hwModel_ = nullptr;  ///< Computed from gemmConfig.arch
 
@@ -184,6 +185,23 @@ class STINKYTOFU_EXPORT PassContext {
 
     bool getAnalysisFailed() const {
         return analysisFailed_;
+    }
+
+    /// Refuse the kernel being compiled: its input is outside what a pass supports. The pass
+    /// managers stop after the current pass and the caller fails this kernel only, so the rest of
+    /// a build goes on. For a bug in StinkyTofu itself use STINKY_UNREACHABLE. The IR of a refused
+    /// kernel must not be emitted. The first reason is kept.
+    void rejectKernel(std::string reason) {
+        if (kernelRejection_.empty()) kernelRejection_ = std::move(reason);
+    }
+
+    /// Why the kernel was refused; empty when it was not.
+    const std::string& getKernelRejection() const {
+        return kernelRejection_;
+    }
+
+    bool isKernelRejected() const {
+        return !kernelRejection_.empty();
     }
 
     /// Set global BasicBlock filter for all StinkyInstPass instances.

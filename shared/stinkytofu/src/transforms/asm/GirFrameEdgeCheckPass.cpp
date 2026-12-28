@@ -15,7 +15,6 @@
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
-#include "stinkytofu/support/ErrorHandling.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -34,7 +33,7 @@ class GirFrameEdgeCheckPass final : public Pass {
         return &ID;
     }
 
-    PreservedAnalyses run(Function& function, PassContext&, AnalysisManager& AM) override {
+    PreservedAnalyses run(Function& function, PassContext& ctx, AnalysisManager& AM) override {
         const auto& frames = AM.getResult<GirFrameAnalysis>(function);
         if (frames.empty() || frames.contract.cfgEdges.empty()) return PreservedAnalyses::all();
         std::set<GirAnchorTransition> declared;
@@ -52,7 +51,10 @@ class GirFrameEdgeCheckPass final : public Pass {
         const std::string what =
             "function " + function.getName() +
             " has physical anchor transitions the contract does not declare:" + undeclared;
-        if (!observe) STINKY_UNREACHABLE(("GirFrameEdgeCheck: " + what).c_str());
+        if (!observe) {
+            ctx.rejectKernel("GirFrameEdgeCheck: " + what);
+            return PreservedAnalyses::all();
+        }
         std::cerr << "[StinkyTofu] WARNING: GirFrameMode Observe, but " << what << "\n";
         return PreservedAnalyses::all();
     }
