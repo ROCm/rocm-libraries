@@ -59,6 +59,7 @@ ARCH = "gfx1250"
 
 _COMMON = "tensilelite/Tests/common/gemm/gfx12/"
 _COMM = "tensilelite/Tests/common/comm/gfx1250/"
+_SPARSE = "tensilelite/Tests/common/sparse/gfx1250/"
 _STREAMK = "tensilelite/Tests/common/streamk/gfx1250/core/"
 _DESIGNED = os.path.join(_HERE, "data", "test_data", "_designed", ARCH)
 CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
@@ -105,6 +106,9 @@ LOCAL_WRITE = (
     Entry(_COMMON + "tdm_store_gfx1250.yaml", 11, 2, {(Families.LOCAL_WRITE, _SK)}),
 )
 
+#: The kernels with one LDS buffer: each trip reads it and fills it again.
+ONE_BUFFER = (Entry(CORPUS_CONFIG, 19, 2, {(Families.LOCAL_WRITE, _NONE)}),)
+
 #: A2AGemm at PGR2 and at PGR1, and GemmA2A.
 FUSED_A2A = (
     Entry(_COMM + "a2a_gemm.yaml", 0, 3, {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
@@ -115,6 +119,14 @@ FUSED_A2A = (
 RAP = (
     Entry(_COMMON + "rap_gfx1250.yaml", 0, 8, {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
     Entry(_COMMON + "rap_gfx1250.yaml", 9, 2, {(Families.TDM2_PGR2, _DP)}),
+)
+
+#: A sparse operand, whose metadata is one more storage: tdm2_pgr2, tdm2_pgr1 and tdm2_eps with and
+#: without HalfPLR for one and four waves, then without TDM.
+SPARSE = (
+    Entry(_SPARSE + "spmm_tdm_halfplr.yaml", 0, 16,
+          {(Families.TDM2_PGR2, _NONE), (Families.TDM2_PGR1, _NONE), (Families.TDM2_EPS, _NONE)}),
+    Entry(CORPUS_CONFIG, 18, 1, {(Families.LOCAL_WRITE, _NONE)}),
 )
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
@@ -157,7 +169,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE
+) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE + ONE_BUFFER + SPARSE
 
 
 def entryName(entry):
@@ -422,12 +434,8 @@ def tokenReasons(kernel):
         return ["forced mode"]
     reasons = [reason for reason in Mode.ownershipBlockers(kernel)
                if reason != "family " + Families.OUT_OF_SCOPE]
-    if not (kernel.get("enableTDMA") and kernel.get("enableTDMB")):
-        reasons.append("TDM not on both A and B")
-    if (kernel.get("ProblemType") or {}).get("Sparse"):
-        reasons.append("Sparse")
-    if kernel.get("1LDSBuffer") == 1:
-        reasons.append("1LDSBuffer")
+    if bool(kernel.get("enableTDMA")) != bool(kernel.get("enableTDMB")):
+        reasons.append("TDM on one of A and B")
     return reasons or ["family not listed"]
 
 

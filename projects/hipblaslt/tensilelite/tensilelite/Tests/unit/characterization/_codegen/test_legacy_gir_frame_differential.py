@@ -20,15 +20,16 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import (CORPUS_CONFIG, HALF_PLR, LOCAL_WRITE, MANIFEST, PAP, RAP,
-                               entryName)
+from legacy_gir_corpus import (CORPUS_CONFIG, HALF_PLR, LOCAL_WRITE, MANIFEST, ONE_BUFFER, PAP, RAP,
+                               SPARSE, entryName)
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if entry in HALF_PLR + PAP + RAP + LOCAL_WRITE or (entry.config, entry.problem) == (CORPUS_CONFIG, 15)
+            if entry in HALF_PLR + PAP + RAP + LOCAL_WRITE + SPARSE
+            or (entry.config, entry.problem) == (CORPUS_CONFIG, 15)
             or any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
@@ -63,6 +64,20 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
     for report in reports:
         for finding in report.warnings():
             warnings.warn("%s: %s" % (report.kernel, finding))
+
+
+def test_the_writer_leaves_one_buffer_unfenced_against_its_next_fill(tmp_path):
+    # Without GIR such a kernel has one barrier per trip, between the fill and its reads. None keeps a
+    # wave from filling the buffer while another still reads it, and Observe reports just that.
+    [entry] = ONE_BUFFER
+    results = _emit(entry.config, entry.problem, entry.limit, str(tmp_path))
+    assert len(results) == 2 and not [base for base, _src, err, _kernel in results if err]
+    reports = compare_directory(str(tmp_path))
+    assert len(reports) == 2
+    for report in reports:
+        errors = [str(error) for error in report.errors()]
+        assert errors and all("cross-agent WAR" in error and "no barrier of the kernel covers" in error
+                              for error in errors), report
 
 
 @pytest.mark.parametrize("problem, waves", [(10, "4"), (11, "2"), (12, "4"), (13, "2"), (14, "2")])

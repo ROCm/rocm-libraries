@@ -13,6 +13,7 @@ import pytest
 import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
 from tensilelite.Components.GirFrame import Families, Mode
+from tensilelite.Components.GirFrame.FrameDiff import parse
 
 pytestmark = pytest.mark.unit
 
@@ -335,7 +336,7 @@ def test_owning_tdm2_eps_changes_its_ownable_kernels_alone():
     # needs its own pair of fences: one before its fill, one before it reads what was filled.
     owned = 0
     for entry in corpus.MANIFEST:
-        if not any(family == Families.TDM2_EPS for family, _ in entry.expect):
+        if {family for family, _ in entry.expect} != {Families.TDM2_EPS}:
             continue
         before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
                   if not err}
@@ -361,7 +362,7 @@ def test_owning_the_kernels_without_tdm_orders_their_local_writes():
     # A trip fills each buffer with several stores. Each wave writes its own part of it, so a fence
     # stands ahead of the fill and ahead of its first read, and none between two of its stores.
     owned = 0
-    for entry in corpus.LOCAL_WRITE:
+    for entry in corpus.LOCAL_WRITE + corpus.ONE_BUFFER:
         before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_PAP) if not err}
         for base, src, err, kernel in _emitEntry(entry):
             assert err == 0 and base in before
@@ -376,8 +377,28 @@ def test_owning_the_kernels_without_tdm_orders_their_local_writes():
             start = src.index("\nlabel_LoopBeginL:")
             end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
             fences = re.findall(r"GIR fence \((\S+)\)", src[start:end])
-            assert {kind for fence in fences for kind in fence.split(",")} == {"RAW", "WAR"}, base
-    assert owned >= 5
+            kinds = {kind for fence in fences for kind in fence.split(",")}
+            # With one buffer each fill also overwrites the one before it.
+            assert kinds == {"RAW", "WAR"} | ({"WAW"} if kernel["1LDSBuffer"] else set()), base
+    assert owned >= 7
+
+
+def test_owned_sparse_kernels_order_their_metadata(tmp_path):
+    # The metadata is a third operand of the ring. StinkyTofu orders each of its buffers, as those of
+    # A and B: a read after the fill it needs, and the next fill after the last read.
+    owned = 0
+    for entry in corpus.SPARSE:
+        directory = tmp_path / corpus.entryName(entry)
+        for base, src, err, kernel in _emitEntry(entry, {"StinkyTofuGirFrameDumpDir": str(directory)}):
+            assert err == 0 and Mode.ownsLegacyLds(kernel), base
+            assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+            backs = parse((directory / (base + ".backend.gfd")).read_text(encoding="utf-8"))
+            ordered = {(hazard["kind"], hazard["storage"]) for back in backs
+                       for hazard in back.of("hazard")}
+            for kind in ("RAW", "WAR"):
+                assert sum(found == kind for found, _ in ordered) == 3 * kernel["NumLdsBlk"], base
+            owned += 1
+    assert owned == 17
 
 
 def test_the_waves_of_a_split_half_plr_loop_meet_at_the_same_barriers():

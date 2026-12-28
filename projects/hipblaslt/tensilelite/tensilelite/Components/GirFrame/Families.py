@@ -13,9 +13,10 @@ edge from one tile's epilogue to the next tile's prologue. `persistence` reports
 family is checked with and without the tile loop. PrefetchAcrossPersistent is a family because it
 carries LDS buffers across that edge.
 
-`FAMILIES` lists them. MX, the wave count, `ScheduleIterAlg` and `TDMFuse` change the storages
-and the agents of a family, not its rotation, so they make no family of their own. TDMSplit has no
-family: Solution rejects it without the loop model.
+`FAMILIES` lists them. MX, the metadata of a sparse operand, the wave count, `ScheduleIterAlg` and
+`TDMFuse` change the storages and the agents of a family, not its rotation, so they make no family
+of their own. TDMSplit has no family: Solution rejects it without the loop model. It rejects TDM on
+one of A and B, and TDM with one LDS buffer, for every kernel, so those are out of scope.
 """
 
 from ... import ExecutionPolicy
@@ -51,11 +52,10 @@ def _tensorPgr(kernel):
 
 def classify(kernel):
     """The family of `kernel`, a solution state or kernel dict."""
-    problemType = kernel.get("ProblemType", {}) or {}
     if kernel.get("UseLoopModel"):
         return LOOP_MODEL
     tdmA, tdmB = bool(kernel.get("enableTDMA")), bool(kernel.get("enableTDMB"))
-    if tdmA != tdmB or problemType.get("Sparse") or kernel.get("1LDSBuffer") == 1:
+    if tdmA != tdmB or (tdmA and kernel.get("1LDSBuffer") == 1):
         return OUT_OF_SCOPE
     if not tdmA:
         return LOCAL_WRITE

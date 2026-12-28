@@ -223,7 +223,7 @@ def test_gir_does_not_own_a_tdm2_pap_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {"enableTDMB": False}, {"1LDSBuffer": 1}, {"ProblemType": {"Sparse": 1}},
+    {"enableTDMB": False}, {"1LDSBuffer": 1},
 ])
 def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
     auto(["tdm3"])
@@ -233,8 +233,8 @@ def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
 @pytest.mark.parametrize("overrides, owned", [
     ({}, True), ({"PrefetchGlobalRead": 1}, True), ({"PrefetchGlobalRead": 0}, True),
     ({"ExpandPointerSwap": True}, True), ({"PrefetchAcrossPersistent": True}, True),
-    ({"enableTDMA": True}, False), ({"1LDSBuffer": 1}, False), ({"_StinkyTofuOptLevel": 0}, False),
-    ({"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 1}}, False), ({"ISA": (9, 4, 2)}, False),
+    ({"enableTDMA": True}, False), ({"1LDSBuffer": 1}, True), ({"_StinkyTofuOptLevel": 0}, False),
+    ({"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 1}}, True), ({"ISA": (9, 4, 2)}, False),
 ])
 def test_gir_owns_the_kernels_whose_local_writes_fill_both_operands(auto, overrides, owned):
     auto(["local_write"])
@@ -296,11 +296,12 @@ def test_a_legacy_kernel_keeps_the_third_buffer_only_if_gir_owns_or_observes_it(
     assert Mode.keepsLegacyTripleBuffer(TDM3)
     # Solution asks before it settles NumLdsBlk.
     assert Mode.keepsLegacyTripleBuffer(dict(TDM3, NumLdsBlk=2))
-    for outOfFamily in (dict(TDM3, PrefetchGlobalReadA=1), dict(TDM3, **{"1LDSBuffer": 1}),
-                        dict(TDM3, ProblemType={"Sparse": 1})):
+    sparse = dict(TDM3, ProblemType={"Sparse": 1})
+    for outOfFamily in (dict(TDM3, PrefetchGlobalReadA=1), dict(TDM3, **{"1LDSBuffer": 1}), sparse):
         assert not Mode.keepsLegacyTripleBuffer(outOfFamily)
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
     assert Mode.keepsLegacyTripleBuffer(dict(TDM3, **{"1LDSBuffer": 1}))
+    assert not Mode.keepsLegacyTripleBuffer(sparse)
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "off")
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
@@ -361,6 +362,9 @@ def test_a_loop_model_kernel_written_under_a_forced_mode_warns_once(monkeypatch,
     ({"DirectToVgprA": True}, "A: No NumLoadsCoalesced=1 found"),
     ({"DirectToVgprB": True}, "B: No NumLoadsCoalesced=1 found"),
     ({"TDMSplit": True}, "TDMSplit is currently disabled"),
+    ({"TDMInst": 1}, "TDMA and TDMB must be enabled simultaneously"),
+    ({"TDMInst": 2}, "TDMA and TDMB must be enabled simultaneously"),
+    ({"1LDSBuffer": 1, "ScheduleLocalWrite": 0}, "1LDSBuffer must be 0 for TDM"),
 ])
 def test_solution_rejects_what_ownership_does_not_ask_about(_gp_gfx1250, gfx1250_iim, assembler,
                                                             capsys, overrides, reason):
