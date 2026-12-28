@@ -94,7 +94,6 @@
 ################################################################################
 
 import os
-import shutil
 import subprocess
 import sys
 import struct
@@ -117,6 +116,7 @@ sys.path.insert(0, TENSILE_ROOT)
 # wave32-specific bits (gfx1250) are passed as args to the wave-size-aware
 # helpers.
 from gpu_detection import detect_gpu_target, gpu_is  # noqa: E402
+from toolchain_test_helpers import cxx_compiler_or_skip  # noqa: E402
 from gpu_test_helpers import (  # noqa: E402
     run_on_gpu,
     init_rocisa,
@@ -1525,9 +1525,7 @@ def _assemble_for_target(asm, obj_path):
     """Assemble for TARGET without a device present. assemble_kernel targets the
     detected GPU, which a CPU-only runner does not have. The caller builds with
     build_kernel's default target, TARGET, so the directive and -mcpu agree."""
-    clang = shutil.which("amdclang++")
-    if clang is None:
-        pytest.skip("amdclang++ not found")
+    clang = cxx_compiler_or_skip()
     proc = subprocess.run(
         [clang, "-x", "assembler", "--target=amdgcn-amd-amdhsa", f"-mcpu={TARGET}",
          "-mcode-object-version=5", "-o", obj_path, "-"],

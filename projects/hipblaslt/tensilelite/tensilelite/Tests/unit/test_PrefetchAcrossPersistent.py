@@ -1761,7 +1761,7 @@ def _resolve_sets(asm):
 
 def _emit_asm(gfx1250_iim, assembler, **overrides):
     """(solution, assembly text or None). CPU-only; no GPU is touched."""
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -1780,7 +1780,7 @@ def _emit_asm(gfx1250_iim, assembler, **overrides):
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
             ri.init(tuple(kernel["ISA"]),
-                    shutil.which("amdclang++") or "/usr/bin/amdclang++")
+                    cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)
