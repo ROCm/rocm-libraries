@@ -379,6 +379,51 @@ TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ByteOffsetIsSigned)
     EXPECT_FALSE(accepts(reported));
 }
 
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ExactLimits)
+{
+    using Check = TensileLite::Predicates::Contraction::GL2PrefetchSAddrOffsetLimitCheck;
+    // One-byte elements: the byte limit, 2^31, decides.
+    EXPECT_TRUE(Check::offsetFits(0x7FFFFFFFull, 1.0f));
+    EXPECT_FALSE(Check::offsetFits(0x80000000ull, 1.0f));
+    // FP4: 2^32 elements are 2^31 bytes, so both limits fall on the same element.
+    EXPECT_TRUE(Check::offsetFits(0xFFFFFFFFull, 0.5f));
+    EXPECT_FALSE(Check::offsetFits(0x100000000ull, 0.5f));
+}
+
+TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_SwizzledPrefetchesWholeBlocks)
+{
+    using namespace TensileLite;
+    // TN bf16 on a 64x128 cluster footprint, DepthU 128. N 113 leaves one row in B's
+    // last 16-row block, but the kernel prefetches the whole block's 4096-byte slice.
+    constexpr size_t            m = 64, k = 9586976;
+    GL2PrefetchSAddrCheckPacket packet{false, false, 128, 128, 64, 128};
+    static_assert(k * 2 % 64 == 0, "K needs no padding");
+    static_assert((112 * k + 127) * 2 < GL2_OFFSET_BYTE_LIMIT, "row 112 alone fits");
+    static_assert((112 * k + 16 * 128 - 1) * 2 >= GL2_OFFSET_BYTE_LIMIT, "its block does not");
+
+    auto accepts = [&](size_t n, size_t kSize, bool swizzled) {
+        auto problem
+            = gl2Problem(true, false, rocisa::DataType::BFloat16, m, n, kSize, kSize, kSize);
+        problem.setSwizzleTensorB(swizzled);
+        return gl2Check(packet, problem);
+    };
+    EXPECT_TRUE(accepts(113, k, false));
+    EXPECT_FALSE(accepts(113, k, true));
+    EXPECT_TRUE(accepts(112, k, true)); // the last block starts at row 96
+
+    // K is padded to 32 bf16 elements, which alone can cross the limit.
+    constexpr size_t kUnpadded = k - 31;
+    static_assert((112 * kUnpadded + 16 * 128 - 1) * 2 < GL2_OFFSET_BYTE_LIMIT, "unpadded K fits");
+    EXPECT_FALSE(accepts(113, kUnpadded, true));
+
+    // A takes the same path.
+    auto problem = gl2Problem(true, false, rocisa::DataType::BFloat16, 113, 64, k, k, k);
+    GL2PrefetchSAddrCheckPacket packetA{false, false, 128, 128, 128, 64};
+    EXPECT_TRUE(gl2Check(packetA, problem));
+    problem.setSwizzleTensorA(true);
+    EXPECT_FALSE(gl2Check(packetA, problem));
+}
+
 TEST(Predicates, GL2PrefetchSAddrOffsetLimitCheck_ClusterDimWidensFootprint)
 {
     using namespace TensileLite;

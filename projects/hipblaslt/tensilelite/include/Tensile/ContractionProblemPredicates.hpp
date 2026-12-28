@@ -1789,6 +1789,26 @@ namespace TensileLite
                     return (perp - 1) * tensor.strides()[1] + (coal - 1);
                 }
 
+                // A swizzled operand (TN only) stores blocks of 16 free-dimension rows,
+                // each K long with K padded to 64 bytes. A block's DepthU slice is
+                // contiguous, and the kernel prefetches the last block whole even if
+                // the tensor fills only part of it.
+                static size_t maxSwizzledOffsetElements(size_t freeSize,
+                                                        size_t boundSize,
+                                                        size_t depthU,
+                                                        size_t clusterMT,
+                                                        float  elementBytes)
+                {
+                    constexpr size_t blockRows = 16;
+                    constexpr size_t padBytes  = 64;
+                    size_t           rows      = std::min(clusterMT, freeSize);
+                    if(rows == 0 || boundSize == 0 || depthU == 0)
+                        return 0;
+                    size_t padK    = static_cast<size_t>(padBytes / elementBytes);
+                    size_t paddedK = (boundSize + padK - 1) / padK * padK;
+                    return (rows - 1) / blockRows * blockRows * paddedK + blockRows * depthU - 1;
+                }
+
                 // Scales are stored K-block-major whatever the data layout: a row
                 // holds mxUnit scales for each of the ceil(Size / MXBlockFree)
                 // scale rows, and the tile spans DepthU / MatrixInstK rows. The
@@ -1837,12 +1857,24 @@ namespace TensileLite
 
                 size_t maxOffsetA(ContractionProblemGemm const& problem) const
                 {
+                    if(problem.swizzleTensorA())
+                        return maxSwizzledOffsetElements(problem.freeSizeA(0),
+                                                         problem.boundSize(0),
+                                                         value.depthUA,
+                                                         value.clusterMT0,
+                                                         problem.a().elementBytes());
                     return maxOffsetElements(
                         tensorA(problem), value.tluA, value.depthUA, value.clusterMT0);
                 }
 
                 size_t maxOffsetB(ContractionProblemGemm const& problem) const
                 {
+                    if(problem.swizzleTensorB())
+                        return maxSwizzledOffsetElements(problem.freeSizeB(0),
+                                                         problem.boundSize(0),
+                                                         value.depthUB,
+                                                         value.clusterMT1,
+                                                         problem.b().elementBytes());
                     return maxOffsetElements(
                         tensorB(problem), value.tluB, value.depthUB, value.clusterMT1);
                 }

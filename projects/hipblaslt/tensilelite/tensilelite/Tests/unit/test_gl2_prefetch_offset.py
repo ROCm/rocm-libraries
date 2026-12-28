@@ -701,6 +701,7 @@ _SADDR_CONFIGS = {
     "userargs_strided", "userargs_ptr_array", "userargs_ptr_k0",
     "userargs_ptr_array_gsu4_interleaved", "userargs_ptr_array_gsu2_mx",
     "streamk_kstart", "streamk_kstart_inc64",
+    "ab_swizzled_tdm", "ab_swizzled_tdm_padded_k", "ab_swizzled_tdm_edge",
 }
 CONFIGS += [replace(c, name=f"{c.name}_saddr", saddr=True)
             for c in CONFIGS if c.name in _SADDR_CONFIGS]
@@ -1540,9 +1541,21 @@ class TestGL2PrefetchOffset:
         assert not errors, f"Config {cfg.name}: " + "; ".join(errors)
 
     def test_saddr_offset_past_2g_misses(self, tmp_path):
-        """One element more of row stride sets the last row's sign bit: B's address is wrong."""
-        errors = run_config(_SADDR_ABOVE_2G, str(tmp_path))
-        assert errors and all(e.startswith("B[") for e in errors), errors
+        """One element more of row stride sets the last row's sign bit: in every stage and
+        batch, B's last row alone gets a wrong high address word, exported as -1."""
+        cfg = _SADDR_ABOVE_2G
+        spec_b = next(t for t in cfg.tensors if t.tc == "B")
+        want = []
+        for stage in range(cfg.n_inc + 1):
+            for batch in range(cfg.num_batches):
+                last_row = max(expected_offsets(spec_b, cfg, stage, batch))
+                wrong_high = (0xFFFF_FFFF - ptr_array_base("B", batch)) & 0xFFFF_FFFF
+                want += [f"B[s{stage}b{batch}]: missing {[last_row]}",
+                         f"B[s{stage}b{batch}]: unexpected {[wrong_high]}"]
+        errors = run_config(cfg, str(tmp_path))
+        # the lost row is also reported as not prefetched, which adds nothing here
+        got = [e for e in errors if "not fully prefetched" not in e]
+        assert sorted(got) == sorted(want), errors
 
 
 def _assemble_for_target(asm, obj_path):
