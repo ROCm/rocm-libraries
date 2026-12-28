@@ -1933,7 +1933,9 @@ TYPED_TEST(PageTileForward, Deterministic)
     if constexpr(kPage == 16)
     {
         // Odd KV length exercises multi-fragment partial-page tail under uncapped 3-WG/WGP launch.
-        const Case tail_shape{"race_kv4097", 32, 8, {8192}, {4097}};
+        // Keep K > Q so all sampled bottom-right causal rows (up to 8191) are active, and pick
+        // 12323 = 96 * 128 + 2 * 16 + 3 so the final tile has 2 full P16 fragments + a 3-token tail.
+        const Case tail_shape{"race_kv12323", 32, 8, {8192}, {12323}};
         const auto th = MakeProblem(
             tail_shape, Mapping::Permuted, TypeParam::kHeadDim, TypeParam::kCausal, 101);
         DeviceProblem td(th);
@@ -1942,7 +1944,7 @@ TYPED_TEST(PageTileForward, Deterministic)
         {
             const auto t_again = Run<TypeParam>(th, td);
             ASSERT_EQ(std::memcmp(t0.data(), t_again.data(), t0.size() * sizeof(OData)), 0)
-                << "KV=4097 repeat " << repeat << " differs from the first launch";
+                << "KV=12323 repeat " << repeat << " differs from the first launch";
         }
         const auto t_metrics =
             CompareWithReference<TypeParam>(th, t0, TypeParam::kCausal, sampled);

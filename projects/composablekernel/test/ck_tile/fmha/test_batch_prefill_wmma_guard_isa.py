@@ -1094,10 +1094,13 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (6, 6),
             ),
             (
+                # Masked FP8 M128 keeps kBlockPerCu=1 by design (FmhaBatchPrefillFp8PageTileTuningFor
+                # only pins kBlockPerCu=3 for unmasked vectorized M128); both vectorized (342 VGPRs
+                # on ROCm 10.3) and linear masked M128 must hold Occ>=2, <=512 VGPRs, and 0 scratch.
                 "fmha_batch_prefill_d64_fp8bf16_group_ps64_b128*_mask_*_vectorized_vllm",
                 1,
-                3,
-                336,
+                2,
+                512,
                 False,
                 guard_val,
                 (6, 6),
@@ -1459,6 +1462,50 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             asm_blocks = re.findall(r";;#ASMSTART(.*?);;#ASMEND", isa, re.S)
             flush_blocks = [b for b in asm_blocks if "ds_or_b32" in b]
 
+            self.assertGreaterEqual(len(flush_blocks), 1, fname)
+            for fb in flush_blocks:
+                m_exec = re.search(r"exec_lo,\s*(?:0x3f|63)\b", fb)
+                self.assertIsNotNone(
+                    m_exec, f"{fname}: missing exec_lo=0x3f/63 in flush block:\n{fb}"
+                )
+                m_ds = re.search(r"\bds_or_b32\s+(v\d+),\s*(v\d+)\b", fb)
+                self.assertIsNotNone(m_ds, f"{fname}: missing ds_or_b32 in flush block:\n{fb}")
+                m_wait = re.search(r"\bs_wait_alu\s+depctr_va_vdst\(0\)", fb)
+                self.assertIsNotNone(
+                    m_wait, f"{fname}: missing depctr_va_vdst(0) in flush block:\n{fb}"
+                )
+                self.assertLess(
+                    m_exec.start(),
+                    m_ds.start(),
+                    f"{fname}: exec_lo=0x3f/63 must precede ds_or_b32:\n{fb}",
+                )
+                self.assertLess(
+                    m_wait.start(),
+                    m_ds.start(),
+                    f"{fname}: depctr_va_vdst(0) must precede ds_or_b32:\n{fb}",
+                )
+                if m_ds.group(1) == m_ds.group(2):
+                    # Scratch-overwrite flush (amd_gfx1250_lds_flush_scratch_direct_copy) may run
+                    # under divergent EXEC: exec_lo=0x3f/63 must precede v_mov_b32.
+                    self.assertLess(
+                        m_exec.start(),
+                        fb.index("v_mov_b32"),
+                        f"{fname}: exec_lo=0x3f/63 must precede v_mov_b32:\n{fb}",
+                    )
+                else:
+                    # Value-preserving OR-with-0 flush (ck_tile::lds_flush in core/arch/arch.hpp,
+                    # called from full-wave fmha_tdm_sched_output.hpp): materializes vaddr and 0
+                    # under caller EXEC, waits depctr_va_vdst(0), then sets exec_lo=0x3f.
+                    self.assertIsNotNone(
+                        re.search(r"\bv_mov_b32\w*\s+v\d+,\s*0\b", fb),
+                        f"{fname}: value-preserving lds_flush must materialize zero VGPR:\n{fb}",
+                    )
+                    self.assertLess(
+                        fb.index("v_mov_b32"),
+                        m_wait.start(),
+                        f"{fname}: v_mov_b32 must precede depctr_va_vdst(0) in lds_flush:\n{fb}",
+                    )
+
             if "_ps64_b128x64" in fname:
                 self.assertLessEqual(vgprs, 256, f"{fname} exceeded 256 VGPRs: {vgprs}")
                 self.assertEqual(occ, 4, f"{fname} expected Occ=4, got {occ}")
@@ -1517,50 +1564,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         1,
                         f"{fname}: SplitMergeNKernel missing SMEM s_load_b64/b128 for LSE",
                     )
-
-            self.assertGreaterEqual(len(flush_blocks), 1, fname)
-            for fb in flush_blocks:
-                m_exec = re.search(r"exec_lo,\s*(?:0x3f|63)\b", fb)
-                self.assertIsNotNone(
-                    m_exec, f"{fname}: missing exec_lo=0x3f/63 in flush block:\n{fb}"
-                )
-                m_ds = re.search(r"\bds_or_b32\s+(v\d+),\s*(v\d+)\b", fb)
-                self.assertIsNotNone(m_ds, f"{fname}: missing ds_or_b32 in flush block:\n{fb}")
-                m_wait = re.search(r"\bs_wait_alu\s+depctr_va_vdst\(0\)", fb)
-                self.assertIsNotNone(
-                    m_wait, f"{fname}: missing depctr_va_vdst(0) in flush block:\n{fb}"
-                )
-                self.assertLess(
-                    m_exec.start(),
-                    m_ds.start(),
-                    f"{fname}: exec_lo=0x3f/63 must precede ds_or_b32:\n{fb}",
-                )
-                self.assertLess(
-                    m_wait.start(),
-                    m_ds.start(),
-                    f"{fname}: depctr_va_vdst(0) must precede ds_or_b32:\n{fb}",
-                )
-                if m_ds.group(1) == m_ds.group(2):
-                    # Scratch-overwrite flush (amd_gfx1250_lds_flush_scratch_direct_copy) may run
-                    # under divergent EXEC: exec_lo=0x3f/63 must precede v_mov_b32.
-                    self.assertLess(
-                        m_exec.start(),
-                        fb.index("v_mov_b32"),
-                        f"{fname}: exec_lo=0x3f/63 must precede v_mov_b32:\n{fb}",
-                    )
-                else:
-                    # Value-preserving OR-with-0 flush (ck_tile::lds_flush in core/arch/arch.hpp,
-                    # called from full-wave fmha_tdm_sched_output.hpp): materializes vaddr and 0
-                    # under caller EXEC, waits depctr_va_vdst(0), then sets exec_lo=0x3f.
-                    self.assertIsNotNone(
-                        re.search(r"\bv_mov_b32\w*\s+v\d+,\s*0\b", fb),
-                        f"{fname}: value-preserving lds_flush must materialize zero VGPR:\n{fb}",
-                    )
-                    self.assertLess(
-                        fb.index("v_mov_b32"),
-                        m_wait.start(),
-                        f"{fname}: v_mov_b32 must precede depctr_va_vdst(0) in lds_flush:\n{fb}",
-                    )
+                continue
 
             if "_b256x64" in fname:
                 self.assertGreaterEqual(vgprs, 500, f"{fname} unexpected low vgprs={vgprs}")
