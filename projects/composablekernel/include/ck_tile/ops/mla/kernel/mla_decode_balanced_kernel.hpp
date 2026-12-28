@@ -100,9 +100,6 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                     i == 0 ? owner_end - owner_begin : 1,
                     smem);
         }
-
-        // the next owner of the LDS may start with a copy
-        lds_flush(smem);
 #else
         ignore = kargs;
 #endif
@@ -202,7 +199,9 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                          seq.num_rows,
                          lane,
                          smem);
-        // a wave ahead of the others would copy to LDS what they still read
+        // A wave ahead of the others would copy to LDS what they still read. The writes are flushed
+        // for the copies of the next sequence, and of the next owner of the LDS.
+        lds_flush(smem);
         block_sync_lds();
     }
 
@@ -247,6 +246,8 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
             // a group of one is where the next level looks for it
             if(count == 1)
                 continue;
+            // the partials go over what other waves wrote to LDS
+            lds_flush(smem);
             if(!Combine::IsLastToArrive(
                    counters + (slot0 + first) * kMaxLevels + level, count, smem))
                 return;

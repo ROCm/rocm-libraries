@@ -143,6 +143,8 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
         if(kargs.num_splits <= min(GroupCombine::kRadix, kM0 / GroupCombine::kChunkRows))
         {
             const long_index_t first = i_tile * kM0;
+            // the partials go over what other waves wrote to LDS
+            lds_flush(smem);
             cluster_sync_memory();
             GroupCombine{}(reinterpret_cast<ODataType*>(parts.o + first * kPartialRow),
                            parts.lse + first,
