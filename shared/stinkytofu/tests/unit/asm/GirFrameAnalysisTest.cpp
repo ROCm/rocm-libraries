@@ -1018,6 +1018,34 @@ TEST(GirFrameAnalysisTest, FrameSchedulingDoesNotMaterializeLegacyMemoryTokenReg
     EXPECT_FALSE(hasLdsRegister(read->getDestRegs()));
 }
 
+TEST(GirFrameAnalysisTest, OnlyAStatedSingleWaveDropsTheCrossAgentHazards) {
+    // A kernel without a matrix instruction has no wave group, so its NumWaves is 0 although its
+    // workgroup can hold several waves. Taking that for one wave would leave it without fences.
+    const auto crossAgentHazards = [](uint32_t numWaves) {
+        Function function("wave_count");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        setFunctionNumWaves(function, numWaves);
+        BasicBlock* loop = function.createBasicBlock("loop");
+        function.addEdge(loop, loop);
+        StinkyInstruction* read = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+        read->addModifier<GirActionData>(
+            GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+        StinkyInstruction* copy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+        copy->addModifier<GirActionData>(GirActionData{
+            1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+        function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function).hazards;
+        EXPECT_FALSE(hazards.empty());
+        return std::count_if(hazards.begin(), hazards.end(),
+                             [](const GirFrameHazard& hazard) { return hazard.crossAgent; });
+    };
+    EXPECT_GT(crossAgentHazards(2), 0);
+    EXPECT_EQ(crossAgentHazards(0), crossAgentHazards(2));
+    EXPECT_EQ(crossAgentHazards(1), 0);
+}
+
 TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     Function function("wait");
     setFunctionArch(function, GfxArchID::Gfx1250);
