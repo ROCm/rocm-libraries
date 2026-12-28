@@ -22,6 +22,7 @@
 #define ROCPRIM_DEVICE_DETAIL_DEVICE_SEGMENTED_RADIX_SORT_HPP_
 
 #include <iterator>
+#include <limits>
 #include <type_traits>
 
 #include "../../config.hpp"
@@ -66,6 +67,12 @@ class segmented_radix_sort_helper
     using count_helper_type
         = radix_digit_count_helper<WarpSize, BlockSize, ItemsPerThread, RadixBits, Descending>;
     using scan_type               = typename ::rocprim::block_scan<unsigned int,
+                                                                   BlockSize,
+                                                                   block_scan_algorithm::default_algorithm,
+                                                                   1,
+                                                                   1,
+                                                                   TargetWaveSize>;
+    using wide_scan_type          = typename ::rocprim::block_scan<size_t,
                                                                    BlockSize,
                                                                    block_scan_algorithm::default_algorithm,
                                                                    1,
@@ -259,7 +266,7 @@ private:
               unsigned int current_radix_bits,
               storage_type& storage)
     {
-        unsigned int digit_count;
+        size_t digit_count;
         count_helper_type().count_digits(keys_input,
                                          begin_offset,
                                          end_offset,
@@ -268,9 +275,20 @@ private:
                                          storage.count_helper,
                                          digit_count);
 
-        unsigned int digit_start;
-        scan_type().exclusive_scan(digit_count, digit_start, 0);
-        digit_start += begin_offset;
+        size_t digit_start = begin_offset;
+        if(end_offset - begin_offset <= ::std::numeric_limits<unsigned int>::max())
+        {
+            // All digit counts and prefixes fit into unsigned int, and the 32-bit scan is faster
+            unsigned int digit_prefix;
+            scan_type().exclusive_scan(static_cast<unsigned int>(digit_count), digit_prefix, 0);
+            digit_start += digit_prefix;
+        }
+        else
+        {
+            size_t digit_prefix;
+            wide_scan_type().exclusive_scan(digit_count, digit_prefix, 0);
+            digit_start += digit_prefix;
+        }
 
         ::rocprim::syncthreads();
 

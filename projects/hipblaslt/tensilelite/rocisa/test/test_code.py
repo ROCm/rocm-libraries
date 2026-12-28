@@ -132,5 +132,6 @@ def test_copy():
     valueset = code.ValueSet("Test", 1)
     copyfunc(valueset)
 
-test_code()
-test_copy()
+if __name__ == "__main__":
+    test_code()
+    test_copy()

@@ -112,6 +112,45 @@ TEST(TestGfx942AttentionUnified3dScorer, PicksTheSegmentCountNearestTheSplitRule
     }
 }
 
+// The split rule reads Hq and Hkv, so every shipped (head size, ratio) cell ranks by it,
+// including the ratios that do not divide the 16-row q tile.
+TEST(TestGfx942AttentionUnified3dScorer, PicksTheSplitRuleSegmentCountAtEveryShippedCell)
+{
+    const std::vector<int64_t> narrowRatios{1, 2, 3, 4, 5, 6, 7, 8, 16};
+    const std::vector<int64_t> d256Ratios{1, 2, 4, 8, 16};
+    for(const int64_t headSize : {64, 128, 256})
+    {
+        for(const int64_t ratio : headSize == 256 ? d256Ratios : narrowRatios)
+        {
+            for(const int64_t numKvHeads : {1, 8})
+            {
+                GraphSpec graph;
+                graph.headSize = headSize;
+                graph.numKvHeads = numKvHeads;
+                graph.numQueryHeads = ratio * numKvHeads;
+                graph.seqLenKv = 8192;
+                const int64_t target = splitRule(graph, 304);
+                ASSERT_GT(target, 0) << "D" << headSize << " ratio " << ratio;
+                const auto kernelAt = [&](int64_t segments) {
+                    KernelSpec kernel = kernelWith(16, segments);
+                    kernel.headSize = headSize;
+                    kernel.numQueriesPerKv = ratio;
+                    return kernel;
+                };
+                for(const int64_t segments : SHIPPED_SEGMENTS)
+                {
+                    if(segments != target)
+                    {
+                        EXPECT_GT(score(graph, kernelAt(target)), score(graph, kernelAt(segments)))
+                            << "D" << headSize << " ratio " << ratio << " Hkv " << numKvHeads
+                            << " target " << target << " vs " << segments;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(TestGfx942AttentionUnified3dScorer, BreaksADistanceTieTowardFewerSegments)
 {
     const auto graph = GraphSpec{};
