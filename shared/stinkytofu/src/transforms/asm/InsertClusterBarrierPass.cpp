@@ -1801,8 +1801,12 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 ///
 /// SCC live at the entrance keeps the original single loop: the compare would
 /// clobber it. A head this function already produced is left alone.
-void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId,
-                         LabelCounter& counter) {
+///
+/// \p copiedHeads receives the wave-0 label behind every label of the copy, so
+/// that a choice made for a wave-0 loop can be repeated in its copy.
+void splitLoopBodyByWave(
+    StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId, LabelCounter& counter,
+    std::unordered_map<const StinkyInstruction*, StinkyInstruction*>& copiedHeads) {
     const auto* headData = loopHead->getModifier<LabelData>();
     if (headData == nullptr || isSplitWaveLoopHeadName(headData->label)) return;
     StinkyInstruction* latch = findLatchBranchFor(loopHead);
@@ -1910,7 +1914,13 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
     StinkyInstruction* nzLbl =
         (succ != nullptr) ? irBuilder.create(&labelMCID, succ) : irBuilder.create(&labelMCID);
     nzLbl->addModifier<LabelData>(LabelData{waveNzName, /*alignment=*/1});
-    for (IRBase* copied : copies) insertBeforeSucc(copied);
+    copiedHeads.emplace(nzLbl, wave0Lbl);
+    for (size_t i = 0; i < copies.size(); ++i) {
+        auto* original = dyn_cast<StinkyInstruction>(body[i]);
+        if (original != nullptr && isLabel(*original))
+            copiedHeads.emplace(cast<StinkyInstruction>(copies[i]), original);
+        insertBeforeSucc(copies[i]);
+    }
     if (emitJoin) {
         StinkyInstruction* join =
             (succ != nullptr) ? irBuilder.create(&labelMCID, succ) : irBuilder.create(&labelMCID);
@@ -2127,9 +2137,10 @@ class InsertClusterBarrierPassImpl : public Pass {
         for (BasicBlock& bb : func) {
             // Duplicate first, so the scan below sees a wave-0 body and a copy.
             // Each copy then gets its own handshake: signal only, or wait only.
+            std::unordered_map<const StinkyInstruction*, StinkyInstruction*> copiedHeads;
             if (splitWaveLoop_) {
                 for (StinkyInstruction* head : collectOuterRule3LoopHeads(bb))
-                    splitLoopBodyByWave(head, bb, archId, counter);
+                    splitLoopBodyByWave(head, bb, archId, counter, copiedHeads);
             }
 
             // Collect every trigger in the block before any search runs. A scan that
@@ -2267,6 +2278,21 @@ class InsertClusterBarrierPassImpl : public Pass {
                         // moves once it is in, so counting again would add more every pass.
                         PASS_DEBUG(std::cerr << "[InsertClusterBarrier] reduce head=" << head
                                              << " keeps its existing handshake\n");
+                        continue;
+                    }
+
+                    // The waves of a split loop meet at every handshake, so the copy takes the
+                    // triggers its wave-0 loop took. It cannot choose for itself: the cycle map
+                    // was built before the copy existed, and a different choice leaves wave 0 at
+                    // a workgroup barrier while the others wait for the signal it has yet to post.
+                    // Wave 0's loop comes first in the block, so its picks are already in.
+                    if (const auto copied = copiedHeads.find(head); copied != copiedHeads.end()) {
+                        const std::vector<size_t>& original = byHead[copied->second];
+                        if (original.size() != group.size())
+                            STINKY_UNREACHABLE(
+                                "Rule 3: a split loop and its copy hold different triggers");
+                        for (size_t k = 0; k < group.size(); ++k)
+                            chosen[group[k]] = chosen[original[k]];
                         continue;
                     }
 
