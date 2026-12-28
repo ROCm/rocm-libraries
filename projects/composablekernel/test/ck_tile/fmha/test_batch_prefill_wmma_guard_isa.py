@@ -1042,9 +1042,33 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
         ver_out = subprocess.run(
             [self.compiler, "--version"], check=True, capture_output=True, text=True
         ).stdout
+        flags_cmake = (
+            self.ck_root / "example/ck_tile/01_fmha/cmake/fmha_fwd_source_flags.cmake"
+        ).read_text()
+        m_cmake_thr = re.search(
+            r"CMAKE_HIP_COMPILER_VERSION\s+VERSION_LESS\s+(\d+)\)\s*\n\s*list\(APPEND\s+compile_options\s+-DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=1\)",
+            flags_cmake,
+        )
+        self.assertIsNotNone(
+            m_cmake_thr, "failed to parse WMMA guard clang threshold from fmha_fwd_source_flags.cmake"
+        )
+        cmake_guard_major = int(m_cmake_thr.group(1))
+        m_d128_rx = re.search(
+            r'if\(fwd_blob_name\s+MATCHES\s+"(\^fmha_batch_prefill_d128_[^"]+)"\)\s*\n\s*list\(APPEND\s+compile_options\s+-mllvm\s+-structurizecfg-skip-uniform-regions\)',
+            flags_cmake,
+        )
+        self.assertIsNotNone(
+            m_d128_rx, "failed to parse D128 structurizecfg regex from fmha_fwd_source_flags.cmake"
+        )
+        d128_structurize_rx = m_d128_rx.group(1).replace("\\\\.", r"\.")
+        # Verify test/ck_tile/fmha/CMakeLists.txt routes add_page_tile_gtest through the shared helper.
+        test_cmake = (self.ck_root / "test/ck_tile/fmha/CMakeLists.txt").read_text()
+        self.assertIn("ck_tile_fmha_fwd_get_source_compile_options", test_cmake)
+        self.assertIn("_ck_tile_page_tile_shell_compile_options", test_cmake)
+
         m = re.search(r"clang version (\d+)", ver_out)
         clang_major = int(m.group(1)) if m else 0
-        guard_val = "1" if clang_major >= 24 else "0"
+        guard_val = "1" if clang_major >= cmake_guard_major else "0"
 
         sys.path.insert(0, str(self.ck_root / "example/ck_tile/01_fmha"))
         from codegen.ops.fmha_batch_prefill import get_fwd_blobs  # noqa: E402
@@ -1062,6 +1086,24 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             ),
             (
                 "fmha_batch_prefill_d64_fp8bf16_group_ps64_b128*_nmask_*_linear_vllm",
+                1,
+                2,
+                512,
+                False,
+                guard_val,
+                (6, 6),
+            ),
+            (
+                "fmha_batch_prefill_d64_fp8bf16_group_ps64_b128*_mask_*_vectorized_vllm",
+                1,
+                3,
+                336,
+                False,
+                guard_val,
+                (6, 6),
+            ),
+            (
+                "fmha_batch_prefill_d64_fp8bf16_group_ps64_b128*_mask_*_linear_vllm",
                 1,
                 2,
                 512,
@@ -1353,10 +1395,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     "-o",
                     str(asm),
                 ]
-                if re.match(
-                    r"^fmha_batch_prefill_d128_(fp16|bf16)_.*_qr_tdm_sched_.*\.cpp$",
-                    kobj.filename,
-                ):
+                if re.match(d128_structurize_rx, kobj.filename):
                     cmd.extend(["-mllvm", "-structurizecfg-skip-uniform-regions"])
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
                 return (
@@ -1423,10 +1462,10 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             if "_ps64_b128x64" in fname:
                 self.assertLessEqual(vgprs, 256, f"{fname} exceeded 256 VGPRs: {vgprs}")
                 self.assertEqual(occ, 4, f"{fname} expected Occ=4, got {occ}")
-                self.assertEqual(
-                    flush_blocks,
-                    [],
-                    f"{fname}: D64 M128xN64 ASM uses global_store_b128 and must not emit ds_or_b32 flush",
+                self.assertGreaterEqual(
+                    len(flush_blocks),
+                    2,
+                    f"{fname}: D64 M128xN64 ASM must emit PLAT-216123 entry and exit ds_or_b32 flushes",
                 )
                 self.assertNotIn(
                     "tensor_store_from_lds",
@@ -1478,7 +1517,6 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         1,
                         f"{fname}: SplitMergeNKernel missing SMEM s_load_b64/b128 for LSE",
                     )
-                continue
 
             self.assertGreaterEqual(len(flush_blocks), 1, fname)
             for fb in flush_blocks:

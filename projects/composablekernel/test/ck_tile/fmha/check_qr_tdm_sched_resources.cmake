@@ -62,8 +62,12 @@ function(check_gfx1250_asm_kernel_isa)
         REQUIRE_TDM_LOAD
         REQUIRE_TDM_STORE
         REQUIRE_ORDERED_LDS_FLUSH
+        REQUIRE_ENTRY_LDS_FLUSH
+        REQUIRE_EXIT_LDS_FLUSH
         REQUIRE_ENTRY_WSM0
         REQUIRE_EXIT_MSB_RESET
+        FORBID_MSB_OPS
+        REQUIRE_GLOBAL_STORE_B128
         CHECK_CLUSTER_SYNC
         IS_HC4
         CHECK_DTYPE
@@ -104,6 +108,12 @@ function(check_gfx1250_asm_kernel_isa)
     set(saw_flush_pending FALSE)
     set(flush_wait_ready FALSE)
     set(has_ordered_lds_flush TRUE)
+    set(has_entry_lds_flush FALSE)
+    set(entry_flush_pending FALSE)
+    set(has_exit_lds_flush FALSE)
+    set(exit_flush_pending FALSE)
+    set(has_any_msb_op FALSE)
+    set(has_global_store_b128 FALSE)
     set(has_csig FALSE)
     set(has_cwait FALSE)
     set(has_entry_wsm0 FALSE)
@@ -129,12 +139,34 @@ function(check_gfx1250_asm_kernel_isa)
                     set(has_exit_msb_reset TRUE)
                 endif()
             endif()
+            if(dline MATCHES "s_set_vgpr_msb")
+                set(has_any_msb_op TRUE)
+            endif()
             if(asm_start_idx EQUAL -1 AND dline MATCHES "HW_REG_WAVE_SCHED_MODE.*,[ 	]*0([^0-9]|$)")
                 set(has_entry_wsm0 TRUE)
+            endif()
+            if(asm_start_idx EQUAL -1)
+                if(dline MATCHES "ds_or_b32")
+                    set(entry_flush_pending TRUE)
+                elseif(entry_flush_pending AND dline MATCHES "s_wait_dscnt[ 	]+(0x0+|0)([^0-9a-fA-F]|$)")
+                    set(has_entry_lds_flush TRUE)
+                    set(entry_flush_pending FALSE)
+                endif()
+            endif()
+            if(NOT asm_end_idx EQUAL -1)
+                if(dline MATCHES "ds_or_b32")
+                    set(exit_flush_pending TRUE)
+                elseif(exit_flush_pending AND dline MATCHES "s_wait_dscnt[ 	]+(0x0+|0)([^0-9a-fA-F]|$)")
+                    set(has_exit_lds_flush TRUE)
+                    set(exit_flush_pending FALSE)
+                endif()
             endif()
             if(NOT asm_start_idx EQUAL -1)
                 if(dline MATCHES "tensor_load_to_lds")
                     set(has_tdm_load TRUE)
+                endif()
+                if(dline MATCHES "global_store_b128")
+                    set(has_global_store_b128 TRUE)
                 endif()
                 if(dline MATCHES "ds_or_b32")
                     set(has_lds_flush TRUE)
@@ -187,9 +219,13 @@ function(check_gfx1250_asm_kernel_isa)
            (ARG_REQUIRE_TDM_LOAD AND NOT has_tdm_load) OR
            (ARG_REQUIRE_TDM_STORE AND NOT has_tdm_store) OR
            (ARG_REQUIRE_ORDERED_LDS_FLUSH AND (NOT has_lds_flush OR NOT has_ordered_lds_flush)) OR
-           (ARG_REQUIRE_EXIT_MSB_RESET AND NOT has_exit_msb_reset))
+           (ARG_REQUIRE_ENTRY_LDS_FLUSH AND NOT has_entry_lds_flush) OR
+           (ARG_REQUIRE_EXIT_LDS_FLUSH AND NOT has_exit_lds_flush) OR
+           (ARG_REQUIRE_EXIT_MSB_RESET AND NOT has_exit_msb_reset) OR
+           (ARG_FORBID_MSB_OPS AND has_any_msb_op) OR
+           (ARG_REQUIRE_GLOBAL_STORE_B128 AND NOT has_global_store_b128))
             list(APPEND _local_failures
-                 "${ARG_LABEL} ASM missing required ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}, flush=${has_lds_flush}, ordered_flush=${has_ordered_lds_flush}, exit_msb0=${has_exit_msb_reset}) in ${ARG_KERNEL_NAME}")
+                 "${ARG_LABEL} ASM missing/forbidden ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}, flush=${has_lds_flush}, ordered_flush=${has_ordered_lds_flush}, entry_flush=${has_entry_lds_flush}, exit_flush=${has_exit_lds_flush}, exit_msb0=${has_exit_msb_reset}, any_msb=${has_any_msb_op}, gstore_b128=${has_global_store_b128}) in ${ARG_KERNEL_NAME}")
         endif()
         if(ARG_CHECK_CLUSTER_SYNC)
             if(ARG_IS_HC4 AND (NOT has_csig OR NOT has_cwait))
@@ -481,15 +517,19 @@ foreach(co ${code_objects})
             REQUIRE_TDM_LOAD
             REQUIRE_TDM_STORE
             REQUIRE_ORDERED_LDS_FLUSH
+            REQUIRE_ENTRY_LDS_FLUSH
+            REQUIRE_EXIT_LDS_FLUSH
             REQUIRE_ENTRY_WSM0
             REQUIRE_EXIT_MSB_RESET
+            CHECK_CLUSTER_SYNC
+            IS_HC4
             CHECK_DTYPE
             CHECK_HIGH_VGPR_LEAKS
             OUT_FAILURES failures)
     endforeach()
 
     # Build-time ISA safety gate for Batch Prefill D64 M128xN64 occ=4 Bank-0 inline-ASM kernels
-    # (<= 256 VGPRs, zero s_set_vgpr_msb, global_store_b128 epilogue).
+    # (<= 256 VGPRs, zero s_set_vgpr_msb, global_store_b128 epilogue, entry/exit PLAT-216123 flush).
     foreach(asm_kname ${bp_m128n64_asm_names})
         check_gfx1250_asm_kernel_isa(
             CODE_OBJECT "${co}"
@@ -498,7 +538,11 @@ foreach(co ${code_objects})
             SENTINEL_SGPR "s58"
             PRE_ENTRY_ALLOW_INSNS 0
             REQUIRE_TDM_LOAD
+            REQUIRE_ENTRY_LDS_FLUSH
+            REQUIRE_EXIT_LDS_FLUSH
             REQUIRE_ENTRY_WSM0
+            FORBID_MSB_OPS
+            REQUIRE_GLOBAL_STORE_B128
             CHECK_DTYPE
             CHECK_HIGH_VGPR_LEAKS
             OUT_FAILURES failures)

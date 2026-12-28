@@ -136,6 +136,8 @@ FMHA_BATCH_PREFILL_PAGE_TILE_LAUNCH = """    try
                     "fmha_batch_prefill: q_prescaled and guarded_max are mutually exclusive");
             if(a.q_prescaled)
             {
+                if(s.log_level_ > 0)
+                    std::cout << "[asm_qpre]" << std::flush;
                 using qp_k_ = typename k_::QPrescaledKernel;
                 auto [qp_kargs, qp_grids] =
                     fmha_batch_prefill_create_kargs_and_grids<qp_k_>(a, s.stream_id_);
@@ -154,6 +156,8 @@ FMHA_BATCH_PREFILL_PAGE_TILE_LAUNCH = """    try
             }
             if(a.guarded_max)
             {
+                if(s.log_level_ > 0)
+                    std::cout << "[asm_guarded_max]" << std::flush;
                 using gm_k_ = typename k_::GuardedMaxKernel;
                 auto [gm_kargs, gm_grids] =
                     fmha_batch_prefill_create_kargs_and_grids<gm_k_>(a, s.stream_id_);
@@ -170,6 +174,8 @@ FMHA_BATCH_PREFILL_PAGE_TILE_LAUNCH = """    try
                 return ck_tile::launch_kernel(
                     s, gm_k_::MakeCheckedKernel(gm_kargs, gm_grids, s.stream_id_));
             }
+            if(s.log_level_ > 0)
+                std::cout << "[asm_nolm]" << std::flush;
         }
         auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<k_>(a, s.stream_id_);
         if(k_::ShouldLaunchRuntimeSplit(kargs, a.batch, a.max_seqlen_q, a.seqlen_k, s.stream_id_))

@@ -190,7 +190,7 @@ bool SameBits(float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0
 
 } // namespace
 
-using Fp8NativeControls = ck_tile::test::Gfx125FmhaTest;
+using Fp8NativeControls = ck_tile::test::Gfx1250FmhaTest;
 
 TEST_F(Fp8NativeControls, QuantizedPSubnormalsAndRounding)
 {

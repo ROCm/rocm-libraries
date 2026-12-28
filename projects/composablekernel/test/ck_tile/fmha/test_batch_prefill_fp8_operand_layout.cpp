@@ -738,7 +738,7 @@ TEST(Fp8PageTileLayout, LinearLdsTilesArePaddedRowMajor)
     EXPECT_EQ(LinearPolicy::GetLdsPaddingConfigV<LinearProblem>()[number<0>{}], true);
 }
 
-using Fp8PageTileOperands = ck_tile::test::Gfx125FmhaTest;
+using Fp8PageTileOperands = ck_tile::test::Gfx1250FmhaTest;
 
 TEST_F(Fp8PageTileOperands, PairExactly)
 {

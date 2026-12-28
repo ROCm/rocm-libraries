@@ -663,14 +663,24 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     # test_ck_tile_fmha_batch_prefill_page_tile_<name>. <name> starts with
     # p<page>_d<head dim>_<dense|causal>, which select the instance together with the further
     # CK_TILE_FMHA_PAGE_TILE_TEST_* definitions.
-    if(DEFINED CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS)
-        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL
-            ${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS})
-    elseif(DEFINED CMAKE_HIP_COMPILER_VERSION AND NOT CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)
-        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL 1)
-    else()
-        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL 0)
-    endif()
+    include(${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha/cmake/fmha_fwd_source_flags.cmake)
+
+    function(_ck_tile_page_tile_shell_compile_options blob_name out_var)
+        ck_tile_fmha_fwd_get_source_compile_options("${blob_name}" _raw_opts)
+        set(_shell_opts)
+        set(_expect_mllvm_arg FALSE)
+        foreach(_opt IN LISTS _raw_opts)
+            if(_expect_mllvm_arg)
+                list(APPEND _shell_opts "SHELL:-mllvm ${_opt}")
+                set(_expect_mllvm_arg FALSE)
+            elseif(_opt STREQUAL "-mllvm")
+                set(_expect_mllvm_arg TRUE)
+            else()
+                list(APPEND _shell_opts "${_opt}")
+            endif()
+        endforeach()
+        set(${out_var} "${_shell_opts}" PARENT_SCOPE)
+    endfunction()
 
     if("gfx1250" IN_LIST FMHA_QR_TDM_SCHED_GPU_TARGETS)
     # Keep an orthogonal set of page-tile binaries in SMOKE_TEST (for PR CI
@@ -726,16 +736,26 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         add_qr_tdm_sched_gtest(${target} test_batch_prefill_page_tile.cpp)
         if(TARGET ${target})
             set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES gfx1250)
+            set(_pt_dtype bf16)
+            set(_pt_pipe qr_tdm_sched)
+            if("CK_TILE_FMHA_PAGE_TILE_TEST_FP8=1" IN_LIST ARGN)
+                set(_pt_dtype fp8bf16)
+                set(_pt_pipe qr_tdm_fp8_sched)
+            elseif("CK_TILE_FMHA_PAGE_TILE_TEST_FP16=1" IN_LIST ARGN)
+                set(_pt_dtype fp16)
+            endif()
+            set(_pt_blob "fmha_batch_prefill_d${head_dim}_${_pt_dtype}_group_ps${page}_${_pt_pipe}_gfx125.cpp")
+            _ck_tile_page_tile_shell_compile_options("${_pt_blob}" _pt_prod_opts)
             target_compile_definitions(${target} PRIVATE
                 CK_TILE_FMHA_PAGE_TILE_TEST_PAGE=${page}
                 CK_TILE_FMHA_PAGE_TILE_TEST_HEAD_DIM=${head_dim}
                 CK_TILE_FMHA_PAGE_TILE_TEST_CAUSAL=${causal}
-                CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
-                CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL}
                 ${ARGN})
-            # fmha_reference.hpp compares floats exactly by design.
+            # fmha_reference.hpp compares floats exactly by design; production codegen flags
+            # (including D128 -structurizecfg-skip-uniform-regions and WMMA operand guard) come
+            # from ck_tile_fmha_fwd_get_source_compile_options.
             target_compile_options(${target} PRIVATE -Wno-float-equal
-                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                ${_pt_prod_opts}
                 -fgpu-flush-denormals-to-zero)
         endif()
         set(FMHA_QR_TDM_SCHED_TEST_TARGETS ${FMHA_QR_TDM_SCHED_TEST_TARGETS} PARENT_SCOPE)
@@ -922,12 +942,12 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         add_qr_tdm_sched_gtest(${target} test_batch_prefill_fp8_${source}.cpp)
         if(TARGET ${target})
             set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES gfx1250)
+            _ck_tile_page_tile_shell_compile_options(
+                "fmha_batch_prefill_d64_fp8bf16_group_ps64_qr_tdm_fp8_sched_gfx125.cpp"
+                _fp8_prod_opts)
             target_compile_options(${target} PRIVATE -Wno-float-equal
-                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                ${_fp8_prod_opts}
                 -fgpu-flush-denormals-to-zero)
-            target_compile_definitions(${target} PRIVATE
-                CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
-                CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL})
             if(name MATCHES "_m64$")
                 target_compile_definitions(${target} PRIVATE
                     CK_TILE_FMHA_FP8_OPERAND_LAYOUT_TEST_M64=1)
@@ -1000,13 +1020,14 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             test_ck_tile_fmha_batch_prefill_codegen_api_instances)
         target_include_directories(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
             ${PROJECT_SOURCE_DIR} ${bp_api_example})
+        _ck_tile_page_tile_shell_compile_options(
+            "fmha_batch_prefill_d64_bf16_group_ps64_qr_tdm_sched_gfx125.cpp"
+            _bp_api_prod_opts)
         target_compile_options(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
             -Wno-float-equal
-            "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+            ${_bp_api_prod_opts}
             -fgpu-flush-denormals-to-zero)
         target_compile_definitions(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
-            CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
-            CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL}
             CK_TILE_FMHA_FWD_API=0
             CK_TILE_FMHA_FWD_SPLITKV_API=0
             CK_TILE_FMHA_FWD_APPENDKV_API=0

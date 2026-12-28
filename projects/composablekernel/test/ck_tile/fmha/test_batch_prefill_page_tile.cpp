@@ -1276,7 +1276,7 @@ reference::Metrics CompareWithReference(const HostProblem& h,
 }
 
 template <typename M>
-class PageTileForward : public ck_tile::test::Gfx125FmhaTest
+class PageTileForward : public ck_tile::test::Gfx1250FmhaTest
 {
 };
 TYPED_TEST_SUITE(PageTileForward, Models, ModelNames);
@@ -2114,8 +2114,15 @@ TYPED_TEST(PageTileForward, OddStrideAndMisalignedOutputFallback)
             for(std::size_t t = 0; t < kPad; ++t)
                 check_guard(kLead + total_q * stride_o + t);
 
-            const auto metrics =
-                CompareWithReference<TypeParam>(h, packed_o, TypeParam::kCausal, {}, w);
+            std::vector<float> lse_out;
+            if(kLse)
+            {
+                lse_out.assign(lse_init.size(), std::numeric_limits<float>::quiet_NaN());
+                if(!lse_out.empty())
+                    d.lse.FromDevice(lse_out.data());
+            }
+            const auto metrics = CompareWithReference<TypeParam>(
+                h, packed_o, TypeParam::kCausal, {}, w, kLse ? &lse_out : nullptr);
             EXPECT_EQ(metrics.nonfinite_output_count, 0u);
             EXPECT_TRUE(metrics.passed) << "max_ratio=" << metrics.max_component_ratio;
         }

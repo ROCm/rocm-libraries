@@ -699,8 +699,12 @@ TEST(BatchPrefillCodegenApi, DispatchesFp8LinearAndVectorizedGeneratedKernels)
         return fmha_batch_prefill(t, a, sc);
     };
 
+    const std::vector<ck_tile::bf16_t> h_o_nan(
+        h_q.size(), ck_tile::type_convert<ck_tile::bf16_t>(std::numeric_limits<float>::quiet_NaN()));
     for(int max_q : {Q, 8192})
     {
+        d_o_lin.ToDevice(h_o_nan.data());
+        d_o_vec.ToDevice(h_o_nan.data());
         ASSERT_GE(run_layout(false,
                              d_k_lin.GetDeviceBuffer(),
                              d_v_lin.GetDeviceBuffer(),
@@ -3185,8 +3189,11 @@ TEST(BatchPrefillCodegenApi, Wave2TopologyMappingSelectionAndGpuBitwiseParity)
             d_sq.ToDevice(h_sq.data());
             d_sk.ToDevice(h_sk.data());
             d_bt.ToDevice(h_bt.data());
-            d_o_ref.SetZero();
-            d_o_w2.SetZero();
+            const std::vector<ck_tile::bf16_t> h_o_nan(
+                q_elems,
+                ck_tile::type_convert<ck_tile::bf16_t>(std::numeric_limits<float>::quiet_NaN()));
+            d_o_ref.ToDevice(h_o_nan.data());
+            d_o_w2.ToDevice(h_o_nan.data());
 
             const auto t =
                 MakeBpTraits(D,
@@ -3218,8 +3225,31 @@ TEST(BatchPrefillCodegenApi, Wave2TopologyMappingSelectionAndGpuBitwiseParity)
             std::vector<ck_tile::bf16_t> h_ref(q_elems), h_w2(q_elems);
             d_o_ref.FromDevice(h_ref.data());
             d_o_w2.FromDevice(h_w2.data());
+            for(std::size_t i = 0; i < q_elems; ++i)
+                ASSERT_TRUE(std::isfinite(ck_tile::type_convert<float>(h_ref[i])))
+                    << "non-finite Wave2 output at idx=" << i;
             EXPECT_EQ(std::memcmp(h_ref.data(), h_w2.data(), q_elems * sizeof(ck_tile::bf16_t)), 0)
                 << "B=" << B << " max_q=" << max_q << " hq=" << hq << " hk=" << hk;
+            VerifyPagedBatchAgainstReference(h_q,
+                                             h_k,
+                                             h_v,
+                                             h_ref,
+                                             h_sq,
+                                             h_sk,
+                                             h_bt,
+                                             pps,
+                                             P,
+                                             hq,
+                                             hk,
+                                             D,
+                                             hq * D,
+                                             D,
+                                             hq * D,
+                                             D,
+                                             1.0f / std::sqrt(static_cast<float>(D)),
+                                             true,
+                                             std::vector<std::size_t>{0u, 1u, 63u, 127u},
+                                             7);
         };
 
     // grid_mode == 2: 512-WG uniform & jagged varlen GroupWgpL2, plus 1024-WG D128SingleTileGqa.
@@ -4076,7 +4106,6 @@ TEST(BatchPrefillCodegenApi, D64M256N64AsmDispatchSplitAndExactSoftmaxParity)
     using ck_tile::detail::CanUseFmhaPageTileD64M256N64Asm;
     const auto* const p16 = reinterpret_cast<const void*>(std::uintptr_t{0x10000});
     const auto* const p8  = reinterpret_cast<const void*>(std::uintptr_t{0x10008});
-    const auto* const p0  = static_cast<const void*>(nullptr);
 
     // 1. Host dispatch predicate unit checks (GQA-8/4/2, dense/causal/SWA, edge & fallback gates).
     EXPECT_TRUE(CanUseFmhaPageTileD64M256N64Asm(true,
@@ -5075,7 +5104,6 @@ TEST(BatchPrefillCodegenApi, D64M128N64AsmDispatchSplitAndExactSoftmaxParity)
     using ck_tile::detail::CanUseFmhaPageTileD64M256N64Asm;
     const auto* const p16 = reinterpret_cast<const void*>(std::uintptr_t{0x10000});
     const auto* const p8  = reinterpret_cast<const void*>(std::uintptr_t{0x10008});
-    const auto* const p0  = static_cast<const void*>(nullptr);
 
     // 1. Host dispatch predicate checks: P=0 Q=4096 hands off from M256xN64 ASM to M128xN64 ASM
     //    on 96-CU, while GQA-8/4/2 dense/causal/SWA enter M128xN64 ASM and MHA/unaligned reject.
@@ -5736,6 +5764,8 @@ TEST(BatchPrefillCodegenApi, SplitMergeNKernel3DGridAdaptiveR1R2Parity)
 
 TEST(BatchPrefillCodegenApi, D64M256N64QPrescaledDualLoopSpikeSafeAndHc4Parity)
 {
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
     using Layout = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
     constexpr int D = 64;
     constexpr int P = 64;
@@ -5925,9 +5955,13 @@ TEST(BatchPrefillCodegenApi, D64M256N64QPrescaledDualLoopSpikeSafeAndHc4Parity)
                       std::string::npos)
                 << "mode=" << mode << " log=" << log_out;
         else
+        {
             EXPECT_NE(log_out.find("_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"),
                       std::string::npos)
                 << "mode=" << mode << " log=" << log_out;
+            EXPECT_NE(log_out.find("[asm_qpre]"), std::string::npos)
+                << "expected [asm_qpre] tag for mode=" << mode << " log=" << log_out;
+        }
 
         std::vector<ck_tile::bf16_t> h_o(h_q_pre.size());
         d_o.FromDevice(h_o.data());
@@ -5991,39 +6025,86 @@ TEST(BatchPrefillCodegenApi, D64M256N64QPrescaledDualLoopSpikeSafeAndHc4Parity)
         run_case(1, 512, 4096, 16, 2, layout, mask_enum::mask_bottom_right, -1, "m128_fallback", true);
     }
 
-    // 6. Contract refusal: q_prescaled rejected when combined with logits_soft_cap.
+    // 6. Contract refusal with valid buffers + positive control: logits_soft_cap succeeds when
+    //    q_prescaled=false and is refused solely when toggling q_prescaled=true.
     {
+        constexpr int rQ = 256, rK = 1024, rHq = 8, rHk = 1, rPages = rK / P;
         auto t = MakeBpTraits(D,
                               "bf16",
                               P,
-                              Layout::VECTORIZED_LAYOUT,
+                              Layout::LINEAR_LAYOUT,
                               ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D,
                               mask_enum::mask_bottom_right);
         t.has_logits_soft_cap = true;
+        std::vector<int32_t> h_sq{0, rQ}, h_sk{rK}, h_bt(rPages);
+        for(int i = 0; i < rPages; ++i)
+            h_bt[i] = i;
+        ck_tile::DeviceMem d_q(static_cast<std::size_t>(rQ) * rHq * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_k(static_cast<std::size_t>(rPages) * P * rHk * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_v(static_cast<std::size_t>(rPages) * P * rHk * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_o(static_cast<std::size_t>(rQ) * rHq * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_sq(h_sq.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_sk(h_sk.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_bt(h_bt.size() * sizeof(int32_t));
+        d_q.SetZero();
+        d_k.SetZero();
+        d_v.SetZero();
+        d_o.SetZero();
+        d_sq.ToDevice(h_sq.data());
+        d_sk.ToDevice(h_sk.data());
+        d_bt.ToDevice(h_bt.data());
+
         fmha_batch_prefill_args a{};
-        a.batch            = 1;
-        a.seqlen_q         = 256;
-        a.max_seqlen_q     = 256;
-        a.seqlen_k         = 1024;
-        a.hdim_q           = D;
-        a.hdim_v           = D;
-        a.nhead_q          = 8;
-        a.nhead_k          = 1;
-        a.num_total_pages  = 16;
-        a.page_block_size  = P;
-        a.kv_memory_layout = Layout::VECTORIZED_LAYOUT;
-        a.kv_lookup_table  = t.kv_lookup_table;
-        a.logits_soft_cap  = 30.0f;
-        a.num_splits       = 1;
-        a.q_prescaled      = true;
+        a.q_ptr                    = d_q.GetDeviceBuffer();
+        a.k_ptr                    = d_k.GetDeviceBuffer();
+        a.v_ptr                    = d_v.GetDeviceBuffer();
+        a.o_ptr                    = d_o.GetDeviceBuffer();
+        a.seqstart_q_ptr           = d_sq.GetDeviceBuffer();
+        a.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+        a.kv_page_indices          = d_bt.GetDeviceBuffer();
+        a.batch                    = 1;
+        a.seqlen_q                 = rQ;
+        a.max_seqlen_q             = rQ;
+        a.seqlen_k                 = rK;
+        a.hdim_q                   = D;
+        a.hdim_v                   = D;
+        a.nhead_q                  = rHq;
+        a.nhead_k                  = rHk;
+        a.num_total_pages          = rPages;
+        a.page_block_size          = P;
+        a.kv_memory_layout         = Layout::LINEAR_LAYOUT;
+        a.kv_lookup_table          = t.kv_lookup_table;
+        a.batch_stride_block_table = rPages;
+        a.scale_s                  = 0.125f;
+        a.stride_q                 = rHq * D;
+        a.stride_k                 = rHk * D;
+        a.stride_v                 = rHk * D;
+        a.stride_o                 = rHq * D;
+        a.nhead_stride_q           = D;
+        a.nhead_stride_k           = D;
+        a.nhead_stride_v           = D;
+        a.nhead_stride_o           = D;
+        a.batch_stride_k           = P * rHk * D;
+        a.batch_stride_v           = P * rHk * D;
+        a.window_size_left         = -1;
+        a.window_size_right        = 0;
+        a.mask_type                = static_cast<int>(mask_enum::mask_bottom_right);
+        a.logits_soft_cap          = 30.0f;
+        a.num_splits               = 1;
         const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
-        EXPECT_LT(fmha_batch_prefill(t, a, sc), 0.0f);
+        a.q_prescaled              = false;
+        ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f) << "positive control (softcap without q_prescaled) must succeed";
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        a.q_prescaled = true;
+        EXPECT_LT(fmha_batch_prefill(t, a, sc), 0.0f) << "softcap + q_prescaled must be refused";
     }
 }
 
 
 TEST(BatchPrefillCodegenApi, D64M256N64DefaultNoLMAndGuardedMaxParity)
 {
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
     using Layout = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
     constexpr int D = 64;
     constexpr int P = 64;
@@ -6172,6 +6253,9 @@ TEST(BatchPrefillCodegenApi, D64M256N64DefaultNoLMAndGuardedMaxParity)
         EXPECT_NE(log_out.find("_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"),
                   std::string::npos)
             << "mode=" << mode << " log=" << log_out;
+        const std::string expected_tag = use_guarded_max ? "[asm_guarded_max]" : "[asm_nolm]";
+        EXPECT_NE(log_out.find(expected_tag), std::string::npos)
+            << "expected " << expected_tag << " for mode=" << mode << " log=" << log_out;
 
         std::vector<ck_tile::bf16_t> h_o(h_q.size());
         d_o.FromDevice(h_o.data());
@@ -6231,37 +6315,89 @@ TEST(BatchPrefillCodegenApi, D64M256N64DefaultNoLMAndGuardedMaxParity)
         run_case(1, 512, 16384, 32, 4, layout, mask_enum::mask_bottom_right, -1, "guarded_sigma18_spike", true, true);
     }
 
-    // 4. Contract refusal: q_prescaled and guarded_max are mutually exclusive.
+    // 4. Contract refusal with valid buffers + positive controls: q_prescaled and guarded_max
+    //    each succeed individually on the M256xN64 ASM arm and are refused when both are set.
     {
+        constexpr int rQ = 512, rK = 10240, rHq = 32, rHk = 4, rPages = rK / P;
         auto t = MakeBpTraits(D,
                               "bf16",
                               P,
                               Layout::VECTORIZED_LAYOUT,
                               ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D,
                               mask_enum::mask_bottom_right);
+        std::vector<int32_t> h_sq{0, rQ}, h_sk{rK}, h_bt(rPages);
+        for(int i = 0; i < rPages; ++i)
+            h_bt[i] = i;
+        ck_tile::DeviceMem d_q(static_cast<std::size_t>(rQ) * rHq * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_k(static_cast<std::size_t>(rPages) * P * rHk * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_v(static_cast<std::size_t>(rPages) * P * rHk * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_o(static_cast<std::size_t>(rQ) * rHq * D * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_sq(h_sq.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_sk(h_sk.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_bt(h_bt.size() * sizeof(int32_t));
+        d_q.SetZero();
+        d_k.SetZero();
+        d_v.SetZero();
+        d_o.SetZero();
+        d_sq.ToDevice(h_sq.data());
+        d_sk.ToDevice(h_sk.data());
+        d_bt.ToDevice(h_bt.data());
+
         fmha_batch_prefill_args a{};
-        a.batch                 = 1;
-        a.seqlen_q              = 256;
-        a.max_seqlen_q          = 256;
-        a.seqlen_k              = 1024;
-        a.hdim_q                = D;
-        a.hdim_v                = D;
-        a.nhead_q               = 8;
-        a.nhead_k               = 1;
-        a.num_total_pages       = 16;
-        a.page_block_size       = P;
-        a.kv_memory_layout      = Layout::VECTORIZED_LAYOUT;
-        a.kv_lookup_table       = t.kv_lookup_table;
-        a.num_splits            = 1;
+        a.q_ptr                    = d_q.GetDeviceBuffer();
+        a.k_ptr                    = d_k.GetDeviceBuffer();
+        a.v_ptr                    = d_v.GetDeviceBuffer();
+        a.o_ptr                    = d_o.GetDeviceBuffer();
+        a.seqstart_q_ptr           = d_sq.GetDeviceBuffer();
+        a.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+        a.kv_page_indices          = d_bt.GetDeviceBuffer();
+        a.batch                    = 1;
+        a.seqlen_q                 = rQ;
+        a.max_seqlen_q             = rQ;
+        a.seqlen_k                 = rK;
+        a.hdim_q                   = D;
+        a.hdim_v                   = D;
+        a.nhead_q                  = rHq;
+        a.nhead_k                  = rHk;
+        a.num_total_pages          = rPages;
+        a.page_block_size          = P;
+        a.kv_memory_layout         = Layout::VECTORIZED_LAYOUT;
+        a.kv_lookup_table          = t.kv_lookup_table;
+        a.batch_stride_block_table = rPages;
+        a.scale_s                  = 0.125f;
+        a.stride_q                 = rHq * D;
+        a.stride_k                 = rHk * D;
+        a.stride_v                 = rHk * D;
+        a.stride_o                 = rHq * D;
+        a.nhead_stride_q           = D;
+        a.nhead_stride_k           = P * D;
+        a.nhead_stride_v           = P * D;
+        a.nhead_stride_o           = D;
+        a.batch_stride_k           = P * rHk * D;
+        a.batch_stride_v           = P * rHk * D;
+        a.window_size_left         = -1;
+        a.window_size_right        = 0;
+        a.mask_type                = static_cast<int>(mask_enum::mask_bottom_right);
+        a.num_splits               = 1;
+        ck_tile::ScopedFmhaFwdTestTopologyOverride ov_96(96u, 3u);
+        const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
+        a.q_prescaled = false;
+        a.guarded_max = true;
+        ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f) << "positive control (guarded_max only) must succeed";
+        a.q_prescaled = true;
+        a.guarded_max = false;
+        ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f) << "positive control (q_prescaled only) must succeed";
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         a.q_prescaled = true;
         a.guarded_max = true;
-        const ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
-        EXPECT_LT(fmha_batch_prefill(t, a, sc), 0.0f);
+        EXPECT_LT(fmha_batch_prefill(t, a, sc), 0.0f) << "q_prescaled + guarded_max must be refused";
     }
 }
 
 TEST(BatchPrefillCodegenApi, D64AsmSwaLeftEdgePoisonKeyParity)
 {
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
     using Layout    = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
     constexpr int D = 64;
     constexpr int P = 64;
@@ -6438,6 +6574,12 @@ TEST(BatchPrefillCodegenApi, D64AsmSwaLeftEdgePoisonKeyParity)
             expect_m256 ? "_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"
                         : "_b128x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o4_";
         EXPECT_NE(log_out.find(expected_kernel), std::string::npos) << tag << " log=" << log_out;
+        if(expect_m256)
+        {
+            const std::string expected_tag =
+                use_q_prescaled ? "[asm_qpre]" : (use_guarded_max ? "[asm_guarded_max]" : "[asm_nolm]");
+            EXPECT_NE(log_out.find(expected_tag), std::string::npos) << tag << " log=" << log_out;
+        }
 
         std::vector<ck_tile::bf16_t> h_o(h_q.size());
         d_o.FromDevice(h_o.data());
@@ -6509,6 +6651,8 @@ TEST(BatchPrefillCodegenApi, D64AsmSwaLeftEdgePoisonKeyParity)
 
 TEST(BatchPrefillCodegenApi, D64AsmTwoStageEscalatingRowMaxOverflowStress)
 {
+    if(ck_tile::get_device_name() != "gfx1250")
+        GTEST_SKIP() << "gfx1250 device required";
     using Layout    = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
     constexpr int D = 64;
     constexpr int P = 64;
@@ -6676,6 +6820,11 @@ TEST(BatchPrefillCodegenApi, D64AsmTwoStageEscalatingRowMaxOverflowStress)
             expect_m256 ? "_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"
                         : "_b128x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o4_";
         EXPECT_NE(log_out.find(expected_kernel), std::string::npos) << tag << " log=" << log_out;
+        if(expect_m256)
+        {
+            const std::string expected_tag = use_guarded_max ? "[asm_guarded_max]" : "[asm_nolm]";
+            EXPECT_NE(log_out.find(expected_tag), std::string::npos) << tag << " log=" << log_out;
+        }
 
         std::vector<ck_tile::bf16_t> h_o(h_q.size());
         d_o.FromDevice(h_o.data());
@@ -6728,6 +6877,57 @@ TEST(BatchPrefillCodegenApi, D64AsmTwoStageEscalatingRowMaxOverflowStress)
     }
 }
 
+
+TEST(BatchPrefillCodegenApi, DirectCppRoutingPredicatesContract)
+{
+    using ck_tile::detail::CanUseFmhaPageTileD128M256W8;
+    using ck_tile::detail::CanUseFmhaPageTileD64M128N64;
+    using ck_tile::detail::CanUseFmhaPageTileM256W8;
+    using ck_tile::detail::ComputeFmhaPageTilePackedNumBlocks;
+
+    // 1. ComputeFmhaPageTilePackedNumBlocks: packed GQA=8 (pack_g=8, pk_m=16) vs unpacked GQA=1.
+    EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
+                  true, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 64, 32 * 64, 64, 128),
+              16u);
+    EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
+                  false, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 64, 32 * 64, 64, 128),
+              32u);
+    // Non-contiguous head stride disables packing and falls back to unpacked blocks.
+    EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
+                  true, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 128, 32 * 64, 64, 128),
+              32u);
+
+    // 2. CanUseFmhaPageTileM256W8: WGP boundaries on 96-CU (48 WGPs) and 256-CU (128 WGPs),
+    //    prefix thresholds 12288 / 49152, SWA refusal, and GQA<8 refusal.
+    EXPECT_TRUE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 96u, 1, 256, 12544, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 96u, 1, 256, 12543, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    // WGP < m256_wgs < 2*WGP requires prefix >= 49152 (96-CU: 64 WGs in (48, 96)).
+    EXPECT_TRUE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 96u, 1, 512, 49664, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 96u, 1, 512, 49663, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    // Rejects finite left window, non-zero right window, or GQA=4 (< 8).
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, 2048, 0, 96u, 1, 256, 16384, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 1, 96u, 1, 256, 16384, 32, 4, 64, 64, 32 * 64, 64, 32 * 64, 64));
+    EXPECT_FALSE(CanUseFmhaPageTileM256W8(
+        true, true, -1, 0, 96u, 1, 256, 16384, 16, 4, 64, 64, 16 * 64, 64, 16 * 64, 64));
+
+    // 3. CanUseFmhaPageTileD128M256W8: unmasked KV>=16384, causal Q>=32768, prefix>=24576.
+    EXPECT_TRUE(CanUseFmhaPageTileD128M256W8(true, true, false, -1, -1, 96u, 1, 1024, 16384, 32));
+    EXPECT_FALSE(CanUseFmhaPageTileD128M256W8(true, true, false, -1, -1, 96u, 1, 1024, 4096, 32));
+    EXPECT_TRUE(CanUseFmhaPageTileD128M256W8(true, false, true, -1, 0, 256u, 1, 32768, 32768, 32));
+    EXPECT_TRUE(CanUseFmhaPageTileD128M256W8(true, false, true, -1, 0, 96u, 1, 2048, 26624, 32));
+    EXPECT_FALSE(CanUseFmhaPageTileD128M256W8(true, false, true, 2048, 0, 96u, 1, 2048, 26624, 32));
+
+    // 4. CanUseFmhaPageTileD64M128N64: validates non-empty GQA packing path directly in C++.
+    EXPECT_FALSE(CanUseFmhaPageTileD64M128N64(
+        true, true, -1, 0, 96u, 1, 128, 128, 8, 8, 64, 64, 8 * 64, 64, 8 * 64, 64));
+}
+
 } // namespace
 
 TEST(BatchPrefillCodegenApi, WorkspaceQueryAndLaunchAgreeOnOAccPtrAlignment)
@@ -6754,9 +6954,20 @@ TEST(BatchPrefillCodegenApi, WorkspaceQueryAndLaunchAgreeOnOAccPtrAlignment)
     for(int i = 0; i < pages; ++i)
         h_block_table[i] = i;
 
-    ck_tile::DeviceMem d_q(h_q), d_k(h_k_vec), d_v(h_v_vec);
+    ck_tile::DeviceMem d_q(h_q.size() * sizeof(ck_tile::bf16_t));
+    ck_tile::DeviceMem d_k(h_k_vec.size() * sizeof(ck_tile::bf16_t));
+    ck_tile::DeviceMem d_v(h_v_vec.size() * sizeof(ck_tile::bf16_t));
     ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
-    ck_tile::DeviceMem d_ssq(h_seqstart_q), d_sk(h_seqlen_k), d_bt(h_block_table);
+    ck_tile::DeviceMem d_ssq(h_seqstart_q.size() * sizeof(int32_t));
+    ck_tile::DeviceMem d_sk(h_seqlen_k.size() * sizeof(int32_t));
+    ck_tile::DeviceMem d_bt(h_block_table.size() * sizeof(int32_t));
+    d_q.ToDevice(h_q.data());
+    d_k.ToDevice(h_k_vec.data());
+    d_v.ToDevice(h_v_vec.data());
+    d_o.SetZero();
+    d_ssq.ToDevice(h_seqstart_q.data());
+    d_sk.ToDevice(h_seqlen_k.data());
+    d_bt.ToDevice(h_block_table.data());
 
     fmha_batch_prefill_traits traits{};
     traits.hdim_q              = D;
@@ -6782,7 +6993,10 @@ TEST(BatchPrefillCodegenApi, WorkspaceQueryAndLaunchAgreeOnOAccPtrAlignment)
     args.o_ptr                    = d_o.GetDeviceBuffer();
     args.seqstart_q_ptr           = d_ssq.GetDeviceBuffer();
     args.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
-    args.block_table_ptr          = d_bt.GetDeviceBuffer();
+    args.kv_page_indices          = d_bt.GetDeviceBuffer();
+    args.kv_memory_layout         = traits.kv_memory_layout;
+    args.kv_lookup_table          = traits.kv_lookup_table;
+    args.num_splits               = 1;
     args.batch_stride_block_table = pages;
     args.num_total_pages          = pages;
     args.page_block_size          = P;
@@ -6878,9 +7092,20 @@ TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
             for(int i = 0; i < pages; ++i)
                 h_block_table[i] = i;
 
-            ck_tile::DeviceMem d_q(h_q), d_k(h_k_vec), d_v(h_v_vec);
+            ck_tile::DeviceMem d_q(h_q.size() * sizeof(ck_tile::bf16_t));
+            ck_tile::DeviceMem d_k(h_k_vec.size() * sizeof(ck_tile::bf16_t));
+            ck_tile::DeviceMem d_v(h_v_vec.size() * sizeof(ck_tile::bf16_t));
             ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
-            ck_tile::DeviceMem d_ssq(h_seqstart_q), d_sk(h_seqlen_k), d_bt(h_block_table);
+            ck_tile::DeviceMem d_ssq(h_seqstart_q.size() * sizeof(int32_t));
+            ck_tile::DeviceMem d_sk(h_seqlen_k.size() * sizeof(int32_t));
+            ck_tile::DeviceMem d_bt(h_block_table.size() * sizeof(int32_t));
+            d_q.ToDevice(h_q.data());
+            d_k.ToDevice(h_k_vec.data());
+            d_v.ToDevice(h_v_vec.data());
+            d_o.SetZero();
+            d_ssq.ToDevice(h_seqstart_q.data());
+            d_sk.ToDevice(h_seqlen_k.data());
+            d_bt.ToDevice(h_block_table.data());
 
             fmha_batch_prefill_traits traits{};
             traits.hdim_q              = D;
@@ -6908,7 +7133,10 @@ TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
             args.o_ptr                    = d_o.GetDeviceBuffer();
             args.seqstart_q_ptr           = d_ssq.GetDeviceBuffer();
             args.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
-            args.block_table_ptr          = d_bt.GetDeviceBuffer();
+            args.kv_page_indices          = d_bt.GetDeviceBuffer();
+            args.kv_memory_layout         = traits.kv_memory_layout;
+            args.kv_lookup_table          = traits.kv_lookup_table;
+            args.num_splits               = 1;
             args.batch_stride_block_table = pages;
             args.num_total_pages          = pages;
             args.page_block_size          = P;
@@ -6942,6 +7170,12 @@ TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
             else
                 EXPECT_EQ(ws, std::size_t{0}) << "expected unsplit for D=" << D;
 
+            ck_tile::DeviceMem d_ws(std::max<std::size_t>(ws, 16u));
+            if(ws > 0u)
+            {
+                args.o_acc_ptr   = d_ws.GetDeviceBuffer();
+                args.o_acc_bytes = ws;
+            }
             ASSERT_GE(fmha_batch_prefill(traits, args, sc), 0.0f) << "D=" << D << " K=" << K;
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             std::vector<ck_tile::bf16_t> h_o(h_q.size());
