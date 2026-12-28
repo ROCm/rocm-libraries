@@ -76,6 +76,7 @@ set(rocblas_no_tensile_test_source
     blas_ex/scal_ex_gtest.cpp
     # blas2
     blas2/trsv_gtest.cpp
+    blas2/trsv_scale_gtest.cpp
     blas2/gbmv_gtest.cpp
     blas2/gemv_gtest.cpp
     blas2/hbmv_gtest.cpp
