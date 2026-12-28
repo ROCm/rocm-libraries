@@ -319,14 +319,15 @@ def checkLoopMapping(contract, streams, accessed, blockOf, loopOf, loop, kernelN
                                      % (kernelName, *streams[gen], len(landing)))
 
 
-def referencePredecessors(blocks, back):
+def referencePredecessors(blocks, back, detours=frozenset()):
     """`{block index: predecessor index}`: the block each block's reference path comes from, of
     its predecessors that control reaches and that do not reach it by a back edge the one latest
     in program order.
 
     The reference path is the program-order path to a block. It runs every loop once, and past a
-    branch whose arms rejoin it comes down the arm written last; an arm that never reaches the
-    block, such as the optimized no-load loop that leaves through the global write, is not on
+    branch whose arms rejoin it comes down the arm written last, but not down one of `detours`, the
+    blocks holding a swap the tokens do not follow, while another arm rejoins it. An arm that never
+    reaches the block, such as the optimized no-load loop that leaves through the global write, is not on
     it, and neither is code control never reaches, such as the tile-mapping code the cluster PAP
     handoff branches over, which falls through into the label the branch jumps to."""
     live = reachable(blocks)
@@ -336,8 +337,9 @@ def referencePredecessors(blocks, back):
             continue
         for successor in block.successors:
             if (block.index, successor.index) not in back:
-                out[successor.index] = max(out.get(successor.index, -1), block.index)
-    return out
+                out.setdefault(successor.index, []).append(block.index)
+    return {index: max(predecessors, key=lambda source: (source not in detours, source))
+            for index, predecessors in out.items()}
 
 
 def reachable(blocks, start=0):
@@ -500,8 +502,9 @@ _ADDRESSED_BY = {TENSOR_STREAM: ("fills", "descriptor"), READ_STREAM: ("reads", 
 
 def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName=""):
     """K6: a TDM fill writes the buffer its descriptor points at, and an LDS read reads the one its
-    address points at, so its token names that buffer: the phase of its stream on entering its
-    block, moved on by the swaps the block makes before the access. The frame derives each
+    address points at, or `ActionRecord.ahead` buffers past it, so its token names that buffer:
+    the phase of its stream on entering its block, moved on by the swaps the block makes before the
+    access and by `ahead`. The frame derives each
     access's gdelta from its token, so a token one swap behind the address would otherwise pass for
     an access of the other buffer, and StinkyTofu would order the wrong pair."""
     wrong = []
@@ -521,7 +524,8 @@ def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName="
             for access in data["accesses"]:
                 key = (OPERANDS[access["operand"]], record.stream)
                 generation = generations[key]
-                points = (frames[block.index][generation.id] + moved.get(key, 0)) % generation.ring
+                points = (frames[block.index][generation.id] + moved.get(key, 0)
+                          + record.ahead) % generation.ring
                 if access["absolute"] % generation.ring != points:
                     wrong.append("%s %s buffer %d of %s, its %s buffer %d"
                                  % (_text(inst), verb, access["absolute"], key[0], address, points))
@@ -582,7 +586,9 @@ def nameActions(writer, body):
     back = backEdges(blocks)
     generations = _generationsOf(actions, stamped, ring)
     swaps = frame.swaps = _swapsByBlock(actions)
-    frames = textFrames(blocks, referencePredecessors(blocks, back), swaps, generations, ring)
+    detours = {block.index for record, block in actions.values() if record.detour}
+    frames = textFrames(blocks, referencePredecessors(blocks, back, detours), swaps, generations,
+                        ring)
     checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName)
     accessed = {}
     for block in blocks:

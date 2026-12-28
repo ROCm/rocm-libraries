@@ -24,6 +24,8 @@ _OWN_TDM2_PGR1 = {"StinkyTofuGirFrameMode": "",
                   "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1"]}
 _OWN_TDM2_PGR2 = {"StinkyTofuGirFrameMode": "",
                   "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1", "tdm2_pgr2"]}
+_OWN_TDM2_EPS = {"StinkyTofuGirFrameMode": "",
+                 "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1", "tdm2_pgr2", "tdm2_eps"]}
 
 
 def _mode(value):
@@ -300,6 +302,33 @@ def test_owning_tdm2_pgr2_changes_its_ownable_kernels_alone():
             assert changed == _ownablePgr2(kernel), base
             owned += [base] if changed else []
     assert len(owned) >= 2
+
+
+def test_owning_tdm2_eps_changes_its_ownable_kernels_alone():
+    # The two copies of an ExpandPointerSwap loop each fill one buffer and read the other, so each
+    # needs its own pair of fences: one before its fill, one before it reads what was filled.
+    owned = 0
+    for entry in corpus.MANIFEST:
+        if not any(family == Families.TDM2_EPS for family, _ in entry.expect):
+            continue
+        before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
+                  if not err}
+        for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_EPS):
+            assert err == 0 and base in before
+            changed = corpus.canonicalAsm(src) != corpus.canonicalAsm(before[base])
+            assert changed == Mode.ownable(kernel), base
+            if not changed:
+                continue
+            owned += 1
+            assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+            start = src.index("\nlabel_LoopBeginL:")
+            end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+            copies = src[start:end].split("tensor_load_to_lds")
+            assert len(copies) == 3, base
+            for beforeFill, after in zip(copies, copies[1:]):
+                assert "GIR fence (WAR)" in beforeFill, base
+                assert "GIR fence (RAW)" in after, base
+    assert owned >= 3
 
 
 def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop():

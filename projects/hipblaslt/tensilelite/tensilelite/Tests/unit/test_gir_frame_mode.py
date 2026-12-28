@@ -23,6 +23,8 @@ TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_Stink
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 #: A tdm2_pgr1 kernel GIR can own: the tdm3 kernel above at PGR1, on two LDS buffers.
 TDM2_PGR1 = dict(TDM2_PGR2, PrefetchGlobalRead=1)
+#: A tdm2_eps kernel GIR can own: the tdm2_pgr1 kernel above with two copies of its loop.
+TDM2_EPS = dict(TDM2_PGR1, ExpandPointerSwap=True)
 
 
 @pytest.fixture
@@ -52,6 +54,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
     assert Mode.girFrameMode(TDM2_PGR1) == Mode.OWN
     assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=0)) == Mode.OFF
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
+    assert Mode.girFrameMode(TDM2_EPS) == Mode.OWN
     assert Mode.ownedFamilies() == Mode.OWNABLE_FAMILIES
 
 
@@ -178,6 +181,41 @@ def test_gir_does_not_own_a_tdm2_pgr2_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
+    {}, {"PrefetchGlobalRead": 2}, {"LocalSplitU": 2},
+    {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+])
+def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
+    auto(["tdm2_eps"])
+    state = dict(TDM2_EPS, **overrides)
+    assert Mode.ownable(state)
+    assert Mode.girFrameMode(state) == Mode.OWN
+    assert Mode.ownsLegacyLds(state)
+    # Two loop copies cannot turn three buffers, so the kernel keeps two.
+    assert not Mode.keepsLegacyTripleBuffer(state)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"PrefetchGlobalRead": 0},
+    {"ISA": (9, 5, 0)},
+    {"_ScheduleIterAlg": 3},
+    {"NumThreads": 32},
+    {"WaveSplitK": True},
+    {"TDMSplit": True},
+    {"PrefetchAcrossPersistent": True},
+    {"ReuseAcrossPersistent": 1},
+    {"TDMStoreInst": True},
+    {"HalfPLR": True},
+    {"DirectToVgprA": True},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
+])
+def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
+    auto(["tdm2_eps"])
+    state = dict(TDM2_EPS, **overrides)
+    assert not Mode.ownable(state)
+    assert Mode.girFrameMode(state) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", [
     {"enableTDMB": False}, {"1LDSBuffer": 1}, {"ProblemType": {"Sparse": 1}},
 ])
 def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
@@ -194,7 +232,7 @@ def test_gir_owns_the_legacy_families_listed(auto, families):
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
 
 
-@pytest.mark.parametrize("families", [["tdm2_eps"], ["tdm3", "no_such_family"], "tdm3,tdm2_eps"])
+@pytest.mark.parametrize("families", [["tdm2_pap"], ["tdm3", "no_such_family"], "tdm3,tdm2_pap"])
 def test_only_an_ownable_family_may_be_listed(auto, families):
     auto(families)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):

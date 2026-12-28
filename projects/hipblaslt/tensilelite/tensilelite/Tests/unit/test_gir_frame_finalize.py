@@ -62,8 +62,9 @@ class _Recording:
         self.records[len(self.records)] = record
         return len(self.records) - 1
 
-    def read(self, token, inst=None):
-        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
+    def read(self, token, inst=None, ahead=0):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True,
+                                                 ahead=ahead))
         access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(inst or _read(), [token],
@@ -75,10 +76,11 @@ class _Recording:
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
-    def swap(self, stream, instructions=1):
+    def swap(self, stream, instructions=1, detour=False):
         """One swap of `stream`, marked on each of `instructions` instructions as `swap` marks
         the module a swap helper emits."""
-        action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
+        action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",),
+                                                 detour=detour))
         data = Recorder.Stamp(action, "Other")
         marked = [Recorder._stamp(SNop(0, "swap"), data) for _ in range(instructions)]
         return marked[0] if instructions == 1 else _module("swap", *marked)
@@ -590,6 +592,57 @@ def test_a_read_carries_the_token_of_the_buffer_its_address_points_at():
                                    match="reads buffer %d of A, its read address buffer %d"
                                          % (token, points)):
                     Finalize.nameActions(_writer(rec.records, ring), body)
+
+
+def test_a_read_ahead_of_its_address_carries_the_token_of_the_buffer_its_offset_reaches():
+    """K6 for ExpandPointerSwap: the second copy of the loop reads the buffer after the one its
+    address points at, by its own offset. The loop leaves the address at buffer 1."""
+    for ahead, points in ((0, 1), (1, 0)):
+        rec = _Recording()
+        read = rec.read(points, ahead=ahead)
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [], read))
+        rec = _Recording()
+        with pytest.raises(Recorder.GirFrameCheckError,
+                           match="reads buffer %d of A, its read address buffer %d"
+                                 % (1 - points, points)):
+            Finalize.nameActions(_writer(rec.records),
+                                 _prefetchKernel(rec, [], rec.read(1 - points, ahead=ahead)))
+
+
+def _twoCopyLoop(rec, token, detour):
+    """An ExpandPointerSwap loop: its second copy reads buffer 1 by offset, and it is left after
+    either copy. The exit after the first swaps the read address, as `detour` when the tokens past
+    the join do not follow it; the read there carries `token`."""
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    return _module("body",
+                   _module("setupNewTile", rec.fill(0), rec.swap(tensor)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.fill(1),
+                           rec.swap(tensor),
+                           SCBranchSCC1(labelName="label_Odd", comment=""),
+                           rec.read(1, ahead=1), rec.fill(0), rec.swap(tensor),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment=""),
+                           SBranch(labelName="label_End", comment=""),
+                           Label("Odd", ""), rec.swap(read, detour=detour), Label("End", "")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.read(token))))
+
+
+def test_the_reference_path_comes_down_the_exit_the_tokens_follow():
+    """The odd exit is written last but swaps the read address without moving the tokens, so past
+    the join they name the buffers as the even exit leaves them. StinkyTofu learns from the frame
+    that the odd exit arrives one buffer on."""
+    rec = _Recording()
+    frame = Finalize.nameActions(_writer(rec.records), _twoCopyLoop(rec, 0, detour=True))
+    (gen,) = [gen for gen, stream in frame.streams.items() if stream == ("A", Recorder.READ_STREAM)]
+    (odd,) = [action for action, (record, _) in frame.actions.items() if record.detour]
+    tail = max(edge.dst for edge in frame.contract.cfgEdges)
+    assert {edge.src for edge in frame.contract.cfgEdges if edge.dst == tail} > {odd}
+    # The other exit arrives in the frame of the block, so only the odd one needs an entry.
+    assert [incoming for incoming in frame.contract.incomings
+            if incoming.dst == tail and incoming.gen == gen] == [(tail, odd, gen, 1, True)]
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError,
+                       match="reads buffer 0 of A, its read address buffer 1"):
+        Finalize.nameActions(_writer(rec.records), _twoCopyLoop(rec, 0, detour=False))
 
 
 def _withLoopBarrier(barrier):

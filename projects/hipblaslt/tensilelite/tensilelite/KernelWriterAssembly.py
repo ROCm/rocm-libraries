@@ -13357,6 +13357,8 @@ class KernelWriterAssembly(KernelWriter):
                                         comment="copy ValuMetadata blk1 to blk0"))
             elif not kernel["StoreSwapAddr"]:
               oddIterCode.add(self.localReadSwapOffsets(kernel, False, tPM))
+          # The no-load loop's tokens name the buffers as the even exit leaves them.
+          recorderOf(self).detour(oddIterCode)
 
           evenIterPreCode.add(loopLabelEndEvenExit)
           # generate even code here (so far, for PrefetchGlobalRead>=2 only)
@@ -19315,6 +19317,10 @@ class KernelWriterAssembly(KernelWriter):
         else:
           tP["localReadSwapByteOffset"] = kernel["LdsOffsetA_Blk"] if int(swap_parity) else 0
         module.addComment1("local read swap internal offset -> %u" % tP["localReadSwapByteOffset"])
+        # Only the offsets of the reads after this change: the address stays where it is, and the
+        # fan-out writes the values its other registers already hold.
+        module.add(self._lraFanOut(kernel, tc, numLra))
+        return recorderOf(self).rewrite(module, tc, READ_STREAM)
       else:
         n = self._numLraPhase(kernel, tc)
         for i in range(n):

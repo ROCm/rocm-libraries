@@ -3,7 +3,7 @@
 """The GIR frame differential on kernels written without the loop model: TensileLite and StinkyTofu
 must agree.
 
-In GIR frame mode Observe a tdm2_pgr2 kernel carries the frame contract `Finalize` derives from the
+In GIR frame mode Observe a recorded kernel carries the frame contract `Finalize` derives from the
 swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
 StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
 coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
@@ -27,7 +27,7 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family == Families.TDM3 for family, _ in entry.expect)]
+            if any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 
