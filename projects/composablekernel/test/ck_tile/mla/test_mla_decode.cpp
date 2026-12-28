@@ -3,60 +3,10 @@
 
 // The MLA decode kernels against the CPU reference.
 
-#include "mla_decode_runner.hpp"
+#include "mla_decode_test_util.hpp"
 
-#include <gtest/gtest.h>
-
+#include <cmath>
 #include <vector>
-
-namespace {
-
-constexpr float kScale = 0.0721687836f; // 1 / sqrt(192)
-
-void expect_matches_reference(const mla_decode_problem& p,
-                              bool has_lse           = true,
-                              mla_decode_plan forced = {})
-{
-    auto o       = p.make_o();
-    auto lse     = p.make_lse();
-    auto o_ref   = p.make_o();
-    auto lse_ref = p.make_lse();
-
-    const ck_tile::stream_config config{nullptr, false};
-    const auto run = run_mla_decode(p, forced, has_lse, config, o, lse);
-    ASSERT_GE(run.time_ms, 0.f) << run.reason;
-    p.run_reference(o_ref, lse_ref);
-    EXPECT_TRUE(check_mla_decode(o, lse, has_lse, o_ref, lse_ref));
-}
-
-// one query token per sequence
-void expect_matches_reference(const std::vector<int32_t>& seqlens_k,
-                              int nhead,
-                              int page_size          = 64,
-                              bool has_lse           = true,
-                              float scale            = kScale,
-                              mla_decode_plan forced = {})
-{
-    const std::vector<int32_t> seqlens_q(seqlens_k.size(), 1);
-    expect_matches_reference(
-        make_mla_decode_problem(seqlens_q, seqlens_k, nhead, page_size, scale, true, 17),
-        has_lse,
-        forced);
-}
-
-constexpr int kTiles[] = {16, 32, 64, 128};
-
-class MlaDecode : public ::testing::Test
-{
-    protected:
-    void SetUp() override
-    {
-        if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "needs gfx125x";
-    }
-};
-
-} // namespace
 
 // around the ends of a wave's tokens, of a tile, of a round of the waves and of the LDS buffers
 TEST_F(MlaDecode, SequenceLengths)
@@ -144,7 +94,8 @@ TEST_F(MlaDecode, UnevenQueryTokens)
 
 TEST_F(MlaDecode, MostQueryTokens)
 {
-    expect_matches_reference(make_mla_decode_problem({64}, {300}, 4, 64, kScale, true, 41));
+    for(bool causal : {true, false})
+        expect_matches_reference(make_mla_decode_problem({64}, {300}, 4, 64, kScale, causal, 41));
 }
 
 TEST_F(MlaDecode, WithoutLse) { expect_matches_reference({700, 20}, 64, 64, false); }

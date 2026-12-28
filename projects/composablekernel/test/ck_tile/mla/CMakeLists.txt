@@ -11,11 +11,16 @@ if(TARGET tile_mla_decode_instances)
   target_link_libraries(test_ck_tile_mla_decode PRIVATE tile_mla_decode_instances)
   ck_tile_restrict_archs(test_ck_tile_mla_decode "^gfx125")
 
+  # Every instance in few and small launches: the regression tests do not run in CI on gfx1250.
+  add_gtest_executable(test_ck_tile_mla_decode_smoke test_mla_decode_smoke.cpp)
+  target_link_libraries(test_ck_tile_mla_decode_smoke PRIVATE tile_mla_decode_instances)
+  ck_tile_restrict_archs(test_ck_tile_mla_decode_smoke "^gfx125")
+
   # The kernels once more, with their assembly kept: a wait that the expert scheduling mode needs
   # and the compiler leaves out makes the results wrong too seldom for the tests above to rely on.
   get_target_property(MLA_KERNEL_SOURCE_DIR tile_mla_decode_instances SOURCE_DIR)
   set(MLA_KERNEL_SOURCE ${MLA_KERNEL_SOURCE_DIR}/mla_decode.cpp)
-  add_library(tile_mla_decode_assembly OBJECT EXCLUDE_FROM_ALL ${MLA_KERNEL_SOURCE})
+  add_library(tile_mla_decode_assembly OBJECT ${MLA_KERNEL_SOURCE})
   set_source_files_properties(${MLA_KERNEL_SOURCE} PROPERTIES LANGUAGE HIP)
   target_include_directories(tile_mla_decode_assembly PRIVATE ${MLA_KERNEL_SOURCE_DIR})
   get_target_property(MLA_KERNEL_ARCHS tile_mla_decode_instances HIP_ARCHITECTURES)
@@ -42,5 +47,6 @@ if(TARGET tile_mla_decode_instances)
   add_custom_target(ck_tile_mla_tests DEPENDS
     test_ck_tile_mla_decode_host
     test_ck_tile_mla_decode
+    test_ck_tile_mla_decode_smoke
     tile_mla_decode_assembly)
 endif()
