@@ -35,6 +35,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   ignored the group count. The solver is no longer applicable to grouped problems.
 * [Convolution, Pooling] Fixed incorrect results for transposed Winograd convolution and backward pooling with padded channels-last strides.
   Explicit compilation prepares the fallback for padded Winograd before first use, and Find 2.0 saves it when attaching binaries.
+* [Conv] Fixed a convolution failing with `HIP runtime error: out of memory` when device memory was
+  full during Find: a scratch buffer served from host memory no longer leaves the failed device
+  allocation's error for the next kernel launch to report.
 
 ### Added
 * [DB] Added warnings for user kernel caches and find/performance databases on network filesystems.
@@ -58,6 +61,7 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [hipDNN] hipDNN forwarding now runs grouped, depthwise and transposed convolution. The fused
   `miopenConvolutionBiasActivationForward` still fails for transposed convolution.
 * [Conv] With hipDNN forwarding enabled, convolutions with `MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC` set now run on a deterministic hipDNN engine instead of being declined; calls still fail with `miopenStatusUnsupportedOp` when no deterministic engine can serve the problem.
+* [hipDNN Wrapper] Forwarded convolution and batch normalization calls now guard HIP stream capture (returning `miopenStatusUnsupportedOp` on cold handles, uncached plans, un-warmed engines, and in-capture workspace growth while retaining pre-warmed handle buffers until `miopenDestroy`), log a one-time warning when falling back to the handle-owned convolution workspace, harden handle teardown and stream-switch locking, and read handle creation devices directly from `MIOpen_private`.
 
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
