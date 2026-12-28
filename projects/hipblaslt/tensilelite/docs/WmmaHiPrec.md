@@ -85,7 +85,9 @@ without MX blocks or with MX block 32 on both sides.
 StreamK is supported. A tile split along K is safe: each
 part sets its signs up at its own start and restores them before it stores its partial sum.
 
-`Tests/unit/test_WmmaHiPrec.py` replays the sign bookkeeping of both values with exact arithmetic.
+`Tests/unit/test_WmmaHiPrec.py` replays the sign bookkeeping with exact arithmetic, checks the signs in
+generated FP8 and MX FP8 kernels, and covers every reject reason.
+`Tests/common/gemm/gfx1250/wmma_hiprec.yaml` runs the same kernels on the GPU and validates every result.
 
 ### Limits
 

@@ -683,6 +683,36 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   return None
 
 
+def _wmmaHiPrecRejectReason(state):
+  """Why the state cannot run WmmaHiPrec FlipNegate or DoubleStep, None when it can."""
+  pt = state["ProblemType"]
+  if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
+    return "gfx1250 WMMA only"
+  if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
+    return "FP8/BF8/FP4 A and B only (MX allowed)"
+  if not pt["ComputeDataType"].isSingle():
+    return "FP32 accumulator only"
+  if pt["Sparse"] or pt["DataType"].isComplex():
+    return "no sparse or complex"
+  if min(state["MatrixInstM"], state["MatrixInstN"]) != 16 or max(state["MatrixInstM"], state["MatrixInstN"]) not in (16, 32) \
+       or state["MatrixInstB"] != 1:
+    return "16x16 or 32x16 WMMA only"
+  if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
+    return "no DirectToVgpr"
+  if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
+    return "each operand fragment must be loaded once per K step"
+  if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
+    return "no F32X emulation or ReuseAcrossPersistent"
+  # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
+  if max(state["MIWaveTile"]) > 16 and not (
+      all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
+      and ((pt["MXBlockA"], pt["MXBlockB"]) == (0, 0)
+           or ((pt["MXBlockA"], pt["MXBlockB"]) == (32, 32)
+               and (pt["MXBlockFreeA"], pt["MXBlockFreeB"]) == (1, 1)))):
+    return "MIWaveTile <= 16"
+  return None
+
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -9476,32 +9506,7 @@ class Solution(collections.abc.Mapping):
       return
 
     if state["WmmaHiPrec"]:
-      pt = state["ProblemType"]
-      hiPrecReason = None
-      if tuple(state["ISA"]) != (12, 5, 0) or not state["EnableMatrixInstruction"]:
-        hiPrecReason = "gfx1250 WMMA only"
-      elif not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
-        hiPrecReason = "FP8/BF8/FP4 A and B only (MX allowed)"
-      elif not pt["ComputeDataType"].isSingle():
-        hiPrecReason = "FP32 accumulator only"
-      elif pt["Sparse"] or pt["DataType"].isComplex():
-        hiPrecReason = "no sparse or complex"
-      elif min(state["MatrixInstM"], state["MatrixInstN"]) != 16 or max(state["MatrixInstM"], state["MatrixInstN"]) not in (16, 32) \
-           or state["MatrixInstB"] != 1:
-        hiPrecReason = "16x16 or 32x16 WMMA only"
-      elif state.get("DirectToVgprA") or state.get("DirectToVgprB"):
-        hiPrecReason = "no DirectToVgpr"
-      elif state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
-        hiPrecReason = "each operand fragment must be loaded once per K step"
-      elif state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
-        hiPrecReason = "no F32X emulation or ReuseAcrossPersistent"
-      # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
-      elif max(state["MIWaveTile"]) > 16 and not (
-          all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
-          and ((pt["MXBlockA"], pt["MXBlockB"]) == (0, 0)
-               or ((pt["MXBlockA"], pt["MXBlockB"]) == (32, 32)
-                   and (pt["MXBlockFreeA"], pt["MXBlockFreeB"]) == (1, 1)))):
-        hiPrecReason = "MIWaveTile <= 16"
+      hiPrecReason = _wmmaHiPrecRejectReason(state)
       if hiPrecReason:
         reject(state, printRejectionReason, "WmmaHiPrec: %s" % hiPrecReason)
         return
