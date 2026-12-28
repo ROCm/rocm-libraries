@@ -57,6 +57,8 @@ class LegacyFrame:
     blocks: list
     #: action id -> (its ActionRecord, its block).
     actions: dict
+    #: The items of the analysed span, labels included.
+    span: list = field(default_factory=list, repr=False)
     #: The name StinkyTofu gives each block (`blockNames`), by block index.
     names: list = field(default_factory=list)
     #: (module name, class name) of each LDS instruction of the span without GIR action data. K1
@@ -119,6 +121,23 @@ def spanWithModules(body):
     return [(item, names) for _, item, names in flat[first:last + 1]]
 
 
+def takeLoopEntry(body):
+    """Move the `openLoop` module of `body` into the front of its first `loopBody` when no load comes
+    ahead of the loop, as at PGR0: the span then starts at that module, and without the loop's label,
+    which `openLoop` holds, StinkyTofu would see the loop's branch leave the region and no trip after
+    the first. Only for a kernel GIR owns, since the span of one on memory tokens stays as it is.
+    Returns whether it moved the module."""
+    from rocisa.code import Module
+    top = body.items()
+    start = next((index for index, item in enumerate(top) if _holdsPrefetchLoad(item)), 0)
+    if not start or not all(isinstance(item, Module) for item in top[start - 1:start + 1]) \
+            or (top[start - 1].name, top[start].name) != ("openLoop", "loopBody"):
+        return False
+    top[start].add(top[start - 1], 0)
+    body.setItems(top[:start - 1] + top[start:])
+    return True
+
+
 #: The comments of the workgroup barriers by which fused all-to-all orders global memory: every wave's
 #: stores have landed before one of them tells the SDMA engine, or a peer rank, that they have.
 GLOBAL_SYNC_BARRIERS = ("SDMA handshake sync", "every wave passed its last flag wait")
@@ -143,23 +162,40 @@ def keptBarriers(body):
     return found
 
 
+def fencedItems(items):
+    """The part of `items`, a kernel's or a region's in program order, whose LDS fences GIR places:
+    from its first to its last action. The loop that takes control back ahead of the first action
+    belongs to it from its label on, as the main loop does at PGR0: a barrier there orders one trip's
+    reads ahead of the next trip's fill. The tile loop does not, and is still open when the writer
+    asks."""
+    from rocisa.code import Label
+    from ...ir import sched_is_instruction
+    actions = [index for index, item in enumerate(items)
+               if sched_is_instruction(item) and item.getGirActionData() is not None]
+    if not actions:
+        return []
+    first = actions[0]
+    again = {branchTarget(item) for item in items[first:]
+             if sched_is_instruction(item) and isBranch(item)}
+    entries = [index for index, item in enumerate(items[:first])
+               if isinstance(item, Label) and item.getLabelName() in again]
+    return items[min(entries, default=first):actions[-1] + 1]
+
+
 def handOver(frame, kept=()):
     """Hand the region of `frame` to GIR, for a legacy kernel it owns: no workgroup barrier may be
-    left between GIR's first and last action, since GIR's fence placement would take it for a fence
+    left among its `fencedItems`, since GIR's fence placement would take it for a fence
     it did not place, and the region's instructions lose their memory tokens, which the GIR action
     data replaces. `kept` holds the ids of the barriers that stay (`keptBarriers`), which GIR takes
     for the fences they are. Returns how many instructions lost their tokens."""
     from ...ir import sched_is_barrier, sched_rocisa_view
-    span = [inst for block in frame.blocks for inst in block.instructions]
-    actions = [index for index, inst in enumerate(span) if inst.getGirActionData() is not None]
-    if actions:
-        left = [_text(inst) for inst in span[actions[0]:actions[-1]]
-                if sched_is_barrier(inst) and not sched_rocisa_view(inst).clusterScope
-                and id(inst) not in kept]
-        if left:
-            raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
-                                     "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
-    return dropTokens(span)
+    left = [_text(item) for item in fencedItems(frame.span)
+            if sched_is_barrier(item) and not sched_rocisa_view(item).clusterScope
+            and id(item) not in kept]
+    if left:
+        raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
+                                 "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
+    return dropTokens([inst for block in frame.blocks for inst in block.instructions])
 
 
 def branchTarget(inst):
@@ -666,7 +702,7 @@ def nameActions(writer, body):
 
     blocks = splitBlocks(span)
     checkResets(blocks, records, kernelName)
-    frame = LegacyFrame(kernelName, blocks, {}, names=blockNames(blocks),
+    frame = LegacyFrame(kernelName, blocks, {}, span, names=blockNames(blocks),
                         untagged=[(module, type(sched_rocisa_view(inst)).__name__)
                                   for module, inst in lds
                                   if inst.getGirActionData() is None])

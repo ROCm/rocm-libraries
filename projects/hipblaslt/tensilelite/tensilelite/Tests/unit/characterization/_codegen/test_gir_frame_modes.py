@@ -255,9 +255,9 @@ def _ownablePgr1(kernel):
 
 
 def test_owning_tdm2_pgr1_changes_its_ownable_kernels_alone():
-    # GIR owns a tdm2_pgr1 kernel at PGR1 (Mode.ownable): the corpus's PGR0 and ScheduleIterAlg 3
-    # tdm2_pgr1 kernels, and the kernels of the other families its entries hold, come out as they do
-    # when the family is not owned.
+    # GIR owns a tdm2_pgr1 kernel up to PGR1 (Mode.ownable): the corpus's ScheduleIterAlg 3
+    # tdm2_pgr1 kernels, and the kernels of the other families its entries hold, come out as they
+    # do when the family is not owned.
     entries = [entry for entry in corpus.MANIFEST
                if any(family == Families.TDM2_PGR1 for family, _ in entry.expect)]
     owned = []
@@ -288,6 +288,25 @@ def test_an_owned_tdm2_pgr1_kernel_takes_gir_s_fences_in_place_of_the_writer_s(n
     assert "GIR fence (WAR)" in loop
     drain = loop.index("s_wait_tensorcnt 0", loop.index("tensor_load_to_lds"))
     assert "GIR fence (RAW)" in loop[drain:]
+
+
+def test_an_owned_pgr0_kernel_fences_each_trip_from_the_one_before():
+    # The loop fills one buffer and reads it in the same trip, and nothing is loaded ahead of it. The
+    # next trip's fill has to wait for this trip's reads, which GIR only sees along the back edge.
+    config = os.path.join(corpus._COMMON, "cgemm_gfx1250.yaml")
+    kernels = [src for _base, src, err, kernel in emit_kernels_from_config(
+                   config, limit=8, arch="gfx1250", canonical=False, problem_index=0,
+                   global_overrides=_OWN_TDM2_PGR1, with_kernels=True)
+               if not err and kernel["PrefetchGlobalRead"] == 0 and _ownablePgr1(kernel)
+               and _severalWaves(kernel)]
+    assert kernels
+    for src in kernels:
+        start = src.index("\nlabel_LoopBeginL:")
+        end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+        ahead, behind = src[start:end].split("tensor_load_to_lds")
+        assert re.findall(r"s_barrier_wait .*?(GIR fence \(\w+\))", ahead) == ["GIR fence (WAR)"]
+        assert re.findall(r"s_barrier_wait .*?(GIR fence \(\w+\))", behind) == ["GIR fence (RAW)"]
+        assert "auto token transition barrier" not in src[start:end]
 
 
 def _ownablePgr2(kernel):

@@ -54,7 +54,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
     assert Mode.girFrameMode(TDM3) == Mode.OWN
     assert Mode.keepsLegacyTripleBuffer(TDM3)
     assert Mode.girFrameMode(TDM2_PGR1) == Mode.OWN
-    assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=0)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR1, PrefetchGlobalRead=0)) == Mode.OWN
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
     assert Mode.girFrameMode(TDM2_EPS) == Mode.OWN
     assert Mode.girFrameMode(TDM2_PAP) == Mode.OWN
@@ -98,7 +98,8 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
+    {}, {"PrefetchGlobalRead": 0}, {"LocalSplitU": 2},
+    {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"NumThreads": 32},
     {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
@@ -113,8 +114,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    # The region StinkyTofu analyses is the loop body alone, without the back edge.
-    {"PrefetchGlobalRead": 0},
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
     {"WaveSplitK": True},

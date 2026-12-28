@@ -81,8 +81,8 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import (GLOBAL_SYNC_BARRIERS, handOver, keptBarriers,
-                                            nameActions)
+from .Components.GirFrame.Finalize import (GLOBAL_SYNC_BARRIERS, fencedItems, handOver,
+                                            keptBarriers, nameActions, takeLoopEntry)
 from .Components.GirFrame.Divergence import UNCONDITIONAL_BRANCHES, waveDivergentBranches
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
@@ -230,29 +230,24 @@ def applyStinkyTofuOverrides(options, *overrideSets):
 
 def stripGirFencedBarriers(rootModule):
   """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
-  how many: those between its first and last action. A barrier before the first one orders LDS
-  accesses the frame contract does not describe; one after the last action (the tail loop, the
-  epilogue), a cluster-scope barrier, one that orders more than LDS (`keptBarriers`) and a
-  scaffold-owned sync stay as well."""
+  how many: those among its `fencedItems`. A barrier before them orders LDS accesses the frame
+  contract does not describe; one after them (the tail loop, the epilogue), a cluster-scope
+  barrier, one that orders more than LDS (`keptBarriers`) and a scaffold-owned sync stay as
+  well."""
   kept = keptBarriers(rootModule)
-  actions = [index for index, item in enumerate(rootModule.flatitems())
-             if sched_is_instruction(item) and item.getGirActionData() is not None]
-  first = actions[0] if actions else -1
-  last = actions[-1] if actions else -1
-  position = 0
+  fenced = {id(item): item for item in fencedItems(rootModule.flatitems())}
   removed = 0
 
   def strip(module, owned):
-    nonlocal position, removed
+    nonlocal removed
     keptItems = []
     for item in module.items():
       if isinstance(item, Module):
         strip(item, owned or str(item.name) == SCAFFOLD_OWNED_SYNC)
         keptItems.append(item)
         continue
-      index, position = position, position + 1
       if sched_is_barrier(item) and not owned and not sched_rocisa_view(item).clusterScope \
-         and first < index < last and id(item) not in kept:
+         and id(item) in fenced and id(item) not in kept:
         removed += 1
         continue
       keptItems.append(item)
@@ -8041,6 +8036,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
     if GirFrameMode.ownsLegacyLds(kernel):
+      takeLoopEntry(module)
       removedCount = stripGirFencedBarriers(module)
       print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
              f"{removedCount} barrier(s) between its first and last action")

@@ -120,6 +120,52 @@ def test_the_span_runs_from_the_first_load_through_the_last_no_load_loop_body():
     assert Finalize.spanWithModules(_module("body", _module("loopBody", loop))) == []
 
 
+def _pgr0Kernel(rec, *aheadOfTheFill):
+    """A PGR0 main loop: its label lies in `openLoop`, ahead of the module that holds its first load."""
+    return _module("body", _module("setupNewTile", SNop(0, "")),
+                   _module("openLoop", Label("openLoopL", ""), Label("LoopBeginL", "")),
+                   _module("loopBody", *aheadOfTheFill, rec.fill(0), rec.read(0),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")))
+
+
+def test_the_loop_of_a_kernel_without_a_prefetch_runs_back_into_the_region():
+    """`takeLoopEntry` puts the loop's label into the region, so the frame sees its back edge."""
+    rec = _Recording()
+    body = _pgr0Kernel(rec)
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    assert not any(block.label == "label_LoopBeginL" for block in frame.blocks)
+    rec = _Recording()
+    body = _pgr0Kernel(rec)
+    assert Finalize.takeLoopEntry(body) and not Finalize.takeLoopEntry(body)
+    assert [item.name for item in body.items()] == ["setupNewTile", "loopBody"]
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    [loop] = [block for block in frame.blocks if block.label == "label_LoopBeginL"]
+    assert loop in loop.successors
+
+
+def test_the_loop_label_stays_out_of_a_region_that_starts_ahead_of_the_loop():
+    rec = _Recording()
+    body = _module("body", _module("setupNewTile", rec.fill(0)),
+                   _module("openLoop", Label("LoopBeginL", "")), _module("loopBody", rec.read(0)))
+    assert not Finalize.takeLoopEntry(body)
+    assert len(body.items()) == 3
+
+
+def test_a_barrier_ahead_of_a_loop_s_first_action_orders_the_next_trip():
+    """GIR fences the refill of a PGR0 loop, so the writer's barrier may not stay there; one ahead
+    of the loop orders what the frame does not describe."""
+    rec = _Recording()
+    ahead, inside = SBarrier(comment="ahead"), SBarrier(comment="inside")
+    body = _pgr0Kernel(rec, inside)
+    body.items()[0].add(ahead)
+    Finalize.takeLoopEntry(body)
+    fenced = Finalize.fencedItems(body.flatitems())
+    assert [item.comment for item in fenced if isinstance(item, SBarrier)] == ["inside"]
+    with pytest.raises(GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(Finalize.nameActions(_writer(rec.records), body))
+    assert Finalize.fencedItems([ahead]) == []
+
+
 def test_a_block_starts_at_every_label_and_after_every_branch():
     far = SSetPCB64(sgpr(0, 2))
     far.longBranchLabel = "label_Far"
