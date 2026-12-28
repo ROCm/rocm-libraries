@@ -1916,10 +1916,13 @@ TEST(TestCkTileFmhaFwd, QuantScaleMxFromFp8)
 }
 
 // Round-to-nearest P drops small probabilities on long rows; the runner's gain check catches it.
+// MX runs head dim 64, whose kernels without LSE or a sink normalize by the quantized row sum.
 TEST(TestCkTileFmhaFwd, QuantScaleLongRowNoGain)
 {
-    if(!kIsFp8Config || !ck_tile::is_gfx125_supported())
+    if(!(kIsFp8Config || kIsMxFp8Config) || !ck_tile::is_gfx125_supported())
         GTEST_SKIP() << "gfx125x FP8 qr_tdm_sched only";
+    const int hdim = kIsMxFp8Config ? 64 : 128;
+    SKIP_IF_HDIM_NOT_BUILT(hdim);
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
         mode_enum::batch,
@@ -1928,8 +1931,8 @@ TEST(TestCkTileFmhaFwd, QuantScaleLongRowNoGain)
         1, // nhead_k
         {8192},
         {32768},
-        128,
-        128,
+        hdim,
+        hdim,
         0,     // seqlen_knew
         {-1},  // seqlen_qpads
         {-1},  // seqlen_kpads
@@ -1950,7 +1953,7 @@ TEST(TestCkTileFmhaFwd, QuantScaleLongRowNoGain)
         0,     // drop_offset
         false, // drop_prefs
         "0",   // mask
-        "pt",
+        kIsMxFp8Config ? "mx" : "pt",
         true, // is_rotary_interleaved
         1,    // num_splits
         init_method,
@@ -1963,6 +1966,12 @@ TEST(TestCkTileFmhaFwd, QuantScaleLongRowNoGain)
         &kernel_name);
     CHECK_FP8_SCHED_RESULT(result, true);
     EXPECT_EQ(DecodeKernelOf(kernel_name), "sched") << kernel_name;
+    if(kIsMxFp8Config)
+    {
+        EXPECT_NE(kernel_name.find("fmha_fwd_d64_"), std::string::npos) << kernel_name;
+        EXPECT_NE(kernel_name.find("_nlse_"), std::string::npos) << kernel_name;
+        EXPECT_NE(kernel_name.find("_nsink"), std::string::npos) << kernel_name;
+    }
 }
 
 // Every decode row draws the stochastic-rounding seed of query row 0, which must not truncate P.
