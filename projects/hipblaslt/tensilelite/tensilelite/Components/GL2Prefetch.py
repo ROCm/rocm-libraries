@@ -511,7 +511,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                 if useSAddr:
                     if tc == "B" and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and writer.a2aGL2(kernel):
                         mod.add(VMovB32(vgpr(f"GL2PrefetchRowB_{i}"), vgpr(vgprAddrName), comment="token row"))
-                    # the per-lane byte offset must fit in 32 bits
+                    # the per-lane byte offset is signed and must fit in 31 bits
+                    # (GL2PrefetchSAddrOffsetLimitCheck)
                     mod.add(VMulLOU32(vgpr(vgprAddrName), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
                     mod.add(VAddU32(vgpr(vgprAddrName), vgpr(vgprAddrName), vgpr(tmpVgprCoalIdx), comment="coal + perp"))
                     if not isSwizzledTDM:

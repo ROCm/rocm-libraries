@@ -1748,8 +1748,9 @@ namespace TensileLite
             };
 
             // PrefetchGL2SAddr holds each lane's offset into the GL2 prefetch
-            // footprint in one VGPR, computed in elements before the bpe scaling,
-            // so the element and the byte offset must both fit in 32 bits. MX
+            // footprint in one VGPR. The kernel computes it in elements with
+            // unsigned 32-bit math, then scales it to bytes. The byte offset is
+            // signed, so it must fit in 31 bits; the elements may use all 32. MX
             // scales and TLU metadata step by the whole free size per row, so for a
             // K-contiguous A or B they can overflow while the data offset fits.
             struct GL2PrefetchSAddrOffsetLimitCheck
@@ -1815,11 +1816,12 @@ namespace TensileLite
                     return (perp - 1) * pitch + (coal - 1);
                 }
 
-                static bool fits32(size_t elements, float elementBytes)
+                static bool offsetFits(size_t elements, float elementBytes)
                 {
+                    const uint64_t TWO_POW_31 = 2147483648;
                     const uint64_t TWO_POW_32 = 4294967296;
                     return elements < TWO_POW_32
-                           && multiplyElementSize(elements, elementBytes) < TWO_POW_32;
+                           && multiplyElementSize(elements, elementBytes) < TWO_POW_31;
                 }
 
                 // The kernel walks the sparse operand with the compressed strides.
@@ -1888,13 +1890,13 @@ namespace TensileLite
 
                 virtual bool operator()(ContractionProblemGemm const& problem) const override
                 {
-                    return fits32(maxOffsetA(problem), problem.a().elementBytes())
-                           && fits32(maxOffsetB(problem), problem.b().elementBytes())
-                           && fits32(maxOffsetMXSA(problem), scaleBytes(problem.mxsa()))
-                           && fits32(maxOffsetMXSB(problem), scaleBytes(problem.mxsb()))
+                    return offsetFits(maxOffsetA(problem), problem.a().elementBytes())
+                           && offsetFits(maxOffsetB(problem), problem.b().elementBytes())
+                           && offsetFits(maxOffsetMXSA(problem), scaleBytes(problem.mxsa()))
+                           && offsetFits(maxOffsetMXSB(problem), scaleBytes(problem.mxsb()))
                            && (!checksMetadata(problem)
-                               || fits32(maxOffsetMetadata(problem),
-                                         problem.metadata().elementBytes()));
+                               || offsetFits(maxOffsetMetadata(problem),
+                                             problem.metadata().elementBytes()));
                 }
 
                 virtual std::string toString() const override
@@ -1941,14 +1943,14 @@ namespace TensileLite
                     bool               rv = (*this)(problem);
                     std::ostringstream details;
                     details << "A:" << maxOffsetA(problem) << "*" << problem.a().elementBytes()
-                            << "<2^32, B:" << maxOffsetB(problem) << "*"
+                            << "<2^31, B:" << maxOffsetB(problem) << "*"
                             << problem.b().elementBytes()
-                            << "<2^32, MXSA:" << maxOffsetMXSA(problem) << "*"
+                            << "<2^31, MXSA:" << maxOffsetMXSA(problem) << "*"
                             << scaleBytes(problem.mxsa())
-                            << "<2^32, MXSB:" << maxOffsetMXSB(problem) << "*"
-                            << scaleBytes(problem.mxsb()) << "<2^32";
+                            << "<2^31, MXSB:" << maxOffsetMXSB(problem) << "*"
+                            << scaleBytes(problem.mxsb()) << "<2^31";
                     if(checksMetadata(problem))
-                        details << ", Metadata:" << maxOffsetMetadata(problem) << "<2^32";
+                        details << ", Metadata:" << maxOffsetMetadata(problem) << "<2^31";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                     return rv;
                 }
