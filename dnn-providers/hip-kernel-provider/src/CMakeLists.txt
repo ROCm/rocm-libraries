@@ -164,15 +164,21 @@ if(NOT WIN32)
 endif()
 
 target_compile_options(hip_kernel_provider PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+# Prefer the adjacent install/prefix lib/ directory so plain `cmake --install` trees stay
+# relocatable without hardcoding ${ROCM_PATH}/lib. TheRock overwrites INSTALL_RPATH via its
+# global post-subproject hook.
+set(_hkp_plugin_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hkp_plugin_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     hip_kernel_provider
     PROPERTIES CXX_VISIBILITY_PRESET hidden
                LIBRARY_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                ARCHIVE_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
-               INSTALL_RPATH "${ROCM_PATH}/lib"
-               INSTALL_RPATH_USE_LINK_PATH TRUE
-               BUILD_WITH_INSTALL_RPATH TRUE
+               INSTALL_RPATH "\$ORIGIN/../.."
+               BUILD_WITH_INSTALL_RPATH ${_hkp_plugin_build_with_install_rpath}
 )
 
 # Set RPATH origin for TheRock integration
@@ -328,6 +334,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "quick_RMSNorm_Variant3.*"
         "quick_RMSNormBackward_Variant2.*"
         "quick_PRelu_ForwardBackward.*"
+        "quick_StandalonePointwise_*.*"
         "quick_SdpaFwd_*.*"
         "quick_SdpaBackward_*.*"
         "-*DISABLED*"
@@ -447,6 +454,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             INSTALL_SUBDIR hip_kernel_provider
             TEST_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_StandalonePointwise.toml
             ${_pointwise_external_category_args}
+        )
+        _hkp_add_graph_capture_lane(${PROJECT_NAME}-standalone-pointwise "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
+            ENGINE_NAME    "hipkernel:StandalonePointwise"
+            INSTALL_SUBDIR hip_kernel_provider
+            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_StandalonePointwise.toml
         )
     elseif(HIPDNN_ENABLE_KERNEL_INGESTOR AND NOT _pointwise_available)
         message(STATUS

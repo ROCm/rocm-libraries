@@ -6096,8 +6096,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                     validIndices.push_back(keyOfIndex(hipblaslt_ext::getIndexFromAlgo(a.algo)));
                     continue;
                 }
-                // An algo with no UID (a JIT or local kernel, or a non-TensileLite
-                // algo) cannot be selected by UID.
+                // An algo with no UID (a JIT kernel, a local kernel that kept no
+                // UID, or a non-TensileLite algo) cannot be selected by UID.
                 const uint64_t uid = hipblaslt_ext::getUidFromAlgo(handle, a.algo);
                 if(uid != 0)
                     validIndices.push_back(uid);
@@ -6466,8 +6466,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             // The checks after the selection decide whether no solution passes, skips or fails.
             if(byUid)
                 hipblaslt_cerr << "MatmulAlgoUid: no algo from getAllAlgos() has a SolutionUID, "
-                                  "so --solution_uid 0 has nothing to search (each one is a JIT, "
-                                  "local or rocRoller kernel)"
+                                  "so --solution_uid 0 has nothing to search (each one is a JIT "
+                                  "kernel, a local kernel without a UID or a rocRoller kernel)"
                                << std::endl;
         }
         else
