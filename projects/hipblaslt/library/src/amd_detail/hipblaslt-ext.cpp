@@ -43,13 +43,6 @@
 
 namespace
 {
-    int32_t uniformSummationOrderEnabled(hipblasLtHandle_t handle, int32_t pref)
-    {
-        if(pref != -1)
-            return pref;
-        return (handle && static_cast<rocblaslt_handle>(handle)->uniform_summation_order);
-    }
-
     /**
      * Replace the caller's results with the public form of internal ones.
      *
@@ -896,7 +889,7 @@ namespace hipblaslt_ext
             m_data,
             pref.pimpl->workspace_bytes,
             m_streamk_tile_scheduling_mode,
-            uniformSummationOrderEnabled(m_handle, m_uniform_summation_order),
+            m_uniform_summation_order,
             requestedAlgoCount,
             found));
         assignPublicResults(found, heuristicResults);

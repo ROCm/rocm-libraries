@@ -43,6 +43,26 @@
 
 namespace TensileLite
 {
+    // The WmmaHiPrec variants of the gfx1250 8-bit float kernels, as the device library stores
+    // them. Must match tensilelite/WmmaHighPrecisionVariants.py.
+    namespace WmmaHiPrec
+    {
+        enum : int
+        {
+            Default    = 0,
+            FlipNegate = 1,
+            DoubleStep = 2
+        };
+
+        inline const char* name(int variant)
+        {
+            return variant == Default      ? "Default"
+                   : variant == FlipNegate ? "FlipNegate"
+                   : variant == DoubleStep ? "DoubleStep"
+                                           : "unknown";
+        }
+    }
+
     /**
  * \addtogroup User defined parameters
  * @{
@@ -200,6 +220,38 @@ namespace TensileLite
             return m_uniformSummationOrder;
         }
 
+        // HIPBLASLT_MATMUL_DESC_FAST_ACCUM.
+        void setFastAccum(bool fastAccum)
+        {
+            m_fastAccum = fastAccum;
+        }
+
+        bool fastAccum() const
+        {
+            return m_fastAccum;
+        }
+
+        // The WmmaHiPrec of the library variant this problem must run on, for
+        // problem types built in variants.
+        // Derived on every call because the uniform-summation-order request can still
+        // change after the problem is built. An unspecified order (-1) counts as on,
+        // since FlipNegate rounds by position and cannot honor one.
+        int wmmaHighPrecisionVariant() const
+        {
+            if(m_groupWmmaHighPrecisionVariant >= 0)
+                return m_groupWmmaHighPrecisionVariant;
+            if(m_fastAccum)
+                return WmmaHiPrec::Default;
+            return m_uniformSummationOrder == 0 ? WmmaHiPrec::FlipNegate : WmmaHiPrec::DoubleStep;
+        }
+
+        // The variant that the whole grouped call of this gemm runs, which replaces the gemm's
+        // own; -1 for none. See ContractionProblemGroupedGemm::shareFastAccum.
+        void setGroupWmmaHighPrecisionVariant(int variant)
+        {
+            m_groupWmmaHighPrecisionVariant = variant;
+        }
+
         // True when ScaleAlphaVec points to one device scalar which must be
         // broadcast across the output tensor, rather than to a per-row vector.
         void setDeviceScalarAlpha(bool deviceScalarAlpha)
@@ -262,6 +314,8 @@ namespace TensileLite
         int              m_smCountTarget = 0;
         bool             m_deviceScalarAlpha = false; // correctness request; not reset by tuning
         int              m_uniformSummationOrder = -1; // default value
+        int              m_groupWmmaHighPrecisionVariant = -1; // see setGroupWmmaHighPrecisionVariant
+        bool             m_fastAccum             = true; // correctness request; not reset by tuning
         void*            m_occupancyProbeAddr    = nullptr;
         uint32_t         m_occupancyProbeEpoch   = 0;
         uint32_t         m_occupancyProbeMinGrid = 0;
@@ -1884,6 +1938,25 @@ namespace TensileLite
         ContractionProblemGroupedGemm()
             : ContractionProblem(0) {};
         std::vector<ContractionProblemGemm> gemms;
+
+        // One launch runs one FAST_ACCUM variant, but the gemms may ask for different ones. Gives
+        // all of them the one that meets every request: Default if all accept fast accumulation,
+        // else FlipNegate, or DoubleStep once any gemm needs a uniform summation order. Call it
+        // again after a gemm's FAST_ACCUM or uniform summation order changes.
+        void shareFastAccum()
+        {
+            bool fast = true, uniform = false;
+            for(const auto& gemm : gemms)
+            {
+                fast &= gemm.getParams().fastAccum();
+                uniform |= gemm.getParams().uniformSummationOrder() != 0;
+            }
+            for(auto& gemm : gemms)
+                gemm.setParams().setGroupWmmaHighPrecisionVariant(fast      ? WmmaHiPrec::Default
+                                                                  : uniform ? WmmaHiPrec::DoubleStep
+                                                                            : WmmaHiPrec::FlipNegate);
+        }
+
         virtual std::string                 description() const
         {
             throw std::runtime_error("Get the information from gemms[idx].description() instead.");
