@@ -25,12 +25,14 @@
 #include <Tensile/Utils.hpp>
 
 #include <cmath>
+#include <complex>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace TensileLite;
@@ -378,6 +380,65 @@ TEST(DataTypeHelpers, CustomArgTypeStreams)
 // ---------------------------------------------------------------------------
 // KernelArguments
 // ---------------------------------------------------------------------------
+
+TEST(KernelArgumentsBuffer, ScalarWidthsMatchSerializer)
+{
+    using DT = rocisa::DataType;
+    struct Case
+    {
+        std::string_view name;
+        DT               type;
+        ConstantVariant  value;
+        size_t           size;
+    };
+    const Case cases[] = {{"alpha", DT::Int32, 0.0f, sizeof(int32_t)},
+                          {"beta", DT::Int8, int8_t{1}, sizeof(int32_t)},
+                          {"alpha", DT::Half, static_cast<Half>(1.0f), sizeof(float)},
+                          {"param", DT::Float, 1.0, sizeof(float)},
+                          {"param", DT::Double, int32_t{1}, sizeof(double)},
+                          {"param", DT::Int32, int32_t{1}, sizeof(int32_t)},
+                          {"param", DT::Int8, int32_t{1}, sizeof(int8_t)},
+                          {"param", DT::Half, 1.0, sizeof(Half)},
+                          {"param", DT::BFloat16, 1.0, sizeof(BFloat16)},
+                          {"param", DT::ComplexFloat, 1.0, sizeof(std::complex<float>)},
+                          {"param", DT::ComplexDouble, 1.0f, sizeof(std::complex<double>)}};
+    for(auto const& tc : cases)
+    {
+        SCOPED_TRACE(::testing::Message() << tc.name << " type=" << int(tc.type));
+        KernelArgumentsCounter counter;
+        KernelArguments        actual(false);
+        counter.append(tc.name, tc.value, tc.type);
+        actual.append(tc.name, tc.value, tc.type);
+        EXPECT_EQ(actual.size(), tc.size);
+        EXPECT_EQ(counter.size(), actual.size());
+
+        KernelArgumentsCounter zeroCounter;
+        KernelArguments        zeroActual(false);
+        zeroCounter.append(tc.name, 0.0f, tc.type);
+        zeroActual.append(tc.name, 0.0f, tc.type);
+        EXPECT_EQ(zeroActual.size(), tc.size);
+        EXPECT_EQ(zeroCounter.size(), zeroActual.size());
+    }
+}
+
+TEST(KernelArgumentsBuffer, ExternalBufferAcceptsExactSize)
+{
+    KernelArgumentsCounter counter;
+    counter.append<uint32_t>("first", 11);
+    counter.append<uint32_t>("last", 22);
+    std::vector<uint8_t> storage(counter.size());
+
+    KernelArguments actual(false);
+    actual.useExternalPointer(storage.data(), storage.size());
+    actual.append<uint32_t>("first", 11);
+    ASSERT_NO_THROW(actual.append<uint32_t>("last", 22));
+    EXPECT_EQ(actual.size(), counter.size());
+    EXPECT_THROW(actual.append<uint8_t>("overflow", 1), std::runtime_error);
+    EXPECT_EQ(actual.size(), storage.size());
+    uint32_t last = 0;
+    std::memcpy(&last, storage.data() + sizeof(uint32_t), sizeof(last));
+    EXPECT_EQ(last, 22u);
+}
 
 TEST(KernelArgumentsBuffer, UnboundArgumentsBlockDataUntilBound)
 {
