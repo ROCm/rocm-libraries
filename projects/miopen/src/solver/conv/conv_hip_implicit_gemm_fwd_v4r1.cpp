@@ -111,6 +111,10 @@ bool ConvHipImplicitGemmV4R1WrW::IsApplicable(const ExecutionContext& ctx,
         return false;
     if(!problem.IsDirectionBackwardWrW())
         return false;
+    // GemmWrwUniversal is several times faster here on dilated filters, but it gets no workspace
+    // when another non-naive solver applies.
+    if(StartsWith(name, "gfx120") && (problem.GetDilationH() > 1 || problem.GetDilationW() > 1))
+        return false;
     if(!problem.AllTensorsDimsFitIntoInt())
         return false;
     if(!ctx.use_hip_kernels)
