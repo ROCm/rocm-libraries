@@ -44,6 +44,25 @@ class Waits(unittest.TestCase):
             ["vm_vsrc"],
         )
 
+    # Later instructions of another kind can finish first: they do not count, later WMMAs do.
+    def test_counted_valu_waits(self):
+        wmma = "v_wmma_f32_16x16x32_bf16 v[0:7], v[20:27], v[30:37], v[0:7]"
+        other = "v_wmma_f32_16x16x32_bf16 v[8:15], v[60:67], v[30:37], v[8:15]"
+        fma, exp = "v_fma_f32 v40, v41, v42, v43", "v_exp_f32_e32 v44, v45"
+        wait, load = "s_wait_alu depctr_va_vdst(1)", "ds_load_b128 v[20:23], v50"
+        self.assertEqual(fields(wmma, fma, wait, load, "s_endpgm"), ["va_vdst"])
+        self.assertEqual(fields(wmma, exp, wait, load, "s_endpgm"), ["va_vdst"])
+        self.assertEqual(fields(wmma, other, wait, load, "s_endpgm"), [])
+        load = "ds_load_b128 v[40:43], v50"
+        self.assertEqual(fields(fma, exp, wait, load, "s_endpgm"), ["va_vdst"])
+        self.assertEqual(fields(fma, other, wait, load, "s_endpgm"), [])
+
+    def test_run_time_index_reaches_later_registers(self):
+        self.assertEqual(
+            fields("v_movreld_b32_e32 v4, v9", "ds_store_b32 v1, v7", "s_endpgm"),
+            ["va_vdst"],
+        )
+
     def test_prefetch_needs_no_wait(self):
         self.assertEqual(
             fields("global_prefetch_b8 v5, s[0:1]", "v_mov_b32_e32 v5, 0", "s_endpgm"),

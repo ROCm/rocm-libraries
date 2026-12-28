@@ -1717,7 +1717,9 @@ CK_TILE_DEVICE void block_sync_lds()
     }
 }
 
-// Until at most kInFlight vector ALU instructions are unfinished, WMMAs included.
+// Until at most kInFlight vector ALU instructions are unfinished, WMMAs included. WMMAs, exp2 and
+// the like, and other instructions finish out of order: with kInFlight > 0 only what has that many
+// later instructions of its kind, or WMMAs, is sure to be done.
 //
 // For kernels built in the expert scheduling mode (-mllvm -amdgpu-expert-scheduling-mode), where
 // the hardware does not keep a load from writing a register that an earlier vector ALU instruction

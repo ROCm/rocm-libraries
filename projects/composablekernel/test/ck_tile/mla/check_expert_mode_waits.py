@@ -29,7 +29,10 @@ REGISTER = re.compile(
     r"(?:\s*/\*v(?:(\d+)|\[(\d+):(\d+)\])\*/)?"
 )
 VMEM = re.compile(r"(ds|global|flat|scratch|buffer)_")
+TRANS = re.compile(r"v_(s_)?(exp|log|rcp|rsq|sqrt|sin|cos)_")
+VALU_KINDS = ("wmma", "trans", "alu")
 FAR = 1 << 20  # a distance past any wait count
+INDEXED = 32  # registers that a write with a run-time index is taken to reach
 
 
 def registers(text):
@@ -60,7 +63,7 @@ def operands(text):
 
 
 def decode(text):
-    """(kind, written registers, read registers); kind is VALU, a VMEM counter or None."""
+    """(kind, written registers, read registers); kind is one of VALU, a VMEM counter or None."""
     op, _, rest = text.partition(" ")
     if op.startswith("v_"):
         writes, reads = set(), set()
@@ -76,7 +79,12 @@ def decode(text):
             reads |= registers(",".join(args[1:]))
             if op.startswith("v_swap"):
                 writes |= registers(args[1])
-        return "valu", writes, reads
+            if op.startswith("v_movrel"):
+                indexed = writes if op.startswith("v_movreld") else reads
+                indexed |= {r + i for r in indexed for i in range(INDEXED)}
+        if op.startswith("v_wmma"):
+            return "wmma", writes, reads
+        return ("trans" if TRANS.match(op) else "alu"), writes, reads
     # a prefetch with a wrong address only misses
     if VMEM.match(op) and "_prefetch" not in op:
         args = operands(rest)
@@ -92,8 +100,10 @@ def decode(text):
 
 
 class State:
-    """Per register how many instructions came since a VALU instruction last wrote or read it, and
-    since a VMEM one read it: those of the same counter, and all. The line comes last."""
+    """Per register and kind of instruction how many came since it was last written or read by a
+    VALU instruction or read by a VMEM one. Two counts, then the line. VMEM: those of the same
+    counter, and all. VALU: those of the same kind, and the WMMAs. The kinds finish out of order,
+    so va_vdst(n) only says that an instruction is done if n later ones cannot finish ahead of it."""
 
     def __init__(self, valu_writes=(), valu_reads=(), vmem_reads=()):
         self.valu_writes = dict(valu_writes)
@@ -120,7 +130,7 @@ class State:
         m = re.search(r"depctr_va_vdst\((\d+)\)", text)
         if m:
             for table in (self.valu_writes, self.valu_reads):
-                drop(table, lambda key, value: value[0] >= int(m.group(1)))
+                drop(table, lambda key, value: max(value[:2]) >= int(m.group(1)))
         m = re.search(r"depctr_vm_vsrc\((\d+)\)", text)
         if m:
             drop(self.vmem_reads, lambda key, value: value[1] >= int(m.group(1)))
@@ -144,7 +154,7 @@ class State:
         kind, writes, reads = decode(text)
         if kind is None:
             return
-        if kind == "valu":
+        if kind in VALU_KINDS:
             self.check(
                 self.vmem_reads,
                 {(r, k) for r in writes for k in ("ds", "load", "store")},
@@ -154,15 +164,28 @@ class State:
             )
             for table in (self.valu_writes, self.valu_reads):
                 for key, value in table.items():
-                    table[key] = (min(value[0] + 1, FAR), value[1])
+                    table[key] = (
+                        min(value[0] + (key[1] == kind), FAR),
+                        min(value[1] + (kind == "wmma"), FAR),
+                        value[2],
+                    )
             for r in writes:
-                self.valu_reads.pop(r, None)
-                self.valu_writes[r] = (0, line)
+                self.forget_valu(r)
+                self.valu_writes[(r, kind)] = (0, 0, line)
             for r in reads:
-                self.valu_reads[r] = (0, line)
+                self.valu_reads[(r, kind)] = (0, 0, line)
         else:
-            self.check(self.valu_writes, writes | reads, "va_vdst", line, report)
-            self.check(self.valu_reads, writes, "va_vdst", line, report)
+            for table, used in (
+                (self.valu_writes, writes | reads),
+                (self.valu_reads, writes),
+            ):
+                self.check(
+                    table,
+                    {(r, k) for r in used for k in VALU_KINDS},
+                    "va_vdst",
+                    line,
+                    report,
+                )
             self.check(
                 self.vmem_reads,
                 {(r, k) for r in writes for k in ("ds", "load", "store")},
@@ -177,14 +200,18 @@ class State:
                     value[2],
                 )
             for r in writes:
-                self.valu_writes.pop(r, None)
-                self.valu_reads.pop(r, None)
+                self.forget_valu(r)
             for r in reads:
                 self.vmem_reads[(r, kind)] = (0, 0, line)
         for r in writes:
             for k in ("ds", "load", "store"):
-                if kind == "valu" or r not in reads:
+                if kind in VALU_KINDS or r not in reads:
                     self.vmem_reads.pop((r, k), None)
+
+    def forget_valu(self, r):
+        for k in VALU_KINDS:
+            self.valu_writes.pop((r, k), None)
+            self.valu_reads.pop((r, k), None)
 
     @staticmethod
     def check(table, keys, field, line, report):
