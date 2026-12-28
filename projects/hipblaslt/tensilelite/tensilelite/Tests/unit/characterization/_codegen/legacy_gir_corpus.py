@@ -125,6 +125,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 12, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 13, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
+    Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
 ) + HALF_PLR
 
 

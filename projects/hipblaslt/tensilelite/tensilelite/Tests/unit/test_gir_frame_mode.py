@@ -84,7 +84,7 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"ReuseAcrossPersistent": 1},
     # The recorder names the stores of the staged D tile as slot 0 of A and B.
     {"TDMStoreInst": True},
-    # More than one loop body per trip.
+    # Two loop bodies per trip, which do not bring three buffers back to where they began.
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
     {"DirectToVgprA": True},
@@ -148,7 +148,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
-    {"HalfPLR": True},
+    {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr2"])

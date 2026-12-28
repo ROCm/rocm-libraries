@@ -27,7 +27,7 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if entry in HALF_PLR
+            if entry in HALF_PLR or (entry.config, entry.problem) == (CORPUS_CONFIG, 15)
             or any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 

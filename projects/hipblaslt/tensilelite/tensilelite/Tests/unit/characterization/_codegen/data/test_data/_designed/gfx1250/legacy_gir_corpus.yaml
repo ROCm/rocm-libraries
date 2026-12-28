@@ -4,9 +4,10 @@
 # without TDM, three LDS buffers with MX scales, PrefetchAcrossPersistent at PrefetchLocalRead 0
 # with PrefetchGL2, ExpandPointerSwap with the StreamK tile loop, three LDS buffers at
 # PrefetchLocalRead 2, and LocalSplitU 2 with three LDS buffers on four and on two waves, with two
-# at PGR2 on four and on two waves, and with two at PGR1 on two waves. One problem each, a bf16 TN
-# GEMM (MXF8 for the three LDS buffers with MX scales) with the production defaults otherwise (TDM
-# on A and B, four waves, ScheduleIterAlg 4).
+# at PGR2 on four and on two waves, with two at PGR1 on two waves, and
+# UnrollLoopSwapGlobalReadOrder. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers
+# with MX scales, complex for UnrollLoopSwapGlobalReadOrder) with the production defaults otherwise
+# (TDM on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -424,3 +425,36 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 1024]
+
+  # tdm2_pgr2 with UnrollLoopSwapGlobalReadOrder: two copies of the loop body. TDM reads one element
+  # at a time, and the option takes no type under eight bytes at that width.
+  -
+    - OperationType: GEMM
+      DataType: C
+      DestDataType: C
+      ComputeDataType: C
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1, 1, 2, 2, 2, 2]
+        - DepthU: [32]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - UnrollLoopSwapGlobalReadOrder: [1]
+        - StaggerU: [0]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 256]

@@ -66,8 +66,9 @@ def ownershipBlockers(state, family=None):
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
     bodies of ExpandPointerSwap on two buffers, tdm2_eps, but not on three, nor the bodies of
-    UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr. Decoupled PGR, TDMSplit and
-    PrefetchAcrossPersistent rotate their buffers otherwise.
+    DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
+    which brings two buffers back to where the trip began but not three. Decoupled PGR, TDMSplit
+    and PrefetchAcrossPersistent rotate their buffers otherwise.
 
     Three features put LDS accesses or address writes in the region that the recorder does not
     describe. A fused all-to-all kernel passes its election ticket through LDS.
@@ -92,7 +93,7 @@ def ownershipBlockers(state, family=None):
         yield "WaveSplitK"
     if state["ExpandPointerSwap"] and family != Families.TDM2_EPS:
         yield "ExpandPointerSwap"
-    if state["UnrollLoopSwapGlobalReadOrder"] == 1:
+    if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"
     if state["DirectToVgprA"] or state["DirectToVgprB"]:
         yield "DirectToVgpr"
