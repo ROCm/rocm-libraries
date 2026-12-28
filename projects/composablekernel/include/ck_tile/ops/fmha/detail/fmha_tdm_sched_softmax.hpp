@@ -7,7 +7,7 @@
 
 namespace ck_tile {
 
-// NumMIter is the number of 16-row WMMA row tiles a wave owns: 2 for the M128 tiles, 1 for M64.
+// NumMIter is the number of 16-row WMMA row tiles a wave owns: 1 for M64, 2 for M128 (or 8-wave M256), 4 for 4-wave M256.
 template <index_t NumSu, index_t NumMIter = 2>
 struct FmhaTdmSchedScoreFragmentMappingFor
 {
@@ -155,12 +155,18 @@ struct FmhaTdmSchedScoreFragmentMappingFor
 };
 
 using FmhaTdmSchedScoreFragmentMapping = FmhaTdmSchedScoreFragmentMappingFor<4>;
-static_assert(FmhaTdmSchedScoreFragmentMappingFor<2>::ValidateBijection());
-static_assert(FmhaTdmSchedScoreFragmentMappingFor<3>::ValidateBijection());
-static_assert(FmhaTdmSchedScoreFragmentMapping::ValidateBijection());
 static_assert(FmhaTdmSchedScoreFragmentMappingFor<2, 1>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<3, 1>::ValidateBijection());
 static_assert(FmhaTdmSchedScoreFragmentMappingFor<4, 1>::ValidateBijection());
 static_assert(FmhaTdmSchedScoreFragmentMappingFor<8, 1>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<2, 2>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<3, 2>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMapping::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<8, 2>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<2, 4>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<3, 4>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<4, 4>::ValidateBijection());
+static_assert(FmhaTdmSchedScoreFragmentMappingFor<8, 4>::ValidateBijection());
 
 // RowMaxMaximum: see FmhaTdmSchedTuningOptions (llvm.maximum row max as a depth-2 tree).
 template <index_t NumSu, index_t NumMIter = 2, bool RowMaxMaximum = false>

@@ -89,7 +89,11 @@ struct FmhaTdmVecVRead
     template <index_t IAccess, typename TileWindow, index_t... J>
     CK_TILE_HOST_DEVICE static constexpr bool ValidateLanes(std::integer_sequence<index_t, J...>)
     {
-        for(index_t warp = 1; warp < 4; ++warp)
+        constexpr index_t kNumWarps =
+            OutputDistribution<TileWindow>{}.get_ps_ys_to_xs_adaptor().get_top_dimension_length(
+                number<0>{});
+        static_assert(kNumWarps == 4 || kNumWarps == 8);
+        for(index_t warp = 1; warp < kNumWarps; ++warp)
         {
             const auto w = BottomIndex<IAccess, 0, TileWindow>(array<index_t, 2>{warp, 0});
             const auto z = BottomIndex<IAccess, 0, TileWindow>(array<index_t, 2>{0, 0});

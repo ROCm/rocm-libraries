@@ -46,7 +46,11 @@ struct FmhaTdmAffineVRead
                static_cast<index_t>(sizeof(typename Base::DataType));
     }
 
-    template <index_t IAccess, typename TileWindow, index_t VPhysicalStride = 144>
+    template <index_t IAccess,
+              typename TileWindow,
+              index_t VPhysicalStride = 144,
+              index_t WarpBegin       = 0,
+              index_t WarpEnd         = 4>
     CK_TILE_HOST_DEVICE static constexpr bool ValidateOriginZeroDelta()
     {
         using Base         = typename TileWindow::Base;
@@ -57,8 +61,12 @@ struct FmhaTdmAffineVRead
         static_assert(TileWindow::NumAccessPerCoord == 8 || TileWindow::NumAccessPerCoord == 16);
         static_assert(Distribution::NDimP == 2 && Distribution::NDimX == 2);
         static_assert(Descriptor::is_static());
-        constexpr auto distribution      = Distribution{};
-        constexpr auto descriptor        = Descriptor{};
+        constexpr auto distribution = Distribution{};
+        constexpr auto descriptor   = Descriptor{};
+        constexpr index_t kNumWarps =
+            distribution.get_ps_ys_to_xs_adaptor().get_top_dimension_length(number<0>{});
+        static_assert(kNumWarps == 4 || kNumWarps == 8);
+        static_assert(WarpBegin >= 0 && WarpBegin < WarpEnd && WarpEnd <= kNumWarps);
         constexpr index_t kExpectedDelta = WindowByteDelta<IAccess, TileWindow>();
         if(descriptor.calculate_offset(make_multi_index(1, 0)) != VPhysicalStride)
             return false;
@@ -66,7 +74,7 @@ struct FmhaTdmAffineVRead
         constexpr auto input_index = SFCYs::get_index(number<IAccess>{});
         constexpr auto zero_arr    = to_array<index_t, zero_index.size()>(zero_index);
         constexpr auto input_arr   = to_array<index_t, input_index.size()>(input_index);
-        for(index_t warp = 0; warp < 4; ++warp)
+        for(index_t warp = WarpBegin; warp < WarpEnd; ++warp)
         {
             for(index_t lane = 0; lane < 32; ++lane)
             {
@@ -123,7 +131,15 @@ struct FmhaTdmAffineVRead
                                             const TileWindow& window,
                                             const FmhaTdmPreparedKRead::Address& base)
     {
-        static_assert(ValidateOriginZeroDelta<IAccess, TileWindow, VPhysicalStride>());
+        using Distribution = typename TileWindow::Base::TileDstr;
+        constexpr index_t kNumWarps =
+            Distribution{}.get_ps_ys_to_xs_adaptor().get_top_dimension_length(number<0>{});
+        static_assert(ValidateOriginZeroDelta<IAccess, TileWindow, VPhysicalStride, 0, 4>());
+        if constexpr(kNumWarps > 4)
+        {
+            static_assert(
+                ValidateOriginZeroDelta<IAccess, TileWindow, VPhysicalStride, 4, kNumWarps>());
+        }
         auto address         = FmhaTdmPreparedKRead::Prepare<IAccess>(window);
         address.byte_address = base.byte_address + WindowByteDelta<IAccess, TileWindow>();
         FmhaTdmPreparedVRead::Load<IAccess>(dst, window, address);
