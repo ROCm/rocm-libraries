@@ -33,6 +33,7 @@
 //   - destroy of a descriptor whose `init` flag is false,
 //   - rocsparse_dnvec_get_strided_batch,
 //   - rocsparse_destroy_spgeam_descr owning a rocprim buffer,
+//   - value and pointer setters given a null pointer for empty and nonempty data,
 //   - argument checks run with argument debugging both disabled and enabled.
 //     Each ROCSPARSE_CHECKARG* expansion branches on
 //     rocsparse_debug_variables.get_debug_arguments() inside its failure path,
@@ -626,6 +627,119 @@ TEST(HostAuxiliaryBranches, dense_and_sparse_vector_args_both_debug_modes)
         EXPECT_NE(rocsparse_dnvec_set_values(v, any_ptr), rocsparse_status_success);
         EXPECT_NE(rocsparse_dnvec_set_strided_batch(v, 1, 0), rocsparse_status_success);
         v->init = true;
+    });
+}
+
+TEST(HostAuxiliaryBranches, value_setters_null_for_empty_data_both_debug_modes)
+{
+    constexpr auto i32 = rocsparse_indextype_i32;
+    constexpr auto b0  = rocsparse_index_base_zero;
+    constexpr auto f32 = rocsparse_datatype_f32_r;
+    constexpr auto row = rocsparse_direction_row;
+    constexpr auto ok  = rocsparse_status_success;
+    constexpr auto ptr = rocsparse_status_invalid_pointer;
+
+    // Each pair holds a descriptor without values and one with values, so the
+    // setter must accept a null pointer for the first and reject it for the second.
+    std::pair<Spmat, Spmat> spmats[9];
+    auto&                   coo     = spmats[0];
+    auto&                   coo_aos = spmats[1];
+    auto&                   csr     = spmats[2];
+    auto&                   csc     = spmats[3];
+    auto&                   ell     = spmats[4];
+    auto&                   ell_m0  = spmats[5];
+    auto&                   bell    = spmats[6];
+    auto&                   sell    = spmats[7];
+    auto&                   bsr     = spmats[8];
+    // clang-format off
+    ASSERT_EQ(rocsparse_create_coo_descr(&coo.first.get, 4, 4, 0, nullptr, nullptr, nullptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_coo_descr(&coo.second.get, 4, 4, 2, any_ptr, any_ptr, any_ptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_coo_aos_descr(&coo_aos.first.get, 4, 4, 0, nullptr, nullptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_coo_aos_descr(&coo_aos.second.get, 4, 4, 2, any_ptr, any_ptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_csr_descr(&csr.first.get, 4, 4, 0, any_ptr, nullptr, nullptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_csr_descr(&csr.second.get, 4, 4, 2, any_ptr, any_ptr, any_ptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_csc_descr(&csc.first.get, 4, 4, 0, any_ptr, nullptr, nullptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_csc_descr(&csc.second.get, 4, 4, 2, any_ptr, any_ptr, any_ptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_ell_descr(&ell.first.get, 4, 4, nullptr, nullptr, 0, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_ell_descr(&ell.second.get, 4, 4, any_ptr, any_ptr, 2, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_ell_descr(&ell_m0.first.get, 0, 4, nullptr, nullptr, 2, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_ell_descr(&ell_m0.second.get, 1, 4, any_ptr, any_ptr, 2, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_bell_descr(&bell.first.get, 4, 4, row, 2, 0, nullptr, nullptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_bell_descr(&bell.second.get, 4, 4, row, 2, 2, any_ptr, any_ptr, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_sell_descr(&sell.first.get, 4, 4, 0, 2, 0, any_ptr, nullptr, nullptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_sell_descr(&sell.second.get, 4, 4, 2, 2, 4, any_ptr, any_ptr, any_ptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_bsr_descr(&bsr.first.get, 2, 2, 0, row, 2, any_ptr, nullptr, nullptr, i32, i32, b0, f32), ok);
+    ASSERT_EQ(rocsparse_create_bsr_descr(&bsr.second.get, 2, 2, 2, row, 2, any_ptr, any_ptr, any_ptr, i32, i32, b0, f32), ok);
+    // clang-format on
+
+    Spvec spvec_empty, spvec_full;
+    ASSERT_EQ(rocsparse_create_spvec_descr(&spvec_empty.get, 8, 0, nullptr, nullptr, i32, b0, f32),
+              ok);
+    ASSERT_EQ(rocsparse_create_spvec_descr(&spvec_full.get, 8, 2, any_ptr, any_ptr, i32, b0, f32),
+              ok);
+
+    Dnvec dnvec_empty, dnvec_full;
+    ASSERT_EQ(rocsparse_create_dnvec_descr(&dnvec_empty.get, 0, nullptr, f32), ok);
+    ASSERT_EQ(rocsparse_create_dnvec_descr(&dnvec_full.get, 8, any_ptr, f32), ok);
+
+    Dnmat dnmat_no_rows, dnmat_no_cols, dnmat_full;
+    ASSERT_EQ(rocsparse_create_dnmat_descr(
+                  &dnmat_no_rows.get, 0, 2, 1, nullptr, f32, rocsparse_order_column),
+              ok);
+    ASSERT_EQ(rocsparse_create_dnmat_descr(
+                  &dnmat_no_cols.get, 2, 0, 1, nullptr, f32, rocsparse_order_row),
+              ok);
+    ASSERT_EQ(rocsparse_create_dnmat_descr(
+                  &dnmat_full.get, 2, 2, 2, any_ptr, f32, rocsparse_order_column),
+              ok);
+
+    void* vp = nullptr;
+
+    in_both_debug_modes([&] {
+        for(const auto& p : spmats)
+        {
+            EXPECT_EQ(rocsparse_spmat_set_values(p.first.get, nullptr), ok);
+            EXPECT_EQ(rocsparse_spmat_get_values(p.first.get, &vp), ok);
+            EXPECT_EQ(vp, nullptr);
+            EXPECT_EQ(rocsparse_spmat_set_values(p.second.get, nullptr), ptr);
+            EXPECT_EQ(rocsparse_spmat_set_values(p.first.get, any_ptr), ok);
+            EXPECT_EQ(rocsparse_spmat_set_values(p.second.get, any_ptr), ok);
+        }
+
+        EXPECT_EQ(rocsparse_coo_set_pointers(coo.first.get, nullptr, nullptr, nullptr), ok);
+        EXPECT_EQ(rocsparse_coo_set_pointers(coo.second.get, nullptr, any_ptr, any_ptr), ptr);
+        EXPECT_EQ(rocsparse_coo_set_pointers(coo.second.get, any_ptr, nullptr, any_ptr), ptr);
+        EXPECT_EQ(rocsparse_coo_set_pointers(coo.second.get, any_ptr, any_ptr, nullptr), ptr);
+        EXPECT_EQ(rocsparse_coo_set_pointers(coo.second.get, any_ptr, any_ptr, any_ptr), ok);
+
+        EXPECT_EQ(rocsparse_coo_aos_set_pointers(coo_aos.first.get, nullptr, nullptr), ok);
+        EXPECT_EQ(rocsparse_coo_aos_set_pointers(coo_aos.second.get, nullptr, any_ptr), ptr);
+        EXPECT_EQ(rocsparse_coo_aos_set_pointers(coo_aos.second.get, any_ptr, nullptr), ptr);
+        EXPECT_EQ(rocsparse_coo_aos_set_pointers(coo_aos.second.get, any_ptr, any_ptr), ok);
+
+        for(const auto* p : {&ell, &ell_m0})
+        {
+            EXPECT_EQ(rocsparse_ell_set_pointers(p->first.get, nullptr, nullptr), ok);
+            EXPECT_EQ(rocsparse_ell_set_pointers(p->second.get, nullptr, any_ptr), ptr);
+            EXPECT_EQ(rocsparse_ell_set_pointers(p->second.get, any_ptr, nullptr), ptr);
+            EXPECT_EQ(rocsparse_ell_set_pointers(p->second.get, any_ptr, any_ptr), ok);
+        }
+
+        EXPECT_EQ(rocsparse_spvec_set_values(spvec_empty.get, nullptr), ok);
+        EXPECT_EQ(rocsparse_spvec_set_values(spvec_full.get, nullptr), ptr);
+        EXPECT_EQ(rocsparse_spvec_set_values(spvec_empty.get, any_ptr), ok);
+        EXPECT_EQ(rocsparse_spvec_set_values(spvec_full.get, any_ptr), ok);
+
+        EXPECT_EQ(rocsparse_dnvec_set_values(dnvec_empty.get, nullptr), ok);
+        EXPECT_EQ(rocsparse_dnvec_set_values(dnvec_full.get, nullptr), ptr);
+        EXPECT_EQ(rocsparse_dnvec_set_values(dnvec_empty.get, any_ptr), ok);
+        EXPECT_EQ(rocsparse_dnvec_set_values(dnvec_full.get, any_ptr), ok);
+
+        EXPECT_EQ(rocsparse_dnmat_set_values(dnmat_no_rows.get, nullptr), ok);
+        EXPECT_EQ(rocsparse_dnmat_set_values(dnmat_no_cols.get, nullptr), ok);
+        EXPECT_EQ(rocsparse_dnmat_set_values(dnmat_full.get, nullptr), ptr);
+        EXPECT_EQ(rocsparse_dnmat_set_values(dnmat_no_rows.get, any_ptr), ok);
+        EXPECT_EQ(rocsparse_dnmat_set_values(dnmat_full.get, any_ptr), ok);
     });
 }
 

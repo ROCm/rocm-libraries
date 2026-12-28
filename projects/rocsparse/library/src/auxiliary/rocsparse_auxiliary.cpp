@@ -1849,7 +1849,7 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, values);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->nnz, values);
     descr->val_data       = values;
     descr->const_val_data = values;
 
@@ -4028,9 +4028,9 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, coo_row_ind);
-    ROCSPARSE_CHECKARG_POINTER(2, coo_col_ind);
-    ROCSPARSE_CHECKARG_POINTER(3, coo_val);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->nnz, coo_row_ind);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->nnz, coo_col_ind);
+    ROCSPARSE_CHECKARG_ARRAY(3, descr->nnz, coo_val);
 
     descr->row_data = coo_row_ind;
     descr->col_data = coo_col_ind;
@@ -4060,8 +4060,8 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, coo_ind);
-    ROCSPARSE_CHECKARG_POINTER(2, coo_val);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->nnz, coo_ind);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->nnz, coo_val);
 
     descr->ind_data = coo_ind;
     descr->val_data = coo_val;
@@ -4171,8 +4171,8 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, ell_col_ind);
-    ROCSPARSE_CHECKARG_POINTER(2, ell_val);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->rows * descr->ell_width, ell_col_ind);
+    ROCSPARSE_CHECKARG_ARRAY(2, descr->rows * descr->ell_width, ell_val);
 
     descr->col_data = ell_col_ind;
     descr->val_data = ell_val;
@@ -4382,6 +4382,29 @@ catch(...)
 }
 // LCOV_EXCL_STOP
 
+namespace
+{
+    int64_t spmat_values_size(const _rocsparse_spmat_descr* descr)
+    {
+        switch(descr->format)
+        {
+        case rocsparse_format_ell:
+            return descr->rows * descr->ell_width;
+        case rocsparse_format_bell:
+            return descr->rows * descr->ell_cols;
+        case rocsparse_format_sell:
+            return descr->sell_colval_size;
+        case rocsparse_format_coo:
+        case rocsparse_format_coo_aos:
+        case rocsparse_format_csr:
+        case rocsparse_format_csc:
+        case rocsparse_format_bsr:
+            return descr->nnz;
+        }
+        return descr->nnz;
+    }
+}
+
 /********************************************************************************
  * \brief rocsparse_spmat_set_values sets the sparse matrix value pointer.
  *******************************************************************************/
@@ -4392,7 +4415,8 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, values);
+    const int64_t values_size = spmat_values_size(descr);
+    ROCSPARSE_CHECKARG_ARRAY(1, values_size, values);
 
     descr->val_data       = values;
     descr->const_val_data = values;
@@ -5074,7 +5098,7 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, values);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->size, values);
     descr->values       = values;
     descr->const_values = values;
 
@@ -5358,7 +5382,7 @@ try
 
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
-    ROCSPARSE_CHECKARG_POINTER(1, values);
+    ROCSPARSE_CHECKARG_ARRAY(1, descr->rows * descr->cols, values);
 
     descr->values       = values;
     descr->const_values = values;
