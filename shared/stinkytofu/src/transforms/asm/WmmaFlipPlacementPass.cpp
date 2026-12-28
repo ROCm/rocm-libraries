@@ -152,8 +152,7 @@ class LoopPlacer {
         for (StinkyInstruction* inst : loop_.seq) {
             if (isMatrixInstruction(*inst)) ++numWmmas_;
             if (isIndirectBranch(*inst) || isCall(*inst)) return "indirect control flow";
-            for (const auto& r : inst->getDestRegs())
-                if (r.isRegister() && isExecRegType(r.reg.type)) return "EXEC changes in the loop";
+            if (writesExec(*inst)) return "EXEC changes in the loop";
             if (int r = flippedVgpr(*inst); r >= 0) flipped_.set(r);
             if (isDSRead(*inst))
                 for (unsigned r : vgprs(inst->getDestRegs())) loaded_.set(r);

@@ -762,6 +762,11 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
             } else if (readsSgpr(*inst, parity)) {
                 if (inst->getUnifiedOpcode() != GFX::v_xor_b32)
                     return fail("parity read by something other than v_xor_b32");
+                // An XOR with mask 0 is erased below, so it must leave its register unchanged.
+                const auto& d = inst->getDestRegs();
+                const auto& s = inst->getSrcRegs();
+                if (d.size() != 1 || std::find(s.begin(), s.end(), d[0]) == s.end())
+                    return fail("a flip is not in place");
                 a = rel ? XorRel1 : XorRel0;
             }
             if (isBranch(*inst)) branches.emplace_back(getBranchTarget(*inst), rel);
@@ -777,7 +782,8 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         if (r != want) return fail("odd toggles at a branch to " + target);
     }
     if (rel != 0) return fail("odd toggles at the loop end");
-    // Only the region start may be entered from outside.
+    // Only the region start may be entered from outside, and only by the last instruction of a
+    // block: the dispatch below takes over no other branch.
     const std::string startLabel = startBB->getLabel();
     for (BasicBlock& bb : func) {
         if (regionSet.count(&bb)) continue;
@@ -787,8 +793,15 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
             const std::string t = getBranchTarget(*inst);
             if (t != startLabel && labelRel.count(t))
                 return fail("a branch enters the loop at " + t);
+            if (t == startLabel && inst != bb.getTerminator())
+                return fail("a branch inside a block enters the loop");
         }
     }
+
+    // The blocks that enter the region from outside, before the copy changes the CFG.
+    std::vector<BasicBlock*> entering;
+    for (BasicBlock* p : startBB->getPredecessors())
+        if (!regionSet.count(p)) entering.push_back(p);
 
     // Copy: one flat block before the region start, every label kept (renamed).
     const std::string tag = std::string(kHiPrecPhaseName) + "_" + std::to_string(jobIdx++);
@@ -857,7 +870,6 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
 
     // Dispatch before the copy: coin 0 skips it.
     const std::string dispLabel = "label_" + tag + "_dispatch";
-    BasicBlock* prev = copyBB->getPrev();
     BasicBlock* disp = func.createBasicBlockBefore(copyBB, dispLabel);
     insertLabelAtStart(*disp, dispLabel, archId);
     {
@@ -872,14 +884,13 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         br->addModifier<LabelData>(LabelData{startLabel});
         br->addModifier<CommentData>(CommentData{"WmmaHiPrec: coin 0 runs the original loop"});
     }
-    if (prev != nullptr) {
-        for (BasicBlock& bb : func) {
-            if (&bb == disp || &bb == copyBB || regionSet.count(&bb)) continue;
+    for (BasicBlock& bb : func)
+        if (&bb != disp && &bb != copyBB && !regionSet.count(&bb))
             rewriteLabelRefsInBB(bb, startLabel, dispLabel);
-        }
-        prev->removeSuccessor(startBB);
-        startBB->removePredecessor(prev);
-        func.addEdge(prev, disp);
+    for (BasicBlock* bb : entering) {
+        bb->removeSuccessor(startBB);
+        startBB->removePredecessor(bb);
+        func.addEdge(bb, disp);
     }
     func.addEdge(disp, startBB);
     func.addEdge(disp, copyBB);

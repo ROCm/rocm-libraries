@@ -34,13 +34,6 @@ bool anyOverlap(const std::vector<StinkyRegister>& a, const std::vector<StinkyRe
     return false;
 }
 
-bool writesExec(const StinkyInstruction& inst) {
-    const auto& dst = inst.getDestRegs();
-    return std::any_of(dst.begin(), dst.end(), [](const StinkyRegister& r) {
-        return r.isRegister() && isExecRegType(r.reg.type);
-    });
-}
-
 /// WMMA count at the last WMMA read of each VGPR, and the VGPRs read as scales.
 class LastWmmaRead {
    public:
@@ -164,6 +157,9 @@ class DelayWarDsLoadPass : public StinkyInstPass {
             if (isLabel(*inst) || isBranch(*inst) || isBarrier(*inst) || isTensorOp(*inst) ||
                 isDSWrite(*inst) || isDSAtomic(*inst) || writesExec(*inst))
                 return nullptr;
+            // A wait already in place counts the loads in front of it. There is none here when
+            // StinkyTofu inserts the waits: it does that after this pass.
+            if (isWaitCnt(*inst) || inst->is(InstFlag::IF_WaitTensorCnt)) return nullptr;
             if (anyOverlap(inst->getSrcRegs(), load.getDestRegs()) ||
                 anyOverlap(inst->getDestRegs(), load.getDestRegs()) ||
                 anyOverlap(inst->getDestRegs(), load.getSrcRegs()))
