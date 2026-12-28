@@ -44,6 +44,12 @@ class Waits(unittest.TestCase):
             ["vm_vsrc"],
         )
 
+    def test_prefetch_needs_no_wait(self):
+        self.assertEqual(
+            fields("global_prefetch_b8 v5, s[0:1]", "v_mov_b32_e32 v5, 0", "s_endpgm"),
+            [],
+        )
+
     # On one path the store of v5 has fewer LDS instructions behind it, on the other one fewer
     # memory instructions: the wait covers the first path only.
     def test_paths_differ_in_both_distances(self):

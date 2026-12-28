@@ -77,7 +77,8 @@ def decode(text):
             if op.startswith("v_swap"):
                 writes |= registers(args[1])
         return "valu", writes, reads
-    if VMEM.match(op):
+    # a prefetch with a wrong address only misses
+    if VMEM.match(op) and "_prefetch" not in op:
         args = operands(rest)
         returns = "_load" in op or "_rtn" in op or "TH_ATOMIC_RETURN" in rest
         if op.startswith("ds_"):
