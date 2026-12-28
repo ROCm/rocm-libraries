@@ -5867,6 +5867,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             "v_unknown_f32 v10, v11",
             "v_rcp_iflag_f32 v10, v11",
             "v_dual_unknown_f32 v10, v11 :: v_dual_mov_b32 v12, 0",
+            # v_dual_fmac_f32 reads its destination accumulator; unlisted until RMW dst-read tracking is added.
+            "v_dual_fmac_f32 v10, v11, v12 :: v_dual_mov_b32 v14, 0",
         ):
             with self.assertRaisesRegex(
                 AssertionError,

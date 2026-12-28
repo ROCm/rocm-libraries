@@ -67,7 +67,6 @@ _KNOWN_VOPD_OPS = frozenset({
     "v_dual_add_nc_u32",
     "v_dual_cndmask_b32",
     "v_dual_fmaak_f32",
-    "v_dual_fmac_f32",
     "v_dual_fmamk_f32",
     "v_dual_lshlrev_b32",
     "v_dual_max_f32",
@@ -133,7 +132,11 @@ def _strip_vop_encoding_suffix(op: str) -> str:
 
 # gfx1250 WAVE_SCHED_MODE=2 minimum spacing thresholds under the concurrent-issue lower-bound
 # model: age = max(wmma_cycles, other_cycles) with WMMA=8c (16x16x32 b16), TRANS=4c, VALU/DS=1c,
-# SALU/TDM=0c. Because a wave may co-execute VALU/TRANS under its own WMMA, taking max() prevents
+# SALU/TDM=0c, EXCEPT WAR:WMMA->VALU and WAR:WMMA->TRANS use intervening non-WMMA cycles
+# (other_cycles) when wmma_cycles < 16 (no second intervening WMMA) so 0c/1c overwrites on the
+# concurrent non-WMMA pipe are never masked behind WMMA's own 8c issue cost (for default >=16c
+# floors both metrics are equivalent; relaxed <16c BP overrides rely on other_cycles). Because a
+# wave may co-execute VALU/TRANS under its own WMMA, taking max() for all other rules prevents
 # additive over-counting of overlapping VALUs. Thresholds are conservative schedule audit bounds
 # for gfx1250 WSM=2 spacing (WMMA dst/acc >= 16-24c, TRANS >= 8c, VALU->DS >= 8c, DS src-read
 # WAR >= 8c); DS-load RAW/RAW_ACC dependencies are never waived by issue distance and must be
@@ -226,8 +229,9 @@ def audit_wsm2_hazards(
     - Tracks producers/readers across BOTH WSM=0 and WSM=2 so mode-0 producers read after
       switching to WSM=2 are audited rather than silently skipped.
     - Propagates per-(physical_vgpr, op_kind) 2-tuple ages (wmma_cycles, other_cycles) to a
-      CFG fixpoint and checks age = max(wmma_cycles, other_cycles), giving a conservative
-      concurrent-issue lower bound even when VALU/TRANS co-execute under WMMA.
+      CFG fixpoint and checks age = max(wmma_cycles, other_cycles), EXCEPT WAR:WMMA->VALU and
+      WAR:WMMA->TRANS check other_cycles when wmma_cycles < 16 (no second WMMA intervened) so
+      concurrent-pipe 0c/1c overwrites are not masked by WMMA's 8c issue slot.
     - Models wait granularity:
         * s_wait_alu depctr_va_vdst(0) clears WMMA/VALU/TRANS write ages only (not DS reads).
         * s_wait_alu depctr_vm_vsrc(0) clears DS/VMEM read ages.
