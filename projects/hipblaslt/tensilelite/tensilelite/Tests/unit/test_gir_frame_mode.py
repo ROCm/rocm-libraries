@@ -84,8 +84,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"TDMSplit": True},
     # The reuse copy of the compute section moves the resident operand's LDS address differently.
     {"ReuseAcrossPersistent": 1},
-    # The recorder names the stores of the staged D tile as slot 0 of A and B.
-    {"TDMStoreInst": True},
     # Two loop bodies per trip, which do not bring three buffers back to where they began.
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
@@ -125,7 +123,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 2},
-    {"TDMStoreInst": True},
     {"DirectToVgprB": True},
     {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 1},
     # The fused all-to-all election passes its ticket through LDS without the recorder.
@@ -150,7 +147,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
-    {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1},
+    {"HalfPLR": True}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"TDMStoreInst": True},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr2"])
@@ -170,7 +167,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 1},
-    {"TDMStoreInst": True},
     {"DirectToVgprA": True},
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
@@ -204,7 +200,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 1},
-    {"TDMStoreInst": True},
     {"DirectToVgprA": True},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])

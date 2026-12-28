@@ -100,8 +100,7 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
             "the no-op atomic of the mailbox saves exec_lo in the one work item SGPR"
         noop = ldsNoopAtomic(vWaveWorkItemIdx, vWaveWorkItemIdx, sWorkItemIdx, noopAtomicKernel["WavefrontSize"], 0,
                              "before the tile's tensor loads", stinkyTofuSchedules(noopAtomicKernel))
-        recorder = recorderOf(writer)
-        module.add(recorder.ldsAccess(noop, None, WRITE, sorted(recorder.storages.allTokens())))
+        module.add(recorderOf(writer).ldsAccess(noop, MAILBOX_LDS, WRITE))
         module.add(SWaitCnt(dscnt=0, comment="mailbox store and the no-op atomic done"))
     module.add(SBarrier(comment="mailbox publish: wave 0 store visible"))
     loadInst = DSLoadB32(dst=vgpr(vWaveWorkItemIdx), src=vgpr(vLocalAddress),

@@ -436,9 +436,11 @@ def test_the_tdm_components_put_the_action_data_on_what_they_issue():
     (drain,) = store.issueStore("g0", "g1").flatitems()
     (cLoad,) = store.issueLoad("g0", "g1").flatitems()
     assert cLoad.getGirActionData()["kind"] == GirActionKind.Tensor.value
-    assert drain.getGirActionData()["kind"] == GirActionKind.Other.value
-    assert recorder.actions.records[drain.getGirActionData()["action_id"]] \
-        == Recorder.ActionRecord(Recorder.OTHER)
+    # The staged tile can be larger than one buffer, so it stands for every slot of both operands.
+    data = drain.getGirActionData()
+    assert data["kind"] == GirActionKind.Tensor.value
+    assert {(a["operand"], a["absolute"], a["is_write"]) for a in data["accesses"]} \
+        == {(operand, slot, False) for operand in (0, 1) for slot in range(recorder.states.numLDSBlk)}
 
 
 def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypatch):

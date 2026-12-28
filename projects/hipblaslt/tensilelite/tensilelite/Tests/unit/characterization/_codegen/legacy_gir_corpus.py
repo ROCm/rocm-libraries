@@ -107,6 +107,7 @@ MANIFEST = (
     Entry(_COMMON + "f8f8s_gfx1250.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "mxf8_gfx1250.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "tdm_store_gfx1250.yaml", 0, 4, {(Families.TDM2_PGR2, _NONE)}),
+    Entry(_COMMON + "tdm_store_beta_gfx1250.yaml", 0, 2, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "decouple_pgr_tdm_fuse_gfx1250.yaml", 0, 2,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "segment_b_rotate_mx_scale_gfx1250.yaml", 0, 2, {(Families.TDM2_PGR1, _NONE)}),

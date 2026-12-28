@@ -57,6 +57,8 @@ def _emit(name, problem, tmp_path, limit, only=None):
     (_BF16, 0),
     # A 192-bit LDS load is split in two.
     ("streamk/gfx1250/core/sk_mxf8b6gemm_tdm", 0),
+    # TDMStoreInst stages the D tile over the three buffers.
+    ("gemm/gfx12/tdm_store_gfx1250", 8),
 ])
 def test_a_tdm3_kernel_gir_owns_emits(tmp_path, name, problem):
     emitted = _emit(name, problem, tmp_path, limit=1)
@@ -81,7 +83,6 @@ def test_an_owned_tdm3_kernel_with_store_remap_emits(tmp_path):
 @pytest.mark.parametrize("name, problem, feature", [
     ("comm/gfx1250/a2a_gemm", 0, lambda k: k["ProblemType"]["FusedA2A"] != "Disabled"),
     ("gemm/gfx12/rap_gfx1250", 0, lambda k: k["ReuseAcrossPersistent"]),
-    ("gemm/gfx12/tdm_store_gfx1250", 8, lambda k: k["TDMStoreInst"]),
 ])
 def test_a_kernel_gir_cannot_order_emits_with_two_buffers(tmp_path, name, problem, feature):
     emitted = _emit(name, problem, tmp_path, limit=8)

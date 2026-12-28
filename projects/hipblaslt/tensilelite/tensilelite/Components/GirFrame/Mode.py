@@ -77,13 +77,10 @@ def ownershipBlockers(state, family=None):
     for all copies of its loop body, behind the loop: which buffer it writes depends on the copy
     that jumps to it, and the region ends before it, so the two together stay out.
 
-    Three features put LDS accesses or address writes in the region that the recorder does not
+    Two features put LDS accesses or address writes in the region that the recorder does not
     describe. A fused all-to-all kernel passes its election ticket through LDS.
     ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
-    resident operand's LDS address differently. TDMStoreInst stages the D tile in LDS, and the
-    recorder names its stores as slot 0 of A and B, so GIR would wait between any two of them. The
-    test is on the parameter, not on `_TDMStoreLdsOffset`: Solution settles that offset only after
-    `keepsLegacyTripleBuffer` has decided the third buffer."""
+    resident operand's LDS address differently."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     family = Families.classify(state) if family is None else family
     if family not in _OWNABLE_PGR:
@@ -112,8 +109,6 @@ def ownershipBlockers(state, family=None):
         yield "TDMSplit"
     if state.get("ReuseAcrossPersistent"):
         yield "ReuseAcrossPersistent"
-    if state.get("TDMStoreInst"):
-        yield "TDMStoreInst"
     if isFusedA2A(state["ProblemType"]):
         yield "fused all-to-all"
 

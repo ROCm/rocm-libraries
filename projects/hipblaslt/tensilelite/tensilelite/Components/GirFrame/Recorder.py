@@ -59,7 +59,7 @@ from . import Mode as GirFrameMode
 OPERAND = "operand"          # one operand's main-loop LDS buffers: A, B, MXSA, MXSB, Metadata
 EPILOGUE = "epilogue"        # the epilogue vector scratch: bias, scaleAlpha, scaleA, scaleB
 MAILBOX = "mailbox"          # the persistent work-item mailbox, over main-loop buffer 0
-STAGED_TILE = "staged_tile"  # TDMStoreInst's staged C/D tile, over main-loop buffer 0
+STAGED_TILE = "staged_tile"  # TDMStoreInst's staged C/D tile, over the main-loop buffers
 STORE_REMAP = "store_remap"  # storeRemap's staging, over main-loop buffer 0
 
 #: Roles.
@@ -104,7 +104,6 @@ ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"        # the instructions of one LDS-address swap
 REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM descriptor rebuild's
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
-OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
 
 
 class ActionRecord(NamedTuple):
@@ -587,9 +586,11 @@ class GirFrameRecorder:
 
         It states the slot each token names as an absolute phase; `Finalize` turns that into a
         generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
-        token says, so it is named as that slot of every operand. A local write of no particular
-        operand (the NGLL retag) is not described. An access that names no storage, which only the
-        LDS no-op atomics do, is emitted outside the region and refused inside it."""
+        token says, so it is named as that slot of every operand. The staged tile can be larger than
+        one buffer, so it is named as every slot, which the code ahead of it is done with at once. A
+        local write of no particular operand (the NGLL retag) is not described. An access that names
+        no storage, which only the LDS no-op atomics do, is emitted outside the region and refused
+        inside it."""
         if not self.recording():
             return None
         if storage is None:
@@ -611,18 +612,15 @@ class GirFrameRecorder:
             and (rotating or role not in (WRITE, FILL))
         if rotating and role == FILL and self.states.ldsTokens.fillIdx is not None:
             tokens = (self.states.ldsTokens.fillIdx,)
+        if storage.kind == STAGED_TILE:
+            tokens = range(self.states.numLDSBlk)
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
                          for member in members for token in tokens)
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
                                               storage=storage.kind, ahead=ahead))
-        return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
-
-    def _otherStamp(self):
-        if not self.recording():
-            return None
-        return Stamp(self._newAction(ActionRecord(OTHER)), "Other")
+        return Stamp(action, "Tensor" if role in (FILL, DRAIN) else "Ds", accesses)
 
     def ldsAccess(self, item, storage, role, tokens=None, gir=False, ahead=0):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
@@ -683,16 +681,15 @@ class GirFrameRecorder:
     def tdmStore(self, store, tokens=None):
         """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
         staged tile can carry. Unlike `tdmIssue`, this names every transfer `store` issues: the
-        staged tile has one token whatever the cursors do. Its loads fill the staged tile;
-        StinkyTofu realizes no access for a tensor_store_from_lds, so its stores are described
-        without one."""
+        staged tile has one token whatever the cursors do. Its loads fill the staged tile and its
+        stores read it."""
         if tokens is None:
             tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
         else:
             self._check(STAGED_TILE_LDS, DRAIN, tokens)
         named = list(tokens)
         girLoad = self._accessStamp(STAGED_TILE_LDS, FILL, tokens)
-        girStore = self._otherStamp()
+        girStore = self._accessStamp(STAGED_TILE_LDS, DRAIN, tokens)
         store.mem_token = named
         store._tagStore = lambda inst, t=named, a=girStore: _attachTokens(inst, t, a)
         store._tagLoad = lambda inst, t=named, a=girLoad: _attachTokens(inst, t, a)
