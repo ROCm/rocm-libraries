@@ -132,6 +132,32 @@ TEST(SchedulingKnobHeuristics, UserOverrideWinsOverPolicy) {
     EXPECT_EQ(resolved.reduceClusterBarrierPerLoopSource, SchedulingKnobSource::Policy);
 }
 
+TEST(SchedulingKnobHeuristics, ThreeBankMediumFp4UsesEarlyOncePerLoopHandshake) {
+    HeuristicSchedulingKnobPolicy policy;
+    SchedulingFeatures features = makeFeatures(/*wmma=*/64, /*ds=*/78, /*sumWmmaLatency=*/256);
+    features.stats.fp4WmmaCount = 64;
+    features.stats.threeBankTensorPrefetchCount = 2;
+    features.stats.threeBankNextTripReadCount = 26;
+
+    const auto tuned = resolveSchedulingKnobs(features, {}, policy);
+    EXPECT_EQ(tuned.clusterBarrierRule3SignalLeadCycles, 200);
+    EXPECT_EQ(tuned.clusterBarrierRule3SignalLeadCyclesSource, SchedulingKnobSource::Policy);
+    EXPECT_TRUE(tuned.reduceClusterBarrierPerLoop);
+    EXPECT_EQ(tuned.reduceClusterBarrierPerLoopSource, SchedulingKnobSource::Policy);
+
+    const auto overridden = resolveSchedulingKnobs(
+        features, {.clusterBarrierRule3SignalLeadCycles = 20, .reduceClusterBarrierPerLoop = false},
+        policy);
+    EXPECT_EQ(overridden.clusterBarrierRule3SignalLeadCycles, 20);
+    EXPECT_FALSE(overridden.reduceClusterBarrierPerLoop);
+
+    features.stats.threeBankTensorPrefetchCount = 0;
+    features.stats.threeBankNextTripReadCount = 0;
+    const auto twoBank = resolveSchedulingKnobs(features, {}, policy);
+    EXPECT_EQ(twoBank.clusterBarrierRule3SignalLeadCycles, 100);
+    EXPECT_FALSE(twoBank.reduceClusterBarrierPerLoop);
+}
+
 TEST(SchedulingKnobHeuristics, ReduceClusterBarrierPerLoopWhenWmmaBudgetCoversDsLoads) {
     HeuristicSchedulingKnobPolicy policy;
     SchedulingKnobOverrides overrides;

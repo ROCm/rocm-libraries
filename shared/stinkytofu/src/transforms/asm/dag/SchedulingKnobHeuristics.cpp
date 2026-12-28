@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <iostream>
 #include <ostream>
 #include <string>
@@ -38,6 +37,37 @@ ResolvedSchedulingKnobs staticSchedulingKnobDefaults(const std::array<int, 3>&) 
     return out;
 }
 
+void SchedulingIRStats::record(const StinkyInstruction& inst) {
+    if (isMatrixInstruction(inst)) {
+        ++wmmaCount;
+        sumWmmaLatencyCycles += inst.latencyCycles;
+        const auto* fmt = inst.getModifier<MatrixFmtModifiers>();
+        if (fmt && fmt->fmtA == MatrixFmt::FP4 && fmt->fmtB == MatrixFmt::FP4) ++fp4WmmaCount;
+    }
+
+    const bool read = isDSRead(inst);
+    if (read) ++dsLoadCount;
+    if (!read && !isTensorLoad(inst)) return;
+    const auto* action = inst.getModifier<GirActionData>();
+    if (!action || action->accesses.empty()) return;
+    const bool matches = std::all_of(
+        action->accesses.begin(), action->accesses.end(), [read](const GirAccessData& access) {
+            return access.ring == 3 && access.absolute < 0 && access.genId >= 0 &&
+                   access.crossAgent && access.isWrite == !read && access.gdelta == (read ? 1 : 2);
+        });
+    if (matches) {
+        if (read)
+            ++threeBankNextTripReadCount;
+        else
+            ++threeBankTensorPrefetchCount;
+    }
+}
+
+bool SchedulingIRStats::isThreeBankMediumFp4Loop() const {
+    return wmmaCount == 64 && fp4WmmaCount == wmmaCount && threeBankTensorPrefetchCount == 2 &&
+           threeBankNextTripReadCount == 26;
+}
+
 SchedulingIRStats countMainLoopSchedulingIRStats(const StinkyAsmModule& module) {
     SchedulingIRStats stats;
     auto range = module.findGroupRange(std::string(kMainLoopGroupName));
@@ -46,13 +76,7 @@ SchedulingIRStats countMainLoopSchedulingIRStats(const StinkyAsmModule& module) 
     auto [begin, end] = *range;
     for (auto it = begin; it != end; ++it) {
         auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
-        if (!inst) continue;
-        if (isMatrixInstruction(*inst)) {
-            ++stats.wmmaCount;
-            stats.sumWmmaLatencyCycles += inst->latencyCycles;
-        } else if (isDSRead(*inst)) {
-            ++stats.dsLoadCount;
-        }
+        if (inst) stats.record(*inst);
     }
     return stats;
 }
@@ -92,8 +116,14 @@ ResolvedSchedulingKnobs HeuristicSchedulingKnobPolicy::propose(const SchedulingF
     assert(!features.stats.degenerate());
     ResolvedSchedulingKnobs out;
 
-    // Longer main-loop WMMA latency budgets get a larger Rule3 signal lead.
-    out.clusterBarrierRule3SignalLeadCycles = features.stats.sumWmmaLatencyCycles > 500 ? 200 : 100;
+    // The three-bank loop already uses GIR workgroup fences to protect each LDS
+    // generation. On the measured loop an early, once-per-loop cluster handshake
+    // was faster even though its WMMA budget is below the generic thresholds.
+    const bool useThreeBankPolicy =
+        features.arch == std::array{12, 5, 0} && features.stats.isThreeBankMediumFp4Loop() &&
+        features.stats.dsLoadCount == 3 * features.stats.threeBankNextTripReadCount;
+    out.clusterBarrierRule3SignalLeadCycles =
+        useThreeBankPolicy || features.stats.sumWmmaLatencyCycles > 500 ? 200 : 100;
     out.clusterBarrierRule3SignalLeadCyclesSource = SchedulingKnobSource::Policy;
 
     // One handshake cadence when the main-loop WMMA latency budget is long and
@@ -101,7 +131,7 @@ ResolvedSchedulingKnobs HeuristicSchedulingKnobPolicy::propose(const SchedulingF
     const int sumWmmaLatency = features.stats.sumWmmaLatencyCycles;
     const int dsLoads = features.stats.dsLoadCount;
     out.reduceClusterBarrierPerLoop =
-        sumWmmaLatency > 2500 && dsLoads > 0 && sumWmmaLatency / dsLoads >= 5;
+        useThreeBankPolicy || (sumWmmaLatency > 2500 && dsLoads > 0 && sumWmmaLatency / dsLoads >= 5);
     out.reduceClusterBarrierPerLoopSource = SchedulingKnobSource::Policy;
     out.queueFillSafetyMarginCycles = kQueueFillSafetyMarginCycles;
     out.queueFillSafetyMarginCyclesSource = SchedulingKnobSource::Policy;
@@ -216,6 +246,9 @@ void logResolvedSchedulingKnobs(std::ostream& os, std::string_view moduleName,
     os << "[SchedulingKnobs] module=" << moduleName << " wmma=" << features.stats.wmmaCount
        << " dsLoad=" << features.stats.dsLoadCount
        << " sumWmmaLat=" << features.stats.sumWmmaLatencyCycles
+       << " fp4Wmma=" << features.stats.fp4WmmaCount
+       << " threeBankTensorPrefetch=" << features.stats.threeBankTensorPrefetchCount
+       << " threeBankNextTripReads=" << features.stats.threeBankNextTripReadCount
        << " rule3SignalLeadCycles=" << resolved.clusterBarrierRule3SignalLeadCycles << "("
        << schedulingKnobSourceName(resolved.clusterBarrierRule3SignalLeadCyclesSource) << ")"
        << " reduceClusterBarrierPerLoop=" << resolved.reduceClusterBarrierPerLoop << "("
