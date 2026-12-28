@@ -1473,7 +1473,13 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
     // P16/D64/causal compiles to 322 VGPRs / 3 WGs/WGP), every launcher must request
     // GetLaunchDynamicSmemSize() bytes of dynamic LDS (CheckLaunch and MakeCheckedKernel refuse
     // less), capping LDS residency to kMaxResidentWorkgroups = 2 for all kFragmentsPerWave > 1
-    // (P16) launches without changing GetSmemSize().
+    // (P16) launches without changing GetSmemSize(). Separate from fragment-0 serialization in
+    // fmha_batch_prefill_page_tile.hpp (mechanism likewise not established) and from the
+    // identified-cause Occ=2 depctr_va_vdst(0) WMMA operand-guard drains/fences
+    // (fmha_page_tile_p16_d64_guard_waits_v and fmha_page_tile_p16_d128_linear_raw_fences_v in
+    // block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_page_tile_policy.hpp, which prevent
+    // compiler-counted depctr_va_vdst(N > 0) ds_load operand refills from racing with
+    // out-of-order gfx1250 WMMA retirement under COMPILER_GUARDS_WMMA_OPERANDS == 1).
     //
     // Derived from resources, not from an instance name: nonzero only when the tile issues more
     // than one fragment per wave AND the static LDS alone would admit more than

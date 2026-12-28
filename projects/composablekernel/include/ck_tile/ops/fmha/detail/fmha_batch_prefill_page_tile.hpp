@@ -380,8 +380,13 @@ struct FmhaBatchPrefillLinearPageTileWriter
             // (s_wait_tensorcnt<0>(), s_wait_dscnt<0>(), block_sync_lds<0>()) before issuing
             // fragment 1 eliminates that multi-fragment nondeterminism and leaves 1 descriptor in
             // flight per operand when load_tile_tdm returns (matching kKPrefetchTensorCount == 1 /
-            // kVPrefetchTensorCount == 1). Separate from the P16 3-workgroup/WGP residency cap in
-            // GetLaunchDynamicSmemSize(). P>=64 has kFragmentsPerWave == 1 so this compiles out.
+            // kVPrefetchTensorCount == 1). Separate from (a) the P16 3-workgroup/WGP residency cap
+            // in GetLaunchDynamicSmemSize() (mechanism likewise not established) and (b) the
+            // identified-cause Occ=2 depctr_va_vdst(0) WMMA operand-guard drains/fences in
+            // fmha_page_tile_p16_d64_guard_waits_v and fmha_page_tile_p16_d128_linear_raw_fences_v
+            // (preventing compiler-counted depctr_va_vdst(N > 0) ds_load refills from racing with
+            // out-of-order gfx1250 WMMA retirement under COMPILER_GUARDS_WMMA_OPERANDS == 1).
+            // P >= 64 has kFragmentsPerWave == 1 so this fragment serialization compiles out.
             if constexpr(PageSize == 16)
             {
                 if constexpr(kFragment != 0)
