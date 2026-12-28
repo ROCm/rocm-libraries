@@ -1272,9 +1272,7 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
                                                              hipMemcpyDeviceToHost,
                                                              handle_->stream));
             }
-            //
-            // No synchronization needed here.
-            //
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
 

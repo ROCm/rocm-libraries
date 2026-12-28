@@ -38,6 +38,7 @@
 #include "rocsparse_csritilu0x_preprocess.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -1223,6 +1224,38 @@ TEST_F(PrecondItilu0, history_without_the_history_option)
         EXPECT_TRUE(status == rocsparse_status_internal_error
                     || (status == rocsparse_status_success && niter == 0))
             << "status " << status << " niter " << niter;
+    }
+}
+
+// The history query blocks, so pinned host memory holds the residual norms on return.
+TEST_F(PrecondItilu0, history_is_blocking_with_pinned_host_memory)
+{
+    for(const auto alg : algorithms)
+    {
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        constexpr rocsparse_int nmaxiter = 20;
+        itilu0_run<double>      r;
+        r.prepare(
+            handle, alg, make_band_matrix<double>(64, 1), nrm_residual | history_opt, nmaxiter);
+        const auto out = r.compute(handle, 1.0e-12);
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+
+        double* log = nullptr;
+        ASSERT_EQ(hipHostMalloc(&log, sizeof(double) * 2 * nmaxiter), hipSuccess);
+        std::unique_ptr<double, decltype(&hipHostFree)> guard(log, &hipHostFree);
+        for(int rep = 0; rep < 50; ++rep)
+        {
+            std::fill(log, log + 2 * nmaxiter, -1.0);
+            rocsparse_int niter = -1;
+            ASSERT_EQ(history<double>(handle, alg, &niter, log, r.buffer_size, r.buffer.ptr),
+                      rocsparse_status_success);
+            ASSERT_GE(niter, 1);
+            ASSERT_LE(niter, nmaxiter);
+            for(rocsparse_int i = 0; i < niter; ++i)
+            {
+                ASSERT_GE(log[niter + i], 0.0) << "rep " << rep << " residual " << i;
+            }
+        }
     }
 }
 
