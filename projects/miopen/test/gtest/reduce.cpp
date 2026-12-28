@@ -30,6 +30,8 @@
 #include "cpu_reduce_util.hpp"
 #include "workspace.hpp"
 
+MIOPEN_LIB_ENV_VAR(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING)
+
 // Recently added FP16, BFP16 and I8 reduce custom test cases fail compiler staging tests
 #define WORKAROUND_ISSUE_895 1
 
@@ -1280,6 +1282,31 @@ INSTANTIATE_TEST_SUITE_P(Quick, GPU_Reduce_FP16, GetCasesSmoke<half_float::half>
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_Reduce_FP16, GetCasesStandard<half_float::half>());
 INSTANTIATE_TEST_SUITE_P(Comprehensive, GPU_Reduce_FP16, GetCasesFull<half_float::half>());
 INSTANTIATE_TEST_SUITE_P(Full, GPU_Reduce_FP64, GetCasesFull<double>());
+
+using GPU_ReduceFlatWorkspace_FP32 = ReduceCommon<float>;
+
+TEST_P(GPU_ReduceFlatWorkspace_FP32, MultiblockMaxWithIndices)
+{
+    // Exercise ordinary pointer stores instead of the AMD buffer-store intrinsic.
+    ScopedEnvironment<bool> use_buffer_addressing(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING,
+                                                  false);
+    this->Run();
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ReduceFlatWorkspace_FP32,
+                         ::testing::Values(TestCase{{1, 2048},
+                                                    {1},
+                                                    MIOPEN_REDUCE_TENSOR_MAX,
+                                                    MIOPEN_NOT_PROPAGATE_NAN,
+                                                    MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES,
+                                                    {1.0f, 0.0f}},
+                                           TestCase{{2, 2048},
+                                                    {1},
+                                                    MIOPEN_REDUCE_TENSOR_MAX,
+                                                    MIOPEN_NOT_PROPAGATE_NAN,
+                                                    MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES,
+                                                    {1.0f, 0.0f}}));
 
 // Reduce Custom Tests
 template <typename T>

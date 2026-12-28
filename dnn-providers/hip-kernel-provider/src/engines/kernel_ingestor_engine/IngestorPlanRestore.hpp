@@ -7,16 +7,74 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
-
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
+#include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
+#include <memory>
+#include <utility>
+#include <vector>
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanPayload.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
+
+class RestoredSlotProgram final : public hipdnn_plugin_sdk::IPlan<Handle>
+{
+public:
+    struct Stage
+    {
+        const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>* handler = nullptr;
+        std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch> prepared;
+    };
+    RestoredSlotProgram(std::vector<Stage> stages, size_t workspaceBytes)
+        : _stages(std::move(stages))
+        , _workspaceBytes(workspaceBytes)
+    {
+        if(_stages.empty())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "restored slot program has invalid stage count");
+        }
+        for(const auto& stage : _stages)
+        {
+            if(stage.handler == nullptr || stage.prepared == nullptr)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "restored slot program stage is incomplete");
+            }
+        }
+    }
+
+    size_t getWorkspaceSize(const Handle& /*handle*/) const override
+    {
+        return _workspaceBytes;
+    }
+
+    void execute(const Handle& handle,
+                 const hipdnnPluginDeviceBuffer_t* buffers,
+                 uint32_t numBuffers,
+                 void* workspace) const override
+    {
+        if(_workspaceBytes != 0 && workspace == nullptr)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INVALID_VALUE, "restored slot program requires workspace");
+        }
+        for(const auto& stage : _stages)
+        {
+            stage.handler->launch(handle, *stage.prepared, buffers, numBuffers, workspace);
+        }
+    }
+
+private:
+    std::vector<Stage> _stages;
+    size_t _workspaceBytes;
+};
 
 /// What a restore asks of the provider apart from the payload.
 struct IngestorPlanRestoreEnvironment
@@ -65,8 +123,9 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
                         const IngestorPlanRestoreEnvironment& environment);
 
 /// Rebuilds an executable plan from decoded payload contents: a RestoredIngestorPlan for a
-/// kind 1 payload, and a RestoredSlotProgramPlan for every kind 2 payload, an unslotted one
-/// included. Runs steps 4 to 9 of restoreIngestorPlan(); the decoder has run steps 1 to 3.
+/// kind 1 payload, a RestoredSlotProgramPlan for every kind 2 payload (an unslotted one
+/// included), and a RestoredSlotProgram for a kind 3 (`SlotProgramPayload`) payload. Runs steps
+/// 4 to 9 of restoreIngestorPlan(); the decoder has run steps 1 to 3.
 /// The rvalue overload takes the code bytes out of @p contents instead of copying them.
 std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     restoreIngestorSavedPlan(serialization::IngestorSavedPlan&& contents,

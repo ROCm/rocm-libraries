@@ -103,7 +103,7 @@ namespace
         });
     }
 
-    INSTANTIATE_TEST_SUITE_P(quick, quick_frequency_monitor, testing::Values(0));
+    INSTANTIATE_STANDALONE_TEST_SUITE(quick_frequency_monitor);
 }
 
 #endif // _WIN32

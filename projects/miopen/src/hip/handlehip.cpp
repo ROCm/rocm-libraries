@@ -89,14 +89,16 @@ std::size_t GetAvailableMemory()
     return free;
 }
 
-void* default_allocator(void*, size_t sz)
+} // namespace
+
+// MIOPEN_INTERNALS_EXPORT set here because the function isn't present in headers
+// but called from test/gtest/default_allocator.cpp, which passes a device_malloc that fails.
+MIOPEN_INTERNALS_EXPORT void*
+allocate_with_host_fallback(size_t sz, hipError_t (*device_malloc)(void**, size_t))
 {
-    const auto available = GetAvailableMemory();
-    MIOPEN_LOG_I2("GetAvailableMemory " << available);
-    if(sz > available)
-        MIOPEN_LOG_I("GetAvailableMemory reports unsufficient memory to allocate " << sz);
+    const bool error_pending = hipPeekAtLastError() != hipSuccess;
     void* ptr;
-    const auto status = hipMalloc(&ptr, sz);
+    const auto status = device_malloc(&ptr, sz);
     if(status == hipSuccess)
     {
         MIOPEN_LOG_I2("hipMalloc " << sz << " at " << ptr << " Ok");
@@ -106,10 +108,26 @@ void* default_allocator(void*, size_t sz)
     if(status_host == hipSuccess)
     {
         MIOPEN_LOG_I2("hipHostMalloc " << sz << " at " << ptr << " Ok");
+        // The request is served, so drop the HIP error the failed device allocation leaves,
+        // unless one was already pending: a kernel launch that reads the last error afterwards
+        // would report this allocation's failure as its own.
+        if(!error_pending)
+            static_cast<void>(hipGetLastError());
         return ptr;
     }
     MIOPEN_LOG_W("hipMalloc " << sz << " status: " << status);
     MIOPEN_THROW_HIP_STATUS(status_host, "hipHostMalloc " + std::to_string(sz));
+}
+
+namespace {
+
+void* default_allocator(void*, size_t sz)
+{
+    const auto available = GetAvailableMemory();
+    MIOPEN_LOG_I2("GetAvailableMemory " << available);
+    if(sz > available)
+        MIOPEN_LOG_I("GetAvailableMemory reports unsufficient memory to allocate " << sz);
+    return allocate_with_host_fallback(sz, hipMalloc);
 }
 
 [[maybe_unused]] inline std::string to_string(void* const ptr)

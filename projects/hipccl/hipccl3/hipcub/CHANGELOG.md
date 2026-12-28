@@ -37,6 +37,7 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 
 ### Resolved issues
 
+* Fixed `BUILD_OFFLOAD_COMPRESS` having no effect when `USE_HIPCXX` is `OFF`. Device code is compiled as `CXX` in that case, but `--offload-compress` was only passed to `HIP` sources, so the tests, benchmarks, and examples contained uncompressed device code.
 * Fixed `CachingDeviceAllocator` handing a block that was still in use to a different host thread when both threads used `hipStreamPerThread`, or stream `0` with per-thread default streams. These handles name a different stream on each thread, so cached blocks are now matched by stream ID rather than stream handle. A block freed from a different thread than the one it was allocated on is now released instead of cached, because its ready event can't be recorded on the stream that used it.
 * Fixed handling of invalid inputs ($\leq 0$) in `hipcub::GridEvenShare::DispatchInit()`, which now sets all relevant members to 0 when any of the inputs is invalid.
 * Fixed infinite recursion call to `UniqueByKey` when using `CUDA` backend.

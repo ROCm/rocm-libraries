@@ -278,6 +278,7 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `unit/algo_fields_gtest.cpp` | `HostUnitAlgoFields` | The `rocblaslt_matmul_algo` accessors: the build index in bytes 0-3, the SolutionUID in bytes 8-15 and its present bit (`data[4]` bit 1), garbage bytes ignored while the bit is clear, `setSolution` dropping a stale UID, a whole-struct copy keeping the UID, and the bit coexisting with the adaptive-SM tag |
 | `unit/uid_mapping_arch_gtest.cpp` | `HostUnitUidMappingArch` | The architecture read from a UID map's file name, and that a map serves only its own architecture, which makes `getAlgosFromUid` return `HIPBLAS_STATUS_ARCH_MISMATCH` for a handle on a device of another architecture |
 | `unit/solution_uid_log_gtest.cpp` | `HostUnitSolutionUidLog` | The base62 SolutionUID text and the solution lines `hipblaslt-bench` prints after a result, with and without a UID |
+| `unit/solution_uid_parse_gtest.cpp` | `HostUnitSolutionUidParse` | The `--solution_uid` text parser: `0u` base62 values, the `0` sentinel and an uppercase prefix, the round trip through the formatter, and rejection of malformed text, of `0u0`, and of values above `uint64_t`; and the bench's refusal of `--solution_uid`, `--solution_index` and `--algo_method uid` or `index` with `--yaml` or `--data` |
 
 The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipblaslt-test-hostunit`
 ([PR #9733](https://github.com/ROCm/rocm-libraries/pull/9733)), so they can run on a machine with no

@@ -445,14 +445,16 @@ def _rocisa_gfx950(gfx950_iim):
     import shutil
 
     import rocisa
+    from rocisa_test_state import preserve_rocisa_kernel_state
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Toolchain.Validators import validateToolchain
 
     isa = gfxToIsa("gfx950")
-    inst = rocisa.rocIsa.getInstance()
-    inst.init(tuple(isa), shutil.which(validateToolchain("amdclang++")))
-    inst.setKernel(tuple(isa), 64)
-    return isa
+    with preserve_rocisa_kernel_state():
+        inst = rocisa.rocIsa.getInstance()
+        inst.init(tuple(isa), shutil.which(validateToolchain("amdclang++")))
+        inst.setKernel(tuple(isa), 64)
+        yield isa
 
 
 _WAVE_SIZE = 64

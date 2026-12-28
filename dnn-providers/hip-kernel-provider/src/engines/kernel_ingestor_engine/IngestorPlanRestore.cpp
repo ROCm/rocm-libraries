@@ -5,24 +5,31 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
+#include <limits>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
+#include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
+
 #include "engines/kernel_ingestor_engine/CodeObjectTarget.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/RestoredIngestorPlan.hpp"
 #include "engines/kernel_ingestor_engine/RestoredSlotProgramPlan.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanPayload.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
-#include <algorithm>
-#include <hipdnn_plugin_sdk/PluginException.hpp>
-#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
-#include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
-#include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
-#include <set>
-#include <string>
-#include <utility>
-#include <variant>
-#include <vector>
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -34,6 +41,138 @@ using hipdnn_plugin_sdk::ingestor::PreparedDispatch;
 using hipdnn_plugin_sdk::ingestor::SavedKernelCode;
 using hipdnn_plugin_sdk::ingestor::SavedLaunchInputs;
 using serialization::IngestorPlanRefusal;
+
+namespace sdk = hipdnn_plugin_sdk::ingestor;
+
+std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
+    restoreSlotProgram(serialization::SlotProgramPayload payload,
+                       const Handle& handle,
+                       const sdk::IDeviceResolver<Handle>& resolver)
+{
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(payload.graph.data(),
+                                                                           payload.graph.size());
+    if(!graph.isValid())
+    {
+        serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                          "invalid graph in saved slot program");
+    }
+    if(payload.workspaceBytes > std::numeric_limits<size_t>::max())
+    {
+        serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                          "saved slot program workspace exceeds host size_t");
+    }
+    if(payload.alignedSharedBytes > payload.workspaceBytes)
+    {
+        serialization::refuseIngestorPlan(
+            IngestorPlanRefusal::DAMAGED,
+            "saved slot program shared workspace exceeds total workspace");
+    }
+    if(payload.stages.empty())
+    {
+        serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                          "saved slot program has no stages");
+    }
+    const uint64_t maxScratchBytes = payload.workspaceBytes - payload.alignedSharedBytes;
+    std::set<std::string_view> stageNames;
+    for(const auto& stage : payload.stages)
+    {
+        if(stage.name.empty())
+        {
+            serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                              "saved slot program stage has an empty name");
+        }
+        if(!stageNames.insert(stage.name).second)
+        {
+            serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                              "saved slot program has duplicate stage name");
+        }
+        if(stage.launches.empty())
+        {
+            serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                              "saved slot program stage has no launches");
+        }
+        std::set<std::string> seenLaunches;
+        for(const auto& launch : stage.launches)
+        {
+            if(stage.launches.size() > 1 && launch.first.empty())
+            {
+                serialization::refuseIngestorPlan(
+                    IngestorPlanRefusal::DAMAGED,
+                    "saved multi-launch slot stage has an empty launch name");
+            }
+            if(!seenLaunches.insert(launch.first).second)
+            {
+                serialization::refuseIngestorPlan(
+                    IngestorPlanRefusal::DAMAGED,
+                    "saved slot stage has duplicate launch name '"
+                        + serialization::ingestorPlanMessageText(launch.first) + "'");
+            }
+        }
+        if(stage.scratchBytes > maxScratchBytes)
+        {
+            serialization::refuseIngestorPlan(
+                IngestorPlanRefusal::DAMAGED,
+                "saved slot program stage scratch workspace exceeds remaining workspace");
+        }
+    }
+    const auto device = resolver.deviceId(handle);
+    if(device < 0)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "cannot resolve device for saved slot program");
+    }
+    const auto& props = resolver.deviceProperties(device);
+    for(const auto& stage : payload.stages)
+    {
+        for(const auto& launch : stage.launches)
+        {
+            const auto& code = launch.second;
+            if(!isCodeObjectTargetCompatible(code.sourceKind, code.target, props.gcnArchName))
+            {
+                serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                                                  "saved slot code target does not match device");
+            }
+        }
+    }
+
+    const sdk::MatchContext context{graph, device, props};
+    const size_t count = payload.stages.size();
+
+    registerNativeIngestorSymbols();
+    std::vector<const ISlottedDispatchSerialization*> dispatches(count, nullptr);
+    std::vector<RestoredSlotProgram::Stage> stages(count);
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto& stage = payload.stages[i];
+        auto& restored = stages[i];
+        restored.handler = sdk::DispatchRegistry<Handle>::tryResolve(stage.dispatch.dispatchSymbol);
+        dispatches[i] = dynamic_cast<const ISlottedDispatchSerialization*>(restored.handler);
+        if(dispatches[i] == nullptr || dispatches[i]->savedSlotName() != stage.name)
+        {
+            serialization::refuseIngestorPlan(
+                IngestorPlanRefusal::INCOMPATIBLE,
+                "saved slot '" + serialization::ingestorPlanMessageText(stage.name)
+                    + "' dispatch does not match a slotted dispatch handler");
+        }
+    }
+    for(size_t i = 0; i < count; ++i)
+    {
+        if(dispatches[i]->alignedSharedBytes(context) != payload.alignedSharedBytes)
+        {
+            serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                                              "saved shared workspace does not match the graph");
+        }
+        stages[i].prepared = dispatches[i]->restoreSlot(context, std::move(payload.stages[i]));
+        if(stages[i].prepared == nullptr)
+        {
+            serialization::refuseIngestorPlan(
+                IngestorPlanRefusal::INCOMPATIBLE,
+                "slot dispatch handler returned null prepared dispatch");
+        }
+    }
+    return std::make_unique<RestoredSlotProgram>(std::move(stages),
+                                                 static_cast<size_t>(payload.workspaceBytes));
+}
 
 // A UID list as `{5, 9}`, in the order it is given.
 std::string formatUids(const std::vector<int64_t>& uids)
@@ -329,6 +468,11 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
             "an ingestor plan restore needs a device resolver");
+    }
+
+    if(auto* slotProgram = std::get_if<serialization::SlotProgramPayload>(&contents))
+    {
+        return restoreSlotProgram(std::move(*slotProgram), handle, *environment.deviceResolver);
     }
 
     const auto deviceOrdinal = environment.deviceResolver->deviceId(handle);

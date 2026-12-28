@@ -2841,5 +2841,67 @@ class TestDenseScalarKnobsNumeric:
             assert same_bits(host_values(on_lse), host_values(off_lse))
 
 
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+)
+def test_dispatched_packed_single_sequence(dtype, causal):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx950",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    rng = np.random.default_rng(7)
+    scale = 1.0 / math.sqrt(d)
+    q = operand(rng, (sq, hq, d), dtype)
+    k = operand(rng, (sq, hkv, d), dtype)
+    v = operand(rng, (sq, hkv, d), dtype)
+    cu = DeviceArray(np.array([0, sq], dtype=np.int32), "int32")
+
+    def rows(array):
+        return array.view((1, *array.shape))
+
+    out = filled((sq, hq, d), dtype)
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = filled((1, sq, hq, d), dtype)
+    contiguous.bind_torch(
+        {"q": rows(q), "k": rows(k), "v": rows(v), "out": out_rows}, scale=scale
+    ).launch()
+
+    assert same_bits(host_values(out), host_values(out_rows)[0])
+    ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    assert_close(out, ref[0], attention_tolerance(dtype))
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -147,6 +147,15 @@ binding decides everything below:
    ```
    `<stage dir>` is any new directory (scratch will do); the collection moves into the store
    below.
+   Collection measures 100 graphs per `hipdnn_bench` process by default (`--bench-batch`),
+   for an L1 measurement and an L2 sweep alike, so the engine's setup is paid once per
+   batch rather than per graph (MIOpen loading its CK grouped-convolution library costs
+   seconds to minutes per process on gfx1151). Leave it on: a graph the batch fails, the
+   graph it crashed or stalled on, or a sweep that timed no candidate, is measured again
+   alone, and the graphs after a crash go to a fresh batch, so a failure stays pinned to its
+   graph (`uhd_gen` README, `--bench-batch`). Only
+   `--bench-batch 1` runs one process per graph. Point `--plugin-dir` at the engine's
+   plugin library rather than the directory, so the bench loads no other provider.
    `--descriptor-tree` is the ONE tree the engine loads while it is measured
    (`HIPDNN_DESCRIPTOR_DIR`), so it is the tree the build installs for it: a descriptor
    engine's per-arch root; for an opaque engine, the directory its provider's

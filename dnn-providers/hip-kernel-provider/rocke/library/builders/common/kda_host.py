@@ -18,10 +18,17 @@ from rocke.numeric import storage
 from rocke.numeric.compare import peak_relative_error
 from rocke.numeric.gated_delta import CHUNKWISE_TILES, chunkwise_tiles, l2_normalize
 from rocke.runtime.device_array import DeviceArray
+from kernels.common.kda_i32_span import I32_MAX, check_i32_index_span
 
 __all__ = [
     "ChunkTiles",
+    "I32_MAX",
+    "check_dense_inputs",
+    "check_device_numel",
+    "check_host_inputs",
+    "check_i32_index_span",
     "check_prep",
+    "check_tiles",
     "dense_inputs",
     "initial_state",
     "score",
@@ -94,6 +101,144 @@ def initial_state(
     return storage.encode(
         0.1 * rng.standard_normal((batch, heads, head_k, head_v)), "fp32"
     )
+
+
+def check_host_inputs(**want: tuple) -> None:
+    """Raise unless each host array ``name=(array, shape, dtype)`` has exactly
+    that shape and numpy dtype (``array=None``: not passed, skipped).
+
+    The kernels address every tensor from SPEC constants (head dims, chunk)
+    through raw global pointers, with no buffer descriptor to clamp an
+    over-reach: a tensor that disagrees with the spec is read past its end, and
+    a same-width wrong dtype is silently reinterpreted. So the launch entry
+    points check the tensors against the spec, never against themselves.
+    """
+    for name, (arr, shape, dtype) in want.items():
+        if arr is None:
+            continue
+        if tuple(arr.shape) != tuple(shape):
+            raise ValueError(
+                f"{name} must be {tuple(shape)} to agree with the spec; got "
+                f"{tuple(arr.shape)} -- the kernel addresses it from spec constants"
+            )
+        if np.dtype(arr.dtype) != np.dtype(dtype):
+            raise ValueError(
+                f"{name} dtype {arr.dtype} != {np.dtype(dtype)}; the kernel would "
+                "reinterpret these bytes"
+            )
+
+
+_DEVICE_DTYPE_CANON = {
+    "bf16": ("bf16", 2),
+    "bfloat16": ("bf16", 2),
+    "torch.bfloat16": ("bf16", 2),
+    "uint16": ("bf16", 2),
+    "u16": ("bf16", 2),
+    "fp16": ("fp16", 2),
+    "f16": ("fp16", 2),
+    "float16": ("fp16", 2),
+    "torch.float16": ("fp16", 2),
+    "fp32": ("fp32", 4),
+    "f32": ("fp32", 4),
+    "float32": ("fp32", 4),
+    "torch.float32": ("fp32", 4),
+}
+
+
+def _canon_device_dtype(dt) -> tuple[str, int]:
+    key = str(np.dtype(dt) if isinstance(dt, type) else dt).lower()
+    if key in _DEVICE_DTYPE_CANON:
+        return _DEVICE_DTYPE_CANON[key]
+    return key, 0
+
+
+def check_device_numel(**want: tuple) -> None:
+    """Raise if a device array ``name=(array, numel[, dtype])`` has the wrong
+    element dtype, fewer than ``numel`` elements, or fewer bytes than the kernel
+    addresses from the spec and launch extents (``array=None``: not passed,
+    skipped). See :func:`check_host_inputs`."""
+    for name, spec_entry in want.items():
+        if len(spec_entry) == 3:
+            arr, numel, want_dtype = spec_entry
+        else:
+            arr, numel = spec_entry
+            want_dtype = None
+        if arr is None:
+            continue
+        if want_dtype is not None:
+            want_canon, elem_bytes = _canon_device_dtype(want_dtype)
+            got_raw = getattr(arr, "dtype", None)
+            got_canon, _ = _canon_device_dtype(got_raw)
+            if got_canon != want_canon:
+                raise ValueError(
+                    f"{name} dtype {got_raw!r} != {want_canon!r}; the kernel "
+                    "would reinterpret these bytes"
+                )
+        else:
+            elem_bytes = 0
+        got = int(np.prod(arr.shape, dtype=np.int64))
+        if got < numel:
+            raise ValueError(
+                f"{name} holds {got} elements but the launch addresses {numel}; "
+                "the kernel would read or write past its end"
+            )
+        if elem_bytes > 0 and hasattr(arr, "nbytes"):
+            need_bytes = numel * elem_bytes
+            if int(arr.nbytes) < need_bytes:
+                raise ValueError(
+                    f"{name} holds {int(arr.nbytes)} bytes but the launch "
+                    f"addresses {need_bytes} bytes; the kernel would read or "
+                    "write past its end"
+                )
+
+
+def check_tiles(ws, num_tiles: int, chunk: int, head_k: int) -> None:
+    """Raise if a ``ChunkTiles`` workspace ``ws`` is missing, lacks any of the
+    six required tile buffers, has a wrong dtype, or holds fewer than
+    ``num_tiles`` tiles for ``(chunk, head_k)``."""
+    if ws is None:
+        raise ValueError("ws (ChunkTiles workspace) must not be None")
+    cc = num_tiles * chunk * chunk
+    cd = num_tiles * chunk * head_k
+    need = {
+        "a": (cc, "bf16"),
+        "gk": (cd, "bf16"),
+        "gq": (cd, "bf16"),
+        "aqk": (cc, "bf16"),
+        "kt": (cd, "bf16"),
+        "dec": (num_tiles * head_k, "fp32"),
+    }
+    entries = {}
+    for name, (numel, dtype) in need.items():
+        try:
+            arr = ws[name]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"ws is missing required tile {name!r}") from exc
+        if arr is None:
+            raise ValueError(f"ws[{name!r}] must not be None")
+        entries[name] = (arr, numel, dtype)
+    check_device_numel(**entries)
+
+
+def check_dense_inputs(
+    head_k: int, head_v: int, q, k, v, g, beta, h0=None
+) -> tuple[int, int, int]:
+    """:func:`check_host_inputs` for the :func:`dense_inputs` layout against a
+    spec's ``head_k`` and (logical) ``head_v``: bf16-bit ``q``/``k``
+    ``[B, H, T, DK]`` and ``v`` ``[B, H, T, DV]``, fp32 ``g`` ``[B, H, T, DK]``,
+    ``beta`` ``[B, H, T]`` and ``h0`` ``[B, H, DK, DV]``. ``B, H, T`` have no
+    spec source, so they come from ``q`` and are returned."""
+    B, H, T = (int(x) for x in q.shape[:3])
+    bits, f32 = np.uint16, np.float32
+    check_host_inputs(
+        q=(q, (B, H, T, head_k), bits),
+        k=(k, (B, H, T, head_k), bits),
+        v=(v, (B, H, T, head_v), bits),
+        g=(g, (B, H, T, head_k), f32),
+        beta=(beta, (B, H, T), f32),
+        h0=(h0, (B, H, head_k, head_v), f32),
+    )
+    return B, H, T
 
 
 class ChunkTiles:
