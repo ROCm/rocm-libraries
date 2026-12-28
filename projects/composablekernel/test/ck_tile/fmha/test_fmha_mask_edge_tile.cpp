@@ -552,8 +552,15 @@ void VerifyGenericDeviceMaskMatchesHost64Bit()
         ASSERT_EQ(h_out[i].is_oob != 0, m.IsOutOfBound(c.i_y, c.i_x))
             << "GenericAttentionMask<true," << IsLocal << "> case " << i;
         ASSERT_EQ(h_out[i].is_oob_sink != 0,
-                  Host64BitIsOutOfSinkBound(
-                      m.y, m.x, m.y_total, m.x_total, m.sink, c.i_y, c.i_x, IsLocal, !IsLocal))
+                  Host64BitIsOutOfSinkBound(m.GetWindowY(),
+                                            m.GetWindowX(),
+                                            m.GetYTotal(),
+                                            m.GetXTotal(),
+                                            m.GetSink(),
+                                            c.i_y,
+                                            c.i_x,
+                                            IsLocal,
+                                            !IsLocal))
             << "GenericAttentionMask<true," << IsLocal << "> sink case " << i;
     }
 }
@@ -627,8 +634,15 @@ TEST(FmhaMask, Device32BitFormulaMatchesHost64Bit)
             << "case " << i;
         ASSERT_EQ(h_out[i].is_oob != 0, m.IsOutOfBound(c.i_y, c.i_x)) << "case " << i;
         ASSERT_EQ(h_out[i].is_oob_sink != 0,
-                  Host64BitIsOutOfSinkBound(
-                      m.y, m.x, m.y_total, m.x_total, m.sink, c.i_y, c.i_x, true, true))
+                  Host64BitIsOutOfSinkBound(m.GetWindowY(),
+                                            m.GetWindowX(),
+                                            m.GetYTotal(),
+                                            m.GetXTotal(),
+                                            m.GetSink(),
+                                            c.i_y,
+                                            c.i_x,
+                                            true,
+                                            true))
             << "case " << i;
         if(stored_nonneg)
         {
