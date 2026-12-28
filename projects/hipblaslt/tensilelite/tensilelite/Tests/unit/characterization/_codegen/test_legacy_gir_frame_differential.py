@@ -63,10 +63,10 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
             warnings.warn("%s: %s" % (report.kernel, finding))
 
 
-@pytest.mark.parametrize("problem, waves", [(10, "4"), (11, "2")])
+@pytest.mark.parametrize("problem, waves", [(10, "4"), (11, "2"), (12, "4"), (13, "2"), (14, "2")])
 def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_path):
-    # Problem 11 has one wave per K slice: were LocalSplitU not counted, StinkyTofu would see a
-    # single wave, find no cross-agent hazard and have nothing to report as uncovered.
+    # Problems 11, 13 and 14 have one wave per K slice: were LocalSplitU not counted, StinkyTofu
+    # would see a single wave, find no cross-agent hazard and have nothing to report as uncovered.
     results = _emit(CORPUS_CONFIG, problem, 1, str(tmp_path))
     assert results and not [base for base, _src, err, _kernel in results if err]
     [frontend] = tmp_path.glob("*.frontend.gfd")

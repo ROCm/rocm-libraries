@@ -99,7 +99,7 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+    {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
 ])
 def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr1"])
@@ -116,7 +116,7 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
     {"NumThreads": 32},
-    {"LocalSplitU": 2},
+    {"WaveSplitK": True},
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 2},
     {"TDMStoreInst": True},
@@ -144,7 +144,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 
 
 @pytest.mark.parametrize("overrides", [
-    {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+    {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr2"])
@@ -161,7 +161,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     {"ISA": (9, 5, 0)},
     {"_ScheduleIterAlg": 3},
     {"NumThreads": 32},
-    {"LocalSplitU": 2},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 1},
