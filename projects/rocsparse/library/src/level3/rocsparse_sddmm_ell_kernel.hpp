@@ -108,7 +108,14 @@ namespace rocsparse
 
         if(local_thread_index == NTHREADS_PER_DOTPRODUCT - 1)
         {
-            val[innz] = beta * val[innz] + alpha * sum;
+            if(beta == static_cast<T>(0))
+            {
+                val[innz] = alpha * sum;
+            }
+            else
+            {
+                val[innz] = beta * val[innz] + alpha * sum;
+            }
         }
     }
 

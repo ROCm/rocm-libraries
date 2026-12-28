@@ -71,6 +71,8 @@ namespace
         // Only check the dense algorithm entry points that run before any
         // rocBLAS call instead of computing.
         bool dense_checks = false;
+        // Upload NaN as the initial values of C (padding excluded).
+        bool nan_C = false;
     };
 
     std::string describe(const SddmmCase& c)
@@ -219,7 +221,8 @@ namespace
         // Sparse C.
         std::vector<cplx> init_vals(entries.size());
         for(size_t i = 0; i < entries.size(); ++i)
-            init_vals[i] = entries[i].val;
+            init_vals[i] = (c.nan_C && entries[i].row >= 0) ? cplx(std::nan(""), std::nan(""))
+                                                            : entries[i].val;
         DevBuf<T> dval = up_val<T>(init_vals);
         ASSERT_TRUE(dval.ptr);
 
@@ -402,9 +405,12 @@ namespace
         for(size_t i = 0; i < entries.size(); ++i)
         {
             const Entry& e = entries[i];
-            want[i]        = (e.row < 0)
-                                 ? e.val
-                                 : to_c<T>(alpha.h) * prod.at(e.row, e.col) + to_c<T>(beta.h) * e.val;
+            if(e.row < 0)
+                want[i] = e.val;
+            else if(to_c<T>(beta.h) == cplx(0.0, 0.0))
+                want[i] = to_c<T>(alpha.h) * prod.at(e.row, e.col);
+            else
+                want[i] = to_c<T>(alpha.h) * prod.at(e.row, e.col) + to_c<T>(beta.h) * e.val;
         }
         expect_vec_equal<T>(dval.host(), want, "C val");
         // The dense inputs are not modified.
@@ -511,6 +517,32 @@ TEST_F(ExtraSddmm, scalars_and_empty_pattern)
         if(HasFatalFailure())
             return;
     }
+}
+
+// With beta == 0, C is overwritten without being read, so NaN in C must not
+// propagate into the result.
+TEST_F(ExtraSddmm, beta_zero_ignores_nan_in_C)
+{
+    uint64_t seed = 1000;
+    for(SddmmFmt f : all_fmts)
+        for(bool device : {false, true})
+            for(const cplx& a : {cplx(2.0, 0.0), cplx(0.0, 0.0)})
+            {
+                SddmmCase c;
+                c.fmt    = f;
+                c.device = device;
+                c.alpha  = a;
+                c.beta   = cplx(0.0, 0.0);
+                c.nan_C  = true;
+                c.seed   = seed++;
+                run_sddmm<float, int32_t, int32_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+                c.seed = seed++;
+                run_sddmm<rocsparse_double_complex, int64_t, int64_t>(handle, c);
+                if(HasFatalFailure())
+                    return;
+            }
 }
 
 TEST_F(ExtraSddmm, dense_algorithm_without_blas)

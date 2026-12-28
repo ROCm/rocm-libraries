@@ -110,7 +110,14 @@ namespace rocsparse
 
         if(local_thread_index == NTHREADS_PER_DOTPRODUCT - 1)
         {
-            coo_val[innz] = rocsparse::fma<T>(beta, coo_val[innz], alpha * sum);
+            if(beta == static_cast<T>(0))
+            {
+                coo_val[innz] = alpha * sum;
+            }
+            else
+            {
+                coo_val[innz] = rocsparse::fma<T>(beta, coo_val[innz], alpha * sum);
+            }
         }
     }
 

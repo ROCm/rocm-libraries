@@ -134,7 +134,14 @@ namespace rocsparse
 
                 if(slid == NTHREADS_PER_DOTPRODUCT - 1)
                 {
-                    csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], alpha * sum);
+                    if(beta == static_cast<T>(0))
+                    {
+                        csx_val[at] = alpha * sum;
+                    }
+                    else
+                    {
+                        csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], alpha * sum);
+                    }
                 }
             }
         }
@@ -165,7 +172,14 @@ namespace rocsparse
 
                 if(slid == NTHREADS_PER_DOTPRODUCT - 1)
                 {
-                    csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], alpha * sum);
+                    if(beta == static_cast<T>(0))
+                    {
+                        csx_val[at] = alpha * sum;
+                    }
+                    else
+                    {
+                        csx_val[at] = rocsparse::fma<T>(beta, csx_val[at], alpha * sum);
+                    }
                 }
             }
         }
