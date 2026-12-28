@@ -176,6 +176,8 @@ jobs:
               overrides="{\"gfx950\":{\"linux\":{\"tests_on_trigger\":[\"presubmit\"],\"test_labels_for_family\":[${label_list}]}}}"
             fi
           fi
+          # TEMP (prolense replay, ROCm/TheRock#10792): run Windows gfx110X tests on the prolense test pool.
+          overrides='{"gfx110x":{"windows":{"test-runs-on":"windows-gfx1101-gpu-rocm-prolense-test"}}}'
           echo "Resolved family_overrides: ${overrides}"
           echo "family_overrides=${overrides}" >> "$GITHUB_OUTPUT"
 
