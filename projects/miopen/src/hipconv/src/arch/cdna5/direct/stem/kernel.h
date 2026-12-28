@@ -335,7 +335,7 @@ __global__ __launch_bounds__(THREADS) __attribute__((flatten)) void conv2d_stem_
     // element, as CDNA 4's fill from global memory. xs is zeroed and past the barrier, and no
     // repack writes it before the next one.
     bunnies::reg_tile<mat_a, KT, STEPS> a{};
-    auto split = [](int r) {
+    static constexpr auto split = [](int r) {
         if constexpr(CS)
             return std::array<int, 3>{r % CS / C, r / CS, r % CS % C};
         return std::array<int, 3>{r / KWCP, r % KWCP / CP, r % KWCP % CP};
@@ -343,7 +343,7 @@ __global__ __launch_bounds__(THREADS) __attribute__((flatten)) void conv2d_stem_
     // Reordered (QuadOrder), the reduction row of element e of step st for lane l, a constant per
     // half-wave: each half-wave's tap is split at compile time and the halves select, where a
     // split of the selected row would divide per lane.
-    auto rrow = [](int st, int e, int l) {
+    static constexpr auto rrow = [](int st, int e, int l) {
         const int k = mat_a::map({l, e})[1];
         return 4 * KO.q[st * 8 + k / 4] + k % 4;
     };
@@ -355,6 +355,30 @@ __global__ __launch_bounds__(THREADS) __attribute__((flatten)) void conv2d_stem_
         }
         return split(st * 32 + col);
     };
+    // Where element e of step st holds a filter value in half-wave h, the value's offset in fprop's
+    // [kh][kw][c]; -1 where it holds none.
+    static constexpr auto offsets = [] {
+        std::array<std::array<std::array<int, 2>, mat_a::num_items>, STEPS> o{};
+        for(int st = 0; st < STEPS; ++st)
+            for(int e = 0; e < mat_a::num_items; ++e)
+                for(int h = 0; h < 2; ++h)
+                {
+                    const int l = 16 * h;
+                    const auto [ky, kx, c] =
+                        split(KO.reordered ? rrow(st, e, l) : st * 32 + mat_a::map({l, e})[1]);
+                    const bool held = c < C && (DGRAD || (ky < cfg.kh && kx < cfg.kw));
+                    o[st][e][h]     = held ? (ky * cfg.kw + kx) * C + c : -1;
+                }
+        return o;
+    }();
+    // Bit e of padded[st]: element e of step st holds no filter value in either half-wave.
+    static constexpr auto padded = [] {
+        std::array<unsigned, STEPS> bits{};
+        for(int st = 0; st < STEPS; ++st)
+            for(int e = 0; e < mat_a::num_items; ++e)
+                bits[st] |= unsigned{offsets[st][e][0] < 0 && offsets[st][e][1] < 0} << e;
+        return bits;
+    }();
     {
         const T* const f = lds + RING0;
 #pragma unroll
@@ -365,24 +389,34 @@ __global__ __launch_bounds__(THREADS) __attribute__((flatten)) void conv2d_stem_
 #pragma unroll
                 for(int e = 0; e < mat_a::num_items; ++e)
                 {
-                    const auto rc          = mat_a::map({lane, e});
-                    const auto [ky, kx, c] = tap(st, e, rc[1]);
-                    const int kl           = kw0 + kt * 16 + rc[0];
+                    // Leave a{}'s zero: the compiler deletes some live 16-bit loads of xs here.
+                    //
+                    // The address of such a load is uniform over the wave
+                    // (docs/algorithms/details/direct/cdna5/stem.md, "Data movement").
+                    if(padded[st] >> e & 1)
+                        continue;
+                    const auto rc = mat_a::map({lane, e});
+                    const int kl  = kw0 + kt * 16 + rc[0];
                     bool live;
                     int at;
                     if constexpr(DGRAD)
                     {
-                        live = c < C && ky < s.nky && kx < s.nkx;
+                        const auto [ky, kx, c] = tap(st, e, rc[1]);
+                        live                   = c < C && ky < s.nky && kx < s.nkx;
                         at = ((c * s.fkh + s.ky0 + s.kys * ky) * s.fkw + s.kx0 + s.kxs * kx) * KCH +
                              kl;
                     }
                     else
                     {
-                        live = ky < cfg.kh && kx < cfg.kw && c < C;
-                        at   = kl * cfg.kh * cfg.kw * C + (ky * cfg.kw + kx) * C + c;
+                        // One base for each distinct o1 - o0, so that the compiler merges the loads
+                        // of adjacent values.
+                        const int o0 = offsets[st][e][0], o1 = offsets[st][e][1];
+                        live = lane < 16 ? o0 >= 0 : o1 >= 0;
+                        at   = kl * cfg.kh * cfg.kw * C +
+                             (o0 < 0 || o1 < 0 ? std::max(o0, o1) : o0 + lane / 16 * (o1 - o0));
                     }
-                    // A missing tap reads xs, all zeros here, so no select waits on the load:
-                    // one would keep each element's lane mask, an SGPR, live across all the
+                    // Any other missing tap reads xs, all zeros here, so no select waits on the
+                    // load: one would keep each element's lane mask, an SGPR, live across all the
                     // loads, and spill them.
                     a.block(kt, st).data[e] = *(live ? f + at : xs);
                 }

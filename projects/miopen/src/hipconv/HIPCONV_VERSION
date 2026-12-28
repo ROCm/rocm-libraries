@@ -1,6 +1,6 @@
-EMU version: v0.6.0-rc3
-EMU commit: 14e84ba39026c356861ade030cb234cf6cc8d011
-Snapshot date: 2026-12-23
+EMU version: v0.6.0-rc4
+EMU commit: ecff0f4e26c82d487e2d2813f47e58765261b1fd
+Snapshot date: 2026-12-28
 Arches: cdna3,cdna4,cdna5
 Files:
   ./.clang-format
