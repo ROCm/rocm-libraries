@@ -19,7 +19,7 @@ namespace ck_tile {
 
 // Hand-scheduled Wave32 RDNA3.5 (gfx115) FMHA forward pipeline for D=256 and D=512:
 //   - D=256: BM=64, BN=64, BK_K=64, BK_V=32, 8 warps (4M x 2D, 256 threads), 16 KiB XOR-swizzled
-//     unioned LDS (3 WGs/WGP = 6 waves/SIMD, kBlockPerCu=6), two-round partial-QK exchange,
+//     unioned LDS (2 WGs/WGP = 4 waves/SIMD, kBlockPerCu=4), two-round partial-QK exchange,
 //     L0-cached Q streaming (32 KiB Q/WG fits in CU L0), 0 B scratch spill.
 //   - D=512: BM=128, BN=64, BK_K=64 (double-buffered padded LDS), BK_V=32 (transposed padded LDS),
 //     16 warps (8M x 2D, 512 threads), 64 KiB unioned LDS (1 WG/WGP = 4 waves/SIMD,
@@ -36,10 +36,15 @@ namespace ck_tile {
 //     transposed (hdim_v, seqlen_k) tensor view (unit-stride dim 0, stride_v along dim 1).
 //   - StandardAttention variant with identity elementwise functors on Q, K, V, Bias, S_acc, and P.
 //
-// Unsupported features (routed to generic qr / qr_hpad by codegen GFX115_SCHED_CONSTRAINT):
-//   - Head-dim tail padding (hdim not in {256, 512}) or <16-byte row alignment.
-//   - Column-major V, kUseTrLoad, paged KV, split-KV, or merged query head groups.
-//   - Attention bias / ALiBi, logits soft-cap, attention sink, dropout, quant scales, max-logits.
+// Unsupported features:
+//   - Rejected by the pipeline's static_asserts / traits / tile selection (no instance is
+//     generated): head-dim tail padding (hdim not in {256, 512}), column-major V, kUseTrLoad,
+//     paged KV, split-KV, merged query head groups, attention bias / ALiBi, logits soft-cap,
+//     dropout, quant scales, max-logits, and compile-time sink tokens.
+//   - Excluded by codegen GFX115_SCHED_CONSTRAINT at dispatch time (runtime checks only):
+//     sink pointer / sink size and <16-byte row alignment. Failing calls fall through to
+//     generic qr / qr_hpad for D=256 only; D=512 has no fallback because qr_gfx115_sched is
+//     the only tile owner for D=512.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSGfx115SchedPolicy>
 struct BlockFmhaPipelineQRKSVSGfx115Sched
 {
@@ -69,6 +74,9 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
     static constexpr index_t kBlockSize = kNumWarps * kWarpSize;
 #if defined(__HIP_DEVICE_COMPILE__)
     static_assert(kWarpSize == 32, "qr_gfx115_sched requires Wave32");
+#if !defined(__gfx11__)
+    static_assert(sizeof(Problem_) == 0, "qr_gfx115_sched requires a gfx11 target");
+#endif
 #endif
 
     static constexpr index_t kM0           = BlockFmhaShape::kM0;
@@ -105,8 +113,8 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                   !kHasSink);
     static_assert(!Problem::kStoreMaxLogits && !Problem::kMergeNumHeadGroupsSeqLenQ);
 
-    static constexpr index_t kBlockPerCu = Problem::kBlockPerCu > 0 ? Problem::kBlockPerCu
-                                                                    : (kQKHeaddim == 512 ? 1 : 6);
+    static constexpr index_t kBlockPerCu = kQKHeaddim == 512 ? Policy::kBlockPerCuD512
+                                                              : Policy::kBlockPerCuD256;
     static_assert(kBlockPerCu > 0);
 
     static constexpr index_t kAlignmentQ       = Policy::template GetAlignmentQ<Problem>();

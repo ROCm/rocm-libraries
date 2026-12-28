@@ -145,7 +145,7 @@ struct NonZeroOriginPipelineFixture
 {
     static constexpr int kM0      = (kD == 512) ? 128 : 64;
     static constexpr int kMWarps  = kM0 / 16;
-    static constexpr int kOccHint = (kD == 512) ? 1 : 6;
+    static constexpr int kOccHint = (kD == 512) ? 1 : 4;
     using Data                    = ck_tile::bf16_t;
     using Shape    = ck_tile::TileFmhaShape<ck_tile::sequence<kM0, 64, 64, kD, 32, kD>,
                                             ck_tile::sequence<kMWarps, 1, 2>,

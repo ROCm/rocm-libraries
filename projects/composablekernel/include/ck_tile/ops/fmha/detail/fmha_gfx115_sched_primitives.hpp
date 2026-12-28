@@ -73,14 +73,12 @@ struct FmhaGfx115SchedPrimitives
         {
             static_assert(std::is_same_v<DataType, half_t>,
                           "qr_gfx115_sched supports half_t and bf16_t only");
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx11__)
-            return bit_cast<uint32_t>(__builtin_amdgcn_cvt_pkrtz(a, b));
-#else
+            // Round-to-nearest-even to match the BF16 path and stock qr's FP16 path
+            // (CK_TILE_USE_PK_FP16_TILE_CAST is 0 by default).
             const half_t ha = type_convert<half_t>(a);
             const half_t hb = type_convert<half_t>(b);
             return static_cast<uint32_t>(bit_cast<uint16_t>(ha)) |
                    (static_cast<uint32_t>(bit_cast<uint16_t>(hb)) << 16);
-#endif
         }
     }
 

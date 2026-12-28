@@ -5471,7 +5471,7 @@ class TestGfx115SchedCodegen(unittest.TestCase):
         self.assertEqual({k.F_hdim for k in sched_kernels}, {256, 512})
         self.assertEqual({k.F_dtype for k in sched_kernels}, {"fp16", "bf16"})
         self.assertEqual(
-            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 256}, {6}
+            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 256}, {4}
         )
         self.assertEqual(
             {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 512}, {1}
@@ -5532,6 +5532,95 @@ class TestGfx115SchedCodegen(unittest.TestCase):
         self.assertEqual(
             {k.F_pipeline.F_mask for k in sched_kernels}, {"no", "causal", "generic"}
         )
+
+    @unittest.skipUnless(
+        _HIP_HOST_CXX.is_file() and (_ROCM_ROOT / "include").is_dir(),
+        "ROCm clang and HIP headers are required for generated TU host syntax",
+    )
+    def test_gfx115_sched_generated_occupancy_contract(self):
+        resource_dir = subprocess.run(
+            [str(_HIP_HOST_CXX), "-print-resource-dir"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+        hip_wrapper = Path(resource_dir) / "include" / "__clang_hip_runtime_wrapper.h"
+        self.assertTrue(hip_wrapper.is_file(), str(hip_wrapper))
+        _, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="simplified",
+        )
+        candidates = {}
+        diagnostic = "qr_gfx115_sched codegen occupancy must match policy tuning"
+        for kernel in kernels:
+            if kernel.F_pipeline.tag == "qr_gfx115_sched":
+                candidates.setdefault((kernel.F_dtype, kernel.F_hdim), kernel)
+            else:
+                self.assertNotIn(diagnostic, kernel.render())
+        self.assertEqual(
+            set(candidates),
+            {(dtype, head) for dtype in ("bf16", "fp16") for head in (256, 512)},
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="fmha-gfx115-occupancy-contract-"
+        ) as directory:
+            root = Path(directory)
+            for key, kernel in candidates.items():
+                for changed in (False, True):
+                    with self.subTest(config=key, changed_occupancy=changed):
+                        rendered = (
+                            replace(
+                                kernel,
+                                F_tile=replace(
+                                    kernel.F_tile,
+                                    F_occupancy=kernel.F_tile.F_occupancy + 1,
+                                ),
+                            )
+                            if changed
+                            else kernel
+                        ).render()
+                        self.assertIn(diagnostic, rendered)
+                        source = root / "generated.cpp"
+                        source.write_text(rendered)
+                        result = subprocess.run(
+                            [
+                                str(_HIP_HOST_CXX),
+                                "-x",
+                                "hip",
+                                "--offload-host-only",
+                                "-nogpuinc",
+                                "-nogpulib",
+                                "-include",
+                                str(hip_wrapper),
+                                "-std=c++20",
+                                "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
+                                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+                                "-I",
+                                str(_CK_ROOT / "include"),
+                                "-I",
+                                str(_CK_ROOT),
+                                "-I",
+                                str(_CK_ROOT / "library" / "include"),
+                                "-I",
+                                str(_FMHA_EXAMPLE_DIR),
+                                "-I",
+                                str(_ROCM_ROOT / "include"),
+                                "-fsyntax-only",
+                                str(source),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        if changed:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(diagnostic, result.stderr)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

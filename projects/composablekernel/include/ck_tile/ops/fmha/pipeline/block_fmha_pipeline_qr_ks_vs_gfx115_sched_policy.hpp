@@ -12,6 +12,12 @@ struct BlockFmhaPipelineQRKSVSGfx115SchedPolicy
     static constexpr bool QLoadOnce = false;
     static constexpr bool AsyncCopy = false;
 
+    // Occupancy owned by the policy so generated occupancy contracts can fail on
+    // a tile-table mismatch. D=256 stays within the 160-VGPR budget on
+    // gfx1150/1152/1153; D=512 is VGPR-bound at one workgroup per WGP.
+    static constexpr index_t kBlockPerCuD256 = 4;
+    static constexpr index_t kBlockPerCuD512 = 1;
+
     static constexpr index_t kKStrideD512 = 136; // 128 + 8 pad (272 B/row, 0% bank conflicts)
     static constexpr index_t kVStrideD512 = 40;  // 32 + 8 pad (80 B/row, 0% bank conflicts)
 
@@ -71,8 +77,9 @@ struct BlockFmhaPipelineQRKSVSGfx115SchedPolicy
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
         // Time-multiplexed LDS union:
-        //   D=256 (BM=64,  4M x 2D, 256t): 16,384 B (3 WGs/WGP = 6 waves/SIMD in 64 KiB WGP LDS).
-        //   D=512 (BM=128, 8M x 2D, 512t): 65,536 B (1 WG/WGP  = 4 waves/SIMD in 64 KiB WGP LDS).
+        //   D=256 (BM=64,  4M x 2D, 256t): 16,384 B per workgroup.
+        //   D=512 (BM=128, 8M x 2D, 512t): 65,536 B, the per-workgroup limit.
+        // A WGP has 128 KiB of LDS; vector registers bound the D=512 workgroup count.
         return max(max(GetSmemSizeK<Problem>(), GetSmemSizeV<Problem>()),
                    GetSmemSizeSPart<Problem>());
     }

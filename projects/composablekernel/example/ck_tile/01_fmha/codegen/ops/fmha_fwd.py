@@ -1706,7 +1706,10 @@ class KernelComponentFactoryGfx11(CompatibilityRuleFactory):
 
 # Runtime alignment and feature gate for the hand-scheduled gfx115 D=256/D=512 pipeline.
 # Requires 16-byte aligned row bases (uint4 vector loads/stores), no virtual/rolling sinks.
-# Calls failing any predicate fall through to the generic qr / qr_hpad fallback.
+# D=256 calls failing any predicate fall through to the generic qr / qr_hpad fallback;
+# D=512 has no fallback (qr_gfx115_sched is its only tile owner).
+# Bias, dropout, logits soft cap, and quantization scales are excluded by the pipeline's
+# static_asserts and traits, not by this constraint.
 GFX115_SCHED_CONSTRAINT = CppConstraint(
     "a.sink_ptr == nullptr && a.sink_size == 0"
     " && (reinterpret_cast<std::uintptr_t>(a.q_ptr) & 15u) == 0"
@@ -1784,7 +1787,7 @@ class KernelComponentFactoryGfx115(KernelComponentFactoryGfx11):
                                FmhaFwdTileSize(128, 128,  32,  64, 128,   64,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,  -1)]  # fmt: skip
             result[(128, 128)] = [FmhaFwdTileSize(128,  64,  32, 128,  32,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6),
                                  FmhaFwdTileSize(128,  64,  64, 128,  32,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6)]  # fmt: skip
-            result[(256, 256)] = [FmhaFwdTileSize( 64,  64,  64, 256,  32,  256,  4, 1, 2,  4, 2, 1,  16, 16, 16,  16, 16, 16,   6, GFX115_SCHED_CONSTRAINT, F_pipeline_tag="qr_gfx115_sched"),
+            result[(256, 256)] = [FmhaFwdTileSize( 64,  64,  64, 256,  32,  256,  4, 1, 2,  4, 2, 1,  16, 16, 16,  16, 16, 16,   4, GFX115_SCHED_CONSTRAINT, F_pipeline_tag="qr_gfx115_sched"),
                                  FmhaFwdTileSize(128,  64,  32, 256,  32,  256,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,  -1)] + result[(256, 256)][1:]  # fmt: skip
             result[(512, 512)] = [FmhaFwdTileSize(128,  64,  64, 512,  32,  512,  8, 1, 2,  8, 2, 1,  16, 16, 16,  16, 16, 16,   1, GFX115_SCHED_CONSTRAINT, F_pipeline_tag="qr_gfx115_sched")]  # fmt: skip
         return result
