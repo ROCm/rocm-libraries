@@ -17,6 +17,8 @@ production logic. That tree is retuned all the time, so it is named on the comma
 characterization source builds a path into it. `--config PATH` digests every problem of another
 config instead, such as the UseLoopModel ones, for `--arch` (gfx1250 by default), and
 `--set KEY=VALUE` overrides a global parameter for every emit, such as a `StinkyTofu*` option.
+`owners --config PATH` emits nothing: it counts the kernels of the configs by who orders their LDS
+accesses, GIR or memory tokens, and the ones on tokens by what keeps GIR from owning them.
 Every emit runs with the GIR frame recorder's storage check on, unless
 `TENSILELITE_GIR_FRAME_CHECK` is set to something other than 1.
 
@@ -49,7 +51,7 @@ for _path in (_PROJECT, _TESTS, _UNIT, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from tensilelite.Components.GirFrame import Families  # noqa: E402
+from tensilelite.Components.GirFrame import Families, Mode  # noqa: E402
 from tensilelite.Components.GirFrame.TokenDump import DUMP_SUFFIX, parseTokenDump  # noqa: E402
 
 FORMAT = "legacy-gir-corpus-digest/1"
@@ -367,6 +369,64 @@ def renderSummary(digest):
     return "\n".join(lines)
 
 
+def tokenReasons(kernel):
+    """Why memory tokens order the LDS accesses of `kernel`, empty when GIR does. A kernel GIR could
+    own is on tokens because `StinkyTofuGirFrameOwnFamilies` leaves its family out, or because the
+    mode is forced."""
+    if Mode.girFrameMode(kernel) == Mode.OWN:
+        return []
+    if kernel.get("UseLoopModel"):
+        return ["forced mode"]
+    reasons = [reason for reason in Mode.ownershipBlockers(kernel)
+               if reason != "family " + Families.OUT_OF_SCOPE]
+    if not (kernel.get("enableTDMA") and kernel.get("enableTDMB")):
+        reasons.append("TDM not on both A and B")
+    if (kernel.get("ProblemType") or {}).get("Sparse"):
+        reasons.append("Sparse")
+    if kernel.get("1LDSBuffer") == 1:
+        reasons.append("1LDSBuffer")
+    return reasons or ["family not listed"]
+
+
+def owners(configs, limit=64, arch=ARCH, overrides=None):
+    """The kernels of every problem of `configs`, at most `limit` per problem, with their family and
+    `tokenReasons`. No kernel is emitted. A problem that derives no solution is listed under
+    "failures"."""
+    from config_harness import map_config_kernels
+
+    kernels, failures = [], []
+    for path in configs:
+        for entry in configEntries(path, limit):
+            try:
+                found = map_config_kernels(
+                    entry.config, lambda k: (Families.classify(k), tokenReasons(k)), limit=limit,
+                    arch=arch, problem_index=entry.problem, global_overrides=overrides)
+            except Exception as exc:  # noqa: BLE001 - one bad entry must not end the count
+                failures.append({"entry": entryName(entry),
+                                 "error": "%s: %s" % (type(exc).__name__, exc)})
+                continue
+            kernels += [{"entry": entryName(entry), "kernel": base, "family": family,
+                         "tokens": reasons} for base, (family, reasons) in found]
+    return {"kernels": kernels, "failures": failures}
+
+
+def renderOwners(result):
+    onTokens = [kernel for kernel in result["kernels"] if kernel["tokens"]]
+    byGir = collections.Counter(k["family"] for k in result["kernels"] if not k["tokens"])
+    byFamily = collections.Counter(k["family"] for k in onTokens)
+    reasons = collections.Counter(reason for k in onTokens for reason in k["tokens"])
+    alone = collections.Counter(k["tokens"][0] for k in onTokens if len(k["tokens"]) == 1)
+    lines = ["%d kernels: GIR orders %d, tokens order %d"
+             % (len(result["kernels"]), sum(byGir.values()), len(onTokens))]
+    lines += ["  GIR     %-14s %d" % item for item in sorted(byGir.items())]
+    lines += ["  tokens  %-14s %d" % item for item in sorted(byFamily.items())]
+    lines += ["why on tokens (a kernel can have several reasons; alone: its only one)"]
+    lines += ["  %-32s %6d  alone %d" % (reason, count, alone[reason])
+              for reason, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
+    lines += ["  failed: %(entry)s: %(error)s" % failure for failure in result["failures"]]
+    return "\n".join(lines)
+
+
 def _emitFor(args, dumpRoot, tokens=True):
     overrides = dict(parseSetting(text) for text in args.set)
     if args.logic is not None:
@@ -401,6 +461,14 @@ def main(argv=None):
         command.add_argument("--out", default=None, help="write the digest here")
     commands.choices["digest"].add_argument("--no-tokens", action="store_true",
                                             help="emit with the token dump off")
+    count = commands.add_parser("owners")
+    count.add_argument("--config", action="append", required=True, metavar="PATH",
+                       help="count the kernels of every problem of this config")
+    count.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                       help="a globalParameters override for every solution")
+    count.add_argument("--arch", default=ARCH, help="the architecture to derive kernels for")
+    count.add_argument("--limit", type=int, default=64, help="kernels per problem")
+    count.add_argument("--out", default=None, help="write the kernels and their reasons here")
     compare = commands.add_parser("compare")
     compare.add_argument("before")
     compare.add_argument("after")
@@ -414,6 +482,15 @@ def main(argv=None):
             print("%-11s %s %s" % change)
         print("%d kernels differ" % len({change[1:] for change in changes}))
         return 1 if changes else 0
+
+    if args.command == "owners":
+        result = owners(args.config, args.limit, args.arch,
+                        dict(parseSetting(text) for text in args.set))
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as out:
+                json.dump(result, out, indent=1, sort_keys=True)
+        print(renderOwners(result))
+        return 0
 
     os.environ.setdefault("TENSILELITE_GIR_FRAME_CHECK", "1")
     with tempfile.TemporaryDirectory() as scratch:

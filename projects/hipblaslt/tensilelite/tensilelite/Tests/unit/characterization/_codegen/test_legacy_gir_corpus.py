@@ -11,7 +11,7 @@ pinned: another toolchain emits other assembly. CPU-only: nothing runs on a GPU.
 import pytest
 
 import legacy_gir_corpus as corpus
-from tensilelite.Components.GirFrame import Families
+from tensilelite.Components.GirFrame import Families, Mode
 
 pytestmark = pytest.mark.unit
 
@@ -56,6 +56,33 @@ def test_the_token_dump_changes_no_assembly(manifest):
     assert all(kernel["tokens"] is None for kernel in off["kernels"])
     assert corpus.checkManifest(off, tokens=False) == []
     assert corpus.compareDigests(on, off, asmOnly=True) == []
+
+
+def test_owners_agrees_with_the_mode_and_says_why_a_kernel_is_on_tokens():
+    result = corpus.owners([corpus.CORPUS_CONFIG])
+    assert result["failures"] == []
+    reasons = {(k["entry"].rsplit("-", 1)[1], k["family"]): k["tokens"] for k in result["kernels"]}
+    assert reasons["0", Families.TDM2_PGR2] == []
+    assert "PrefetchAcrossPersistent" in reasons["1", Families.TDM2_PAP]
+    assert "ExpandPointerSwap" in reasons["4", Families.TDM2_EPS]
+    off = corpus.owners([corpus.CORPUS_CONFIG], overrides={"StinkyTofuGirFrameMode": "off"})
+    assert all(kernel["tokens"] for kernel in off["kernels"])
+    text = corpus.renderOwners(result)
+    owned = sum(not kernel["tokens"] for kernel in result["kernels"])
+    assert 0 < owned < len(result["kernels"])
+    assert text.startswith("%d kernels: GIR orders %d, tokens order %d\n"
+                           % (len(result["kernels"]), owned, len(result["kernels"]) - owned))
+
+
+def test_every_ownership_blocker_keeps_a_kernel_on_tokens():
+    # `owners` counts by the blockers, so a kernel with one must not be ownable, and one without
+    # must be.
+    from config_harness import map_config_kernels
+    for problem in range(12):
+        for base, (blockers, ownable) in map_config_kernels(
+                corpus.CORPUS_CONFIG, lambda k: (list(Mode.ownershipBlockers(k)), Mode.ownable(k)),
+                problem_index=problem):
+            assert ownable == (not blockers), base
 
 
 def test_a_cluster_barrier_label_digests_alike_whatever_the_case_of_its_hash():

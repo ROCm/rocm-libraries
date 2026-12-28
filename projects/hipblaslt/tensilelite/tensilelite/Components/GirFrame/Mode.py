@@ -51,10 +51,9 @@ def ownedFamilies():
     return frozenset(families)
 
 
-def ownable(state, family=None):
-    """Whether GIR can own the LDS ordering of `state`, a solution or kernel written without the
-    loop model, as a kernel of `family`, by default the family `state` is in. Solution asks about
-    tdm3 before it settles NumLdsBlk.
+def ownershipBlockers(state, family=None):
+    """Name each reason why GIR cannot own the LDS ordering of `state`, a solution or kernel written
+    without the loop model, as a kernel of `family`, by default the family `state` is in.
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250, and
     they order more than one wave: tdm3 and tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1. A PGR0 kernel
@@ -76,19 +75,47 @@ def ownable(state, family=None):
     `keepsLegacyTripleBuffer` has decided the third buffer."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     family = Families.classify(state) if family is None else family
-    return family in _OWNABLE_PGR \
-        and tuple(state["ISA"]) == (12, 5, 0) \
-        and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
-        and state["PrefetchGlobalRead"] == _OWNABLE_PGR[family] \
-        and state["NumThreads"] > state["WavefrontSize"] \
-        and (state["LocalSplitU"] == 1 or family == Families.TDM3) \
-        and not state.get("WaveSplitK") \
-        and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
-        and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
-        and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
-        and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
-        and not state["PrefetchAcrossPersistent"] and not state.get("ReuseAcrossPersistent") \
-        and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"])
+    if family not in _OWNABLE_PGR:
+        yield "family %s" % family
+    if tuple(state["ISA"]) != (12, 5, 0):
+        yield "ISA"
+    if state["_ScheduleIterAlg"] != 0 or state["_StinkyTofuOptLevel"] != 3:
+        yield "not StinkyTofu O3"
+    if state["PrefetchGlobalRead"] != _OWNABLE_PGR.get(family, state["PrefetchGlobalRead"]):
+        yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
+    if state["NumThreads"] <= state["WavefrontSize"]:
+        yield "single wave"
+    if state["LocalSplitU"] != 1 and family != Families.TDM3:
+        yield "LocalSplitU"
+    if state.get("WaveSplitK"):
+        yield "WaveSplitK"
+    if state["HalfPLR"]:
+        yield "HalfPLR"
+    if state["ExpandPointerSwap"]:
+        yield "ExpandPointerSwap"
+    if state["UnrollLoopSwapGlobalReadOrder"] == 1:
+        yield "UnrollLoopSwapGlobalReadOrder"
+    if state["DirectToVgprA"] or state["DirectToVgprB"]:
+        yield "DirectToVgpr"
+    if pgrLevelsForTensors(state)[0]:
+        yield "decoupled PGR"
+    if state["TDMSplit"]:
+        yield "TDMSplit"
+    if state["PrefetchAcrossPersistent"]:
+        yield "PrefetchAcrossPersistent"
+    if state.get("ReuseAcrossPersistent"):
+        yield "ReuseAcrossPersistent"
+    if state.get("TDMStoreInst"):
+        yield "TDMStoreInst"
+    if isFusedA2A(state["ProblemType"]):
+        yield "fused all-to-all"
+
+
+def ownable(state, family=None):
+    """Whether GIR can own the LDS ordering of `state` as a kernel of `family`: nothing blocks it
+    (`ownershipBlockers`). Solution asks about tdm3 before it settles NumLdsBlk, and the first
+    blocker answers, so a state of another architecture needs no gfx1250 parameter."""
+    return next(ownershipBlockers(state, family), None) is None
 
 
 def ownsLegacyLds(kernel):

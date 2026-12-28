@@ -331,6 +331,23 @@ def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical
     return results
 
 
+def map_config_kernels(config_path, fn, limit=8, arch=_DEFAULT_ARCH, problem_index=0,
+                       global_overrides=None):
+    """``[(basename, fn(kernel)), ...]`` for the kernels :func:`emit_kernels_from_config` would emit,
+    sorted by basename and without emitting any. ``fn`` runs under ``global_overrides``."""
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+    from tensilelite.Common.GlobalParameters import globalParameters
+    from tensilelite.SolutionStructs.Naming import getKernelFileBase
+
+    assembler, iim = _toolchain_for(arch)
+    with _isolated_globals_with_isa(iim):
+        globalParameters.update(global_overrides or {})
+        kernels = generateKernelObjectsFromSolutions(_solutions_from_config_unguarded(
+            config_path, assembler, iim, limit_solutions=limit, problem_index=problem_index))
+        named = sorted(((getKernelFileBase(False, k), k) for k in kernels), key=lambda t: t[0])
+        return [(base, fn(kernel)) for base, kernel in named[:limit]]
+
+
 def _emit_one(kwa, kernel, splitGSU, canonical):
     """Emit one kernel via :func:`codegen_harness.emit_one_kernel`."""
     return _ch.emit_one_kernel(kwa, kernel, splitGSU=splitGSU, canonical=canonical)
