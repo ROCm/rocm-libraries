@@ -22,6 +22,7 @@
 
 #include "ck_tile/core/arch/amd_buffer_addressing_builtins.hpp"
 #include "ck_tile/core/config.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_gfx1250_asm_common.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_2d.hpp"
 
 #include <cmath>
@@ -124,8 +125,12 @@ CK_TILE_DEVICE void write_lse_epilogue(const std::uint8_t* smem, std::uint32_t t
         const std::uint32_t g_idx_ep = r & ((1u << ps_ep) - 1u);
         const float m_val            = m_arr[r];
         const float l_val            = l_arr[r];
-        const float lse =
-            (l_val > 0.0f) ? (m_val * scale_s_ep + logf(l_val)) : -__builtin_inff();
+        const bool has_nan           = __builtin_isnan(l_val) || __builtin_isnan(m_val);
+        const float lse              = has_nan
+                                           ? __builtin_nanf("")
+                                           : ((l_val > 0.0f)
+                                                  ? (m_val * scale_s_ep + logf(l_val))
+                                                  : -__builtin_inff());
         reinterpret_cast<float __attribute__((address_space(1)))*>(lse_addr_ep)[static_cast<std::uint64_t>(g_idx_ep) * nh_str_lse + q_tok_ep] =
             lse;
     }

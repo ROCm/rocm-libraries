@@ -2146,12 +2146,18 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile
                         constexpr auto i_idx = make_tuple(idx0);
                         const float li       = l[i_idx];
                         const float mi       = m[i_idx];
+                        const bool has_nan   = __builtin_isnan(li) || __builtin_isnan(mi);
+                        const bool empty_row =
+                            !has_nan && (li <= 0.0f || mi <= -numeric<float>::infinity());
                         (*lse_out_ptr)(i_idx) =
-                            (li <= 0.0f || mi <= -numeric<float>::infinity())
+                            empty_row
                                 ? -numeric<float>::infinity()
-                                : ((kScoresInLog2Domain ? (mi * log2e_rcp_v<float>)
-                                                        : (mi * scale_s * log2e_rcp_v<float>)) +
-                                   logf(li));
+                                : (has_nan
+                                       ? numeric<float>::quiet_NaN()
+                                       : ((kScoresInLog2Domain
+                                               ? (mi * log2e_rcp_v<float>)
+                                               : (mi * scale_s * log2e_rcp_v<float>)) +
+                                          logf(li)));
                     });
                 }
             }

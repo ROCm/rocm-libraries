@@ -6892,9 +6892,13 @@ TEST(BatchPrefillCodegenApi, DirectCppRoutingPredicatesContract)
     EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
                   false, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 64, 32 * 64, 64, 128),
               32u);
-    // Non-contiguous head stride disables packing and falls back to unpacked blocks.
+    // Non-contiguous head stride disables packing on k_n0 == 64; unaligned head stride disables
+    // packing even on k_n0 == 128.
     EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
-                  true, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 128, 32 * 64, 64, 128),
+                  true, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 128, 32 * 64, 64, 128, 64),
+              32u);
+    EXPECT_EQ(ComputeFmhaPageTilePackedNumBlocks(
+                  true, true, -1, 1, 64, 32, 4, 64, 64, 8, 32 * 64, 66, 32 * 64, 64, 128),
               32u);
 
     // 2. CanUseFmhaPageTileM256W8: WGP boundaries on 96-CU (48 WGPs) and 256-CU (128 WGPs),
@@ -7151,10 +7155,10 @@ TEST(BatchPrefillCodegenApi, RuntimeSplitPropagatesNaNInQAndK)
             args.scale_s                  = 1.0f / std::sqrt(static_cast<float>(D));
             args.stride_q                 = Hq * D;
             args.nhead_stride_q           = D;
-            args.stride_k                 = Hkv * D;
+            args.stride_k                 = P;
             args.nhead_stride_k           = P * D;
             args.batch_stride_k           = P * Hkv * D;
-            args.stride_v                 = Hkv * D;
+            args.stride_v                 = D;
             args.nhead_stride_v           = P * D;
             args.batch_stride_v           = P * Hkv * D;
             args.stride_o                 = Hq * D;

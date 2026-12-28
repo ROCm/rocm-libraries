@@ -1482,7 +1482,7 @@ struct has_grid_size_with_stream<
                                           std::declval<ck_tile::index_t>(),
                                           std::declval<ck_tile::index_t>(),
                                           std::declval<ck_tile::index_t>(),
-                                          std::declval<const Kargs&>(),
+                                          std::declval<Kargs&>(),
                                           std::declval<hipStream_t>()))>> : std::true_type
 {
 };
@@ -1501,7 +1501,7 @@ struct has_grid_size_with_kargs<
                                           std::declval<ck_tile::index_t>(),
                                           std::declval<ck_tile::index_t>(),
                                           std::declval<ck_tile::index_t>(),
-                                          std::declval<const Kargs&>()))>> : std::true_type
+                                          std::declval<Kargs&>()))>> : std::true_type
 {
 };
 
