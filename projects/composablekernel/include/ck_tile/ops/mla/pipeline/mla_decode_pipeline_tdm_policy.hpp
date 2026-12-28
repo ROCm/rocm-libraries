@@ -8,8 +8,7 @@
 
 namespace ck_tile {
 
-// What the MLA decode pipelines choose by the data types and the tile of the problem. The loops
-// rely on the rest, such as the number of KV tiles in LDS, which is theirs.
+// What the MLA decode pipelines choose by the data types and the tile of the problem.
 struct MlaDecodeTdmBasePolicy
 {
 #if defined(__gfx125__)
@@ -24,6 +23,14 @@ struct MlaDecodeTdmBasePolicy
                             64 / sizeof(typename Problem::KVDataType)>;
 #endif
 
+    // KV tiles that LDS has room for: two are in use, the others on their way. In fp8 a tile has
+    // half the bytes, and it takes more of them to keep the memory busy.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetNumStages()
+    {
+        return std::is_same_v<typename Problem::KVDataType, fp8_t> ? 6 : 4;
+    }
+
     // The elements between KV rows in LDS: 16 bytes, which with rows of a multiple of 32 bytes
     // start on different banks.
     template <typename Problem>
@@ -32,29 +39,20 @@ struct MlaDecodeTdmBasePolicy
         return 16 / sizeof(typename Problem::KVDataType);
     }
 
-    // P is this much larger than exp(score - row max), in the log2 domain. fp8: its largest value
-    // is 448, which the row max gets, so that a token with all of the weight is not rounded.
+    // P is this much larger than exp(score - row max), in the log2 domain. fp8: 56, which leaves
+    // GetMaxLead() up to the largest value, 448, and which fp8 holds exactly: a token that has all
+    // of the weight is not rounded.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr float GetPLog2()
     {
-        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 8.807354922f : 0.f;
+        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 5.807354922f : 0.f;
     }
-    // How many vector ALU instructions may be unfinished when operands are read, see
-    // MlaDecodeTdmBase::ReadAhead. In fp8 tiles of 64 rows the compiler copies parts of operands
-    // between the WMMAs, and with more WMMAs unfinished those copies might be too:
-    // check_expert_mode_waits.py finds that.
-    template <typename Problem>
-    CK_TILE_HOST_DEVICE static constexpr index_t GetFreeWait()
-    {
-        return std::is_same_v<typename Problem::KVDataType, fp8_t> && Problem::Shape::kM0 == 64 ? 1
-                                                                                                : 4;
-    }
-    // How far scores may exceed the row max that P is relative to, in the log2 domain: bf16 has
-    // room for it, fp8 has none.
+    // How far scores may exceed the row max that P is relative to, in the log2 domain, before it
+    // moves. Every move costs a multiply per output.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr float GetMaxLead()
     {
-        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 0.f : 8.f;
+        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 3.f : 8.f;
     }
 };
 
@@ -71,16 +69,17 @@ struct MlaDecodePipelineTdmPolicy : MlaDecodeTdmBasePolicy
 
 struct MlaDecodePipelineTdmTallPolicy : MlaDecodeTdmBasePolicy
 {
-    // Operands are read this many steps ahead, of two WMMAs in QK and eight in PV.
+    // Operands are read this many steps ahead, of two WMMAs in QK and eight in PV. fp8: all of V,
+    // and as much of K as there are registers for, as its WMMAs are faster than LDS.
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetKReadAhead()
     {
-        return 8;
+        return std::is_same_v<typename Problem::KVDataType, fp8_t> ? 16 : 8;
     }
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetVReadAhead()
     {
-        return 3;
+        return std::is_same_v<typename Problem::KVDataType, fp8_t> ? 8 : 3;
     }
 };
 

@@ -1790,6 +1790,44 @@ CK_TILE_DEVICE void lds_flush([[maybe_unused]] const void* lds_ptr)
 #endif
 }
 
+// The flush in two halves: LDS writes that had completed at lds_flush_begin are in the LDS banks
+// past lds_flush_end.
+CK_TILE_DEVICE void lds_flush_begin([[maybe_unused]] const void* lds_ptr)
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__) && CK_TILE_GFX125_LDS_FLUSH
+    // Materialize the DS address/zero VGPRs inside the asm block rather than as C++ "v"(0)
+    // inputs. Under AMD Clang 24.0.0git (ROCm 10.2), MachineCSE + RegisterCoalescer merges an
+    // epilogue V_MOV_B32 0 with an entry-block scalar 0 coalesced into sub0 of a
+    // non-rematerializable VReg_256 WMMA zero accumulator (repro: qr_tdm_sched
+    // fmha_fwd_d128_bf16_group_b128x128 with lds_flush(o_lds)), extending all 8 VGPRs across
+    // the mainloop and spilling 8 VGPRs. Revert to C++ "v" inputs once AMDGPU avoids
+    // coalescing rematerializable immediate moves across loops into non-rematerializable
+    // REG_SEQUENCE tuples.
+    const uint32_t address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds_ptr));
+    uint32_t exec_saved;
+    uint32_t vaddr;
+    uint32_t vzero;
+    asm volatile("v_mov_b32 %1, %3\n"
+                 "v_mov_b32 %2, 0\n"
+                 "s_wait_alu depctr_va_vdst(0)\n"
+                 "s_mov_b32 %0, exec_lo\n"
+                 "s_mov_b32 exec_lo, 0x3f\n"
+                 "ds_or_b32 %1, %2\n"
+                 "s_mov_b32 exec_lo, %0\n"
+                 "s_wait_alu depctr_vm_vsrc(0)"
+                 : "=&s"(exec_saved), "=&v"(vaddr), "=&v"(vzero)
+                 : "ri"(address)
+                 : "memory");
+#endif
+}
+
+CK_TILE_DEVICE void lds_flush_end()
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__)
+    asm volatile("s_wait_dscnt 0x0" ::: "memory");
+#endif
+}
+
 // Pre-asyncmark gfx9 FALLBACK for publishing direct/async global->LDS data across a barrier. The
 // explicit vmcnt(0) is load-bearing -- a workgroup-scope fence does not emit a vmem wait (verified
 // in ISA) -- and the "global" fence stops the optimizer from moving the VMEM loads across the

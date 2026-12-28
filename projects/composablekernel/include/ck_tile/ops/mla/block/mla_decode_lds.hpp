@@ -46,8 +46,9 @@ CK_TILE_DEVICE TDMDescriptor<T, 2> mla_tdm_box(const T* memory,
                                                uint64_t (&strides)[2],
                                                uint16_t (&box)[2])
 {
-    dims[0]    = num_cols;
-    dims[1]    = max(min(num_rows, kRows), 0);
+    dims[0] = num_cols;
+    // readfirstlane: of the two at once the compiler makes a v_med3 and waits for its result
+    dims[1]    = max(__builtin_amdgcn_readfirstlane(min(num_rows, kRows)), 0);
     strides[0] = stride;
     strides[1] = 0;
     box[0]     = kCols;

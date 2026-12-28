@@ -40,7 +40,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
     static constexpr index_t kGroups     = kM0 / 16; // of 16 rows
     static constexpr index_t kOwnGroups  = kGroups / kNumWaves;
     static constexpr index_t kBlocks     = kN0 / kBlockTokens;
-    static constexpr index_t kStages     = 4;
+    static constexpr index_t kStages     = Base::kStages;
     static constexpr index_t kBlockBytes = Base::kBlockBytes;
     static constexpr index_t kTileBytes  = kBlocks * kBlockBytes;
 
@@ -122,11 +122,12 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     Base::template WaitTransfers<i * Base::kTransfersPerBlock>();
             });
         };
-        // Until the wave's part of tile i_tile is in LDS; tiles up to i_tile, and the first
-        // num_first, have been issued.
+        // Until the wave's part of tile i_tile is in LDS; tiles up to i_tile - 2 + kAheadTiles, and
+        // the first num_first, have been issued.
         const auto wait_tile = [&](index_t i_tile, index_t num_first) {
             Base::template PrefetchCode<0, kCodeStart>();
-            wait_blocks(min(num_tiles, max(i_tile + 1, num_first)) - 1 - i_tile);
+            wait_blocks(min(num_tiles, max(i_tile - 1 + Base::kAheadTiles, num_first)) - 1 -
+                        i_tile);
         };
 
         // The wave's rows of Q come through the buffers of the last two stages, at the place of the
@@ -181,7 +182,9 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
 
         typename Base::template ReadAhead<kKReadAhead> k;
         typename Base::template ReadAhead<kVReadAhead> v;
-        const auto k_loader = [&](index_t i_tile, index_t l) {
+        // fp8: a tile has one P operand per row
+        constexpr bool kReadsAllV = Base::kIsFp8 && kVReadAhead == Base::kPOperands * kSteps;
+        const auto k_loader       = [&](index_t i_tile, index_t l) {
             const LdsBytes base = Base::KBase(tile_at(i_tile), l);
             // the token blocks take turns, see ReadAhead::RunBatches
             return [base](auto i) {
@@ -210,6 +213,13 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             if constexpr(Base::kIsFp8)
                 p_there = Base::PLoadAt(lds + kPOffset, l, kPBlockBytes);
             const auto load_v = v_loader(i_tile + kStages - 1, l);
+
+            // The softmax of tile i: in fp8 at once, after the barrier, in bf16 next to the WMMAs
+            // of PV, which are longer.
+            constexpr bool kSoftmaxAtOnce = Base::kIsFp8;
+            // The flush ahead of the next transfer, see MlaDecodePipelineTdm: behind the barrier
+            // the softmax hides it, else it starts at the end of the round before.
+            constexpr bool kFlushesInSoftmax = kSoftmaxAtOnce;
 
             Result s[kOwnGroups][kBlocks];
             float m[kOwnGroups];
@@ -240,17 +250,37 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                         if(seen < kBlockTokens)
                             Base::MaskScores(s[g][t], seen, l);
                     });
+                // a chain of dependent instructions per block, not per row
+                float block_max[kOwnGroups][kBlocks];
+                static_for<0, 8, 1>{}([&](auto j) {
+                    static_for<0, kOwnGroups * kBlocks, 1>{}([&](auto c) {
+                        float& most   = block_max[c / kBlocks][c % kBlocks];
+                        const float x = s[c / kBlocks][c % kBlocks][index_t{j}];
+                        most          = j == 0 ? x : max(most, x);
+                    });
+                });
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                    static_for<0, kBlocks * 8, 1>{}(
-                        [&](auto j) { m[g] = max(m[g], s[g][j / 8][index_t{j % 8}]); });
+                    static_for<0, kBlocks, 1>{}([&](auto t) { m[g] = max(m[g], block_max[g][t]); });
                     m[g] = max(m[g], Base::SwapHalves(m[g])) * scale_log2;
                 });
                 if constexpr(kSteady)
-                    Base::template WaitTransfers<0>();
+                    Base::template WaitTransfers<(Base::kAheadTiles - 2) *
+                                                 Base::kTransfersPerBlock>();
                 else
                     wait_tile(i_tile + 1, kFirstTiles + 1);
             }
-            block_sync_lds();
+            if constexpr(kSteady && !kFlushesInSoftmax)
+                lds_flush_end();
+            // The barrier is for the P stores of the round before. LDS instructions complete in
+            // order, and the reads of V behind those stores need not have.
+            if constexpr(kReadsAllV && kHasQK && kHasPV)
+            {
+                s_wait_dscnt_pinned<kVReadAhead * Base::kReadsPerV>();
+                SignalRead();
+                WaitRead();
+            }
+            else
+                block_sync_lds();
 
             HalfOperand p_old[kGroups][2];
             const auto load_p = [&](auto t) {
@@ -271,26 +301,14 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                 });
             }
 
+            if constexpr(kSteady && kFlushesInSoftmax)
+                lds_flush_begin(flush_at);
+
             __builtin_amdgcn_sched_barrier(0);
 
-            // the flush waits for the reads above, whose results are the next thing needed
-            if constexpr(kSteady)
-            {
-                lds_flush(flush_at);
-                issue_tile(i_tile + 2);
-            }
+            if constexpr(kSteady && !kFlushesInSoftmax)
+                issue_tile(i_tile + Base::kAheadTiles);
 
-            if constexpr(kHasPV)
-            {
-                float least = shrink[0];
-                static_for<1, kGroups, 1>{}([&](auto g) { least = min(least, shrink[g]); });
-                if(least < 1.f)
-                    static_for<0, kGroups, 1>{}([&](auto g) {
-                        static_for<0, kSteps, 1>{}([&](auto d) { o[g][d] *= shrink[g]; });
-                    });
-            }
-
-            // the softmax of tile i, a score of every row at a time
             float own[kOwnGroups]; // by how much O shrinks
             float sum[kOwnGroups];
             typename Base::PRows p_new[kOwnGroups][kBlocks];
@@ -303,44 +321,109 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     row_sum[g] *= own[g];
                     sum[g] = 0.f;
                 });
+            if constexpr(kHasQK && kSoftmaxAtOnce)
+            {
+                static_for<0, kOwnGroups, 1>{}([&](auto g) {
+                    float sums[kBlocks];
+                    static_for<0, kBlocks, 1>{}([&](auto t) {
+                        sums[t] =
+                            p_new[g][t].Softmax(s[g][t], scale_log2, Base::kPLog2 - row_max[g]);
+                    });
+                    static_for<0, kBlocks, 1>{}([&](auto t) { sum[g] += sums[t]; });
+                    // also holds the softmax here: the compiler moves this behind no branch
+                    row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
+                });
+                // and P, whose scores' registers the reads of K can get
+                static_for<0, kOwnGroups * kBlocks, 1>{}([&](auto c) {
+                    auto& p = p_new[c / kBlocks][c % kBlocks].p;
+                    asm volatile("" : "+v"(p));
+                });
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            // a score of every row at a time
             const auto softmax = [&](auto i) {
-                constexpr index_t g = i % kOwnGroups;
-                constexpr index_t t = i / kOwnGroups / 8;
-                constexpr index_t j = i / kOwnGroups % 8;
-                const float x       = exp2(s[g][t][j] * scale_log2 - (row_max[g] - Base::kPLog2));
-                sum[g] += x;
-                p_new[g][t].Set(number<j>{}, x);
+                if constexpr(!kSoftmaxAtOnce)
+                {
+                    constexpr index_t g = i % kOwnGroups;
+                    constexpr index_t t = i / kOwnGroups / 8;
+                    constexpr index_t j = i / kOwnGroups % 8;
+                    const float x = exp2(s[g][t][j] * scale_log2 - (row_max[g] - Base::kPLog2));
+                    sum[g] += x;
+                    p_new[g][t].Set(number<j>{}, x);
+                }
             };
             constexpr index_t kScores = kOwnGroups * kN0 / 2; // that a lane has
 
             if constexpr(kHasPV)
             {
+                // few groups have a row whose max has moved; the branches are for the whole wave
+                uint32_t shrinks[kGroups];
+                static_for<0, kGroups, 1>{}(
+                    [&](auto g) { shrinks[g] = __builtin_amdgcn_ballot_w32(shrink[g] < 1.f); });
+                static_for<0, kGroups, 1>{}([&](auto g) {
+                    if(__builtin_expect(shrinks[g] != 0, false))
+                        static_for<0, kSteps, 1>{}([&](auto d) { o[g][d] *= shrink[g]; });
+                });
+            }
+
+            if constexpr(kSteady && kFlushesInSoftmax)
+            {
+                // the walk moves on while the flush takes its time
+                const auto at = next;
+                next.Advance(kN0);
+                __builtin_amdgcn_sched_barrier(0);
+                lds_flush_end();
+                Base::IssueTokens(at, tile_at(i_tile + Base::kAheadTiles) + i_wave * kBlockBytes);
+            }
+
+            if constexpr(kHasPV)
+            {
                 constexpr index_t kNumV = Base::kPOperands * kSteps;
                 const auto load_k       = k_loader(i_tile + 1, l);
-                v.template RunBatches<kNumV, kSteps, kGroups, 1>(
-                    load_v,
-                    [&](auto i, auto g, const Operand& operand) {
-                        constexpr index_t d = i % kSteps;
-                        const Operand p     = Base::Join(p_old[g][0], p_old[g][1]);
-                        o[g][d]             = Base::Multiply(operand, p, o[g][d]);
-                        if constexpr(g == kGroups - 1)
+                const auto use          = [&](auto i, auto g, const Operand& operand) {
+                    constexpr index_t d = i % kSteps;
+                    const Operand p     = Base::Join(p_old[g][0], p_old[g][1]);
+                    o[g][d]             = Base::Multiply(operand, p, o[g][d]);
+                    if constexpr(g == kGroups - 1)
+                    {
+                        // at the last WMMA of a step, see ReadAhead
+                        if constexpr(kHasQK && !kSoftmaxAtOnce)
+                            static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
+                                softmax);
+                        if constexpr(i == kSteps - 1 && i < kNumV - 1)
                         {
-                            // at the last WMMA of a step, see ReadAhead
-                            if constexpr(kHasQK)
-                                static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
-                                    softmax);
-                            if constexpr(i == kSteps - 1 && i < kNumV - 1)
-                            {
-                                wait_valu();
-                                load_p(number<1>{});
-                            }
-                            // the WMMAs above have waited for the last P
-                            if constexpr(i == kNumV - kSteps)
-                                SignalRead();
+                            wait_valu();
+                            load_p(number<1>{});
                         }
-                    },
-                    [&](auto i) {
-                        // a step is long enough for all first reads of K
+                        // the WMMAs above have waited for the last P
+                        if constexpr(i == kNumV - kSteps)
+                            SignalRead();
+                    }
+                    // The first reads of K, one beside every other WMMA. They can get the registers
+                    // of a V operand, which is kept until kBehind WMMAs have followed its last.
+                    if constexpr(kReadsAllV && kHasQK && g % 2 == 1)
+                    {
+                        constexpr index_t kBehind = 6;
+                        constexpr index_t j       = (i * kGroups + g) / 2;
+                        if constexpr(j < kKReadAhead)
+                        {
+                            wait_valu<kBehind>();
+                            k.Read(number<j>{}, load_k);
+                        }
+                        __builtin_amdgcn_sched_barrier(0);
+                        if constexpr(i > 0 && g == kBehind - 1)
+                        {
+                            const Operand last = v.v[i - 1];
+                            asm volatile("" ::"v"(last));
+                        }
+                    }
+                };
+                if constexpr(kReadsAllV)
+                    wait_valu();
+                if constexpr(kReadsAllV)
+                    v.template RunAll<kNumV, kGroups>(use);
+                else
+                    v.template RunBatches<kNumV, kSteps, kGroups, 1>(load_v, use, [&](auto i) {
                         if constexpr(kHasQK && i == kNumV - 1)
                             static_for<0, kKReadAhead, 1>{}([&](auto j) { k.Read(j, load_k); });
                     });
@@ -348,15 +431,20 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             }
             else
             {
-                static_for<0, kScores, 1>{}(softmax);
+                if constexpr(!kSoftmaxAtOnce)
+                    static_for<0, kScores, 1>{}(softmax);
                 k.Begin(k_loader(i_tile + 1, l));
             }
+
+            if constexpr(kHasQK && !kFlushesInSoftmax)
+                lds_flush_begin(flush_at);
 
             // No branch in here: the compiler would move the softmax behind it, out of the WMMAs.
             // Both halves of the wave store the same shrink.
             if constexpr(kHasQK)
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                    row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
+                    if constexpr(!kSoftmaxAtOnce)
+                        row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
                     static_for<0, kBlocks, 1>{}([&](auto t) {
                         Base::StoreLds(p_lane + (own_p + g * kPGroupBytes + t * kPBlockBytes),
                                        p_new[g][t].Get());
@@ -381,7 +469,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             constexpr bool_constant<false> no{};
             run_round(0, yes, no, no);
             index_t i_tile = 1;
-            for(; i_tile + 2 < num_tiles; ++i_tile)
+            for(; i_tile + Base::kAheadTiles < num_tiles; ++i_tile)
                 run_round(i_tile, yes, yes, yes);
             for(; i_tile < num_tiles; ++i_tile)
                 run_round(i_tile, yes, yes, no);
@@ -414,7 +502,8 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
     }
 
     private:
-    // A barrier in two halves: past WaitRead every wave has come to SignalRead.
+    // A barrier in two halves, without the wait of block_sync_lds: past WaitRead every wave has
+    // come to SignalRead.
     CK_TILE_DEVICE static void SignalRead()
     {
         asm volatile("" ::: "memory");

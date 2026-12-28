@@ -75,6 +75,12 @@ struct MlaDecodeTdmBase
     static constexpr index_t kGatherRows        = 8; // of a transfer, with 32-bit row indices
     static constexpr index_t kTransfersPerBlock = kGathersTokens ? kBlockTokens / kGatherRows : 1;
 
+    // Tiles of 64 tokens in LDS. In round i the buffer of tile i - 2 becomes free, for tile
+    // i + kAheadTiles.
+    static constexpr index_t kStages     = Policy::template GetNumStages<Problem>();
+    static constexpr index_t kAheadTiles = kStages - 2;
+    static_assert(kStages >= 4);
+
     static constexpr index_t kVBytes = 16 * sizeof(KVDataType); // of a row, in an operand of PV
     // P of a group of 16 rows and a token block, in LDS
     static constexpr index_t kPGroupBytes = kWaveSize * 8 * sizeof(PDataType);
@@ -200,6 +206,7 @@ struct MlaDecodeTdmBase
         else
             return tile + (((lane >> 4) * 8 + (row & 7)) * kRowPitch + (row >> 3) * 16);
     }
+    static constexpr index_t kReadsPerV = kIsFp8 ? 4 : 2; // LDS instructions of LoadV
     template <index_t kSteps>
     CK_TILE_DEVICE static Operand LoadV(LdsBytes v_base, index_t i)
     {
@@ -253,19 +260,69 @@ struct MlaDecodeTdmBase
         Result x8;
         PStored p;
         CK_TILE_DEVICE PStored Get() const { return p; }
-        template <index_t J>
-        CK_TILE_DEVICE void Set(number<J> j, float x)
+        // makes P of x8 and returns its sum
+        CK_TILE_DEVICE float Convert()
         {
-            x8[index_t{j}] = x;
-            if constexpr(J == 7)
-                p = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(x8, 1.f);
+            p             = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(x8, 1.f);
+            const auto x4 = x8.lo + x8.hi;
+            const auto x2 = x4.lo + x4.hi;
+            return x2[0] + x2[1];
+        }
+        // of 8 scores, shift being added to them once they are scaled
+        CK_TILE_DEVICE float Softmax(const Result& scores, float scale, float shift)
+        {
+            const Result logs = scores * scale + shift;
+            static_for<0, 8, 1>{}([&](auto j) { x8[index_t{j}] = exp2(logs[index_t{j}]); });
+            return Convert();
         }
     };
     using PRows = std::conditional_t<kIsFp8, PRowFp8, PRow>;
 
+    // The softmax of kVecs vectors of 8 scores in fp8, a score per WMMA of PV: next to each WMMA
+    // there is time for one exp2, and the instructions that depend on each other are WMMAs apart.
+    // Step(n) belongs behind WMMA n; kSteps of them make up the softmax. The operations are on
+    // vectors, and the sums apart: the compiler would gather those of many scores in one place.
+    template <index_t kVecs>
+    struct SoftmaxFp8
+    {
+        static constexpr index_t kBehind = 4; // WMMAs from the last exp2 of a vector to its use
+        static constexpr index_t kWmmas  = kVecs * 8;
+        static constexpr index_t kSteps  = kWmmas + kBehind;
+
+        Result logs; // of P, of the vector in work
+        PRowFp8 row[kVecs];
+        float shift[kVecs]; // is added to the scaled scores
+        float sum[kVecs];   // of P
+        float scale;
+
+        CK_TILE_DEVICE void Start(index_t v, const Result& scores)
+        {
+            logs = scores * scale + shift[v];
+        }
+        // scores_of(v): the scores of vector v
+        template <index_t N, typename ScoresOf>
+        CK_TILE_DEVICE void Step(number<N>, ScoresOf scores_of)
+        {
+            if constexpr(N < kWmmas)
+            {
+                constexpr index_t v   = N / 8;
+                constexpr index_t j   = N % 8;
+                row[v].x8[index_t{j}] = exp2(logs[index_t{j}]);
+                if constexpr(j == 7 && v + 1 < kVecs)
+                    Start(v + 1, scores_of(number<v + 1>{}));
+            }
+            if constexpr(N >= 8 && N % 8 == kBehind - 1)
+            {
+                constexpr index_t v = N / 8 - 1;
+                sum[v]              = row[v].Convert();
+            }
+            __builtin_amdgcn_sched_barrier(0);
+        }
+    };
+
     // Waiting until this many vector ALU instructions are unfinished does not hold up a run of
     // WMMAs.
-    static constexpr index_t kFreeWait = Policy::template GetFreeWait<Problem>();
+    static constexpr index_t kFreeWait = 4;
 
     // The operands in flight of a run of kSteps steps, a step being the kUses WMMAs that take the
     // same operand, read by load(i). Read issues one of the first kReadAhead reads, which can be
@@ -294,6 +351,14 @@ struct MlaDecodeTdmBase
             wait_valu();
             static_for<0, kReadAhead, 1>{}([&](auto i) { v[i] = load(i); });
             __builtin_amdgcn_sched_barrier(0);
+        }
+        // with all operands read
+        template <index_t kSteps, index_t kUses, typename Use>
+        CK_TILE_DEVICE void RunAll(Use use)
+        {
+            static_assert(kSteps == kReadAhead);
+            static_for<0, kSteps, 1>{}(
+                [&](auto i) { static_for<0, kUses, 1>{}([&](auto g) { use(i, g, v[i]); }); });
         }
         template <index_t kSteps,
                   index_t kPhase,
