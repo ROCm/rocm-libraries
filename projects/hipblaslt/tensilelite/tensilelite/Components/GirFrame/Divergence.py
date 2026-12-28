@@ -8,8 +8,6 @@ for the ones that did, so whoever places barriers has to know these branches: th
 the frame contract. Only the writer can tell them apart from the branches a whole workgroup takes
 together: they test the wave index."""
 
-import re
-
 #: Instructions that set SCC to a comparison, and those that clobber it, by class name prefix.
 _COMPARES = ("SBitcmp", "SCmp")
 _CLOBBERS = ("SAdd", "SSub", "SAnd", "SOr", "SXor", "SNand", "SNor", "SXnor", "SNot", "SLShift",
@@ -18,7 +16,6 @@ _CLOBBERS = ("SAdd", "SSub", "SAnd", "SOr", "SXor", "SNand", "SNor", "SXnor", "S
 #: The unconditional branches. A branch class missing here counts as conditional: hoisting a barrier
 #: ahead of one is safe, and overlooking one is not.
 UNCONDITIONAL_BRANCHES = ("SBranch", "SLongBranch", "SLongBranchPositive", "SLongBranchNegative")
-_SGPR_NUMBER = re.compile(r"\bs\[?(\d+)")
 
 
 def _sgprNumbers(container):
@@ -28,6 +25,27 @@ def _sgprNumbers(container):
             or container.regName is not None or container.regIdx < 0:
         return ()
     return range(container.regIdx, container.regIdx + max(container.regNum, 1))
+
+
+def _readsPackedWaveIndex(inst):
+    """Whether `inst` reads bits of ArgType that can hold the released WaveIdx. That one takes the
+    bits from 8 up, and never reaches the bit that says the host made a pure-gemm call. A test of
+    that bit, and one of the domain in the low 8 bits, come out alike for every wave."""
+    from ...KernelWriterAssembly import KernelWriterAssembly
+    sources = [str(source) for source in (getattr(inst, "srcs", None) or [])]
+    if not any("sgprArgType" in source for source in sources):
+        return False
+    name = type(inst).__name__
+    if not name.startswith(("SBitcmp", "SAnd")):
+        return True
+    for source in sources:
+        try:
+            bits = int(source, 0)
+        except ValueError:
+            continue
+        mask = 1 << bits if name.startswith("SBitcmp") else bits
+        return bool(mask & ((1 << KernelWriterAssembly.PureGemmArgBit) - (1 << 8)))
+    return True
 
 
 def waveDivergentBranches(leaves):
@@ -42,7 +60,8 @@ def waveDivergentBranches(leaves):
         if hasattr(leaf, "getLabelName") and not sched_is_instruction(leaf):
             labels.setdefault(leaf.getLabelName(), index)
 
-    #: The numbered sgprs that hold a wave index recomputed by v_readfirstlane_b32(vgprSerial).
+    #: The numbered sgprs that hold a value computed from the wave index: WaveIdx, its copy in
+    #: ArgType, or v_readfirstlane_b32(vgprSerial).
     waveIndex = set()
     out, divergent = {}, False
     for index, leaf in enumerate(leaves):
@@ -56,19 +75,17 @@ def waveDivergentBranches(leaves):
             if divergent and end is not None and end > index:
                 out[index] = end
             continue
-        if name.startswith(_COMPARES):
-            text = str(inst)
-            # ArgType bits 8+ are the released WaveIdx. A domain test masks it into a temporary, and
-            # only its comment names it.
-            divergent = "WaveIdx" in text or "sgprArgType" in text or \
-                any(int(number) in waveIndex for number in _SGPR_NUMBER.findall(text))
-        elif name.startswith(_CLOBBERS):
-            divergent = False
+        sources = getattr(inst, "srcs", None) or []
+        fromWave = _readsPackedWaveIndex(inst) \
+            or any("sgprWaveIdx" in str(source) for source in sources) \
+            or any(number in waveIndex for source in sources for number in _sgprNumbers(source)) \
+            or (isinstance(inst, VReadfirstlaneB32) and "vgprSerial" in str(inst)) \
+            or (divergent and name.startswith("SCSelect"))
+        if name.startswith(_COMPARES + _CLOBBERS):
+            divergent = fromWave
         written = _sgprNumbers(getattr(inst, "dst", None))
-        if written:
-            if isinstance(inst, VReadfirstlaneB32) and "vgprSerial" in str(inst):
-                waveIndex.update(written)
-            elif not any(number in waveIndex for source in (getattr(inst, "srcs", None) or [])
-                         for number in _sgprNumbers(source)):
-                waveIndex.difference_update(written)
+        if fromWave:
+            waveIndex.update(written)
+        else:
+            waveIndex.difference_update(written)
     return out

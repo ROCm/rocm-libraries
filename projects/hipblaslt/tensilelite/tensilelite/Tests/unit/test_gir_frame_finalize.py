@@ -9,9 +9,10 @@ import pytest
 import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
-                                SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, SEndpgm,
-                                SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SAndB32, SBarrier, SBfeU32,
+                                SBranch, SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32,
+                                SEndpgm, SLShiftRightB32, SMovB32, SNop, SSetPCB64, SSwapPCB64,
+                                TensorLoadToLds, VMovB32, VReadfirstlaneB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
 from tensilelite.Components.GirFrame.Recorder import GirFrameCheckError
@@ -722,6 +723,49 @@ def test_the_contract_names_the_labels_only_some_waves_branch_to():
               SCBranchSCC1(labelName="label_Done", comment=""), _read(), Label("Done", ""), _read()]
     body = _module("body", _waveTest(), *blocks)
     assert Finalize.divergentLabels(body, Finalize.splitBlocks(blocks)) == ["label_Odd"]
+
+
+@pytest.mark.parametrize("bit, labels", [
+    (8, ["label_Skip"]),
+    # Two packed bits of the wave index reach this one, which otherwise holds a host flag.
+    (9, ["label_Skip"]),
+    # The host's pure-gemm bit.
+    (29, []),
+])
+def test_every_wave_takes_a_branch_on_the_pure_gemm_bit_of_arg_type(bit, labels):
+    blocks = [SBitcmp1B32(src0=sgpr("ArgType"), src1=bit, comment=""),
+              SCBranchSCC1(labelName="label_Skip", comment=""), _read(), Label("Skip", ""), _read()]
+    assert Finalize.divergentLabels(_module("body", *blocks), Finalize.splitBlocks(blocks)) == labels
+
+
+def _branchOn(*test):
+    blocks = [*test, SCBranchSCC1(labelName="label_Skip", comment=""), _read(), Label("Skip", ""),
+              _read()]
+    return Finalize.divergentLabels(_module("body", *blocks), Finalize.splitBlocks(blocks))
+
+
+@pytest.mark.parametrize("take", [
+    lambda: [SLShiftRightB32(dst=sgpr(40), shiftHex=8, src=sgpr("ArgType"), comment=""),
+             SAndB32(dst=sgpr(41), src0=sgpr(40), src1="0x3", comment="")],
+    lambda: [SBfeU32(dst=sgpr(41), src0=sgpr("ArgType"), src1="0x20008", comment="")],
+    lambda: [SMovB32(dst=sgpr(41), src=sgpr("WaveIdx"), comment="")],
+    lambda: [VReadfirstlaneB32(dst=sgpr(40), src=vgpr("Serial"), comment=""),
+             SLShiftRightB32(dst=sgpr(41), shiftHex=5, src=sgpr(40), comment="")],
+], ids=["shifted_and_masked", "bit_field", "copied", "recomputed"])
+def test_a_wave_index_stays_one_in_the_register_it_is_taken_into(take):
+    test = SCmpEQU32(src0=sgpr(41), src1=1, comment="")
+    assert _branchOn(*take(), test) == ["label_Skip"]
+    # A value that is alike for all waves takes the register over.
+    assert _branchOn(*take(), SMovB32(dst=sgpr(41), src=sgpr("LoopCounterK"), comment=""), test) == []
+
+
+def test_the_domain_of_arg_type_is_the_same_for_every_wave():
+    assert _branchOn(SAndB32(dst=sgpr(41), src0=sgpr("ArgType"), src1="0xff", comment=""),
+                     SCmpEQU32(src0=sgpr(41), src1=2, comment="")) == []
+
+
+def test_scc_of_an_and_with_the_wave_index_differs_between_waves():
+    assert _branchOn(SAndB32(dst=sgpr(41), src0=sgpr("WaveIdx"), src1=1, comment="")) == ["label_Skip"]
 
 
 def test_only_some_waves_may_not_branch_past_the_region():
