@@ -148,6 +148,23 @@ inline bool is_default_stream(hipStream_t stream) {
 inline int resolve_device_id(hipStream_t stream = nullptr) {
     return !is_default_stream(stream) ? 1 : stub_current_device();
 }
+struct ScopedStreamDevice {
+    int previous = -1;
+    bool changed = false;
+    explicit ScopedStreamDevice(hipStream_t stream) {
+        if(is_default_stream(stream))
+            return;
+        const int target = resolve_device_id(stream);
+        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
+            changed = (hipSetDevice(target) == hipSuccess);
+    }
+    ~ScopedStreamDevice() {
+        if(changed)
+            (void)hipSetDevice(previous);
+    }
+    ScopedStreamDevice(const ScopedStreamDevice&) = delete;
+    ScopedStreamDevice& operator=(const ScopedStreamDevice&) = delete;
+};
 }
 inline std::string get_device_name(hipStream_t stream = nullptr) {
     if(!detail::is_default_stream(stream)) {
@@ -746,19 +763,60 @@ endforeach()
             )
             if "-mllvm" in match.group(1)
         ]
-        self.assertEqual(len(blocks), 6)
+        self.assertEqual(len(blocks), 3)
+        helper_match = re.search(
+            r"(function\(_ck_tile_page_tile_shell_compile_options\b.*?endfunction\(\))",
+            cmake_text,
+            re.S,
+        )
+        self.assertIsNotNone(helper_match)
+        self.assertEqual(
+            cmake_text.count("_ck_tile_page_tile_shell_compile_options("), 3
+        )
+        bp_blobs = [
+            (
+                "bp_d64",
+                "fmha_batch_prefill_d64_bf16_group_ps64_qr_tdm_sched_gfx125.cpp",
+                False,
+            ),
+            (
+                "bp_d128",
+                "fmha_batch_prefill_d128_bf16_group_ps128_qr_tdm_sched_gfx125.cpp",
+                True,
+            ),
+            (
+                "bp_fp8",
+                "fmha_batch_prefill_d64_fp8bf16_group_ps64_qr_tdm_fp8_sched_gfx125.cpp",
+                False,
+            ),
+        ]
+        source_flags_cmake = (
+            _FMHA_EXAMPLE_DIR / "cmake" / "fmha_fwd_source_flags.cmake"
+        ).as_posix()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             lines = [
                 "cmake_minimum_required(VERSION 3.20)",
                 "project(fmha_target_mllvm_flags LANGUAGES CXX)",
                 "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+                f'include("{source_flags_cmake}")',
+                helper_match.group(1),
             ]
             for idx, opts in enumerate(blocks):
                 src = f"target_{idx}.cpp"
                 (root / src).write_text("int x;\n")
                 lines.append(f"add_library(target_{idx} OBJECT {src})")
                 lines.append(f"target_compile_options(target_{idx} PRIVATE {opts})")
+            for label, blob, _ in bp_blobs:
+                src = f"{label}.cpp"
+                (root / src).write_text("int x;\n")
+                lines.append(f"add_library({label} OBJECT {src})")
+                lines.append(
+                    f'_ck_tile_page_tile_shell_compile_options("{blob}" _{label}_opts)'
+                )
+                lines.append(
+                    f"target_compile_options({label} PRIVATE -Wno-float-equal ${{_{label}_opts}} -fgpu-flush-denormals-to-zero)"
+                )
             (root / "CMakeLists.txt").write_text("\n".join(lines) + "\n")
             subprocess.run(
                 ["cmake", "-S", str(root), "-B", str(root / "build")],
@@ -773,21 +831,30 @@ endforeach()
                     (root / "build" / "compile_commands.json").read_text()
                 )
             }
-        self.assertEqual(len(commands), len(blocks))
-        skip_unif_blocks = 0
+        self.assertEqual(len(commands), len(blocks) + len(bp_blobs))
         for idx, opts in enumerate(blocks):
             cmd = commands[f"target_{idx}.cpp"]
             tokens = shlex.split(cmd)
             with self.subTest(block_index=idx, command=cmd):
                 self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
-                if "-structurizecfg-skip-uniform-regions" in opts:
-                    skip_unif_blocks += 1
-                    self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
+                self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
                 for pos, tok in enumerate(tokens):
                     if tok.startswith(("-amdgpu-", "-structurizecfg-")):
                         self.assertGreater(pos, 0)
                         self.assertEqual(tokens[pos - 1], "-mllvm")
-        self.assertEqual(skip_unif_blocks, 3)
+        for label, blob, expect_skip_unif in bp_blobs:
+            cmd = commands[f"{label}.cpp"]
+            tokens = shlex.split(cmd)
+            with self.subTest(bp_target=label, blob=blob, command=cmd):
+                self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
+                self.assertEqual(
+                    "-mllvm -structurizecfg-skip-uniform-regions" in cmd,
+                    expect_skip_unif,
+                )
+                for pos, tok in enumerate(tokens):
+                    if tok.startswith(("-amdgpu-", "-structurizecfg-")):
+                        self.assertGreater(pos, 0)
+                        self.assertEqual(tokens[pos - 1], "-mllvm")
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_fp8_sched_rule_scope(self):
