@@ -61,6 +61,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
 @pytest.mark.parametrize("overrides", [
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"LocalSplitU": 2},
+    {"HalfPLR": True},
 ])
 def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     auto(["tdm3"])
@@ -84,7 +85,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     # The recorder names the stores of the staged D tile as slot 0 of A and B.
     {"TDMStoreInst": True},
     # More than one loop body per trip.
-    {"HalfPLR": True},
     {"ExpandPointerSwap": True},
     {"UnrollLoopSwapGlobalReadOrder": 1},
     {"DirectToVgprA": True},
@@ -103,6 +103,7 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
+    {"HalfPLR": True},
 ])
 def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr1"])
@@ -123,7 +124,6 @@ def test_gir_owns_a_tdm2_pgr1_kernel_it_can_order(auto, overrides):
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 2},
     {"TDMStoreInst": True},
-    {"HalfPLR": True},
     {"DirectToVgprB": True},
     {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 1},
     # The fused all-to-all election passes its ticket through LDS without the recorder.
@@ -148,6 +148,7 @@ def test_owning_tdm2_pgr1_keeps_a_pgr1_kernel_at_two_lds_buffers(auto):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}}, {"LocalSplitU": 2},
+    {"HalfPLR": True},
 ])
 def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     auto(["tdm2_pgr2"])
@@ -168,7 +169,6 @@ def test_gir_owns_a_tdm2_pgr2_kernel_it_can_order(auto, overrides):
     {"TDMSplit": True},
     {"ReuseAcrossPersistent": 1},
     {"TDMStoreInst": True},
-    {"HalfPLR": True},
     {"DirectToVgprA": True},
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
@@ -204,7 +204,6 @@ def test_gir_owns_a_tdm2_eps_kernel_it_can_order(auto, overrides):
     {"PrefetchAcrossPersistent": True},
     {"ReuseAcrossPersistent": 1},
     {"TDMStoreInst": True},
-    {"HalfPLR": True},
     {"DirectToVgprA": True},
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])

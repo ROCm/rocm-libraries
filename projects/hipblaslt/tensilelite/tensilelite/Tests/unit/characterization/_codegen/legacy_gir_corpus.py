@@ -71,6 +71,14 @@ _NONE, _DP, _SK = Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STRE
 #: describes them; GIR owns tdm3 by default, so the other tdm3 kernels come out owned.
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
+#: HalfPLR: three copies of the loop body, each of which fills one buffer. The StreamK kernels leave
+#: them through the plain exits; the last one also splits the loop by wave for its cluster barrier.
+HALF_PLR = (
+    Entry(_STREAMK + "sk_halfplr_f8gemm_tdm.yaml", 0, 2,
+          {(Families.TDM2_PGR1, _SK), (Families.TDM2_PGR2, _SK)}),
+    Entry(_COMMON + "wave_tile_contiguous_gfx1250.yaml", 3, 1, {(Families.TDM2_PGR2, _NONE)}),
+)
+
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
@@ -117,7 +125,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 12, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 13, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
-)
+) + HALF_PLR
 
 
 def entryName(entry):

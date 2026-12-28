@@ -20,14 +20,15 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, entryName
+from legacy_gir_corpus import CORPUS_CONFIG, HALF_PLR, MANIFEST, entryName
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
+            if entry in HALF_PLR
+            or any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 

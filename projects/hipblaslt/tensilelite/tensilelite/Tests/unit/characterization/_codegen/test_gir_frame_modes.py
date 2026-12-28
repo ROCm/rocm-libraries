@@ -331,12 +331,26 @@ def test_owning_tdm2_eps_changes_its_ownable_kernels_alone():
     assert owned >= 3
 
 
+def test_the_waves_of_a_split_half_plr_loop_meet_at_the_same_barriers():
+    # Wave 0 runs its own copy of the loop and alone posts the cluster signal. Each copy once chose
+    # its cluster handshakes by itself; the choices differed under GIR's fences, and the kernel hung.
+    [(base, src, err, kernel)] = _emitEntry(corpus.HALF_PLR[-1], _OWN_TDM2_PGR2)
+    assert err == 0 and Mode.ownable(kernel) and kernel["_HalfPLR"] and kernel["ClusterBarrier"]
+    wave0, others = re.search(r"\nlabel_LoopBeginL_CBWave0:(.*?)\nlabel_skipCBPreSignal_\d+:"
+                              r"(.*?)\nlabel_LoopEndL:", src, re.S).groups()
+    waits = [re.findall(r"^s_barrier_wait (-\d)", copy, re.M) for copy in (wave0, others)]
+    assert waits[0] == waits[1], base
+    assert "-1" in waits[0] and "-3" in waits[0], base
+    assert "s_barrier_signal -3" in wave0 and "s_barrier_signal -3" not in others, base
+
+
 def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop():
     # Each trip reads the tile the trip before loaded, so the loop waits for all but the newest
     # fill. Only the arm that skips the second prefetch drains, before it joins the loop's entry.
+    # A HalfPLR loop reads the first half of that fill a trip early: the test below is for those.
     kernels = [(base, src) for entry in _PGR2_ENTRIES
                for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
-               if not err and _ownablePgr2(kernel)]
+               if not err and _ownablePgr2(kernel) and not kernel["_HalfPLR"]]
     assert kernels
     for base, src in kernels:
         assert "GIR fence" in src, base
@@ -345,3 +359,21 @@ def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop(
         end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
         waits = re.findall(r"s_wait_tensorcnt (\d+)", src[start:end])
         assert waits and "0" not in waits, base
+
+
+def test_an_owned_half_plr_kernel_leaves_each_copy_of_its_loop_with_the_fill_in_flight():
+    # The loop has three copies, six when it is split by wave. Each fills one buffer, and at PGR2 the
+    # next copy is the first to read it, so no copy may drain the fill it has just issued.
+    kernels = [(base, src) for entry in corpus.HALF_PLR
+               for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
+               if not err and _ownablePgr2(kernel) and kernel["_HalfPLR"]]
+    assert len(kernels) == len(corpus.HALF_PLR)
+    for base, src in kernels:
+        loop = src[src.index("\nlabel_LoopBeginL:"):src.index("\nlabel_LoopEndL:")]
+        copies = [copy for copy in re.split(r"s_cbranch_\w+\s+label_(?:Loop|skipCBPreSignal_\d)", loop)
+                  if "tensor_load_to_lds" in copy]
+        assert len(copies) == (6 if "label_LoopBeginL_CBWave0:" in loop else 3), base
+        for copy in copies:
+            assert "GIR fence (WAR)" in copy and "GIR fence (RAW)" in copy, base
+            assert "s_wait_tensorcnt" in copy, base
+            assert "s_wait_tensorcnt 0" not in copy.rsplit("tensor_load_to_lds", 1)[1], base
