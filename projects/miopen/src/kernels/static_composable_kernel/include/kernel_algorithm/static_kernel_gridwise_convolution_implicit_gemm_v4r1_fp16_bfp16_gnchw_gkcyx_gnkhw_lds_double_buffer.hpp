@@ -521,7 +521,14 @@ struct GridwiseConvolutionImplicitGemm_v4r1_fp16_bfp16_gnchw_gkcyx_gnkhw_lds_dou
                 __syncthreads();
 
                 // LDS double buffer: GEMM on last data
-                blockwise_gemm.Run(p_wei_block_double, p_in_block_double, p_out_thread);
+                // Vectorize the pointers, as in the main body.
+                const typename vector_type<Float, EPack>::MemoryType* p_a_block_vec =
+                    reinterpret_cast<const typename vector_type<Float, EPack>::MemoryType*>(
+                        p_wei_block_double);
+                const typename vector_type<Float, EPack>::MemoryType* p_b_block_vec =
+                    reinterpret_cast<const typename vector_type<Float, EPack>::MemoryType*>(
+                        p_in_block_double);
+                blockwise_gemm.Run(p_a_block_vec, p_b_block_vec, p_out_thread);
             }
         }
 
