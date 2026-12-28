@@ -56,3 +56,49 @@ TEST(HostUnitCblasReference, smoke_Fp64GemmKeepsDoublePrecision)
         for(int64_t i = 0; i < m; i++)
             EXPECT_DOUBLE_EQ(D[i + j * m], alphaValue * A[i] * B[j]) << "i=" << i << " j=" << j;
 }
+
+TEST(HostUnitCblasReference, smoke_Fp8ScalarScalesPreserveEpilogueRounding)
+{
+    const hipblaslt_f8 a[]    = {hipblaslt_f8(-9.0f), hipblaslt_f8(-7.0f), hipblaslt_f8(-3.0f)};
+    const hipblaslt_f8 b[]    = {hipblaslt_f8(9.0f), hipblaslt_f8(3.0f), hipblaslt_f8(1.0f)};
+    constexpr auto     fp8    = HIP_R_8F_E4M3;
+    constexpr auto     fp32   = HIP_R_32F;
+    const float        scaleA = 0.2f, scaleB = 0.5f;
+
+    for(float beta : {0.0f, 0.5f})
+    {
+        SCOPED_TRACE(beta);
+        float c = 4.0f;
+        cblas_gemm(HIPBLAS_OP_N,
+                   HIPBLAS_OP_N,
+                   1,
+                   1,
+                   3,
+                   1.0f,
+                   a,
+                   1,
+                   b,
+                   3,
+                   beta,
+                   &c,
+                   1,
+                   nullptr,
+                   &scaleA,
+                   &scaleB,
+                   1.0f,
+                   false,
+                   false,
+                   fp8,
+                   fp8,
+                   fp32,
+                   fp32,
+                   fp8,
+                   fp8);
+
+        // The dot product is -105. Add two through the bias or beta*C to
+        // reach the E4M3 midpoint -8.5, which rounds to even (-8).
+        EXPECT_EQ(c, beta == 0.0f ? -10.5f : -8.5f);
+        const float bias = beta == 0.0f ? 2.0f : 0.0f;
+        EXPECT_EQ(static_cast<float>(hipblaslt_f8(c + bias)), -8.0f);
+    }
+}

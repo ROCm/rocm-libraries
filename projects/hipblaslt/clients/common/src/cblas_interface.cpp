@@ -1444,6 +1444,16 @@ void cblas_gemm(hipblasOperation_t       transA,
     size_t scaleAVec_size = isScaleAVec ? m : 1;
     size_t scaleBVec_size = isScaleBVec ? n : 1;
 
+    // E4M3 kernels with E4M3 compute inputs fold scalar A/B scales into alpha.
+    // Apply them to the FP32 dot product to preserve output rounding at an FP8 midpoint.
+    const auto* scaleA         = static_cast<const Tc*>(scaleAVec);
+    const auto* scaleB         = static_cast<const Tc*>(scaleBVec);
+    const bool  scaleAfterGemm = std::is_same_v<Tc, float> && TiA == HIP_R_8F_E4M3 && TiB == TiA
+                                && TciA == TiA && TciB == TiB && !AlphaVec && !isScaleAVec
+                                && !isScaleBVec && !isScaleAMXFormat && !isScaleBMXFormat && k > 0
+                                && alpha != Tc(0) && scaleA && scaleB
+                                && (*scaleA != Tc(1) || *scaleB != Tc(1));
+
     customVector<TcCast> A_Tc, B_Tc, C_Tc, AlphaVec_Tc, scaleA_Tc, scaleB_Tc;
 
     if(AlphaVec)
@@ -1452,16 +1462,17 @@ void cblas_gemm(hipblasOperation_t       transA,
         cast_mul(AlphaVec_Tc, (Tc*)AlphaVec, m);
     }
 
-    if(scaleAVec)
+    const Tc unitScale(1);
+    if(scaleA)
     {
         scaleA_Tc.initialize(scaleAVec_size);
-        cast_mul(scaleA_Tc, (Tc*)scaleAVec, scaleAVec_size);
+        cast_mul(scaleA_Tc, scaleAfterGemm ? &unitScale : scaleA, scaleAVec_size);
     }
 
-    if(scaleBVec)
+    if(scaleB)
     {
         scaleB_Tc.initialize(scaleBVec_size);
-        cast_mul(scaleB_Tc, (Tc*)scaleBVec, scaleBVec_size);
+        cast_mul(scaleB_Tc, scaleAfterGemm ? &unitScale : scaleB, scaleBVec_size);
     }
 
     A_Tc.initialize(sizeA);
@@ -1541,6 +1552,16 @@ void cblas_gemm(hipblasOperation_t       transA,
     //printf("transA: hipblaslt =%d, cblas=%d\n", transA, HIPOperationToCBLASTanspose(transA) );
     if constexpr(std::is_same<TcCast, float>::value)
     {
+        customVector<TcCast> dot;
+        TcCast*              gemmOutput = C_Tc;
+        if(scaleAfterGemm && betaCast != 0.0f)
+        {
+            dot.initialize(sizeC);
+            gemmOutput = dot;
+        }
+        // BLAS may scale individual products when alpha is nonunit.
+        const float              gemmAlpha = scaleAfterGemm ? 1.0f : alphaCast;
+        const float              gemmBeta  = scaleAfterGemm ? 0.0f : betaCast;
         static constexpr int64_t small = 600; // seeing random NaNs with blis on some small sizes
         if(m > small || n > small || k > small || lda > small || ldb > small || ldc > small)
         {
@@ -1550,19 +1571,43 @@ void cblas_gemm(hipblasOperation_t       transA,
                         m,
                         n,
                         k,
-                        alphaCast,
+                        gemmAlpha,
                         A_Tc,
                         lda,
                         B_Tc,
                         ldb,
-                        betaCast,
-                        C_Tc,
+                        gemmBeta,
+                        gemmOutput,
                         ldc);
         }
         else
         {
-            small_gemm<float>(
-                transA, transB, m, n, k, alphaCast, A_Tc, lda, B_Tc, ldb, betaCast, C_Tc, ldc);
+            small_gemm<float>(transA,
+                              transB,
+                              m,
+                              n,
+                              k,
+                              gemmAlpha,
+                              A_Tc,
+                              lda,
+                              B_Tc,
+                              ldb,
+                              gemmBeta,
+                              gemmOutput,
+                              ldc);
+        }
+
+        if(scaleAfterGemm)
+        {
+            const float scaledAlpha
+                = alphaCast * static_cast<float>(*scaleA) * static_cast<float>(*scaleB);
+            for(int64_t j = 0; j < n; ++j)
+                for(int64_t i = 0; i < m; ++i)
+                {
+                    const auto  index   = static_cast<size_t>(j * ldc + i);
+                    const float product = scaledAlpha * gemmOutput[index];
+                    C_Tc[index] = betaCast == 0.0f ? product : product + betaCast * C_Tc[index];
+                }
         }
     }
     else if constexpr(std::is_same<TcCast, double>::value)
