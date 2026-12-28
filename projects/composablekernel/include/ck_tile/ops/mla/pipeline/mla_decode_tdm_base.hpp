@@ -331,12 +331,16 @@ struct MlaDecodeTdmBase
     // The same by the rows of the tokens in the KV cache, for pages of any size.
     struct RowWalk
     {
+        // A transfer's rows. Whole registers from the load to the transfer: a copy of one of them
+        // would wait for the load in the round that issues it.
+        using Rows = ext_vector_t<int32_t, kGatherRows>;
+
         const TokenRange& range;
         index_t token;
-        uint32_t rows[kBlockTokens];
+        Rows rows[kTransfersPerBlock];
 
         // past the end of any cache: the transfer fills such a row with zeros
-        static constexpr uint32_t kNoRow     = 0xffffffff;
+        static constexpr int32_t kNoRow      = -1;
         static constexpr uint32_t kCacheRows = 0x7fffffff;
 
         CK_TILE_DEVICE RowWalk(const TokenRange& range_, index_t token_)
@@ -355,17 +359,20 @@ struct MlaDecodeTdmBase
         {
             if(range.page_size == 1 && token + kBlockTokens <= range.end)
             {
-                // one load of the whole block
-                static_for<0, kBlockTokens, 1>{}(
-                    [&](auto i) { rows[i] = LoadPageId(range, token + i); });
+                using Table = const Rows __attribute__((address_space(4), aligned(4)))*;
+                const auto table =
+                    reinterpret_cast<Table>(reinterpret_cast<uintptr_t>(range.page_ids + token));
+                static_for<0, kTransfersPerBlock, 1>{}(
+                    [&](auto i) { rows[i] = table[index_t{i}]; });
                 return;
             }
             index_t i_page  = token / range.page_size;
             index_t in_page = token % range.page_size;
             static_for<0, kBlockTokens, 1>{}([&](auto i) {
-                rows[i] = kNoRow;
+                int32_t row = kNoRow;
                 if(token + i < range.end)
-                    rows[i] = LoadPageId(range, i_page) * range.page_size + in_page;
+                    row = LoadPageId(range, i_page) * range.page_size + in_page;
+                rows[i / kGatherRows][index_t{i % kGatherRows}] = row;
                 in_page += 1;
                 if(in_page == range.page_size)
                 {
@@ -408,7 +415,7 @@ struct MlaDecodeTdmBase
                 strides,
                 box,
                 TDMConfig{},
-                at.rows + i * kGatherRows,
+                &at.rows[i],
                 TDMGatherIndexSize::Row32bit_Index));
         });
     }
