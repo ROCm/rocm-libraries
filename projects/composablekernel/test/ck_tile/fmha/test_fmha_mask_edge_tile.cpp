@@ -392,37 +392,176 @@ struct DeviceMaskOut
 {
     uint8_t is_edge;
     uint8_t is_edge_valid;
+    uint8_t is_oob;
     uint8_t is_oob_sink;
     uint8_t is_oob_nonneg;
     ck_tile::index_t interior_first;
     ck_tile::index_t interior_width;
 };
 
-__global__ void EvalDeviceMaskKernel(const DeviceMaskCase* cases,
-                                     DeviceMaskOut* out,
-                                     int n)
+template <bool IsLocal>
+struct GenericDeviceMaskCase
+{
+    ck_tile::GenericAttentionMask<true, IsLocal> mask;
+    ck_tile::index_t i_y;
+    ck_tile::index_t i_x;
+};
+
+struct GenericDeviceMaskOut
+{
+    uint8_t is_oob;
+    uint8_t is_oob_sink;
+};
+
+__global__ void EvalDeviceMaskKernel(const DeviceMaskCase* cases, DeviceMaskOut* out, int n)
 {
     const int idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if(idx >= n)
         return;
-    const auto c = cases[idx];
+    const auto c     = cases[idx];
     const auto& mask = c.mask;
+    const bool stored_nonneg = (c.i_y >= 0 && c.i_y < c.y_total && c.i_x >= 0);
     const auto [first, width] =
-        mask.GetInteriorTileRangeForValidRows(c.i_y, c.valid_rows, ck_tile::number<64>{});
-    out[idx].is_edge        = static_cast<uint8_t>(
+        stored_nonneg
+            ? mask.GetInteriorTileRangeForValidRows(c.i_y, c.valid_rows, ck_tile::number<64>{})
+            : ck_tile::make_tuple(ck_tile::index_t{0}, ck_tile::index_t{0});
+    out[idx].is_edge = static_cast<uint8_t>(
         mask.IsEdgeTile(c.i_y, c.i_x, ck_tile::number<128>{}, ck_tile::number<64>{}));
-    out[idx].is_edge_valid  = static_cast<uint8_t>(
-        mask.IsEdgeTileForValidRows(c.i_y, c.i_x, c.valid_rows, ck_tile::number<64>{}));
-    out[idx].is_oob_sink    = static_cast<uint8_t>(mask.IsOutOfSinkBound(c.i_y, c.i_x));
-    out[idx].is_oob_nonneg  = static_cast<uint8_t>(
-        c.i_y < c.y_total && c.i_x >= 0 ? mask.IsOutOfBoundUnsignedStoredRowNonNegKey(c.i_y, c.i_x)
-                                        : mask.IsOutOfBound(c.i_y, c.i_x));
+    out[idx].is_edge_valid = static_cast<uint8_t>(
+        stored_nonneg
+            ? mask.IsEdgeTileForValidRows(c.i_y, c.i_x, c.valid_rows, ck_tile::number<64>{})
+            : false);
+    // Call mask.IsOutOfBound unconditionally into its own output field so the
+    // __HIP_DEVICE_COMPILE__ 32-bit branch is exercised on every single case.
+    out[idx].is_oob      = static_cast<uint8_t>(mask.IsOutOfBound(c.i_y, c.i_x));
+    out[idx].is_oob_sink = static_cast<uint8_t>(mask.IsOutOfSinkBound(c.i_y, c.i_x));
+    out[idx].is_oob_nonneg =
+        stored_nonneg ? static_cast<uint8_t>(mask.IsOutOfBoundUnsignedStoredRowNonNegKey(c.i_y, c.i_x))
+                      : uint8_t{2};
     out[idx].interior_first = first;
     out[idx].interior_width = width;
 }
 
-// Exercises the __HIP_DEVICE_COMPILE__ 32-bit overflow-safe mask path on GPU and verifies exact
-// parity with the 64-bit host path across INT32_MAX-adjacent windows and sink > x_total cases.
+template <bool IsLocal>
+__global__ void EvalGenericDeviceMaskKernel(const GenericDeviceMaskCase<IsLocal>* cases,
+                                            GenericDeviceMaskOut* out,
+                                            int n)
+{
+    const int idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if(idx >= n)
+        return;
+    const auto c         = cases[idx];
+    out[idx].is_oob      = static_cast<uint8_t>(c.mask.IsOutOfBound(c.i_y, c.i_x));
+    out[idx].is_oob_sink = static_cast<uint8_t>(c.mask.IsOutOfSinkBound(c.i_y, c.i_x));
+}
+
+// Explicit 64-bit host reference for IsOutOfSinkBound (SimplifiedGenericAttentionMask uses 32-bit
+// arithmetic on host as well, so checking against a 64-bit oracle catches any 32-bit overflow).
+bool Host64BitIsOutOfSinkBound(ck_tile::index_t y,
+                               ck_tile::index_t x,
+                               ck_tile::index_t y_total,
+                               ck_tile::index_t x_total,
+                               ck_tile::index_t sink,
+                               ck_tile::index_t i_y,
+                               ck_tile::index_t i_x,
+                               bool is_local,
+                               bool check_y_oob)
+{
+    const int64_t x_start = static_cast<int64_t>(i_y) - static_cast<int64_t>(y) + 1;
+    const int64_t x_end =
+        std::min<int64_t>(static_cast<int64_t>(i_y) + static_cast<int64_t>(x),
+                          static_cast<int64_t>(x_total));
+    const bool in_sink = (static_cast<int64_t>(i_x) < static_cast<int64_t>(sink)) &&
+                         (static_cast<int64_t>(i_x) < x_end) &&
+                         (static_cast<int64_t>(y) < static_cast<int64_t>(y_total)) &&
+                         (static_cast<int64_t>(i_y) < static_cast<int64_t>(x_total));
+    if(in_sink)
+        return false;
+    if(is_local)
+        return check_y_oob
+                   ? (static_cast<int64_t>(i_x) < x_start || static_cast<int64_t>(i_x) >= x_end ||
+                      static_cast<int64_t>(i_y) >= static_cast<int64_t>(y_total))
+                   : (static_cast<int64_t>(i_x) < x_start || static_cast<int64_t>(i_x) >= x_end);
+    return static_cast<int64_t>(i_x) >= x_end ||
+           static_cast<int64_t>(i_y) >= static_cast<int64_t>(y_total);
+}
+
+template <bool IsLocal>
+void VerifyGenericDeviceMaskMatchesHost64Bit()
+{
+    using Mask             = ck_tile::GenericAttentionMask<true, IsLocal>;
+    using ck_tile::index_t;
+    constexpr index_t kMax = std::numeric_limits<index_t>::max();
+    std::vector<GenericDeviceMaskCase<IsLocal>> cases;
+    for(index_t y_total : {1, 37, 128, 512})
+        for(index_t x_total : {8, 64, 512, 4096})
+            for(index_t left : {-1, 0, 64, 1 << 29, kMax - 64, kMax})
+                for(index_t right : {-1, 0, 64, 1 << 29, kMax - 64, kMax})
+                    for(index_t sink : {0, 4, 16})
+                        for(bool top_left : {true, false})
+                        {
+                            const auto m =
+                                ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
+                                    left, right, sink, y_total, x_total, top_left);
+                            for(index_t i_y :
+                                {index_t{0}, std::max<index_t>(0, y_total - 1), y_total, y_total + 4})
+                                for(index_t i_x :
+                                    {index_t{-1}, index_t{0}, x_total / 2, x_total, x_total + 4})
+                                    cases.push_back(GenericDeviceMaskCase<IsLocal>{m, i_y, i_x});
+                        }
+    cases.push_back(
+        GenericDeviceMaskCase<IsLocal>{Mask{kMax - 8, kMax - 8, 0, kMax, kMax}, 0, kMax - 64});
+    cases.push_back(GenericDeviceMaskCase<IsLocal>{Mask{16, 16, 32, 16, 8}, 4, 8});
+    cases.push_back(GenericDeviceMaskCase<IsLocal>{Mask{16, 16, 32, 16, 8}, 4, 10});
+    cases.push_back(GenericDeviceMaskCase<IsLocal>{Mask{16, 16, 32, 16, 8}, 16, 2});
+
+    const int n = static_cast<int>(cases.size());
+    GenericDeviceMaskCase<IsLocal>* d_cases = nullptr;
+    GenericDeviceMaskOut* d_out             = nullptr;
+    ASSERT_EQ(hipMalloc(&d_cases, cases.size() * sizeof(GenericDeviceMaskCase<IsLocal>)),
+              hipSuccess);
+    ASSERT_EQ(hipMalloc(&d_out, cases.size() * sizeof(GenericDeviceMaskOut)), hipSuccess);
+    ASSERT_EQ(hipMemcpy(d_cases,
+                        cases.data(),
+                        cases.size() * sizeof(GenericDeviceMaskCase<IsLocal>),
+                        hipMemcpyHostToDevice),
+              hipSuccess);
+    hipLaunchKernelGGL(EvalGenericDeviceMaskKernel<IsLocal>,
+                       dim3((n + 63) / 64),
+                       dim3(64),
+                       0,
+                       nullptr,
+                       d_cases,
+                       d_out,
+                       n);
+    ASSERT_EQ(hipGetLastError(), hipSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    std::vector<GenericDeviceMaskOut> h_out(cases.size());
+    ASSERT_EQ(hipMemcpy(h_out.data(),
+                        d_out,
+                        cases.size() * sizeof(GenericDeviceMaskOut),
+                        hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(hipFree(d_cases), hipSuccess);
+    EXPECT_EQ(hipFree(d_out), hipSuccess);
+
+    for(int i = 0; i < n; ++i)
+    {
+        const auto c  = cases[i];
+        const auto& m = c.mask;
+        ASSERT_EQ(h_out[i].is_oob != 0, m.IsOutOfBound(c.i_y, c.i_x))
+            << "GenericAttentionMask<true," << IsLocal << "> case " << i;
+        ASSERT_EQ(h_out[i].is_oob_sink != 0,
+                  Host64BitIsOutOfSinkBound(
+                      m.y, m.x, m.y_total, m.x_total, m.sink, c.i_y, c.i_x, IsLocal, !IsLocal))
+            << "GenericAttentionMask<true," << IsLocal << "> sink case " << i;
+    }
+}
+
+// Exercises the __HIP_DEVICE_COMPILE__ 32-bit overflow-safe mask paths on GPU for both
+// SimplifiedGenericAttentionMask<true> and GenericAttentionMask<true, true/false> (including
+// unconditional IsOutOfBound, i_y >= y_total, i_x < 0, INT32_MAX-adjacent windows, and
+// sink > x_total), verifying exact parity against 64-bit host references.
 TEST(FmhaMask, Device32BitFormulaMatchesHost64Bit)
 {
     int dev_count = 0;
@@ -444,16 +583,23 @@ TEST(FmhaMask, Device32BitFormulaMatchesHost64Bit)
                         {
                             const auto m = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
                                 left, right, sink, y_total, x_total, top_left);
-                            for(index_t i_y : {0, std::max<index_t>(0, y_total - 1)})
-                                for(index_t i_x : {0, x_total / 2, x_total, x_total + 4})
+                            for(index_t i_y :
+                                {index_t{0}, std::max<index_t>(0, y_total - 1), y_total, y_total + 4})
+                                for(index_t i_x :
+                                    {index_t{-1}, index_t{0}, x_total / 2, x_total, x_total + 4})
                                     cases.push_back(DeviceMaskCase{
-                                        m, y_total, i_y, i_x,
-                                        std::min<index_t>(128, y_total - i_y)});
+                                        m,
+                                        y_total,
+                                        i_y,
+                                        i_x,
+                                        i_y < y_total ? std::min<index_t>(128, y_total - i_y)
+                                                      : index_t{0}});
                         }
-    // Also probe direct extreme INT32_MAX-adjacent coordinates (i_x near kMax).
+    // Also probe direct extreme INT32_MAX-adjacent coordinates (i_x near kMax) and sink > x_total.
     cases.push_back(DeviceMaskCase{Mask{kMax - 8, kMax - 8, 0, kMax, kMax}, kMax, 0, kMax - 64, 128});
     cases.push_back(DeviceMaskCase{Mask{16, 16, 32, 16, 8}, 16, 4, 8, 12});
     cases.push_back(DeviceMaskCase{Mask{16, 16, 32, 16, 8}, 16, 4, 10, 12});
+    cases.push_back(DeviceMaskCase{Mask{16, 16, 32, 16, 8}, 16, 16, 2, 0});
 
     const int n = static_cast<int>(cases.size());
     DeviceMaskCase* d_cases = nullptr;
@@ -473,21 +619,36 @@ TEST(FmhaMask, Device32BitFormulaMatchesHost64Bit)
 
     for(int i = 0; i < n; ++i)
     {
-        const auto c = cases[i];
-        const auto& m = c.mask;
-        const auto [h_first, h_width] =
-            m.GetInteriorTileRangeForValidRows(c.i_y, c.valid_rows, ck_tile::number<64>{});
+        const auto c             = cases[i];
+        const auto& m            = c.mask;
+        const bool stored_nonneg = (c.i_y >= 0 && c.i_y < c.y_total && c.i_x >= 0);
         ASSERT_EQ(h_out[i].is_edge != 0,
                   m.IsEdgeTile(c.i_y, c.i_x, ck_tile::number<128>{}, ck_tile::number<64>{}))
             << "case " << i;
-        ASSERT_EQ(h_out[i].is_edge_valid != 0,
-                  m.IsEdgeTileForValidRows(c.i_y, c.i_x, c.valid_rows, ck_tile::number<64>{}))
+        ASSERT_EQ(h_out[i].is_oob != 0, m.IsOutOfBound(c.i_y, c.i_x)) << "case " << i;
+        ASSERT_EQ(h_out[i].is_oob_sink != 0,
+                  Host64BitIsOutOfSinkBound(
+                      m.y, m.x, m.y_total, m.x_total, m.sink, c.i_y, c.i_x, true, true))
             << "case " << i;
-        ASSERT_EQ(h_out[i].is_oob_sink != 0, m.IsOutOfSinkBound(c.i_y, c.i_x)) << "case " << i;
-        ASSERT_EQ(h_out[i].is_oob_nonneg != 0, m.IsOutOfBound(c.i_y, c.i_x)) << "case " << i;
-        ASSERT_EQ(h_out[i].interior_first, h_first) << "case " << i;
-        ASSERT_EQ(h_out[i].interior_width, h_width) << "case " << i;
+        if(stored_nonneg)
+        {
+            const auto [h_first, h_width] =
+                m.GetInteriorTileRangeForValidRows(c.i_y, c.valid_rows, ck_tile::number<64>{});
+            ASSERT_EQ(h_out[i].is_edge_valid != 0,
+                      m.IsEdgeTileForValidRows(c.i_y, c.i_x, c.valid_rows, ck_tile::number<64>{}))
+                << "case " << i;
+            ASSERT_EQ(h_out[i].is_oob_nonneg != 0, m.IsOutOfBound(c.i_y, c.i_x)) << "case " << i;
+            ASSERT_EQ(h_out[i].interior_first, h_first) << "case " << i;
+            ASSERT_EQ(h_out[i].interior_width, h_width) << "case " << i;
+        }
+        else
+        {
+            ASSERT_EQ(h_out[i].is_oob_nonneg, uint8_t{2}) << "case " << i;
+        }
     }
+
+    VerifyGenericDeviceMaskMatchesHost64Bit<true>();
+    VerifyGenericDeviceMaskMatchesHost64Bit<false>();
 }
 
 } // namespace

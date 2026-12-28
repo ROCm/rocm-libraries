@@ -2013,17 +2013,22 @@ def build_variant_asm(layout: str, split_partial: bool, wsm_mode: int = 2) -> Tu
 
 
 # gfx1250 WAVE_SCHED_MODE=2 effective floor overrides for M128xN64 occ=4.
-# Backed by gfx1250 silicon microbenchmarks under `-mllvm -amdgpu-expert-scheduling-mode`
-# (positive control RAW:WMMA->VALU at 0c fails 100%: 6400/6400 1w, 23.8M mw) and ROCm 10.3
-# LLVM WSM=2 codegen oracle:
-# - RAW:VALU->WMMA >= 3c: silicon 0 errors at 1c on MatA/MatB/MatC (1w & 512x256 mw); LLVM WSM=2
-#   emits no s_wait_alu (optional s_delay_alu(VALU_DEP_1) hint only).
-# - RAW:TRANS->VALU >= 7c: silicon 0 errors across 1c..8c.
-# - WAR:WMMA->VALU >= 9c: silicon fails at 0c (24.1M) and 1c (22.0M), 0 errors from >= 2c
-#   (2c..16c); 9c gives >= 4.5x margin under the max(wmma_cycles, other_cycles) model.
-# - WAR:WMMA->DS >= 8c: silicon 0 errors at 0c and 8c; 8c = 1 full WMMA issue slot.
-# - WAW:VALU->DS >= 5c, WAW:WMMA->DS >= 16c: silicon 0 errors across 1c..5c (ALU/WMMA retire
-#   well ahead of ~20c+ DS load writeback).
+# Reproducibly verified on gfx1250 silicon by TEST(BatchPrefillCodegenApi, Gfx1250Wsm2HazardFloorsContract)
+# in test/ck_tile/fmha/test_batch_prefill_codegen_api.cpp (positive controls RAW:WMMA->VALU @ 0c and
+# WAR:WMMA->VALU @ 0c fail under WSM=2; all relaxed floors below pass with 0 errors across 256x128x64
+# trials) and cross-checked against the ROCm 10.3 LLVM WSM=2 codegen oracle:
+# - RAW:VALU->WMMA >= 3c: 0 errors at 1c (3x margin); LLVM WSM=2 emits no s_wait_alu.
+# - RAW:TRANS->VALU >= 7c (actual min site .L_t0_mask_done): 0 errors at 7c.
+# - WAR:WMMA->VALU >= 9c (actual min site .L_dr1 has 9c intervening VALU+TRANS): 0 errors at 8c.
+# - WAR:WMMA->DS >= 8c (1 full WMMA issue slot before ds_load_b128 issue; LDS round-trip adds ~20c+
+#   before VGPR writeback, long after WMMA source-operand read completes). Reconciled with the C++
+#   policy full-drain notes (block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_*page_tile_policy.hpp):
+#   in compiler-scheduled C++ without KeepOperandLive, clang can free an operand VGPR immediately and
+#   schedule a 0c VALU/DS overwrite behind a counted depctr_va_vdst(k>=1) while an older out-of-order
+#   WMMA is still reading operands; hand-scheduled ASM never relies on counted va_vdst(k>=1) for
+#   operand reuse and instead enforces deterministic CFG-wide spacing via audit_wsm2_hazards.
+# - WAW:VALU->DS >= 5c, WAW:WMMA->DS >= 16c: ALU/WMMA retire well ahead of ~20c+ DS load writeback
+#   (0 errors verified at 3c for WAW:VALU->DS).
 # - WAR:DS->DS >= 1c (prologue .L_p0_skip_k1): DS issues vaddr read in-order before data return.
 BP_M128N64_WSM2_MIN_RULES_OVERRIDE: Dict[str, int] = {
     "RAW:TRANS->VALU": 7,

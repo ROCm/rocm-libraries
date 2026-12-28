@@ -5791,16 +5791,19 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 quiet=True,
                 kernel_tag="VopdNonUniformMsb",
             )
-        # Unrecognized opcodes must fail closed rather than being silently skipped.
+        # Unrecognized opcodes (including unlisted v_* and v_dual_* ops) must fail closed.
         for bad_insn in (
             "global_load_b32 v10, v[2:3], off",
             "buffer_load_b32 v10, v0, s[4:7], 0",
             "ds_swizzle_b32 v10, v11",
             "unknown_op v10, v11",
+            "v_unknown_f32 v10, v11",
+            "v_rcp_iflag_f32 v10, v11",
+            "v_dual_unknown_f32 v10, v11 :: v_dual_mov_b32 v12, 0",
         ):
             with self.assertRaisesRegex(
                 AssertionError,
-                "UnknownOpReject WSM=2 audit unrecognized instruction",
+                "UnknownOpReject WSM=2 audit unrecognized",
             ):
                 shared_audit.audit_wsm2_hazards(
                     "\n".join([
@@ -5809,6 +5812,27 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     ]),
                     quiet=True,
                     kernel_tag="UnknownOpReject",
+                )
+        # All TRANS encodings (including _e32/_e64 suffixes and v_sqrt_f32) must classify as TRANS
+        # rather than silently falling through to 1-cycle VALU.
+        for trans_insn in (
+            "v_exp_f32_e32 v10, v11",
+            "v_rcp_f32_e32 v10, v11",
+            "v_sqrt_f32 v10, v11",
+            "v_rsq_f32_e64 v10, v11",
+        ):
+            with self.assertRaisesRegex(
+                AssertionError,
+                "TransClassify WSM=2 hazard violation RAW:TRANS->VALU",
+            ):
+                shared_audit.audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        trans_insn,
+                        "v_add_f32 v12, v10, v11",
+                    ]),
+                    quiet=True,
+                    kernel_tag="TransClassify",
                 )
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):

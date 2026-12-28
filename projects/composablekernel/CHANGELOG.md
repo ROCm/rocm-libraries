@@ -51,6 +51,8 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 ### Known issues
 
+* On `gfx1250`, batch-prefill page-tile kernels with `page_block_size == 16` (`P16`, the only page size with `kFragmentsPerWave == 2`) serialize fragment 0 before fragment 1 (`s_wait_tensorcnt<0>()`, `s_wait_dscnt<0>()`, `block_sync_lds<0>()`) and cap WGP residency to at most 2 workgroups via `GetLaunchDynamicSmemSize()` dynamic LDS reservation (`32,720 B` on `P16/D64`; `0 B` on `P16/D128`, which is already LDS-bound at 2 workgroups/WGP). Launch-to-launch nondeterminism was observed on `gfx1250` without these mitigations and the underlying hardware mechanism is not established; `page_block_size >= 64` uses `kFragmentsPerWave == 1` and is unaffected.
+
 ### Upcoming changes
 
 

@@ -49,6 +49,88 @@ def parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
     return []
 
 
+# Fail-closed vector opcode allow-lists for gfx1250 WSM=2 auditing.
+# Any unlisted v_* or v_dual_* opcode raises AssertionError instead of silently falling through to
+# a generic 1-cycle VALU (which would misclassify new TRANS/multi-cycle/special-operand vector ops).
+_KNOWN_TRANS_OPS = frozenset({
+    "v_exp_f32",
+    "v_rcp_f32",
+    "v_log_f32",
+    "v_rsq_f32",
+    "v_sqrt_f32",
+    "v_sin_f32",
+    "v_cos_f32",
+})
+
+_KNOWN_VOPD_OPS = frozenset({
+    "v_dual_add_f32",
+    "v_dual_add_nc_u32",
+    "v_dual_cndmask_b32",
+    "v_dual_fmaak_f32",
+    "v_dual_fmac_f32",
+    "v_dual_fmamk_f32",
+    "v_dual_lshlrev_b32",
+    "v_dual_max_f32",
+    "v_dual_max_num_f32",
+    "v_dual_min_f32",
+    "v_dual_min_num_f32",
+    "v_dual_mov_b32",
+    "v_dual_mul_f32",
+    "v_dual_sub_f32",
+    "v_dual_subrev_f32",
+})
+
+_KNOWN_CARRY_VALU_OPS = frozenset({
+    "v_add_co_u32",
+    "v_add_co_ci_u32",
+    "v_sub_co_u32",
+    "v_sub_co_ci_u32",
+    "v_subrev_co_u32",
+    "v_subrev_co_ci_u32",
+})
+
+_KNOWN_VALU_OPS = frozenset({
+    "v_add_f32",
+    "v_add_nc_u32",
+    "v_and_b32",
+    "v_bfe_u32",
+    "v_cndmask_b32",
+    "v_cvt_pk_bf16_f32",
+    "v_cvt_pk_f16_f32",
+    "v_fma_f32",
+    "v_lshl_add_u32",
+    "v_lshlrev_b32",
+    "v_lshrrev_b32",
+    "v_max3_num_f32",
+    "v_max_i32",
+    "v_max_num_f32",
+    "v_min_i32",
+    "v_min_num_f32",
+    "v_mov_b32",
+    "v_mul_f32",
+    "v_mul_lo_u32",
+    "v_or_b32",
+    "v_permlanex16_b32",
+    "v_pk_add_f32",
+    "v_pk_fma_f32",
+    "v_pk_mul_f32",
+    "v_sub_f32",
+    "v_sub_nc_u32",
+    "v_subrev_nc_u32",
+    "v_xor_b32",
+})
+
+_V_CMP_OP_RE = re.compile(
+    r"^v_cmp_(?:eq|neq|lt|le|gt|ge|lg|o|u|nge|nlg|ngt|nle|neq|nlt)_(?:f32|i32|u32)(?:_e32|_e64)?$"
+)
+
+
+def _strip_vop_encoding_suffix(op: str) -> str:
+    if op.endswith(("_e32", "_e64")):
+        return op[:-4]
+    return op
+
+
 # gfx1250 WAVE_SCHED_MODE=2 minimum spacing thresholds under the concurrent-issue lower-bound
 # model: age = max(wmma_cycles, other_cycles) with WMMA=8c (16x16x32 b16), TRANS=4c, VALU/DS=1c,
 # SALU/TDM=0c. Because a wave may co-execute VALU/TRANS under its own WMMA, taking max() prevents
@@ -330,9 +412,9 @@ def audit_wsm2_hazards(
             for half in halves:
                 h_parts = half.split(None, 1)
                 h_op = h_parts[0]
-                if not h_op.startswith("v_dual_") or len(h_parts) < 2:
+                if h_op not in _KNOWN_VOPD_OPS or len(h_parts) < 2:
                     raise AssertionError(
-                        f"{name} WSM=2 audit malformed VOPD half {half!r} in {ln!r}"
+                        f"{name} WSM=2 audit unrecognized VOPD half {half!r} in {ln!r}"
                     )
                 h_op_str = re.sub(
                     r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b",
@@ -377,7 +459,8 @@ def audit_wsm2_hazards(
                 + parse_vregs_for_audit(ops[2], b_s1),
                 parse_vregs_for_audit(ops[3], b_s2),
             )
-        if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32", "v_log_f32_e32"):
+        base_op = _strip_vop_encoding_suffix(op)
+        if base_op in _KNOWN_TRANS_OPS:
             return (
                 "TRANS",
                 0,
@@ -389,9 +472,9 @@ def audit_wsm2_hazards(
         if op.startswith("v_"):
             if op == "v_nop":
                 return ("VALU", 0, 1, [], [], [])
-            if op in ("v_readfirstlane_b32", "v_readlane_b32"):
+            if base_op in ("v_readfirstlane_b32", "v_readlane_b32"):
                 return ("VALU", 0, 1, [], parse_vregs_for_audit(ops[1], b_s0), [])
-            if op.startswith("v_cmp"):
+            if _V_CMP_OP_RE.match(op):
                 r: list[int] = []
                 for idx, tok in enumerate(ops[1:]):
                     r.extend(
@@ -400,7 +483,7 @@ def audit_wsm2_hazards(
                         )
                     )
                 return ("VALU", 0, 1, [], r, [])
-            if op.startswith(("v_add_co", "v_sub_co")):
+            if base_op in _KNOWN_CARRY_VALU_OPS:
                 # ops[0] = vdst, ops[1] = scalar carry-out (vcc_lo / sK), ops[2:] = src0, src1, [src2]
                 if len(ops) < 4 or parse_vregs_for_audit(ops[1], b_d):
                     raise AssertionError(
@@ -414,14 +497,18 @@ def audit_wsm2_hazards(
                         )
                     )
                 return ("VALU", 0, 1, parse_vregs_for_audit(ops[0], b_d), r, [])
-            r: list[int] = []
-            for idx, tok in enumerate(ops[1:]):
-                r.extend(
-                    parse_vregs_for_audit(
-                        tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
+            if base_op in _KNOWN_VALU_OPS:
+                r: list[int] = []
+                for idx, tok in enumerate(ops[1:]):
+                    r.extend(
+                        parse_vregs_for_audit(
+                            tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0
+                        )
                     )
-                )
-            return ("VALU", 0, 1, parse_vregs_for_audit(ops[0], b_d), r, [])
+                return ("VALU", 0, 1, parse_vregs_for_audit(ops[0], b_d), r, [])
+            raise AssertionError(
+                f"{name} WSM=2 audit unrecognized vector instruction: {ln!r}"
+            )
         if op.startswith("ds_load"):
             return (
                 "DS",

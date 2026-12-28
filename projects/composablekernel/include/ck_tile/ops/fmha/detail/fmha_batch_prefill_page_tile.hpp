@@ -171,8 +171,9 @@ struct FmhaBatchPrefillPageTileTraits
     static constexpr index_t kSidebandLdsBytes = kMetadataBytes + kFlushScratchBytes;
     // Native tensor issues per wave left in flight after a K/V load group returns.
     // P16 retires fragment 0 (s_wait_tensorcnt<0>() + s_wait_dscnt<0>() + block_sync_lds<0>())
-    // before issuing fragment 1, so every page size leaves exactly 1 descriptor in flight per
-    // operand and never exceeds 2 in-flight per-wave TDM transfers (matching P>=64).
+    // before issuing fragment 1, so each K/V load group returns with 1 descriptor in flight for
+    // that operand (P>=64 has kFragmentsPerWave == 1 and can overlap up to 3 loads such as
+    // Q + K0 + V0 or K0 + V0 + K1 in kEarlyKvPrologue, which P16 never enters).
     static constexpr index_t kKPrefetchTensorCount = 1;
     static constexpr index_t kVPrefetchTensorCount = 1;
 
@@ -370,20 +371,14 @@ struct FmhaBatchPrefillLinearPageTileWriter
                 clamp(ids.owned[0].valid_rows, index_t{0}, index_t{Traits::kTileRows});
             const index_t view_rows = kPerWavePage ? wave_rows : tile_rows;
             const index_t pad_rows  = kPerWavePage ? kFragmentRows : index_t{Traits::kTileRows};
-            // Retire fragment 0 before issuing fragment 1 so P16 obeys the same per-wave
-            // in-flight TENSORcnt invariant as P>=64: at most 2 TDM descriptors ever overlap
-            // per wave (previous operand's fragment 1 + current operand's fragment 0), and
-            // exactly 1 descriptor per operand (kKPrefetchTensorCount = kVPrefetchTensorCount = 1)
-            // remains live when load_tile_tdm returns. Without retiring fragment 0 first, a P16
-            // wave would queue 4-5 disjoint-page TDM boxes simultaneously in kEarlyKvPrologue
-            // (Q + K0_f0/f1 + V0_f0/f1) and wait on partial TENSORcnt=2/4 across multi-fragment
-            // bursts. P>=64 has kFragmentsPerWave == 1 so this compiles out.
-            //
-            // Each step enforces a documented ISA ordering boundary:
-            //  - s_wait_tensorcnt 0: retires fragment 0's TDM-to-LDS writes before fragment 1
-            //    issues into the adjacent 16-row slice of the same LDS tile.
-            //  - s_wait_dscnt 0: drains the wave's own ordinary LDS accesses before the barrier.
-            //  - barrier: aligns all waves before publishing fragment 1 into the shared tile.
+            // KNOWN ISSUE (P16 only; mechanism not established; tracked in CHANGELOG.md):
+            // On gfx1250, with both P16 fragment boxes in flight simultaneously and >1 workgroup
+            // resident per WGP, repeated launches can produce differing outputs. Retiring fragment 0
+            // (s_wait_tensorcnt<0>(), s_wait_dscnt<0>(), block_sync_lds<0>()) before issuing
+            // fragment 1 eliminates that multi-fragment nondeterminism and leaves 1 descriptor in
+            // flight per operand when load_tile_tdm returns (matching kKPrefetchTensorCount == 1 /
+            // kVPrefetchTensorCount == 1). Separate from the P16 3-workgroup/WGP residency cap in
+            // GetLaunchDynamicSmemSize(). P>=64 has kFragmentsPerWave == 1 so this compiles out.
             if constexpr(PageSize == 16)
             {
                 if constexpr(kFragment != 0)
