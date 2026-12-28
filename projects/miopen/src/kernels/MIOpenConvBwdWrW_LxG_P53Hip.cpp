@@ -243,11 +243,22 @@ using uint = unsigned int;
 #define MLO_IN_LCL_PADDED_SZ (MLO_IN_LCL_PADDED_WIDTH * MLO_IN_LCL_HEIGHT)
 #define MLO_IN_LCL_UNPADDED_SZ (MLO_IN_LCL_UNPADDED_WIDTH * MLO_IN_LCL_HEIGHT)
 #define MLO_IN_LCL_SZ (MLO_IN_LCL_PADDED_SZ) // Assuming padded > unpadded size
+#define MLO_IN_LCL_ROW_WIDTH (MLO_IN_LCL_PADDED_WIDTH)
 #else
 #define MLO_IN_LCL_SZ (MLO_IN_LCL_WIDTH * MLO_IN_LCL_HEIGHT)
+#define MLO_IN_LCL_ROW_WIDTH (MLO_IN_LCL_WIDTH)
 #endif
 
-#define MLO_TOTAL_IN_LCL_SZ (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ)
+// The last span of a row can read past its end. Those values are multiplied by zero, so they
+// must be finite: reserve and zero them too.
+#define MLO_IN_LCL_ROW_READS (MLO_N_OUT_HORIZ_PIX_READS + MLO_FILTER_SIZE0 - 1)
+#if MLO_IN_LCL_ROW_READS > MLO_IN_LCL_ROW_WIDTH
+#define MLO_IN_LCL_TAIL (MLO_IN_LCL_ROW_READS - MLO_IN_LCL_ROW_WIDTH)
+#else
+#define MLO_IN_LCL_TAIL 0
+#endif
+
+#define MLO_TOTAL_IN_LCL_SZ (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ + MLO_IN_LCL_TAIL)
 
 #define MLO_WEI_LCL_SZ (MLO_GRP_SZ * MLO_FILTER_SIZE0)
 #if MLO_TOTAL_IN_LCL_SZ > MLO_WEI_LCL_SZ
@@ -497,6 +508,8 @@ inline __device__ void spanReadingOutput(int spn,
 {
     int pvt_off           = k * MLO_IN_TILE0 * MLO_FILTER_SIZE1 + j * MLO_IN_TILE0;
     const FLOAT* top_df_p = &top_df[top_df_off];
+    // Select instead of multiplying by the mask: in fp16 on gfx10 the product can abort the
+    // compiler with "LLVM ERROR: Cannot select: f32 = Constant<-1>".
 #if MLO_OUT_WIDTH_LAST_CHUNK_VALID_SPANS > 0
     if(chunk_id == MLO_OUT_WIDTH_N_LOOPS - 1 && spn < MLO_OUT_WIDTH_LAST_CHUNK_VALID_SPANS)
     {
@@ -505,7 +518,7 @@ inline __device__ void spanReadingOutput(int spn,
             uint i = 0;
             for(; i < MLO_OUT_WIDTH_LAST_CHUNK_VALID_PIXELS_IN_LAST_SPAN; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
             for(; i < MLO_IN_TILE0; ++i)
             {
@@ -516,7 +529,7 @@ inline __device__ void spanReadingOutput(int spn,
         {
             for(uint i = 0; i < MLO_IN_TILE0; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
         }
     }
@@ -529,7 +542,7 @@ inline __device__ void spanReadingOutput(int spn,
             uint i = 0;
             for(; i < MLO_OUT_N_PIXS_OFF; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
             for(; i < MLO_IN_TILE0; ++i)
             {
@@ -544,7 +557,7 @@ inline __device__ void spanReadingOutput(int spn,
             (void)chunk_id;
             for(uint i = 0; i < MLO_IN_TILE0; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
         }
     }
@@ -752,7 +765,8 @@ extern "C" __global__ void __launch_bounds__(MLO_GRP_SZ)
                         gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                     FLOAT mask = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_FILTER_SIZE1 - 1 > MLO_OUT_HEIGHT || \
+    MLO_IN_N_VERT_LOOPS > 1
                     top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                     mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif
@@ -797,7 +811,7 @@ extern "C" __global__ void __launch_bounds__(MLO_GRP_SZ)
                             gbl_out_scan_off + k * MLO_OUT_STACKS * MLO_OUT_CHANNEL_STRIDE;
                         FLOAT mask = 1;
 
-#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT
+#if MLO_IN_HEIGHT != MLO_OUT_HEIGHT || MLO_IN_N_VERT_LOOPS > 1
                         top_df_off = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? top_df_off : 0;
                         mask       = ((sc + MLO_FILTER_PAD1) < MLO_OUT_HEIGHT) ? 1 : 0;
 #endif
@@ -910,6 +924,9 @@ extern "C" __global__ void __launch_bounds__(MLO_GRP_SZ)
 
 #if MLO_OUT_WIDTH_N_LOOPS > 1 && MLO_FILTER_PAD0 > 0
             zeroInitLDS(lcl_id, lcl_bot);
+#elif MLO_IN_WIDTH_N_LOOPS > 1
+            // The next chunk overwrites the LDS that other work-items may still be reading.
+            __syncthreads();
 #endif
         } // row-level  loop
     } // batch-level loop

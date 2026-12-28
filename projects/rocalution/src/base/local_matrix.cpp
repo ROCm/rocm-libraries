@@ -30,6 +30,7 @@
 #include "backend_manager.hpp"
 #include "base_matrix.hpp"
 #include "base_vector.hpp"
+#include "host/host_io.hpp"
 #include "host/host_matrix_coo.hpp"
 #include "host/host_matrix_csr.hpp"
 #include "host/host_vector.hpp"
@@ -1629,6 +1630,13 @@ namespace rocalution
         log_debug(this, "LocalMatrix::WriteFileCSR()", filename);
 
         LOG_INFO("WriteFileCSR: filename=" << filename << "; writing...");
+
+        // The host fallback needs room for the final offset before it can convert to CSR.
+        if(!valid_binary_csr_sizes(this->GetM(), this->GetN(), this->GetNnz()))
+        {
+            LOG_INFO("WriteFileCSR: invalid matrix sizes");
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
 
 #ifdef DEBUG_MODE
         this->Check();
