@@ -365,10 +365,11 @@ struct BlockFmhaSplitKVClusterCombine
                         }
                     }
                 });
+                // the next batch writes the registers of these stores
+                wait_vmem_sources();
             }
         };
         combine_rows();
-        wait_vmem_sources();
 
         if constexpr(kKeepsLse)
         {

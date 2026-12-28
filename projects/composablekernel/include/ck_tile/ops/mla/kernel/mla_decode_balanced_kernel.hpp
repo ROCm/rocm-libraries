@@ -70,7 +70,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
     CK_TILE_DEVICE void operator()(Kargs kargs) const
     {
 #if defined(__gfx125__)
-        alignas(256) __shared__ char smem[Pipeline::GetSmemSize()];
+        alignas(256) __shared__ char smem[Base::kSmemSize];
         Base::LoadArguments(kargs);
 
         const index_t i_tile  = blockIdx.x / kargs.num_splits;
@@ -187,7 +187,8 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
                                           smem);
         const auto out    = Base::GetOutput(kargs, seq);
         if(num_parts == 1)
-            Base::StoreResult(result, out.o, out.lse, i_tile * kM0, seq.num_rows, lane);
+            Base::StoreResult(
+                kargs.v_scale, result, out.o, out.lse, i_tile * kM0, seq.num_rows, lane);
         else
             CombineParts(kargs,
                          result,
@@ -236,7 +237,8 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         const index_t row_begin = i_tile * kM0;
         const index_t tile_rows = min(num_rows - row_begin, kM0);
         // a slot has room for the padding rows
-        Base::template StoreResult<true>(result, o_part(i_part), lse_part(i_part), 0, kM0, lane);
+        Base::template StoreResult<true>(
+            kargs.v_scale, result, o_part(i_part), lse_part(i_part), 0, kM0, lane);
 
         index_t step = 1;
         for(index_t level = 0; step < num_parts; ++level, step *= kRadix)

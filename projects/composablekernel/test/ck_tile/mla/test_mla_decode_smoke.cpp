@@ -17,6 +17,10 @@ TEST_F(MlaDecodeSmoke, EveryInstance)
                 SCOPED_TRACE(testing::Message()
                              << "tile " << tile << ", page size " << page_size << ", splits " << n);
                 expect_matches_reference({700, 65}, 24, page_size, true, kScale, {tile, n});
+                expect_matches_reference(
+                    make_fp8_problem({1, 1}, {700, 65}, 24, page_size, kScale, true, 67),
+                    true,
+                    {tile, n});
             }
 }
 

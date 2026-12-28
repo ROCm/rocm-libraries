@@ -41,12 +41,12 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
     static constexpr index_t kOwnGroups  = kGroups / kNumWaves;
     static constexpr index_t kBlocks     = kN0 / kBlockTokens;
     static constexpr index_t kStages     = 4;
-    static constexpr index_t kBlockBytes = kBlockTokens * Base::kRowPitch;
+    static constexpr index_t kBlockBytes = Base::kBlockBytes;
     static constexpr index_t kTileBytes  = kBlocks * kBlockBytes;
 
-    // Behind the KV tiles: P, 16 bytes per [token block][group][lane], then per row by how much O
-    // shrinks ahead of that P, and at the end the row max and the row sum.
-    static constexpr index_t kPGroupBytes  = Base::kWaveSize * 16;
+    // Behind the KV tiles: P by [token block][group], then per row by how much O shrinks ahead of
+    // that P, and at the end the row max and the row sum.
+    static constexpr index_t kPGroupBytes  = Base::kPGroupBytes;
     static constexpr index_t kPBlockBytes  = kGroups * kPGroupBytes;
     static constexpr index_t kRowBytes     = kM0 * sizeof(float);
     static constexpr index_t kPOffset      = kStages * kTileBytes;
@@ -172,7 +172,6 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
 
         // Addresses of the lane, plus a constant for the block and the group, see LdsBytes. They
         // are made anew every round: kept, they would not all fit in registers next to Q and O.
-        const auto p_base      = [&](index_t l) { return lds + (kPOffset + l * 16); };
         const auto shrink_base = [&](index_t l) {
             return lds + (kShrinkOffset + (l & 15) * static_cast<index_t>(sizeof(float)));
         };
@@ -190,27 +189,26 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             };
         };
         const auto v_loader = [&](index_t i_tile, index_t l) {
-            const LdsBytes base = Base::VBase(tile_at(i_tile), l) + i_wave * kSteps * 32;
-            return [base](auto i) {
-                const LdsBytes blocks = base + i / kSteps * 2 * kBlockBytes;
-                return Base::LoadV(blocks, blocks + kBlockBytes, i % kSteps);
-            };
+            const LdsBytes base = Base::VBase(tile_at(i_tile), l) + i_wave * kSteps * Base::kVBytes;
+            return [base](auto i) { return Base::template LoadV<kSteps>(base, i); };
         };
 
         // A steady round issues a transfer, so two tiles follow its own: every row sees all of its
         // tokens, see kMaxHidden.
         const auto run_round = [&](index_t i_tile, auto has_qk, auto has_pv, auto steady) {
-            constexpr bool kSteady   = decltype(steady)::value;
-            constexpr bool kHasQK    = decltype(has_qk)::value;
-            constexpr bool kHasPV    = decltype(has_pv)::value;
-            constexpr index_t kPairs = kBlocks / 2; // of token blocks, a P operand each
+            constexpr bool kSteady = decltype(steady)::value;
+            constexpr bool kHasQK  = decltype(has_qk)::value;
+            constexpr bool kHasPV  = decltype(has_pv)::value;
             // opaque: not to be computed ahead of the loop, nor merged with the constants that
             // follow
             index_t l = lane;
             asm volatile("" : "+v"(l));
-            LdsBytes p_lane      = p_base(l);
+            LdsBytes p_lane      = Base::PStoreAt(lds + kPOffset, l);
             LdsBytes shrink_lane = shrink_base(l);
             asm volatile("" : "+v"(p_lane), "+v"(shrink_lane));
+            LdsBytes p_there = p_lane;
+            if constexpr(Base::kIsFp8)
+                p_there = Base::PLoadAt(lds + kPOffset, l, kPBlockBytes);
             const auto load_v = v_loader(i_tile + kStages - 1, l);
 
             Result s[kOwnGroups][kBlocks];
@@ -226,7 +224,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     k_loader(i_tile, l),
                     [&](auto i, auto g, const Operand& operand) {
                         constexpr index_t t = i % kBlocks;
-                        s[g][t] = Base::Wmma::wmma_intrinsic(operand, q[g][i / kBlocks], s[g][t]);
+                        s[g][t]             = Base::Multiply(operand, q[g][i / kBlocks], s[g][t]);
                     },
                     [&](auto i) {
                         if constexpr(kHasPV && i == kNumK - 1)
@@ -255,11 +253,11 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             block_sync_lds();
 
             HalfOperand p_old[kGroups][2];
-            const auto load_p = [&](auto pair) {
+            const auto load_p = [&](auto t) {
                 static_for<0, kGroups, 1>{}([&](auto g) {
                     static_for<0, 2, 1>{}([&](auto b) {
                         p_old[g][b] = Base::template LoadLds<HalfOperand>(
-                            p_lane + (g * kPGroupBytes + (2 * pair + b) * kPBlockBytes));
+                            p_there + (g * kPGroupBytes + Base::PBlock(t, b) * kPBlockBytes));
                     });
                 });
             };
@@ -295,7 +293,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             // the softmax of tile i, a score of every row at a time
             float own[kOwnGroups]; // by how much O shrinks
             float sum[kOwnGroups];
-            ext_vector_t<PDataType, 8> p_new[kOwnGroups][kBlocks];
+            typename Base::PRows p_new[kOwnGroups][kBlocks];
             if constexpr(kHasQK)
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
                     const float gap  = m[g] - row_max[g];
@@ -309,35 +307,35 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                 constexpr index_t g = i % kOwnGroups;
                 constexpr index_t t = i / kOwnGroups / 8;
                 constexpr index_t j = i / kOwnGroups % 8;
-                const float x       = exp2(s[g][t][j] * scale_log2 - row_max[g]);
+                const float x       = exp2(s[g][t][j] * scale_log2 - (row_max[g] - Base::kPLog2));
                 sum[g] += x;
-                p_new[g][t][j] = type_convert<PDataType>(x);
+                p_new[g][t].Set(number<j>{}, x);
             };
             constexpr index_t kScores = kOwnGroups * kN0 / 2; // that a lane has
 
             if constexpr(kHasPV)
             {
-                constexpr index_t kNumV = kPairs * kSteps;
+                constexpr index_t kNumV = Base::kPOperands * kSteps;
                 const auto load_k       = k_loader(i_tile + 1, l);
                 v.template RunBatches<kNumV, kSteps, kGroups, 1>(
                     load_v,
                     [&](auto i, auto g, const Operand& operand) {
                         constexpr index_t d = i % kSteps;
                         const Operand p     = Base::Join(p_old[g][0], p_old[g][1]);
-                        o[g][d]             = Base::Wmma::wmma_intrinsic(operand, p, o[g][d]);
+                        o[g][d]             = Base::Multiply(operand, p, o[g][d]);
                         if constexpr(g == kGroups - 1)
                         {
                             // at the last WMMA of a step, see ReadAhead
                             if constexpr(kHasQK)
                                 static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
                                     softmax);
-                            if constexpr(i == kSteps - 1)
+                            if constexpr(i == kSteps - 1 && i < kNumV - 1)
                             {
                                 wait_valu();
                                 load_p(number<1>{});
                             }
                             // the WMMAs above have waited for the last P
-                            if constexpr(i == kSteps)
+                            if constexpr(i == kNumV - kSteps)
                                 SignalRead();
                         }
                     },
@@ -361,7 +359,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
                     static_for<0, kBlocks, 1>{}([&](auto t) {
                         Base::StoreLds(p_lane + (own_p + g * kPGroupBytes + t * kPBlockBytes),
-                                       bit_cast<HalfOperand>(p_new[g][t]));
+                                       p_new[g][t].Get());
                     });
                     Base::StoreLds(shrink_lane + (own_floats + g * kGroupFloats), own[g]);
                 });
@@ -396,7 +394,8 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         block_sync_lds();
         if(lane < 16)
             static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                Base::StoreLds(shrink_base(lane) + (own_floats + g * kGroupFloats), row_max[g]);
+                Base::StoreLds(shrink_base(lane) + (own_floats + g * kGroupFloats),
+                               row_max[g] - Base::kPLog2);
                 Base::StoreLds(shrink_base(lane) + (own_floats + g * kGroupFloats + kRowBytes),
                                row_sum[g]);
             });

@@ -32,7 +32,12 @@ struct MlaDecodeKernelBase
     static_assert(Combine::kMaxHeadDim == kHdimV);
     // the faster one where a workgroup has many rows to combine
     using GroupCombine = BlockMlaDecodeCombine<ODataType, LSEDataType, kM0, kHdimV>;
-    static_assert(GroupCombine::GetSmemSize() <= Pipeline::kFlushOffset);
+
+    // The pipeline and the combine take turns in LDS. Behind both is what lds_flush writes to, see
+    // MlaDecodeTdmBase::kFlushBytes.
+    static constexpr index_t kFlushOffset =
+        max(Pipeline::kFlushOffset, GroupCombine::GetSmemSize());
+    static constexpr index_t kSmemSize = kFlushOffset + Pipeline::kFlushBytes;
 
     // A partial O of the workspace is ODataType, a row in this many floats.
     static constexpr index_t kPartialRow = kHdimV * sizeof(ODataType) / sizeof(float);
@@ -63,8 +68,9 @@ struct MlaDecodeKernelBase
         index_t max_rows;   // nhead times the query tokens of the sequence with the most
         index_t page_size;  // a multiple of Pipeline::kBlockTokens unless kGathersTokens
         index_t num_splits; // see the kernel
-        float scale_log2;   // softmax scale * log2(e)
-        bool causal;        // query i of n does not see the last n - 1 - i <= kMaxHidden tokens
+        float scale_log2; // softmax scale * log2(e), and the scales of Q and the KV if they are fp8
+        bool causal;      // query i of n does not see the last n - 1 - i <= kMaxHidden tokens
+        float v_scale;    // of the KV if that is fp8; else not used
     };
 
     CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
@@ -74,7 +80,7 @@ struct MlaDecodeKernelBase
 
     CK_TILE_DEVICE static const void* FlushAddress(const void* smem)
     {
-        return static_cast<const char*>(smem) + Pipeline::kFlushOffset;
+        return static_cast<const char*>(smem) + kFlushOffset;
     }
 
     // One wait for all arguments: the compiler loads them next to their uses, each a round trip of
@@ -165,7 +171,8 @@ struct MlaDecodeKernelBase
     // The tile's rows from row_begin on; o and lse are those of row 0, lse may be null.
     // kDeviceScope: other workgroups read them during the launch.
     template <bool kDeviceScope = false>
-    CK_TILE_DEVICE static void StoreResult(const BlockResult& result,
+    CK_TILE_DEVICE static void StoreResult([[maybe_unused]] float v_scale,
+                                           const BlockResult& result,
                                            ODataType* o,
                                            LSEDataType* lse,
                                            index_t row_begin,
@@ -201,7 +208,9 @@ struct MlaDecodeKernelBase
             lse_offs[g] = rows[g] * sizeof(LSEDataType);
             // Without a visible token the row sum is 0 and so is O. A NaN goes on to O and the LSE.
             const bool empty = part.row_sum == 0.f;
-            const float rcp  = empty ? 0.f : 1.f / part.row_sum;
+            float rcp        = empty ? 0.f : 1.f / part.row_sum;
+            if constexpr(std::is_same_v<KVDataType, fp8_t>)
+                rcp *= v_scale;
             static_for<0, kSteps, 1>{}([&](auto i) {
                 thread_buffer<ODataType, kDims> v;
                 static_for<0, kDims, 1>{}(

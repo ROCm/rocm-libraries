@@ -11,6 +11,7 @@ auto create_args(int argc, char* argv[])
 {
     ck_tile::ArgParser arg_parser;
     arg_parser.insert("v", "1", "0: no validation, 1: validate against the CPU reference")
+        .insert("prec", "bf16", "data type of Q and the KV: bf16 or fp8")
         .insert("b", "1", "batch size")
         .insert("h", "64", "number of query heads")
         .insert("s", "1", "query tokens per sequence")
@@ -51,13 +52,16 @@ mla_decode_problem make_problem(const ck_tile::ArgParser& arg_parser)
         seqlens_k[b] = s_k[std::min<std::size_t>(b, s_k.size() - 1)];
     if(!(scale > 0.f))
         scale = 1.f / std::sqrt(192.f);
-    return make_mla_decode_problem(std::vector<int32_t>(batch, seqlen_q),
-                                   seqlens_k,
-                                   arg_parser.get_int("h"),
-                                   arg_parser.get_int("page_size"),
-                                   scale,
-                                   arg_parser.get_bool("causal"),
-                                   arg_parser.get_uint32("seed"));
+    auto p = make_mla_decode_problem(std::vector<int32_t>(batch, seqlen_q),
+                                     seqlens_k,
+                                     arg_parser.get_int("h"),
+                                     arg_parser.get_int("page_size"),
+                                     scale,
+                                     arg_parser.get_bool("causal"),
+                                     arg_parser.get_uint32("seed"));
+    if(arg_parser.get_str("prec") == "fp8")
+        make_mla_decode_fp8(p, 0.0625f, 0.03125f);
+    return p;
 }
 
 int main(int argc, char* argv[])
@@ -67,9 +71,11 @@ int main(int argc, char* argv[])
         return -1;
 
     const auto problem = make_problem(arg_parser);
-    std::cout << "[mla_decode|bf16] b:" << problem.batch() << ", h:" << problem.nhead
-              << ", total_q:" << problem.total_q() << ", max_s_k:" << problem.max_seqlen_k()
-              << ", page_size:" << problem.page_size << ", causal:" << problem.causal << std::endl;
+    const bool is_fp8  = problem.data_type == mla_data_type::fp8;
+    std::cout << "[mla_decode|" << (is_fp8 ? "fp8" : "bf16") << "] b:" << problem.batch()
+              << ", h:" << problem.nhead << ", total_q:" << problem.total_q()
+              << ", max_s_k:" << problem.max_seqlen_k() << ", page_size:" << problem.page_size
+              << ", causal:" << problem.causal << std::endl;
 
     auto o_host   = problem.make_o();
     auto lse_host = problem.make_lse();
@@ -93,7 +99,7 @@ int main(int argc, char* argv[])
     {
         // KV read once per sequence; two flops per QK and PV multiply-add
         const double tokens = problem.total_seqlen_k();
-        const double gb     = tokens * kMlaHdimQK * 2 * 1e-9;
+        const double gb     = tokens * kMlaHdimQK * (is_fp8 ? 1 : 2) * 1e-9;
         const double gflop =
             tokens * problem.nhead * problem.max_seqlen_q() * (kMlaHdimQK + kMlaHdimV) * 2 * 1e-9;
         const double sec = run.time_ms * 1e-3;
@@ -112,7 +118,7 @@ int main(int argc, char* argv[])
 
     bool pass = true;
     if(run.time_ms >= 0)
-        pass &= check_mla_decode(o_host, lse_host, has_lse, o_ref, lse_ref);
+        pass &= check_mla_decode(o_host, lse_host, has_lse, o_ref, lse_ref, problem.data_type);
 
     const std::string data_dir = arg_parser.get_str("data_dir");
     if(!data_dir.empty())

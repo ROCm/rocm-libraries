@@ -74,7 +74,7 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
     CK_TILE_DEVICE void operator()(Kargs kargs) const
     {
 #if defined(__gfx125__)
-        alignas(256) __shared__ char smem[Pipeline::GetSmemSize()];
+        alignas(256) __shared__ char smem[Base::kSmemSize];
         Base::LoadArguments(kargs);
 
         const index_t i_tile  = blockIdx.x / kargs.num_splits;
@@ -94,7 +94,8 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
 
         const auto out = Base::GetOutput(kargs, seq);
         if(kargs.num_splits == 1)
-            Base::StoreResult(result, out.o, out.lse, i_tile * kM0, seq.num_rows, get_lane_id());
+            Base::StoreResult(
+                kargs.v_scale, result, out.o, out.lse, i_tile * kM0, seq.num_rows, get_lane_id());
         else
             CombineSplits(kargs, result, out, i_batch, i_tile, i_split, seq.num_rows, smem);
 
@@ -132,7 +133,8 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
                                                rows * kPartialRow,
                                                rows};
         // the workspace has room for the padding rows
-        Base::StoreResult(result,
+        Base::StoreResult(kargs.v_scale,
+                          result,
                           reinterpret_cast<ODataType*>(
                               parts.o + static_cast<long_index_t>(i_split) * parts.split_stride_o),
                           parts.lse + static_cast<long_index_t>(i_split) * parts.split_stride_lse,

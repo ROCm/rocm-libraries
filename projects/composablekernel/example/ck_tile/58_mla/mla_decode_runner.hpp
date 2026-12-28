@@ -28,6 +28,11 @@ struct mla_decode_problem
     using ODataType   = ck_tile::bf16_t;
     using LSEDataType = float;
 
+    // fp8: the call gets q and kv, which hold values of it times the scales, as fp8.
+    mla_data_type data_type = mla_data_type::bf16;
+    float q_scale           = 1.f;
+    float kv_scale          = 1.f;
+
     ck_tile::index_t nhead     = 0;
     ck_tile::index_t page_size = 1;
     float sm_scale             = 1.f;
@@ -155,6 +160,32 @@ inline mla_decode_problem make_mla_decode_problem(const std::vector<int32_t>& se
     return p;
 }
 
+// Rounds Q and the KV to fp8 values times the scales, for a call in fp8.
+inline void make_mla_decode_fp8(mla_decode_problem& p, float q_scale, float kv_scale)
+{
+    p.data_type      = mla_data_type::fp8;
+    p.q_scale        = q_scale;
+    p.kv_scale       = kv_scale;
+    const auto round = [](auto& tensor, float scale) {
+        for(auto& x : tensor)
+            x = ck_tile::type_convert<ck_tile::bf16_t>(
+                scale * ck_tile::type_convert<float>(ck_tile::type_convert<ck_tile::fp8_t>(
+                            ck_tile::type_convert<float>(x) / scale)));
+    };
+    round(p.q, q_scale);
+    round(p.kv, kv_scale);
+}
+
+inline std::vector<ck_tile::fp8_t> mla_decode_as_fp8(const ck_tile::HostTensor<ck_tile::bf16_t>& t,
+                                                     float scale)
+{
+    std::vector<ck_tile::fp8_t> v(t.size());
+    std::transform(t.begin(), t.end(), v.begin(), [&](auto x) {
+        return ck_tile::type_convert<ck_tile::fp8_t>(ck_tile::type_convert<float>(x) / scale);
+    });
+    return v;
+}
+
 template <typename T>
 void read_mla_decode_file(const std::string& path, T* data, std::size_t count)
 {
@@ -229,14 +260,23 @@ inline mla_decode_run run_mla_decode(const mla_decode_problem& p,
     const auto bytes = [](const auto& host) {
         return std::max<std::size_t>(std::size(host) * sizeof(*std::data(host)), 4);
     };
-    ck_tile::DeviceMem q(bytes(p.q));
-    ck_tile::DeviceMem kv(bytes(p.kv));
+    const bool is_fp8 = p.data_type == mla_data_type::fp8;
+    ck_tile::DeviceMem q(is_fp8 ? std::max<std::size_t>(p.q.size(), 4) : bytes(p.q));
+    ck_tile::DeviceMem kv(is_fp8 ? p.kv.size() : bytes(p.kv));
     ck_tile::DeviceMem qo_indptr(bytes(p.qo_indptr));
     ck_tile::DeviceMem kv_indptr(bytes(p.kv_indptr));
     ck_tile::DeviceMem kv_indices(bytes(p.kv_indices));
     ck_tile::DeviceMem last_lens(bytes(p.kv_last_page_lens));
-    upload(q, p.q);
-    upload(kv, p.kv);
+    if(is_fp8)
+    {
+        upload(q, mla_decode_as_fp8(p.q, p.q_scale));
+        upload(kv, mla_decode_as_fp8(p.kv, p.kv_scale));
+    }
+    else
+    {
+        upload(q, p.q);
+        upload(kv, p.kv);
+    }
     upload(qo_indptr, p.qo_indptr);
     upload(kv_indptr, p.kv_indptr);
     upload(kv_indices, p.kv_indices);
@@ -268,6 +308,9 @@ inline mla_decode_run run_mla_decode(const mla_decode_problem& p,
     args.num_kv_splits     = forced.num_splits;
     args.rows_per_tile     = forced.rows_per_tile;
     args.sm_scale          = p.sm_scale;
+    args.q_scale           = p.q_scale;
+    args.kv_scale          = p.kv_scale;
+    args.data_type         = p.data_type;
     args.causal            = p.causal;
 
     const auto limits = mla_decode_get_limits();
@@ -305,9 +348,32 @@ inline bool check_mla_decode(const ck_tile::HostTensor<ck_tile::bf16_t>& o,
                              const ck_tile::HostTensor<float>& lse,
                              bool has_lse,
                              const ck_tile::HostTensor<ck_tile::bf16_t>& o_ref,
-                             const ck_tile::HostTensor<float>& lse_ref)
+                             const ck_tile::HostTensor<float>& lse_ref,
+                             mla_data_type data_type = mla_data_type::bf16)
 {
-    bool pass = ck_tile::check_err(o, o_ref, "Error: O differs from the reference", 8e-3, 4e-3);
+    bool pass = true;
+    if(data_type == mla_data_type::fp8)
+    {
+        // P has 4 significant bits, which shows where few tokens have most of the weight: any
+        // element may be off by that much of a token's value, but not many.
+        pass = ck_tile::check_err(o, o_ref, "Error: O differs from the reference", 6e-2, 0.2);
+        double error = 0, value = 0;
+        for(std::size_t i = 0; i < o_ref.size(); ++i)
+        {
+            const double r = ck_tile::type_convert<float>(o_ref.data()[i]);
+            const double d = ck_tile::type_convert<float>(o.data()[i]) - r;
+            error += d * d;
+            value += r * r;
+        }
+        if(!(error <= 0.05 * 0.05 * value))
+        {
+            std::cerr << "Error: O differs from the reference by " << std::sqrt(error / value)
+                      << " of its norm" << std::endl;
+            pass = false;
+        }
+    }
+    else
+        pass = ck_tile::check_err(o, o_ref, "Error: O differs from the reference", 8e-3, 4e-3);
     if(!has_lse)
         return pass;
     // check_err takes no infinities

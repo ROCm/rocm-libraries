@@ -20,10 +20,17 @@ inline constexpr ck_tile::index_t kMlaHdimV    = 512;
 inline constexpr ck_tile::index_t kMlaHdimRope = 64;
 inline constexpr ck_tile::index_t kMlaHdimQK   = kMlaHdimV + kMlaHdimRope;
 
+// of Q and the KV; O is bf16
+enum class mla_data_type
+{
+    bf16 = 0,
+    fp8, // e4m3, all 576 dims
+};
+
 struct mla_decode_args
 {
-    const void* q_ptr;                // [total_q, nhead, 576] bf16
-    const void* kv_ptr;               // [num_pages, page_size, 1, 576] bf16
+    const void* q_ptr;                // [total_q, nhead, 576]
+    const void* kv_ptr;               // [num_pages, page_size, 1, 576]
     void* o_ptr;                      // [total_q, nhead, 512] bf16
     void* lse_ptr;                    // [total_q, nhead] fp32, natural log; null if not needed
     const int32_t* qo_indptr;         // [batch + 1], query rows
@@ -51,6 +58,10 @@ struct mla_decode_args
     // Never derived from the 576 dims: it is mscale^2 / sqrt(qk_nope_head_dim + qk_rope_head_dim)
     // of the model's own heads.
     float sm_scale;
+    // fp8 only: what the elements of Q and of the KV are to be multiplied by.
+    float q_scale;
+    float kv_scale;
+    mla_data_type data_type;
     // Query i of qlen sees the first kv_len - qlen + i + 1 tokens. No effect on a single query.
     bool causal;
 

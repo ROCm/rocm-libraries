@@ -10,16 +10,17 @@
 
 namespace ck_tile {
 
-// The operand layouts and the LDS layout of the gfx1250 bf16 MLA decode pipelines, and how the KV
-// gets to LDS and from there to the WMMAs.
+// The operand layouts and the LDS layout of the gfx1250 MLA decode pipelines, and how the KV gets
+// to LDS and from there to the WMMAs. Q, the KV and P are bf16 or fp8.
 //
 // A KV row is copied to LDS once and read twice: along the row as the K operand of QK, and
 // transposed as the V operand of PV.
 //
-// Operand layouts (WMMA 16x16x32, wave32). An operand lane r + 16 * h holds elements
-// 8 * h .. 8 * h + 7 and 16 + 8 * h .. 16 + 8 * h + 7 of the 32 of row r. A result C(m, n) lane
+// Operand layouts (WMMA 16x16x32 of bf16 and 16x16x64 of fp8, wave32). Of the 64 bytes of row r an
+// operand lane r + 16 * h holds bytes 16 * h .. + 15 and 32 + 16 * h .. + 15. A result C(m, n) lane
 // n + 16 * h holds m = 8 * h .. 8 * h + 7. QK is computed as K * Q^T and PV as V * P^T, so a lane
-// always holds one row of Q, and two QK results are a P operand as they are.
+// always holds one row of Q. In bf16 two QK results are a P operand as they are; in fp8 a P operand
+// has twice the tokens, and a lane needs those of the other half of the wave too.
 template <typename Problem_, typename Policy_>
 struct MlaDecodeTdmBase
 {
@@ -41,13 +42,19 @@ struct MlaDecodeTdmBase
     static constexpr index_t kWaveSize = 32;
     static constexpr index_t kNumWaves = kBlockSize / kWaveSize;
 
-    static_assert(std::is_same_v<QDataType, bf16_t> && std::is_same_v<KVDataType, bf16_t> &&
-                      std::is_same_v<PDataType, bf16_t> && std::is_same_v<ODataType, bf16_t>,
-                  "mla decode: bf16 only");
-    static_assert(kHdimV % 32 == 0 && kHdimQK % 32 == 0 && kHdimV <= kHdimQK);
+    static constexpr bool kIsFp8 = std::is_same_v<KVDataType, fp8_t>;
+    static_assert((kIsFp8 || std::is_same_v<KVDataType, bf16_t>) &&
+                      std::is_same_v<QDataType, KVDataType> &&
+                      std::is_same_v<PDataType, KVDataType> && std::is_same_v<ODataType, bf16_t>,
+                  "mla decode: Q, KV and P are all bf16 or all fp8, O is bf16");
 
-    static constexpr index_t kKSteps = kHdimQK / 32; // WMMAs of QK per 16 tokens
-    static constexpr index_t kVSteps = kHdimV / 16;  // WMMAs of PV per 32 tokens
+    // what a WMMA sums over: dims in QK, tokens in PV
+    static constexpr index_t kDepth = 64 / sizeof(KVDataType);
+    static_assert(kHdimV % 32 == 0 && kHdimQK % kDepth == 0 && kHdimV <= kHdimQK);
+
+    static constexpr index_t kKSteps    = kHdimQK / kDepth; // WMMAs of QK per 16 tokens
+    static constexpr index_t kVSteps    = kHdimV / 16;      // WMMAs of PV per P operand
+    static constexpr index_t kPOperands = kN0 / kDepth;     // of a row and tile
 
     // KV rows are kRowPitch apart in LDS. The TDM box is kPadElements longer than a row and the
     // tensor ends with the row, so the transfer fills the pad with zeros. The pitch is an odd
@@ -63,9 +70,14 @@ struct MlaDecodeTdmBase
 
     // A wave copies its tokens to LDS in blocks of this many, each by kTransfersPerBlock transfers.
     static constexpr index_t kBlockTokens       = 16;
+    static constexpr index_t kBlockBytes        = kBlockTokens * kRowPitch;
     static constexpr bool kGathersTokens        = Problem::kGathersTokens;
     static constexpr index_t kGatherRows        = 8; // of a transfer, with 32-bit row indices
     static constexpr index_t kTransfersPerBlock = kGathersTokens ? kBlockTokens / kGatherRows : 1;
+
+    static constexpr index_t kVBytes = 16 * sizeof(KVDataType); // of a row, in an operand of PV
+    // P of a group of 16 rows and a token block, in LDS
+    static constexpr index_t kPGroupBytes = kWaveSize * 8 * sizeof(PDataType);
 
     // The tokens [begin, end) of a sequence; begin is a multiple of kN0. Without kGathersTokens a
     // page holds a multiple of kBlockTokens.
@@ -98,11 +110,19 @@ struct MlaDecodeTdmBase
     };
 
 #if defined(__gfx125__)
-    using Wmma    = typename Policy::template Wmma<Problem>;
-    using Operand = typename Wmma::AVecType; // bf16 x 16
-    using Result  = typename Wmma::CVecType; // float x 8
+    using Wmma   = typename Policy::template Wmma<Problem>;
+    using Result = typename Wmma::CVecType; // float x 8
+    // 32 bytes; dwords for fp8, of which the compiler would handle every element by itself
+    using Operand = std::conditional_t<kIsFp8, ext_vector_t<int32_t, 8>, typename Wmma::AVecType>;
 
     using HalfOperand = ext_vector_t<int32_t, 4>;
+
+    // a * b^T + c
+    CK_TILE_DEVICE static Result Multiply(const Operand& a, const Operand& b, const Result& c)
+    {
+        return Wmma::wmma_intrinsic(
+            bit_cast<typename Wmma::AVecType>(a), bit_cast<typename Wmma::BVecType>(b), c);
+    }
     template <typename T>
     using LdsPtr   = MlaLdsPtr<T>;
     using LdsBytes = MlaLdsBytes;
@@ -120,10 +140,28 @@ struct MlaDecodeTdmBase
         mla_store_lds(at, v);
     }
 
+    // Transposes blocks of 8 rows.
+    // bf16: lanes 8 * n .. + 7 read a row each, 8 dims of 2 bytes, and get a dim each.
+    // fp8: lanes 16 * h .. + 15 read 8 dims of a byte. Of what lane (k & 3) + 4 * a + 8 * (k >> 2)
+    // of them has read, lane 8 * a + j gets dim j as its token k.
     CK_TILE_DEVICE static HalfOperand LoadLdsTransposed(LdsBytes at)
     {
-        return bit_cast<HalfOperand>(__builtin_amdgcn_ds_load_tr16_b128_v8bf16(
-            reinterpret_cast<LdsPtr<ext_vector_t<__bf16, 8>>>(at)));
+        if constexpr(kIsFp8)
+        {
+            using Part = ext_vector_t<int32_t, 2>;
+            struct
+            {
+                Part part[2];
+            } v;
+            static_for<0, 2, 1>{}([&](auto i) {
+                v.part[i] = __builtin_amdgcn_ds_load_tr8_b64_v2i32(
+                    reinterpret_cast<LdsPtr<Part>>(at + i * 8 * kRowPitch));
+            });
+            return bit_cast<HalfOperand>(v);
+        }
+        else
+            return bit_cast<HalfOperand>(__builtin_amdgcn_ds_load_tr16_b128_v8bf16(
+                reinterpret_cast<LdsPtr<ext_vector_t<__bf16, 8>>>(at)));
     }
 
     CK_TILE_DEVICE static Operand Join(HalfOperand lo, HalfOperand hi)
@@ -141,7 +179,7 @@ struct MlaDecodeTdmBase
             0, bit_cast<int32_t>(x), 0x76543210, 0xfedcba98, false, true));
     }
 
-    // What a lane reads of a block of 16 tokens in LDS, for step i of K * Q^T and of V * P^T.
+    // What a lane reads of a block of 16 tokens in LDS, for step i of K * Q^T.
     CK_TILE_DEVICE static LdsBytes KBase(LdsBytes block, index_t lane)
     {
         return block + ((lane & 15) * kRowPitch + (lane >> 4) * 16);
@@ -151,20 +189,83 @@ struct MlaDecodeTdmBase
         return Join(LoadLds<HalfOperand>(k_base + i * 64),
                     LoadLds<HalfOperand>(k_base + (i * 64 + 32)));
     }
-    CK_TILE_DEVICE static LdsBytes VBase(LdsBytes block, index_t lane)
+    // The same for V * P^T, from dim first_dim on of a tile of token blocks. A V operand has the
+    // tokens of a P operand, kSteps of them follow each other for each P operand.
+    CK_TILE_DEVICE static LdsBytes VBase(LdsBytes tile, index_t lane)
     {
         const index_t row = lane & 15;
-        return block + (((lane >> 4) * 8 + (row & 7)) * kRowPitch + (row >> 3) * 16);
+        if constexpr(kIsFp8)
+            return tile + ((lane >> 4) * kBlockBytes + ((row & 3) + (row >> 3) * 4) * kRowPitch +
+                           ((row >> 2) & 1) * 8);
+        else
+            return tile + (((lane >> 4) * 8 + (row & 7)) * kRowPitch + (row >> 3) * 16);
     }
-    // of the two blocks of a P operand
-    CK_TILE_DEVICE static Operand LoadV(LdsBytes v_base0, LdsBytes v_base1, index_t i)
+    template <index_t kSteps>
+    CK_TILE_DEVICE static Operand LoadV(LdsBytes v_base, index_t i)
     {
-        return Join(LoadLdsTransposed(v_base0 + i * 32), LoadLdsTransposed(v_base1 + i * 32));
+        // fp8: a half of the wave has blocks h and 2 + h. bf16: 8 tokens of each of two blocks.
+        constexpr index_t kApart = kIsFp8 ? 2 * kBlockBytes : kBlockBytes;
+        const LdsBytes at        = v_base + (i / kSteps * 2 * kBlockBytes + i % kSteps * kVBytes);
+        return Join(LoadLdsTransposed(at), LoadLdsTransposed(at + kApart));
     }
+
+    // P in LDS, [token block][group of 16 rows] apart. A lane stores its 8 tokens of a row and
+    // block at PStoreAt and reads part w of P operand t at PLoadAt, in block PBlock(t, w). fp8: a
+    // row's 16 tokens of a block are next to each other.
+    using PStored = ext_vector_t<int32_t, 2 * sizeof(PDataType)>;
+    CK_TILE_DEVICE static LdsBytes PStoreAt(LdsBytes p, index_t lane)
+    {
+        if constexpr(kIsFp8)
+            return p + ((lane & 15) * 16 + (lane >> 4) * 8);
+        else
+            return p + lane * 16;
+    }
+    CK_TILE_DEVICE static LdsBytes
+    PLoadAt(LdsBytes p, index_t lane, [[maybe_unused]] index_t block_bytes)
+    {
+        if constexpr(kIsFp8)
+            return p + ((lane & 15) * 16 + (lane >> 4) * block_bytes);
+        else
+            return p + lane * 16;
+    }
+    CK_TILE_HOST_DEVICE static constexpr index_t PBlock(index_t t, index_t w)
+    {
+        return kIsFp8 ? 2 * w : 2 * t + w;
+    }
+
+    // P and the row sum are 2^kPLog2 times what they stand for, which O divided by the row sum does
+    // not show.
+    static constexpr float kPLog2 = Policy::template GetPLog2<Problem>();
+    // The softmax of a lane's 8 scores of a row, one at a time: x is score j, of which P is made.
+    // fp8 is converted all at once.
+    struct PRow
+    {
+        ext_vector_t<PDataType, 8> p;
+        CK_TILE_DEVICE PStored Get() const { return bit_cast<PStored>(p); }
+        template <index_t J>
+        CK_TILE_DEVICE void Set(number<J> j, float x)
+        {
+            p[index_t{j}] = type_convert<PDataType>(x);
+        }
+    };
+    struct PRowFp8
+    {
+        Result x8;
+        PStored p;
+        CK_TILE_DEVICE PStored Get() const { return p; }
+        template <index_t J>
+        CK_TILE_DEVICE void Set(number<J> j, float x)
+        {
+            x8[index_t{j}] = x;
+            if constexpr(J == 7)
+                p = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(x8, 1.f);
+        }
+    };
+    using PRows = std::conditional_t<kIsFp8, PRowFp8, PRow>;
 
     // Waiting until this many vector ALU instructions are unfinished does not hold up a run of
     // WMMAs.
-    static constexpr index_t kFreeWait = 4;
+    static constexpr index_t kFreeWait = Policy::template GetFreeWait<Problem>();
 
     // The operands in flight of a run of kSteps steps, a step being the kUses WMMAs that take the
     // same operand, read by load(i). Read issues one of the first kReadAhead reads, which can be
@@ -268,8 +369,8 @@ struct MlaDecodeTdmBase
     static constexpr float kNoMax = -1e30f;
 
     // The row max moves only when a tile exceeds it by more than this, in the log2 domain:
-    // rescaling O takes a multiply per output, and P up to 2^kMaxLead does no harm in bf16.
-    static constexpr float kMaxLead = 8.f;
+    // rescaling O takes a multiply per output.
+    static constexpr float kMaxLead = Policy::template GetMaxLead<Problem>();
 
     // Fetches kBytes of the code that follows, from kBegin bytes on, while the wave has something
     // else to wait for. A launch runs all but the main loop once: it would wait for memory every

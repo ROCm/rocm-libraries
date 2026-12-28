@@ -9,8 +9,9 @@ if(NOT MLA_TARGETS)
 endif()
 
 set(MLA_DECODE_INSTANCES "tile_mla_decode_instances")
-add_library(${MLA_DECODE_INSTANCES} OBJECT EXCLUDE_FROM_ALL mla_decode.cpp)
-set_source_files_properties(mla_decode.cpp PROPERTIES LANGUAGE HIP)
+set(MLA_DECODE_SOURCES mla_decode.cpp mla_decode_fp8.cpp)
+add_library(${MLA_DECODE_INSTANCES} OBJECT EXCLUDE_FROM_ALL ${MLA_DECODE_SOURCES})
+set_source_files_properties(${MLA_DECODE_SOURCES} PROPERTIES LANGUAGE HIP)
 set_property(TARGET ${MLA_DECODE_INSTANCES} PROPERTY HIP_ARCHITECTURES ${MLA_TARGETS})
 target_include_directories(${MLA_DECODE_INSTANCES} PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 # exp2 is a single instruction with denormals flushed; 5: the hardware bf16 conversion

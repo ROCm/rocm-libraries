@@ -8,7 +8,7 @@ heads, and the first 512 dims of a cache row are the V:
 O[q][h] = softmax(sm_scale * Q[q][h] . KV[:, 0:576]) * KV[:, 0:512]
 ```
 
-gfx1250 only, bf16 in and out, fp32 LSE.
+gfx1250 only. Q and the KV are both bf16 or both fp8 (e4m3), O is bf16, the LSE fp32.
 
 ## Build and run
 
@@ -28,6 +28,8 @@ outputs of an aiter call to a directory, which `-data_dir` runs and compares.
 `mla_decode.hpp`. `mla_decode_args` takes the tensors that aiter's `mla_decode_fwd` gets, in the same
 layout: `qo_indptr`, `kv_indptr`, `kv_indices` and `kv_last_page_lens` describe a paged KV cache.
 
+* `data_type` is that of Q and the KV. In fp8 `q_scale` and `kv_scale` are what their elements have to be
+  multiplied by, one number for each tensor.
 * `sm_scale` is `mscale^2 / sqrt(qk_nope_head_dim + qk_rope_head_dim)` of the model's own heads. It
   does not follow from the 576 dims.
 * `max_seqlen_k` lets the library choose how to cut the KV. Without it a batch of several sequences is

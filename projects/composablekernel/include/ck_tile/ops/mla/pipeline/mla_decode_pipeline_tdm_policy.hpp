@@ -21,7 +21,7 @@ struct MlaDecodeTdmBasePolicy
                             float,
                             16,
                             16,
-                            32>;
+                            64 / sizeof(typename Problem::KVDataType)>;
 #endif
 
     // The elements between KV rows in LDS: 16 bytes, which with rows of a multiple of 32 bytes
@@ -30,6 +30,31 @@ struct MlaDecodeTdmBasePolicy
     CK_TILE_HOST_DEVICE static constexpr index_t GetRowPadding()
     {
         return 16 / sizeof(typename Problem::KVDataType);
+    }
+
+    // P is this much larger than exp(score - row max), in the log2 domain. fp8: its largest value
+    // is 448, which the row max gets, so that a token with all of the weight is not rounded.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr float GetPLog2()
+    {
+        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 8.807354922f : 0.f;
+    }
+    // How many vector ALU instructions may be unfinished when operands are read, see
+    // MlaDecodeTdmBase::ReadAhead. In fp8 tiles of 64 rows the compiler copies parts of operands
+    // between the WMMAs, and with more WMMAs unfinished those copies might be too:
+    // check_expert_mode_waits.py finds that.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetFreeWait()
+    {
+        return std::is_same_v<typename Problem::KVDataType, fp8_t> && Problem::Shape::kM0 == 64 ? 1
+                                                                                                : 4;
+    }
+    // How far scores may exceed the row max that P is relative to, in the log2 domain: bf16 has
+    // room for it, fp8 has none.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr float GetMaxLead()
+    {
+        return std::is_same_v<typename Problem::PDataType, fp8_t> ? 0.f : 8.f;
     }
 };
 
