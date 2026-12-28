@@ -181,7 +181,7 @@ def _parse_s_wait_alu_va_vdst(head: str):
     return None
 
 
-def _scan_function_cfg(func_lines: list):
+def _scan_function_cfg(func_lines: list, require_zero_va_vdst: bool = False):
     blocks = []
     cur_labels = []
     cur_insts = []
@@ -289,7 +289,7 @@ def _scan_function_cfg(func_lines: list):
                 if lim is not None:
                     still = {}
                     for k, (age, slots) in inflight.items():
-                        if age >= lim:
+                        if (lim == 0) if require_zero_va_vdst else (age >= lim):
                             retired.add(k)
                         else:
                             still[k] = (age, slots)
@@ -408,19 +408,26 @@ def _scan_function_cfg(func_lines: list):
     return len(wmma_lines), len(protected_pairs), hazards
 
 
-def scan_wmma_operand_war_hazards(isa_text: str, require_protected_per_func: bool = False):
+def scan_wmma_operand_war_hazards(
+    isa_text: str,
+    require_protected_per_func: bool = False,
+    require_zero_va_vdst: bool = False,
+):
     """Return (wmma_count, protected_overlap_count, hazards) across CFG basic blocks & backedges.
 
     Tracks 10-bit gfx1250 VGPRs (via Clang inline /*v[...]*/ annotations and s_set_vgpr_msb
     state) and in-flight v_wmma_* instructions along the shared VALU/WMMA va_vdst FIFO.
     Only VALU/WMMA instructions whose destination writes VGPRs increment va_vdst (excluding
     v_cmp_*, v_cmpx_*, v_readfirstlane*, v_readlane*, v_nop, v_s_*, v_pipeflush, v_clrexcp).
-    An s_wait_alu with depctr_va_vdst(N) retires every in-flight v_wmma_* behind >= N newer
-    VALU/WMMA va_vdst writes (N == 0 drains all). Any asynchronous LDS/VMEM/scratch refill
-    without s_wait_alu va_vdst retirement, or any synchronous VGPR-writing VALU/VOPD
-    instruction (including v_writelane*) with fewer than the instruction's required VALU/WMMA
-    wait states (1 for 16x16x64 FP8 WMMAs, 4 for 16x16x32 16-bit and 16x16x128 FP8 WMMAs),
-    writing a VGPR still read as A or B by an unretired v_wmma_* is reported as a WAR hazard.
+    By default, an s_wait_alu with depctr_va_vdst(N) retires every in-flight v_wmma_* behind
+    >= N newer VALU/WMMA va_vdst writes (N == 0 drains all). When require_zero_va_vdst=True,
+    only depctr_va_vdst(0) retires an in-flight v_wmma_* (rejecting counted depctr_va_vdst(N>0)
+    waits before asynchronous memory refills on out-of-order gfx1250 WMMA retirement). Any
+    asynchronous LDS/VMEM/scratch refill without s_wait_alu va_vdst retirement, or any
+    synchronous VGPR-writing VALU/VOPD instruction (including v_writelane*) with fewer than the
+    instruction's required VALU/WMMA wait states (1 for 16x16x64 FP8 WMMAs, 4 for 16x16x32
+    16-bit and 16x16x128 FP8 WMMAs), writing a VGPR still read as A or B by an unretired
+    v_wmma_* is reported as a WAR hazard.
     """
     funcs = []
     cur_func = []
@@ -440,7 +447,7 @@ def scan_wmma_operand_war_hazards(isa_text: str, require_protected_per_func: boo
     total_protected = 0
     all_hazards = []
     for fn in funcs:
-        w, p, h = _scan_function_cfg(fn)
+        w, p, h = _scan_function_cfg(fn, require_zero_va_vdst=require_zero_va_vdst)
         if require_protected_per_func and w > 0 and p == 0:
             raise AssertionError("WMMA-containing kernel function had 0 protected overlaps")
         total_wmmas += w
@@ -478,6 +485,47 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
         self.assertEqual(wmmas_ok, 1)
         self.assertEqual(protected_ok, 1)
         self.assertEqual(hazards_ok, [])
+
+    def test_wmma_war_scanner_require_zero_va_vdst_rejects_counted_refill(self):
+        # Under require_zero_va_vdst=True, a counted depctr_va_vdst(N>0) that satisfies age >= N
+        # must still be flagged as a WAR hazard on an overlapping ds_load refill; only
+        # depctr_va_vdst(0) retires the in-flight WMMA.
+        counted_va5_isa = "\n".join(
+            [
+                "BB0_1:",
+                "  v_wmma_f32_16x16x32_bf16 v[120:127], v[16:23], v[2:9], 0",
+                "  v_add_f32_e32 v40, v41, v42",
+                "  v_add_f32_e32 v43, v44, v45",
+                "  v_add_f32_e32 v46, v47, v48",
+                "  v_add_f32_e32 v49, v50, v51",
+                "  v_add_f32_e32 v52, v53, v54",
+                "  s_wait_alu depctr_va_vdst(5)",
+                "  ds_load_b128 v[2:5], v0",
+            ]
+        )
+        # Non-strict mode accepts depctr_va_vdst(5) when 5 newer VALU writes exist.
+        w_nonstrict, p_nonstrict, h_nonstrict = scan_wmma_operand_war_hazards(counted_va5_isa)
+        self.assertEqual((w_nonstrict, p_nonstrict, h_nonstrict), (1, 1, []))
+
+        # Strict va_vdst(0)-only mode must reject depctr_va_vdst(5) and depctr_va_vdst(1).
+        w_s5, p_s5, h_s5 = scan_wmma_operand_war_hazards(
+            counted_va5_isa, require_zero_va_vdst=True
+        )
+        self.assertEqual((w_s5, p_s5), (1, 0))
+        self.assertEqual(len(h_s5), 1)
+        self.assertEqual(h_s5[0][2], [2, 3, 4, 5])
+
+        counted_va1_isa = counted_va5_isa.replace("depctr_va_vdst(5)", "depctr_va_vdst(1)")
+        w_s1, p_s1, h_s1 = scan_wmma_operand_war_hazards(
+            counted_va1_isa, require_zero_va_vdst=True
+        )
+        self.assertEqual((w_s1, p_s1), (1, 0))
+        self.assertEqual(len(h_s1), 1)
+
+        # Replacing with depctr_va_vdst(0) clears the hazard in strict mode.
+        zero_isa = counted_va5_isa.replace("depctr_va_vdst(5)", "depctr_va_vdst(0)")
+        w_z, p_z, h_z = scan_wmma_operand_war_hazards(zero_isa, require_zero_va_vdst=True)
+        self.assertEqual((w_z, p_z, h_z), (1, 1, []))
 
     def test_wmma_war_scanner_ignores_non_vgpr_valu_and_tracks_cfg_backedges(self):
         # 1. v_readlane_b32, v_readfirstlane_b32, v_cmp_*, and v_nop do NOT increment hardware
@@ -1226,6 +1274,51 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (24, 24),
             ),
             (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm",
+                2,
+                2,
+                512,
+                False,
+                guard_val,
+                (24, 24),
+            ),
+            (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
+                2,
+                512,
+                False,
+                guard_val,
+                (0, 36),
+            ),
+            (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
+                1,
+                2,
+                512,
+                False,
+                guard_val,
+                (8, 8),
+            ),
+            (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_sink_*_vllm",
+                2,
+                2,
+                512,
+                False,
+                guard_val,
+                (8, 8),
+            ),
+            (
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_alibi_mask_nlse_ndropout_nqscale_nsink_*_vllm",
+                2,
+                2,
+                512,
+                False,
+                guard_val,
+                (8, 8),
+            ),
+            (
                 "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm",
                 2,
                 2 if guard_val == "1" else 0,
@@ -1244,10 +1337,28 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 None,
             ),
             (
-                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_*mask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                2,
+                2 if guard_val == "1" else 0,
+                512 if guard_val == "1" else 1024,
+                False if guard_val == "1" else True,
+                guard_val,
+                (0, 204) if guard_val == "1" else (36, 24),
+            ),
+            (
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
                 1,
-                0,
-                1024,
+                2,
+                512,
+                False,
+                guard_val,
+                (36, 24),
+            ),
+            (
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
+                1,
+                2,
+                512,
                 True,
                 guard_val,
                 (36, 24),
@@ -1769,7 +1880,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         4,
                         f"{fname}: guard=0 failed to emit software WMMA guard inline-asm blocks",
                     )
-            elif g_override == "1" and not allow_scratch:
+            elif g_override == "1":
                 if "_logits_" in fname and "_linear_" in fname:
                     # Linear soft-cap tiles omit KeepOperandLive (v0-v255 tanh budget) and retain
                     # WmmaFirstPlacement RAW fences under guard=1 to force depctr_va_vdst(0).
@@ -1778,16 +1889,17 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         sw_expected,
                         f"{fname}: linear soft-cap guard=1 must retain expected RAW fences",
                     )
-                elif "_d64_" in fname and "_ps16_" in fname:
-                    # P16 D64 tiles run at Occ=2 and retain GroupedDrain / WaitWmmaOperandsRead
-                    # full drains under guard=1 (fmha_page_tile_p16_d64_guard_waits_v) to force
-                    # depctr_va_vdst(0) instead of counted depctr_va_vdst(5..7) ds_load refills.
+                elif "_ps16_" in fname and sw_expected is not None:
+                    # All P16 tiles retain explicit depctr_va_vdst(0) waits under guard=1:
+                    # P16 D64 (GroupedDrain/RAW fences), vectorized P16 D128 (GroupedDrain via
+                    # fmha_page_tile_d128_m128_spills_v), and linear P16 D128 (WmmaFirstPlacement
+                    # RAW fences via fmha_page_tile_p16_d128_linear_raw_fences_v).
                     self.assertEqual(
                         (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
                         sw_expected,
-                        f"{fname}: P16 D64 guard=1 must retain expected GroupedDrain/RAW fences",
+                        f"{fname}: P16 guard=1 must retain expected explicit drain/RAW-fence counts",
                     )
-                else:
+                elif not allow_scratch:
                     self.assertEqual(
                         (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
                         (0, 0),
@@ -1817,9 +1929,14 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     )
 
             # 2. WMMA operand-WAR scan: every ds_load refill overlapping a prior v_wmma A/B
-            #    source register is preceded by a sufficient depctr_va_vdst wait.
+            #    source register is preceded by a sufficient depctr_va_vdst wait. On P16 and
+            #    linear soft-cap tiles (explicit full-drain / RAW-fence classes), enforce strict
+            #    depctr_va_vdst(0)-only retirement so counted depctr_va_vdst(N>0) refills fail.
+            strict_va0 = "_ps16_" in fname or ("_logits_" in fname and "_linear_" in fname)
             wmma_cnt, protected_cnt, hazards = scan_wmma_operand_war_hazards(
-                isa, require_protected_per_func=True
+                isa,
+                require_protected_per_func=True,
+                require_zero_va_vdst=strict_va0,
             )
             self.assertGreater(wmma_cnt, 0, fname)
             self.assertGreater(
@@ -1830,16 +1947,30 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             self.assertEqual(
                 hazards,
                 [],
-                f"{fname}: unguarded WMMA operand WAR hazards: {hazards[:5]}",
+                f"{fname}: unguarded WMMA operand WAR hazards (strict_va0={strict_va0}): {hazards[:5]}",
             )
             # Negative control on real ISA: stripping s_wait_alu must surface those overlaps.
             stripped = re.sub(r"(?m)^\s*s_wait_alu\b.*$", "", isa)
-            _, _, stripped_hazards = scan_wmma_operand_war_hazards(stripped)
+            _, _, stripped_hazards = scan_wmma_operand_war_hazards(
+                stripped, require_zero_va_vdst=strict_va0
+            )
             self.assertGreater(
                 len(stripped_hazards),
                 0,
                 f"{fname}: stripping s_wait_alu failed to trigger WAR detector",
             )
+            if strict_va0:
+                # Strict negative control: downgrading depctr_va_vdst(0) to counted
+                # depctr_va_vdst(1) on real ISA must trigger the strict va_vdst(0)-only scanner.
+                downgraded = re.sub(r"depctr_va_vdst\(0\)", "depctr_va_vdst(1)", isa)
+                _, _, downgraded_hazards = scan_wmma_operand_war_hazards(
+                    downgraded, require_zero_va_vdst=True
+                )
+                self.assertGreater(
+                    len(downgraded_hazards),
+                    0,
+                    f"{fname}: downgrading depctr_va_vdst(0) to (1) failed strict WAR detector",
+                )
 
 
 if __name__ == "__main__":
