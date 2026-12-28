@@ -63,6 +63,7 @@ function(check_gfx1250_asm_kernel_isa)
         REQUIRE_TDM_STORE
         REQUIRE_ORDERED_LDS_FLUSH
         REQUIRE_ENTRY_LDS_FLUSH
+        REQUIRE_OUTSIDE_TDM_LOAD_FLUSH
         REQUIRE_EXIT_LDS_FLUSH
         REQUIRE_ENTRY_WSM0
         REQUIRE_EXIT_MSB_RESET
@@ -123,12 +124,23 @@ function(check_gfx1250_asm_kernel_isa)
     set(has_wmma_f16 FALSE)
     set(has_cvt_bf16 FALSE)
     set(has_cvt_f16 FALSE)
+    set(sym_base -1)
 
     set(_entry_pat "s_mov_b32[ 	]+${ARG_SENTINEL_SGPR},[ 	]+0x76543210")
     set(_exit_pat  "s_mov_b32[ 	]+${ARG_SENTINEL_SGPR},[ 	]+0x7654321f")
     set(_cold_pat  "s_mov_b32[ 	]+s[0-9]+,[ 	]+0x7654322e")
+    set(_cf_pat    "[ 	](s_branch|s_cbranch_[a-z0-9_]+|s_setpc_b64|s_swappc_b64|s_endpgm)([ 	]|$)")
 
     foreach(dline ${dlines})
+        if(sym_base EQUAL -1 AND dline MATCHES "^([0-9a-fA-F]+) <")
+            math(EXPR sym_base "0x${CMAKE_MATCH_1}")
+        endif()
+        if(sym_base GREATER_EQUAL 0 AND
+           dline MATCHES "[ 	]s_c?branch" AND
+           dline MATCHES "<[^>]+[+]0x([0-9a-fA-F]+)>")
+            math(EXPR _tpc "${sym_base} + 0x${CMAKE_MATCH_1}")
+            set(_bt_${_tpc} TRUE)
+        endif()
         if(endpgm_idx EQUAL -1)
             if(asm_start_idx EQUAL -1 AND dline MATCHES "${_entry_pat}")
                 set(asm_start_idx ${idx})
@@ -151,6 +163,13 @@ function(check_gfx1250_asm_kernel_isa)
                 elseif(entry_flush_pending AND dline MATCHES "s_wait_dscnt[ 	]+(0x0+|0)([^0-9a-fA-F]|$)")
                     set(has_entry_lds_flush TRUE)
                     set(entry_flush_pending FALSE)
+                elseif(dline MATCHES "tensor_load_to_lds")
+                    # A pre-ASM C++ TDM load (e.g. M128xN64 Wave-0 Q TDM) must not let its own
+                    # pre-TDM flush satisfy the separate all-wave bridge flush before ASM entry.
+                    set(has_entry_lds_flush FALSE)
+                    set(entry_flush_pending FALSE)
+                elseif(dline MATCHES "${_cf_pat}")
+                    set(entry_flush_pending FALSE)
                 endif()
             endif()
             if(NOT asm_end_idx EQUAL -1)
@@ -158,6 +177,8 @@ function(check_gfx1250_asm_kernel_isa)
                     set(exit_flush_pending TRUE)
                 elseif(exit_flush_pending AND dline MATCHES "s_wait_dscnt[ 	]+(0x0+|0)([^0-9a-fA-F]|$)")
                     set(has_exit_lds_flush TRUE)
+                    set(exit_flush_pending FALSE)
+                elseif(dline MATCHES "${_cf_pat}")
                     set(exit_flush_pending FALSE)
                 endif()
             endif()
@@ -243,6 +264,58 @@ function(check_gfx1250_asm_kernel_isa)
             elseif((NOT ARG_IS_FP16) AND (NOT has_wmma_bf16 OR NOT has_cvt_bf16 OR has_wmma_f16 OR has_cvt_f16))
                 list(APPEND _local_failures
                      "${ARG_LABEL} BF16 ASM dtype op mismatch (bf16=${has_wmma_bf16}/${has_cvt_bf16}, f16=${has_wmma_f16}/${has_cvt_f16}) in ${ARG_KERNEL_NAME}")
+            endif()
+        endif()
+        if(ARG_REQUIRE_ENTRY_LDS_FLUSH OR ARG_REQUIRE_OUTSIDE_TDM_LOAD_FLUSH)
+            # Scan ALL lines outside [asm_start_idx, asm_end_idx] — including out-of-line cold
+            # blocks placed after s_endpgm by clang — and require every C++ tensor_load_to_lds
+            # to be preceded in the same straight-line basic block by a completed
+            # ds_or_b32 + s_wait_dscnt 0 (PLAT-216123).
+            set(outside_tdm_loads 0)
+            set(outside_tdm_unflushed 0)
+            set(blk_flush_pending FALSE)
+            set(blk_flush_done FALSE)
+            set(idx 0)
+            foreach(dline ${dlines})
+                if(idx GREATER_EQUAL asm_start_idx AND idx LESS_EQUAL asm_end_idx)
+                    set(blk_flush_pending FALSE)
+                    set(blk_flush_done FALSE)
+                else()
+                    if(sym_base GREATER_EQUAL 0 AND dline MATCHES "// ([0-9a-fA-F]+):")
+                        math(EXPR _cpc "0x${CMAKE_MATCH_1}")
+                        if(DEFINED _bt_${_cpc})
+                            set(blk_flush_pending FALSE)
+                            set(blk_flush_done FALSE)
+                        endif()
+                    endif()
+                    if(dline MATCHES "ds_or_b32")
+                        set(blk_flush_pending TRUE)
+                        set(blk_flush_done FALSE)
+                    elseif(blk_flush_pending AND
+                           dline MATCHES "s_wait_dscnt[ 	]+(0x0+|0)([^0-9a-fA-F]|$)")
+                        set(blk_flush_done TRUE)
+                        set(blk_flush_pending FALSE)
+                    endif()
+                    if(dline MATCHES "tensor_load_to_lds")
+                        math(EXPR outside_tdm_loads "${outside_tdm_loads} + 1")
+                        if(NOT blk_flush_done)
+                            math(EXPR outside_tdm_unflushed "${outside_tdm_unflushed} + 1")
+                        endif()
+                    endif()
+                    if(dline MATCHES "[ 	](s_branch|s_cbranch_[a-z0-9_]+|s_setpc_b64|s_swappc_b64|s_endpgm|s_barrier_[a-z0-9_]+)([ 	]|$)")
+                        set(blk_flush_pending FALSE)
+                        set(blk_flush_done FALSE)
+                    endif()
+                endif()
+                math(EXPR idx "${idx} + 1")
+            endforeach()
+            if(outside_tdm_unflushed GREATER 0)
+                list(APPEND _local_failures
+                     "${ARG_LABEL} ASM has ${outside_tdm_unflushed}/${outside_tdm_loads} C++ tensor_load_to_lds without preceding same-block ds_or_b32 + s_wait_dscnt 0 (PLAT-216123) in ${ARG_KERNEL_NAME}")
+            endif()
+            if(ARG_REQUIRE_OUTSIDE_TDM_LOAD_FLUSH AND outside_tdm_loads EQUAL 0)
+                list(APPEND _local_failures
+                     "${ARG_LABEL} ASM expected >= 1 pre-ASM C++ tensor_load_to_lds (Wave-0 Q TDM), found 0 in ${ARG_KERNEL_NAME}")
             endif()
         endif()
         if(ARG_CHECK_HIGH_VGPR_LEAKS)
@@ -539,6 +612,7 @@ foreach(co ${code_objects})
             PRE_ENTRY_ALLOW_INSNS 0
             REQUIRE_TDM_LOAD
             REQUIRE_ENTRY_LDS_FLUSH
+            REQUIRE_OUTSIDE_TDM_LOAD_FLUSH
             REQUIRE_EXIT_LDS_FLUSH
             REQUIRE_ENTRY_WSM0
             FORBID_MSB_OPS

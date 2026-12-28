@@ -1507,13 +1507,142 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         f"{fname}: v_mov_b32 must precede depctr_va_vdst(0) in lds_flush:\n{fb}",
                     )
 
+            def _assert_asm_entry_lds_flushes(
+                chunk: str,
+                require_outside_tdm_load: bool,
+                require_exit_tdm_store: bool,
+            ) -> None:
+                # Per-kernel PLAT-216123 ordering contract:
+                # 1. Every C++ tensor_load_to_lds outside [0x76543210, 0x7654321f] (including
+                #    out-of-line blocks placed after s_endpgm) must be preceded in the same
+                #    straight-line basic block by a completed ds_or_b32 + s_wait_dscnt 0.
+                # 2. A separate completed all-wave bridge flush must precede 0x76543210 (and
+                #    follow any inline pre-ASM tensor_load_to_lds).
+                # 3. A completed exit flush must follow 0x7654321f before s_endpgm (and before
+                #    any epilogue tensor_store_from_lds).
+                lines = chunk.splitlines()
+                kname = lines[0].strip() if lines else "<unknown>"
+                entry_re = re.compile(r"\bs_mov_b32\s+s58,\s+(?:0x76543210|1985229328)\b")
+                exit_re = re.compile(r"\bs_mov_b32\s+s58,\s+(?:0x7654321f|1985229343)\b")
+                cold_re = re.compile(r"\bs_mov_b32\s+s\d+,\s+(?:0x7654322e|1985229358)\b")
+                wait0_re = re.compile(r"\bs_wait_dscnt\s+(?:0x0+|0)(?!\w)")
+                label_re = re.compile(r"^\s*\.[A-Za-z0-9_.$]+:")
+                cf_re = re.compile(r"\bs_(?:c?branch\w*|setpc\w*|swappc\w*|endpgm)\b")
+                cf_or_bar_re = re.compile(
+                    r"\bs_(?:c?branch\w*|setpc\w*|swappc\w*|endpgm|barrier_\w+)\b"
+                )
+
+                s_idx = next((i for i, l in enumerate(lines) if entry_re.search(l)), -1)
+                e_idx = next(
+                    (i for i in range(s_idx + 1, len(lines)) if exit_re.search(lines[i])),
+                    -1,
+                ) if s_idx >= 0 else -1
+                endpgm_idx = next(
+                    (
+                        i
+                        for i in range(e_idx + 1, len(lines))
+                        if re.search(r"\bs_endpgm\b", lines[i]) or cold_re.search(lines[i])
+                    ),
+                    -1,
+                ) if e_idx >= 0 else -1
+                self.assertGreaterEqual(s_idx, 0, f"{fname} ({kname}): missing ASM entry sentinel")
+                self.assertGreater(e_idx, s_idx, f"{fname} ({kname}): missing ASM exit sentinel")
+                self.assertGreater(endpgm_idx, e_idx, f"{fname} ({kname}): missing post-ASM s_endpgm")
+
+                # 1. Every C++ tensor_load_to_lds outside [s_idx, e_idx] (including after s_endpgm).
+                outside_tdm_loads = 0
+                blk_flush_pending = False
+                blk_flush_done = False
+                for i, l in enumerate(lines):
+                    if s_idx <= i <= e_idx:
+                        blk_flush_pending = False
+                        blk_flush_done = False
+                        continue
+                    if label_re.match(l):
+                        blk_flush_pending = False
+                        blk_flush_done = False
+                    if re.search(r"\bds_or_b32\b", l):
+                        blk_flush_pending = True
+                        blk_flush_done = False
+                    elif blk_flush_pending and wait0_re.search(l):
+                        blk_flush_done = True
+                        blk_flush_pending = False
+                    if re.search(r"\btensor_load_to_lds\b", l):
+                        outside_tdm_loads += 1
+                        self.assertTrue(
+                            blk_flush_done,
+                            f"{fname} ({kname}): C++ tensor_load_to_lds at chunk line {i} "
+                            f"lacks a preceding same-block ds_or_b32 + s_wait_dscnt 0 (PLAT-216123)",
+                        )
+                    if cf_or_bar_re.search(l):
+                        blk_flush_pending = False
+                        blk_flush_done = False
+                if require_outside_tdm_load:
+                    self.assertGreaterEqual(
+                        outside_tdm_loads,
+                        1,
+                        f"{fname} ({kname}): expected >= 1 pre-ASM C++ tensor_load_to_lds (Wave-0 Q TDM)",
+                    )
+
+                # 2. All-wave entry bridge flush strictly after any inline pre-ASM TDM load.
+                has_entry_flush = False
+                entry_flush_pending = False
+                for l in lines[:s_idx]:
+                    if label_re.match(l) or cf_re.search(l):
+                        entry_flush_pending = False
+                    if re.search(r"\bds_or_b32\b", l):
+                        entry_flush_pending = True
+                    elif entry_flush_pending and wait0_re.search(l):
+                        has_entry_flush = True
+                        entry_flush_pending = False
+                    elif re.search(r"\btensor_load_to_lds\b", l):
+                        has_entry_flush = False
+                        entry_flush_pending = False
+                self.assertTrue(
+                    has_entry_flush,
+                    f"{fname} ({kname}): missing completed all-wave ds_or_b32 + s_wait_dscnt 0 "
+                    f"before ASM entry sentinel 0x76543210",
+                )
+
+                # 3. Exit flush after 0x7654321f (and strictly before any epilogue tensor_store_from_lds).
+                has_exit_flush = False
+                exit_flush_pending = False
+                exit_tdm_stores = 0
+                for l in lines[e_idx + 1 : endpgm_idx]:
+                    if label_re.match(l) or cf_re.search(l):
+                        exit_flush_pending = False
+                    if re.search(r"\bds_or_b32\b", l):
+                        exit_flush_pending = True
+                    elif exit_flush_pending and wait0_re.search(l):
+                        has_exit_flush = True
+                        exit_flush_pending = False
+                    if re.search(r"\btensor_store_from_lds\b", l):
+                        exit_tdm_stores += 1
+                        self.assertTrue(
+                            has_exit_flush,
+                            f"{fname} ({kname}): epilogue tensor_store_from_lds precedes "
+                            f"completed exit ds_or_b32 + s_wait_dscnt 0",
+                        )
+                self.assertTrue(
+                    has_exit_flush,
+                    f"{fname} ({kname}): missing completed exit ds_or_b32 + s_wait_dscnt 0 "
+                    f"after ASM exit sentinel 0x7654321f",
+                )
+                if require_exit_tdm_store:
+                    self.assertGreaterEqual(
+                        exit_tdm_stores,
+                        1,
+                        f"{fname} ({kname}): expected >= 1 epilogue tensor_store_from_lds",
+                    )
+
             if "_ps64_b128x64" in fname:
                 self.assertLessEqual(vgprs, 256, f"{fname} exceeded 256 VGPRs: {vgprs}")
                 self.assertEqual(occ, 4, f"{fname} expected Occ=4, got {occ}")
                 self.assertGreaterEqual(
                     len(flush_blocks),
-                    2,
-                    f"{fname}: D64 M128xN64 ASM must emit PLAT-216123 entry and exit ds_or_b32 flushes",
+                    9,
+                    f"{fname}: expected >= 9 PLAT-216123 LDS flush blocks "
+                    f"(3 ASM entries x [Wave-0 pre-Q-TDM, entry bridge, exit])",
                 )
                 self.assertNotIn(
                     "tensor_store_from_lds",
@@ -1527,19 +1656,22 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     f"{fname}: D64 M128xN64 ASM emitted unexpected flat memory ops: {flat_ops[:4]}",
                 )
                 fn_chunks = re.split(r"(?m)^\s*\.type\s+", isa)[1:]
-                wmma_counts = [
-                    len(re.findall(r"\bv_wmma_f32_16x16x32_bf16\b", fc))
+                asm_chunks = [
+                    (fc, len(re.findall(r"\bv_wmma_f32_16x16x32_bf16\b", fc)))
                     for fc in fn_chunks
                 ]
-                nonzero_wmma = [c for c in wmma_counts if c > 0]
+                asm_chunks = [(fc, c) for fc, c in asm_chunks if c > 0]
                 self.assertEqual(
-                    len(nonzero_wmma),
+                    len(asm_chunks),
                     3,
-                    f"{fname}: expected 3 ASM kernel entries (unsplit/split/main), got {wmma_counts}",
+                    f"{fname}: expected 3 ASM kernel entries (unsplit/split/main), got {[c for _, c in asm_chunks]}",
                 )
-                for cnt in nonzero_wmma:
+                for fc, cnt in asm_chunks:
                     self.assertGreaterEqual(
                         cnt, 108, f"{fname}: expected >= 108 WMMAs per ASM entry, got {cnt}"
+                    )
+                    _assert_asm_entry_lds_flushes(
+                        fc, require_outside_tdm_load=True, require_exit_tdm_store=False
                     )
                 merge_chunks = [
                     fc
@@ -1572,8 +1704,9 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 self.assertEqual(occ, 2, f"{fname} expected Occ=2, got {occ}")
                 self.assertGreaterEqual(
                     len(flush_blocks),
-                    9,
-                    f"{fname}: expected >= 9 PLAT-216123 LDS flush blocks (3 variants x unsplit/split/main)",
+                    18,
+                    f"{fname}: expected >= 18 PLAT-216123 LDS flush blocks "
+                    f"(9 ASM entries x [entry bridge, exit])",
                 )
                 flat_ops = re.findall(r"(?m)^\s*flat_(?:load|store)_\w+", isa)
                 self.assertEqual(
@@ -1582,19 +1715,22 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     f"{fname}: D64 M256xN64 ASM emitted unexpected flat memory ops: {flat_ops[:4]}",
                 )
                 fn_chunks = re.split(r"(?m)^\s*\.type\s+", isa)[1:]
-                wmma_counts = [
-                    len(re.findall(r"\bv_wmma_f32_16x16x32_bf16\b", fc))
+                asm_chunks = [
+                    (fc, len(re.findall(r"\bv_wmma_f32_16x16x32_bf16\b", fc)))
                     for fc in fn_chunks
                 ]
-                nonzero_wmma = [c for c in wmma_counts if c > 0]
+                asm_chunks = [(fc, c) for fc, c in asm_chunks if c > 0]
                 self.assertEqual(
-                    len(nonzero_wmma),
+                    len(asm_chunks),
                     9,
-                    f"{fname}: expected 9 ASM kernel entries (NoLM/GuardedMax/QPrescale x unsplit/split/main), got {wmma_counts}",
+                    f"{fname}: expected 9 ASM kernel entries (NoLM/GuardedMax/QPrescale x unsplit/split/main), got {[c for _, c in asm_chunks]}",
                 )
-                for cnt in nonzero_wmma:
+                for fc, cnt in asm_chunks:
                     self.assertGreaterEqual(
                         cnt, 216, f"{fname}: expected >= 216 WMMAs per ASM entry, got {cnt}"
+                    )
+                    _assert_asm_entry_lds_flushes(
+                        fc, require_outside_tdm_load=False, require_exit_tdm_store=True
                     )
                 continue
 
