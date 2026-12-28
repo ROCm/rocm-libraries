@@ -3,6 +3,7 @@
 """Emit the LoopModel prologue, steady body, and drain stages."""
 
 from rocisa.code import Module
+from rocisa.instruction import SSchedulingFence
 
 from ...Lowering.gir.nodes import (
     BlockRoleKind, block_for_role, blocks_for_role, prefetch_guard)
@@ -150,11 +151,17 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   """The first load set -- chunk 0 of every operand -- at the end of `setupNewTile`.
 
   The shadow init that follows runs while these loads are in flight.  `loopModelPrologue`
-  emits the rest of the prologue.
+  emits the rest of the prologue.  Without a shadow init no label separates the two sites, and
+  the scheduler would move one operand's reads, and the wait they need, ahead of the next
+  operand's load; the fence keeps the set back to back.
   """
-  return girEmitStage(
+  module = Module("LoopModel first load")
+  module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS)
+      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS))
+  if not writer.states.doShadowInit:
+    module.add(SSchedulingFence("LoopModel first load set"))
+  return module
 
 
 def loopModelPrologue(writer, kernel, tensorParametersA, tensorParametersB, module, pack, packPre,

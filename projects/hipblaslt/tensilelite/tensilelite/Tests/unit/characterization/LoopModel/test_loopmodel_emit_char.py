@@ -17,9 +17,10 @@ from tensilelite.Components.LoopModel import Emit
 
 
 class _States:
-    def __init__(self, numItersPLR=2, subTileIdx=0):
+    def __init__(self, numItersPLR=2, subTileIdx=0, doShadowInit=1):
         self.numItersPLR = numItersPLR
         self.SubTileIdx = subTileIdx
+        self.doShadowInit = doShadowInit
 
 
 class _Codes:
@@ -279,9 +280,18 @@ def test_prologue_routing_does_not_read_legacy_half_plr_state(monkeypatch, seam)
     assert seam[0][1] == Emit._PROLOGUE_FILL_KINDS
 
 
-def test_first_load_emits_only_the_load_side_of_the_prologue(monkeypatch, seam):
+@pytest.mark.parametrize("doShadowInit", [0, 1])
+def test_first_load_emits_only_the_load_side_of_the_prologue(monkeypatch, seam, doShadowInit):
+    """Without a shadow init no label ends the site, so a scheduling fence does."""
+    from rocisa.instruction import SSchedulingFence
+
     _program(monkeypatch, prologue="node_p")
-    assert Emit.loopModelFirstLoad(_Writer(), _kernel(), None, None) == "emit:node_p"
+    monkeypatch.setattr(Emit, "Module", lambda _name: _Module())
+    writer = _Writer()
+    writer.states.doShadowInit = doShadowInit
+    first, *rest = Emit.loopModelFirstLoad(writer, _kernel(), None, None).added
+    assert first == "emit:node_p"
+    assert [type(item) for item in rest] == ([] if doShadowInit else [SSchedulingFence])
     assert seam == [("node_p", Emit._FIRST_LOAD_KINDS, False)]
 
 
