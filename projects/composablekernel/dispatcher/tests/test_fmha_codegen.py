@@ -305,6 +305,40 @@ class TestFmhaCodegen(unittest.TestCase):
             seen[sink] = args[23]
         self.assertNotEqual(seen[False], seen[True], seen)
 
+    def test_batch_prefill_launcher_catches_invalid_argument(self):
+        config = sample_config(
+            arch="gfx950",
+            signature={
+                "family": "batch_prefill",
+                "mode": "group",
+                "paged_kv": True,
+                "page_size": 16,
+                "kv_memory_layout": "linear",
+                "kv_lookup_table": "vllm",
+            },
+            algorithm={"pipeline": "qr_async", "tile": [128, 128, 32, 128, 32, 128]},
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmd = [
+                sys.executable,
+                str(CODEGEN),
+                "--output-dir",
+                tmpdir,
+                "--gpu-target",
+                "gfx950",
+                "--config-json",
+                json.dumps(config),
+            ]
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, cwd=str(ROOT / "codegen")
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+            generated = list(Path(tmpdir).glob("fmha_*.hpp"))
+            self.assertEqual(len(generated), 1)
+            code = generated[0].read_text()
+        self.assertIn("catch(const std::invalid_argument& e)", code)
+        self.assertIn("return -1.0f;", code)
+
     def test_receipt_aliases_match_profiles(self):
         flash = sample_config(signature={"bias": "alibi"})
         pytorch = sample_config(signature={"bias": "bias"})

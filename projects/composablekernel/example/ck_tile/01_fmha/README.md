@@ -65,6 +65,31 @@ D512 keeps its earlier feature scope and does not generate logits soft cap,
 dropout, or group skip instances.
 FP8 and the split-KV/paged-KV APIs retain their separate inventories.
 
+### Batch prefill (`FMHA_FWD_ENABLE_APIS` and gfx1250 page-tile TDM)
+
+`FMHA_FWD_ENABLE_APIS=all` enables `fwd;fwd_splitkv;fwd_appendkv;pagedkv_prefill` and excludes
+`batch_prefill` by default. Opt in explicitly with `-DFMHA_FWD_ENABLE_APIS="fwd;batch_prefill"`
+(or include `batch_prefill` in a semicolon-separated list).
+
+On `gfx1250` (non-strict), batch prefill uses `FmhaBatchPrefillQrTdmPageTileKernel`:
+
+- **BF16 / FP16 (`qr_tdm_sched`)**: head dimensions `64` and `128`, page sizes `16`, `64`, and
+  `128`, group mode only; linear KV pool with vLLM 2D or SGLang 1D page tables; vectorized KV pool
+  for BF16 + vLLM 2D only (no FP16 or SGLang vectorized pools); no mask or simplified causal /
+  sliding-window masks; optional sink (with mask; excluded with ALiBi or LSE), tanh logits soft cap
+  (unbiased only; excluded with LSE), ALiBi (no elementwise bias), and LSE (base unmodified
+  combinations only).
+- **FP8 (`qr_tdm_fp8_sched`, `fp8bf16` per-tensor descales)**: head dimension `64`, `M128` and
+  small-grid `M64`, page size `64` only, linear or vectorized (`x = 16`) KV pool, vLLM 2D table,
+  no mask or simplified window mask, no sink, bias, soft cap, or LSE.
+- **Runtime KV split workspace**: call `fmha_batch_prefill_get_workspace_size(traits, args, s)`
+  and supply a 16-byte-aligned `o_acc_ptr` with capacity `o_acc_bytes` (when `o_acc_bytes > 0`,
+  undersized workspaces return `-1`).
+- **Opt-in D64 BF16 `M256xN64` ASM toggles (`fmha_batch_prefill_args`)**: `q_prescaled` (caller
+  pre-scales `Q` by `scale_s * log2(e)`; rejected with soft cap, bias, sink, or descales) and
+  `guarded_max` (LazyMax-Exact guarded-max variant; default when both are false is strict exact
+  online softmax `nolm`). `q_prescaled` and `guarded_max` are mutually exclusive.
+
 ### Scheduled TDM forward pipeline
 
 `qr_tdm_sched` shares the gfx125 TDM architecture requirements with `qr_tdm`.

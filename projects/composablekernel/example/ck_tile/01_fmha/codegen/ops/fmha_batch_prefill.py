@@ -345,6 +345,8 @@ template <bool kQueryWorkspaceOnly>
 auto fmha_batch_prefill_dispatch_impl(fmha_batch_prefill_traits t,
                                       fmha_batch_prefill_args a,
                                       const ck_tile::stream_config& s) {{
+    ck_tile::detail::ScopedStreamDevice stream_device_guard(s.stream_id_);
+
     const auto fail = []() {{
         if constexpr(kQueryWorkspaceOnly)
             return std::size_t{{0}};
@@ -1318,12 +1320,19 @@ def receipt_accepts(receipt, dtype: str, mode: str, pipeline: FmhaFwdPipeline) -
 
 
 class PageTileFactoryGfx125:
-    """gfx125x page-tile kernel: BF16/FP16, D64/D128, linear or vectorized K/V pool, vLLM 2D or
-    SGLang 1D page table, group mode, no mask or a causal/sliding window from either corner (optionally with sink
-    tokens and per-head sink logits), optional tanh logits soft cap or ALiBi,
-    optional LSE. FP8 (fp8bf16, per-tensor descales): D64 M128, and M64 on small grids, 64-token
-    pages of the linear or vectorized (x = 16) pool, vLLM 2D table, no mask or a window as above,
-    no sink, bias, soft cap or LSE."""
+    """gfx1250 (non-strict) page-tile kernel codegen factory.
+
+    Generated BF16/FP16 coverage: D64 and D128, page sizes 16/64/128 (PAGE_TILE_SUPPORTED_PAGE_SIZE),
+    group mode only, linear K/V pool with vLLM 2D or SGLang 1D page table, vectorized K/V pool
+    restricted to BF16 + vLLM 2D (no FP16 or SGLang vectorized pools), no mask or simplified
+    causal/sliding window from either corner, optional sink tokens + per-head sink logits (requires
+    mask; excluded with ALiBi or LSE), optional tanh logits soft cap (unbiased only; excluded with
+    LSE), optional ALiBi (no elementwise bias; excluded with sink or LSE), optional LSE (base
+    unmodified combinations only).
+
+    Generated FP8 (fp8bf16, per-tensor descales) coverage: D64 M128 and small-grid M64, page size
+    64 only, linear or vectorized (x = 16) pool, vLLM 2D table, no mask or simplified window mask,
+    no sink, bias, soft cap, or LSE."""
 
     # Unsplit arms: the caller asks for no KV split (num_splits 1). A problem that asks for a split
     # matches no arm: the dispatch returns -1 (runtime splits are planned inside LaunchRuntimeSplitEntry).
