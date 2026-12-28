@@ -409,8 +409,17 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
             // refused the arm it decided against, leaving one successor whose FRAME has moved.
             // The anchor's own block is never an arm -- entering a loop body is a choice both arms
             // face, and taking it would name the block the wait is already in.
-            const bool parts = successors->second.size() > 1 ||        // a branch the frame keeps
-                               !(successor.frame == step.node.frame);  // or one a guard decided
+            // Only a branch that crosses a GIR block boundary, or a guard edge that changes the
+            // frame, may replace an arm that has already been chosen. An unmodelled scaffold
+            // diamond staying inside one GIR block with an unchanged frame (e.g. an optional L2
+            // prefetch after the guard arms have already rejoined) reaches shared post-join blocks,
+            // so treating it as a parting would overwrite `arm` and drain every path. When no arm
+            // has been named yet (`step.pred == nullptr`), a same-GIR-block branch still records
+            // its arms for counter-depth promotion across unmodelled diamonds.
+            const bool parts =
+                !(successor.frame == step.node.frame) ||  // one a guard decided
+                (successors->second.size() > 1 &&         // or a branch the frame keeps
+                 (!frames.insideOneGirBlock(step.node, successor) || step.pred == nullptr));
             BasicBlock* arm =
                 parts && successor.block != anchorNode.block ? successor.block : step.pred;
             // Leaving the arm is the one moment its tail count is in hand: the block just
