@@ -19,6 +19,10 @@ using ::testing::Combine;
 using ::testing::TestWithParam;
 using ::testing::Values;
 
+#if !defined(CK_TILE_TEST_FMHA_GFX115_SCHED_HDIMS)
+#define CK_TILE_TEST_FMHA_GFX115_SCHED_HDIMS
+#endif
+
 namespace {
 
 const ck_tile::stream_config kStreamConfig{
@@ -559,6 +563,131 @@ TEST(FmhaFwdGfx115SchedWindowOrigin, NonZeroOriginsMatchZeroOrigin)
 
     check_nonzero_window_origins<256>();
     check_nonzero_window_origins<512>();
+}
+
+TEST(FmhaFwdGfx115SchedDispatchGate, UnalignedOutputSkipsScheduledKernel)
+{
+    if(ck_tile::get_device_name().compare(0, 6, "gfx115") != 0)
+        GTEST_SKIP() << "gfx115-only qr_gfx115_sched dispatch gate regression";
+    if(!has_sched_instance(256))
+        GTEST_SKIP() << "No qr_gfx115_sched D=256 instance in this build";
+
+    using Data = ck_tile::bf16_t;
+    constexpr int kBatch   = 1;
+    constexpr int kHeads   = 1;
+    constexpr int kHeadsK  = 1;
+    constexpr int kSeqLenQ = 128;
+    constexpr int kSeqLenK = 128;
+    constexpr int kHeadDim = 256;
+
+    for(const bool unaligned_stride : {false, true})
+    {
+        SCOPED_TRACE(unaligned_stride ? "unaligned stride_o" : "unaligned o_ptr");
+        const ck_tile::index_t stride_o = unaligned_stride ? kHeadDim + 1 : kHeadDim;
+        const std::size_t q_elems =
+            static_cast<std::size_t>(kBatch) * kHeads * kSeqLenQ * kHeadDim;
+        const std::size_t k_elems =
+            static_cast<std::size_t>(kBatch) * kHeadsK * kSeqLenK * kHeadDim;
+        const std::size_t o_elems =
+            static_cast<std::size_t>(kBatch) * kHeads * kSeqLenQ * stride_o;
+
+        std::vector<Data> q_host(q_elems, ck_tile::type_convert<Data>(0.25f));
+        std::vector<Data> k_host(k_elems, ck_tile::type_convert<Data>(0.125f));
+        std::vector<Data> v_host(k_elems, ck_tile::type_convert<Data>(0.5f));
+        std::vector<Data> o_host(o_elems + 16, ck_tile::type_convert<Data>(0.0f));
+
+        ck_tile::DeviceMem q_buf(q_host.size() * sizeof(Data));
+        ck_tile::DeviceMem k_buf(k_host.size() * sizeof(Data));
+        ck_tile::DeviceMem v_buf(v_host.size() * sizeof(Data));
+        ck_tile::DeviceMem o_buf(o_host.size() * sizeof(Data));
+        q_buf.ToDevice(q_host.data());
+        k_buf.ToDevice(k_host.data());
+        v_buf.ToDevice(v_host.data());
+        o_buf.ToDevice(o_host.data());
+
+        std::string kernel_name;
+        fmha_fwd_args a{};
+        a.selected_kernel_name = &kernel_name;
+        a.q_ptr                = q_buf.GetDeviceBuffer();
+        a.k_ptr                = k_buf.GetDeviceBuffer();
+        a.v_ptr                = v_buf.GetDeviceBuffer();
+        a.o_ptr = unaligned_stride
+                      ? o_buf.GetDeviceBuffer()
+                      : static_cast<void*>(static_cast<char*>(o_buf.GetDeviceBuffer()) +
+                                           sizeof(Data));
+        a.seqlen_q         = kSeqLenQ;
+        a.seqlen_k         = kSeqLenK;
+        a.batch            = kBatch;
+        a.max_seqlen_q     = kSeqLenQ;
+        a.hdim_q           = kHeadDim;
+        a.hdim_v           = kHeadDim;
+        a.nhead_q          = kHeads;
+        a.nhead_k          = kHeadsK;
+        a.num_head_q_total = kHeads;
+        a.scale_s          = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
+        a.stride_q         = kHeadDim;
+        a.stride_k         = kHeadDim;
+        a.stride_v         = kHeadDim;
+        a.stride_o         = stride_o;
+        a.nhead_stride_q   = kSeqLenQ * kHeadDim;
+        a.nhead_stride_k   = kSeqLenK * kHeadDim;
+        a.nhead_stride_v   = kSeqLenK * kHeadDim;
+        a.nhead_stride_o   = kSeqLenQ * stride_o;
+        a.batch_stride_q   = static_cast<ck_tile::index_t>(q_elems);
+        a.batch_stride_k   = static_cast<ck_tile::index_t>(k_elems);
+        a.batch_stride_v   = static_cast<ck_tile::index_t>(k_elems);
+        a.batch_stride_o   = static_cast<ck_tile::index_t>(o_elems);
+        a.window_size_left  = -1;
+        a.window_size_right = -1;
+        a.sink_size         = 0;
+        a.mask_type         = static_cast<ck_tile::index_t>(mask_enum::no_mask);
+
+        const fmha_fwd_traits traits{kHeadDim,
+                                     kHeadDim,
+                                     "bf16",
+                                     false,
+                                     true,
+                                     false,
+                                     mask_enum::no_mask,
+                                     bias_enum::no_bias,
+                                     false,
+                                     false,
+                                     quant_scale_enum::no_scale,
+                                     false,
+                                     false};
+        const float rc = fmha_fwd(traits, a, ck_tile::stream_config{nullptr, false});
+        ASSERT_GE(rc, 0.0f);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_FALSE(kernel_name.empty());
+        EXPECT_EQ(kernel_name.find("qr_gfx115_sched"), std::string::npos)
+            << "The D=256 unaligned-output case should fall back to a generic qr instance: "
+            << kernel_name;
+        EXPECT_NE(kernel_name.find("qr"), std::string::npos) << kernel_name;
+
+        o_buf.FromDevice(o_host.data());
+        const std::size_t base_offset = unaligned_stride ? 0 : 1;
+        if(!unaligned_stride)
+        {
+            EXPECT_EQ(ck_tile::type_convert<float>(o_host[0]), 0.0f);
+        }
+        for(int m = 0; m < kSeqLenQ; ++m)
+        {
+            for(int d = 0; d < kHeadDim; ++d)
+            {
+                const float val = ck_tile::type_convert<float>(
+                    o_host[base_offset + static_cast<std::size_t>(m) * stride_o + d]);
+                ASSERT_NEAR(val, 0.5f, 1e-2f) << "m=" << m << " d=" << d;
+            }
+            if(unaligned_stride)
+            {
+                // Padding element at column kHeadDim must stay untouched.
+                EXPECT_EQ(ck_tile::type_convert<float>(
+                              o_host[static_cast<std::size_t>(m) * stride_o + kHeadDim]),
+                          0.0f)
+                    << "m=" << m;
+            }
+        }
+    }
 }
 
 } // namespace

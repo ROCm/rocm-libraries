@@ -13,8 +13,10 @@ struct BlockFmhaPipelineQRKSVSGfx115SchedPolicy
     static constexpr bool AsyncCopy = false;
 
     // Occupancy owned by the policy so generated occupancy contracts can fail on
-    // a tile-table mismatch. D=256 stays within the 160-VGPR budget on
-    // gfx1150/1152/1153; D=512 is VGPR-bound at one workgroup per WGP.
+    // a tile-table mismatch. D=256 uses occupancy 4: on gfx1150/1152/1153 the
+    // 1024-VGPR/SIMD file gives a 256-VGPR/wave budget (enough for the ~224
+    // VGPRs this kernel needs); gfx1151's larger VGPR file is capped at the
+    // 256 architectural maximum. D=512 is VGPR-bound at one workgroup per WGP.
     static constexpr index_t kBlockPerCuD256 = 4;
     static constexpr index_t kBlockPerCuD512 = 1;
 

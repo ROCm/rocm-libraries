@@ -917,7 +917,7 @@ class FmhaFwdTileSize:
     F_occupancy: int  # occupancy, -1 will let pipeline decide the occupancy, other value will overwrite occupancy
     F_constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     # The pipeline tag that owns this tile: an owned tile pairs with that pipeline
-    # only (see check_tile_owner). None: any pipeline without tiles of its own.
+    # only (see make_tile_owner_rule). None: any pipeline without tiles of its own.
     F_pipeline_tag: Optional[str] = None
     # paged split-KV only: compile the merge of a K/V tile that straddles two
     # page blocks (a page shorter than F_bn0, or one not aligned to F_bn0)
@@ -1180,6 +1180,18 @@ class KernelContext:
 
 
 CompatibilityRule = Callable[[ProblemContext, KernelContext], bool]
+
+
+def make_tile_owner_rule(pipelines_with_own_tiles):
+    def check_tile_owner(problem_ctx: ProblemContext, kernel_ctx: KernelContext) -> bool:
+        # A tile with an owner pairs with that pipeline only, and a pipeline
+        # that owns tiles runs on its own tiles only.
+        owner = kernel_ctx.tile.F_pipeline_tag
+        if owner is not None:
+            return kernel_ctx.pipeline.tag == owner
+        return kernel_ctx.pipeline.tag not in pipelines_with_own_tiles
+
+    return check_tile_owner
 
 
 def is_compatible(
@@ -1706,8 +1718,11 @@ class KernelComponentFactoryGfx11(CompatibilityRuleFactory):
 
 # Runtime alignment and feature gate for the hand-scheduled gfx115 D=256/D=512 pipeline.
 # Requires 16-byte aligned row bases (uint4 vector loads/stores), no virtual/rolling sinks.
-# D=256 calls failing any predicate fall through to the generic qr / qr_hpad fallback;
-# D=512 has no fallback (qr_gfx115_sched is its only tile owner).
+# D=256 calls failing the output-alignment or sink predicates fall through to the generic
+# qr / qr_hpad fallback, which use scalar output stores. The generic gfx115 kernels also
+# assume 16-byte Q/K/V row alignment, so Q/K/V alignment is a shared precondition rather
+# than one with a safe fallback. D=512 has no fallback (qr_gfx115_sched is its only tile
+# owner).
 # Bias, dropout, logits soft cap, and quantization scales are excluded by the pipeline's
 # static_asserts and traits, not by this constraint.
 GFX115_SCHED_CONSTRAINT = CppConstraint(
@@ -1729,20 +1744,15 @@ GFX115_SCHED_CONSTRAINT = CppConstraint(
 class KernelComponentFactoryGfx115(KernelComponentFactoryGfx11):
     arch = ArchTrait("gfx115")
 
+    # Pipelines whose tiles carry F_pipeline_tag (see make_tile_owner_rule).
     _PIPELINES_WITH_OWN_TILES = ("qr_gfx115_sched",)
     _QR_GFX115_SCHED_HDIMS = ((256, 256), (512, 512))
 
     @classmethod
     def get_rules(cls) -> List[CompatibilityRule]:
-        def check_tile_owner(
-            problem_ctx: ProblemContext, kernel_ctx: KernelContext
-        ) -> bool:
-            owner = kernel_ctx.tile.F_pipeline_tag
-            if owner is not None:
-                return kernel_ctx.pipeline.tag == owner
-            return kernel_ctx.pipeline.tag not in cls._PIPELINES_WITH_OWN_TILES
-
-        return super().get_rules() + [check_tile_owner]
+        return super().get_rules() + [
+            make_tile_owner_rule(cls._PIPELINES_WITH_OWN_TILES)
+        ]
 
     @staticmethod
     def check_d64_tile(tile, pipeline) -> bool:
@@ -1761,8 +1771,6 @@ class KernelComponentFactoryGfx115(KernelComponentFactoryGfx11):
 
     @staticmethod
     def check_d256_tile(tile, pipeline) -> bool:
-        if pipeline.tag == "qr_gfx115_sched":
-            return True
         # Reserve QK128 for padded elementwise bias without dropout.
         if tile.F_bm0 != 128 or tile.F_bn0 != 64:
             return True
@@ -2384,7 +2392,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     # MXFP8 inputs with an FP32 or BF16 O.
     _DT_MXFP8 = ("mxfp8", "mxfp8bf16")
 
-    # Pipelines whose tiles carry F_pipeline_tag (see check_tile_owner).
+    # Pipelines whose tiles carry F_pipeline_tag (see make_tile_owner_rule).
     _PIPELINES_WITH_OWN_TILES = ("qr_tdm_pingpong",)
 
     # Define scheduled tiles and their default runtime constraints once.
@@ -2856,16 +2864,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return True
             return kernel_ctx.pipeline.F_dpad == "t"
 
-        def check_tile_owner(
-            problem_ctx: ProblemContext, kernel_ctx: KernelContext
-        ) -> bool:
-            # A tile with an owner pairs with that pipeline only, and a pipeline
-            # that owns tiles runs on its own tiles only.
-            owner = kernel_ctx.tile.F_pipeline_tag
-            if owner is not None:
-                return kernel_ctx.pipeline.tag == owner
-            return kernel_ctx.pipeline.tag not in cls._PIPELINES_WITH_OWN_TILES
-
         def check_causal_lse_tile(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
@@ -2884,7 +2882,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 check_gemm0_k,
                 check_qr_tdm_unpadded_head_reachable,
                 check_qr_d32_d96_padded,
-                check_tile_owner,
+                make_tile_owner_rule(cls._PIPELINES_WITH_OWN_TILES),
                 check_causal_lse_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
                 check_qr_tdm_fp8_q64_blockscale_only,

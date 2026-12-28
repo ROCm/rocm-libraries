@@ -63,12 +63,15 @@ The pipeline only generates instances for traits without bias, dropout, logits s
 quantization scale, or compile-time sink tokens (enforced by its `static_assert`s and traits).
 The generated `gfx115` dispatcher tries `qr_gfx115_sched` when inputs are 16-byte aligned
 (pointers, row strides, head strides, and batch strides) and runtime sinks are absent
-(`sink_ptr == nullptr` and `sink_size == 0`). `D256` calls failing this gate fall back to the
-generic `qr` / `qr_hpad` instances; `D512` has no fallback because `qr_gfx115_sched` is its only
-tile owner.
+(`sink_ptr == nullptr` and `sink_size == 0`). `D256` calls failing the output-alignment or sink
+predicates fall back to the generic `qr` / `qr_hpad` instances, which use scalar output
+stores. The generic gfx115 kernels themselves still assume 16-byte Q/K/V row alignment, so
+Q/K/V alignment is a shared precondition rather than one with a safe fallback. `D512` has no
+fallback because `qr_gfx115_sched` is its only tile owner.
 
 The default `FMHA_FWD_OPTDIM` for `gfx115` builds `D256` but not `D512`; configure with
-`-DFMHA_FWD_OPTDIM=256,512` (or add `512` to your list) to generate the `D512` kernels. A
+`-DFMHA_FWD_OPTDIM=32,64,80,128,256,512` (or add `512` to your existing list / use `-1`) to
+generate the `D512` kernels without dropping the other default dimensions. A
 `gfx11-generic` build generates no `qr_gfx115_sched` kernels.
 
 ### Basic TDM forward feature coverage

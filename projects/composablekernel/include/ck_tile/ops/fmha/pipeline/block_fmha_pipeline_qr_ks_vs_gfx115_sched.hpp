@@ -19,8 +19,9 @@ namespace ck_tile {
 
 // Hand-scheduled Wave32 RDNA3.5 (gfx115) FMHA forward pipeline for D=256 and D=512:
 //   - D=256: BM=64, BN=64, BK_K=64, BK_V=32, 8 warps (4M x 2D, 256 threads), 16 KiB XOR-swizzled
-//     unioned LDS (2 WGs/WGP = 4 waves/SIMD, kBlockPerCu=4), two-round partial-QK exchange,
-//     L0-cached Q streaming (32 KiB Q/WG fits in CU L0), 0 B scratch spill.
+//     unioned LDS (occupancy hint 4: 4 waves/SIMD on gfx1150/1152/1153 with a
+//     256-VGPR/wave budget; gfx1151's larger VGPR file can co-reside more), two-round
+//     partial-QK exchange, L0-cached Q streaming (32 KiB Q/WG fits in CU L0), 0 B scratch spill.
 //   - D=512: BM=128, BN=64, BK_K=64 (double-buffered padded LDS), BK_V=32 (transposed padded LDS),
 //     16 warps (8M x 2D, 512 threads), 64 KiB unioned LDS (1 WG/WGP = 4 waves/SIMD,
 //     kBlockPerCu=1), single-round 128-bit partial-QK exchange.
@@ -42,9 +43,12 @@ namespace ck_tile {
 //     paged KV, split-KV, merged query head groups, attention bias / ALiBi, logits soft-cap,
 //     dropout, quant scales, max-logits, and compile-time sink tokens.
 //   - Excluded by codegen GFX115_SCHED_CONSTRAINT at dispatch time (runtime checks only):
-//     sink pointer / sink size and <16-byte row alignment. Failing calls fall through to
-//     generic qr / qr_hpad for D=256 only; D=512 has no fallback because qr_gfx115_sched is
-//     the only tile owner for D=512.
+//     sink pointer / sink size and <16-byte row alignment. D=256 calls failing the
+//     output-alignment or sink predicates fall through to generic qr / qr_hpad, which use
+//     scalar output stores. The generic gfx115 kernels still assume 16-byte Q/K/V
+//     row alignment, so Q/K/V alignment is a shared precondition rather than one with a
+//     safe fallback. D=512 has no fallback because qr_gfx115_sched is the only tile
+//     owner for D=512.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSGfx115SchedPolicy>
 struct BlockFmhaPipelineQRKSVSGfx115Sched
 {

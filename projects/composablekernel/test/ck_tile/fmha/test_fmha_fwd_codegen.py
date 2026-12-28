@@ -31,6 +31,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     FMHA_FWD_API_HEADER,
     FMHA_FWD_API_INNER_DISPATCH,
     FmhaFwdApiPool,
+    GFX115_SCHED_CONSTRAINT,
     KernelComponentFactoryGfx125,
     KernelContext,
     ProblemContext,
@@ -5456,6 +5457,21 @@ int main() {
                 subprocess.run([str(probe_bin)], check=True)
 
 
+def _api_hdim_bucket(api_src: str, dtype: str, hdim: int) -> str:
+    """Slice one rendered (dtype, hdim) dispatch bucket, bounded by the next
+    dtype or hdim bucket in the generated API source."""
+    dtype_marker = f'if(t.data_type.compare("{dtype}") == 0)'
+    dtype_start = api_src.index(dtype_marker)
+    next_dtype = api_src.find(
+        'if(t.data_type.compare("', dtype_start + len(dtype_marker)
+    )
+    dtype_slice = api_src[dtype_start : next_dtype if next_dtype != -1 else len(api_src)]
+    hdim_marker = f"if(t.hdim_q <= {hdim} && t.hdim_v <= {hdim})"
+    start = dtype_slice.index(hdim_marker)
+    next_hdim = dtype_slice.find("if(t.hdim_q <=", start + len(hdim_marker))
+    return dtype_slice[start : next_hdim if next_hdim != -1 else len(dtype_slice)]
+
+
 class TestGfx115SchedCodegen(unittest.TestCase):
     def test_gfx115_sched_inventory_and_arch_isolation(self):
         api_pool, kernels = get_fwd_blobs(
@@ -5503,20 +5519,45 @@ class TestGfx115SchedCodegen(unittest.TestCase):
         )
 
         # Dispatch must try QRKSVS_GFX115_SCHED before stock QRKSVS in D=256,
-        # emit QRKSVS_GFX115_SCHED in D=512, and keep the alignment/sink gate.
+        # emit only QRKSVS_GFX115_SCHED in D=512, and carry the full gate in each bucket.
         api_src = api_pool.render("fmha_fwd_v2")
         self.assertIn("#include <cstdint>", FMHA_FWD_API_HEADER)
-        d256_start = api_src.index("if(t.hdim_q <= 256 && t.hdim_v <= 256)")
-        d256_slice = api_src[d256_start:]
-        self.assertLess(
-            d256_slice.index("QRKSVS_GFX115_SCHED"),
-            d256_slice.index("BlockFmhaPipelineEnum::QRKSVS,"),
+        gate_clauses = (
+            "a.sink_ptr == nullptr && a.sink_size == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.q_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.k_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.v_ptr) & 15u) == 0",
+            "(reinterpret_cast<std::uintptr_t>(a.o_ptr) & 15u) == 0",
+            "a.stride_q % 8 == 0 && a.stride_k % 8 == 0",
+            "a.stride_v % 8 == 0 && a.stride_o % 8 == 0",
+            "a.nhead_stride_q % 8 == 0 && a.nhead_stride_k % 8 == 0",
+            "a.nhead_stride_v % 8 == 0 && a.nhead_stride_o % 8 == 0",
+            "(t.is_group_mode || (a.batch_stride_q % 8 == 0 && a.batch_stride_k % 8 == 0",
+            "a.batch_stride_v % 8 == 0 && a.batch_stride_o % 8 == 0))",
         )
-        d512_start = api_src.index("if(t.hdim_q <= 512 && t.hdim_v <= 512)")
-        self.assertIn("QRKSVS_GFX115_SCHED", api_src[d512_start:])
-        self.assertIn("a.sink_ptr == nullptr && a.sink_size == 0", api_src)
-        self.assertIn("(reinterpret_cast<std::uintptr_t>(a.q_ptr) & 15u) == 0", api_src)
-        self.assertIn("a.stride_q % 8 == 0 && a.stride_k % 8 == 0", api_src)
+        for dtype in ("fp16", "bf16"):
+            d256_bucket = _api_hdim_bucket(api_src, dtype, 256)
+            self.assertLess(
+                d256_bucket.index("QRKSVS_GFX115_SCHED"),
+                d256_bucket.index("BlockFmhaPipelineEnum::QRKSVS,"),
+                msg=f"{dtype} D=256 must try the scheduled pipeline first",
+            )
+            self.assertIn("BlockFmhaPipelineEnum::QRKSVS,", d256_bucket)
+            self.assertIn("BlockFmhaPipelineEnum::QRKSVS_HPAD,", d256_bucket)
+
+            d512_bucket = _api_hdim_bucket(api_src, dtype, 512)
+            self.assertIn("QRKSVS_GFX115_SCHED", d512_bucket)
+            self.assertNotIn("BlockFmhaPipelineEnum::QRKSVS,", d512_bucket)
+            self.assertNotIn("BlockFmhaPipelineEnum::QRKSVS_HPAD,", d512_bucket)
+
+            for hdim, bucket in ((256, d256_bucket), (512, d512_bucket)):
+                self.assertIn(str(GFX115_SCHED_CONSTRAINT), bucket)
+                for clause in gate_clauses:
+                    self.assertIn(
+                        clause,
+                        bucket,
+                        msg=f"{dtype} hdim={hdim} missing gate clause",
+                    )
 
     def test_gfx115_sched_generic_mask_inventory(self):
         _, kernels = get_fwd_blobs(
