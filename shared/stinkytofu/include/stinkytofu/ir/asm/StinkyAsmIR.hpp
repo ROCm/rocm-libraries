@@ -637,10 +637,10 @@ inline bool isDSAccess(const StinkyInstruction& inst) {
     return isDSRead(inst) || isDSWrite(inst) || isDSAtomic(inst);
 }
 
-// The tensor-op family a GIR `Tensor` action can be realized by. Extend as it grows
-// (tensor_store), the same way isAsyncMemOp is extended.
+// The tensor-op family a GIR `Tensor` action can be realized by: a load writes LDS, a store reads
+// it.
 inline bool isTensorAccess(const StinkyInstruction& inst) {
-    return isTensorLoad(inst);
+    return isTensorOp(inst);
 }
 
 inline bool isBarrier(const StinkyInstruction& inst) {
