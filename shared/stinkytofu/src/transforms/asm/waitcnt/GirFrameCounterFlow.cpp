@@ -91,6 +91,10 @@ struct Potential {
     size_t producerIndex = 0;
     int anchorGap = 0;
     GirHazardKind kind = GirHazardKind::RAW;
+    /// The (producer, anchor) nodes the fence coverage found the hazard between, or empty when the
+    /// anchor is the consumer itself. A block without an action holds the frame of the action block
+    /// before it, so paths the hazard is not on reach an anchor there in the same frame.
+    std::vector<std::pair<GirFrameNode, GirFrameNode>> nodes;
 };
 
 struct RequirementSummary {
@@ -157,8 +161,10 @@ PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result&
                              const std::function<bool(const BasicBlock&)>& covers,
                              const std::function<bool(const StinkyInstruction&)>& alsoFences) {
     PotentialMap result;
-    std::set<std::tuple<StinkyInstruction*, GirFrame, CounterKind, StinkyInstruction*, GirFrame,
-                        size_t, int, int>>
+    // Each potential's index in its site's list.
+    std::map<std::tuple<StinkyInstruction*, GirFrame, CounterKind, StinkyInstruction*, GirFrame,
+                        size_t, int, int>,
+             size_t>
         seen;
     std::set<const BasicBlock*> modeled;
     for (BasicBlock& block : function) modeled.insert(&block);
@@ -179,11 +185,17 @@ PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result&
         CounterKind counter = counterFor(hazard);
         if (counter != CK_DS && counter != CK_Tensor) continue;
         const auto addPotential = [&](StinkyInstruction* anchor, const GirFrame& anchorFrame,
-                                      int anchorGap) {
+                                      int anchorGap, const GirHazardFenceOwner* owner = nullptr) {
             auto key =
                 std::make_tuple(anchor, anchorFrame, counter, hazard.producer, hazard.producerFrame,
                                 hazard.producerIndex, hazard.gap, anchorGap);
-            if (!seen.insert(key).second) return;
+            std::vector<Potential>& list = result[{anchor, anchorFrame, counter}];
+            auto [known, fresh] = seen.try_emplace(key, list.size());
+            if (!fresh) {
+                if (owner)
+                    list[known->second].nodes.emplace_back(owner->producerNode, owner->anchorNode);
+                return;
+            }
             PASS_DEBUG(std::cerr << "[gir-haz] fn=" << function.getName()
                                  << " counter=" << (counter == CK_DS ? "ds" : "tensor")
                                  << " kind=" << static_cast<int>(hazard.kind)
@@ -196,11 +208,12 @@ PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result&
                                  << girExternalActionId(hazard.consumerAction)
                                  << " anchor=" << anchor->getParent()->getLabel() << "#"
                                  << indexInBlock(*anchor) << " anchorGap=" << anchorGap << "\n");
-            result[{anchor, anchorFrame, counter}].push_back(
-                {{hazard.producer, hazard.producerFrame},
-                 hazard.producerIndex,
-                 anchorGap,
-                 hazard.kind});
+            list.push_back({{hazard.producer, hazard.producerFrame},
+                            hazard.producerIndex,
+                            anchorGap,
+                            hazard.kind,
+                            {}});
+            if (owner) list.back().nodes.emplace_back(owner->producerNode, owner->anchorNode);
         };
 
         if (!hazard.crossAgent) {
@@ -219,7 +232,7 @@ PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result&
                  hazardText(hazard))
                     .c_str());
         for (const GirHazardFenceOwner& owner : cover.owners)
-            addPotential(owner.anchor, owner.anchorNode.frame, owner.producerToAnchorGap);
+            addPotential(owner.anchor, owner.anchorNode.frame, owner.producerToAnchorGap, &owner);
     }
     return result;
 }
@@ -724,8 +737,13 @@ RequirementMap simulate(const GirFrameAnalysis::Result& frames, SpanBlocks& bloc
                     // The hazard analysis asserted this producer-consumer pair and measured its
                     // distance. Reproducing no path at all, while one ran out short, means the
                     // counter flow disagrees with the pair it was handed -- and it then records
-                    // no requirement, so a wait that is needed can simply go missing.
-                    if (span.count < 0 && span.unaccounted)
+                    // no requirement, so a wait that is needed can simply go missing. A pair of
+                    // nodes the coverage did not name is no such pair.
+                    const bool named =
+                        potential.nodes.empty() ||
+                        std::find(potential.nodes.begin(), potential.nodes.end(),
+                                  std::pair{producerNode, anchorNode}) != potential.nodes.end();
+                    if (named && span.count < 0 && span.unaccounted)
                         STINKY_UNREACHABLE(
                             ("GIR counter flow found no path for a hazard it was given: anchor=" +
                              site.anchor->getParent()->getLabel() + "#" +

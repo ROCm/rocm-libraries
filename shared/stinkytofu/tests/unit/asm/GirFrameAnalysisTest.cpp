@@ -988,6 +988,62 @@ TEST(GirFrameAnalysisTest, AClusterBarrierDoesNotFenceTheWavesOfAWorkgroup) {
     }
 }
 
+// The join holds no action, so both paths into it stand there in the frame of the block before: the
+// frame moves on only in the fill's block. The fill overwrites what the entry read along the path
+// through `turn` alone, and the wait plan must not look for that hazard on the other one.
+TEST(GirFrameAnalysisTest, AFenceInAnActionlessJoinServesOnlyThePathOfItsHazard) {
+    Function function("actionless_join");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* turn = function.createBasicBlock("turn");
+    BasicBlock* join = function.createBasicBlock("join");
+    BasicBlock* fill = function.createBasicBlock("fill");
+    function.addEdge(entry, turn);
+    function.addEdge(entry, join);
+    function.addEdge(turn, turn);
+    function.addEdge(turn, join);
+    function.addEdge(join, fill);
+
+    createDsReadB128InBlock(entry, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    AsmIRBuilder(*turn, GfxArchID::Gfx1250)
+        .createFence()
+        ->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    AsmIRBuilder joinBuilder(*join, GfxArchID::Gfx1250);
+    StinkyInstruction* signal =
+        joinBuilder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250));
+    signal->addSrcReg(StinkyRegister(-1));
+    joinBuilder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250))
+        ->addSrcReg(StinkyRegister(-1));
+    createTensorLoadInBlock(fill, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            2, 2, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey,
+                               "gir-frame-contract\n"
+                               "gen 0  ring=2 entry=0\n"
+                               "incoming  dst=1 src=0 gen=0 value=0 relative=1\n"
+                               "incoming  dst=1 src=1 gen=0 value=1 relative=1\n"
+                               "incoming  dst=2 src=0 gen=0 value=0 relative=1\n"
+                               "incoming  dst=2 src=1 gen=0 value=1 relative=1\n");
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    ASSERT_EQ(analyses.getResult<GirFrameHazardAnalysis>(function).hazards.size(), 1u);
+    insertGirFrameWaits(function, context, analyses);
+
+    bool drained = false;
+    for (IRBase& node : *join) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (inst == signal) break;
+        drained |= inst && inst->getModifier<SWaitCntData>() != nullptr;
+    }
+    EXPECT_TRUE(drained);
+}
+
 TEST(GirFrameAnalysisTest, HazardBecomesAnOrdinaryDagEdge) {
     Function function("dag");
     setFunctionArch(function, GfxArchID::Gfx1250);
