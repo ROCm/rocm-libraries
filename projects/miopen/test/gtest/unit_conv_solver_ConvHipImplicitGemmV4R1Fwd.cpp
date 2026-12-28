@@ -25,6 +25,7 @@
  *******************************************************************************/
 
 #include "unit_conv_solver.hpp"
+#include "unit_conv_solver_ConvHipImplicitGemmV4R1.hpp"
 
 #ifndef HIP_PACKAGE_VERSION_FLAT
 #error "HIP_PACKAGE_VERSION_FLAT undefined"
@@ -64,6 +65,18 @@ auto GetConvTestCasesMultiTapFilter(miopenDataType_t datatype)
         TestCase{{16, 64, 16, 16}, {128, 64, 3, 3}, {1, 1}, {1, 1}, {1, 1}, datatype},
         TestCase{{8, 32, 94, 2}, {128, 32, 5, 1}, {2, 0}, {3, 1}, {1, 1}, datatype},
         TestCase{{16, 64, 32, 32}, {128, 64, 4, 4}, {1, 1}, {2, 2}, {1, 1}, datatype},
+        // clang-format on
+    };
+}
+
+auto GetConvTestCasesOddBlocks(miopenDataType_t datatype)
+{
+    using TestCase = miopen::unit_tests::ConvTestCase;
+
+    return std::vector{
+        // clang-format off
+        TestCase{{16, 32, 16, 16}, {128, 32, 1, 1}, {0, 0}, {1, 1}, {1, 1}, datatype},
+        TestCase{{16, 64, 16, 16}, {256, 32, 1, 1}, {0, 0}, {1, 1}, {1, 1}, 2, datatype},
         // clang-format on
     };
 }
@@ -110,6 +123,15 @@ miopen::unit_tests::UnitTestConvSolverParams GetTestParamsDefaultConfig()
     return GetTestParams<datatype>(0);
 }
 
+// EPerBlock is 16, so C*Y*X / EPack = 16 is a single block. An odd number of blocks takes the
+// single-block tail of the double-buffered loop. The default config avoids it, the search does not.
+auto GetOddBlocksSolver()
+{
+    using Solver = miopen::solver::conv::ConvHipImplicitGemmV4R1Fwd;
+    return miopen::unit_tests::ConvHipImplicitGemmV4R1FixedConfig<Solver>{
+        "8,64,16,2,2,2,4,2,4,4,16,1,8,1,4,32"};
+}
+
 } // namespace
 
 using GPU_UnitTestConvSolverHipImplicitGemmV4R1Fwd_FP16  = GPU_UnitTestConvSolverFwd_FP16;
@@ -145,6 +167,18 @@ TEST_P(CPU_UnitTestConvSolverHipImplicitGemmV4R1FwdDevApplicabilityFwd_FP32, SOL
     this->RunTest(miopen::solver::conv::ConvHipImplicitGemmV4R1Fwd{});
 };
 
+using GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_FP16 = GPU_UnitTestConvSolverFwd_FP16;
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_FP16, SOLVER_NAME)
+{
+    this->RunTest(GetOddBlocksSolver());
+};
+
+using GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_BFP16 = GPU_UnitTestConvSolverFwd_BFP16;
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_BFP16, SOLVER_NAME)
+{
+    this->RunTest(GetOddBlocksSolver());
+};
+
 // Quick tests
 INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_UnitTestConvSolverHipImplicitGemmV4R1Fwd_FP16,
@@ -177,6 +211,20 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::Values(GetTestParamsDefaultConfig<miopenBFloat16>()),
                      testing::Values(miopenConvolutionAlgoImplicitGEMM),
                      testing::ValuesIn(GetConvTestCasesMultiTapFilter(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_FP16,
+    testing::Combine(testing::Values(GetTestParamsFP16()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesOddBlocks(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    Quick,
+    GPU_UnitTestConvSolverHipImplicitGemmV4R1FwdOddBlocks_BFP16,
+    testing::Combine(testing::Values(GetTestParamsBFP16()),
+                     testing::Values(miopenConvolutionAlgoImplicitGEMM),
+                     testing::ValuesIn(GetConvTestCasesOddBlocks(miopenBFloat16))));
 
 // Device applicability test
 INSTANTIATE_TEST_SUITE_P(Quick,
