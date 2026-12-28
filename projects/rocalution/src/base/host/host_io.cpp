@@ -25,9 +25,12 @@
 #include "../../utils/allocate_free.hpp"
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 #include "../../utils/rocsparseio.h"
 #include "rocalution/version.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <complex>
 #include <cstdio>
@@ -35,6 +38,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <locale>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -131,6 +137,74 @@ namespace rocalution
         return ValueType(real, imag);
     }
 
+    static bool mm_read_sizes(FILE* fin, int& nrow, int& ncol, int64_t& nnz)
+    {
+        char line[1025];
+        bool in_comment = false;
+        while(fgets(line, sizeof(line), fin))
+        {
+            const char* first = line + strspn(line, " \t\r\n\v\f");
+            if(in_comment || *first == '%')
+            {
+                in_comment = strchr(line, '\n') == NULL;
+                continue;
+            }
+            if(*first == '\0')
+            {
+                continue;
+            }
+
+            // Never parse a truncated size token or borrow a size from the first entry.
+            if(strchr(line, '\n') == NULL && !feof(fin))
+            {
+                return false;
+            }
+
+            // Unlike scanf, integer extraction fails if the destination type overflows.
+            std::istringstream sizes(first);
+            sizes.imbue(std::locale::classic());
+            return (sizes >> nrow) && std::isspace(sizes.peek()) && (sizes >> ncol)
+                   && std::isspace(sizes.peek()) && (sizes >> nnz) && (sizes >> std::ws).eof()
+                   && nrow >= 0 && ncol >= 0 && nnz >= 0;
+        }
+        return false;
+    }
+
+    // Matrix Market indices are one-based. Check each digit before the next
+    // multiply so even an arbitrarily long token cannot overflow the accumulator.
+    static bool mm_read_index(FILE* fin, int dimension, int& index)
+    {
+        int c;
+        do
+        {
+            c = fgetc(fin);
+        } while(std::isspace(c));
+
+        if(c == '+')
+        {
+            c = fgetc(fin);
+        }
+
+        int64_t value = 0;
+        while(c >= '0' && c <= '9')
+        {
+            value = value * 10 + (c - '0');
+            if(value > dimension)
+            {
+                return false;
+            }
+            c = fgetc(fin);
+        }
+
+        if(value == 0 || (c != EOF && !std::isspace(c)))
+        {
+            return false;
+        }
+
+        index = static_cast<int>(value - 1);
+        return true;
+    }
+
     template <typename ValueType>
     bool mm_read_coordinate(FILE*       fin,
                             mm_banner&  b,
@@ -141,26 +215,20 @@ namespace rocalution
                             int**       col,
                             ValueType** val)
     {
-        char line[1025];
-
-        // Skip banner and comments
-        do
+        // Each COO array must fit in a single addressable object.
+        constexpr int64_t max_nnz = PTRDIFF_MAX / std::max(sizeof(int), sizeof(ValueType));
+        if(!mm_read_sizes(fin, nrow, ncol, nnz) || nnz > max_nnz
+           || (nnz > 0 && (nrow == 0 || ncol == 0)))
         {
-            // Check for EOF
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
-        } while(line[0] == '%');
+            return false;
+        }
 
-        // Read m, n, nnz
-        while(sscanf(line, "%d %d %" SCNd64, &nrow, &ncol, &nnz) != 3)
+        // Mirroring an entry must leave both indices in bounds.
+        const bool is_hermitian = !strncmp(b.storage_type, "hermitian", 9);
+        const bool expand       = is_hermitian || !strncmp(b.storage_type, "symmetric", 9);
+        if(expand && nrow != ncol)
         {
-            // Check for EOF and loop until line with 3 integer entries found
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
+            return false;
         }
 
         // Allocate arrays
@@ -169,66 +237,61 @@ namespace rocalution
         allocate_host(nnz, val);
 
         // Read data
-        if(!strncmp(b.matrix_type, "complex", 7))
+        const bool is_complex = !strncmp(b.matrix_type, "complex", 7);
+        const bool is_pattern = !strncmp(b.matrix_type, "pattern", 7);
+        for(int64_t i = 0; i < nnz; ++i)
         {
-            double real, imag;
-            for(int64_t i = 0; i < nnz; ++i)
+            if(!mm_read_index(fin, nrow, (*row)[i]) || !mm_read_index(fin, ncol, (*col)[i]))
             {
-                if(fscanf(fin, "%d %d %lg %lg", (*row) + i, (*col) + i, &real, &imag) != 4)
+                return false;
+            }
+
+            if(is_complex)
+            {
+                double real, imag;
+                if(fscanf(fin, "%lg %lg", &real, &imag) != 2)
                 {
                     return false;
                 }
-                --(*row)[i];
-                --(*col)[i];
+                // Check before conversion to a real destination discards the imaginary part.
+                if(is_hermitian && (*row)[i] == (*col)[i] && imag != 0.0)
+                {
+                    return false;
+                }
                 (*val)[i] = read_complex<ValueType>(real, imag);
             }
-        }
-        else if(!strncmp(b.matrix_type, "real", 4) || !strncmp(b.matrix_type, "integer", 7))
-        {
-            double tmp;
-            for(int64_t i = 0; i < nnz; ++i)
+            else if(is_pattern)
             {
-                if(fscanf(fin, "%d %d %lg\n", (*row) + i, (*col) + i, &tmp) != 3)
-                {
-                    return false;
-                }
-                --(*row)[i];
-                --(*col)[i];
-                (*val)[i] = read_complex<ValueType>(tmp, tmp);
-            }
-        }
-        else if(!strncmp(b.matrix_type, "pattern", 7))
-        {
-            for(int64_t i = 0; i < nnz; ++i)
-            {
-                if(fscanf(fin, "%d %d\n", (*row) + i, (*col) + i) != 2)
-                {
-                    return false;
-                }
-                --(*row)[i];
-                --(*col)[i];
                 (*val)[i] = static_cast<ValueType>(1);
             }
-        }
-        else
-        {
-            return false;
+            else
+            {
+                double tmp;
+                if(fscanf(fin, "%lg", &tmp) != 1)
+                {
+                    return false;
+                }
+                (*val)[i] = read_complex<ValueType>(tmp, 0.0);
+            }
         }
 
-        // Expand symmetric matrix
-        if(strncmp(b.storage_type, "general", 7))
+        // Expand symmetric and Hermitian matrices.
+        if(expand)
         {
-            // Count diagonal entries
-            int ndiag = 0;
+            int64_t mirrored = 0;
             for(int64_t i = 0; i < nnz; ++i)
             {
-                if((*row)[i] == (*col)[i])
+                if((*row)[i] != (*col)[i])
                 {
-                    ++ndiag;
+                    ++mirrored;
                 }
             }
 
-            int64_t tot_nnz = (nnz - ndiag) * 2 + ndiag;
+            if(mirrored > max_nnz - nnz)
+            {
+                return false;
+            }
+            const int64_t tot_nnz = nnz + mirrored;
 
             // Allocate memory
             int*       sym_row = *row;
@@ -256,7 +319,7 @@ namespace rocalution
                 {
                     (*row)[idx] = sym_col[i];
                     (*col)[idx] = sym_row[i];
-                    (*val)[idx] = sym_val[i];
+                    (*val)[idx] = is_hermitian ? rocalution_conj(sym_val[i]) : sym_val[i];
                     ++idx;
                 }
             }
@@ -285,7 +348,7 @@ namespace rocalution
                          ValueType** val,
                          const char* filename)
     {
-        FILE* file = fopen(filename, "r");
+        std::unique_ptr<FILE, int (*)(FILE*)> file(fopen(filename, "r"), fclose);
 
         if(!file)
         {
@@ -295,7 +358,7 @@ namespace rocalution
 
         // read banner
         mm_banner banner;
-        if(mm_read_banner(file, banner) != true)
+        if(mm_read_banner(file.get(), banner) != true)
         {
             LOG_INFO("ReadFileMTX: invalid matrix market banner");
             return false;
@@ -305,16 +368,15 @@ namespace rocalution
         {
             return false;
         }
-        else
-        {
-            if(mm_read_coordinate(file, banner, nrow, ncol, nnz, row, col, val) != true)
-            {
-                LOG_INFO("ReadFileMTX: invalid matrix data");
-                return false;
-            }
-        }
 
-        fclose(file);
+        if(!mm_read_coordinate(file.get(), banner, nrow, ncol, nnz, row, col, val))
+        {
+            free_host(row);
+            free_host(col);
+            free_host(val);
+            LOG_INFO("ReadFileMTX: invalid matrix data");
+            return false;
+        }
 
         return true;
     }
