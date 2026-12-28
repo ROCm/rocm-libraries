@@ -88,7 +88,7 @@ LOCAL_WRITES = Storage(OPERAND)
 
 #: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
 RECORDED_FAMILIES = frozenset({Families.TDM2_PGR1, Families.TDM2_PGR2, Families.TDM2_EPS,
-                               Families.TDM2_PAP, Families.TDM3})
+                               Families.TDM2_PAP, Families.TDM3, Families.LOCAL_WRITE})
 
 #: Streams: each moves one kind of LDS address through an operand's buffers.
 READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
@@ -188,11 +188,14 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Observe or Own, for the families in RECORDED_FAMILIES. HalfPLR emits the fill of
+    Observe or Own, for the families in RECORDED_FAMILIES. Local writes fill the buffers on every
+    architecture, but only gfx1250's reach the frame passes. HalfPLR emits the fill of
     PrefetchAcrossPersistent once for all copies of its loop body, behind the region, where
     StinkyTofu takes no action, so a kernel with both is not described."""
+    family = Families.classify(kernel)
     return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
-        and Families.classify(kernel) in RECORDED_FAMILIES \
+        and family in RECORDED_FAMILIES \
+        and (family != Families.LOCAL_WRITE or tuple(kernel["ISA"]) == (12, 5, 0)) \
         and not (kernel.get("PrefetchAcrossPersistent") and kernel.get("HalfPLR"))
 
 
@@ -457,12 +460,6 @@ class LdsCursor:
                 stages = t.dcp[side]
                 t.sideIdx[kind][side] = stages[1] if current == stages[0] else stages[0]
 
-    def toggleWrite(self):
-        """The ExpandPointerSwap even exit's write swap: the two-buffer toggle, also when tokens
-        rotate over three buffers."""
-        t = self.states.ldsTokens
-        t.writeIdx = t.buffer1 if t.writeIdx == t.buffer0 else t.buffer0
-
     def lockRead(self):
         """Freeze the read cursor: from the OptNLL body on, every read stays on one buffer."""
         self.states.ldsTokens.lockReadSwap = True
@@ -593,17 +590,14 @@ class GirFrameRecorder:
         It states the slot each token names as an absolute phase; `Finalize` turns that into a
         generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
         token says, so it is named as that slot of every operand. The staged tile can be larger than
-        one buffer, so it is named as every slot, which the code ahead of it is done with at once. A
-        local write of no particular operand (the NGLL retag) is not described. An access that names
-        no storage, which only the LDS no-op atomics do, is emitted outside the region and refused
-        inside it."""
+        one buffer, so it is named as every slot, which the code ahead of it is done with at once.
+        An access that names no storage, which only the LDS no-op atomics do, is emitted outside the
+        region and refused inside it."""
         if not self.recording():
             return None
         if storage is None:
             raise GirFrameCheckError("an LDS access that names no storage lies in the region "
                                      "StinkyTofu analyses, which cannot describe it")
-        if storage.kind == OPERAND and not storage.tc:
-            return None
         kernel = self.states.kernel
         rotating = storage.kind == OPERAND
         if not rotating:
@@ -660,6 +654,17 @@ class GirFrameRecorder:
             else:
                 _attachTokens(inst, tokens, None if permute else data)
         return item
+
+    def retagWrite(self, write):
+        """Put the token of the buffer the write cursor names now on `write`, a local write built
+        earlier. Its operand and its own offset stay as they were built. Returns `write`."""
+        data = write.getGirActionData()
+        if data is None:
+            _attachTokens(write, self.storages.only(LOCAL_WRITES, WRITE))
+            return write
+        operands = [OPERANDS[access["operand"]] for access in data["accesses"]]
+        return self.ldsAccess(write, operand(*operands), WRITE,
+                              ahead=self.actions.records[data["action_id"]].ahead)
 
     def tdmIssue(self, comp, storage, tokens, girTokens=None):
         """Name the tokens the next load `comp` issues carries: GIR's when it states them, else

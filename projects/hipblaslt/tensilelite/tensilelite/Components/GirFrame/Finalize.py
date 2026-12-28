@@ -345,23 +345,40 @@ def innermostLoops(blocks, natural):
     return out
 
 
-def rotatingLoop(blocks, loopOf, swaps, kernelName=""):
-    """The loop the marked swaps rotate the generations in.
+def rotatingBlocks(blocks, loopOf, swaps, actions):
+    """The blocks that say which loop holds the generations: those in a loop that have a marked swap.
+
+    ExpandPointerSwap's two loop copies reach their buffers by offset, and when local writes fill
+    those too, only the exits of the loop swap. No loop then moves a phase, so any one of them can
+    hold the generations and the others, such as AdaptiveGemmNTAB's copies of the main loop, pass
+    them through: it is the first loop with an access of a buffer that rotates."""
+    swapping = {index for index in swaps if index in loopOf}
+    accessed = {block.index for record, block in actions.values()
+                if record.kind == ACCESS and record.rotating and block.index in loopOf}
+    if swapping or not accessed:
+        return swapping
+    first = loopOf[min(accessed)]
+    return {index for index in accessed if loopOf[index] == first}
+
+
+def rotatingLoop(blocks, loopOf, rotating, kernelName=""):
+    """The loop the generations rotate in, which `rotating` (`rotatingBlocks`) lies in.
 
     StinkyTofu maps each generation to one loop and restarts the generation at `entry` wherever
     control enters that loop's header. An incoming at the header itself overrides the restart, so
     the header must hold an action. A loop the swaps do not run in, such as CompactLoopStore's in
     the optimized no-load loop's global write, only holds storages that do not rotate."""
-    rotating = {loopOf[index] for index in swaps if index in loopOf}
-    if len(rotating) != 1:
+    found = {loopOf[index] for index in rotating}
+    if len(found) != 1:
         raise GirFrameCheckError("%s: the marked swaps lie in %d loops, but each LDS address stream "
                                  "is one generation and rotates in one StinkyTofu loop"
-                                 % (kernelName, len(rotating)))
-    loop = next(iter(rotating))
+                                 % (kernelName, len(found)))
+    loop = next(iter(found))
     header = blocks[loop[0]]
     if header.anchor is None:
-        raise GirFrameCheckError("%s: the loop at %s holds swaps but its header holds no action, "
-                                 "so StinkyTofu would restart every generation on entering it"
+        raise GirFrameCheckError("%s: the generations rotate in the loop at %s but its header holds "
+                                 "no action, so StinkyTofu would restart every generation on "
+                                 "entering it"
                                  % (kernelName, header.label or "block %d" % header.index))
     return loop
 
@@ -579,7 +596,8 @@ def checkResets(blocks, records, kernelName=""):
 
 
 #: What K6 calls an access of a stream, and what holds the LDS address it goes to.
-_ADDRESSED_BY = {TENSOR_STREAM: ("fills", "descriptor"), READ_STREAM: ("reads", "read address")}
+_ADDRESSED_BY = {TENSOR_STREAM: ("fills", "descriptor"), READ_STREAM: ("reads", "read address"),
+                 WRITE_STREAM: ("writes", "write address")}
 
 
 def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName=""):
@@ -657,6 +675,31 @@ def checkFixedPhases(blocks, stamped, actions, ring, kernelName=""):
                                  % (kernelName, len(wrong), list(wrong)[:3]))
 
 
+def fillOf(block, records):
+    """Map each local write of `block` to the first one of the fill it is part of, both by their
+    provisional ids. Each wave writes its own part of a buffer, with as many stores as its share
+    takes, so no fence belongs between them. A fill ends where its write address swaps and where the
+    buffer is read: a store past either belongs to a later one."""
+    first, open_ = {}, {}
+    for inst in block.instructions:
+        data = inst.getGirActionData()
+        if data is None:
+            continue
+        record = records[data["action_id"]]
+        if record.kind != ACCESS:
+            for member in record.members if record.stream == WRITE_STREAM else ():
+                open_ = {key: value for key, value in open_.items() if key[0] != member}
+            continue
+        slots = [(OPERANDS[access["operand"]], access["absolute"]) for access in data["accesses"]]
+        if record.stream == WRITE_STREAM:
+            for slot in slots:
+                first.setdefault(data["action_id"], open_.setdefault(slot, data["action_id"]))
+        else:
+            for slot in slots:
+                open_.pop(slot, None)
+    return first
+
+
 def divergentLabels(body, blocks, kernelName=""):
     """The labels of `blocks`, the blocks of `body`'s analysed span, that a branch only some waves take
     jumps to (`waveDivergentBranches`), in program order. The wave index a branch of the span tests
@@ -712,8 +755,9 @@ def nameActions(writer, body):
         pairs = [(inst, inst.getGirActionData()) for inst in block.instructions]
         stamped[block] = [(inst, data) for inst, data in pairs if data is not None]
         named = {}
+        fills = fillOf(block, records)
         for _, data in stamped[block]:
-            provisional = data["action_id"]
+            provisional = fills.get(data["action_id"], data["action_id"])
             if provisional not in named:
                 named[provisional] = len(actions)
                 actions[named[provisional]] = (records[provisional], block)
@@ -733,7 +777,7 @@ def nameActions(writer, body):
     swaps = frame.swaps = _swapsByBlock(actions)
     detours = {block.index for record, block in actions.values() if record.detour}
     loopOf = innermostLoops(blocks, loops(blocks, back))
-    rotating = {index for index in swaps if index in loopOf}
+    rotating = rotatingBlocks(blocks, loopOf, swaps, actions)
     if swaps and not rotating:
         checkFixedPhases(blocks, stamped, actions, ring, kernelName)
         for block in blocks:
@@ -770,7 +814,7 @@ def nameActions(writer, body):
         # runs under the entry frame, so no loop has to hold a generation with an incoming.
         contract.generations = {generation.id: generation for generation in generations.values()}
         return frame
-    loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
+    loop = rotatingLoop(blocks, loopOf, rotating, kernelName)
     contract.generations = {
         generation.id: generation._replace(entry=frames[loop[0]][generation.id])
         for generation in generations.values()}

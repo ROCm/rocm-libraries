@@ -18,7 +18,8 @@ pytestmark = pytest.mark.unit
 
 
 def kernel(**overrides):
-    base = {"1LDSBuffer": 0, "TDMPlusLdsBuf": 0, "TDMSplitA": 0, "TDMSplitB": 0}
+    base = {"1LDSBuffer": 0, "TDMPlusLdsBuf": 0, "TDMSplitA": 0, "TDMSplitB": 0,
+            "ISA": (12, 0, 0)}
     base.update(overrides)
     return base
 
@@ -109,16 +110,6 @@ def test_a_read_or_tensor_swap_moves_the_side_cursors_and_a_write_swap_does_not(
     cursor.swapDirectToLds()
     assert (t.writeIdx, t.directToLdsIdx) == (0, 0)
     assert (t.sideIdx["tensor"]["A"], t.sideIdx["read"]["A"]) == (1, 1)
-
-
-def test_the_even_exit_toggles_two_buffers_even_when_three_rotate():
-    states = installed(3, TDMPlusLdsBuf=1)
-    cursor = Recorder.LdsCursor(states)
-    cursor.swapWrite()
-    cursor.swapWrite()
-    assert states.ldsTokens.writeIdx == 2
-    cursor.toggleWrite()
-    assert states.ldsTokens.writeIdx == 0
 
 
 def test_a_locked_read_cursor_stays_on_its_buffer():
@@ -341,6 +332,32 @@ def test_a_kernel_of_a_recorded_family_is_recorded_in_observe_alone(monkeypatch)
     assert installed(**tdm2).girRecording
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "off")
     assert not Recorder.recordsKernel(tdm2)
+
+
+def test_local_writes_are_recorded_on_gfx1250_alone(monkeypatch):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    assert not Recorder.recordsKernel(kernel(ISA=(9, 4, 2)))
+    assert Recorder.recordsKernel(kernel(ISA=(12, 5, 0)))
+
+
+def test_a_local_write_built_earlier_takes_the_token_of_the_write_cursor():
+    """The no-load loop refreshes the writes built for the main loop; the operand each fills and
+    how far ahead it reaches stay."""
+    states, recorder = recorded()
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("B"), Recorder.WRITE, ahead=1)
+    recorder.cursor.swapWrite()
+    assert recorder.retagWrite(write) is write
+    data = write.getGirActionData()
+    assert list(write.getMemToken().tokens) == [1]
+    assert [(a["operand"], a["absolute"]) for a in data["accesses"]] == [(1, 1)]
+    assert recorder.actions.records[data["action_id"]].ahead == 1
+    recorder.endRegion()
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("A"), Recorder.WRITE)
+    recorder.cursor.swapWrite()
+    assert list(recorder.retagWrite(write).getMemToken().tokens) == [0]
+    assert write.getGirActionData() is None
 
 
 def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():

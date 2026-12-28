@@ -33,7 +33,8 @@ def forcedMode():
 
 #: The PrefetchGlobalRead levels at which GIR can order each legacy family it can own.
 _OWNABLE_PGR = {Families.TDM3: (2,), Families.TDM2_PGR1: (0, 1), Families.TDM2_PGR2: (2,),
-                Families.TDM2_EPS: (1, 2), Families.TDM2_PAP: (1, 2)}
+                Families.TDM2_EPS: (1, 2), Families.TDM2_PAP: (1, 2),
+                Families.LOCAL_WRITE: (0, 1, 2)}
 
 #: The legacy families whose kernels can hand their LDS ordering to GIR;
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
@@ -57,7 +58,8 @@ def ownershipBlockers(state, family=None):
     without the loop model, as a kernel of `family`, by default the family `state` is in.
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250: tdm3 and
-    tdm2_pgr2 at PGR2, tdm2_pgr1 up to PGR1, tdm2_eps and tdm2_pap at PGR1 and PGR2. A PGR0 kernel
+    tdm2_pgr2 at PGR2, tdm2_pgr1 up to PGR1, tdm2_eps and tdm2_pap at PGR1 and PGR2, local_write at
+    each of the three. A PGR0 kernel
     prefetches no tile ahead of its loop, so the region StinkyTofu analyses would be its loop body
     alone, without the back edge; `takeLoopEntry` puts the loop's label into it. A kernel of one
     wave has no other wave to order and gets waits only. The frame analysis counts the waves
@@ -70,7 +72,7 @@ def ownershipBlockers(state, family=None):
 
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
-    bodies of ExpandPointerSwap on two buffers, tdm2_eps, but not on three, nor the bodies of
+    bodies of ExpandPointerSwap on two buffers, tdm2_eps and local_write, but not on three, nor the bodies of
     DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
     which brings two buffers back to where the trip began but not three. Decoupled PGR and
     TDMSplit rotate their buffers otherwise.
@@ -95,7 +97,7 @@ def ownershipBlockers(state, family=None):
         yield "not StinkyTofu O3"
     if state["PrefetchGlobalRead"] not in _OWNABLE_PGR.get(family, (state["PrefetchGlobalRead"],)):
         yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
-    if state["ExpandPointerSwap"] and family != Families.TDM2_EPS:
+    if state["ExpandPointerSwap"] and family not in (Families.TDM2_EPS, Families.LOCAL_WRITE):
         yield "ExpandPointerSwap"
     if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"

@@ -96,7 +96,7 @@ from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
 from .Components.GirFrame.Recorder import (EPILOGUE_LDS, MAILBOX_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
-                                           TENSOR_STREAM, WRITE, operand, recorderOf)
+                                           TENSOR_STREAM, WRITE, WRITE_STREAM, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -13393,8 +13393,8 @@ class KernelWriterAssembly(KernelWriter):
             if "MX" in tPB:
               evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB["MX"]))
             evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB))
-            #swap local write memory token
-            recorderOf(self).cursor.toggleWrite()
+            # The address moves on by one buffer and the offset back by one, so the next write goes
+            # where the write token says already.
 
         # generate even, odd exit code
         # not oddLabel case, order is even -> odd
@@ -18145,24 +18145,27 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("localWriteSwapOffsets")
 
     def localWriteSwapXOR(tc, src0Val, numLwa):
+      swap = Module("localWriteSwapXOR")
       if kernel["LocalWriteUseSgpr%s"%tc]:
-        module.add(SXorB32(
+        swap.add(SXorB32(
           dst=sgpr("LocalWriteAddr%s"%tc), \
           src0=src0Val, \
           src1=sgpr("LocalWriteAddr%s"%tc), \
           comment="swap Red Blk SGPR"))
       else:
-        module.add(VXorB32(
+        swap.add(VXorB32(
             dst=vgpr("LocalWriteAddr%s"%tc), \
             src0=src0Val, \
             src1=vgpr("LocalWriteAddr%s"%tc), \
             comment="swap Red Blk"))
         for i in range(1,numLwa):
-          module.add(VAddU32(
+          swap.add(VAddU32(
             dst=vgpr("LocalWriteAddr%s+%u"%(tc,i)), \
             src0=(i * self.states.regCaps["maxLDSConstOffset"]), \
             src1=vgpr("LocalWriteAddr%s"%tc), \
             comment="Final Offset Plus %uK"%((i * self.states.regCaps["maxLDSConstOffset"]) / 1024)))
+      for inst in recorderOf(self).swap(swap, tc, WRITE_STREAM).items():
+        module.add(inst)
 
     def localWriteAddRound(tc):
       is1st = tc == "A" # so far, A is always first
@@ -19189,7 +19192,8 @@ class KernelWriterAssembly(KernelWriter):
               writeInst = LocalWriteX(dstAddr=vgpr(lwa), src0=paramList[0], src1=paramList[1], ds=ds, comment=commentWithMemToken)
             # Attach LDS memory token to local write instructions so downstream
             # StinkyTofu passes can track local write dependencies.
-            recorderOf(self).ldsAccess(writeInst, operand(tc), WRITE)
+            recorderOf(self).ldsAccess(writeInst, operand(tc), WRITE,
+                                       ahead=1 if tP["localWriteSwapByteOffset"] else 0)
             # logical-IR migration (Phase 3): inside the localWrite logical_region
             # on a logical ISA, lower this ds_store to a LogicalLeaf (trial-gated).
             # Mem token is already set, so the eager lowering captures it. Outside a

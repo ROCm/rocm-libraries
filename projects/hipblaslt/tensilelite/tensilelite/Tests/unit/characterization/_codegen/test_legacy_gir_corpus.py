@@ -141,7 +141,7 @@ def test_compare_names_what_failed_to_emit_even_the_same_way_twice():
 def _withoutTdm():
     """The manifest entry of the kernel without TDM."""
     return next(entry for entry in corpus.MANIFEST
-                if (Families.OUT_OF_SCOPE, Families.NOT_PERSISTENT) in entry.expect)
+                if (Families.LOCAL_WRITE, Families.NOT_PERSISTENT) in entry.expect)
 
 
 def test_a_manifest_digest_that_misses_an_expected_family_exits_1(monkeypatch, tmp_path, capsys):

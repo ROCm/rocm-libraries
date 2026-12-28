@@ -30,6 +30,8 @@ TDM2_PGR1 = dict(TDM2_PGR2, PrefetchGlobalRead=1)
 TDM2_EPS = dict(TDM2_PGR1, ExpandPointerSwap=True)
 #: A tdm2_pap kernel GIR can own: the tdm2_pgr2 kernel above, prefetching the next tile.
 TDM2_PAP = dict(TDM2_PGR2, PrefetchAcrossPersistent=True)
+#: A local_write kernel GIR can own: the tdm2_pgr2 kernel above without TDM.
+LOCAL_WRITE = dict(TDM2_PGR2, enableTDMA=False, enableTDMB=False)
 
 
 @pytest.fixture
@@ -61,6 +63,7 @@ def test_gir_owns_every_ownable_family_by_default_in_every_build(monkeypatch, ar
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
     assert Mode.girFrameMode(TDM2_EPS) == Mode.OWN
     assert Mode.girFrameMode(TDM2_PAP) == Mode.OWN
+    assert Mode.girFrameMode(LOCAL_WRITE) == Mode.OWN
     assert Mode.ownedFamilies() == Mode.OWNABLE_FAMILIES
 
 
@@ -225,6 +228,17 @@ def test_gir_does_not_own_a_tdm2_pap_kernel_it_cannot_order(auto, overrides):
 def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
     auto(["tdm3"])
     assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
+
+
+@pytest.mark.parametrize("overrides, owned", [
+    ({}, True), ({"PrefetchGlobalRead": 1}, True), ({"PrefetchGlobalRead": 0}, True),
+    ({"ExpandPointerSwap": True}, True), ({"PrefetchAcrossPersistent": True}, True),
+    ({"enableTDMA": True}, False), ({"1LDSBuffer": 1}, False), ({"_StinkyTofuOptLevel": 0}, False),
+    ({"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 1}}, False), ({"ISA": (9, 4, 2)}, False),
+])
+def test_gir_owns_the_kernels_whose_local_writes_fill_both_operands(auto, overrides, owned):
+    auto(["local_write"])
+    assert (Mode.girFrameMode(dict(LOCAL_WRITE, **overrides)) == Mode.OWN) == owned
 
 
 @pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])

@@ -357,6 +357,29 @@ def test_owning_tdm2_eps_changes_its_ownable_kernels_alone():
     assert owned >= 3
 
 
+def test_owning_the_kernels_without_tdm_orders_their_local_writes():
+    # A trip fills each buffer with several stores. Each wave writes its own part of it, so a fence
+    # stands ahead of the fill and ahead of its first read, and none between two of its stores.
+    owned = 0
+    for entry in corpus.LOCAL_WRITE:
+        before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_PAP) if not err}
+        for base, src, err, kernel in _emitEntry(entry):
+            assert err == 0 and base in before
+            changed = corpus.canonicalAsm(src) != corpus.canonicalAsm(before[base])
+            assert changed == Mode.ownable(kernel), base
+            if not changed:
+                continue
+            owned += 1
+            assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+            if not _severalWaves(kernel):
+                continue
+            start = src.index("\nlabel_LoopBeginL:")
+            end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+            fences = re.findall(r"GIR fence \((\S+)\)", src[start:end])
+            assert {kind for fence in fences for kind in fence.split(",")} == {"RAW", "WAR"}, base
+    assert owned >= 5
+
+
 def test_the_waves_of_a_split_half_plr_loop_meet_at_the_same_barriers():
     # Wave 0 runs its own copy of the loop and alone posts the cluster signal. Each copy once chose
     # its cluster handshakes by itself; the choices differed under GIR's fences, and the kernel hung.

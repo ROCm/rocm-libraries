@@ -9,7 +9,7 @@ import pytest
 import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SAndB32, SBarrier, SBfeU32,
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, DSStoreB32, Instruction, SAndB32, SBarrier, SBfeU32,
                                 SBranch, SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32,
                                 SEndpgm, SLShiftRightB32, SMovB32, SNop, SSetPCB64, SSwapPCB64,
                                 TensorLoadToLds, VMovB32, VReadfirstlaneB32)
@@ -78,6 +78,15 @@ class _Recording:
         access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
+
+    def write(self, token, ahead=0):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.WRITE_STREAM, True,
+                                                 ahead=ahead))
+        access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
+                  "absolute": token, "cross_agent": True}
+        return Recorder._attachTokens(DSStoreB32(dstAddr=vgpr(4), src=vgpr(5),
+                                                 ds=DSModifiers(offset=0), comment=""),
+                                      [token], Recorder.Stamp(action, "Ds", (access,)))
 
     def swap(self, stream, instructions=1, detour=False):
         """One swap of `stream`, marked on each of `instructions` instructions as `swap` marks
@@ -448,6 +457,77 @@ def test_swaps_in_two_loops_or_under_a_header_without_an_action_are_refused():
                             SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
     with pytest.raises(Recorder.GirFrameCheckError, match="header holds no action"):
         Finalize.nameActions(_writer(rec.records), emptyHeader)
+
+
+def test_the_local_writes_of_one_fill_are_one_action():
+    """A trip fills a buffer with as many stores as a wave's share takes. The write address's swap
+    ends the fill, and so does a read of the buffer: the store past it belongs to the next fill."""
+    rec = _Recording()
+    write = Recorder.WRITE_STREAM
+    stores = [rec.write(0), rec.write(0), rec.write(1), rec.write(1)]
+    body = _module("body", _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", stores[0], rec.read(1, ahead=1), stores[1], rec.swap(write),
+                           *stores[2:]))
+    Finalize.nameActions(_writer(rec.records), body)
+    actions = [store.getGirActionData()["action_id"] for store in stores]
+    assert actions[0] == actions[1] != actions[2] == actions[3]
+    rec = _Recording(ring=1)
+    first, second = rec.write(0), rec.write(0)
+    body = _module("body", _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", first, rec.read(0), second))
+    Finalize.nameActions(_writer(rec.records, ring=1), body)
+    assert first.getGirActionData()["action_id"] != second.getGirActionData()["action_id"]
+
+
+def test_a_local_write_carries_the_token_of_the_buffer_its_address_points_at():
+    def body(rec, token, ahead):
+        return _module("body", _module("setupNewTile", rec.fill(0)),
+                       _module("loopBody", rec.write(token, ahead=ahead), rec.read(0),
+                               rec.swap(Recorder.WRITE_STREAM)))
+
+    for token, ahead in ((0, 0), (1, 1)):
+        rec = _Recording()
+        Finalize.nameActions(_writer(rec.records), body(rec, token, ahead))
+        rec = _Recording()
+        with pytest.raises(Recorder.GirFrameCheckError, match="its write address buffer"):
+            Finalize.nameActions(_writer(rec.records), body(rec, 1 - token, ahead))
+
+
+def test_a_loop_that_reaches_its_buffers_by_offset_holds_the_generations_without_a_swap():
+    """ExpandPointerSwap with local writes: neither copy of the loop swaps, only its exit does."""
+    rec = _Recording()
+    write, read = Recorder.WRITE_STREAM, Recorder.READ_STREAM
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0), rec.write(0), rec.swap(write)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.write(1),
+                           rec.read(1, ahead=1), rec.write(0, ahead=1),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment=""), rec.swap(read)),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.read(1))))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    [loop] = [block for block in frame.blocks if block.label == "label_LoopBeginL"]
+    assert {incoming.dst for incoming in frame.contract.incomings} >= {loop.anchor}
+    assert {("A", read), ("A", write)} <= {frame.streams[gen] for gen in frame.contract.generations}
+
+
+def test_copies_of_a_loop_that_does_not_swap_pass_the_generations_through():
+    """AdaptiveGemmNTAB runs one of several copies of the main loop. None moves a phase, so the first
+    holds the generations and a transition into another needs no entry of its own."""
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+
+    def copy(name, *then):
+        return (Label(name, ""), rec.read(0), rec.read(1, ahead=1),
+                SCBranchSCC0(labelName="label_" + name, comment=""), *then)
+
+    body = _module("body", _module("setupNewTile", rec.fill(0), rec.fill(0),
+                                   SCBranchSCC1(labelName="label_L2", comment="")),
+                   _module("loopBody", *copy("L1", SBranch(labelName="label_End", comment="")),
+                           *copy("L2"), Label("End", "")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.read(0), rec.swap(read))))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    anchors = {block.label: block.anchor for block in frame.blocks}
+    into = {incoming.dst for incoming in frame.contract.incomings}
+    assert anchors["label_L1"] in into and anchors["label_L2"] not in into
 
 
 def _withStoreLoop(rec, *loopItems):

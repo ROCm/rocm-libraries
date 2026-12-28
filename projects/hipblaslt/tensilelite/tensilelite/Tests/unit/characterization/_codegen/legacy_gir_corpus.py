@@ -95,6 +95,16 @@ PAP = (
     Entry(_STREAMK + "sk_sgemm_pap.yaml", 1, 4, {(Families.TDM2_PAP, _SK)}),
 )
 
+#: Kernels without TDM, whose local writes fill the buffers: with two stores a fill, with
+#: ExpandPointerSwap at PGR1 and PGR2, and behind a StreamK tile loop.
+LOCAL_WRITE = (
+    Entry(CORPUS_CONFIG, 5, 1, {(Families.LOCAL_WRITE, _NONE)}),
+    Entry(_STREAMK + "sk_hgemm_quick.yaml", 0, 3, {(Families.LOCAL_WRITE, _SK)}),
+    Entry(_STREAMK + "sk_sgemm_pap.yaml", 0, 4, {(Families.LOCAL_WRITE, _SK)}),
+    Entry(_COMMON + "zgemm_gfx1250.yaml", 0, 2, {(Families.LOCAL_WRITE, _NONE)}),
+    Entry(_COMMON + "tdm_store_gfx1250.yaml", 11, 2, {(Families.LOCAL_WRITE, _SK)}),
+)
+
 #: A2AGemm at PGR2 and at PGR1, and GemmA2A.
 FUSED_A2A = (
     Entry(_COMM + "a2a_gemm.yaml", 0, 3, {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
@@ -110,8 +120,7 @@ RAP = (
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
-#: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
-#: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
+#: its first fork permutations. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
 #: fp32, tdm3 with MX, and each of the three with LocalSplitU 2; tdm2_pap with both tile loops, PGR1, MX, two
 #: waves and PrefetchLocalRead 0 with PrefetchGL2; tdm2_eps with another data type and the StreamK
 #: tile loop. One kernel each of tdmpluslds_tdm_gfx1250 and tdm_advanced is a tdm3 kernel GIR owns.
@@ -130,7 +139,6 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
-    Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
     Entry(_COMMON + "tdmpluslds_tdm_gfx1250.yaml", 0, 8,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM3, _NONE)}),
     Entry(_COMMON + "tdm_advanced.yaml", 3, 2,
@@ -149,7 +157,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP + FUSED_A2A + RAP
+) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE
 
 
 def entryName(entry):
