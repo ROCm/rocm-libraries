@@ -366,6 +366,20 @@ bool readAction(const Record& record, std::string_view key, uint64_t& out) {
     return result.ec == std::errc{} && result.ptr == text.data() + text.size();
 }
 
+/// Whether every branch in \p source names another label than \p label, so that it only falls
+/// through to it. A branch without a label is taken to jump there.
+bool onlyFallsThroughTo(const BasicBlock& source, const std::string& label) {
+    bool branches = false;
+    for (const IRBase& node : source) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (inst == nullptr || !isBranch(*inst)) continue;
+        branches = true;
+        const std::string target = getBranchTarget(*inst);
+        if (target.empty() || target == label) return false;
+    }
+    return branches;
+}
+
 /// The blocks that run after \p source but not on every path: those reached from it without passing
 /// its nearest post-dominator, or every block it reaches when it has none.
 std::unordered_set<const BasicBlock*> divergentBlocks(const BasicBlock& source) {
@@ -757,10 +771,9 @@ Expected<GirFrameAnalysis::Result> GirFrameAnalysis::build(Function& function,
             const auto& successors = source.getSuccessors();
             if (std::find(successors.begin(), successors.end(), &*target) == successors.end())
                 continue;
+            // Such as the latch of a loop that ends right ahead of the label.
+            if (onlyFallsThroughTo(source, label)) continue;
             GirDivergentRegion region{&source, divergentBlocks(source)};
-            if (region.blocks.contains(&source))
-                return refuse("GirFrameAnalysis: the agents that take the divergent branch to " +
-                              label + " and those that do not only meet again past a loop");
             if (!region.blocks.empty()) result.divergentRegions.push_back(std::move(region));
         }
     }

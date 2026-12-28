@@ -3181,6 +3181,78 @@ TEST(GirFrameAnalysisTest, ADivergentRegionHoldsBothArmsUpToTheirJoin) {
     EXPECT_EQ(frames.divergentRegionOf(join), nullptr);
 }
 
+// The latch of a loop that ends right ahead of the label falls through to it. Only the branch that
+// jumps there parts the agents.
+TEST(GirFrameAnalysisTest, ALoopLatchAheadOfADivergentLabelIsNoDivergentBranch) {
+    Function function("divergent_past_loop");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* head = function.createBasicBlock("head");
+    BasicBlock* row = function.createBasicBlock("row");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(head, row);
+    function.addEdge(head, exit);
+    function.addEdge(row, row);
+    function.addEdge(row, exit);
+    StinkyInstruction* fill = createTensorLoadInBlock(head, GfxArchID::Gfx1250, 0, 8);
+    fill->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+    for (const auto& [block, target] : {std::pair{head, "exit"}, std::pair{row, "row"}}) {
+        AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+        StinkyInstruction* branch =
+            builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+        branch->addModifier<LabelData>(LabelData{target});
+    }
+    function.setStringMetaData(kGirFrameContractKey, "gir-frame-contract\ndivergent label=exit\n");
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    ASSERT_EQ(frames.divergentRegions.size(), 1u);
+    EXPECT_EQ(frames.divergentRegions[0].source, head);
+    EXPECT_EQ(frames.divergentRegions[0].blocks, (std::unordered_set<const BasicBlock*>{row}));
+}
+
+// head -> body -> latch -> exit, a loop that agents leave from `head` on different trips. No block
+// in it is on every agent's path, and neither is any place ahead of the branch.
+TEST(GirFrameAnalysisTest, AFenceInALoopThatAgentsLeaveOnDifferentTripsIsRefused) {
+    for (const bool fenceInside : {true, false}) {
+        Function function("divergent_loop_exit");
+        setFunctionArch(function, GfxArchID::Gfx1250);
+        setFunctionNumWaves(function, 2);
+        BasicBlock* entry = function.createBasicBlock("entry");
+        BasicBlock* head = function.createBasicBlock("head");
+        BasicBlock* body = function.createBasicBlock("body");
+        BasicBlock* latch = function.createBasicBlock("latch");
+        BasicBlock* exit = function.createBasicBlock("exit");
+        function.addEdge(entry, head);
+        function.addEdge(head, body);
+        function.addEdge(head, exit);
+        function.addEdge(body, latch);
+        function.addEdge(latch, head);
+        function.addEdge(latch, exit);
+        for (const auto& [block, target] : {std::pair{head, "exit"}, std::pair{latch, "head"}}) {
+            AsmIRBuilder builder(*block, GfxArchID::Gfx1250);
+            StinkyInstruction* branch =
+                builder.create(getMCIDByUOp(GFX::s_cbranch_scc1, GfxArchID::Gfx1250));
+            branch->addModifier<LabelData>(LabelData{target});
+        }
+        StinkyInstruction* fill = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+        fill->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
+        StinkyInstruction* read =
+            createDsReadB128InBlock(fenceInside ? body : exit, GfxArchID::Gfx1250, 0, 20);
+        read->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+        function.setStringMetaData(kGirFrameContractKey,
+                                   "gir-frame-contract\ndivergent label=exit\n");
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        PassContext context;
+        context.setGemmTileConfig(function.getGemmTileConfig());
+        createGirFencePlacementPass()->run(function, context, analyses);
+        EXPECT_EQ(context.isKernelRejected(), fenceInside);
+    }
+}
+
 constexpr const char* kPrunedStateContract =
     "gir-frame-contract\n"
     "gen 0  ring=2 entry=0\n"

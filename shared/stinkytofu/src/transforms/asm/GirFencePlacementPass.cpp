@@ -1435,6 +1435,11 @@ class GirFencePlacementPass final : public StinkyInstPass {
                        frames.divergentRegionOf(marker->getParent())) {
                 const std::string where =
                     "the divergent branch of '" + region->source->getLabel() + "'";
+                // The agents take the branch on different trips, and only meet again past the loop.
+                if (region->blocks.contains(region->source))
+                    return Anchor::Error("GirFencePlacementPass: a fence falls behind " + where +
+                                         ", which lies in a loop that agents leave on "
+                                         "different trips");
                 // A fence ahead of the branch does not order what the region moves before `marker`.
                 std::unordered_set<const BasicBlock*> seen;
                 std::vector<const BasicBlock*> work{marker->getParent()};
