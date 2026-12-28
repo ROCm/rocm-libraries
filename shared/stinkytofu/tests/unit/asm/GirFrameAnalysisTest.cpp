@@ -1045,6 +1045,52 @@ TEST(GirFrameAnalysisTest, OnlyAStatedSingleWaveDropsTheCrossAgentHazards) {
     EXPECT_EQ(crossAgentHazards(1), 0);
 }
 
+TEST(GirFrameAnalysisTest, RedundantWaitsOfAnUnrolledLoopAreRelaxedTogether) {
+    // Every read of the loop asks for the fill, and the wait at the first one answers them all.
+    constexpr int kReads = 16;
+    Function function("relax");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(loop, loop);
+    StinkyInstruction* copy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    copy->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, false}}});
+    std::vector<const StinkyInstruction*> reads;
+    for (int i = 0; i < kReads; ++i) {
+        StinkyInstruction* read =
+            createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4 * i, 4 * kReads);
+        const uint64_t action = i + 1;
+        read->addModifier<GirActionData>(GirActionData{
+            action, action, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, false}}});
+        reads.push_back(read);
+    }
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const size_t before = waitcnt::girPlannerWork().simulations;
+    insertGirFrameWaits(function, context, analyses);
+    // Two evaluations settle the waits and a third takes the redundant ones away, however many
+    // reads there are.
+    EXPECT_EQ(waitcnt::girPlannerWork().simulations - before, 3u);
+
+    int tensorWaits = 0;
+    const StinkyInstruction* previous = nullptr;
+    for (IRBase& node : *loop) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (!inst) continue;
+        if (inst == reads.front()) {
+            ASSERT_NE(previous, nullptr);
+            EXPECT_TRUE(previous->is(InstFlag::IF_WaitTensorCnt));
+        }
+        tensorWaits += inst->is(InstFlag::IF_WaitTensorCnt);
+        previous = inst;
+    }
+    EXPECT_EQ(tensorWaits, 1);
+}
+
 TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     Function function("wait");
     setFunctionArch(function, GfxArchID::Gfx1250);
