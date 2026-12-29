@@ -6,7 +6,7 @@
 
 import unittest
 
-from check_expert_mode_waits import find_hazards
+from check_expert_mode_waits import find_hazards, scratch_bytes
 
 
 def fields(*code):
@@ -89,6 +89,11 @@ class Waits(unittest.TestCase):
                 "s_endpgm",
             )
             self.assertEqual(fields(*code), ["vm_vsrc"])
+
+    def test_scratch_memory_is_found(self):
+        code = "\t.amdhsa_kernel _Z1a\n\t\t.amdhsa_private_segment_fixed_size 0\n"
+        code += "\t.amdhsa_kernel _Z1b\n\t\t.amdhsa_private_segment_fixed_size 36"
+        self.assertEqual(scratch_bytes(code.split("\n")), {"_Z1a": 0, "_Z1b": 36})
 
 
 if __name__ == "__main__":

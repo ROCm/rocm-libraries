@@ -22,7 +22,8 @@ namespace ck_tile {
 //      and the buffer of tile i - 2 is free for the next transfer,
 //   3. moves its state to the row max of tile i and runs PV of tile i - 1. P of tile i is computed
 //      between the WMMAs, which leave the vector ALU idle, and stored at the end.
-// The reads of a run start in the last WMMAs of the run before it.
+// The reads of a run start in the last WMMAs of the run before it; in fp8 they are all issued ahead
+// of that run.
 template <typename Problem_, typename Policy_ = MlaDecodePipelineTdmPolicy>
 struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
 {
@@ -77,9 +78,10 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         static constexpr index_t kSteps  = kVSteps / kNumWaves;
         struct
         {
-            Result o[kSteps]; // not divided by the row sum
+            Result o[kSteps]; // not divided by weight_sum
             float row_max;    // log2 domain
             float row_sum;
+            float weight_sum; // the row sum, in fp8 see MlaDecodeTdmBase::WeightSums
         } group[kGroups];
 
         CK_TILE_DEVICE static index_t FirstRow(index_t i_group) { return i_group * 16; }
@@ -153,7 +155,8 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         Result o[kGroups][kSteps];
         float row_max[kGroups];
         float row_sum[kGroups];
-        index_t seen_end[kGroups]; // the tokens a row sees end here
+        typename Base::template WeightSums<kGroups> weights; // of fp8
+        index_t seen_end[kGroups];                           // the tokens a row sees end here
         wait_valu();
         static_for<0, kGroups, 1>{}([&](auto g) {
             const LdsBytes q_base = Base::KBase(q_lds + g * kBlockBytes, lane);
@@ -178,6 +181,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         // too short to wait for registers between them.
         constexpr bool kReadsAll = Base::kIsFp8;
         constexpr index_t kNumV  = Base::kPOperands * kSteps;
+        static_assert(!Base::kIsFp8 || kGroups < kNumV); // for WeightSums
         typename Base::template ReadAhead<kReadsAll ? kKSteps : kReadAhead> k;
         typename Base::template ReadAhead<kReadsAll ? kNumV : kReadAhead> v;
         const auto k_loader = [&](index_t i_tile) {
@@ -364,6 +368,9 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
 
                         if constexpr(kHasQK && Base::kIsFp8)
                             softmax_fp8.Step(number<i * kGroups + g>{}, scores_of);
+                        if constexpr(Base::kIsFp8 && g == kGroups - 1)
+                            weights.Step(
+                                i, [&](auto j) { return Base::Join(p_old[j][0], p_old[j][1]); });
                         // at the last WMMA of a step, see ReadAhead
                         if constexpr(kHasQK && !Base::kIsFp8 && g == kGroups - 1)
                             static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
@@ -422,7 +429,11 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                 if(rescale)
                     static_for<0, kGroups, 1>{}([&](auto g) {
                         if(!Base::kIsFp8 || shrink[g] < 1.f)
+                        {
                             static_for<0, kSteps, 1>{}([&](auto d) { o[g][d] *= shrink[g]; });
+                            if constexpr(Base::kIsFp8)
+                                weights.sum[g] *= shrink[g];
+                        }
                     });
             }
         };
@@ -471,6 +482,7 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
             r.group[g].row_max = row_max[g] - Base::kPLog2;
             r.group[g].row_sum = 0.f;
             static_for<0, kNumWaves, 1>{}([&](auto w) { r.group[g].row_sum += parts[g][w]; });
+            r.group[g].weight_sum = Base::kIsFp8 ? weights.sum[g] : r.group[g].row_sum;
         });
         return r;
     }

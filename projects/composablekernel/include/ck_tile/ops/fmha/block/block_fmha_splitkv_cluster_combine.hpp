@@ -154,7 +154,8 @@ struct BlockFmhaSplitKVClusterCombine
     // the combine). That holds because the rows the last workgroup reads are stored at device scope
     // or were acknowledged ahead of such a store, and each wave's stores are acknowledged before
     // the workgroup counts: gfx1250 keeps its L2s coherent (no MTYPE NC), so an acknowledged store
-    // of any scope is ahead of a later one of device scope. The relaxed count orders nothing in the
+    // of any scope is ahead of a later one of device scope. Tensor stores have to be of device
+    // scope and waited for with s_wait_tensorcnt. The relaxed count orders nothing in the
     // memory model; a target with L2s that are not coherent, a narrower scope here, or a dropped
     // store fence would read stale rows without failing any build.
     CK_TILE_DEVICE static bool IsLastToArrive(int32_t* counter, index_t count, void* smem)

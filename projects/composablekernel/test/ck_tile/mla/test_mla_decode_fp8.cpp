@@ -115,6 +115,116 @@ TEST_F(MlaDecodeFp8, SingleTokenIsExact)
     }
 }
 
+// The weights of the tokens add up to 1 however P is rounded: with a V of ones O is one, also where
+// a few tokens have most of the weight. The scores come from the rope part.
+TEST_F(MlaDecodeFp8, WeightsAddUpToOne)
+{
+    for(int s_k : {2, 3, 100, 3000})
+    {
+        const std::vector<int32_t> one{1};
+        auto p = make_mla_decode_problem(one, {s_k}, 128, 64, 4 * kScale, true, 97);
+        for(int t = 0; t < s_k; ++t)
+            for(int d = 0; d < kMlaHdimV; ++d)
+                p.kv(p.kv_indices[t / 64], t % 64, 0, d) =
+                    ck_tile::type_convert<ck_tile::bf16_t>(1.f);
+        make_mla_decode_fp8(p, 0.0625f, 0.03125f);
+        const ck_tile::stream_config config{nullptr, false};
+        for(int tile : kTiles)
+            for(int n : {1, 4, 32, kMlaBalanced})
+            {
+                SCOPED_TRACE(testing::Message()
+                             << "s_k " << s_k << ", tile " << tile << ", splits " << n);
+                auto o   = p.make_o();
+                auto lse = p.make_lse();
+                ASSERT_GE(run_mla_decode(p, {tile, n}, true, config, o, lse).time_ms, 0.f);
+                for(const auto x : o)
+                    ASSERT_NEAR(ck_tile::type_convert<float>(x), 1.f, 0.008f); // a bf16 ulp
+            }
+    }
+}
+
+// More splits than token tiles, sequences without tokens, and a batch without any.
+TEST_F(MlaDecodeFp8, EmptySplits)
+{
+    for(int tile : kTiles)
+        for(int n : {1, 4, 32, kMlaBalanced})
+        {
+            SCOPED_TRACE(testing::Message() << "tile " << tile << ", splits " << n);
+            expect_fp8_matches({0, 1, 40, 700}, 16, 64, {tile, n});
+            expect_fp8_matches({0, 0}, 16, 64, {tile, n});
+        }
+}
+
+TEST_F(MlaDecodeFp8, MostQueryTokens)
+{
+    for(bool causal : {true, false})
+        for(int tile : kTiles)
+            expect_matches_reference(
+                make_fp8_problem({64}, {300}, 4, 64, kScale, causal, 101), true, {tile, 2});
+}
+
+// A NaN in a row of Q shows in all of that row's results, and in no other row.
+TEST_F(MlaDecodeFp8, NanQueriesGiveNan)
+{
+    constexpr int kNanHead = 3;
+    auto p                 = make_mla_decode_problem({1}, {2000}, 16, 64, kScale, true, 103);
+    for(int d = 0; d < kMlaHdimQK; ++d)
+        p.q(0, kNanHead, d) = ck_tile::numeric<ck_tile::bf16_t>::quiet_NaN();
+    make_mla_decode_fp8(p, 0.0625f, 0.03125f);
+    const ck_tile::stream_config config{nullptr, false};
+    for(int tile : kTiles)
+        for(int n : {1, 4, 32, kMlaBalanced})
+        {
+            SCOPED_TRACE(testing::Message() << "tile " << tile << ", splits " << n);
+            auto o   = p.make_o();
+            auto lse = p.make_lse();
+            ASSERT_GE(run_mla_decode(p, {tile, n}, true, config, o, lse).time_ms, 0.f);
+            for(int h = 0; h < 16; ++h)
+            {
+                EXPECT_EQ(std::isnan(lse(0, h)), h == kNanHead) << h;
+                for(int d = 0; d < kMlaHdimV; ++d)
+                    ASSERT_EQ(std::isnan(ck_tile::type_convert<float>(o(0, h, d))), h == kNanHead)
+                        << h << ", " << d;
+            }
+        }
+}
+
+// The partial results of both data types take turns in one workspace, and in the same places: one
+// that is read too early is one of another launch. Many launches, since that shows in few of them.
+TEST_F(MlaDecodeFp8, LaunchesShareTheWorkspace)
+{
+    const std::vector<int32_t> seqlens_q{1, 1}, seqlens_k{4000, 4096};
+    mla_decode_problem problems[]{
+        make_fp8_problem(seqlens_q, seqlens_k, 64, 64, kScale, true, 107),
+        make_mla_decode_problem(seqlens_q, seqlens_k, 64, 64, kScale, true, 109),
+        make_fp8_problem(seqlens_q, seqlens_k, 64, 64, kScale, true, 113)};
+    std::vector<ck_tile::HostTensor<ck_tile::bf16_t>> o_ref;
+    std::vector<ck_tile::HostTensor<float>> lse_ref;
+    for(const auto& p : problems)
+    {
+        o_ref.push_back(p.make_o());
+        lse_ref.push_back(p.make_lse());
+        p.run_reference(o_ref.back(), lse_ref.back());
+    }
+    ck_tile::DeviceMem workspace(std::size_t{1} << 28);
+    workspace.SetZero();
+    const ck_tile::stream_config config{nullptr, false};
+    for(int tile : kTiles)
+        for(int n : {2, 32, kMlaBalanced})
+            for(int i = 0; i < 60; ++i)
+            {
+                SCOPED_TRACE(testing::Message()
+                             << "tile " << tile << ", splits " << n << ", launch " << i);
+                const auto& p = problems[i % 3];
+                auto o        = p.make_o();
+                auto lse      = p.make_lse();
+                ASSERT_GE(run_mla_decode(p, {tile, n}, true, config, o, lse, &workspace).time_ms,
+                          0.f);
+                ASSERT_TRUE(
+                    check_mla_decode(o, lse, true, o_ref[i % 3], lse_ref[i % 3], p.data_type));
+            }
+}
+
 TEST_F(MlaDecodeFp8, ScalesThatAreNoPowerOfTwo)
 {
     for(int tile : kTiles)

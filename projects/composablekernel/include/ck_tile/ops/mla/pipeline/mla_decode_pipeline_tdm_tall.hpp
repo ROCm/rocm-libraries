@@ -19,7 +19,8 @@ namespace ck_tile {
 //   1. runs QK of its rows on tile i and waits for its part of tile i + 1,
 //   2. meets the others: P of tile i - 1 and all of tile i + 1 are there, and the buffer of tile
 //      i - 2 is free for the next transfer,
-//   3. runs PV of tile i - 1, computing P of tile i between the WMMAs,
+//   3. runs PV of tile i - 1, computing P of tile i between the WMMAs in bf16 and ahead of them in
+//      fp8, whose WMMAs are too short for it,
 //   4. stores P of tile i once all have read that of tile i - 1. The LDS has room for one P only. A
 //      split barrier, signalled halfway through PV, makes that wait short.
 template <typename Problem_, typename Policy_ = MlaDecodePipelineTdmTallPolicy>
@@ -85,9 +86,10 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         static constexpr index_t kSteps  = kVSteps / kNumWaves;
         struct
         {
-            Result o[kSteps]; // not divided by the row sum
+            Result o[kSteps]; // not divided by weight_sum
             float row_max;    // log2 domain
             float row_sum;
+            float weight_sum;
         } group[kGroups];
 
         CK_TILE_DEVICE static index_t FirstRow(index_t i_group) { return i_group * 16; }
@@ -160,6 +162,8 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         Operand q[kOwnGroups][kKSteps];
         float row_max[kOwnGroups];
         float row_sum[kOwnGroups];
+        float weight_sum[kGroups]; // of fp8, see MlaDecodeTdmBase::AddWeights
+        static_for<0, kGroups, 1>{}([&](auto g) { weight_sum[g] = 0.f; });
         static_for<0, kOwnGroups, 1>{}([&](auto g) {
             const LdsBytes q_base = Base::KBase(q_at(g), lane);
             static_for<0, kKSteps, 1>{}([&](auto i) { q[g][i] = Base::LoadK(q_base, i); });
@@ -321,11 +325,26 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     row_sum[g] *= own[g];
                     sum[g] = 0.f;
                 });
+            float weight[kGroups]; // of the P that PV takes now; no other WMMA has work here
+            const auto add_weights = [&](auto g) {
+                if constexpr(kHasPV && Base::kIsFp8)
+                    weight[g] = Base::AddWeights(Base::Join(p_old[g][0], p_old[g][1]));
+            };
+            if constexpr(!(kHasQK && kSoftmaxAtOnce))
+                static_for<0, kGroups, 1>{}(add_weights);
             if constexpr(kHasQK && kSoftmaxAtOnce)
             {
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
                     float sums[kBlocks];
                     static_for<0, kBlocks, 1>{}([&](auto t) {
+                        // beside the last blocks: P has to come from LDS first
+                        constexpr index_t kLast = kBlocks / 2;
+                        if constexpr(g == kOwnGroups - 1 && t >= kBlocks - kLast)
+                        {
+                            constexpr index_t j = t - (kBlocks - kLast);
+                            static_for<j * kGroups / kLast, (j + 1) * kGroups / kLast, 1>{}(
+                                add_weights);
+                        }
                         sums[t] =
                             p_new[g][t].Softmax(s[g][t], scale_log2, Base::kPLog2 - row_max[g]);
                     });
@@ -362,9 +381,15 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     [&](auto g) { shrinks[g] = __builtin_amdgcn_ballot_w32(shrink[g] < 1.f); });
                 static_for<0, kGroups, 1>{}([&](auto g) {
                     if(__builtin_expect(shrinks[g] != 0, false))
+                    {
                         static_for<0, kSteps, 1>{}([&](auto d) { o[g][d] *= shrink[g]; });
+                        weight_sum[g] *= shrink[g];
+                    }
                 });
             }
+
+            if constexpr(kHasPV && Base::kIsFp8)
+                static_for<0, kGroups, 1>{}([&](auto g) { weight_sum[g] += weight[g]; });
 
             if constexpr(kSteady && kFlushesInSoftmax)
             {
@@ -497,6 +522,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                 Base::template LoadLds<float>(shrink_base(lane) + g * kGroupFloats);
             r.group[g].row_sum =
                 Base::template LoadLds<float>(shrink_base(lane) + (g * kGroupFloats + kRowBytes));
+            r.group[g].weight_sum = Base::kIsFp8 ? weight_sum[g] : r.group[g].row_sum;
         });
         wait_vmem_sources(); // for the flush that can follow, which writes registers
         return r;

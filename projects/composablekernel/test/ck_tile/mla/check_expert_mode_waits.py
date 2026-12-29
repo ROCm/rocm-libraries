@@ -13,9 +13,12 @@ looks for them in the assembly, along all paths of every kernel:
   VALU reads a register, VMEM writes it                 needs va_vdst
   VMEM reads a register, VALU or VMEM writes it         needs vm_vsrc
 
+It also fails kernels that spill registers to scratch memory: they still compute the right results,
+several times slower, and the tallest tiles use nearly all registers.
+
 usage: check_expert_mode_waits.py [--min-kernels N] kernel.s | directory
 A directory is searched for the gfx125x assembly that -save-temps leaves, one file per target.
-The exit status is 1 if there are hazards, or a file has fewer than N MLA kernels in the mode.
+The exit status is 1 if there are hazards or spills, or a file has fewer than N MLA kernels in the mode.
 """
 
 import argparse
@@ -275,8 +278,20 @@ def find_hazards(body):
     return hazards
 
 
+def scratch_bytes(lines):
+    """The scratch memory per lane of every kernel in the file, by name."""
+    sizes, name = {}, None
+    for line in lines:
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == ".amdhsa_kernel":
+            name = fields[1]
+        elif len(fields) == 2 and fields[0] == ".amdhsa_private_segment_fixed_size":
+            sizes[name] = int(fields[1])
+    return sizes
+
+
 def check_file(path, min_kernels):
-    """Prints the hazards of the MLA kernels in the file; true if there are none."""
+    """Prints the hazards and spills of the MLA kernels in the file; true if there are none."""
     lines = path.read_text(encoding="utf-8").split("\n")
     functions, body = [], None
     for number, line in enumerate(lines, 1):
@@ -289,7 +304,8 @@ def check_file(path, min_kernels):
         elif body is not None:
             body.append((number, line))
 
-    checked, failed = 0, 0
+    checked, failed, spilled = 0, 0, 0
+    scratch = scratch_bytes(lines)
     for name, body in functions:
         text = "\n".join(line for _, line in body)
         # the kernels switch the mode on themselves
@@ -300,15 +316,19 @@ def check_file(path, min_kernels):
         ):
             continue
         checked += 1
+        if scratch.get(name) != 0:
+            spilled += 1
+            print(f"{name[:80]}: {scratch.get(name)} bytes of scratch memory")
         for first, second, field in sorted(find_hazards(body), key=lambda h: h[1])[:10]:
             failed += 1
             print(f"{name[:80]}: no {field} wait between")
             print(f"  {first}: {lines[first - 1].strip()}")
             print(f"  {second}: {lines[second - 1].strip()}")
     print(
-        f"{path.name}: {checked} kernels in the expert scheduling mode, {failed} hazards"
+        f"{path.name}: {checked} kernels in the expert scheduling mode, {failed} hazards, "
+        f"{spilled} with spills"
     )
-    return failed == 0 and checked >= min_kernels
+    return failed == 0 and spilled == 0 and checked >= min_kernels
 
 
 def main():

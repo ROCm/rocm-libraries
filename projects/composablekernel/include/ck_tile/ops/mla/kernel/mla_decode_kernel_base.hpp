@@ -175,7 +175,8 @@ struct MlaDecodeKernelBase
     static_assert(kM0 * kStagedPitch <= Pipeline::kStages * Pipeline::kTileBytes);
 
     // The tile's rows from row_begin on; o and lse are those of row 0, lse may be null.
-    // kDeviceScope: other workgroups read them during the launch.
+    // kDeviceScope: other workgroups read them during the launch. Fences do not cover tensor
+    // stores: O is there for them after the wait at the end, by a read of device scope.
     template <bool kDeviceScope = false>
     CK_TILE_DEVICE static void StoreResult([[maybe_unused]] float v_scale,
                                            const BlockResult& result,
@@ -212,7 +213,7 @@ struct MlaDecodeKernelBase
             lse_offs[g]       = rows[g] * sizeof(LSEDataType);
             // Without a visible token the row sum is 0 and so is O. A NaN goes on to O and the LSE.
             const bool empty = part.row_sum == 0.f;
-            float rcp        = empty ? 0.f : 1.f / part.row_sum;
+            float rcp        = empty ? 0.f : 1.f / part.weight_sum;
             if constexpr(std::is_same_v<KVDataType, fp8_t>)
                 rcp *= v_scale;
             static_for<0, kSteps, 1>{}([&](auto i) {

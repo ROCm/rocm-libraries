@@ -436,6 +436,40 @@ struct MlaDecodeTdmBase
     // The row max moves only when a tile exceeds it by more than this, in the log2 domain:
     // rescaling O takes a multiply per output.
     static constexpr float kMaxLead = Policy::template GetMaxLead<Problem>();
+    // P is at most 2^(kPLog2 + kMaxLead). The conversion to fp8 does not saturate: a P that rounds
+    // to more than 448 would be NaN.
+    static_assert(!kIsFp8 || kPLog2 + kMaxLead < 8.8074f);
+
+    // O in fp8 is divided by the sum of the P that PV has used: divided by the row sum, which is of
+    // P before it is rounded, the weights of a row's tokens would not add up to 1. AddWeights adds
+    // up a P operand for 16 rows, by a WMMA with ones.
+    CK_TILE_DEVICE static float AddWeights(const Operand& p)
+    {
+        constexpr int32_t kOnes = 0x38383838; // fp8
+        const Result sums       = Multiply(Operand(kOnes), p, Result{0.f});
+        return sums[0];
+    }
+    // The same between the WMMAs of PV: Step(i) belongs behind its step i.
+    template <index_t kGroups>
+    struct WeightSums
+    {
+        float sum[kGroups];
+        float last; // of the group before
+
+        CK_TILE_DEVICE WeightSums()
+        {
+            static_for<0, kGroups, 1>{}([&](auto g) { sum[g] = 0.f; });
+        }
+        // p_of(g): the P operand of group g
+        template <index_t I, typename POf>
+        CK_TILE_DEVICE void Step(number<I>, POf p_of)
+        {
+            if constexpr(I > 0 && I <= kGroups)
+                sum[I - 1] += last;
+            if constexpr(I < kGroups)
+                last = AddWeights(p_of(number<I>{}));
+        }
+    };
 
     // Fetches kBytes of the code that follows, from kBegin bytes on, while the wave has something
     // else to wait for. A launch runs all but the main loop once: it would wait for memory every
