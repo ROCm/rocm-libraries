@@ -101,6 +101,9 @@ REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM 
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
 FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
 ANCHOR = "anchor"    # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
+#: The kinds in no compute section: a fence the planner adds at the end, and an anchor, which
+#: emits nothing. Neither sets the LDS addresses, so neither starts or ends a section.
+UNSECTIONED = (FENCE, ANCHOR)
 
 
 class ActionRecord(NamedTuple):
@@ -110,7 +113,8 @@ class ActionRecord(NamedTuple):
     the order of its accesses. `ahead` is how many buffers past the one its LDS address points at an
     access goes, by its own offset: ExpandPointerSwap's second loop copy reads the other buffer that
     way instead of swapping the address. `detour` marks a swap on an arm the tokens do not follow
-    (`GirFrameRecorder.detour`)."""
+    (`GirFrameRecorder.detour`). `section` numbers the compute section the action is in, of which
+    ReuseAcrossPersistent emits two; a fence is in none, since the planner adds it at the end."""
     kind: str
     stream: str = ""
     rotating: bool = False
@@ -119,6 +123,7 @@ class ActionRecord(NamedTuple):
     guards: tuple = ()
     ahead: int = 0
     detour: bool = False
+    section: int = 0
 
     def streamOf(self, index):
         """The stream the action's access number `index` rotates in, or "" when it does not."""
@@ -166,10 +171,12 @@ class ActionLog:
 
     def __init__(self):
         self.records = {}
+        #: How many compute sections were begun.
+        self.sections = 0
 
     def add(self, record):
         action = len(self.records)
-        self.records[action] = record
+        self.records[action] = record._replace(section=max(self.sections - 1, 0))
         return action
 
 
@@ -570,6 +577,8 @@ class GirFrameRecorder:
         """Code from here on lies in the region StinkyTofu analyses, from the new tile's setup
         through the last no-load loop."""
         self.states.girRegionOpen = bool(getattr(self.states, "girRecording", False))
+        if self.actions is not None:
+            self.actions.sections += 1
 
     def endRegion(self):
         self.states.girRegionOpen = False

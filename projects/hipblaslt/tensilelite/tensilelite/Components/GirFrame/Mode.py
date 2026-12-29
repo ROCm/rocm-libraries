@@ -53,20 +53,11 @@ def _tokensMisname(kernel):
     that tells the truth cannot give the token back. PrefetchAcrossPersistent fills the next tile's
     first buffer: in a spatial cluster its token names another one, which keeps the token planner
     from adding a barrier to the handshake ahead of it (`_papWriteToken`), and HalfPLR emits it once
-    for all copies of the loop body, though the buffer depends on the copy that jumps there."""
+    for all copies of the loop body, though the buffer depends on the copy that jumps there. With
+    ReuseAcrossPersistent that fill lies behind the region StinkyTofu analyses."""
     return bool(kernel.get("PrefetchAcrossPersistent")) \
-        and (bool(kernel.get("HalfPLR")) or persistentSpatialCluster(kernel))
-
-
-def notYetRecorded(kernel):
-    """What the main loop of `kernel` does that the recorder does not describe yet, so that no
-    contract explains its tokens, or None.
-
-    ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
-    resident operand's LDS address differently."""
-    if tuple(kernel["ISA"]) != (12, 5, 0):
-        return "an ISA other than gfx1250"
-    return "ReuseAcrossPersistent" if kernel.get("ReuseAcrossPersistent") else None
+        and (bool(kernel.get("HalfPLR")) or persistentSpatialCluster(kernel)
+             or bool(kernel.get("ReuseAcrossPersistent")))
 
 
 def requestedMode(state):
@@ -91,10 +82,11 @@ def whyNot(state, mode):
         return "GIR cannot order the %s family yet" % family
     if family not in LOWERED_FAMILIES:
         return "the GIR frame recorder does not describe the %s family yet" % family
+    if tuple(state["ISA"]) != (12, 5, 0):
+        return "the GIR frame recorder was not tried on this ISA"
     if _tokensMisname(state):
         return "a fill of it carries the token of a buffer it does not write"
-    missing = notYetRecorded(state)
-    return missing and "the GIR frame recorder does not describe %s yet" % missing
+    return None
 
 
 def selectMode(state):
@@ -136,15 +128,16 @@ def _girOrdersThreeBuffers(state):
     triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
     otherwise.
 
-    What the recorder does not describe (`notYetRecorded`) GIR cannot order either, and for two
-    features the description explains their tokens but orders nothing. TDMStoreInst stages the D
-    tile over the main-loop buffers, and its accesses name the one buffer their token does. It is
-    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
+    For three features the description explains their tokens but orders nothing. TDMStoreInst stages
+    the D tile over the main-loop buffers, and its accesses name the one buffer their token does. It
+    is tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
     `keepsLegacyTripleBuffer` has decided the third buffer. Fused all-to-all passes its election
-    ticket through LDS without a token, and the accesses name no buffer."""
+    ticket through LDS without a token, and the accesses name no buffer. ReuseAcrossPersistent emits
+    a first and a reuse copy of the compute section, whose accesses name fixed buffers."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
-    return _isStinkyTofuO3(state) and not notYetRecorded(state) \
+    return _isStinkyTofuO3(state) and tuple(state["ISA"]) == (12, 5, 0) \
         and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"]) \
+        and not state.get("ReuseAcrossPersistent") \
         and state["PrefetchGlobalRead"] == 2 \
         and state["NumThreads"] > state["WavefrontSize"] \
         and not state.get("WaveSplitK") \
