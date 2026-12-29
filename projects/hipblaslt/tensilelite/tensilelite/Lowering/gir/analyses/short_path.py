@@ -19,6 +19,7 @@ from ..nodes import (
     Move,
     RelativePhase,
     chunk_index,
+    pipeline_entry,
     folded_frame_base,
 )
 from ..edge_state import Assign
@@ -401,7 +402,7 @@ class ShortPathFold(Analysis):
             return FoldVerdict(NA, "no short arm in this Program (M == 0, or already folded)")
 
         # The folded path: prologue then drain chain in structural role order.
-        pro = prog.entry
+        pro = pipeline_entry(prog)
         drains = sorted((lab for lab, b in prog.blocks.items()
                          if b.block_role.kind is BlockRoleKind.DRAIN),
                         key=lambda label: chunk_index(
@@ -456,7 +457,7 @@ def _folded_producer(f_map, loc, s_src):
 
 def _arm_is_unreachable(prog):
     """Is the `T < ...` arm dead code?  DERIVED from the peel-validity guard, not from M."""
-    entry = prog.blocks.get(prog.entry)
+    entry = prog.blocks.get(pipeline_entry(prog))
     term = entry.term if entry is not None else None
     if not isinstance(term, CondGoto):
         return False

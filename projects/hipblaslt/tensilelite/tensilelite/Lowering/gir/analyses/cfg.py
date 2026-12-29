@@ -6,6 +6,7 @@ CFG analyses : dominators, back-edges and the natural loops they induce.
 
 from __future__ import annotations
 
+from ..nodes import BlockRoleKind
 from ..nodes import successor_labels as _succ_labels
 from ..analysis import Analysis
 
@@ -14,6 +15,20 @@ def successors(prog):
     """{label: [succ labels]} over existing blocks -- the exit included, it is one of them."""
     return {lab: [s for s in _succ_labels(blk) if s in prog.blocks]
             for lab, blk in prog.blocks.items()}
+
+
+def reset_edges(prog):
+    """The outer back-edges: the next tile starts over, so nothing is carried across them."""
+    return {(lab, s) for lab, blk in prog.blocks.items() for s in _succ_labels(blk)
+            if blk.block_role.kind is BlockRoleKind.TILE_CLOSE
+            and prog.blocks[s].block_role.kind is BlockRoleKind.TILE_SETUP}
+
+
+def tile_successors(prog):
+    """`successors` within one tile: the outer back-edge is left out."""
+    reset = reset_edges(prog)
+    return {lab: [s for s in ss if (lab, s) not in reset]
+            for lab, ss in successors(prog).items()}
 
 
 def predecessors(prog):
@@ -25,11 +40,11 @@ def predecessors(prog):
     return out
 
 
-def reachable(prog):
+def reachable(prog, successors=successors):
     """{label: set(labels reachable from it, excluding itself unless via a cycle)}.
 
     Reachability, not dominance: some execution may run one block before another even where the
-    first does not dominate the second."""
+    first does not dominate the second.  Pass `tile_successors` to ask within one tile."""
     succ = successors(prog)
     out = {}
     for start in prog.blocks:
@@ -153,7 +168,10 @@ class NaturalLoops(Analysis):
         for edge in back:
             if edge.src not in prog.blocks or edge.header not in prog.blocks:
                 continue
-            body, pending = {edge.header, edge.src}, [edge.src]
+            # The header ends the walk, also when it is its own latch: what precedes it is
+            # outside the loop.
+            body = {edge.header, edge.src}
+            pending = [] if edge.src == edge.header else [edge.src]
             while pending:
                 for pred in preds.get(pending.pop(), ()):
                     if pred not in body:

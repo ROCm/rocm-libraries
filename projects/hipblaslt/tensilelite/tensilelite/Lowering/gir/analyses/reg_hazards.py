@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from ..nodes import Move, Mma
 from ..analysis import Analysis
-from .cfg import reachable
+from .cfg import reachable, tile_successors
 from .frame_hazards import Hazard, hazard_kind
 
 
@@ -92,7 +92,9 @@ class RegHazards(Analysis):
         # Only same-register pairs can be a hazard, so the scan walks the register's own
         # bucket instead of every later access; `seen` is where `a` sits in that bucket.
         by_reg = {label: _by_register(accesses) for label, accesses in by_block.items()}
-        rch = reachable(prog)
+        # Within one tile: the next one's prologue refills every register before a read of it, so
+        # a block outside the summation loop does not feed itself around the outer loop.
+        rch = reachable(prog, tile_successors)
         edges = []
         for label, accesses in by_block.items():
             repeats = label in rch.get(label, ())

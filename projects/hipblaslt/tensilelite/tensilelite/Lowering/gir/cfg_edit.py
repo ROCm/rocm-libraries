@@ -189,6 +189,21 @@ class CfgEdit:
         self.prog.blocks[label].term = replaced
         self.changed = True
 
+    def branch(self, label, term):
+        """Turn ``label``'s ``Goto`` into ``term``, which keeps that target.
+
+        Each target ``term`` adds is a new edge and transfers nothing.
+        """
+        block = self.prog.blocks[label]
+        if not isinstance(block.term, Goto):
+            raise RuntimeError(f"{label}: only a Goto can be turned into a branch")
+        if block.term.target not in terminator_targets(term):
+            raise RuntimeError(f"{label}: branch drops the edge to {block.term.target}")
+        for target in terminator_targets(term):
+            self.prog.edge_semantics.setdefault((label, target), EdgeSemantics())
+        block.term = term
+        self.changed = True
+
     def refine_arm(self, label, target, cases):
         """Partition the arm of ``label`` that goes to ``target`` into ``cases``.
 
@@ -253,14 +268,14 @@ class CfgEdit:
             )
             for arm in (fall_through, taken)
         )
-        self._place_before(join, (fall_block.label, taken_block.label))
+        self.place_before(join, (fall_block.label, taken_block.label))
         block.term = CondGoto(pred, taken_block.label, fall_block.label)
         for arm in (taken_block, fall_block):
             self.prog.edge_semantics[(label, arm.label)] = source.copy()
         self.changed = True
         return taken_block, fall_block
 
-    def _place_before(self, anchor, labels):
+    def place_before(self, anchor, labels):
         blocks = self.prog.blocks
         moved = {label: blocks.pop(label) for label in labels}
         reordered = {}

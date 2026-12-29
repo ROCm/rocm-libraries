@@ -3426,3 +3426,126 @@ def test_cfg_edit_retarget_remove_and_chain_preds():
     with pytest.raises(RuntimeError, match="unknown block"):
         with CfgEdit(prog) as cfg:
             cfg.retarget("body", "tail_1", "missing")
+
+
+# ------------------------------------------------------------------------------------------------
+# The plain persistent loop: one runtime loop around the whole pipeline
+# ------------------------------------------------------------------------------------------------
+
+
+_PERSISTENT_SHAPES = {
+    "peeled": {},
+    "no_prefetch": {"PrefetchGlobalRead": 1, "PrefetchLocalRead": 0},
+    "no_drain": {"SuppressNoLoadLoop": True},
+    "three_copies": {"NumWaves": 4, "MIWaveTile": [4, 2],
+                     "VgprAllocA": 3, "VgprAllocExplicitA": True},
+}
+
+
+def _tile_loop_pair(overrides, **changes):
+    """One theta lowered on its own and inside a persistent loop."""
+    from dataclasses import replace
+    from tensilelite.Components.LoopModel.Program import exerciseLoopModelProgram
+
+    def lowered(persistent):
+        point = theta({**BF16_NT_KMN, **overrides, "Persistent": persistent})
+        decoded = decode_theta(replace(point, **changes))
+        return exerciseLoopModelProgram(decoded.program, decoded.profile)
+
+    return lowered(False), lowered(True)
+
+
+def _issued(block):
+    """What a block issues, without the dependence tags."""
+    from tensilelite.Lowering.gir.nodes import Mma, Move
+
+    return [
+        (type(inst).__name__, inst.srcs, inst.dsts)
+        if isinstance(inst, (Move, Mma))
+        else (inst.kind, inst.at)
+        for inst in block.body
+        if getattr(inst, "kind", None) != "phase_boundary"
+    ]
+
+
+@pytest.mark.parametrize("shape", sorted(_PERSISTENT_SHAPES))
+@pytest.mark.parametrize("tail_loop", [False, True])
+def test_persistent_loop_wraps_the_pipeline_without_changing_it(shape, tail_loop):
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, Goto, terminator_targets
+
+    single, persistent = _tile_loop_pair(_PERSISTENT_SHAPES[shape], tail_loop=tail_loop)
+    alone, prog = single.program, persistent.program
+    outer = {"persist_guard", "tile_setup", "tile_close"}
+    assert set(prog.blocks) == set(alone.blocks) | outer
+    if shape == "three_copies":
+        assert len(_steady_labels(prog)) == 3
+
+    guard, setup, close = (prog.blocks[label] for label in
+                           ("persist_guard", "tile_setup", "tile_close"))
+    assert prog.entry == guard.label
+    assert [block.block_role.kind for block in (guard, setup, close)] == [
+        BlockRoleKind.PERSIST_GUARD, BlockRoleKind.TILE_SETUP, BlockRoleKind.TILE_CLOSE]
+    for block in (guard, close):
+        assert (block.term.pred.lhs, block.term.pred.op, block.term.pred.rhs.const) == ("P", ">", 0)
+        assert list(terminator_targets(block.term)) == ["tile_setup", "end"]
+    assert close.term.pred.label == "PersistentLoopStart"
+    assert setup.term == Goto(alone.entry)
+
+    # Every block of the tile issues what it does on its own, and leaves by the tile close.
+    for label, block in alone.blocks.items():
+        if label == "end":
+            assert _issued(close) == _issued(block)
+            assert not prog.blocks["end"].body
+            continue
+        assert _issued(prog.blocks[label]) == _issued(block), label
+        assert tuple(terminator_targets(prog.blocks[label].term)) == tuple(
+            "tile_close" if target == "end" else target
+            for target in terminator_targets(block.term)), label
+
+
+@pytest.mark.parametrize("shape", sorted(_PERSISTENT_SHAPES))
+def test_every_tile_starts_its_rings_and_control_state_over(shape):
+    from tensilelite.Lowering.gir.edge_state import Assign
+
+    single, persistent = _tile_loop_pair(_PERSISTENT_SHAPES[shape])
+    prog, contract = persistent.program, persistent.contract
+    into_tile = prog.edge_attrs[("tile_setup", "prologue")].transfers
+    assert into_tile == {gen: Assign(0) for gen in prog.gens.values()}
+
+    # The next tile's prologue is entered from the last actions of this one, with every
+    # generation -- the control states included -- back at its entry value.
+    first = persistent.emit_plan["prologue"][0].action_id
+    resets = [edge for edge in contract.edges if edge.dst == first]
+    assert resets and not any(edge.relative for edge in resets)
+    for source in {edge.src for edge in resets}:
+        assert {edge.gen: edge.value for edge in resets if edge.src == source} == {
+            gen.id: gen.entry for gen in contract.generations.values()}
+
+    # Wrapping the pipeline adds facts to the contract; it takes none away.
+    assert contract.generations == single.contract.generations
+    assert set(single.contract.edges) <= set(contract.edges)
+    assert set(single.contract.requires) <= set(contract.requires)
+
+
+def test_a_later_tiles_prologue_waits_for_the_last_tiles_reads():
+    from tensilelite.Lowering.gir.nodes import Move
+
+    def refills(program):
+        return [inst for inst in program.blocks["prologue"].body
+                if isinstance(inst, Move)
+                and any(ref.tile.space == "shared" for ref in inst.dsts)]
+
+    single, persistent = _tile_loop_pair({})
+    assert refills(single.program) and refills(persistent.program)
+    assert not any(inst.deps for inst in refills(single.program))
+    assert all(any("WAR" in str(dep) for dep in inst.deps)
+               for inst in refills(persistent.program))
+
+
+def test_a_self_latched_loop_does_not_contain_what_precedes_it():
+    from tensilelite.Lowering.gir.analyses.cfg import NaturalLoops
+
+    _single, persistent = _tile_loop_pair({})
+    loops = AnalysisManager().get(NaturalLoops(), persistent.program)
+    assert loops.body("steady") == {"steady"}
+    assert loops.body("tile_setup") == set(persistent.program.blocks) - {"persist_guard", "end"}

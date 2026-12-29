@@ -164,7 +164,10 @@ def _check_short_arm_count(prog, M):
 def _check_loop_headers(prog, am, expect_steady_loops):
     """Exactly one steady loop header, unless the caller expects more."""
     be = am.get(BackEdges(), prog)
-    loop_headers = {e.header for e in be}
+    # The outer loop is not a summation loop: it runs the whole pipeline once per tile.
+    loop_headers = {
+        e.header for e in be
+        if prog.blocks[e.header].block_role.kind is not BlockRoleKind.TILE_SETUP}
     if expect_steady_loops == "one" and len(loop_headers) > 1:
         raise RuntimeError(
             f"G-CFG: {len(loop_headers)} summation-loop headers in single-tile scope (expected "

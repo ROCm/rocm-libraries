@@ -24,6 +24,9 @@ class BlockRoleKind(Enum):
     DRAIN = auto()
     SHORT = auto()
     JOIN = auto()
+    PERSIST_GUARD = auto()  # skips the outer loop when there is no tile
+    TILE_SETUP = auto()   # header of the outer loop: every pointer and ring is rebuilt here
+    TILE_CLOSE = auto()   # latch of the outer loop: the tile is finished here
     OTHER = auto()
 
 
@@ -66,6 +69,18 @@ class BlockRole:
     @classmethod
     def prefetch_skip_entry(cls, generation: int):
         return cls(BlockRoleKind.PREFETCH_SKIP_ENTRY, index=int(generation))
+
+    @classmethod
+    def persist_guard(cls):
+        return cls(BlockRoleKind.PERSIST_GUARD)
+
+    @classmethod
+    def tile_setup(cls):
+        return cls(BlockRoleKind.TILE_SETUP)
+
+    @classmethod
+    def tile_close(cls):
+        return cls(BlockRoleKind.TILE_CLOSE)
 
     @classmethod
     def join(cls, generation: int = 0):
@@ -674,6 +689,14 @@ def is_prologue_role(kind) -> bool:
     }
 
 
+#: Control of the outer loop around one tile's pipeline.  These blocks hold no operation.
+OUTER_LOOP_ROLES = frozenset({
+    BlockRoleKind.PERSIST_GUARD,
+    BlockRoleKind.TILE_SETUP,
+    BlockRoleKind.TILE_CLOSE,
+})
+
+
 def blocks_for_role(prog, kind):
     """Blocks with ``kind`` in structural role order, independent of ids."""
     return tuple(sorted(
@@ -684,6 +707,12 @@ def blocks_for_role(prog, kind):
         ),
         key=lambda block: int(block.block_role.index),
     ))
+
+
+def pipeline_entry(prog) -> str:
+    """Where one tile's pipeline starts: its prologue, or the program entry without one."""
+    prologue = blocks_for_role(prog, BlockRoleKind.PROLOGUE)
+    return prologue[0].label if prologue else prog.entry
 
 
 def block_for_role(prog, kind, index=0):

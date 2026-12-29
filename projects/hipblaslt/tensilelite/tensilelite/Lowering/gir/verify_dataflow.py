@@ -9,9 +9,9 @@ the plan alone, with no rocisa, no assembler and no GPU.
 
 from __future__ import annotations
 
-from .analyses.cfg import successors
+from .analyses.cfg import tile_successors
 from .emit_plan import plan_block
-from .nodes import BlockRoleKind, FILL_OPS, Mark, Mma, Move
+from .nodes import BlockRoleKind, FILL_OPS, Mark, Mma, Move, pipeline_entry
 from .render import _mma_line, _move_line
 
 
@@ -158,11 +158,11 @@ def prologue_blocks(prog, entry=None, loop=None):
     The prologue is not one block -- a peeled prefetch generation gets its own, guarded -- so the
     fill this walk models is spread over all of them.
     """
-    entry = prog.entry if entry is None else entry
+    entry = pipeline_entry(prog) if entry is None else entry
     loop = _steady_header(prog) if loop is None else loop
     if entry not in prog.blocks or loop not in prog.blocks:
         return [entry] if entry in prog.blocks else []
-    succ = successors(prog)
+    succ = tile_successors(prog)
 
     def reaches(src, want, seen=None):
         seen = set() if seen is None else seen
@@ -183,7 +183,7 @@ def loop_chain_blocks(prog, loop=None):
     loop = _steady_header(prog) if loop is None else loop
     if loop is None:
         return []
-    succ = successors(prog)
+    succ = tile_successors(prog)
 
     def reaches(src, want, seen=None):
         seen = set() if seen is None else seen
@@ -209,7 +209,7 @@ def check_register_dataflow(prog, entry=None, loop=None, plans=None,
     `raise_wrong_source` stops at the first WRONG SOURCE instead of collecting: a wmma reading
     another source is a wrong answer, so the build path refuses rather than reports.
     """
-    entry = prog.entry if entry is None else entry
+    entry = pipeline_entry(prog) if entry is None else entry
     loop = _steady_header(prog) if loop is None else loop
     viol, regs = [], _RegFile()
     blocks = list(prog.blocks)
@@ -236,7 +236,7 @@ def check_register_dataflow(prog, entry=None, loop=None, plans=None,
     # compact physical register before the header value's remaining consumers, even though every
     # steady-trip check passed. Explore each acyclic loop-exit path with an independent register
     # snapshot; joins may be visited more than once, which is harmless for a verifier.
-    succ = successors(prog)
+    succ = tile_successors(prog)
     # Every copy can leave the chain, not only the one that closes it, so an exit path has to be
     # explored from each -- a path leaving mid-ring carries a different register state than one
     # leaving at the latch, and walking only the latch's leaves it unchecked.
@@ -471,7 +471,7 @@ def check_drain_continues_rotation(prog, loop=None) -> list:
     for index, source in enumerate(chain):
         resume = chain[(index + 2) % len(chain)]
         want = _read_slot_pattern(prog, resume)
-        for label in (lab for lab in successors(prog).get(source, ()) if lab not in chain):
+        for label in (lab for lab in tile_successors(prog).get(source, ()) if lab not in chain):
             if label not in prog.blocks:
                 continue
             got = _read_slot_pattern(prog, label)

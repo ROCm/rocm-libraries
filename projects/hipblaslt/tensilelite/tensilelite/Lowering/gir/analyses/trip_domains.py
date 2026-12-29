@@ -21,7 +21,8 @@ but never leave.
 from __future__ import annotations
 
 from ..analysis import Analysis
-from ..nodes import BlockRoleKind, CondChain, CondGoto, Goto, successor_labels
+from ..nodes import (
+    OUTER_LOOP_ROLES, BlockRoleKind, CondChain, CondGoto, Goto, successor_labels)
 
 #: Small enough to enumerate, large enough that every peel/drain literal has room above it.
 TRIP_FLOOR = 4
@@ -39,8 +40,13 @@ def _preds_of(block):
 
 
 def trip_symbol(prog):
-    """The one trip symbol the domains range over, or "" when the program names none."""
+    """The one trip symbol the domains range over, or "" when the program names none.
+
+    An outer loop tests its own tile count, which says nothing about the pipeline inside it.
+    """
     for blk in prog.blocks.values():
+        if blk.block_role.kind in OUTER_LOOP_ROLES:
+            continue
         for pred, _t in _preds_of(blk)[0]:
             if pred.lhs:
                 return pred.lhs

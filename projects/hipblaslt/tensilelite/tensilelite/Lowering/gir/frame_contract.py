@@ -8,11 +8,12 @@ from dataclasses import dataclass, field
 
 from .analysis import AnalysisManager
 from .analyses.lds_buffers import LdsBufferIds
-from .analyses.cfg import BackEdges, predecessors, reachable, successors
+from .analyses.cfg import BackEdges, NaturalLoops, predecessors, reachable, reset_edges, successors, tile_successors
 from .analyses.trip_domains import TripDomains
 from .edge_state import Advance, Assign
 from .emit_plan import plan_program
 from .nodes import (
+    OUTER_LOOP_ROLES,
     AbsolutePhase,
     frame_contract_basis,
     Move,
@@ -274,6 +275,10 @@ def _edges_of(prog, plans, live):
     for (source_label, destination_label), attrs in prog.edge_attrs.items():
         if destination_label not in prog.blocks:
             continue
+        # The outer loop's control blocks hold no action.  What reaches the next tile is what
+        # the setup assigns, so only the edge leaving the setup states a phase.
+        if prog.blocks[destination_label].block_role.kind in OUTER_LOOP_ROLES:
+            continue
         sources = _anchor_actions(
             prog, plans, source_label, False
         )
@@ -350,7 +355,8 @@ def _guards_of(prog, plans, domains, first_free_gen):
 
     # Frames are carried for consumers, so an edge reaching none consumes nothing and tells no
     # arm apart. Leaving the program is exactly that, and so is any other dead end.
-    downstream = reachable(prog)
+    # The end of a tile is one too: every arm choice is forgotten on the way into the next.
+    downstream = reachable(prog, tile_successors)
     acting = {lab for lab in prog.blocks if plans.get(lab)}
 
     def serves(label):
@@ -414,19 +420,23 @@ def _one_way_cycle(prog):
     two blocks that merely resemble each other are still two states, and a body that branches
     part-way is not a chain -- its state space is not the one below.
     """
-    back = AnalysisManager().get(BackEdges(), prog)
+    analyses = AnalysisManager()
+    back = analyses.get(BackEdges(), prog)
+    loops = analyses.get(NaturalLoops(), prog)
     preds = predecessors(prog)
     succ = successors(prog)
-    reach = reachable(prog)
     for edge in back:
         header, latch = edge.header, edge.src
         if header not in prog.blocks or latch not in prog.blocks:
             continue
+        if prog.blocks[header].block_role.kind in OUTER_LOOP_ROLES:
+            continue
         chain, label = [header], header
+        members = loops.body(header)
         while label != latch:
-            # "Only way out" means only way out THAT STAYS IN THE LOOP: a successor that cannot
-            # reach the header is leaving, and leaving is not a branch within the cycle.
-            out = [s for s in succ.get(label, ()) if header in reach.get(s, ()) or s == header]
+            # "Only way out" means only way out THAT STAYS IN THE LOOP: a successor outside
+            # the loop is leaving, even when an outer loop brings it back to the header later.
+            out = [s for s in succ.get(label, ()) if s in members]
             if len(out) != 1 or out[0] in chain or len(preds.get(out[0], ())) != 1:
                 chain = []
                 break
@@ -472,6 +482,24 @@ def _steady_copy_guard(prog, plans, gen_id):
     return {gen_id: Generation(gen_id, len(chain) + 1, 0, 0)}, incomings, requires
 
 
+def _tile_resets(prog, plans, control_gens):
+    """Every control state back to its entry value on the edge into the next tile.
+
+    A control generation says which arm this tile took, or which copy it is in.  Left alone it
+    would arrive in the next tile still decided, and refuse the paths that tile can take.
+    """
+    if not control_gens:
+        return []
+    out = set()
+    for close, setup in reset_edges(prog):
+        for source in _anchor_actions(prog, plans, close, False):
+            for destination in _anchor_actions(prog, plans, setup, True):
+                out.update(
+                    Edge(int(destination), int(source), gen.id, gen.entry, False)
+                    for gen in control_gens.values())
+    return sorted(out, key=lambda e: (e.dst, e.src, e.gen))
+
+
 def build_contract(prog) -> Contract:
     """The frame facts of `prog`, with no GIR CFG topology in them."""
     analyses = AnalysisManager()
@@ -513,7 +541,8 @@ def build_contract(prog) -> Contract:
     chain_gens, chain_incomings, chain_requires = _steady_copy_guard(
         prog, plans, max(contract.generations, default=-1) + 1)
     contract.generations.update(chain_gens)
-    contract.edges = list(contract.edges) + chain_incomings
+    contract.edges = (list(contract.edges) + chain_incomings
+                      + _tile_resets(prog, plans, {**guard_gens, **chain_gens}))
     contract.requires = list(contract.requires) + chain_requires
     return contract
 

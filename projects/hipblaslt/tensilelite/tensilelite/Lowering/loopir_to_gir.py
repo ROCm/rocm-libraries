@@ -189,7 +189,10 @@ def _project_tile(tile, environment):
             value = _evaluate(expression, environment)
             if value is not None:
                 coord.append((axis.name, value))
-    return tuple(coord), tuple(runtime)
+    # The first runtime axis sets the ring phase.  One the environment leaves unbound belongs
+    # to a loop around this pipeline, which starts every ring over and so sets none.
+    bound = tuple(entry for entry in runtime if entry[2] is not None)
+    return tuple(coord), bound or tuple(runtime)
 
 
 def _project_reference(tile, environment, covers=(), omit_axes=()):
@@ -198,8 +201,14 @@ def _project_reference(tile, environment, covers=(), omit_axes=()):
     projection_environment = environment
     if covers:
         projection_environment = dict(environment)
-        for expression in tile.indices:
-            for axis in expression.free_axes():
+        axes = [axis for expression in tile.indices for axis in expression.free_axes()]
+        # Defaulting a runtime axis next to a bound one would bind the loop around this
+        # pipeline, whose trip is not this reference's to name.
+        in_pipeline = any(
+            axis.extent.free_params() and environment.get(axis) is not None for axis in axes
+        )
+        for axis in axes:
+            if not (in_pipeline and axis.extent.free_params()):
                 projection_environment.setdefault(axis, 0)
     coordinate, runtime = _project_tile(tile, projection_environment)
     omitted = {name for name, _extent in omit_axes}
@@ -1492,6 +1501,16 @@ def project_edges(prog, bindings: Mapping[str, BlockBinding]) -> dict:
                 bindings.get(label), bindings.get(target), gens
             )
     return semantics
+
+
+def bind_block(prog, label, binding: BlockBinding):
+    """Project ``binding`` onto the edges leaving a block added to a lowered ``prog``.
+
+    For a pattern that wraps another pattern's program: the block it adds has a LoopIR binding
+    of its own.  The enclosing ``CfgEdit`` session derives the rest of the edge state.
+    """
+    for target in terminator_targets(prog.blocks[label].term):
+        prog.edge_semantics[(label, target)] = project_edge(binding, None, prog.gens)
 
 
 def attach_edge_state(prog, bindings: Mapping[str, BlockBinding]):

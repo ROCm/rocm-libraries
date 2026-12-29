@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..cfg_edit import CfgEdit
-from ..nodes import CondGoto, CondChain
+from ..nodes import BlockRoleKind, CondGoto, CondChain
 from .early_exit import _drain_chain
 from ..analyses.cfg import NaturalLoops
 from .base import Pass
@@ -33,6 +33,8 @@ _SCAFFOLD_LABEL = {
     # the peeled generation a short trip skips; TensileLite spells the pair skipPGR<PGR>_1/_2 and
     # `open/closePrefetchGlobalRead2orMore` own both labels.
     "prefetch_guard": "skipPGR",
+    # the outer loop's back-edge, back to the per-tile setup
+    "tile_back_edge": "PersistentLoopStart",
 }
 
 
@@ -102,7 +104,13 @@ def _label_guard_arms(cfg, loops):
         # A CondGoto that branches out of a loop it is inside is the loop-exit compare; one that
         # is outside every loop guards the entry to it. Both read off the back-edges, so an
         # unrolled body whose copies each test the counter needs no special case.
-        if lab in loops.exiting:
+        kind = blk.block_role.kind
+        if kind is BlockRoleKind.PERSIST_GUARD:
+            continue                                # the tile scheduler owns this branch
+        if kind is BlockRoleKind.TILE_CLOSE:
+            role = "tile_back_edge"
+        elif lab in loops.exiting or t.f_target in _drain_chain(prog)[:1]:
+            # Skipping the loop for the first drain lands on the same LoopEndL as leaving it.
             role = "back_edge"
         else:
             role = "peel_validity"

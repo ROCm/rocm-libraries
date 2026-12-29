@@ -28,7 +28,7 @@ from ..nodes import (
 from .value_placement import RequiredValue, ValuePlacementSolver
 from ..analysis import Analysis
 from .trip_domains import TripDomains
-from .cfg import BackEdges, successors
+from .cfg import BackEdges, reset_edges, successors
 from ..edge_state import Advance
 
 
@@ -126,10 +126,13 @@ def _unemitted_edges(prog, headers=None):
     """Edges into a block NO BACKEND EMITS -- the only paths the placement problem may exclude.
  REPLACES `_loop_bypass_edges`, which recognised "a `CondGoto` whose taken side
  enters a loop header" and dropped the other side. Two things were wrong with that.
+
+ The outer back-edge is left out as well: the tile setup rebuilds every pointer, so no
+ placement has to bring one back to its first value.
  
     """
     return {(lab, s) for lab, targets in successors(prog).items() for s in targets
-            if s in prog.blocks and prog.blocks[s].model_only}
+            if s in prog.blocks and prog.blocks[s].model_only} | reset_edges(prog)
 
 
 def _unit_gens(prog, unit):

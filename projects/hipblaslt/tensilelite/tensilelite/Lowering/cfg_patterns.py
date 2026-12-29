@@ -21,13 +21,16 @@ from ..LoopModel.loopir import (
     Cond,
     Let,
     Loop,
+    Program,
     Region,
 )
 from .loopir_to_gir import (
     BlockBinding as _BlockBinding,
     CfgBuilder,
     allocate_gens as _allocate_gens,
+    bind_block as _bind_block,
 )
+from .gir.cfg_edit import CfgEdit
 from .gir.nodes import (
     Block,
     BlockRole,
@@ -41,6 +44,7 @@ from .gir.nodes import (
     Return,
     Trips,
     counted_back_edge,
+    terminator_targets,
 )
 
 
@@ -191,13 +195,16 @@ class CfgPattern(ABC):
         return LinearPhase()
 
 
-def _projection_inputs(program, profile, include_dependencies):
+def _projection_inputs(program, profile, include_dependencies, enclosing=None):
     from .loopir_to_gir import (
         _dependency_map,
         _read_issue_axes,
     )
 
-    deps = _dependency_map(program, profile) if include_dependencies else {}
+    deps = (
+        _dependency_map(enclosing or program, profile)
+        if include_dependencies else {}
+    )
     issue_axes, source_issue_axes = _read_issue_axes(program, profile)
     environment = {
         key: 0
@@ -311,7 +318,8 @@ class PipelinePhases(CfgPattern):
     def match(self, fragment, profile=None):
         return _pipeline_parts(fragment) is not None
 
-    def emit(self, fragment, profile, *, include_dependencies=True):
+    def emit(self, fragment, profile, *, include_dependencies=True, enclosing=None):
+        """``enclosing`` is the program whose outer loop repeats ``fragment``, if any."""
         parts = _pipeline_parts(fragment)
         if parts is None:
             raise RuntimeError("PipelinePhases requires pipeline Regions")
@@ -320,17 +328,21 @@ class PipelinePhases(CfgPattern):
             parts,
             profile,
             include_dependencies,
+            enclosing,
         )
 
-    def _emit_parts(self, program, parts, profile, include_dependencies):
+    def _emit_parts(self, program, parts, profile, include_dependencies, enclosing=None):
         regions = parts.regions
         has_drain = DRAIN in regions
         gens = _allocate_gens(program, profile)
         builder = CfgBuilder(gens)
         builder.program.entry = "prologue"
         deps, issue_axes, source_issue_axes, agent_environment = (
-            _projection_inputs(program, profile, include_dependencies)
+            _projection_inputs(program, profile, include_dependencies, enclosing)
         )
+        # The first tile's prologue has nothing before it; a later tile's follows the last
+        # reads of the tile before, so it keeps the dependences on them.
+        first_in_program = enclosing is None
 
         prologue, _ = _convert_body(
             regions[PROLOGUE],
@@ -339,7 +351,7 @@ class PipelinePhases(CfgPattern):
             agent_environment,
             absolute=True,
             profile=profile,
-            before_loop=True,
+            before_loop=first_in_program,
             issue_axes=issue_axes,
             source_issue_axes=source_issue_axes,
         )
@@ -462,7 +474,7 @@ class PipelinePhases(CfgPattern):
                 },
                 absolute=True,
                 profile=profile,
-                before_loop=True,
+                before_loop=first_in_program,
                 issue_axes=issue_axes,
                 source_issue_axes=source_issue_axes,
             )
@@ -749,17 +761,93 @@ class TailedPipeline(PipelinePhases):
             and _pipeline_parts(fragment) is not None
         )
 
-    def emit(self, fragment, profile, *, include_dependencies=True):
+    def emit(self, fragment, profile, *, include_dependencies=True, enclosing=None):
         from .gir.analyses.gr_increment import GrIncrementRegions
 
         gir = super().emit(
-            fragment, profile, include_dependencies=include_dependencies
+            fragment, profile, include_dependencies=include_dependencies,
+            enclosing=enclosing,
         )
         # A pin carries a STEP, not a value: the exit is reached both with and without the loop
         # having run, and no one number is right on both.
         exit_body = gir.blocks[EXIT].body
         for unit in GrIncrementRegions._units(gir, list(gir.blocks)):
             exit_body.append(Mark("chunk_pin", {"unit": unit, "step": self.STEP}))
+        return gir
+
+
+@CfgPattern.register(priority=400)
+class PersistentPipeline(CfgPattern):
+    """One runtime loop around a whole pipeline: a plain persistent loop.
+
+    The tile's own CFG is whatever pattern matches the loop body, unchanged; this wraps it::
+
+        persist_guard -> tile_setup -> <pipeline> -> tile_close -> tile_setup | end
+
+    ``tile_setup`` is the outer header.  The scaffold rebuilds every address and buffer pointer
+    there, so a tile starts at generation 0 whatever the tile before left behind, and nothing is
+    carried across the outer back-edge.  What does cross it is storage: the next tile fills the
+    buffers the last one read, so its prologue keeps the waits on those reads.
+    """
+
+    @staticmethod
+    def _tile_program(program):
+        """The loop body as a program of its own, or None if this is not such a loop."""
+        if len(program.body) != 1 or not isinstance(program.body[0], Loop):
+            return None
+        loop = program.body[0]
+        if not _parameter_minus_constant(loop.hi - loop.lo)[0]:
+            return None
+        tile = Program(
+            program.params, program.axes, program.operands, loop.body, program.agents
+        )
+        return tile if _pipeline_parts(tile) is not None else None
+
+    def match(self, fragment, profile=None):
+        return self._tile_program(fragment) is not None
+
+    def emit(self, fragment, profile, *, include_dependencies=True):
+        loop = fragment.body[0]
+        tile = self._tile_program(fragment)
+        gir = CfgPattern.match_root(tile, profile).emit(
+            tile, profile, include_dependencies=include_dependencies,
+            enclosing=fragment,
+        )
+        variable, sub = _parameter_minus_constant(loop.hi - loop.lo)
+        prologue = gir.entry
+        with CfgEdit(gir) as cfg:
+            close = cfg.add_block(
+                "tile_close",
+                body=[Mark("phase_boundary", {"phase": "tile_close"})],
+                term=Goto(EXIT),
+                block_role=BlockRole.tile_close(),
+            )
+            for label in [
+                label for label, block in gir.blocks.items()
+                if label != close.label and EXIT in terminator_targets(block.term)
+            ]:
+                cfg.retarget(label, EXIT, close.label)
+            # What the exit stated about the code past it is about the end of each tile.
+            close.body.extend(gir.blocks[EXIT].body)
+            gir.blocks[EXIT].body = []
+            setup = cfg.add_block(
+                "tile_setup",
+                body=[Mark("phase_boundary", {"phase": "tile_setup"})],
+                term=Goto(prologue),
+                block_role=BlockRole.tile_setup(),
+            )
+            _bind_block(gir, setup.label, _BlockBinding(absolute=True, handoff=0))
+            cfg.branch(close.label, counted_back_edge(
+                Trips(variable, sub), setup.label, EXIT))
+            guard = cfg.add_block(
+                "persist_guard",
+                body=[Mark("phase_boundary", {"phase": "persist_guard"})],
+                term=CondGoto(
+                    Pred(variable, ">", Bound(const=int(sub))), setup.label, EXIT),
+                block_role=BlockRole.persist_guard(),
+            )
+            cfg.place_before(prologue, (guard.label, setup.label))
+            gir.entry = guard.label
         return gir
 
 
@@ -846,4 +934,5 @@ __all__ = [
     "LinearPhase",
     "PipelinePhases",
     "NestedPipeline",
+    "PersistentPipeline",
 ]
