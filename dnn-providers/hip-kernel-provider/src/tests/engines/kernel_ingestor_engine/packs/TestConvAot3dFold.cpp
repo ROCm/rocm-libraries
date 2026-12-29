@@ -307,7 +307,7 @@ TEST(TestConvAot3dFold, LiftedOperandsKeepTheGraphsSizes)
     nchw::Staging native;
     aot::DepthFold fold;
     aot::stagePlaneCopy(native, fold, Layout::NCHW, 0, true, 2, 928, 49, 921);
-    nchw::stagePadSwap(native, 1, {921, 512, 928});
+    nchw::stagePlanes(native, 1, true, {1, 921, 512, 1, 928, 512});
     ASSERT_EQ(native.operands.size(), 2U);
     const auto& images = *native.operands[0].planes;
     EXPECT_EQ((std::array{images.rows, images.cols, images.run, images.dstRows, images.srcCols}),
@@ -318,6 +318,8 @@ TEST(TestConvAot3dFold, LiftedOperandsKeepTheGraphsSizes)
               (std::array{921, 512, 1, 928, 512}));
     EXPECT_EQ(nchw::graphBytes(native, {1, 1, 7}),
               (std::array<int64_t, 3>{2 * 2 * 921 * 49, 2 * 921 * 512, 7}));
+
+    EXPECT_EQ(native.operands[1].bytes, 2 * 928 * 512);
 
     const auto staged = nchw::stage(
         0,

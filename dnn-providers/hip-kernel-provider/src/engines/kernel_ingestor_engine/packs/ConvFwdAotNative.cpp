@@ -299,6 +299,8 @@ struct ConvLaunch
     /// A native pw: kernel's first launch (direct_nchw_subsample2: Xs at workspace offset
     /// 0, which the conv then reads as its input).
     std::optional<conv::LaunchGeometry> subsample = std::nullopt;
+    /// The launch runs the lifted problem (liftedOf) instead of the graph's.
+    bool lifted = false;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -332,25 +334,13 @@ bool outputMatches(const data_objects::TensorAttributes* output, const MatchedPr
 /// The match of @p problem: its whole geometry, or, for a batch rocKE runs in pieces
 /// (conv::nongroupedBatchChunks) whose tensors pass the i32 launch ABI, its largest
 /// chunk's, which only a batch-split launch reads.
-template <const Engine& E>
 std::optional<MatchedProblem> matchedOf(const Binding& binding,
-                                        const conv::Problem& graphProblem,
+                                        const conv::Problem& problem,
                                         data_objects::DataType dtype,
                                         const std::array<conv_aot::Layout, 3>& layouts,
-                                        const conv_aot::DepthFold& depth = {})
+                                        const conv_aot::DepthFold& depth = {},
+                                        int64_t realC = 0)
 {
-    auto problem = graphProblem;
-    int64_t realC = 0;
-    // gfx950 only: the other engines' kernels and rankers are not tuned for a lifted problem. A
-    // strided NCDHW X (DepthFold::samples) has no zero-padded copy.
-    const auto lifted = &E == &GFX950_ENGINE && !depth.samples
-                            ? liftedChannels(graphProblem, layouts)
-                            : std::nullopt;
-    if(lifted)
-    {
-        problem.c = *lifted;
-        realC = graphProblem.c;
-    }
     auto chunks = conv::nongroupedBatchChunks(problem);
     if(const auto geometry = conv::deriveGeometry(problem))
     {
@@ -370,6 +360,23 @@ std::optional<MatchedProblem> matchedOf(const Binding& binding,
     }
     return MatchedProblem{
         binding, problem, *geometry, dtype, std::move(chunks), false, layouts, depth, realC};
+}
+
+/// @p matched with its channels lifted (liftedChannels); nullopt when there is nothing to lift.
+/// A strided NCDHW X (DepthFold::samples) has no zero-padded copy.
+std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched)
+{
+    const auto channels = matched.realC > 0 || matched.depth.samples
+                              ? std::nullopt
+                              : liftedChannels(matched.problem, matched.layouts);
+    if(!channels)
+    {
+        return std::nullopt;
+    }
+    auto problem = matched.problem;
+    problem.c = *channels;
+    return matchedOf(
+        matched.binding, problem, matched.dtype, matched.layouts, matched.depth, matched.problem.c);
 }
 
 /// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
@@ -400,11 +407,11 @@ std::optional<MatchedProblem> matchFolded(const MatchContext& context)
                                 1,
                                 1,
                                 1};
-    return matchedOf<E>(Binding{match3d->uids[0], match3d->uids[1], match3d->uids[2]},
-                        problem,
-                        match3d->dtype,
-                        fold->layouts,
-                        fold->depth);
+    return matchedOf(Binding{match3d->uids[0], match3d->uids[1], match3d->uids[2]},
+                     problem,
+                     match3d->dtype,
+                     fold->layouts,
+                     fold->depth);
 }
 
 template <const Engine& E>
@@ -529,7 +536,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     // but no packaged pointwise binary is grouped (the adapter refuses to build one) and
     // conv::implicitGemmServes gives a grouped graph only grouped binaries, which index
     // through their descriptors.
-    auto matched = matchedOf<E>(binding, problem, x->data_type(), {*xLayout, *wLayout, *yLayout});
+    auto matched = matchedOf(binding, problem, x->data_type(), {*xLayout, *wLayout, *yLayout});
     if(!matched || !outputMatches(y, *matched))
     {
         return std::nullopt;
@@ -586,7 +593,7 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto& v = *values;
     const conv::Problem problem{
         v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]};
-    return matchedOf<E>(
+    return matchedOf(
         Binding{v[0], v[1], v[2]},
         problem,
         static_cast<data_objects::DataType>(v[17]),
@@ -1810,11 +1817,11 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool y
                             2 * p.n * p.k * g.ho * g.wo}});
 }
 
-/// The launch of @p kernel on @p matched: its instance's (aotInstanceLaunch), with a
+/// The launch of @p kernel on @p matched as it is: its instance's (aotInstanceLaunch), with a
 /// transpose in the engine for every NCHW operand.
 template <const Engine& E>
-std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
-                                        const KernelDefinition& kernel)
+std::optional<ConvLaunch> aotKernelFitsAs(const MatchedProblem& matched,
+                                          const KernelDefinition& kernel)
 {
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
@@ -1858,6 +1865,25 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     return launch;
 }
 
+/// The launch of @p kernel on the graph as it is, else on gfx950 on its lifted problem
+/// (liftedOf): the other engines' kernels and rankers are not tuned for one.
+template <const Engine& E>
+std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
+                                        const KernelDefinition& kernel)
+{
+    auto launch = aotKernelFitsAs<E>(matched, kernel);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        const auto lifted = launch ? std::nullopt : liftedOf(matched);
+        launch = lifted ? aotKernelFitsAs<E>(*lifted, kernel) : std::move(launch);
+        if(lifted && launch)
+        {
+            launch->lifted = true;
+        }
+    }
+    return launch;
+}
+
 template <const Engine& E>
 bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
@@ -1892,13 +1918,20 @@ double
     // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
     // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
     // order rocKE's own dispatcher tries them in.
-    const auto matched = matchedFromBound<E>(context, bound);
+    auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
     const auto& instance = prepared.instance;
-    const auto launch = matched && instance && prepared.outNchw >= 0
-                            ? aotInstanceLaunch(*matched, *instance)
-                            : std::nullopt;
+    const bool scored = matched && instance && prepared.outNchw >= 0;
+    auto launch = scored ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(auto lifted = scored && !launch ? liftedOf(*matched) : std::nullopt)
+        {
+            launch = aotInstanceLaunch(*lifted, *instance);
+            matched = std::move(lifted);
+        }
+    }
     if(!launch)
     {
         return -1.0;
@@ -2513,8 +2546,12 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
-        const auto matched = matchProblem<E>(context);
+        auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
+        if(launch && launch->lifted)
+        {
+            matched = liftedOf(*matched);
+        }
         // A split-C kernel launches through this pack's two-launch handler only, and
         // every kernel of that pack is split-C; likewise an rr label kernel.
         if(!launch || launchNamesOf(*launch) != _launchNames)

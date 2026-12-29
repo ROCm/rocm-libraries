@@ -258,7 +258,8 @@ std::optional<MatchedProblem> matchFolded(const Engine& engine, const MatchConte
 
 /// @p matched with K, else C, rounded up to a multiple of 32: the one of the two that is not a
 /// multiple of 8 (which every vectorised dgrad kernel, loading and storing 16 bytes at a time,
-/// refuses), from 224 up, on a graph of groups 1 that stores the operands of that axis NCHW. A
+/// refuses), from 224 up (any K of an image-only 3-D fold), on a graph of groups 1 that stores
+/// the operands of that axis NCHW. A
 /// kernel that serves the graph as it is keeps it (aotKernelPlan and nativeKernelPlan try that
 /// first); nullopt when there is nothing to lift.
 std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched);
@@ -1180,10 +1181,13 @@ std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched)
     const bool liftK = p.k % VECTOR != 0;
     const bool liftC = p.c % VECTOR != 0;
     const auto channels = liftK ? p.k : p.c;
-    if(matched.realK > 0 || matched.realC > 0 || liftK == liftC || p.groups != 1
-       || channels < MIN_CHANNELS || matched.layouts[1] != conv_aot::Layout::NCHW
+    // An image-only 3-D fold lifts any K: beside the scalar-width cells nothing serves the
+    // video stems (C = 3, K = 45) as they are.
+    const bool stem = liftK && matched.depth.planes != 1;
+    if(matched.realK > 0 || matched.realC > 0 || (!stem && liftK == liftC) || p.groups != 1
+       || (!stem && channels < MIN_CHANNELS) || matched.layouts[1] != conv_aot::Layout::NCHW
        || matched.layouts[liftK ? 0 : 2] != conv_aot::Layout::NCHW
-       || (liftC && matched.depth.samples))
+       || (!liftK && matched.depth.samples))
     {
         return std::nullopt;
     }
@@ -1473,24 +1477,31 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
     {
         return std::nullopt;
     }
-    if(matched.realK > 0 && plan->weightLayout != native::DgradWeightLayout::CYXK)
-    {
-        return std::nullopt; // Reads W in place.
-    }
     NativeStagedPlan staged{std::move(*plan), {}, {}};
     staged.weights = native::dgradWeightStaging(staged.plan, problem);
     auto& weights = staged.weights;
     if(matched.realK > 0)
     {
-        // A lifted problem: W [K][C*Y*X] into the kernel's [C*Y*X][padded K] in one launch.
+        // A lifted problem: W [K][C*Y*X] as the kernel reads it, [padded K][C*Y*X] or
+        // [C*Y*X][padded K], in one launch.
+        const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
         const auto columns = p.c * p.y * p.x;
+        const auto paddedK = staged.plan.weightBytes / (2 * columns);
+        const bool swapped = staged.plan.weightLayout == native::DgradWeightLayout::CYXK;
         const auto base
             = staged.plan.scatter ? staged.plan.scatter->xsBytes : staged.plan.splitWorkspaceBytes;
         weights = {};
         weights.staged = true;
         staged.staging.workspaceBytes = base;
-        conv_nchw::stagePadSwap(
-            staged.staging, 1, {matched.realK, columns, staged.plan.weightBytes / (2 * columns)});
+        conv_nchw::stagePlanes(staged.staging,
+                               1,
+                               true,
+                               {1,
+                                i32(matched.realK),
+                                i32(swapped ? columns : 1),
+                                i32(swapped ? 1 : columns),
+                                i32(paddedK),
+                                i32(swapped ? columns : 1)});
         weights.kernelOffset = staged.staging.operands.back().offset;
         weights.workspaceBytes = staged.staging.workspaceBytes;
         staged.plan.graphBytes[0] = 2 * p.n * matched.realK * g.ho * g.wo;

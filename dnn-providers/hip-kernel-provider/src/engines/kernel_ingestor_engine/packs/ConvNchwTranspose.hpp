@@ -674,6 +674,23 @@ inline HelperRegistry<BundleKey>& planeRegistry()
     return s_registry;
 }
 
+/// Stages operand @p operand as the copy @p args describes (ConvNcdhwPlanes16) at the end of
+/// @p staging; its size is the kernel's side, of an output the one it writes.
+inline void
+    stagePlanes(Staging& staging, size_t operand, bool input, const resample::PlaneArgs& args)
+{
+    StagedOperand staged{
+        operand,
+        input,
+        {},
+        alignStaging(staging.workspaceBytes),
+        int64_t{2} * args.batch * args.run
+            * (input ? int64_t{args.cols} * args.dstRows : int64_t{args.rows} * args.srcCols)};
+    staged.planes = args;
+    staging.workspaceBytes = staged.offset + staged.bytes;
+    staging.operands.push_back(staged);
+}
+
 /// Stages operand @p operand of a native-NCHW kernel, an NCDHW activation of @p images images
 /// (@p planes per volume) of @p channels channels and @p pixels pixels, as packed NCHW images
 /// at the end of @p staging: ConvNcdhwPlanes16 copies an input's before the convolution and an
@@ -689,39 +706,22 @@ inline void planeCopy(Staging& staging,
                       int64_t realChannels = 0)
 {
     const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-    StagedOperand staged{
-        operand, input, {}, alignStaging(staging.workspaceBytes), 2 * images * channels * pixels};
-    staged.planes = resample::PlaneArgs{i32(images / planes),
-                                        i32(!input             ? planes
-                                            : realChannels > 0 ? realChannels
-                                                               : channels),
-                                        i32(input ? planes : channels),
-                                        i32(pixels),
-                                        i32(input ? channels : planes),
-                                        i32(input ? planes : channels)};
-    staging.workspaceBytes = staged.offset + staged.bytes;
-    staging.operands.push_back(staged);
-}
-
-/// A matrix [rows][cols] copied as [cols][paddedRows], the added elements zero.
-struct PadSwap
-{
-    int64_t rows;
-    int64_t cols;
-    int64_t paddedRows;
-};
-
-/// Stages input @p operand as the @p swap copy of its matrix at the end of @p staging
-/// (ConvNcdhwPlanes16).
-inline void stagePadSwap(Staging& staging, size_t operand, const PadSwap& swap)
-{
-    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-    StagedOperand staged{
-        operand, true, {}, alignStaging(staging.workspaceBytes), 2 * swap.cols * swap.paddedRows};
-    staged.planes = resample::PlaneArgs{
-        1, i32(swap.rows), i32(swap.cols), 1, i32(swap.paddedRows), i32(swap.cols)};
-    staging.workspaceBytes = staged.offset + staged.bytes;
-    staging.operands.push_back(staged);
+    const auto rows = realChannels > 0 ? realChannels : channels;
+    stagePlanes(staging,
+                operand,
+                input,
+                input ? resample::PlaneArgs{i32(images / planes),
+                                            i32(rows),
+                                            i32(planes),
+                                            i32(pixels),
+                                            i32(channels),
+                                            i32(planes)}
+                      : resample::PlaneArgs{i32(images / planes),
+                                            i32(planes),
+                                            i32(channels),
+                                            i32(pixels),
+                                            i32(planes),
+                                            i32(channels)});
 }
 
 /// The grid of the resample or plane-copy launch of @p operand; 0 when it cannot run.
