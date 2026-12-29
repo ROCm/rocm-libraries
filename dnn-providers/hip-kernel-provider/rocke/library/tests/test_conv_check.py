@@ -956,6 +956,55 @@ def test_an_interrupt_stops_the_test_processes_and_starts_no_other(
     assert "not started" in later.log.read_text()
 
 
+def test_an_interrupt_during_a_spawn_stops_that_child_and_does_not_hang(
+    tmp_path, monkeypatch
+):
+    # The signal is handled on the thread that is inside ``Popen`` holding
+    # the lock the handler takes: the handler must neither wait for it for
+    # ever nor leave the child that was just started (not yet registered).
+    monkeypatch.setattr(conv_check, "_STOPPING", threading.Event())
+    monkeypatch.setattr(conv_check, "_CHILDREN", set())
+    spawned = []
+    real_popen = subprocess.Popen
+
+    def popen_then_interrupt(*arguments, **options):
+        child = real_popen(*arguments, **options)
+        spawned.append(child)
+        signal.raise_signal(signal.SIGINT)
+        return child
+
+    monkeypatch.setattr(conv_check.subprocess, "Popen", popen_then_interrupt)
+    hung = threading.Event()
+
+    def give_up():  # a handler that waits for its own thread's lock
+        hung.set()
+        conv_check._CHILDREN_LOCK.release()
+
+    watchdog = threading.Timer(5, give_up)
+    process = conv_check._Process(
+        "spawning",
+        [sys.executable, "-c", "import time; time.sleep(600)"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "spawning.log",
+    )
+    previous = signal.signal(signal.SIGINT, conv_check._stop_children)
+    watchdog.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            conv_check._run(process)
+    finally:
+        watchdog.cancel()
+        signal.signal(signal.SIGINT, previous)
+        running = [child for child in spawned if child.poll() is None]
+        for child in running:
+            conv_check._signal_group(child, conv_check._KILL)
+            child.wait()
+        assert not hung.is_set(), "the handler waited for the lock its thread holds"
+        assert spawned and not running, "the child started at the signal was left"
+    assert conv_check._STOPPING.is_set()
+
+
 def test_the_test_a_process_ended_in_is_named(tmp_path):
     # One process ran a, then ended (a time limit, a crash) while b ran; c
     # never started. Another process ran d.
@@ -1160,11 +1209,20 @@ def test_an_unexpected_skip_is_shown_with_an_example_and_the_ways_out():
     assert "name its lane" in text
 
 
+def _head_or_skip() -> str:
+    """HEAD's commit; the test waits for a git checkout where there is none
+    (the install tree is not inside one)."""
+    head = conv_check._git("rev-parse", "HEAD")
+    if not head:
+        skip_until(SOURCE_TREE, reason="this tree is not inside a git checkout")
+    return head
+
+
 def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
     tmp_path, monkeypatch
 ):
     _tools(monkeypatch, "kernel health")  # its diff is what needs a base
-    head = conv_check._git("rev-parse", "HEAD")
+    head = _head_or_skip()
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "the upstream"))
     with pytest.raises(SystemExit, match="HEAD itself .*--base"):
         _empty_run(tmp_path, monkeypatch, health=False)
@@ -1172,7 +1230,7 @@ def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
 
 def test_a_named_base_that_is_head_itself_is_said_so(tmp_path, monkeypatch):
     _tools(monkeypatch, "kernel health")
-    head = conv_check._git("rev-parse", "HEAD")
+    head = _head_or_skip()
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "HEAD, as named"))
     health = {"ran": True, "base": head, "touched": 0, "findings": [], "seconds": 1}
     health["markdown"] = "diff.md"

@@ -588,6 +588,11 @@ class _Process:
 _CHILDREN: set[subprocess.Popen] = set()
 _CHILDREN_LOCK = threading.Lock()
 _STOPPING = threading.Event()
+# A signal the handler met while this thread was spawning a child (it holds
+# the lock then, and a handler waiting for it would wait for itself): the
+# handler leaves it for ``_run`` to act on once the child is registered (per
+# thread: the handler runs on the main thread, and so does that ``_run``).
+_SPAWNING = threading.local()
 _INTERRUPTED = 130  # the exit status of a process that did not start
 
 
@@ -596,20 +601,28 @@ def _run(process: _Process, timeout: float | None = None) -> _Process:
     with process.log.open("w", encoding="utf-8") as stream:
         stream.write("$ " + " ".join(process.command) + "\n")
         stream.flush()
-        with _CHILDREN_LOCK:
-            child = None
-            if not _STOPPING.is_set():
-                # Its own process group, so that what it starts (worker
-                # processes, compile pools) ends with it.
-                child = subprocess.Popen(
-                    process.command,
-                    cwd=str(process.cwd),
-                    env=process.environment,
-                    stdout=stream,
-                    stderr=subprocess.STDOUT,
-                    **({"start_new_session": True} if os.name == "posix" else {}),
-                )
-                _CHILDREN.add(child)
+        child = None
+        _SPAWNING.active = True  # before the lock, and cleared after it
+        try:
+            with _CHILDREN_LOCK:
+                if not _STOPPING.is_set():
+                    # Its own process group, so that what it starts (worker
+                    # processes, compile pools) ends with it.
+                    child = subprocess.Popen(
+                        process.command,
+                        cwd=str(process.cwd),
+                        env=process.environment,
+                        stdout=stream,
+                        stderr=subprocess.STDOUT,
+                        **({"start_new_session": True} if os.name == "posix" else {}),
+                    )
+                    _CHILDREN.add(child)
+        finally:
+            _SPAWNING.active = False
+            deferred = getattr(_SPAWNING, "deferred", None)
+            if deferred is not None:  # the child, if any, is registered
+                _SPAWNING.deferred = None
+                _stop_children(deferred)
         if child is None:
             stream.write("\nnot started: the run was interrupted\n")
             process.code = _INTERRUPTED
@@ -649,6 +662,14 @@ def _stop_children(signum: int, frame=None) -> None:
     """Signal handler (SIGINT, SIGTERM): end every child process of the run
     with what it started, and start no other; then interrupt the run (no
     verdict is written)."""
+    if getattr(_SPAWNING, "active", False):
+        # Raised inside the spawn, this would leave a child that is started
+        # but not yet registered running, and the lock is held by this very
+        # thread: no new process starts from now on, and ``_run`` stops the
+        # others when it is out of the spawn.
+        _STOPPING.set()
+        _SPAWNING.deferred = signum
+        return
     with _CHILDREN_LOCK:
         _STOPPING.set()
         children = list(_CHILDREN)
