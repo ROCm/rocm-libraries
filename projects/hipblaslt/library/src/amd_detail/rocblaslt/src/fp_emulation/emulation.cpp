@@ -2796,6 +2796,17 @@ bool fixedPointEmulationWouldApply(const _rocblaslt_handle*       h,
         .apply;
 }
 
+/* Descriptor-level emulation eligibility; see emulation.hpp.  Shared by the
+ * matmul dispatch (rocblaslt_matmul_impl) and the heuristic workspace query
+ * (hipblasLtMatmulAlgoGetHeuristic) so both agree on which calls emulate.   */
+bool fixedPointEmulationDescriptorEligible(const _rocblaslt_matmul_desc* desc,
+                                           hipblasLtBatchMode_t          batch_mode)
+{
+    return desc != nullptr && desc->epilogue == ROCBLASLT_EPILOGUE_DEFAULT
+           && desc->pointermode == rocblaslt_pointer_mode_host
+           && batch_mode == HIPBLASLT_BATCH_MODE_STRIDED;
+}
+
 /* =========================================================================
  * fp32EmulatedGemm — FP32 public entry point (Step 6 — native float path)
  *

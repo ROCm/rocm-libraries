@@ -4060,6 +4060,156 @@ namespace
                                  return std::string(info.param == HIP_R_32F ? "FP32" : "FP64");
                              });
 
+    // ── HeuristicNativeOnly: no emulation workspace for native-only calls ────
+    //
+    // hipblasLtMatmul only emulates a plain GEMM: default epilogue, host
+    // scalars, strided layout.  A call with a bias, an activation or an alpha
+    // vector always runs natively, so hipblasLtMatmulAlgoGetHeuristic must
+    // report the native workspace of each returned algorithm, not the
+    // emulation workspace.  A plain GEMM is checked as well, so
+    // the test fails if the override stops firing for emulated calls.
+
+    enum class HeurCase
+    {
+        Plain, /* emulated: must report the emulation workspace */
+        Bias, /* HIPBLASLT_EPILOGUE_BIAS: native only */
+        Relu, /* HIPBLASLT_EPILOGUE_RELU: native only */
+        AlphaVector, /* alpha device vector pointer mode: native only */
+    };
+
+    template <typename T>
+    static void runHeuristicNativeOnlyCase(HeurCase c)
+    {
+        using Tr = WsTypeTraits<T>;
+        constexpr int64_t M = 128, N = 128, K = 128;
+
+        PtrArrayResources r;
+        ASSERT_EQ(hipblasLtCreate(&r.handle), HIPBLAS_STATUS_SUCCESS);
+
+        /* Emulation workspace of the plain problem, through an EAGER
+         * descriptor so the performance model cannot return 0.              */
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&r.sizing, Tr::emul_ctype, Tr::hip_type),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtEmulationDescCreate(&r.sizing_ed), HIPBLAS_STATUS_SUCCESS);
+        emulSetStrategy(r.sizing_ed, HIPBLAS_EMULATION_STRATEGY_EAGER);
+        emulAttach(r.sizing, r.sizing_ed);
+        const size_t emul_ws
+            = hipblasLtEmulationWorkspaceSize(r.handle, r.sizing, Tr::hip_type, M, N, K, 1);
+        if(emul_ws == 0)
+            GTEST_SKIP() << "Emulation does not apply on this device";
+
+        /* The sizing descriptor is the one queried: same compute type and
+         * EAGER strategy, so only the attribute set below differs.          */
+        switch(c)
+        {
+        case HeurCase::Plain:
+            break;
+        case HeurCase::Bias:
+        {
+            const uint32_t epi = HIPBLASLT_EPILOGUE_BIAS;
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          r.sizing, HIPBLASLT_MATMUL_DESC_EPILOGUE, &epi, sizeof(epi)),
+                      HIPBLAS_STATUS_SUCCESS);
+            void* bias = r.alloc(M * sizeof(T));
+            ASSERT_NE(bias, nullptr) << "hipMalloc failed";
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          r.sizing, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)),
+                      HIPBLAS_STATUS_SUCCESS);
+            break;
+        }
+        case HeurCase::Relu:
+        {
+            const uint32_t epi = HIPBLASLT_EPILOGUE_RELU;
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          r.sizing, HIPBLASLT_MATMUL_DESC_EPILOGUE, &epi, sizeof(epi)),
+                      HIPBLAS_STATUS_SUCCESS);
+            break;
+        }
+        case HeurCase::AlphaVector:
+        {
+            const int32_t pm = HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST;
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          r.sizing, HIPBLASLT_MATMUL_DESC_POINTER_MODE, &pm, sizeof(pm)),
+                      HIPBLAS_STATUS_SUCCESS);
+            break;
+        }
+        }
+
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.la, Tr::hip_type, M, K, M),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.lb, Tr::hip_type, K, N, K),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.lc, Tr::hip_type, M, N, M),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&r.pref), HIPBLAS_STATUS_SUCCESS);
+        const uint64_t max_ws = emul_ws;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      r.pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &max_ws, sizeof(max_ws)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtMatmulHeuristicResult_t heur[4]{};
+        int                              cnt = 0;
+        const hipblasStatus_t            st  = hipblasLtMatmulAlgoGetHeuristic(
+            r.handle, r.sizing, r.la, r.lb, r.lc, r.lc, r.pref, 4, heur, &cnt);
+        if(c != HeurCase::Plain && (st != HIPBLAS_STATUS_SUCCESS || cnt == 0))
+            GTEST_SKIP() << "No native algorithm for this epilogue / pointer mode on this device";
+        ASSERT_EQ(st, HIPBLAS_STATUS_SUCCESS);
+        ASSERT_GT(cnt, 0);
+
+        for(int i = 0; i < cnt; ++i)
+        {
+            if(c == HeurCase::Plain)
+                EXPECT_EQ(heur[i].workspaceSize, emul_ws)
+                    << "result " << i << ": a plain emulated GEMM must report the emulation "
+                    << "workspace size";
+            else
+                EXPECT_LT(heur[i].workspaceSize, emul_ws)
+                    << "result " << i << " reports the emulation workspace size for a call "
+                    << "that hipblasLtMatmul always runs natively";
+        }
+    }
+
+    using HeurNativeOnlyParam = std::tuple<hipDataType, HeurCase>;
+
+    static std::string
+        HeurNativeOnlyParamName(const ::testing::TestParamInfo<HeurNativeOnlyParam>& info)
+    {
+        static const char* names[] = {"Plain", "Bias", "Relu", "AlphaVector"};
+        return std::string(std::get<0>(info.param) == HIP_R_32F ? "FP32_" : "FP64_")
+               + names[static_cast<int>(std::get<1>(info.param))];
+    }
+
+    class FixedPointEmulationHeuristicNativeOnlyTest
+        : public ::testing::TestWithParam<HeurNativeOnlyParam>
+    {
+    protected:
+        void SetUp() override
+        {
+            if(!has_supported_device())
+                GTEST_SKIP() << "No HIP device or device not supported by emulation";
+        }
+    };
+
+    TEST_P(FixedPointEmulationHeuristicNativeOnlyTest, WorkspaceSize)
+    {
+        const auto [type, c] = GetParam();
+        if(type == HIP_R_32F)
+            runHeuristicNativeOnlyCase<float>(c);
+        else
+            runHeuristicNativeOnlyCase<double>(c);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+        HeuristicNativeOnly,
+        FixedPointEmulationHeuristicNativeOnlyTest,
+        ::testing::Combine(::testing::Values(HIP_R_64F, HIP_R_32F),
+                           ::testing::Values(HeurCase::Plain,
+                                             HeurCase::Bias,
+                                             HeurCase::Relu,
+                                             HeurCase::AlphaVector)),
+        HeurNativeOnlyParamName);
+
     /* alpha == 0 with A = B = nullptr: BLAS leaves A and B unreferenced, and
      * the null-A/B check accepts this call.  Emulation reads A and B, so it
      * must not run: an EAGER emulated request has to take the native path

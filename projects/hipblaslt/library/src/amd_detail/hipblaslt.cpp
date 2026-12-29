@@ -1674,14 +1674,13 @@ try
             heuristicResultsArray[i] = toPublicResult(results[i]);
     }
 
-    /* FP64 emulation workspace override. Only inspect descriptors after the
-     * normal heuristic path has accepted the caller's arguments.  Pointer-array
-     * layouts are never emulated (see rocblaslt_matmul_impl), so they keep the
-     * native workspace size. */
+    /* Report the emulation workspace only for calls rocblaslt_matmul_impl can
+     * emulate; all other calls keep the native workspace size. */
     if(status == HIPBLAS_STATUS_SUCCESS && handle && matmulDesc && Adesc && Bdesc && Cdesc
-       && Ddesc && heuristicResultsArray && returnAlgoCount
-       && reinterpret_cast<const _rocblaslt_matrix_layout*>(Adesc)->batch_mode
-              == HIPBLASLT_BATCH_MODE_STRIDED)
+       && Ddesc && pref && heuristicResultsArray && returnAlgoCount
+       && fixedPointEmulationDescriptorEligible(
+           reinterpret_cast<const _rocblaslt_matmul_desc*>(matmulDesc),
+           reinterpret_cast<const _rocblaslt_matrix_layout*>(Adesc)->batch_mode))
     {
         const auto* h = reinterpret_cast<const _rocblaslt_handle*>(handle);
         /* Read layout dimensions directly from the internal struct — the public
@@ -1708,7 +1707,10 @@ try
                                         m, n, k, batch_count,
                                           reinterpret_cast<const _rocblaslt_matmul_preference*>(pref)->max_workspace_bytes);
         if(emulDecision.status != rocblaslt_status_success)
+        {
+            rocblaslt::Debug::Instance().markerStop();
             return RocBlasLtStatusToHIPStatus(emulDecision.status);
+        }
         if(emulDecision.apply && *returnAlgoCount > 0)
         {
             const size_t emul_ws = fixedPointEmulationWorkspaceSize(
