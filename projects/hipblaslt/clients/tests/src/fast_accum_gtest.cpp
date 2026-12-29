@@ -17,6 +17,8 @@
 #include <hipblaslt/hipblaslt.h>
 #include <hipblaslt/hipblaslt_float8.h>
 
+#include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_adaptive_sm_controller.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -141,6 +143,12 @@ namespace
         Gemm(const Gemm&)            = delete;
         Gemm& operator=(const Gemm&) = delete;
 
+        void allowStreamK()
+        {
+            set(HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
+                int32_t(HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO));
+        }
+
         void apply(const Setting& s)
         {
             set(HIPBLASLT_MATMUL_DESC_FAST_ACCUM, s.fastAccum);
@@ -206,9 +214,11 @@ namespace
             return status;
         }
 
-        // Selects and launches through the C++ interface with default preferences, so that only the
-        // descriptor carries the settings. Returns the name of the kernel, empty if there is none.
-        std::string launchCpp()
+        // Selects and launches through the C++ interface, and returns the name of the kernel, empty
+        // if there is none. One query runs for each order in preferences, and the algo of the last
+        // one launches; -1 leaves the order to the descriptor. setAgain: the problem is set once
+        // more between the query and the launch, as for new buffers.
+        std::string launchCpp(const std::vector<int32_t>& preferences = {-1}, bool setAgain = false)
         {
             float               one = 1, zero = 0;
             hipblaslt_ext::Gemm gemm(
@@ -216,8 +226,16 @@ namespace
             hipblaslt_ext::GemmPreference preference;
             preference.setMaxWorkspaceBytes(kWorkspace);
             std::vector<hipblasLtMatmulHeuristicResult_t> found;
-            if(gemm.algoGetHeuristic(1, preference, found) != HIPBLAS_STATUS_SUCCESS || found.empty())
-                return "";
+            for(int32_t order : preferences)
+            {
+                preference.setUniformSummationOrder(order);
+                if(gemm.algoGetHeuristic(1, preference, found) != HIPBLAS_STATUS_SUCCESS
+                   || found.empty())
+                    return "";
+            }
+            if(setAgain)
+                ok(gemm.setProblem(
+                    desc, &one, dA, layoutA, dB, layoutB, &zero, dD, layoutD, dD, layoutD));
             gemm.setMaxWorkspaceBytes(kWorkspace);
             ok(gemm.initialize(found[0].algo, work));
             ok(gemm.run(nullptr));
@@ -226,8 +244,11 @@ namespace
         }
 
         // Launches the gemms as one group and returns the name of the kernel, empty if there is
-        // none. userArgs: the arguments come from device memory that the caller fills.
-        static std::string launchGroup(const std::vector<Gemm*>& gemms, bool userArgs)
+        // none. userArgs: the arguments come from device memory that the caller fills. preferences:
+        // see launchCpp.
+        static std::string launchGroup(const std::vector<Gemm*>&   gemms,
+                                       bool                        userArgs,
+                                       const std::vector<int32_t>& preferences = {-1})
         {
             float                                one = 1, zero = 0;
             std::vector<hipblasLtMatmulDesc_t>   desc;
@@ -260,8 +281,13 @@ namespace
             hipblaslt_ext::GemmPreference preference;
             preference.setMaxWorkspaceBytes(kWorkspace);
             std::vector<hipblasLtMatmulHeuristicResult_t> found;
-            if(group.algoGetHeuristic(1, preference, found) != HIPBLAS_STATUS_SUCCESS || found.empty())
-                return "";
+            for(int32_t order : preferences)
+            {
+                preference.setUniformSummationOrder(order);
+                if(group.algoGetHeuristic(1, preference, found) != HIPBLAS_STATUS_SUCCESS
+                   || found.empty())
+                    return "";
+            }
             group.setMaxWorkspaceBytes(kWorkspace);
             ok(group.initialize(found[0].algo, gemms[0]->work, userArgs));
             if(userArgs)
@@ -791,6 +817,35 @@ namespace
         }
     }
 
+    // The same when the launch re-selects the algo for another compute unit count: re-selection must
+    // not replace the algo before it is checked. Needs HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE.
+    TEST_P(FastAccum, smoke_RefusesAlgoFoundUnderOtherSettingsAtAnotherLaunchHint)
+    {
+        const auto config = rocblaslt::adaptive_sm::Config::fromEnv();
+        if(!config.force)
+            GTEST_SKIP() << "set HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE";
+        const Operands& types = GetParam();
+        Gemm            gemm(types, 96, 80, 256);
+        gemm.allowStreamK();
+        gemm.upload(smallIntegers(types.a, 96 * 256, 7), smallIntegers(types.b, 80 * 256, 3));
+        for(const Setting& found : {kFast, kFlipNegate, kDoubleStep})
+        {
+            hipblasLtMatmulAlgo_t algo;
+            ASSERT_NO_FATAL_FAILURE(find(gemm, found, algo));
+            uint32_t hint = 0;
+            ASSERT_TRUE(rocblaslt::adaptive_sm::algoTag(algo.data, &hint));
+            rocblaslt::adaptive_sm::tagAlgo(algo.data, config.force ^ 1);
+            for(const Setting& run : {kFast, kFlipNegate, kDoubleStep})
+            {
+                gemm.apply(run);
+                EXPECT_EQ(gemm.launch(algo),
+                          serves(gemm.kernelName(algo), run) ? HIPBLAS_STATUS_SUCCESS
+                                                             : HIPBLAS_STATUS_INVALID_VALUE)
+                    << "found with " << describe(found) << ", launched with " << describe(run);
+            }
+        }
+    }
+
     // The handle asks for a uniform order by default on this device. A descriptor that sets 0 must
     // still win when the kernel is selected through the C++ interface.
     TEST_P(FastAccum, smoke_CppInterfaceFollowsTheDescriptor)
@@ -805,6 +860,67 @@ namespace
             const std::string name = gemm.launchCpp();
             ASSERT_FALSE(name.empty()) << "no kernel";
             EXPECT_TRUE(serves(name, s)) << name;
+        }
+    }
+
+    // A preference of 0 or 1 overrides the descriptor's order for its own query only: a later query
+    // that leaves the order to the descriptor gets it back.
+    TEST_P(FastAccum, smoke_PreferenceOverridesTheDescriptorForOneQuery)
+    {
+        const Operands& types = GetParam();
+        Gemm            gemm(types, 96, 80, 256);
+        gemm.upload(smallIntegers(types.a, 96 * 256, 7), smallIntegers(types.b, 80 * 256, 3));
+        for(const Setting& s : {kFlipNegate, kDoubleStep})
+        {
+            gemm.apply(s);
+            for(const Setting& other : {kFlipNegate, kDoubleStep})
+            {
+                SCOPED_TRACE(describe(s) + ", preference " + std::to_string(other.uniformOrder));
+                for(bool setAgain : {false, true})
+                {
+                    const std::string name = gemm.launchCpp({other.uniformOrder}, setAgain);
+                    EXPECT_TRUE(!name.empty() && serves(name, other)) << name;
+                }
+                const std::string name = gemm.launchCpp({other.uniformOrder, -1});
+                EXPECT_TRUE(!name.empty() && serves(name, s)) << name;
+            }
+        }
+    }
+
+    TEST_P(FastAccum, smoke_PreferenceOverridesAGroupForOneQuery)
+    {
+        const Operands&                    types = GetParam();
+        std::vector<std::unique_ptr<Gemm>> owned;
+        std::vector<Gemm*>                 gemms;
+        for(int64_t size : {272, 528})
+        {
+            owned.push_back(std::make_unique<Gemm>(types, size, size + 16, 256));
+            gemms.push_back(owned.back().get());
+            gemms.back()->upload(smallIntegers(types.a, size * 256, 7),
+                                 smallIntegers(types.b, (size + 16) * 256, 3));
+        }
+        for(const auto& settings : {std::array{kFlipNegate, kFlipNegate},
+                                    std::array{kFlipNegate, kDoubleStep},
+                                    std::array{kDoubleStep, kFlipNegate}})
+        {
+            bool uniform = false;
+            for(size_t i = 0; i < gemms.size(); ++i)
+            {
+                gemms[i]->apply(settings[i]);
+                uniform |= settings[i].uniformOrder != 0;
+            }
+            for(const Setting& other : {kFlipNegate, kDoubleStep})
+            {
+                SCOPED_TRACE(describe(settings[0]) + "; " + describe(settings[1]) + ", preference "
+                             + std::to_string(other.uniformOrder));
+                std::string name = Gemm::launchGroup(gemms, false, {other.uniformOrder});
+                if(name.empty())
+                    GTEST_SKIP() << "the library has no kernel for groups of this type";
+                EXPECT_TRUE(serves(name, other)) << name;
+                name = Gemm::launchGroup(gemms, false, {other.uniformOrder, -1});
+                EXPECT_TRUE(!name.empty() && serves(name, uniform ? kDoubleStep : kFlipNegate))
+                    << name;
+            }
         }
     }
 

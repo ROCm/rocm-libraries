@@ -4459,10 +4459,10 @@ void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
 }
 
 // Likewise for the uniform-summation-order request, applied before solution
-// ranking and before each isAlgoSupported query so the selection-time filter
-// and the launch gate see the same value. OR into any value already on the
-// problem so a default-false preference cannot clear a desc- or handle-level
-// enable.
+// ranking, each isAlgoSupported query and initialize, so the selection-time
+// filter and the launch gate see the same value. 0 and 1 override what the
+// descriptor and the handle ask for; -1 goes back to it, also after an earlier
+// override.
 void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                value)
@@ -4474,10 +4474,11 @@ void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
         auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
         if(data)
         {
-            data->problem.setParams().setUniformSummationOrder(value);
+            auto& params = data->problem.setParams();
+            params.setUniformSummationOrderOverride(value);
 
             // Kept in step for the same reason as the stream-K mode above.
-            data->tuningKey.uniformSummationOrder = value;
+            data->tuningKey.uniformSummationOrder = params.uniformSummationOrder() != 0;
         }
     }
     else if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
@@ -4486,9 +4487,7 @@ void applyUniformSummationOrder(std::shared_ptr<void>  gemmData,
         if(data)
         {
             for(auto& g : data->problem.gemms)
-            {
-                g.setParams().setUniformSummationOrder(value);
-            }
+                g.setParams().setUniformSummationOrderOverride(value);
             data->problem.shareFastAccum();
         }
     }
@@ -6954,7 +6953,15 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         };
 
         // Before re-selection, tuning or logging act on it. The index they settle
-        // on is checked again below, before the launch state is written.
+        // on is checked again below, before the launch state is written. Re-selection
+        // would otherwise replace an algo queried under another FAST_ACCUM setting, and
+        // whether the call is refused would depend on the launch hint.
+        if(auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo)))
+        {
+            if(auto st = checkFastAccumVariant(__func__, *hardware, data->problem, *chosen);
+               st != rocblaslt_status_success)
+                return st;
+        }
         if(data->mxScaleNeed != rocblaslt_mx_scale_need::Any)
         {
             if(auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo)))
