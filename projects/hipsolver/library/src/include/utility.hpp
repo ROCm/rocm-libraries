@@ -46,6 +46,8 @@ inline rocblas_status
         return rocblas_status_invalid_handle;
     if(!devInfo)
         return rocblas_status_invalid_pointer;
+    if(batch_count < 0)
+        return rocblas_status_invalid_size;
 
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);

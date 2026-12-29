@@ -151,6 +151,26 @@ void testing_potrs_bad_arg()
         CHECK_HIP_ERROR(dB.memcheck());
         CHECK_HIP_ERROR(dInfo.memcheck());
 
+#if defined(__HIP_PLATFORM_HCC__) || defined(__HIP_PLATFORM_AMD__)
+        // Reject a negative batch count before using it as the length of devInfo.
+        EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
+                                              handle,
+                                              uplo,
+                                              n,
+                                              nrhs,
+                                              dA.data(),
+                                              lda,
+                                              stA,
+                                              dB.data(),
+                                              ldb,
+                                              stB,
+                                              (T*)nullptr,
+                                              0,
+                                              dInfo.data(),
+                                              -1),
+                              HIPSOLVER_STATUS_INVALID_VALUE);
+#endif
+
         int size_W;
         hipsolver_potrs_bufferSize(
             API, handle, uplo, n, nrhs, dA.data(), lda, dB.data(), ldb, &size_W, bc);
