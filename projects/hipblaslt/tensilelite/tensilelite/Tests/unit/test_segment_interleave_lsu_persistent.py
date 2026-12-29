@@ -37,15 +37,15 @@ _MODES = {
 _NAMES = sorted(_LSU_CONFIGS)
 _VECTORS = {"UseBias": 1, "BiasDataTypeList": ["s"], "UseScaleAlphaVec": 1}
 
-# MXFP8 StreamK kernels with MIWaveGroup [1,2]/[2,1] and LSU=2 need 110 SGPRs against a
-# limit of 106 with interleave off, so they do not generate with it on either.
-# test_sgpr_overflow_is_not_caused_by_interleave pins that the two peaks are the same.
-_SGPR_OVERFLOW = {("StreamK", name) for name in _MX_CONFIGS if "lsu2" in name}
+# MXFP8 StreamK kernels with MIWaveGroup [1,2]/[2,1] and LSU=2 are over the limit of 106
+# SGPRs, or at it, with interleave off as well. Whether they generate depends on what the
+# rest of the kernel holds, so test_interleave_does_not_decide_whether_a_kernel_fits only
+# compares them with interleave off.
+_AT_SGPR_LIMIT = {("StreamK", name) for name in _MX_CONFIGS if "lsu2" in name}
 _GENERATED = [(mode, name) for mode in _MODES for name in _NAMES
-              if (mode, name) not in _SGPR_OVERFLOW]
-# This one sits at the limit, and the tail loop of a kernel that cannot fold its K tail
-# takes it over, again with interleave off as well.
-_TAIL_SGPR_OVERFLOW = {("StreamK", "mx_1x1_lsu4")}
+              if (mode, name) not in _AT_SGPR_LIMIT]
+# The same for the tail loop of this one, when it cannot fold its K tail.
+_TAIL_AT_SGPR_LIMIT = {("StreamK", "mx_1x1_lsu4")}
 
 
 def _derive(derive, mode, lsi, name, vectors=False, **extra):
@@ -70,6 +70,16 @@ def _emit(sol, assembler, **debug):
     return writer, source.splitlines(), error
 
 
+def _sgpr_peak(sol, assembler):
+    """The SGPRs a kernel needs, after checking that it generates exactly when they fit."""
+    writer, _, error = _emit(sol, assembler)
+    forced, _, _ = _emit(sol, assembler, forceGenerateKernel=True)
+    peak, fits = forced.sgprPool.size(), forced.sgprPool.size() <= forced.states.regCaps["MaxSgpr"]
+    # Generation refuses a kernel over the limit instead of emitting one with too few registers.
+    assert (error == 0) is fits and writer.states.overflowedResources == (0 if fits else 2)
+    return peak
+
+
 def _first(lines, pattern, start=0):
     return next(i for i in range(start, len(lines)) if re.search(pattern, lines[i]))
 
@@ -92,8 +102,12 @@ def test_forced_interleave_resolves_on(derive, mode, name):
     assert sol["TileProcessingStrategy"] == mode and sol["WorkAssignment"] == "StaticGrid"
     assert sol["LocalSplitU"] > 1 and sol["NumWaves"] == 4
     assert sol["LDSSegmentInterleave"] == 1 and sol["PrefetchAcrossPersistent"] == 0
-    # Persistent MX kernels with shadow init keep separate ping/pong blocks.
-    assert _is_paired(sol) is (name.endswith("_paired") and not name.startswith("mx_"))
+    # Whether a persistent MX kernel with shadow init pairs is that policy's own choice
+    # (test_segment_interleave_policy.py); it needs a layout that can.
+    if name.startswith("mx_"):
+        assert name.endswith("_paired") or not _is_paired(sol)
+    else:
+        assert _is_paired(sol) is name.endswith("_paired")
 
 
 @pytest.mark.parametrize("name", _NAMES)
@@ -399,7 +413,7 @@ def test_streamk_reduces_before_partial_store_and_fixup(derive, assembler, name,
 
 # ---- tail loop: a kernel that cannot fold its K tail resets to the first buffer ----
 
-@pytest.mark.parametrize("mode,name", [c for c in _GENERATED if c not in _TAIL_SGPR_OVERFLOW])
+@pytest.mark.parametrize("mode,name", [c for c in _GENERATED if c not in _TAIL_AT_SGPR_LIMIT])
 def test_tail_loop_resets_every_lds_pointer(derive, assembler, monkeypatch, mode, name):
     monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
                         "tailFoldable", lambda state: False)
@@ -449,20 +463,16 @@ def test_tail_loop_resets_every_lds_pointer(derive, assembler, monkeypatch, mode
     assert start < mainLoopEnd < reduction < close
 
 
-@pytest.mark.parametrize("mode,name", sorted(_TAIL_SGPR_OVERFLOW))
-def test_tail_loop_sgpr_overflow_is_not_caused_by_interleave(derive, assembler, monkeypatch,
-                                                             mode, name):
+@pytest.mark.parametrize("mode,name", sorted(_TAIL_AT_SGPR_LIMIT))
+def test_interleave_does_not_decide_whether_a_tail_loop_fits(derive, assembler, monkeypatch, mode, name):
     monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"),
                         "tailFoldable", lambda state: False)
     peaks = {}
     for lsi in (0, 1):
         sol, out = _derive(derive, mode, lsi, name, AssertSummationElementMultiple=32)
         assert sol["Valid"] and sol["LDSSegmentInterleave"] == lsi and not sol["NoTailLoop"], out
-        writer, _, error = _emit(sol, assembler)
-        assert error != 0 and writer.states.overflowedResources == 2
-        forced, _, _ = _emit(sol, assembler, forceGenerateKernel=True)
-        peaks[lsi] = forced.sgprPool.size()
-    assert peaks[1] == peaks[0] > forced.states.regCaps["MaxSgpr"]
+        peaks[lsi] = _sgpr_peak(sol, assembler)
+    assert 0 <= peaks[1] - peaks[0] <= (2 if _is_paired(sol) else 0)
 
 
 # ---- SGPR budget ----
@@ -488,21 +498,17 @@ def test_sgpr_peak_stays_within_the_limit(derive, assembler, record_property, mo
     assert 0 <= peak - baseWriter.sgprPool.size() <= (2 if _is_paired(sol) else 0)
 
 
-@pytest.mark.parametrize("mode,name", sorted(_SGPR_OVERFLOW))
-def test_sgpr_overflow_is_not_caused_by_interleave(derive, assembler, record_property, mode, name):
+@pytest.mark.parametrize("mode,name", sorted(_AT_SGPR_LIMIT))
+def test_interleave_does_not_decide_whether_a_kernel_fits(derive, assembler, record_property, mode, name):
     peaks = {}
     for lsi in (0, 1):
         sol, out = _derive(derive, mode, lsi, name)
         assert sol["Valid"] and sol["LDSSegmentInterleave"] == lsi, out
-        writer, _, error = _emit(sol, assembler)
-        # Generation refuses the kernel instead of emitting one with too few registers.
-        assert error != 0 and writer.states.overflowedResources == 2
-        forced, _, _ = _emit(sol, assembler, forceGenerateKernel=True)
-        peaks[lsi] = forced.sgprPool.size()
-        assert peaks[lsi] > forced.states.regCaps["MaxSgpr"]
+        peaks[lsi] = _sgpr_peak(sol, assembler)
     record_property("sgpr_peak", peaks[1])
     print("SGPR peak %s %s: %u with interleave, %u without" % (mode, name, peaks[1], peaks[0]))
-    assert peaks[1] == peaks[0]
+    # Interleave itself needs no SGPR; only the paired swap masks can raise the peak.
+    assert 0 <= peaks[1] - peaks[0] <= (2 if _is_paired(sol) else 0)
 
 
 # ---- A and B segment rotation ([1,2] and [2,1] with LSU=2) ----
@@ -526,11 +532,11 @@ _ROTATE_SETUP = r"-rotate: pair = wave id & 1|-rotate: wn = |-rotate: pair 1 rea
 _ROTATE_UNSWAP = r"-rotate: SIMD pair 1 \(odd wave\)\?"
 
 
-# StreamK MX kernels with shadow init that do not generate: [2,1] needs 110 SGPRs with
-# rotation and interleave off as well, and [1,2] A+B rotation's two delta SGPRs take a
-# kernel at the limit of 106 to 108. Without shadow init both fit, so the MX cases here
-# disable it, as the rotate GPU configs do (test_streamk_mx_rotation_sgpr_overflow).
-_ROTATE_SGPR_OVERFLOW = ["mx_a_and_b", "mx_b_only_2x1"]
+# StreamK MX kernels with shadow init around the limit of 106 SGPRs: [2,1] with rotation
+# and interleave off as well, and [1,2] A+B with rotation's two delta SGPRs. Without
+# shadow init both fit, so the MX cases here disable it, as the rotate GPU configs do
+# (test_streamk_mx_rotation_adds_one_sgpr_per_rotated_operand).
+_ROTATE_AT_SGPR_LIMIT = ["mx_a_and_b", "mx_b_only_2x1"]
 
 
 def _derive_rotate(derive, mode, name, **extra):
@@ -617,8 +623,8 @@ def test_tile_rebuilds_rotation_and_unswaps_before_the_reduction(derive, assembl
             assert _first(lines, r"^%s:" % label) > reduction, label
 
 
-@pytest.mark.parametrize("name", _ROTATE_SGPR_OVERFLOW)
-def test_streamk_mx_rotation_sgpr_overflow(derive, assembler, record_property, name):
+@pytest.mark.parametrize("name", _ROTATE_AT_SGPR_LIMIT)
+def test_streamk_mx_rotation_adds_one_sgpr_per_rotated_operand(derive, assembler, record_property, name):
     peaks = {}
     for rotate in (False, True):
         extra = dict(ForceDisableShadowInit=False)
@@ -627,16 +633,10 @@ def test_streamk_mx_rotation_sgpr_overflow(derive, assembler, record_property, n
         sol, out = _derive_rotate(derive, "StreamK", name, **extra)
         assert sol["Valid"], out
         assert bool(sol["LDSSegmentARotate"] or sol["LDSSegmentBRotate"]) is rotate
-        writer, _, error = _emit(sol, assembler)
-        forced, _, _ = _emit(sol, assembler, forceGenerateKernel=True)
-        peaks[rotate] = forced.sgprPool.size()
-        limit = forced.states.regCaps["MaxSgpr"]
-        if rotate:
-            # Generation refuses the kernel instead of emitting one with too few registers.
-            assert error != 0 and writer.states.overflowedResources == 2
-            assert peaks[rotate] > limit
+        peaks[rotate] = _sgpr_peak(sol, assembler)
     record_property("sgpr_peak", peaks[True])
     print("SGPR peak StreamK %s shadow init: %u rotated, %u with interleave off"
           % (name, peaks[True], peaks[False]))
-    # At most one delta SGPR per rotated operand.
-    assert 0 <= peaks[True] - peaks[False] <= 2
+    # At most one delta SGPR per rotated operand, and the swap masks if the buffers pair.
+    rotated = sol["LDSSegmentARotate"] + sol["LDSSegmentBRotate"]
+    assert 0 <= peaks[True] - peaks[False] <= rotated + (2 if _is_paired(sol) else 0)
