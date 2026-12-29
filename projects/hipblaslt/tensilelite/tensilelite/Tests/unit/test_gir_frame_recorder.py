@@ -11,8 +11,8 @@ from rocisa.code import Module, TextBlock
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SAddU32, SBarrier, SMovB32, SNop
 
-from tensilelite.Common.GlobalParameters import globalParameters
-from tensilelite.Components.GirFrame import Families, Recorder
+from tensilelite.Components.GirFrame import Mode as GirFrameMode
+from tensilelite.Components.GirFrame import Recorder
 from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
@@ -360,7 +360,7 @@ def test_an_access_that_names_no_storage_is_refused_inside_the_region():
     assert recorder.ldsAccess(store, None, Recorder.WRITE, [0]).getGirActionData() is None
 
 
-def test_a_kernel_outside_observe_or_the_recorded_families_gets_no_action_data():
+def test_a_kernel_in_mode_off_gets_no_action_data():
     states = installed()
     assert not states.girRecording
     recorder = Recorder.GirFrameRecorder(states)
@@ -369,18 +369,16 @@ def test_a_kernel_outside_observe_or_the_recorded_families_gets_no_action_data()
     assert read.getGirActionData() is None and recorder.actions.records == {}
 
 
-def test_a_kernel_of_a_recorded_family_is_recorded_in_observe_alone(monkeypatch):
-    tdm2 = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
-            "ProblemType": {}}
-    assert not Recorder.recordsKernel(tdm2)
-    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES", frozenset({Families.TDM2_PGR2}))
-    assert not Recorder.recordsKernel(tdm2)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
-    assert Recorder.recordsKernel(tdm2)
-    assert not Recorder.recordsKernel(dict(tdm2, PrefetchGlobalRead=1))
-    assert installed(**tdm2).girRecording
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "off")
-    assert not Recorder.recordsKernel(tdm2)
+def test_a_lowered_or_owned_kernel_is_recorded_and_a_lowered_one_with_its_barriers(monkeypatch):
+    mode = {}
+    monkeypatch.setattr(GirFrameMode, "girFrameMode", lambda kernel: mode["is"])
+    for mode["is"], recording, fencing in ((GirFrameMode.OFF, False, False),
+                                           (GirFrameMode.LOWER, True, True),
+                                           (GirFrameMode.OWN, True, False)):
+        states = installed()
+        assert (states.girRecording, states.girFencing) == (recording, fencing)
+        # The loop model states its own contract.
+        assert not Recorder.recordsKernel({"UseLoopModel": True})
 
 
 def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():

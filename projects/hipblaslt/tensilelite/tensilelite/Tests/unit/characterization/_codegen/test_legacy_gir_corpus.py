@@ -113,14 +113,16 @@ def test_compare_names_what_failed_to_emit_even_the_same_way_twice():
 
 
 def test_a_digest_records_the_mode_each_kernel_was_written_in(manifest):
-    # The corpus's tdm3 entries force a mode of their own, which the digest must see too.
     _dumps, digest = manifest
-    modes = {(kernel["entry"], kernel["mode"]) for kernel in digest["kernels"]}
-    entries = {corpus.entryName(entry): entry.overrides for entry in corpus.MANIFEST}
-    assert {entry for entry, _mode in modes} == set(entries)
-    for entry, mode in modes:
-        forced = (entries[entry] or {}).get("StinkyTofuGirFrameMode")
-        assert mode == (forced or "off"), entry
+    assert {kernel["entry"] for kernel in digest["kernels"]} \
+        == {corpus.entryName(entry) for entry in corpus.MANIFEST}
+    for kernel in digest["kernels"]:
+        assert kernel["mode"] == ("own" if kernel["family"] == Families.TDM3 else "off"), kernel
+    # An entry may force a mode of its own, which the digest must see too.
+    entry = next(entry for entry in corpus.MANIFEST if (Families.TDM3, "none") in entry.expect)
+    forced = corpus.digestManifest((entry._replace(overrides={"StinkyTofuGirFrameMode": "off"}),),
+                                   tokens=False)
+    assert [kernel["mode"] for kernel in forced["kernels"]] == ["off"]
 
 
 def test_compare_counts_the_kernels_that_changed_their_mode_and_nothing_else(tmp_path, capsys):

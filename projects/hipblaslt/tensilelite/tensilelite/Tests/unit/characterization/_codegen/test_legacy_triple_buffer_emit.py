@@ -63,7 +63,7 @@ def test_a_tdm3_kernel_gir_owns_emits(tmp_path, name, problem):
     assert [err for _kernel, err in emitted if err] == []
     owned = [kernel for kernel, _err in emitted if Families.classify(kernel) == Families.TDM3]
     assert owned
-    assert all(Mode.ownable(kernel) for kernel in owned)
+    assert all(Mode.girFrameMode(kernel) == Mode.OWN for kernel in owned)
 
 
 def test_an_owned_tdm3_kernel_with_store_remap_emits(tmp_path):
@@ -74,8 +74,8 @@ def test_an_owned_tdm3_kernel_with_store_remap_emits(tmp_path):
                        {"VectorWidthA": 1}, {"VectorWidthB": 1}]}
     emitted = _emit(_BF16, 2, tmp_path, limit=8, only=only)
     assert [err for _kernel, err in emitted if err] == []
-    assert any(kernel["StoreRemapVectorWidth"] and kernel["NumLdsBlk"] == 3 and Mode.ownable(kernel)
-               for kernel, _err in emitted)
+    assert any(kernel["StoreRemapVectorWidth"] and kernel["NumLdsBlk"] == 3
+               and Mode.girFrameMode(kernel) == Mode.OWN for kernel, _err in emitted)
 
 
 @pytest.mark.parametrize("name, problem, feature", [
@@ -92,18 +92,18 @@ def test_a_kernel_gir_cannot_order_emits_with_two_buffers(tmp_path, name, proble
 
 
 def test_the_writer_refuses_three_buffers_no_contract_orders(tmp_path, monkeypatch):
-    """Solution keeps the third buffer for a kernel GIR would own. Here GIR stops owning the family
-    before the writer settles the mode again, and the kernel would come out ordered by its tokens."""
+    """Solution keeps the third buffer for a kernel GIR would own. Here the mode is forced off before
+    the writer settles it again, and the kernel would come out ordered by its tokens."""
     from tensilelite.Common.GlobalParameters import globalParameters
     from tensilelite.create_library import run
     generate = run.generateKernelObjectsFromSolutions
 
-    def thenDisown(solutions):
+    def thenForceOff(solutions):
         kernels = generate(solutions)
-        globalParameters["StinkyTofuGirFrameOwnFamilies"] = []
+        globalParameters["StinkyTofuGirFrameMode"] = "off"
         return kernels
 
-    monkeypatch.setattr(run, "generateKernelObjectsFromSolutions", thenDisown)
+    monkeypatch.setattr(run, "generateKernelObjectsFromSolutions", thenForceOff)
     errors = [err for kernel, err in _emit(_BF16, 0, tmp_path, limit=1)
               if kernel["NumLdsBlk"] == 3]
     assert errors and all(errors)

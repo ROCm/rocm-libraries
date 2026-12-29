@@ -163,7 +163,7 @@ uint32_t StinkyAsmModule::ModuleOptions::numWaves() const {
 stinkytofu::GirFrameMode StinkyAsmModule::ModuleOptions::girFrameMode() const {
     if (GirFrameMode < static_cast<int>(stinkytofu::GirFrameMode::Off) ||
         GirFrameMode > static_cast<int>(stinkytofu::GirFrameMode::Own))
-        report_fatal_error("GirFrameMode must be 0 (Off), 1 (Observe) or 2 (Own), got " +
+        report_fatal_error("GirFrameMode must be 0 (Off), 1 (Lower) or 2 (Own), got " +
                            std::to_string(GirFrameMode));
     return static_cast<stinkytofu::GirFrameMode>(GirFrameMode);
 }

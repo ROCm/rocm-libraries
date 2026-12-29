@@ -1,8 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Observe imports, dumps and checks the GIR frame contract and then drops it, so the kernel must
-come out exactly as with the mode off. CPU-only: gfx1250 assembly is emitted, nothing runs on a
-GPU."""
+"""Lower derives the memory tokens from the GIR frame contract and then drops it, so the kernel must
+come out exactly as with the mode off; Own places the fences itself. CPU-only: gfx1250 assembly is
+emitted, nothing runs on a GPU."""
 
 import os
 import re
@@ -11,7 +11,7 @@ import pytest
 
 import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
-from tensilelite.Components.GirFrame import Families
+from tensilelite.Components.GirFrame import Families, Mode
 
 pytestmark = pytest.mark.unit
 
@@ -19,68 +19,37 @@ _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
 _TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
 _ZGEMM = "tensilelite/Tests/common/gemm/gfx12/zgemm_gfx1250.yaml"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
-_OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
 
 
 def _mode(value):
     return {"StinkyTofuGirFrameMode": value}
 
 
-def test_loop_model_kernels_come_out_of_observe_as_of_off():
-    # The first problem of each config builds UseLoopModel kernels, the only ones with a contract.
-    entries = tuple(corpus.configEntries(path)[0] for path in (_ULM, _TDMPLUSLDS))
-    off = corpus.digestManifest(entries, tokens=False, overrides=_mode("off"))
-    observe = corpus.digestManifest(entries, tokens=False, overrides=_mode("observe"))
-    assert not off["failures"] and not observe["failures"]
-    assert sum(kernel["family"] == "loop_model" for kernel in off["kernels"]) >= 2
-    assert corpus.compareDigests(off, observe, asmOnly=True) == []
+@pytest.fixture
+def lowered(monkeypatch):
+    """Lower the tdm2_pgr2 kernels."""
+    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR2}))
 
 
-def test_a_loop_model_contract_states_every_edge_the_kernel_branches_on(monkeypatch, capfd):
-    """StinkyTofu checks the emitted branches against the edges the contract states, so an edge the
-    loop model forgets is named: Observe warns, and Own refuses the kernel."""
-    from tensilelite.Lowering.gir import frame_contract
-    entries, edgesOf, dropped = corpus.configEntries(_ULM)[:1], frame_contract._cfg_edges_of, set()
-
-    def withoutTheBackEdges(prog, plans):
-        edges = edgesOf(prog, plans)
-        dropped.update((edge.src, edge.dst) for edge in edges if edge.back)
-        return [edge for edge in edges if not edge.back]
-
-    def undeclared():
-        assert not corpus.digestManifest(entries, tokens=False,
-                                         overrides=_mode("observe"))["failures"]
-        return [line.split("does not declare:")[1].split()
-                for line in capfd.readouterr().err.splitlines() if "does not declare:" in line]
-
-    assert undeclared() == []
-    monkeypatch.setattr(frame_contract, "_cfg_edges_of", withoutTheBackEdges)
-    named = undeclared()
-    assert named and dropped
-    assert {word for words in named for word in words if "->" in word} \
-        == {"%d->%d" % edge for edge in dropped}
-
-
-def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
-    # Observe records tdm3 alone, so it has nothing to import for a legacy kernel of any other
-    # family and must not even change its token stream. A forced mode changes a tdm3 kernel by
-    # design: it decides whether the kernel keeps its third LDS buffer.
+def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
+    # A kernel that cannot be lowered keeps its mode, a UseLoopModel one included. A forced mode
+    # takes the third LDS buffer from a kernel written without the loop model, by design.
     entries = tuple(entry for entry in corpus.MANIFEST
-                    if all(family != Families.TDM3 for family, _ in entry.expect))
+                    if all(family != Families.TDM3 for family, _ in entry.expect)) \
+        + tuple(corpus.configEntries(path)[0] for path in (_ULM, _TDMPLUSLDS))
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
-    observe = corpus.digestManifest(entries, os.path.join(str(tmp_path), "observe"),
-                                    overrides=_mode("observe"))
-    assert len(default["kernels"]) == len(entries) > 1
-    assert corpus.compareDigests(default, observe) == []
+    lower = corpus.digestManifest(entries, os.path.join(str(tmp_path), "lower"),
+                                  overrides=_mode("lower"))
+    assert sum(kernel["family"] == "loop_model" for kernel in default["kernels"]) >= 2
+    assert corpus.compareDigests(default, lower) == []
 
 
 @pytest.mark.parametrize("skipped", [1, 2])
-def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys, skipped):
+def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(lowered, monkeypatch, capsys,
+                                                                     skipped):
     """The storage check cannot see this fault: it takes its candidates from the cursor that is
     wrong. K6 compares the tokens with the swaps of the read address."""
     from tensilelite.Components.GirFrame import Recorder
-    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
-                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
     entry = next(entry for entry in corpus.MANIFEST
                  if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
     swapRead, calls = Recorder.LdsCursor.swapRead, []
@@ -91,24 +60,21 @@ def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatc
             swapRead(cursor)
 
     monkeypatch.setattr(Recorder.LdsCursor, "swapRead", missing)
-    (kernel,) = corpus.digestManifest((entry,), tokens=False, overrides=_mode("observe"))["kernels"]
+    (kernel,) = corpus.digestManifest((entry,), tokens=False)["kernels"]
     assert len(calls) >= skipped
     # The writer turns the refusal into a warning and an error code.
     assert kernel["err"] != 0
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
 
 
-def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch):
+def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(lowered):
     """A trip that prefetches two or three sub-iterations of the next one moves its read address
     once, so all of those reads name one buffer. K6 refuses a kernel whose tokens move again."""
-    from tensilelite.Components.GirFrame import Recorder
-    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
-                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
     entry = corpus.configEntries(_TDM)[7]
     seen = set()
     for base, src, err, kernel in emit_kernels_from_config(
             entry.config, limit=entry.limit, arch="gfx1250", canonical=False,
-            problem_index=entry.problem, global_overrides=_mode("observe"), with_kernels=True):
+            problem_index=entry.problem, with_kernels=True):
         if Families.classify(kernel) == Families.TDM2_PGR2:
             assert err == 0 and src, base
             seen.add(kernel["PrefetchLocalRead"])
@@ -133,49 +99,43 @@ def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled()
         assert filled == {trip[-1][1]} and trip[0][1] not in filled, base
 
 
-def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_agree(monkeypatch,
-                                                                                    tmp_path):
-    """Recording tdm2_pgr2 as well takes the recorder, Finalize, the contract StinkyTofu imports and
-    both frame dumps through a real kernel of the first tdm2_pgr2 entry, also where no family is
-    recorded yet: Observe emits it as the default does, and FrameDiff finds TensileLite's frame
-    and StinkyTofu's in agreement."""
-    from tensilelite.Components.GirFrame import Recorder
+def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(lowered,
+                                                                                     tmp_path):
+    """Lowering takes the recorder, Finalize, the contract StinkyTofu imports, the tokens it derives
+    and both frame dumps through a real kernel. StinkyTofu refuses a kernel whose derived tokens
+    are not its writer's, and FrameDiff finds TensileLite's frame and StinkyTofu's in agreement."""
     from tensilelite.Components.GirFrame.FrameDiff import compare_directory
-    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
-                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
     entry = next(entry for entry in corpus.MANIFEST
                  if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
     frames = os.path.join(str(tmp_path), "frames")
-    default = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "default"))
-    observe = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "observe"),
-                                    overrides={**_mode("observe"), "StinkyTofuGirFrameDumpDir": frames})
-    assert corpus.compareDigests(default, observe) == []
+    off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
+                                overrides=_mode("off"))
+    lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"),
+                                  overrides={"StinkyTofuGirFrameDumpDir": frames})
+    assert corpus.modeChanges(off, lower) == {("off", "lower"): 1}
+    assert corpus.compareDigests(off, lower) == []
     reports = compare_directory(frames)
     assert reports and not [str(report) for report in reports if report.errors()]
 
 
-def test_owning_tdm3_changes_the_tdm3_kernels_alone():
-    # The corpus's tdm3 entries emit in Observe; owning tdm3 overrides it. Observe keeps the third
-    # buffer of every legacy kernel that asks for one, Own only of a kernel GIR can order
-    # (Mode.ownable): a tdm3 kernel of Observe that Own does not take falls back to two buffers,
-    # under the name of a two-buffer kernel.
+@pytest.mark.parametrize("mode", ["off", "lower"])
+def test_a_forced_mode_changes_the_tdm3_kernels_alone(mode):
+    # No token orders three buffers, so a tdm3 kernel falls back to two, under the name of a
+    # two-buffer kernel.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if any(family == Families.TDM3 for family, _ in entry.expect)) \
         + (corpus.MANIFEST[0],)
-    observed = corpus.digestManifest(entries, tokens=False, overrides=_mode("observe"))
-    owned = corpus.digestManifest(entries, tokens=False, overrides=_OWN_TDM3)
-    assert not observed["failures"] and not owned["failures"]
-
-    def tdm3(digest):
-        return {(kernel["entry"], kernel["kernel"]) for kernel in digest["kernels"]
-                if kernel["family"] == Families.TDM3}
-
-    changes = corpus.compareDigests(observed, owned, asmOnly=True)
-    assert tdm3(owned) and tdm3(owned) <= tdm3(observed)
-    assert {(entry, kernel) for what, entry, kernel in changes if what != "new"} == tdm3(observed)
-    fallbacks = {(entry, kernel) for what, entry, kernel in changes if what == "new"}
-    assert not fallbacks & tdm3(owned)
-    assert len(fallbacks) == len(tdm3(observed) - tdm3(owned))
+    default = corpus.digestManifest(entries, tokens=False)
+    forced = corpus.digestManifest(entries, tokens=False, overrides=_mode(mode))
+    assert not default["failures"] and not forced["failures"]
+    tdm3 = {(kernel["entry"], kernel["kernel"]) for kernel in default["kernels"]
+            if kernel["family"] == Families.TDM3}
+    assert len(tdm3) == len(entries) - 1
+    assert not [kernel for kernel in forced["kernels"] if kernel["family"] == Families.TDM3]
+    changes = corpus.compareDigests(default, forced, asmOnly=True)
+    assert {(entry, kernel) for what, entry, kernel in changes if what == "missing"} == tdm3
+    assert sorted(what for what, _entry, _kernel in changes) \
+        == ["missing"] * len(tdm3) + ["new"] * len(tdm3)
 
 
 @pytest.mark.parametrize("problem", [6, 10, 11])
@@ -184,7 +144,7 @@ def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s(proble
     # kernel reaches its consumer on a path without a fence, so emitting one checks its fences.
     results = emit_kernels_from_config(corpus.CORPUS_CONFIG, limit=1, arch="gfx1250",
                                        canonical=False, problem_index=problem,
-                                       global_overrides=_OWN_TDM3, with_kernels=True)
+                                       with_kernels=True)
     [(_base, src, err, kernel)] = results
     assert err == 0 and Families.classify(kernel) == Families.TDM3
     assert "GIR fence" in src
@@ -197,7 +157,7 @@ def test_an_owned_tdm3_kernel_drains_on_the_short_arm_alone():
     # fill in flight. Without the anchor every tile waits for both fills at the join.
     [(_base, src, err, kernel)] = emit_kernels_from_config(
         "tensilelite/Tests/common/gemm/gfx12/tdm_3lds_buffers_gfx1250.yaml", limit=1, arch="gfx1250",
-        canonical=False, problem_index=0, global_overrides=_OWN_TDM3, with_kernels=True)
+        canonical=False, problem_index=0, with_kernels=True)
     assert err == 0 and Families.classify(kernel) == Families.TDM3
     arm, join = src.index("\nlabel_skipPGR2_1:"), src.index("\nlabel_skipPGR2_2:")
     assert re.findall(r"s_wait_tensorcnt (\d+)", src[arm:join]) == ["0"]
@@ -212,7 +172,7 @@ def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(probl
     # loop's entry has both prefetches in flight and drains nothing.
     [(_base, src, err, kernel)] = emit_kernels_from_config(
         corpus.CORPUS_CONFIG, limit=1, arch="gfx1250", canonical=False, problem_index=problem,
-        global_overrides=_OWN_TDM3, with_kernels=True)
+        with_kernels=True)
     assert err == 0 and Families.classify(kernel) == Families.TDM3
     start = src.index("\nlabel_LoopBeginL:")
     end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()

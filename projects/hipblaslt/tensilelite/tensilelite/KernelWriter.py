@@ -8033,10 +8033,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
     if kernel["TDMPlusLdsBuf"] == 1 and not kernel.get("UseLoopModel", False) \
-       and not self.states.girRecording:
-      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where the GIR
-      # frame recorder describes the kernel, but the writer settles the GIR frame mode again, so a
-      # parameter or global that changed since then takes the kernel out of its reach.
+       and not GirFrameMode.keepsLegacyTripleBuffer(kernel):
+      # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where GIR can
+      # order them, but a parameter or global may have changed since then, so ask again.
       # UseLoopModel brings its own contract.
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
@@ -8866,7 +8865,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       girFrameMode = GirFrameMode.girFrameMode(kernel)
       GirFrameMode.warnForcedLoopModel(kernel)
-      GirFrameMode.warnObservedTripleBuffer(kernel)
       # Token-based DCP requires wait-count insertion at every optimization level.
       # ULM and every other GIR-owned kernel need it too: it keeps the scaffold/tail waits and
       # inserts the tagged tensor/ds waits from the post-schedule frame graph.

@@ -6,7 +6,6 @@
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
 
 #include <cstdint>
-#include <iostream>
 #include <memory>
 #include <string>
 
@@ -26,7 +25,7 @@ class GirFrameContractImportPass final : public Pass {
     explicit GirFrameContractImportPass(const StinkyAsmModule& module)
         : contract(module.getGirFrameContract()),
           actionTagCount(module.getPluginDataI64("gir.action_tag_count", 0)),
-          observe(module.getModuleOptions().girFrameMode() == GirFrameMode::Observe) {}
+          mode(module.getModuleOptions().girFrameMode() == GirFrameMode::Own ? "Own" : "Lower") {}
 
     const char* getName() const override {
         return "GIR Frame Contract Import";
@@ -37,59 +36,29 @@ class GirFrameContractImportPass final : public Pass {
     }
 
     PreservedAnalyses run(Function& function, PassContext&, AnalysisManager&) override {
-        if (!contract || !contract->loaded) {
-            refuse("the module carries no frame contract");
-            return PreservedAnalyses::all();
-        }
+        if (!contract || !contract->loaded) refuse("the module carries no frame contract");
         if (actionTagCount == 0) refuse("rocisa conversion produced no GIR action tags");
         function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, contract);
         return PreservedAnalyses::none();
     }
 
    private:
-    /// Own cannot order LDS without what its producer promised, so this is fatal there; Observe
-    /// only looks, so it warns and goes on.
-    void refuse(const std::string& what) const {
-        if (!observe) STINKY_UNREACHABLE(("GirFrameMode Own, but " + what).c_str());
-        std::cerr << "[StinkyTofu] WARNING: GirFrameMode Observe, but " << what << "\n";
+    /// Neither mode can order LDS without what the producer promised.
+    [[noreturn]] void refuse(const std::string& what) const {
+        STINKY_UNREACHABLE(("GirFrameMode " + mode + ", but " + what).c_str());
     }
 
     std::shared_ptr<const GirFrameContract> contract;
     int64_t actionTagCount = 0;
-    bool observe = false;
+    std::string mode;
 };
 
 char GirFrameContractImportPass::ID = 0;
 
-class GirFrameContractDropPass final : public Pass {
-   public:
-    static char ID;
-
-    const char* getName() const override {
-        return "GIR Frame Contract Drop";
-    }
-
-    PassID getPassID() const override {
-        return &ID;
-    }
-
-    PreservedAnalyses run(Function& function, PassContext&, AnalysisManager&) override {
-        if (!hasGirFrameContract(function)) return PreservedAnalyses::all();
-        function.eraseStructMetaData(kGirFrameContractKey);
-        function.eraseStringMetaData(kGirFrameContractKey);
-        return PreservedAnalyses::none();
-    }
-};
-
-char GirFrameContractDropPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
 std::unique_ptr<Pass> createGirFrameContractImportPass(const StinkyAsmModule& module) {
     return std::make_unique<GirFrameContractImportPass>(module);
-}
-
-std::unique_ptr<Pass> createGirFrameContractDropPass() {
-    return std::make_unique<GirFrameContractDropPass>();
 }
 }  // namespace stinkytofu

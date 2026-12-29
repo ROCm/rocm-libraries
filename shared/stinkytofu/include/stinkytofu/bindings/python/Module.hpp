@@ -76,9 +76,8 @@
  * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
  * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
  * @note GirFrameMode: what the region passes do with the module's GIR frame
- * contract (GirFrameMode below): 0 Off, 1 Observe, 2 Own. Tensile sets 2 for
- * UseLoopModel kernels and the kernels of a legacy family it owns (tdm3 by
- * default), and 0 otherwise; `StinkyTofuGirFrameMode` forces 0 or 1.
+ * contract (GirFrameMode below): 0 Off, 1 Lower, 2 Own. Tensile picks it per
+ * kernel (Components/GirFrame/Mode.py).
  * @note GirFrameDumpPath: when set and GirFrameMode is not Off, append the
  * backend half of the GIR frame differential to this file (see
  * GirFrameDumpPass.hpp).
@@ -203,9 +202,9 @@ inline std::optional<int> parseDsCatchUpModeToken(std::string_view token) {
 enum class GirFrameMode : int {
     /// No contract is imported.
     Off = 0,
-    /// The contract is imported, dumped and its edges checked, then removed before any pass
-    /// that would read it, so the kernel is optimized exactly as with Off.
-    Observe = 1,
+    /// The contract is imported and lowered to memory tokens, then removed before any pass that
+    /// would read it, so the kernel is optimized as one written with those tokens.
+    Lower = 1,
     /// GIR owns LDS ordering: its hazards order the DAG, and it places the fences and waits.
     Own = 2,
 };

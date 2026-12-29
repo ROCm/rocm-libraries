@@ -1,7 +1,7 @@
 # RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFrameCoverageDumpPass
 #
 # What the GIR frame passes would synchronize, next to what the code already does. In GIR frame
-# mode Observe, GirFrameCoverageDumpPass states for every cross-agent hazard the barriers that
+# mode Lower, GirFrameCoverageDumpPass states for every cross-agent hazard the barriers that
 # cover it on its paths and whether a path reaches the consumer with none, and every RAW
 # publication point fence placement would wait at.
 

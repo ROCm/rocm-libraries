@@ -67,11 +67,6 @@ Entry = collections.namedtuple("Entry", "config problem limit expect overrides",
 
 _NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
 
-#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer only when GIR owns or observes it
-#: (`Mode.keepsLegacyTripleBuffer`). The designed tdm3 entries emit in Observe, where the recorder
-#: describes them; GIR owns tdm3 by default, so the other tdm3 kernels come out owned.
-_OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
-
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
 #: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
@@ -82,14 +77,14 @@ _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 MANIFEST = (
     Entry(CORPUS_CONFIG, 0, 1, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
-    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
+    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
-    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
-    Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
-    Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
-    Entry(CORPUS_CONFIG, 11, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
+    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}),
+    Entry(CORPUS_CONFIG, 11, 1, {(Families.TDM3, _NONE)}),
 )
 
 

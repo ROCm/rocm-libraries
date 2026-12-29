@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: MIT
 """The GIR frame mode StinkyTofu runs a kernel in: its `GirFrameMode` module option.
 
-Off imports no contract. Observe imports the contract, dumps it and checks its edges, then drops
-it before anything could read it, so the kernel comes out exactly as with Off; only a forced
-Observe keeps TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`), and a kernel that keeps
-it races (`warnObservedTripleBuffer`). Own hands LDS ordering to GIR: its hazards order the
-schedule, and it places the fences and waits.
+Off imports no contract: the kernel is ordered by the memory tokens its writer put on it. Lower
+imports the contract and derives those tokens from it, then drops it, so the kernel comes out as
+one written with tokens. Own hands LDS ordering to GIR: its hazards order the schedule, and it
+places the fences and waits. `girFrameMode` alone decides which one a kernel gets.
 """
 
 from ...Common.GlobalParameters import globalParameters
@@ -14,73 +13,87 @@ from ...Common.Utilities import printWarning
 from ..DecouplePGR import pgrLevelsForTensors
 from . import Families
 
-OFF, OBSERVE, OWN = 0, 1, 2
+OFF, LOWER, OWN = 0, 1, 2
 #: What a digest or a report calls each mode.
-MODE_NAMES = {OFF: "off", OBSERVE: "observe", OWN: "own"}
+MODE_NAMES = {OFF: "off", LOWER: "lower", OWN: "own"}
 
-_FORCED = {"off": OFF, "observe": OBSERVE}
+_FORCED = {"off": OFF, "lower": LOWER}
 
 
 def forcedMode():
-    """The mode `StinkyTofuGirFrameMode` forces on every kernel, OFF or OBSERVE, or None when it is
-    left empty. Any other value is an error."""
+    """The mode `StinkyTofuGirFrameMode` asks for, OFF or LOWER, or None when it is left empty. Any
+    other value is an error."""
     value = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
     if not value:
         return None
     if value not in _FORCED:
-        raise ValueError("StinkyTofuGirFrameMode must be empty, 'off' or 'observe', not %r"
+        raise ValueError("StinkyTofuGirFrameMode must be empty, 'off' or 'lower', not %r"
                          % globalParameters.get("StinkyTofuGirFrameMode"))
     return _FORCED[value]
 
 
-#: The legacy families whose kernels can hand their LDS ordering to GIR;
-#: `StinkyTofuGirFrameOwnFamilies` may list only these.
-OWNABLE_FAMILIES = frozenset({Families.TDM3})
+#: The two-buffer families whose LDS ordering GIR can take over from the memory tokens;
+#: `StinkyTofuGirFrameOwnFamilies` may list only these. None is open yet.
+OWNABLE_FAMILIES = frozenset()
+
+#: The families whose contract describes their memory tokens, less `notYetRecorded`'s kernels. The
+#: rest stay Off until the recorder describes them.
+LOWERED_FAMILIES = frozenset()
 
 
 def ownedFamilies():
-    """The legacy families `StinkyTofuGirFrameOwnFamilies` hands to GIR."""
+    """The two-buffer families `StinkyTofuGirFrameOwnFamilies` hands to GIR."""
     value = globalParameters.get("StinkyTofuGirFrameOwnFamilies") or []
     names = value.split(",") if isinstance(value, str) else value
     families = {str(name).strip().lower() for name in names} - {""}
     unknown = sorted(families - OWNABLE_FAMILIES)
     if unknown:
-        raise ValueError("StinkyTofuGirFrameOwnFamilies may list only %s, not %s"
-                         % (", ".join(sorted(OWNABLE_FAMILIES)), ", ".join(unknown)))
+        raise ValueError("StinkyTofuGirFrameOwnFamilies may list only a family GIR can take over "
+                         "(%s), not %s. A kernel with three LDS buffers needs no entry."
+                         % (", ".join(sorted(OWNABLE_FAMILIES)) or "none yet", ", ".join(unknown)))
     return frozenset(families)
 
 
-def ownable(state):
-    """Whether GIR can own the LDS ordering of `state`, a solution or kernel written without the
-    loop model, as far as its family does not already say.
+def _isStinkyTofuO3(kernel):
+    """Whether StinkyTofu's O3 pipeline (ScheduleIterAlg 4) schedules `kernel`. Nothing else reads
+    a memory token or a contract."""
+    return kernel.get("_ScheduleIterAlg") == 0 and kernel.get("_StinkyTofuOptLevel") == 3
 
-    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
-    and they order more than one wave. The frame analysis counts the waves LocalSplitU adds along K
-    (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count those of
-    WaveSplitK, which stays out. The ring turns once per trip only with one loop body, which
-    HalfPLR, ExpandPointerSwap, UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or
-    triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
-    otherwise.
 
-    Three features put LDS accesses or address writes in the region that the recorder does not
-    describe. A fused all-to-all kernel passes its election ticket through LDS.
-    ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
-    resident operand's LDS address differently. TDMStoreInst stages the D tile in LDS, and the
-    recorder names its stores as slot 0 of A and B, so GIR would wait between any two of them. The
-    test is on the parameter, not on `_TDMStoreLdsOffset`: Solution settles that offset only after
-    `keepsLegacyTripleBuffer` has decided the third buffer."""
+def notYetRecorded(kernel):
+    """Whether the main loop of `kernel`, of a family in LOWERED_FAMILIES, does something the
+    recorder does not describe yet, so that no contract explains its tokens.
+
+    A fused all-to-all kernel passes its election ticket through LDS. ReuseAcrossPersistent emits a
+    first and a reuse copy of the compute section, which move the resident operand's LDS address
+    differently. TDMStoreInst stages the D tile in LDS, and its stores carry a token but name no
+    access."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
-    return tuple(state["ISA"]) == (12, 5, 0) \
-        and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
-        and state["PrefetchGlobalRead"] == 2 \
-        and state["NumThreads"] > state["WavefrontSize"] \
-        and not state.get("WaveSplitK") \
-        and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
-        and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
-        and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
-        and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
-        and not state["PrefetchAcrossPersistent"] and not state.get("ReuseAcrossPersistent") \
-        and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"])
+    return tuple(kernel["ISA"]) != (12, 5, 0) or bool(kernel.get("ReuseAcrossPersistent")) \
+        or bool(kernel.get("TDMStoreInst")) or isFusedA2A(kernel["ProblemType"])
+
+
+def girFrameMode(kernel):
+    """The mode of `kernel`.
+
+    GIR owns a UseLoopModel kernel, whose writer leaves the main loop's fences to it, and a kernel
+    with three LDS buffers, which no token can order. A kernel the contract describes is lowered to
+    tokens, unless `StinkyTofuGirFrameOwnFamilies` hands its family to GIR; any other keeps its
+    writer's. `StinkyTofuGirFrameMode` "off" turns every kernel off, and "lower" only ignores that
+    list: a kernel that cannot be lowered keeps its mode."""
+    forced = forcedMode()
+    if forced == OFF:
+        return OFF
+    if kernel.get("UseLoopModel"):
+        return OWN
+    if not _isStinkyTofuO3(kernel):
+        return OFF
+    if (kernel.get("NumLdsBlk") or 0) >= 3:
+        return OWN
+    family, owned = Families.classify(kernel), ownedFamilies()
+    if family not in LOWERED_FAMILIES or notYetRecorded(kernel):
+        return OFF
+    return OWN if forced is None and family in owned else LOWER
 
 
 def ownsLegacyLds(kernel):
@@ -90,66 +103,54 @@ def ownsLegacyLds(kernel):
     return not kernel.get("UseLoopModel") and girFrameMode(kernel) == OWN
 
 
+def _girOrdersThreeBuffers(state):
+    """Whether GIR can order three rotating LDS buffers in `state`, a solution or kernel written
+    without the loop model, as far as its family does not already say.
+
+    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
+    and they order more than one wave. The frame analysis counts the waves LocalSplitU adds along K
+    (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count those of
+    WaveSplitK, which stays out. The ring turns once per trip only with one loop body, which
+    HalfPLR, ExpandPointerSwap, UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or
+    triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
+    otherwise.
+
+    What the recorder does not describe (`notYetRecorded`) GIR cannot order either. TDMStoreInst is
+    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
+    `keepsLegacyTripleBuffer` has decided the third buffer."""
+    return _isStinkyTofuO3(state) and not notYetRecorded(state) \
+        and state["PrefetchGlobalRead"] == 2 \
+        and state["NumThreads"] > state["WavefrontSize"] \
+        and not state.get("WaveSplitK") \
+        and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
+        and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
+        and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
+        and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
+        and not state["PrefetchAcrossPersistent"]
+
+
 def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
     no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
-    stays when GIR would own `state` as a tdm3 kernel (`ownedFamilies`, `ownable`), and under a
-    forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves analysis
-    only."""
-    forced = forcedMode()
-    if forced is not None:
-        return forced == OBSERVE
-    return Families.TDM3 in ownedFamilies() \
-        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 and ownable(state)
-
-
-_warnedObservedTripleBuffer = False
-
-
-def warnObservedTripleBuffer(kernel):
-    """Warn, once a process, when `kernel` is a tdm3 kernel written under a forced Observe. It keeps
-    TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`), but Observe drops the contract
-    that the fences and waits ordering that buffer are derived from, so the kernel races on
-    hardware."""
-    global _warnedObservedTripleBuffer
-    if _warnedObservedTripleBuffer or kernel.get("UseLoopModel") \
-            or girFrameMode(kernel) != OBSERVE or Families.classify(kernel) != Families.TDM3:
-        return
-    _warnedObservedTripleBuffer = True
-    printWarning("StinkyTofuGirFrameMode=observe keeps the third LDS buffer of a tdm3 kernel but "
-                 "drops the GIR frame contract that orders it: the kernel waits on no tensor fill "
-                 "and races on hardware. It serves analysis only; leave StinkyTofuGirFrameMode "
-                 "empty for a kernel that runs.")
-
-
-def girFrameMode(kernel):
-    """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, GIR owns
-    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies` that
-    it can own (`ownable`), and every other kernel is off."""
-    forced = forcedMode()
-    if forced is not None:
-        return forced
-    if kernel.get("UseLoopModel"):
-        return OWN
-    return OWN if Families.classify(kernel) in ownedFamilies() and ownable(kernel) else OFF
+    stays when `state` would be a tdm3 kernel GIR can order. A forced mode writes every kernel
+    with tokens, so it falls back to two buffers there."""
+    return forcedMode() is None \
+        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 \
+        and _girOrdersThreeBuffers(state)
 
 
 _warnedForcedLoopModel = False
 
 
 def warnForcedLoopModel(kernel):
-    """Warn, once a process, when `kernel` is a UseLoopModel kernel written under a forced Off or
-    Observe. Its writer leaves the main loop's LDS barriers to GIR, which places them only when it
-    owns the kernel, so the kernel races on hardware."""
+    """Warn, once a process, when `kernel` is a UseLoopModel kernel written under a forced Off. Its
+    writer leaves the main loop's LDS barriers to GIR, which places them only when it owns the
+    kernel, so the kernel races on hardware."""
     global _warnedForcedLoopModel
-    if _warnedForcedLoopModel or not kernel.get("UseLoopModel"):
-        return
-    mode = girFrameMode(kernel)
-    if mode == OWN:
+    if _warnedForcedLoopModel or not kernel.get("UseLoopModel") or girFrameMode(kernel) == OWN:
         return
     _warnedForcedLoopModel = True
-    printWarning("StinkyTofuGirFrameMode=%s writes UseLoopModel kernels without the LDS barriers "
+    printWarning("StinkyTofuGirFrameMode=off writes UseLoopModel kernels without the LDS barriers "
                  "their writer leaves to GIR: such a kernel races on hardware. It serves codegen "
-                 "comparison only; leave StinkyTofuGirFrameMode empty for a kernel that runs."
-                 % ("off" if mode == OFF else "observe"))
+                 "comparison only; leave StinkyTofuGirFrameMode empty for a kernel that runs.")

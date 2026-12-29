@@ -9269,12 +9269,12 @@ class Solution(collections.abc.Mapping):
         state["1LDSBuffer"] = 1
 
     # The two-buffer fallback ran before 1LDSBuffer resolved: a legacy kernel that still holds the
-    # third buffer must be one GIR owns, or observes for analysis.
+    # third buffer must be one GIR can order.
     if state["TDMPlusLdsBuf"] == 1 and not state.get("UseLoopModel", False) \
-       and GirFrameMode.girFrameMode(state) not in (GirFrameMode.OWN, GirFrameMode.OBSERVE):
+       and not GirFrameMode.keepsLegacyTripleBuffer(state):
       reject(state, printRejectionReason,
-             "TDMPlusLdsBuf without the loop model needs GIR frame mode Own "
-             "(StinkyTofuGirFrameOwnFamilies tdm3): the memory tokens cannot order three buffers")
+             "TDMPlusLdsBuf without the loop model needs a kernel whose three buffers GIR can "
+             "order: the memory tokens cannot")
       return
 
     if _segDeferForBuf:

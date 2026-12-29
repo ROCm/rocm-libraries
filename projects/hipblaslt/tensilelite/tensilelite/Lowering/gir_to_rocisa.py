@@ -89,7 +89,7 @@ class GirToRocisa:
     def __init__(self, writer, kernel, tPA, tPB, prog):
         self.hooks = hooks_from_writer(writer)
         self.kernel = kernel
-        # Off and Observe order LDS by the tokens, so every block keeps them.
+        # Off orders LDS by the tokens, so every block keeps them.
         self._girOwnsLds = GirFrameMode.girFrameMode(kernel) == GirFrameMode.OWN
         self.tPA, self.tPB = tPA, tPB
         # Leaf emitters provide the layer-2-to-3 realization. The register ring

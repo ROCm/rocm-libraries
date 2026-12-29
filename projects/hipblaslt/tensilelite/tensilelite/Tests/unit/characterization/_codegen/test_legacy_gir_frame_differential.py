@@ -3,15 +3,16 @@
 """The GIR frame differential on kernels written without the loop model: TensileLite and StinkyTofu
 must agree.
 
-In GIR frame mode Observe a tdm2_pgr2 kernel carries the frame contract `Finalize` derives from the
+In GIR frame modes Lower and Own a kernel carries the frame contract `Finalize` derives from the
 swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
 StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
 coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
-one link of the chain each and expect the comparator to name it. CPU-only: gfx1250 assembly is
-emitted, nothing runs on a GPU.
+one link of the chain each and expect the comparator to name it, or StinkyTofu to refuse the kernel.
+CPU-only: gfx1250 assembly is emitted, nothing runs on a GPU.
 """
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -28,13 +29,11 @@ pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
             if any(family == Families.TDM3 for family, _ in entry.expect)]
-_OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 
 def _emit(config, problem, limit, directory):
     return emit_kernels_from_config(config, limit=limit, arch="gfx1250", problem_index=problem,
-                                    global_overrides={**_OBSERVE,
-                                                      "StinkyTofuGirFrameDumpDir": directory})
+                                    global_overrides={"StinkyTofuGirFrameDumpDir": directory})
 
 
 @pytest.mark.parametrize("entry", _ENTRIES, ids=[entryName(entry) for entry in _ENTRIES])
@@ -53,7 +52,8 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
 @pytest.mark.parametrize("problem, waves", [(10, "4"), (11, "2")])
 def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_path):
     # Problem 11 has one wave per K slice: were LocalSplitU not counted, StinkyTofu would see a
-    # single wave, find no cross-agent hazard and have nothing to report as uncovered.
+    # single wave and find no cross-agent hazard. Under Own it aborts on one that a path reaches
+    # without a fence, so a kernel that emits has them all fenced.
     results = _emit(CORPUS_CONFIG, problem, 1, str(tmp_path))
     assert results and not [base for base, _src, err in results if err]
     [frontend] = tmp_path.glob("*.frontend.gfd")
@@ -62,10 +62,7 @@ def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_pa
     [backend] = tmp_path.glob("*.backend.gfd")
     backs = parse(backend.read_text(encoding="utf-8"))
     assert {back.header["num_waves"] for back in backs if "num_waves" in back.header} == {waves}
-    crossing = [h for back in backs for h in back.of("hazard") if h["cross"] == "1"]
-    coverage = [c for back in backs for c in back.of("coverage")]
-    assert crossing and len(coverage) == len(crossing)
-    assert {(c["unfenced"], c["paths"] != "0") for c in coverage} == {("0", True)}
+    assert [h for back in backs for h in back.of("hazard") if h["cross"] == "1"]
 
 
 # --- mutations ------------------------------------------------------------------------------------
@@ -146,13 +143,70 @@ def _unmarked_swap(problem):
     return CORPUS_CONFIG, problem
 
 
+def _lowered(change):
+    """`change(instruction, its action data, GirActionKind)` alters the action data of a lowered
+    kernel after `Finalize`, until it returns true for one instruction."""
+    import rocisa
+    from rocisa.instruction import GirActionKind
+    from tensilelite.Components.GirFrame import Mode
+
+    Mode.LOWERED_FAMILIES = frozenset({Families.TDM2_PGR2})
+    original = rocisa.toStinkyTofuModule
+
+    def convert(body, *args, **kwargs):
+        assert any(item.getGirActionData() is not None and change(
+            item, item.getGirActionData(), GirActionKind)
+            for item in body.flatitems() if hasattr(item, "getGirActionData"))
+        return original(body, *args, **kwargs)
+
+    rocisa.toStinkyTofuModule = convert
+    entry = next(entry for entry in MANIFEST
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
+    return entry.config, entry.problem
+
+
+def _wrong_gdelta(kind):
+    def change(inst, data, kinds):
+        accesses = data["accesses"]
+        if data["kind"] != getattr(kinds, kind).value or not accesses or accesses[0]["gen"] < 0:
+            return False
+        accesses[0]["gdelta"] += 1
+        inst.setGirActionData(data["action_id"], data["anchor_action"], getattr(kinds, kind),
+                              accesses)
+        return True
+
+    return _lowered(change)
+
+
+def _missing_fence():
+    def change(inst, data, kinds):
+        if data["kind"] != kinds.Fence.value or data["anchor_action"] == data["action_id"]:
+            return False
+        inst.clearGirActionData()
+        return True
+
+    return _lowered(change)
+
+
+def _forgotten_back_edge():
+    from tensilelite.Lowering.gir import frame_contract
+
+    edgesOf = frame_contract._cfg_edges_of
+    frame_contract._cfg_edges_of = lambda prog, plans: [
+        edge for edge in edgesOf(prog, plans) if not edge.back]
+    return "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml", 0
+
+
 _MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
-              "unmarked_swap_three_buffers": lambda: _unmarked_swap(2)}
+              "unmarked_swap_three_buffers": lambda: _unmarked_swap(2),
+              "wrong_access": lambda: _wrong_gdelta("Ds"),
+              "wrong_barrier": lambda: _wrong_gdelta("Fence"),
+              "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
 
 
 def emit_mutated(mutation, directory):
-    """The child's half: apply `mutation`, then emit one kernel of its config with both dumps
-    on."""
+    """The child's half: apply `mutation`, then emit one kernel of its config, with both dumps
+    on when `directory` names where they go."""
     config, problem = _MUTATIONS[mutation]()
     _emit(config, problem, 1, directory)
 
@@ -163,7 +217,9 @@ def _no_core_dump():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def _mutated_reports(mutation, directory):
+def _emit_in_child(mutation, directory, dumps=""):
+    """The exit code and the output of a child that emits the kernel of `mutation`, with its frame
+    dumps in `dumps`. `directory` holds the child's log."""
     # The child's solution workers outlive an abort, so its output goes to a file rather than a
     # pipe they would hold open, and its whole process group is killed once it exits.
     log = os.path.join(directory, "child.log")
@@ -172,7 +228,7 @@ def _mutated_reports(mutation, directory):
             [sys.executable, "-c",
              "import sys, test_legacy_gir_frame_differential as t; "
              "t.emit_mutated(sys.argv[1], sys.argv[2])",
-             mutation, directory],
+             mutation, dumps],
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path),
                  "PYTHONDONTWRITEBYTECODE": "1"},
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
@@ -184,11 +240,15 @@ def _mutated_reports(mutation, directory):
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+    with open(log, encoding="utf-8") as output:
+        return child.returncode, output.read()
+
+
+def _mutated_reports(mutation, directory):
+    code, output = _emit_in_child(mutation, directory, dumps=directory)
     reports = compare_directory(directory)
     if not reports:
-        with open(log, encoding="utf-8") as output:
-            tail = output.read()[-4000:]
-        pytest.fail("the %s child wrote no dump (exit %s):\n%s" % (mutation, child.returncode, tail))
+        pytest.fail("the %s child wrote no dump (exit %s):\n%s" % (mutation, code, output[-4000:]))
     return reports
 
 
@@ -201,3 +261,16 @@ def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp
     reports = _mutated_reports(mutation, str(tmp_path))
     found = [str(f) for report in reports for f in report.errors(check) if evidence in f.message]
     assert found, "\n".join(str(report) for report in reports)
+
+
+@pytest.mark.parametrize("mutation, reason", [
+    # A lowered kernel keeps its writer's tokens, which the contract has to explain one by one.
+    ("wrong_access", r"contract gives tokens \{\d\} but the producer \{\d\}: .*st\.ds_load"),
+    ("wrong_barrier", r"contract gives tokens \{\d\} but the producer \{\d\}: .*kind = fence"),
+    ("missing_fence", r"a workgroup barrier names no buffer it guards"),
+    # The loop model states its own contract.
+    ("forgotten_back_edge", r"does not declare: \d+->\d+"),
+])
+def test_stinkytofu_refuses_a_kernel_its_contract_does_not_describe(mutation, reason, tmp_path):
+    code, output = _emit_in_child(mutation, str(tmp_path))
+    assert code != 0 and re.search(reason, output), output[-4000:]

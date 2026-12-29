@@ -5,13 +5,13 @@
 import pytest
 
 from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
-from tensilelite.Components.GirFrame import Mode, Recorder
+from tensilelite.Components.GirFrame import Families, Mode
 
 pytestmark = pytest.mark.unit
 
 LOOP_MODEL = {"UseLoopModel": True}
 LEGACY = {"UseLoopModel": False}
-#: A tdm3 kernel GIR can own (`Mode.ownable`): StinkyTofu O3 at PGR2 on gfx1250, on four waves.
+#: A tdm3 kernel GIR can order: StinkyTofu O3 at PGR2 on gfx1250, on four waves.
 TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3,
         "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 3,
         "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1, "TDMSplit": False,
@@ -22,47 +22,92 @@ TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_Stink
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 
 
+#: What a kernel of a recorded family does that the recorder does not describe yet.
+NOT_YET_RECORDED = [
+    {"ISA": (9, 5, 0)},
+    # The reuse copy of the compute section moves the resident operand's LDS address differently.
+    {"ReuseAcrossPersistent": 1},
+    # The recorder names the stores of the staged D tile as slot 0 of A and B.
+    {"TDMStoreInst": True},
+    # The fused all-to-all election passes its ticket through LDS without the recorder.
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
+]
+
+
+@pytest.fixture(autouse=True)
+def defaults(monkeypatch):
+    for key in ("StinkyTofuGirFrameMode", "StinkyTofuGirFrameOwnFamilies"):
+        monkeypatch.setitem(globalParameters, key, defaultGlobalParameters[key])
+
+
 @pytest.fixture
-def auto(monkeypatch):
-    """StinkyTofuGirFrameMode left empty; returns a setter for StinkyTofuGirFrameOwnFamilies."""
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", [])
-    return lambda families: monkeypatch.setitem(globalParameters,
-                                                "StinkyTofuGirFrameOwnFamilies", families)
+def lowered(monkeypatch):
+    """Lower tdm2_pgr2 kernels, and let GIR take the family over."""
+    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR2}))
+    monkeypatch.setattr(Mode, "OWNABLE_FAMILIES", frozenset({Families.TDM2_PGR2}))
 
 
-def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(auto):
-    assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
-    assert Mode.girFrameMode(LEGACY) == Mode.OFF
-    assert Mode.girFrameMode(TDM3) == Mode.OFF
-    assert Mode.girFrameMode({}) == Mode.OFF
+def _force(monkeypatch, value):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
+
+
+def _own(monkeypatch, families):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", families)
+
+
+def test_the_modes_are_stinkytofus_option_values():
+    assert (Mode.OFF, Mode.LOWER, Mode.OWN) == (0, 1, 2)
 
 
 @pytest.mark.parametrize("archName", ["", "gfx1250-strict"])
-def test_gir_owns_tdm3_by_default_in_every_build(monkeypatch, archName):
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies",
-                        defaultGlobalParameters["StinkyTofuGirFrameOwnFamilies"])
+def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatch, archName):
     monkeypatch.setitem(globalParameters, "StinkyTofuArchName", archName)
+    assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(TDM3) == Mode.OWN
     assert Mode.keepsLegacyTripleBuffer(TDM3)
-    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
+    for kernel in (LEGACY, TDM2_PGR2, {}):
+        assert Mode.girFrameMode(kernel) == Mode.OFF
+
+
+def test_a_kernel_the_contract_describes_is_lowered(lowered):
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=1)) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
+    # Nothing reads a token or a contract below StinkyTofu's O3.
+    {"_ScheduleIterAlg": 3}, {"_StinkyTofuOptLevel": 0}])
+def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(lowered, overrides):
+    assert Mode.girFrameMode(dict(TDM2_PGR2, **overrides)) == Mode.OFF
+
+
+@pytest.mark.parametrize("families", [["tdm2_pgr2"], ["TDM2_PGR2 "], "tdm2_pgr2", "tdm2_pgr2,"])
+def test_a_listed_family_is_owned_instead_of_lowered(lowered, monkeypatch, families):
+    _own(monkeypatch, families)
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
+    assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.OFF
+    _force(monkeypatch, "lower")
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
+
+
+@pytest.mark.parametrize("families", [["tdm3"], ["no_such_family"], "tdm2_pgr2"])
+def test_only_a_family_gir_can_take_over_may_be_listed(monkeypatch, families):
+    _own(monkeypatch, families)
+    with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):
+        Mode.girFrameMode(TDM2_PGR2)
 
 
 @pytest.mark.parametrize("overrides", [
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
     {"LocalSplitU": 2},
+    # Solution asks before it settles NumLdsBlk.
+    {"NumLdsBlk": 2},
 ])
-def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
-    auto(["tdm3"])
-    state = dict(TDM3, **overrides)
-    assert Mode.ownable(state)
-    assert Mode.keepsLegacyTripleBuffer(state)
-    assert Mode.girFrameMode(state) == Mode.OWN
+def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
+    assert Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
 
 
-@pytest.mark.parametrize("overrides", [
-    {"ISA": (9, 5, 0)},
+@pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
     {"PrefetchGlobalRead": 1},
@@ -70,10 +115,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"PrefetchAcrossPersistent": True},
-    # The reuse copy of the compute section moves the resident operand's LDS address differently.
-    {"ReuseAcrossPersistent": 1},
-    # The recorder names the stores of the staged D tile as slot 0 of A and B.
-    {"TDMStoreInst": True},
     # More than one loop body per trip.
     {"HalfPLR": True},
     {"ExpandPointerSwap": True},
@@ -81,124 +122,55 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"DirectToVgprA": True},
     # Decoupled PGR, even at equal depths.
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
-    # The fused all-to-all election passes its ticket through LDS without the recorder.
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
-])
-def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
-    auto(["tdm3"])
-    state = dict(TDM3, **overrides)
-    assert not Mode.ownable(state)
-    assert not Mode.keepsLegacyTripleBuffer(state)
-    assert Mode.girFrameMode(state) == Mode.OFF
-
-
-@pytest.mark.parametrize("overrides", [
+    {"PrefetchGlobalReadA": 1},
+    # Out of the family.
     {"enableTDMB": False}, {"1LDSBuffer": 1}, {"ProblemType": {"Sparse": 1}},
 ])
-def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
-    auto(["tdm3"])
+def test_a_kernel_gir_cannot_order_falls_back_to_two_buffers(overrides):
     assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
 
 
-@pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])
-def test_gir_owns_the_legacy_families_listed(auto, families):
-    auto(families)
-    assert Mode.girFrameMode(TDM3) == Mode.OWN
-    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
+def test_a_forced_off_turns_every_kernel_off(lowered, monkeypatch):
+    _force(monkeypatch, "off")
+    for kernel in (LOOP_MODEL, LEGACY, TDM2_PGR2):
+        assert Mode.girFrameMode(kernel) == Mode.OFF
+    assert not Mode.keepsLegacyTripleBuffer(TDM3)
+
+
+@pytest.mark.parametrize("value", ["lower", " Lower "])
+def test_a_forced_lower_leaves_what_it_cannot_lower(lowered, monkeypatch, value):
+    _force(monkeypatch, value)
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
+    assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
 
-@pytest.mark.parametrize("families", [["tdm2_pgr1"], ["tdm3", "no_such_family"], "tdm3,tdm2_pgr2"])
-def test_only_an_ownable_family_may_be_listed(auto, families):
-    auto(families)
-    with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):
-        Mode.girFrameMode(TDM3)
-
-
-@pytest.mark.parametrize("value, mode", [("off", Mode.OFF), ("observe", Mode.OBSERVE),
-                                         (" Observe ", Mode.OBSERVE)])
-def test_the_global_forces_one_mode_on_every_kernel(monkeypatch, value, mode):
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", ["tdm3"])
-    assert Mode.girFrameMode(LOOP_MODEL) == mode
-    assert Mode.girFrameMode(LEGACY) == mode
-    assert Mode.girFrameMode(TDM3) == mode
-
-
-@pytest.mark.parametrize("value", ["own", "on", "2"])
+@pytest.mark.parametrize("value", ["own", "on", "2", "observe"])
 def test_any_other_value_is_refused(monkeypatch, value):
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
+    _force(monkeypatch, value)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.girFrameMode(LOOP_MODEL)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.keepsLegacyTripleBuffer(LEGACY)
 
 
-def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own(auto, monkeypatch):
-    assert not Mode.ownsLegacyLds(TDM3)
-    auto(["tdm3"])
+def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own(lowered):
     assert Mode.ownsLegacyLds(TDM3)
     assert not Mode.ownsLegacyLds(TDM2_PGR2)
     assert not Mode.ownsLegacyLds(LOOP_MODEL)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
-    assert not Mode.ownsLegacyLds(TDM3)
 
 
-def test_a_legacy_kernel_keeps_the_third_buffer_only_if_gir_owns_or_observes_it(auto, monkeypatch):
-    assert not Mode.keepsLegacyTripleBuffer(TDM3)
-    auto(["tdm3"])
-    assert Mode.keepsLegacyTripleBuffer(TDM3)
-    # Solution asks before it settles NumLdsBlk.
-    assert Mode.keepsLegacyTripleBuffer(dict(TDM3, NumLdsBlk=2))
-    for outOfFamily in (dict(TDM3, PrefetchGlobalReadA=1), dict(TDM3, **{"1LDSBuffer": 1}),
-                        dict(TDM3, ProblemType={"Sparse": 1})):
-        assert not Mode.keepsLegacyTripleBuffer(outOfFamily)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
-    assert Mode.keepsLegacyTripleBuffer(dict(TDM3, **{"1LDSBuffer": 1}))
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "off")
-    assert not Mode.keepsLegacyTripleBuffer(TDM3)
-
-
-def test_a_tdm3_kernel_written_under_a_forced_observe_warns_once(auto, monkeypatch, capsys):
-    monkeypatch.setattr(Mode, "_warnedObservedTripleBuffer", False)
-    auto(["tdm3"])
-    Mode.warnObservedTripleBuffer(TDM3)
-    assert capsys.readouterr().out == ""
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
-    for kernel in (TDM2_PGR2, LOOP_MODEL):
-        Mode.warnObservedTripleBuffer(kernel)
-    assert capsys.readouterr().out == ""
-    Mode.warnObservedTripleBuffer(TDM3)
-    assert "races on hardware" in capsys.readouterr().out
-    Mode.warnObservedTripleBuffer(TDM3)
-    assert capsys.readouterr().out == ""
-
-
-def test_the_recorder_describes_an_owned_kernel_as_it_does_an_observed_one(auto, monkeypatch):
-    assert not Recorder.recordsKernel(TDM3)
-    auto(["tdm3"])
-    assert Recorder.recordsKernel(TDM3)
-    assert not Recorder.recordsKernel(LOOP_MODEL)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
-    assert Recorder.recordsKernel(TDM3)
-    assert not Recorder.recordsKernel(TDM2_PGR2)
-
-
-def test_the_modes_are_stinkytofus_option_values():
-    assert (Mode.OFF, Mode.OBSERVE, Mode.OWN) == (0, 1, 2)
-
-
-@pytest.mark.parametrize("value", ["off", "observe"])
-def test_a_loop_model_kernel_written_under_a_forced_mode_warns_once(monkeypatch, capsys, value):
+def test_a_loop_model_kernel_written_under_a_forced_off_warns_once(monkeypatch, capsys):
     monkeypatch.setattr(Mode, "_warnedForcedLoopModel", False)
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
-    Mode.warnForcedLoopModel(LOOP_MODEL)
-    assert capsys.readouterr().out == ""
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
+    for value in ("", "lower"):
+        _force(monkeypatch, value)
+        Mode.warnForcedLoopModel(LOOP_MODEL)
+        assert capsys.readouterr().out == ""
+    _force(monkeypatch, "off")
     Mode.warnForcedLoopModel(LEGACY)
     assert capsys.readouterr().out == ""
     Mode.warnForcedLoopModel(LOOP_MODEL)
-    assert "StinkyTofuGirFrameMode=%s" % value in capsys.readouterr().out
+    assert "StinkyTofuGirFrameMode=off" in capsys.readouterr().out
     Mode.warnForcedLoopModel(LOOP_MODEL)
     assert capsys.readouterr().out == ""

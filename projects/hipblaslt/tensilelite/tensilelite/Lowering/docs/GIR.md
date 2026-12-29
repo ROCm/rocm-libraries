@@ -470,7 +470,7 @@ are for people and tests. They are not a round-trip format. A match with an
 older dump text is not a goal.
 
 A kernel written without the loop model that the GIR frame recorder
-describes (in GIR frame mode Observe) writes only a `.gir`:
+describes (in GIR frame modes Lower and Own) writes only a `.gir`:
 `Components/GirFrame/LegacyDump.girText` renders the frame `Finalize`
 derived from its body, with `contract=False`.
 

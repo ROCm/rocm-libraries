@@ -511,21 +511,19 @@ globalParameters["StinkyTofuGirFrameDumpDir"] = ""
 # or without a token, and every other instruction carrying one, in program order. The baseline for
 # moving token writes behind the GIR frame recorder. Changes no code.
 globalParameters["StinkyTofuMemTokenDumpDir"] = ""
-# GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
-# and for the legacy families StinkyTofuGirFrameOwnFamilies lists, and is off for the rest. "off" or
-# "observe" forces that mode on every kernel; Observe imports, dumps and checks the contract without
-# letting it change the code, except that a tdm3 kernel keeps its third LDS buffer, which nothing
-# then orders: it races on hardware and serves analysis only (Mode.warnObservedTripleBuffer). A
-# forced mode leaves a UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it
-# races on hardware: compare its code, do not run it (Mode.warnForcedLoopModel).
+# GIR frame mode (Components/GirFrame/Mode.py). Empty: girFrameMode picks each kernel's mode. "lower"
+# has StinkyTofu derive the memory tokens from the GIR frame contract of every kernel the contract
+# describes, whatever StinkyTofuGirFrameOwnFamilies lists, and "off" of none; both take the third
+# LDS buffer from a kernel written without the loop model. "off" also leaves a UseLoopModel kernel
+# without the LDS barriers its writer leaves to GIR, so it races on hardware: compare its code, do
+# not run it (Mode.warnForcedLoopModel).
 globalParameters["StinkyTofuGirFrameMode"] = ""
 
-# Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
-# names them): their kernels hand LDS ordering to GIR, which places the fences and storage waits.
-# Only a family Mode.OWNABLE_FAMILIES names may be listed, and GIR owns a kernel of it only where
-# Mode.ownable holds; dropping one hands its kernels back to the memory tokens, and a tdm3 kernel
-# then falls back to two LDS buffers. Changes code.
-globalParameters["StinkyTofuGirFrameOwnFamilies"] = ["tdm3"]
+# Families (Components/GirFrame/Families.py) whose kernels hand LDS ordering to GIR while
+# StinkyTofuGirFrameMode is empty: GIR places their fences and storage waits instead of deriving
+# memory tokens. Only a family Mode.OWNABLE_FAMILIES names may be listed. UseLoopModel kernels and
+# kernels with three LDS buffers are GIR's without an entry. Changes code.
+globalParameters["StinkyTofuGirFrameOwnFamilies"] = []
 
 globalParameters["DisableSTWaitCnt"] = True
 

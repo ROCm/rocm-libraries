@@ -5,13 +5,11 @@
 
 #include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
 
-#include <iostream>
 #include <memory>
 #include <set>
 #include <string>
 
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
-#include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
@@ -23,8 +21,6 @@ using namespace stinkytofu;
 class GirFrameEdgeCheckPass final : public Pass {
    public:
     static char ID;
-
-    explicit GirFrameEdgeCheckPass(bool observe) : observe(observe) {}
 
     const char* getName() const override {
         return "GIR Frame Edge Check";
@@ -49,16 +45,11 @@ class GirFrameEdgeCheckPass final : public Pass {
                           (back ? " (back edge)" : "");
         }
         if (undeclared.empty()) return PreservedAnalyses::all();
-        const std::string what =
-            "function " + function.getName() +
-            " has physical anchor transitions the contract does not declare:" + undeclared;
-        if (!observe) STINKY_UNREACHABLE(("GirFrameEdgeCheck: " + what).c_str());
-        std::cerr << "[StinkyTofu] WARNING: GirFrameMode Observe, but " << what << "\n";
-        return PreservedAnalyses::all();
+        STINKY_UNREACHABLE(
+            ("GirFrameEdgeCheck: function " + function.getName() +
+             " has physical anchor transitions the contract does not declare:" + undeclared)
+                .c_str());
     }
-
-   private:
-    bool observe = false;
 };
 
 char GirFrameEdgeCheckPass::ID = 0;
@@ -66,11 +57,6 @@ char GirFrameEdgeCheckPass::ID = 0;
 
 namespace stinkytofu {
 std::unique_ptr<Pass> createGirFrameEdgeCheckPass() {
-    return std::make_unique<GirFrameEdgeCheckPass>(/*observe=*/false);
-}
-
-std::unique_ptr<Pass> createGirFrameEdgeCheckPass(const StinkyAsmModule& module) {
-    return std::make_unique<GirFrameEdgeCheckPass>(module.getModuleOptions().girFrameMode() ==
-                                                   GirFrameMode::Observe);
+    return std::make_unique<GirFrameEdgeCheckPass>();
 }
 }  // namespace stinkytofu

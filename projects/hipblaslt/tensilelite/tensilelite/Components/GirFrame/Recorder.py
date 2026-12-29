@@ -29,11 +29,11 @@ wrong token or the wrong storage, not a cursor that is itself wrong: a swap that
 emitted twice moves the token and the candidates together, and the check passes. For the fills and
 reads of a recorded kernel, `Finalize` compares the tokens with the address swaps instead (K6).
 
-In GIR frame mode Observe, a kernel of a family in RECORDED_FAMILIES is also described to
-StinkyTofu. Between `beginRegion` and `endRegion` -- the region StinkyTofu analyses -- each entry
-point puts provisional GIR action data on its instructions: one action per call, naming the slot
-each token names as an absolute phase, and an `ActionRecord` in the kernel's `ActionLog`. The swap
-helpers mark the instructions of each LDS-address swap with `swap`, and a TDM descriptor rebuild
+In GIR frame modes Lower and Own, a kernel written without the loop model is also described to
+StinkyTofu (`recordsKernel`). Between `beginRegion` and `endRegion` -- the region StinkyTofu
+analyses -- each entry point puts provisional GIR action data on its instructions: one action per
+call, naming the slot each token names as an absolute phase, and an `ActionRecord` in the kernel's
+`ActionLog`. The swap helpers mark the instructions of each LDS-address swap with `swap`, and a TDM descriptor rebuild
 marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
 program order and derives the frame contract from the marked swaps.
 
@@ -52,7 +52,6 @@ from .. import TDMSplit as _tdm_split
 from ..DecouplePGR import (DCP_THICK_GATE_TOKENS, dcpLdsSide, decoupledSingleBuffered,
                            decoupledThickGateRelaxation, decouplePGRBlocks)
 from ..TDMFuse import tdmFusedGroups, tdmMemberIsLive, tdmStashedMembers
-from . import Families
 from . import Mode as GirFrameMode
 
 #: Storage kinds.
@@ -85,9 +84,6 @@ STAGED_TILE_LDS = Storage(STAGED_TILE)
 STORE_REMAP_LDS = Storage(STORE_REMAP)
 #: What a barrier ordering the local writes guards: the write cursor of every operand.
 LOCAL_WRITES = Storage(OPERAND)
-
-#: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
-RECORDED_FAMILIES = frozenset({Families.TDM3})
 
 #: Streams: each moves one kind of LDS address through an operand's buffers.
 READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
@@ -187,9 +183,8 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Observe or Own, for the families in RECORDED_FAMILIES."""
-    return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
-        and Families.classify(kernel) in RECORDED_FAMILIES
+    Lower or Own, for a kernel written without the loop model, which states its own contract."""
+    return not kernel.get("UseLoopModel") and GirFrameMode.girFrameMode(kernel) != GirFrameMode.OFF
 
 
 def _stamp(inst, data):
@@ -338,7 +333,7 @@ class LdsStorageMap:
         # The writer keeps its barriers, and StinkyTofu is told what each one guards. Under Own GIR
         # places the fences, and the writer's go.
         states.girFencing = states.girRecording \
-            and GirFrameMode.girFrameMode(kernel) == GirFrameMode.OBSERVE
+            and GirFrameMode.girFrameMode(kernel) == GirFrameMode.LOWER
 
     def slotOf(self, token):
         """The main-loop buffer `token` names. The recorded families name buffers by their index."""
