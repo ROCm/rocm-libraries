@@ -242,12 +242,14 @@ std::optional<Match3d> matchConv3d(const hipdnn_plugin_sdk::ingestor::MatchConte
     const auto* s = attributes->stride();
     const auto* p = attributes->pre_padding();
     const auto* d = attributes->dilation();
-    return Match3d{
-        roles.direction, (*tensors)[0]->data_type(), roles.uids, layouts,
-        Problem3d{x->Get(0), x->Get(1), w->Get(0), x->Get(2), x->Get(3), x->Get(4),
-                  w->Get(2), w->Get(3), w->Get(4), s->Get(0),  s->Get(1), s->Get(2),
-                  p->Get(0), p->Get(1), p->Get(2), d->Get(0),  d->Get(1), d->Get(2),
-                  *groups,   out[0],    out[1],    out[2]}};
+    return Match3d{roles.direction,
+                   (*tensors)[0]->data_type(),
+                   roles.uids,
+                   layouts,
+                   Problem3d{x->Get(0), x->Get(1), w->Get(0), x->Get(2), x->Get(3), x->Get(4),
+                             w->Get(2), w->Get(3), w->Get(4), s->Get(0), s->Get(1), s->Get(2),
+                             p->Get(0), p->Get(1), p->Get(2), d->Get(0), d->Get(1), d->Get(2),
+                             *groups,   out[0],    out[1],    out[2]}};
 }
 
 /// The bound token holding a graph's Match3d (match3dTokenValues). Private (`_`): the graph
@@ -267,10 +269,28 @@ inline std::vector<int64_t> match3dTokenValues(const Match3d& m)
             static_cast<int64_t>(m.layouts[0]),
             static_cast<int64_t>(m.layouts[1]),
             static_cast<int64_t>(m.layouts[2]),
-            p.n,         p.c,         p.k,         p.di,      p.hi,      p.wi,
-            p.z,         p.y,         p.x,         p.strideD, p.strideH, p.strideW,
-            p.padD,      p.padH,      p.padW,      p.dilationD, p.dilationH, p.dilationW,
-            p.groups,    p.dout,      p.ho,        p.wo};
+            p.n,
+            p.c,
+            p.k,
+            p.di,
+            p.hi,
+            p.wi,
+            p.z,
+            p.y,
+            p.x,
+            p.strideD,
+            p.strideH,
+            p.strideW,
+            p.padD,
+            p.padH,
+            p.padW,
+            p.dilationD,
+            p.dilationH,
+            p.dilationW,
+            p.groups,
+            p.dout,
+            p.ho,
+            p.wo};
 }
 
 /// The Match3d an engine's graph matcher bound, for the kernel matcher, score and dispatch
