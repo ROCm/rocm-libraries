@@ -42,6 +42,18 @@ struct EmbossHipParams {
 
 }  // namespace
 
+namespace rpp {
+
+// Emboss reads its taps from registers at every kernel size.
+template <typename T>
+struct HipStencilSchedule<ConvolveOp, T> : HipStencilDefaultSchedule {
+    static constexpr HipWindowSource window(int) {
+        return HipWindowSource::Registers;
+    }
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus hip_exec_emboss_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                  RpptDescPtr dstDescPtr, Rpp32f* strength, Rpp32u kernelSize,
