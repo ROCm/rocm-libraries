@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -33,12 +34,18 @@ struct DepthFold
     /// The 2-D problem runs over the dense samples of a strided 1x1x1 convolution's X (dX),
     /// which is NCDHW and is staged through ConvNcdhwGather16 / ConvNcdhwScatter16.
     std::optional<conv_nchw::resample::Args> samples = std::nullopt;
+    /// The depth taps of the filter the 2-D problem holds as channels: image i of X (dX) is the
+    /// taps * C planes output plane i reads, gathered from (summed into) the NCDHW tensor by
+    /// ConvNcdhwPlanes16. The KCZYX filter is the 2-D problem's on the same bytes.
+    int64_t taps = 1;
+    /// With taps > 1: the depth padding.
+    int64_t lead = 0;
 
     /// Whether every operand is packed as the 2-D problem's own tensor would be, so kernels
     /// may address the graph's NCHW tensors directly.
     bool addressable() const
     {
-        return planes == 1 && !samples;
+        return planes == 1 && !samples && taps == 1;
     }
 };
 
@@ -68,6 +75,9 @@ struct Fold2d
 ///  - 1 x Y x X, depth unstrided and unpadded: the D planes are images, batch N * D.
 ///  - 1 x 1 x 1 unpadded with strides on both: the pointwise problem on X's dense samples,
 ///    for an NCDHW X.
+/// and for the fp16 NCDHW video stems, Z x Y x X on a few input channels, depth unstrided:
+///  - the Do output planes are images, batch N * Do, of the C * Z planes each one reads. The
+///    copies of X this takes stay small beside the convolution at such a C only.
 /// nullopt for every other problem (a true 3-D one).
 inline std::optional<Fold2d> foldTo2d(const Match3d& match)
 {
@@ -82,6 +92,29 @@ inline std::optional<Fold2d> foldTo2d(const Match3d& match)
     {
         return Fold2d{
             p.n, p.c, p.k, p.di, p.hi * p.wi, p.z, 1, p.strideD, 1, p.padD, 0, match.layouts, {}};
+    }
+    constexpr int64_t STEM_CHANNELS_MAX = 4;
+    constexpr int64_t STEM_STACK_MAX = 16;
+    const bool channelsFirst = std::all_of(match.layouts.begin(),
+                                           match.layouts.end(),
+                                           [](Layout layout) { return layout == Layout::NCHW; });
+    if(channelsFirst && match.dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::HALF
+       && p.z > 1 && p.y > 1 && p.x > 1 && p.strideD == 1 && p.padD < p.z
+       && p.c <= STEM_CHANNELS_MAX && p.c * p.z <= STEM_STACK_MAX)
+    {
+        return Fold2d{p.n * p.dout,
+                      p.c * p.z,
+                      p.k,
+                      p.hi,
+                      p.wi,
+                      p.y,
+                      p.x,
+                      p.strideH,
+                      p.strideW,
+                      p.padH,
+                      p.padW,
+                      match.layouts,
+                      {p.dout, std::nullopt, p.z, p.padD}};
     }
     if(p.z == 1 && p.strideD == 1 && p.padD == 0)
     {
@@ -153,9 +186,30 @@ inline void stagePlaneCopy(conv_nchw::Staging& staging,
     }
 }
 
-/// The values a problem token carries for a DepthFold after its 2-D problem: planes, then the
-/// resample arguments (all 0 without one). A default fold, so every 2-D graph, adds none.
-constexpr size_t DEPTH_FOLD_VALUES = 1 + conv_nchw::resample::ARG_COUNT;
+/// stagePlaneCopy for the image operand (X or dX), which a fold of depth taps stacks
+/// (DepthFold::taps).
+inline void stageImageCopy(conv_nchw::Staging& staging,
+                           const DepthFold& fold,
+                           Layout layout,
+                           size_t operand,
+                           bool input,
+                           int64_t images,
+                           int64_t channels,
+                           int64_t pixels)
+{
+    if(fold.taps > 1)
+    {
+        conv_nchw::windowCopy(
+            staging, operand, input, fold.planes, images, channels, pixels, fold.taps, fold.lead);
+        return;
+    }
+    stagePlaneCopy(staging, fold, layout, operand, input, images, channels, pixels);
+}
+
+/// The values a problem token carries for a DepthFold after its 2-D problem: planes, taps, lead,
+/// then the resample arguments (all 0 without one). A default fold, so every 2-D graph, adds
+/// none.
+constexpr size_t DEPTH_FOLD_VALUES = 3 + conv_nchw::resample::ARG_COUNT;
 
 inline void appendDepthFold(std::vector<int64_t>& values, const DepthFold& fold)
 {
@@ -163,7 +217,7 @@ inline void appendDepthFold(std::vector<int64_t>& values, const DepthFold& fold)
     {
         return;
     }
-    values.push_back(fold.planes);
+    values.insert(values.end(), {fold.planes, fold.taps, fold.lead});
     const auto args = conv_nchw::resampleValues(fold.samples.value_or(conv_nchw::resample::Args{}));
     values.insert(values.end(), args.begin(), args.end());
 }
@@ -185,9 +239,12 @@ inline DepthFold depthFoldOf(const std::vector<int64_t>& values, size_t problemV
         return fold;
     }
     fold.planes = values[problemValues];
-    if(values[problemValues + 1] != 0)
+    fold.taps = values[problemValues + 1];
+    fold.lead = values[problemValues + 2];
+    if(values[problemValues + 3] != 0)
     {
-        const auto i32 = [&](size_t i) { return static_cast<int32_t>(values[problemValues + i]); };
+        const auto i32
+            = [&](size_t i) { return static_cast<int32_t>(values[problemValues + 2 + i]); };
         fold.samples = conv_nchw::resample::Args{i32(1),
                                                  i32(2),
                                                  i32(3),

@@ -221,8 +221,8 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
 /// @p bytes (the three operands' sizes as the lifted problem states them) with each padded
 /// operand at the size of the graph's own tensor: what an overlap check against the caller's
 /// buffers must use, since the padding lives in the workspace only. A tensor staged as its
-/// dense samples (Operand::samples) spans its whole strided volume, a plane copy (planeCopy)
-/// the elements it moves.
+/// dense samples (Operand::samples) spans its whole strided volume, a plane copy (planeCopy,
+/// windowCopy) the graph's side of it.
 inline std::array<int64_t, 3> graphBytes(const Staging& staging, std::array<int64_t, 3> bytes)
 {
     constexpr int64_t ELEMENT_BYTES = 2;
@@ -238,7 +238,10 @@ inline std::array<int64_t, 3> graphBytes(const Staging& staging, std::array<int6
         if(operand.planes)
         {
             const auto& args = *operand.planes;
-            bytes[operand.operand] = ELEMENT_BYTES * args.batch * args.rows * args.cols * args.run;
+            bytes[operand.operand]
+                = ELEMENT_BYTES * args.batch * args.run
+                  * (operand.input ? int64_t{args.rows} / args.taps * args.srcCols
+                                   : int64_t{args.cols} * args.dstRows);
             continue;
         }
         if(operand.realChannels <= 0)
@@ -684,7 +687,7 @@ inline void
         input,
         {},
         alignStaging(staging.workspaceBytes),
-        int64_t{2} * args.batch * args.run
+        int64_t{args.sum != 0 ? 4 : 2} * args.batch * args.run
             * (input ? int64_t{args.cols} * args.dstRows : int64_t{args.rows} * args.srcCols)};
     staged.planes = args;
     staging.workspaceBytes = staged.offset + staged.bytes;
@@ -722,6 +725,45 @@ inline void planeCopy(Staging& staging,
                                             i32(pixels),
                                             i32(planes),
                                             i32(channels)});
+}
+
+/// Stages the NCDHW image tensor @p operand of a native-NCHW kernel that runs a filter of
+/// @p taps depth taps and depth padding @p lead over it (stride 1) as @p images images of
+/// @p channels = C * taps channels, one per output plane (@p planes per volume): an input's
+/// planes are gathered before the convolution, an output's fp32 images summed into the tensor after.
+inline void windowCopy(Staging& staging,
+                       size_t operand,
+                       bool input,
+                       int64_t planes,
+                       int64_t images,
+                       int64_t channels,
+                       int64_t pixels,
+                       int64_t taps,
+                       int64_t lead)
+{
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    const auto depth = planes + taps - 1 - 2 * lead;
+    stagePlanes(staging,
+                operand,
+                input,
+                input ? resample::PlaneArgs{i32(images / planes),
+                                            i32(channels),
+                                            i32(planes),
+                                            i32(pixels),
+                                            i32(channels),
+                                            i32(depth),
+                                            i32(taps),
+                                            i32(lead),
+                                            0}
+                      : resample::PlaneArgs{i32(images / planes),
+                                            i32(planes),
+                                            i32(channels / taps),
+                                            i32(pixels),
+                                            i32(depth),
+                                            i32(channels),
+                                            i32(taps),
+                                            i32(lead),
+                                            1});
 }
 
 /// The grid of the resample or plane-copy launch of @p operand; 0 when it cannot run.
@@ -863,18 +905,11 @@ inline const std::vector<KernelArgument>& resampleSignature()
     return s_signature;
 }
 
-/// The ABI of ConvNcdhwPlanes16 (ConvNcdhwResampleContract.hpp).
+/// The ABI of ConvNcdhwPlanes16 (ConvNcdhwResampleContract.hpp): PlaneLaunch by value.
 inline const std::vector<KernelArgument>& planeSignature()
 {
-    static const std::vector<KernelArgument> s_signature
-        = conv_aot::kernelSignature({{"src", true},
-                                     {"dst", true},
-                                     {"batch", false},
-                                     {"rows", false},
-                                     {"cols", false},
-                                     {"run", false},
-                                     {"dstRows", false},
-                                     {"srcCols", false}});
+    static const std::vector<KernelArgument> s_signature{
+        {"by_value", static_cast<uint32_t>(sizeof(resample::PlaneLaunch)), 0, "launch"}};
     return s_signature;
 }
 
@@ -1139,17 +1174,17 @@ namespace detail
 inline void
     launchResample(const PreparedTranspose& prepared, hipStream_t stream, void* src, void* dst)
 {
-    std::vector<int32_t> values;
-    if(prepared.operand.samples)
+    if(prepared.operand.planes)
     {
-        const auto args = resampleValues(*prepared.operand.samples);
-        values.assign(args.begin(), args.end());
+        const auto end = static_cast<int32_t>(resampleGrid(prepared.operand));
+        resample::PlaneLaunch launch{};
+        launch.tasks[0] = {src, dst, *prepared.operand.planes, end};
+        launch.tasks[1].blockEnd = end;
+        std::array<void*, 1> params{static_cast<void*>(&launch)};
+        prepared.code.kernelForStream(stream).launchWithParams(stream, params.data());
+        return;
     }
-    else
-    {
-        const auto& args = *prepared.operand.planes;
-        values = {args.batch, args.rows, args.cols, args.run, args.dstRows, args.srcCols};
-    }
+    auto values = resampleValues(*prepared.operand.samples);
     std::vector<void*> params{static_cast<void*>(&src), static_cast<void*>(&dst)};
     for(auto& value : values)
     {
@@ -1548,6 +1583,59 @@ inline void launchInputTransposes(const std::vector<PreparedTranspose>& prepared
                                   void* workspace)
 {
     detail::launchTransposes(prepared, stream, true, tensors, workspace);
+}
+
+/// The zero fill of @p bytes as units of a plane-copy launch; 0 when they are no whole units.
+inline int64_t planeZeroUnits(int64_t bytes)
+{
+    return bytes % resample::PLANE_ZERO_UNIT_BYTES == 0 ? bytes / resample::PLANE_ZERO_UNIT_BYTES
+                                                        : 0;
+}
+
+/// Makes the two input plane copies of @p prepared, and the zero fill of @p zeroBytes, one
+/// launch of the first copy's kernel (launchPlaneInputs); false, and nothing changed, for any
+/// other staging or a grid past the i32 range.
+inline bool mergePlaneInputs(std::vector<PreparedTranspose>& prepared, int64_t zeroBytes)
+{
+    if(prepared.size() != 2 || !prepared[0].operand.planes || !prepared[1].operand.planes
+       || !prepared[0].operand.input || !prepared[1].operand.input
+       || (zeroBytes > 0 && planeZeroUnits(zeroBytes) == 0))
+    {
+        return false;
+    }
+    const auto blocks = resampleGrid(prepared[0].operand) + resampleGrid(prepared[1].operand)
+                        + resample::planeZeroBlocks(planeZeroUnits(zeroBytes));
+    if(blocks > std::numeric_limits<int32_t>::max())
+    {
+        return false;
+    }
+    prepared[0].code.setGridSize(static_cast<unsigned int>(blocks), 1, 1);
+    return true;
+}
+
+/// The one launch mergePlaneInputs prepared; @p zero: what it zeroes.
+inline void launchPlaneInputs(const std::vector<PreparedTranspose>& prepared,
+                              hipStream_t stream,
+                              const std::array<void*, 3>& tensors,
+                              void* workspace,
+                              void* zero,
+                              int64_t zeroBytes)
+{
+    resample::PlaneLaunch launch{};
+    int64_t end = 0;
+    for(size_t i = 0; i < prepared.size(); ++i)
+    {
+        const auto& operand = prepared[i].operand;
+        end += resampleGrid(operand);
+        launch.tasks[i] = {tensors[operand.operand],
+                           static_cast<char*>(workspace) + operand.offset,
+                           *operand.planes,
+                           static_cast<int32_t>(end)};
+    }
+    launch.zero = zero;
+    launch.zeroUnits = planeZeroUnits(zeroBytes);
+    std::array<void*, 1> params{static_cast<void*>(&launch)};
+    prepared[0].code.kernelForStream(stream).launchWithParams(stream, params.data());
 }
 
 /// Launches on @p stream the transposes of @p prepared that run after the convolution:

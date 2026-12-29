@@ -69,6 +69,33 @@ def _gpu_skip_reason() -> str:
 _GPU_SKIP = _gpu_skip_reason()
 
 
+class TestFp32Out(unittest.TestCase):
+    """``fp32_out`` changes the dX stores only and refuses the forms without one."""
+
+    PROBLEM = DirectConvProblem(
+        N=2, H=64, W=64, groups=1, cpg=9, kpg=64, KH=7, KW=7, PAD=3, stride=2
+    )
+
+    def _spec(self, **kw):
+        base = dict(tile_c=16, waves_m=1, atom="16x16x32", problem=self.PROBLEM)
+        return DirectNchwDgradSpec(**{**base, **kw})
+
+    def test_stores(self):
+        from rocke.core.ir_serialize import serialize
+
+        plain = serialize(build_direct_conv_nchw_dgrad(self._spec()))
+        wide = serialize(build_direct_conv_nchw_dgrad(self._spec(fp32_out=True)))
+        self.assertNotIn("buffer_store_f32", plain)
+        self.assertIn("buffer_store_f32", wide)
+        self.assertNotIn("buffer_store_f16", wide)
+
+    def test_refusals(self):
+        for kw in (dict(w_tail=True), dict(tap_gemm=3)):
+            ok, why = is_valid_direct_nchw_dgrad_spec(self._spec(fp32_out=True, **kw))
+            self.assertFalse(ok)
+            self.assertIn("fp32_out", why)
+
+
 def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``."""
     from rocke import compile_kernel

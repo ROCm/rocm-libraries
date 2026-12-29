@@ -75,14 +75,16 @@ void PrintTo(const FoldCase& value, std::ostream* stream)
     *stream << value.problem.name << (value.ncdhw ? " NCDHW" : " NDHWC");
 }
 
-const std::array<Problem3d, 5>& problems()
+const std::array<Problem3d, 6>& problems()
 {
-    static const std::array<Problem3d, 5> s_problems{{
+    static const std::array<Problem3d, 6> s_problems{{
         {"DepthFilter", 2, 64, 64, {8, 14, 14}, {3, 1, 1}, {1, 1, 1}, {1, 0, 0}},
         {"DepthFilterStrided", 2, 64, 64, {8, 14, 14}, {3, 1, 1}, {2, 1, 1}, {1, 0, 0}},
         {"ImageFilter", 2, 64, 64, {4, 28, 28}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}},
         // No channel count the vectorized cells address, and a strided image stem.
-        {"ImageStem", 2, 3, 45, {4, 56, 56}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}},
+        {"ImageStem", 2, 3, 45, {4, 64, 64}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}},
+        // Its depth taps are stacked as channels.
+        {"VolumeStem", 2, 3, 64, {5, 64, 64}, {3, 7, 7}, {1, 2, 2}, {1, 3, 3}},
         // An odd extent on each axis: the last samples are not the last elements.
         {"StridedPointwise", 2, 64, 128, {7, 28, 27}, {1, 1, 1}, {2, 2, 2}, {0, 0, 0}},
     }};
@@ -97,8 +99,9 @@ std::vector<FoldCase> foldCases()
         for(const auto& problem : problems())
         {
             cases.push_back({direction, problem, true});
-            // Strided pointwise folds are NCDHW only; the NDHWC stem has no native cell.
-            if(problem.name != "StridedPointwise" && problem.name != "ImageStem")
+            // Strided pointwise and volume stem folds are NCDHW only; the NDHWC stem has no native cell.
+            if(problem.name != "StridedPointwise" && problem.name != "ImageStem"
+               && problem.name != "VolumeStem")
             {
                 cases.push_back({direction, problem, false});
             }

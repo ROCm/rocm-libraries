@@ -170,6 +170,54 @@ TEST(TestConvAot3dFold, AStridedPointwiseConvRunsOnItsSamples)
     }
 }
 
+// A fp16 NCDHW video stem runs its output planes as images of the C * Z planes each one reads;
+// more channels, a depth stride or channels-last operands make it a true 3-D problem.
+TEST(TestConvAot3dFold, AVideoStemStacksItsDepthTapsAsChannels)
+{
+    const Shape3d stem{{8, 56, 56}, {3, 7, 7}, {1, 2, 2}, {1, 3, 3}, 2, 3, 64, 3};
+    for(const bool forward : {true, false})
+    {
+        const auto token = tokenOf(spec3d(stem, forward, false));
+        EXPECT_EQ(problemOf(token),
+                  (std::vector<int64_t>{16, 9, 64, 56, 56, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
+        const auto fold = aot::depthFoldOf(token, 21);
+        EXPECT_EQ((std::array{fold.planes, fold.taps, fold.lead}),
+                  (std::array<int64_t, 3>{8, 3, 1}));
+        EXPECT_FALSE(fold.samples);
+        EXPECT_FALSE(fold.addressable());
+        EXPECT_TRUE(tokenOf(spec3d(stem, forward, true)).empty());
+        auto wide = stem;
+        wide.c = wide.cpg = 8;
+        EXPECT_TRUE(tokenOf(spec3d(wide, forward, false)).empty());
+        auto strided = stem;
+        strided.stride[0] = 2;
+        EXPECT_TRUE(tokenOf(spec3d(strided, forward, false)).empty());
+    }
+}
+
+// The stacked images of a stem live in the workspace: X's planes gathered, dX's images summed,
+// the graph's tensor keeping its own size.
+TEST(TestConvAot3dFold, AStemsImagesAreGatheredFromAndSummedIntoTheVolume)
+{
+    aot::DepthFold fold;
+    fold.planes = 6;
+    fold.taps = 3;
+    nchw::Staging staging;
+    aot::stageImageCopy(staging, fold, Layout::NCHW, 0, true, 12, 9, 16);
+    aot::stageImageCopy(staging, fold, Layout::NCHW, 2, false, 12, 9, 16);
+    ASSERT_EQ(staging.operands.size(), 2U);
+    const auto values = [](const nchw::resample::PlaneArgs& a) {
+        return std::array{
+            a.batch, a.rows, a.cols, a.run, a.dstRows, a.srcCols, a.taps, a.lead, a.sum};
+    };
+    EXPECT_EQ(values(*staging.operands[0].planes), (std::array{2, 9, 6, 16, 9, 8, 3, 0, 0}));
+    EXPECT_EQ(values(*staging.operands[1].planes), (std::array{2, 6, 3, 16, 8, 9, 3, 0, 1}));
+    EXPECT_EQ(staging.operands[0].bytes, 2 * 12 * 9 * 16);
+    EXPECT_EQ(staging.operands[1].bytes, 4 * 12 * 9 * 16);
+    EXPECT_EQ(nchw::graphBytes(staging, {1, 7, 1}),
+              (std::array<int64_t, 3>{2 * 2 * 3 * 8 * 16, 7, 2 * 2 * 3 * 8 * 16}));
+}
+
 // Everything else is a true 3-D problem, which no pack serves: a filter on all axes, one with
 // a depth stride or padding beside image taps, and grouped convs; and a graph whose operands
 // are not packed or whose Y has other extents is no match at all.

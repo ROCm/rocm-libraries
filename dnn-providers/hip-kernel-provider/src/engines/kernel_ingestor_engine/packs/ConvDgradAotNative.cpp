@@ -1265,8 +1265,10 @@ std::optional<StagedPlan> aotKernelPlanAs(const MatchedProblem& matched,
     const auto& prepared = preparedOf<E>(kernel, scratch);
     // outNchw < 0: an onchw token that does not parse (conv_nchw::labelOutNchw).
     if(prepared.dtype != dtypeName(matched.dtype)
-       || (!prepared.instance && !prepared.flex && !prepared.label) || prepared.outNchw < 0)
+       || (!prepared.instance && !prepared.flex && !prepared.label) || prepared.outNchw < 0
+       || matched.depth.taps != 1)
     {
+        // dX's stacked planes (DepthFold::taps) are packed NCHW images only.
         return std::nullopt;
     }
     // A forward flex kernel without wt in a single-launch pack (no transpose launch of its
@@ -1468,6 +1470,11 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
     {
         return std::nullopt;
     }
+    // An fp32 dX is the images whose depth taps one launch sums into the graph's dX.
+    if(prepared.native->fp32Out != (matched.depth.taps > 1))
+    {
+        return std::nullopt;
+    }
     const auto problem = native::problemOf(p);
     auto plan = native::dgradPlan(*prepared.native, problem);
     // The plan's launches must be the ones the kernel packages: a split-C plan runs its
@@ -1527,8 +1534,9 @@ std::optional<NativeStagedPlan> nativeKernelPlanAs(const MatchedProblem& matched
                              p.k,
                              g.ho * g.wo,
                              matched.realK);
-    conv_aot::stagePlaneCopy(
+    conv_aot::stageImageCopy(
         staged.staging, matched.depth, matched.layouts[2], 2, false, p.n, p.c, p.hi * p.wi);
+    staged.plan.graphBytes = conv_nchw::graphBytes(staged.staging, staged.plan.graphBytes);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staged.staging))
     {
         return std::nullopt;

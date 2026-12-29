@@ -168,6 +168,13 @@ TEST(TestConvNchwNativeWgradGeometry, StemSplitsPhasesAndGathers)
             205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1, 2, 613566757, 5, 8}));
     EXPECT_EQ(plan->steps[2].launch.grid, (std::array<int64_t, 3>{37, 1, 1}));
     EXPECT_EQ(plan->steps[2].args, (std::vector<int32_t>{9408, 3}));
+    // More channels than a stem's only where the caller takes them (a 3-D stem's stacked taps).
+    const auto stacked = problem(32, 9, 64, 112, 7, 2, 3, 1);
+    EXPECT_FALSE(native::wgradPlan(parsed(STEM, 256), stacked));
+    const auto wide = native::wgradPlan(parsed(STEM, 256), stacked, 9);
+    ASSERT_TRUE(wide.has_value());
+    EXPECT_EQ(wide->steps[1].args[4], 36);
+    EXPECT_EQ(wide->steps[2].args, (std::vector<int32_t>{28224, 9}));
     // bf16 phase binaries stop at 128 partials (_STEM_MAX_SPLIT).
     auto bf16 = STEM;
     bf16.replace(bf16.find("fp16"), 4, "bf16");

@@ -256,6 +256,8 @@ constexpr int64_t WGRAD_ATOM = 16;
 /// STEM_MAX_SPLIT (conv_direct_nchw_stem_wgrad.py).
 constexpr int64_t STEM_MAX_SPLIT_FP16 = 1024;
 constexpr int64_t STEM_MAX_SPLIT_BF16 = 128;
+/// stem_reason's bound on a stem's input channels, past which rocKE plans the dense kernel.
+constexpr int64_t STEM_MAX_C = 4;
 /// The stem phase split and gather: 256 threads, 16 input elements per split thread.
 constexpr int64_t STEM_THREADS = 256;
 constexpr int64_t STEM_SPLIT_ELEMENTS = 16;
@@ -734,8 +736,10 @@ inline void withDeviceXcds(WgradPlan& plan, int xcdCount)
 }
 
 /// The plan of @p instance on @p p, or nullopt where rocKE refuses the binary (and where
-/// a launch would leave the i32 ABI or the hardware grid).
-inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem& graph)
+/// a launch would leave the i32 ABI or the hardware grid). @p stemMaxC: the most input
+/// channels a stem: plan takes; its launches compute any count.
+inline std::optional<WgradPlan>
+    wgradPlan(const WgradInstance& s, const Problem& graph, int64_t stemMaxC = STEM_MAX_C)
 {
     using namespace detail;
     auto p = graph;
@@ -906,8 +910,8 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     // stem: stem_reason(p), and the stem the label's phase kernel serves.
     const auto t = s.label.caps.kh;
     if(p.groups != 1 || p.strideH != 2 || p.kh != p.kw || p.kh % 2 == 0 || p.padH != p.padW
-       || p.dilH != 1 || p.dilW != 1 || p.c > 4 || p.h % 2 != 0 || p.w % 16 != 0 || ho != p.h / 2
-       || wo != p.w / 2 || p.kh != 2 * t - 1 || p.padH != t - 1)
+       || p.dilH != 1 || p.dilW != 1 || p.c > stemMaxC || p.h % 2 != 0 || p.w % 16 != 0
+       || ho != p.h / 2 || wo != p.w / 2 || p.kh != 2 * t - 1 || p.padH != t - 1)
     {
         return std::nullopt;
     }

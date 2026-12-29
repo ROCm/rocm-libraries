@@ -216,11 +216,12 @@ enum class NativeFloatDw
 /// both) in the instance's dtype, the whole problem within the engine's i32 geometry
 /// (@p DeriveGeometry), rocKE's plan for it (wgradPlan) and its launches the ones the
 /// kernel packages; nullopt for every other kernel. @p FloatDw says whether @p matched
-/// can carry an fp32 dW (`matched.dwFloat`) for this to refuse.
+/// can carry an fp32 dW (`matched.dwFloat`) for this to refuse; @p stemMaxC is wgradPlan's.
 template <auto PreparedOf, auto DeriveGeometry, NativeFloatDw FloatDw, typename TMatched>
 std::optional<WgradPlan>
     nativeKernelPlan(const TMatched& matched,
-                     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+                     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                     int64_t stemMaxC = STEM_MAX_C)
 {
     decltype(detail::preparedScratchOf(PreparedOf)) scratch;
     const auto& prepared = PreparedOf(kernel, scratch);
@@ -257,7 +258,8 @@ std::optional<WgradPlan>
                                           p.padW,
                                           p.dilationH,
                                           p.dilationW,
-                                          p.groups}),
+                                          p.groups},
+                                  stemMaxC),
                         kernel);
 }
 
@@ -352,12 +354,14 @@ public:
                   WgradPlan plan,
                   std::vector<PreparedWgradStep> steps,
                   conv_nchw::Staging images,
-                  std::vector<conv_nchw::PreparedTranspose> copies)
+                  std::vector<conv_nchw::PreparedTranspose> copies,
+                  bool mergedCopies)
         : _binding(binding)
         , _plan(std::move(plan))
         , _steps(std::move(steps))
         , _images(std::move(images))
         , _copies(std::move(copies))
+        , _mergedCopies(mergedCopies)
     {
     }
 
@@ -382,6 +386,11 @@ public:
     {
         return _copies;
     }
+    /// Whether the copies and the workspace's zero fill are one launch.
+    bool mergedCopies() const
+    {
+        return _mergedCopies;
+    }
 
 private:
     WgradBinding _binding;
@@ -389,6 +398,7 @@ private:
     std::vector<PreparedWgradStep> _steps;
     conv_nchw::Staging _images;
     std::vector<conv_nchw::PreparedTranspose> _copies;
+    bool _mergedCopies;
 };
 
 /// The handler of one native pack: its kernels carry exactly @p launchNames (none for
@@ -469,11 +479,13 @@ public:
         }
         auto copies = conv_nchw::prepareTransposes(
             _loader, context, _engine.name, conv_aot::archiveOf(kernel), matched->images);
+        const bool merged = conv_nchw::mergePlaneInputs(copies, matched->plan.zeroWsBytes);
         return std::make_unique<PreparedWgrad>(matched->binding,
                                                std::move(matched->plan),
                                                std::move(steps),
                                                std::move(matched->images),
-                                               std::move(copies));
+                                               std::move(copies),
+                                               merged);
     }
 
     void launch(const Handle& handle,
@@ -525,7 +537,20 @@ public:
         if(!nativePrepared.copies().empty())
         {
             const std::array<void*, 3> tensors{dy, x, dw};
-            conv_nchw::launchInputTransposes(nativePrepared.copies(), stream, tensors, workspace);
+            if(nativePrepared.mergedCopies())
+            {
+                conv_nchw::launchPlaneInputs(nativePrepared.copies(),
+                                             stream,
+                                             tensors,
+                                             workspace,
+                                             static_cast<char*>(workspace) + plan.zeroWsOffset,
+                                             plan.zeroWsBytes);
+            }
+            else
+            {
+                conv_nchw::launchInputTransposes(
+                    nativePrepared.copies(), stream, tensors, workspace);
+            }
             const auto images
                 = conv_nchw::planeOperands(nativePrepared.images(), tensors, workspace);
             dy = images[0];
@@ -539,7 +564,7 @@ public:
                 _engine.hipContext,
                 "native NCHW dW zero-fill");
         }
-        if(plan.zeroWsBytes > 0)
+        if(plan.zeroWsBytes > 0 && !nativePrepared.mergedCopies())
         {
             // A two-stage plan's fp32 accumulator: its conv adds every split's partials.
             conv_aot::checkHip(hipMemsetAsync(static_cast<char*>(workspace) + plan.zeroWsOffset,
