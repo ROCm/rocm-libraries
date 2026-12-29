@@ -49,6 +49,7 @@ namespace rocwmma
 
     //! Static fragment transform that reinterprets the fragment as a register file
     //! E.g. BlockDim = WaveSize, BlockK = Vector Size
+    //! @note See to_register_file() for the element placement
     //! @note Unsafe for use with cooperative fragments
     template <typename FragT>
     using apply_register_file_t = typename detail::template ApplyRegisterFile<FragT>::Type;
@@ -90,16 +91,23 @@ namespace rocwmma
     template <typename DstFragT, typename FragT>
     ROCWMMA_DEVICE static inline decltype(auto) apply_fragment(FragT&& frag);
 
-    //! Transforms the input fragment to a "register file" fragment type. Register contents are directly mapped
-    //! to a 2D matrix space represented by [RegCount x WaveSize]. This transform is a geometry reinterpretation.
+    //! Transforms the input fragment to a "register file" fragment type. This transform is a geometry
+    //! reinterpretation: the register contents are cast without moving data.
+    //! The register file fragment is a matrix_b fragment of shape [RegCount x WaveSize], where RegCount is
+    //! the number of elements per thread. Its elements are placed by the standard matrix_b fragment
+    //! layout. Register i of lane j is not necessarily element (i, j).
+    //! The register file fragment is intended to be stored and loaded with store_matrix_sync() and
+    //! load_matrix_sync() as the same register file fragment type, e.g., to stage fragments in LDS,
+    //! and to be transformed back with from_register_file().
     //! @param frag Source fragment of type MatrixT with its associated block sizes, data type and layout
     //! @tparam FragT The source incoming fragment type
     //! @returns Target fragment after transformation
     template <typename FragT>
     ROCWMMA_DEVICE static inline decltype(auto) to_register_file(FragT&& frag);
 
-    //! Transforms the "register file" fragment type to a target fragment type. Register contents are directly mapped
-    //! to a 2D matrix space represented by [RegCount x WaveSize]. This transform is a geometry reinterpretation.
+    //! Transforms the "register file" fragment type to a target fragment type. This is the inverse of
+    //! to_register_file(): the register contents are cast without moving data.
+    //! See to_register_file() for the register file fragment.
     //! @param frag Source fragment of type MatrixT with its associated block sizes, data type and layout
     //! @tparam DstFragT The target frag to transform to
     //! @tparam FragT The source incoming fragment type as register file

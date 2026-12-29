@@ -239,6 +239,12 @@ rocWMMA transforms API functions
 
 .. doxygenfunction:: rocwmma::from_register_file(FragT &&frag)
 
+.. note::
+
+   The register file fragment from ``to_register_file`` is a ``matrix_b`` fragment of shape [RegCount x WaveSize], where RegCount is the number of elements per thread.
+   Its elements are placed by the standard ``matrix_b`` fragment layout, not in register x lane order: register ``i`` of lane ``j`` is not necessarily element (``i``, ``j``).
+   Use the register file fragment to store and load the same register file fragment type, for example to stage fragments in LDS, and to transform it back with ``from_register_file``.
+
 Sample programs
 ----------------
 
