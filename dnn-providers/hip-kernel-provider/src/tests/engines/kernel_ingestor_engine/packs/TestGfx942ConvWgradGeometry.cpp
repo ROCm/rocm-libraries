@@ -888,24 +888,23 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++directByVariant[entry.text("direct_variant")];
             }
         }
-        // The gfx942 catalog (gfx942_wgrad.json, pruned to keep every cases_wgrad.txt case
-        // within 1% of its best non-packed-atomic instance, plus the helpers its
-        // pipelines launch): fp16 is 164 implicit GEMM and the two-stage Stage 2; bf16 is
-        // 82 implicit GEMM, 2
-        // direct_wgrad_dw_cols and their fold, cast and the Stage 2. These track the
+        // The gfx942 catalog (gfx942_wgrad.json, reduced to keep every corpus graph within
+        // 5% of the full catalog's best kernel time, plus the helpers its pipelines
+        // launch): fp16 is 41 implicit GEMM and the two-stage Stage 2; bf16 is 28 implicit
+        // GEMM, 1 direct_wgrad_dw_cols and its fold, cast and the Stage 2. These track the
         // catalog: a re-pruned one updates them (and
         // test_make_gfx942_conv_wgrad_aot_config.py's).
         const bool fp16 = std::string_view(dtype) == "fp16";
-        EXPECT_EQ(implicitCount, fp16 ? 164U : 82U) << dtype;
+        EXPECT_EQ(implicitCount, fp16 ? 41U : 28U) << dtype;
         EXPECT_EQ(helpers, fp16 ? 1U : 3U) << dtype;
         size_t directTotal = 0;
         for(const auto& [variant, count] : directByVariant)
         {
             directTotal += count;
         }
-        EXPECT_EQ(directTotal, fp16 ? 0U : 2U) << dtype;
+        EXPECT_EQ(directTotal, fp16 ? 0U : 1U) << dtype;
         EXPECT_EQ(directByVariant["direct_wgrad_dw_cols"], directTotal) << dtype;
-        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 165U : 87U) << dtype;
+        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 42U : 32U) << dtype;
     }
 }
 

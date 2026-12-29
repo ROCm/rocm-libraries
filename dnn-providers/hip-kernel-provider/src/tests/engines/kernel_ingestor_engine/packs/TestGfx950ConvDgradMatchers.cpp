@@ -600,11 +600,10 @@ TEST(TestGfx950ConvDgradKernelMatcher, ServesExactlyWhatTheAdapterServesOverTheC
                 << kernel.name;
         }
     }
-    EXPECT_GT(rows, 300U);
-    // 20000 was the floor for the pre-prune catalog; the 640 -> 406 instance prune took
-    // the real count to 16715. A floor well below that still catches a served-candidates
-    // regression without chasing every catalog-size change.
-    EXPECT_GT(served, 15000U);
+    EXPECT_GT(rows, 200U);
+    // The reduced catalog serves 1568 (kernel, problem) pairs of the served matrix. Each
+    // pair is pinned above; the floor only catches a served matrix that lost its rows.
+    EXPECT_GT(served, 1400U);
 }
 
 TEST(TestGfx950ConvDgradKernelMatcher, RefusesOutOfContractOrIncompleteMetadata)

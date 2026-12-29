@@ -394,7 +394,6 @@ TEST(TestGfx942ConvDgradGeometry, Gfx950sInstructionsAreRefused)
             {"reorganize_rtc", "fold_k32"},
             {"grouped_dgrad_mfma", "fold_k32"},
             {"dgrad_mfma_rtc", "fold_k32"},
-            {"grouped_dgrad_fused", "fold_k32"},
             {"grouped_dgrad_fused", "dgrad_weights_lds"},
             {"grouped_dgrad_4c", "dgrad_weights_lds"}})
     {
@@ -406,7 +405,7 @@ TEST(TestGfx942ConvDgradGeometry, Gfx950sInstructionsAreRefused)
         auto fields = entry.fields;
         fields["cpl"] = int64_t{0};
         EXPECT_FALSE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));
-        // (A fused kernel may state both.)
+        // (A kernel may state both.)
         fields["fold_k32"] = int64_t{0};
         fields["dgrad_weights_lds"] = int64_t{0};
         EXPECT_TRUE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));

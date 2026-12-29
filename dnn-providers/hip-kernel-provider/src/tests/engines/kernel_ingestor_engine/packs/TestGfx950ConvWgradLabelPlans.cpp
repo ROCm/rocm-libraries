@@ -55,11 +55,13 @@ std::string withKnobs(std::string_view knobs)
     return label;
 }
 
-/// A shipped fp32-dW tiled instance (not dw16 / one_split): the base the labels apply to.
+/// A shipped pad-1 fp32-dW tiled instance (not dw16 / one_split): the base the labels
+/// apply to. The problems planned with it are padded 3x3 convs.
 const wgrad::AotInstance& tiledBase()
 {
     return *catalog::firstEntry("fp16", [](const catalog::Entry& entry) {
-                return entry.instance && entry.instance->direct
+                return entry.instance && entry.instance->direct && entry.integer("pad_h") == 1
+                       && entry.integer("pad_w") == 1
                        && entry.instance->direct->variant
                               == wgrad::DirectVariant::DIRECT_WGRAD_TILED
                        && !entry.instance->direct->dw16 && !entry.instance->direct->oneSplit
