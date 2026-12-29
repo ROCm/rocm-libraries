@@ -125,13 +125,13 @@ class GEBRD : public GEBD2_GEBRD<true>
 {
 };
 
-int constexpr BCOUNT = (64 * 1024 + 1);
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GEBD2_LARGE_BATCH : public GEBD2_GEBRD<false, BCOUNT>
+class GEBD2_LARGE_BATCH : public GEBD2_GEBRD<false, BATCH_COUNT_LARGE>
 {
 };
 
-class GEBRD_LARGE_BATCH : public GEBD2_GEBRD<true, BCOUNT>
+class GEBRD_LARGE_BATCH : public GEBD2_GEBRD<true, BATCH_COUNT_LARGE>
 {
 };
 
