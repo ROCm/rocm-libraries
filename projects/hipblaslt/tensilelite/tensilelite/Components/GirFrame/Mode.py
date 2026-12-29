@@ -73,10 +73,16 @@ def _tokensMisname(kernel):
              or bool(kernel.get("ReuseAcrossPersistent")))
 
 
+#: The ISAs the recorder was tried on, and those GIR may own a kernel written without the loop model
+#: on. Lower needs no hardware to check, since it changes no kernel; Own does.
+_LOWERED_ISAS = frozenset({(12, 5, 0), (12, 5, 1)})
+_OWNED_ISAS = frozenset({(12, 5, 0)})
+
+
 def notYetRecorded(kernel):
     """Whether `kernel`, of a family in LOWERED_FAMILIES, is one the recorder was not tried on, so
-    that a contract may not explain its tokens: one for another ISA than gfx1250."""
-    return tuple(kernel["ISA"]) != (12, 5, 0)
+    that a contract may not explain its tokens: one for another ISA than gfx1250 and gfx1251."""
+    return tuple(kernel["ISA"]) not in _LOWERED_ISAS
 
 
 def girFrameMode(kernel):
@@ -84,9 +90,9 @@ def girFrameMode(kernel):
 
     GIR owns a UseLoopModel kernel, whose writer leaves the main loop's fences to it, and a kernel
     with three LDS buffers, which no token can order. A kernel the contract describes is lowered to
-    tokens, unless `StinkyTofuGirFrameOwnFamilies` hands its family to GIR; any other keeps its
-    writer's. `StinkyTofuGirFrameMode` "off" turns every kernel off, and "lower" only ignores that
-    list: a kernel that cannot be lowered keeps its mode."""
+    tokens, unless `StinkyTofuGirFrameOwnFamilies` hands its family to GIR on an ISA of
+    `_OWNED_ISAS`; any other keeps its writer's. `StinkyTofuGirFrameMode` "off" turns every kernel
+    off, and "lower" only ignores that list: a kernel that cannot be lowered keeps its mode."""
     forced = forcedMode()
     if forced == OFF:
         return OFF
@@ -99,7 +105,9 @@ def girFrameMode(kernel):
     family, owned = Families.classify(kernel), ownedFamilies()
     if family not in LOWERED_FAMILIES or notYetRecorded(kernel) or _tokensMisname(kernel):
         return OFF
-    return OWN if forced is None and family in owned else LOWER
+    if forced is None and family in owned and tuple(kernel["ISA"]) in _OWNED_ISAS:
+        return OWN
+    return LOWER
 
 
 def ownsLegacyLds(kernel):
@@ -121,15 +129,14 @@ def _girOrdersThreeBuffers(state):
     triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
     otherwise.
 
-    What the recorder does not describe (`notYetRecorded`) GIR cannot order either, and for three
-    features the description explains their tokens but orders nothing. TDMStoreInst stages the D
-    tile over the main-loop buffers, and its accesses name the one buffer their token does. It is
-    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
+    For three features the description explains their tokens but orders nothing. TDMStoreInst stages
+    the D tile over the main-loop buffers, and its accesses name the one buffer their token does. It
+    is tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
     `keepsLegacyTripleBuffer` has decided the third buffer. Fused all-to-all passes its election
-    ticket through LDS without a token, and the accesses name no buffer. ReuseAcrossPersistent
-    emits a first and a reuse copy of the compute section, whose accesses name fixed buffers."""
+    ticket through LDS without a token, and the accesses name no buffer. ReuseAcrossPersistent emits
+    a first and a reuse copy of the compute section, whose accesses name fixed buffers."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
-    return _isStinkyTofuO3(state) and not notYetRecorded(state) \
+    return _isStinkyTofuO3(state) and tuple(state["ISA"]) in _OWNED_ISAS \
         and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"]) \
         and not state.get("ReuseAcrossPersistent") \
         and state["PrefetchGlobalRead"] == 2 \

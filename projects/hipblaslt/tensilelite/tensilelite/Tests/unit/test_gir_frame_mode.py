@@ -63,6 +63,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(dict(TDM2_PGR2, enableTDMA=False, enableTDMB=False,
                                   **{"1LDSBuffer": 1})) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ProblemType={"Sparse": 1})) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ISA=(12, 5, 1))) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, enableTDMB=False)) == Mode.OFF
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
@@ -95,6 +96,8 @@ def test_a_listed_family_is_owned_instead_of_lowered(monkeypatch, families):
     _own(monkeypatch, families)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
     assert Mode.girFrameMode(dict(TDM2_PGR2, ISA=(9, 5, 0))) == Mode.OFF
+    # Own waits for hardware to check it on.
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ISA=(12, 5, 1))) == Mode.LOWER
     _force(monkeypatch, "lower")
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
 
@@ -119,6 +122,8 @@ def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
+    # Own waits for hardware to check it on.
+    {"ISA": (12, 5, 1)},
     # The accesses of the staged D tile name one of the buffers it can lie over.
     {"TDMStoreInst": True},
     # The two copies of the compute section are not one rotation.
