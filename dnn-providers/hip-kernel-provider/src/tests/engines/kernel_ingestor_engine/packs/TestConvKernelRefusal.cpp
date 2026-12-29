@@ -78,7 +78,8 @@ TEST(TestConvKernelRefusal, AColdRefusalNeverTakesAwayTheLastCandidate)
     EXPECT_EQ(every, std::vector<bool>(3, true));
     cold::apply(false, candidates, every);
     EXPECT_EQ(every, std::vector<bool>(3, true));
-    numerics::apply(false, numerics::shapeKey(1, 2, 3, 4, 5), candidates, every);
+    numerics::apply(
+        numerics::problemKey(1, 2, 3, 4, 5, 1, 1, 1, 1, 0, 0, 1, 1, 1, "bf16"), candidates, every);
     EXPECT_EQ(every, std::vector<bool>(3, true));
 }
 
@@ -102,10 +103,13 @@ TEST(TestConvKernelRefusal, TheShippedTablesAreWellFormed)
     {
         EXPECT_EQ(id.size(), 36U) << id;
     }
-    EXPECT_EQ(numerics::shapeKey(2, 64, 128, 56, 28), "2,64,128,56,28");
+    EXPECT_EQ(numerics::problemKey(2, 64, 128, 56, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1, "fp16"),
+              "2,64,128,56,28,3,3,1,1,1,1,1,1,1,fp16");
     for(const auto& [shape, ids] : numerics::refused())
     {
-        EXPECT_EQ(std::count(shape.begin(), shape.end(), ','), 4) << shape;
+        EXPECT_EQ(std::count(shape.begin(), shape.end(), ','), 14) << shape;
+        const auto dtype = shape.substr(shape.rfind(',') + 1);
+        EXPECT_TRUE(dtype == "fp16" || dtype == "bf16") << shape;
         EXPECT_FALSE(ids.empty()) << shape;
         for(const auto& id : ids)
         {
