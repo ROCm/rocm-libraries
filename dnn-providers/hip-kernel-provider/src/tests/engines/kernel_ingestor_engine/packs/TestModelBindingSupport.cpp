@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 
 #include <gtest/gtest-spi.h>
@@ -47,7 +48,8 @@ protected:
     {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
         _root = std::filesystem::temp_directory_path()
-                / (std::string("hkp_model_binding_support_") + info->name());
+                / (std::string("hkp_model_binding_support_") + info->name() + "_"
+                   + std::to_string(std::random_device{}()));
         std::filesystem::remove_all(_root);
         std::filesystem::create_directories(_root);
         std::ofstream(_root / "model.bin") << "weights";
