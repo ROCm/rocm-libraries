@@ -125,3 +125,30 @@ def test_colliding_uids_are_replaced_in_the_new_files(tmp_path, monkeypatch, cap
     assert len(set(uids)) == 3
     assert path.read_text() == before
     assert "2 files written, 1 colliding" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("options", [(), ("--update",)], ids=["plain", "update"])
+def test_existing_files_keep_colliding_uids(tmp_path, monkeypatch, capsys, options):
+    path = write(tmp_path, tiles=(4,))
+    run(monkeypatch, tmp_path)
+    tuned = tmp_path / "f_WHPFN.yaml"
+    tuned.write_text(path.read_text().replace("K0", "K0_WHPFN"))  # has the UID of the Default file
+    other = tmp_path / "g.yaml"  # of another type, with the same UID and CRLF line ends
+    other.write_bytes(path.read_bytes().replace(b"DataTypeB: 16", b"DataTypeB: 4").replace(b"\n", b"\r\n"))
+    before = {f: f.read_bytes() for f in tmp_path.iterdir()}
+    capsys.readouterr()
+    run(monkeypatch, tmp_path, *options)
+    assert {f: f.read_bytes() for f in tmp_path.iterdir()} == before
+    out = capsys.readouterr().out
+    assert f"SolutionUID 0uZr0vpIhoqo is used 3 times: {path}, {tuned}, {other}" in out
+    assert "0 files written, 0 colliding SolutionUIDs replaced" in out
+
+
+def test_new_files_avoid_the_uids_of_existing_files(tmp_path, monkeypatch):
+    path = write(tmp_path, tiles=(4,))
+    before = path.read_bytes()
+    monkeypatch.setattr(seed, "encode_solution_uid", lambda uid: "0uZr0vpIhoqo")  # the UID of the Default file
+    run(monkeypatch, tmp_path)
+    uids = {yaml.safe_load(f.read_text())["Solutions"][0]["SolutionUID"] for f in tmp_path.glob("*.yaml")}
+    assert len(uids) == 3
+    assert path.read_bytes() == before
