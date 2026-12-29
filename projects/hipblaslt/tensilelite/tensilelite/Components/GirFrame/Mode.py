@@ -64,15 +64,12 @@ def notYetRecorded(kernel):
 
     A fused all-to-all kernel passes its election ticket through LDS. ReuseAcrossPersistent emits a
     first and a reuse copy of the compute section, which move the resident operand's LDS address
-    differently. TDMStoreInst stages the D tile in LDS, and its stores carry a token but name no
-    access."""
+    differently."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     if tuple(kernel["ISA"]) != (12, 5, 0):
         return "an ISA other than gfx1250"
     if kernel.get("ReuseAcrossPersistent"):
         return "ReuseAcrossPersistent"
-    if kernel.get("TDMStoreInst"):
-        return "TDMStoreInst"
     return "the fused all-to-all election" if isFusedA2A(kernel["ProblemType"]) else None
 
 
@@ -143,10 +140,13 @@ def _girOrdersThreeBuffers(state):
     triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
     otherwise.
 
-    What the recorder does not describe (`notYetRecorded`) GIR cannot order either. TDMStoreInst is
-    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
-    `keepsLegacyTripleBuffer` has decided the third buffer."""
+    What the recorder does not describe (`notYetRecorded`) GIR cannot order either. TDMStoreInst
+    stages the D tile over the main-loop buffers, but its accesses name the one buffer their token
+    does, which is not enough for GIR to order them. It is tested by the parameter, not by
+    `_TDMStoreLdsOffset`: Solution settles that offset only after `keepsLegacyTripleBuffer` has
+    decided the third buffer."""
     return _isStinkyTofuO3(state) and not notYetRecorded(state) \
+        and not state.get("TDMStoreInst") \
         and state["PrefetchGlobalRead"] == 2 \
         and state["NumThreads"] > state["WavefrontSize"] \
         and not state.get("WaveSplitK") \

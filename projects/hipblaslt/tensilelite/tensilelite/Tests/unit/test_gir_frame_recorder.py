@@ -349,9 +349,10 @@ def recorded(**overrides):
 
 
 def test_an_access_that_names_no_storage_is_refused_inside_the_region():
-    """The LDS no-op atomics name no storage. Each is emitted before the persistent loop, in the
-    tile handoff, in the work-item mailbox or in the epilogue, all outside the region StinkyTofu
-    analyses; one inside it could not be described."""
+    """The LDS no-op atomics ahead of tensor loads name no storage. Each is emitted before the
+    persistent loop or in the tile handoff, outside the region StinkyTofu analyses; one inside it
+    could not be described. The one behind the work-item mailbox lies in the region, and names the
+    mailbox."""
     _, recorder = recorded()
     store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
     with pytest.raises(Recorder.GirFrameCheckError, match="names no storage"):
@@ -474,9 +475,11 @@ def test_the_tdm_components_put_the_action_data_on_what_they_issue():
     (drain,) = store.issueStore("g0", "g1").flatitems()
     (cLoad,) = store.issueLoad("g0", "g1").flatitems()
     assert cLoad.getGirActionData()["kind"] == GirActionKind.Tensor.value
-    assert drain.getGirActionData()["kind"] == GirActionKind.Other.value
-    assert recorder.actions.records[drain.getGirActionData()["action_id"]] \
-        == Recorder.ActionRecord(Recorder.OTHER)
+    # The tile can be larger than one buffer, but its token names the first alone.
+    data = drain.getGirActionData()
+    assert data["kind"] == GirActionKind.Tensor.value
+    assert {(a["operand"], a["absolute"], a["is_write"]) for a in data["accesses"]} \
+        == {(0, 0, False), (1, 0, False)}
 
 
 def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypatch):

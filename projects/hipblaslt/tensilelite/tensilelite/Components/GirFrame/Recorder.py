@@ -99,7 +99,6 @@ ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"        # the instructions of one LDS-address swap
 REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM descriptor rebuild's
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
-OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
 FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
 ANCHOR = "anchor"    # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
 
@@ -611,12 +610,7 @@ class GirFrameRecorder:
                          for member in members for token in tokens)
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
                                               storage=storage.kind, ahead=ahead))
-        return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
-
-    def _otherStamp(self):
-        if not self.recording():
-            return None
-        return Stamp(self._newAction(ActionRecord(OTHER)), "Other")
+        return Stamp(action, "Tensor" if role in (FILL, DRAIN) else "Ds", accesses)
 
     def ldsAccess(self, item, storage, role, tokens=None, gir=False, ahead=0):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
@@ -676,16 +670,15 @@ class GirFrameRecorder:
     def tdmStore(self, store, tokens=None):
         """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
         staged tile can carry. Unlike `tdmIssue`, this names every transfer `store` issues: the
-        staged tile has one token whatever the cursors do. Its loads fill the staged tile;
-        StinkyTofu realizes no access for a tensor_store_from_lds, so its stores are described
-        without one."""
+        staged tile has one token whatever the cursors do. Its loads fill the staged tile and its
+        stores read it, as the buffer the token names, though the tile can be larger than one."""
         if tokens is None:
             tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
         else:
             self._check(STAGED_TILE_LDS, DRAIN, tokens)
         named = list(tokens)
         girLoad = self._accessStamp(STAGED_TILE_LDS, FILL, tokens)
-        girStore = self._otherStamp()
+        girStore = self._accessStamp(STAGED_TILE_LDS, DRAIN, tokens)
         store.mem_token = named
         store._tagStore = lambda inst, t=named, a=girStore: _attachTokens(inst, t, a)
         store._tagLoad = lambda inst, t=named, a=girLoad: _attachTokens(inst, t, a)
