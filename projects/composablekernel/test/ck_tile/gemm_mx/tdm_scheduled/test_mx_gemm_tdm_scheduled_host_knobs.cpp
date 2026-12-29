@@ -533,10 +533,18 @@ TEST(MxGemmTdmScheduledHost, WarSafeReads)
     using Off    = SchedulePolicy<false>;
     using WholeB = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false>;
     using Small  = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 64, 64, 512, 2, 2, 32>;
+    // 256x128: halves of 4 x 2 WMMAs with a tail of 4, one WMMA short of the lead and a read.
+    using Short = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 256, 128, 512, 2, 2, 32>;
     EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kWarSafeReads), kMachineScheduler);
-    EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kReadWindow), 16 - 4 - 4 + 1);
+    // The read lead is the policy's kWmmaQueueDepth, on every tile.
+    EXPECT_EQ(SchedulePolicy<>::kWmmaQueueDepth, 5);
+    EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kReadLead), SchedulePolicy<>::kWmmaQueueDepth);
+    EXPECT_EQ((PipelineOf<Short, SchedulePolicy<>>::kReadLead), SchedulePolicy<>::kWmmaQueueDepth);
+    EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kReadWindow), 16 - 5 - 4 + 1);
+    EXPECT_EQ((PipelineOf<Short, SchedulePolicy<>>::kReadWindow), 8 - 5 - 4 + 1);
     EXPECT_FALSE((PipelineOf<Maf, Off>::kWarSafeReads));
     EXPECT_FALSE((PipelineOf<Maf, WholeB>::kWarSafeReads));
+    EXPECT_FALSE((PipelineOf<Short, SchedulePolicy<>>::kWarSafeReads));
     EXPECT_FALSE((PipelineOf<Small, SchedulePolicy<>>::kWarSafeReads));
     EXPECT_EQ(SchedulePolicy<>::GetTuningName<Maf>(), "_c4x4");
     EXPECT_EQ(Off::GetTuningName<Maf>(), "_c4x4_war0");

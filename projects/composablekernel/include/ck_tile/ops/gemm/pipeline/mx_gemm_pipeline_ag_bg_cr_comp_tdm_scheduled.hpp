@@ -320,9 +320,12 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     /// rows and B fragments, so every operand dies among them (in the second half A's rows too),
     /// and the half's reads go after its first kReadLead WMMAs and before its tail. A register
     /// free at a read was then last read kReadLead or more WMMAs before, which the compiler's
-    /// s_wait_alu depctr_va_vdst waits for: the further back, the shorter the wait.
+    /// s_wait_alu depctr_va_vdst waits for: the further back, the shorter the wait. The lead is
+    /// Policy::kWmmaQueueDepth, and a half too short for that lead, a read and the tail
+    /// (kReadWindow <= 0) has no WarSafeReads.
+    /// TODO: double check the tiles whose half is too short: a shorter lead is not tried there.
     static constexpr index_t kHalfTail   = kRm > kHalf ? kRm : kHalf;
-    static constexpr index_t kReadLead   = 4;
+    static constexpr index_t kReadLead   = Policy::kWmmaQueueDepth;
     static constexpr index_t kReadWindow = kRm * kHalf - kReadLead - kHalfTail + 1;
     static constexpr bool kWarSafeReads =
         Policy::kWarSafeReads && kSplitBLdsRead && !kSourceOrder && kReadWindow > 0;

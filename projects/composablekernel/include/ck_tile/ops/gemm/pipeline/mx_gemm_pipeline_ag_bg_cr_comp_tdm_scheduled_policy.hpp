@@ -330,6 +330,10 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr index_t kLdsReadMaxBytes = 16;
     /// VGPRs per lane, which bound the accumulators.
     static constexpr index_t kVgprs = 1024;
+    /// The read lead of WarSafeReads (the pipeline's kReadLead). Not a knob: it mirrors the
+    /// .wmmaQueueDepth of MXWMMA_SCALE in StinkyTofu's Gfx1250Formats.def.
+    /// TODO: double check.
+    static constexpr index_t kWmmaQueueDepth = 5;
     /// The largest FP6 wave repeat along M or N with PrefetchLdsRead: at 16 the read-ahead
     /// fragments (12 VGPRs each, two K steps' worth) and the accumulators spill inside the K loop.
     static constexpr index_t kFp6ReadAheadRepeatMax = 8;
