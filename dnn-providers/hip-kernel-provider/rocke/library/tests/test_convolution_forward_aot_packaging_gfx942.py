@@ -70,7 +70,7 @@ _DTYPES = ("fp16", "bf16")
 #: Instances per dtype in the gfx942 list; of these the group-merged implicit-GEMM
 #: ones per merge degree, the direct ones per algorithm, and the split-C direct ones
 #: per algorithm.
-_CATALOG_SIZE = {"fp16": 144, "bf16": 144}
+_CATALOG_SIZE = {"fp16": 144, "bf16": 158}
 _MERGED_COUNTS = {
     "fp16": {4: 1, 8: 3, 16: 1},
     "bf16": {4: 1, 8: 3, 16: 1},
@@ -87,6 +87,8 @@ _DIRECT_COUNTS = {
     }
     for dtype in _DTYPES
 }
+# bf16 also ships the dense forward kernels with narrower workgroup swizzle groups.
+_DIRECT_COUNTS["bf16"]["direct_nongrouped"] = 41
 _SPLIT_C_COUNTS = {
     "fp16": {"direct_nongrouped": 18},
     "bf16": {"direct_nongrouped": 18},
