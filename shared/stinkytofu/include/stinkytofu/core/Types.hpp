@@ -190,9 +190,15 @@ struct PassFeatureConfig {
         /// earlier than the WMMA this many windows before its first consumer, and the ds pacer
         /// moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount.
         int wmmaParentValuLeadWindows = 2;
-        /// Mirrors ModuleOptions::WmmaParentValuFirst. A ready, RAW-free VALU feeding a WMMA is
-        /// picked before ds_loads and other fillers, past the window fill quota, whenever a VALU
-        /// co-issue slot is free. Barriers, prefetches and tensor_loads still go first.
+        /// Mirrors ModuleOptions::WmmaParentValuFirst. Inside a WMMA window, a ready, RAW-free
+        /// VALU feeding a WMMA is picked before ds_loads and other fillers, past the window fill
+        /// quota, whenever a VALU co-issue slot is free. A barrier, last ds_load or prefetch that
+        /// is due goes first, and so does a tensor_load or prefetch that is the next pickable
+        /// non-WMMA; a prefetch that is not due does not stop the VALU when a ds_load is next.
+        /// The option also turns on the promotion of the last ds_load before a barrier
+        /// (promoteDueLastDs) in every region of the kernel. Such a load can then go ahead of a
+        /// WMMA even when no VALU competes. Without the option only the loop queue-fill policy
+        /// turns that on.
         bool wmmaParentValuFirst = false;
         /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
         /// consumer in the region, those read by a VALU of the region are ordered first.

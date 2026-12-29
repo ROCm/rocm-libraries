@@ -91,7 +91,7 @@ StreamK is supported. A tile split along K is safe: each
 part sets its signs up at its own start and restores them before it stores its partial sum.
 
 `Tests/unit/test_WmmaHiPrec.py` replays the sign bookkeeping with exact arithmetic, checks the signs in
-generated FP8 and MX FP8 kernels, and covers every reject reason.
+generated FP8, BF8, FP4(A) x FP8(B) and MX FP8 kernels, and covers every reject reason.
 `Tests/common/gemm/gfx1250/wmma_hiprec.yaml` runs the same kernels on the GPU and validates every result.
 
 ### Limits
@@ -136,16 +136,19 @@ the wave tile has at least 64 blocks, and for DoubleStep when both sides are at 
 
 ### `WmmaParentValuFirst` (bool, default false)
 
-A ready VALU that feeds a WMMA goes before ds_loads and other fillers, but not before barriers,
-prefetches and tensor_loads. It is only useful together with a larger lead. KernelWriter sets it for
-DoubleStep, with the lead of 48.
+Inside a WMMA window, a ready VALU that feeds a WMMA goes before ds_loads and other fillers. A barrier,
+last ds_load or prefetch that is due still goes first, and so does a tensor_load or prefetch that is the
+next pickable instruction other than a WMMA. The option also lets the last ds_load before a barrier go
+ahead of WMMAs once it is due, in every region of the kernel, even when no such VALU competes. It is only
+useful together with a larger lead. KernelWriter sets it for DoubleStep, with the lead of 48.
 
 ### `WmmaHiPrecPhaseHoistXors` (int, default -1 = heuristic)
 
 FlipNegate only. In the coin 1 loop, up to this many flip XORs at the start of a block move into the
 blocks that run before it, so they no longer delay the first WMMAs of the block. The heuristic hoists 64
 in large loops without a no-load loop: at least 128 WMMAs, or 96 with MX. With the hoist it also turns
-`DsLoadForRegionValuFirst` on and `DsSpread` off. See
+`DsLoadForRegionValuFirst` on and `DsSpread` off. Both are chosen before the loop is copied, so they stay
+that way if no XOR can move. See
 `shared/stinkytofu/docs/user/scheduler-tuning-parameters.md`.
 
 ### `WmmaDToValuMinSlots` (int, default 0 = off)
