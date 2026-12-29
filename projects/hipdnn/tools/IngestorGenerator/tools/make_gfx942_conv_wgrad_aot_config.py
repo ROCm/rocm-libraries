@@ -62,6 +62,10 @@ PRODUCT_ENGINE = "hipkernel:Gfx942ConvWgradAot"
 #: config carries both as engine.heuristics / engine.trained_catalog_sha256, and
 #: tests/test_trained_rankers.py fails when the shipped catalog moves away from the
 #: trained one: retrain (hipdnn-uhd skill) and update both, or drop the binding.
+#: The ranker was trained before the transpose-pack (kgroup) kernels joined the catalog:
+#: it scores them from the features they share with their kgroup=0 twins (the kgroup
+#: knob is unknown to it), so the default pick does not yet prefer them and autotune
+#: still finds them; its pending retrain (tests/test_trained_rankers.py) covers them.
 TRAINED_RANKERS = {"gfx942": ["ae3dc037-19cf-4e86-ba82-cf5ed06edbb0"]}
 TRAINED_CATALOG_SHA256 = {
     "gfx942": "411b2e35a803fc44b5d149e227fb77ee7bb14ed84bc86e81a16c08177c0a2d9f"
@@ -99,6 +103,9 @@ _CARRIED = (
     "ws_replicas",
     "prefetch_addr",
     "prefetch_global_regs",
+    # Transpose-pack width of the M-outer LDS store (0 = scatter store): another
+    # emitted-code variant, so twins that differ only here are distinct instances.
+    "kgroup",
     # The catalog's own placeholder (never the value actually launched --
     # gfx942_conv_wgrad_aot_split_k always re-resolves it from the real problem), but
     # still carried: it is read back by to_identity() for an implicit-GEMM instance, so
@@ -190,6 +197,7 @@ DIRECT_PLACEHOLDERS = {
     "ws_replicas": 0,
     "prefetch_addr": 0,
     "prefetch_global_regs": 0,
+    "kgroup": 0,
     "split_k": 1,
     "two_stage": 0,
 }
@@ -310,6 +318,9 @@ def engine_knobs() -> tuple:
         # current tile's MFMAs; the plain synchronous mem / compv3 / compv4 / basic
         # loop). Twins that differ only here serve the same problems.
         "prefetch_global_regs",
+        # The transpose-pack LDS store. Twins that differ only here serve the same
+        # problems.
+        "kgroup",
     )
     return fixed + tuple(_direct_knob_fields())
 

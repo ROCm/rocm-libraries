@@ -104,6 +104,10 @@
       "type": "int"
     },
     {
+      "name": "kgroup",
+      "type": "int"
+    },
+    {
       "name": "split_k",
       "type": "int"
     },

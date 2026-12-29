@@ -40,6 +40,7 @@
     "split_k",
     "prefetch_addr",
     "prefetch_global_regs",
+    "kgroup",
     "ho_per_block",
     "mfma_k",
     "waves_c",
