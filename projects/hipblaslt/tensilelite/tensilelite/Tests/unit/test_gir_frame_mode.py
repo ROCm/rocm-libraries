@@ -86,9 +86,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
     {"PrefetchGlobalRead": 1},
-    # Two loop bodies per trip, which do not bring three buffers back to where they began.
-    {"ExpandPointerSwap": True},
-    {"UnrollLoopSwapGlobalReadOrder": 1},
     # Decoupled PGR, even at equal depths.
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
 ])
@@ -98,6 +95,22 @@ def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
     assert not Mode.ownable(state)
     assert not Mode.keepsLegacyTripleBuffer(state)
     assert Mode.girFrameMode(state) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides, family", [
+    ({"ExpandPointerSwap": True}, Families.TDM2_EPS),
+    ({"UnrollLoopSwapGlobalReadOrder": 1}, Families.TDM2_PGR2),
+])
+def test_a_kernel_with_two_loop_bodies_a_trip_is_owned_on_two_buffers(auto, monkeypatch, overrides,
+                                                                      family):
+    # Two swaps a trip do not bring three buffers back to where they began.
+    auto(["tdm3", family])
+    state = dict(TDM3, **overrides)
+    assert not Mode.keepsLegacyTripleBuffer(state)
+    fallback = dict(state, NumLdsBlk=2)
+    assert Families.classify(fallback) == family and Mode.girFrameMode(fallback) == Mode.OWN
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    assert Mode.keepsLegacyTripleBuffer(state)
 
 
 @pytest.mark.parametrize("overrides", [

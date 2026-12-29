@@ -72,10 +72,9 @@ def ownershipBlockers(state, family=None):
 
     The ring turns once per trip only with one loop body. HalfPLR has three, each of which swaps
     the addresses, so a trip turns the ring three times and GIR counts the swaps. It follows the two
-    bodies of ExpandPointerSwap on two buffers, tdm2_eps, local_write and dcp, but not on three, nor
-    the bodies of DirectToVgpr. The two bodies of UnrollLoopSwapGlobalReadOrder 1 each swap the addresses too,
-    which brings two buffers back to where the trip began but not three. TDMSplit rotates
-    its buffers otherwise. Decoupled PGR gives A and B rings of their own; the writer has one pair
+    bodies of ExpandPointerSwap and of UnrollLoopSwapGlobalReadOrder 1 on two buffers; neither gets
+    a third (`_turnsTwoBuffersPerTrip`). It does not follow the bodies of DirectToVgpr, and TDMSplit
+    rotates its buffers otherwise. Decoupled PGR gives A and B rings of their own; the writer has one pair
     of them, two buffers and one, and no other is asked for.
 
     PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
@@ -100,11 +99,6 @@ def ownershipBlockers(state, family=None):
         yield "not StinkyTofu O3"
     if state["PrefetchGlobalRead"] not in _OWNABLE_PGR.get(family, (state["PrefetchGlobalRead"],)):
         yield "PrefetchGlobalRead %s" % state["PrefetchGlobalRead"]
-    if state["ExpandPointerSwap"] and family not in (Families.TDM2_EPS, Families.LOCAL_WRITE,
-                                                  Families.DCP):
-        yield "ExpandPointerSwap"
-    if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
-        yield "UnrollLoopSwapGlobalReadOrder"
     if pgrLevelsForTensors(state)[0] and not decoupledSingleBuffered(state):
         yield "decoupled PGR"
 
@@ -123,14 +117,23 @@ def ownsLegacyLds(kernel):
     return not kernel.get("UseLoopModel") and girFrameMode(kernel) == OWN
 
 
+def _turnsTwoBuffersPerTrip(state):
+    """Whether a trip of `state`'s main loop runs two loop bodies that each go on to the next LDS
+    buffer. That brings two buffers back to where the trip began, but not three."""
+    return bool(state["ExpandPointerSwap"]) or state["UnrollLoopSwapGlobalReadOrder"] == 1
+
+
 def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
     no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
     stays when GIR would own `state` as a tdm3 kernel (`ownedFamilies`, `ownable`), and under a
     forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves analysis
-    only. A sparse kernel goes back to two: the writer keeps no base read address of the metadata to
-    rebuild its cursor from."""
+    only. A kernel that goes back to two is owned as one of a two-buffer family.
+
+    A sparse kernel goes back to two: the writer keeps no base read address of the metadata to
+    rebuild its cursor from. So does one with two loop bodies a trip (`_turnsTwoBuffersPerTrip`),
+    unless Observe is forced."""
     if (state.get("ProblemType") or {}).get("Sparse"):
         return False
     forced = forcedMode()
@@ -138,7 +141,8 @@ def keepsLegacyTripleBuffer(state):
         return forced == OBSERVE
     return Families.TDM3 in ownedFamilies() \
         and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 \
-        and ownable(state, Families.TDM3)
+        and ownable(state, Families.TDM3) \
+        and not _turnsTwoBuffersPerTrip(state)
 
 
 _warnedObservedTripleBuffer = False

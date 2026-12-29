@@ -187,7 +187,7 @@ def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_ag
 def test_owning_tdm3_changes_the_tdm3_kernels_alone():
     # The corpus's tdm3 entries emit in Observe; owning tdm3 overrides it. Observe keeps the third
     # buffer of every legacy kernel that asks for one, Own only of a kernel GIR can order
-    # (Mode.ownable): a tdm3 kernel of Observe that Own does not take falls back to two buffers,
+    # on three (Mode.keepsLegacyTripleBuffer): a tdm3 kernel of Observe that Own does not take falls back to two buffers,
     # under the name of a two-buffer kernel.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if any(family == Families.TDM3 for family, _ in entry.expect)) \
