@@ -14,6 +14,12 @@ to a worker process."""
 
 import contextlib
 import importlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
@@ -46,11 +52,32 @@ def _add(a, b):
     return a + b
 
 
-def _where_am_i(_):
-    """Which process ran this, and the ``CpuThreads`` that process sees."""
-    import os
+# Runs ParallelMap and ParallelMap2 with CpuThreads=2 and prints, for each task, the
+# process that ran it and the CpuThreads that process saw. `where_am_i` imports the
+# global parameters when it runs, so a worker reports its own copy rather than one
+# pickled along with the function.
+_WORKER_PROCESS_PROBE = textwrap.dedent(
+    """
+    import importlib, json, os, sys
 
-    return os.getpid(), globalParameters["CpuThreads"]
+    from tensilelite.Common.GlobalParameters import globalParameters
+
+    P = importlib.import_module("tensilelite.Common.Parallel")
+
+    def where_am_i(_):
+        from tensilelite.Common.GlobalParameters import globalParameters
+
+        return os.getpid(), globalParameters["CpuThreads"]
+
+    globalParameters.update(CpuThreads=2, ShowProgressBar=False)
+    print("running ParallelMap", file=sys.stderr, flush=True)
+    results = P.ParallelMap(where_am_i, [0, 1])
+    print("running ParallelMap2", file=sys.stderr, flush=True)
+    results += list(P.ParallelMap2(where_am_i, [0, 1], multiArg=False))
+    print(json.dumps({"parent": os.getpid(), "results": results}))
+    """
+)
+_WORKER_PROCESS_PROBE_TIMEOUT = 300
 
 
 # ---------------------------------------------------------------------------
@@ -79,13 +106,34 @@ def test_parallel_maps_use_worker_processes_with_two_threads():
     # longer fail anywhere in the unit lane. With CpuThreads=2 both helpers
     # must hand the work to other processes, with the parent's global
     # parameters visible there.
-    import os
-
-    with _gp(CpuThreads=2, ShowProgressBar=False):
-        pool_rv = P.ParallelMap(_where_am_i, [0, 1])
-        joblib_rv = P.ParallelMap2(_where_am_i, [0, 1], multiArg=False)
-    for pid, cpu_threads in pool_rv + list(joblib_rv):
-        assert pid != os.getpid()
+    #
+    # The probe runs in a fresh interpreter with a deadline. ParallelMap forks its
+    # workers and waits for them without a timeout; forked from a pytest-xdist
+    # worker, which already runs other threads, a child can hang and the wait
+    # never ends. The probe's process group is killed if the deadline passes.
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    probe = subprocess.Popen(
+        [sys.executable, "-c", _WORKER_PROCESS_PROBE],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        out, err = probe.communicate(timeout=_WORKER_PROCESS_PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(probe.pid, signal.SIGKILL)
+        out, err = probe.communicate()
+        pytest.fail(
+            f"the worker-process probe did not finish in {_WORKER_PROCESS_PROBE_TIMEOUT} s "
+            f"(its last line on stderr names the helper it was running):\n{err}"
+        )
+    assert probe.returncode == 0, err
+    report = json.loads(out.strip().splitlines()[-1])
+    assert len(report["results"]) == 4
+    for pid, cpu_threads in report["results"]:
+        assert pid != report["parent"]
         assert cpu_threads == 2
 
 
