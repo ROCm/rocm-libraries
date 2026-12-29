@@ -505,6 +505,20 @@ def test_find_decoder_takes_a_versioned_library(tmp_path, monkeypatch):
     assert trace.find_decoder() is None
 
 
+def test_find_decoder_takes_the_highest_numeric_version(tmp_path, monkeypatch):
+    import tempfile
+
+    sdk = tmp_path / "sdk_lib"
+    sdk.mkdir()
+    for version in ("0.9", "0.10", "0.2"):
+        (sdk / f"librocprof-trace-decoder.so.{version}").write_bytes(version.encode())
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(trace, "_decoder_candidates", lambda: [sdk])
+    found = trace.find_decoder()
+    assert (found / trace.DECODER).resolve().read_bytes() == b"0.10"
+
+
 def test_source_chain_of_a_newer_decoder(gemm):
     # Newer decoders write the inline chain, innermost first, in the Source
     # cell; the site keeps the innermost line and finds the kernel line in it.
