@@ -31,6 +31,8 @@
 #include "rocsparse_lrb_info.hpp"
 #include "rocsparse_mat_descr.hpp"
 
+#include <memory>
+
 /********************************************************************************
  * \brief rocsparse_csrmv_info is a structure holding the rocsparse csrmv info
  * data gathered during csrmv_analysis.
@@ -59,6 +61,10 @@ typedef struct _rocsparse_csrmv_info
     // algorithm, so a later default compute does not reuse that choice.
     rocsparse::csrmv_alg alg = rocsparse::csrmv_alg_default;
 
+    // Concrete algorithm for which this analysis info was computed.
+    // Left as csrmv_alg_default when no analysis has been recorded.
+    rocsparse::csrmv_alg analysed_alg = rocsparse::csrmv_alg_default;
+
     // Longest row, when analysis has already walked the host row pointers.
     // -1 until then. nnz-split reads this from the descriptor. The value stays
     // on the mat info so a later routine can reuse it.
@@ -68,6 +74,11 @@ typedef struct _rocsparse_csrmv_info
     ~_rocsparse_csrmv_info();
 
     void clear();
+
+    // Frees the analysis buffers on stream, after the work already queued on it, without
+    // waiting for the device. Returns the first HIP error; a buffer whose free fails stays set,
+    // for the destructor to free.
+    hipError_t free_memory(hipStream_t stream);
 
     // Stored algorithm when the caller passes csrmv_alg_default and operation
     // is the one analysis ran for. Otherwise the static default map. operation
@@ -85,6 +96,17 @@ typedef struct _rocsparse_csrmv_info
 
 namespace rocsparse
 {
+    // Deletes a csrmv info whose analysis failed. The buffers are freed on the stream that
+    // the analysis queued its work on, after that work, without waiting for the device.
+    struct csrmv_info_stream_deleter
+    {
+        hipStream_t stream{};
+        void        operator()(rocsparse_csrmv_info csrmv_info) const;
+    };
+
+    // Owns a csrmv info until a successful analysis hands it to the caller.
+    using csrmv_info_ptr = std::unique_ptr<_rocsparse_csrmv_info, csrmv_info_stream_deleter>;
+
     /********************************************************************************
    * \brief Copy csrmv info.
    *******************************************************************************/

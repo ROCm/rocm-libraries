@@ -28,9 +28,12 @@
 
 void _rocsparse_csrmv_nnzsplit_info::clear()
 {
-    WARNING_IF_HIP_ERROR(hipDeviceSynchronize());
-
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->id_buffer));
+    if(this->id_buffer != nullptr)
+    {
+        // hipFree does not wait for hipMallocAsync allocations since HIP 7.0.
+        WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->id_buffer));
+    }
 
     this->id_buffer              = nullptr;
     this->size                   = 0;
@@ -39,6 +42,18 @@ void _rocsparse_csrmv_nnzsplit_info::clear()
     this->block_size             = 0;
     this->nnz_per_thread         = 0;
     this->max_row_nnz            = 0;
+}
+
+hipError_t _rocsparse_csrmv_nnzsplit_info::free_memory(hipStream_t stream)
+{
+    hipError_t status = hipSuccess;
+    rocsparse::free_async_if_set(this->id_buffer, stream, status);
+
+    if(status == hipSuccess)
+    {
+        this->clear();
+    }
+    return status;
 }
 
 rocsparse_status _rocsparse_csrmv_nnzsplit_info::allocate(size_t size,

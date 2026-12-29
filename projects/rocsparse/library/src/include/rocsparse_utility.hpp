@@ -48,6 +48,26 @@ namespace rocsparse
         return ((size - 1) / VALUE + 1) * VALUE;
     }
 
+    // Frees ptr on stream, after the work already queued on it, when ptr is set. Resets ptr
+    // once the free succeeds; otherwise keeps it and stores the error in status unless status
+    // already holds an earlier one.
+    template <typename T>
+    inline void free_async_if_set(T*& ptr, hipStream_t stream, hipError_t& status)
+    {
+        if(ptr != nullptr)
+        {
+            const hipError_t free_status = rocsparse_hipFreeAsync(ptr, stream);
+            if(free_status == hipSuccess)
+            {
+                ptr = nullptr;
+            }
+            else if(status == hipSuccess)
+            {
+                status = free_status;
+            }
+        }
+    }
+
 // Return the leftmost significant bit position
 #if defined(rocsparse_ILP64)
     static inline rocsparse_int clz(rocsparse_int n)
