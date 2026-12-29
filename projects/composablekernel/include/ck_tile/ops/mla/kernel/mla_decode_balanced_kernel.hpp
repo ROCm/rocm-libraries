@@ -188,7 +188,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         const auto out    = Base::GetOutput(kargs, seq);
         if(num_parts == 1)
             Base::StoreResult(
-                kargs.v_scale, result, out.o, out.lse, i_tile * kM0, seq.num_rows, lane);
+                kargs.v_scale, result, out.o, out.lse, i_tile * kM0, seq.num_rows, lane, smem);
         else
             CombineParts(kargs,
                          result,
@@ -238,7 +238,7 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         const index_t tile_rows = min(num_rows - row_begin, kM0);
         // a slot has room for the padding rows
         Base::template StoreResult<true>(
-            kargs.v_scale, result, o_part(i_part), lse_part(i_part), 0, kM0, lane);
+            kargs.v_scale, result, o_part(i_part), lse_part(i_part), 0, kM0, lane, smem);
 
         index_t step = 1;
         for(index_t level = 0; step < num_parts; ++level, step *= kRadix)

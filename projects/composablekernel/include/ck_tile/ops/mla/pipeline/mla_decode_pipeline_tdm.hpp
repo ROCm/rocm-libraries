@@ -455,15 +455,22 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
         block_sync_lds();
 
         BlockResult r;
+        // all reads ahead of the sums, which use the registers again
+        float parts[kGroups][kNumWaves];
         wait_valu();
+        static_for<0, kGroups, 1>{}([&](auto g) {
+            static_for<0, kNumWaves, 1>{}([&](auto w) {
+                parts[g][w] = Base::template LoadLds<float>(
+                    sums + ((w * kM0 + g * 16 + lane_row) * static_cast<index_t>(sizeof(float))));
+            });
+        });
+        wait_vmem_sources(); // for the flush that can follow, which writes registers
+        __builtin_amdgcn_sched_barrier(0);
         static_for<0, kGroups, 1>{}([&](auto g) {
             static_for<0, kSteps, 1>{}([&](auto d) { r.group[g].o[d] = o[g][d]; });
             r.group[g].row_max = row_max[g] - Base::kPLog2;
             r.group[g].row_sum = 0.f;
-            static_for<0, kNumWaves, 1>{}([&](auto w) {
-                r.group[g].row_sum += Base::template LoadLds<float>(
-                    sums + ((w * kM0 + g * 16 + lane_row) * static_cast<index_t>(sizeof(float))));
-            });
+            static_for<0, kNumWaves, 1>{}([&](auto w) { r.group[g].row_sum += parts[g][w]; });
         });
         return r;
     }

@@ -161,7 +161,8 @@ TEST(MlaDecodePlan, SplitsFillTheDevice)
     // 128 rows a tile where a CU has much KV to go through
     expect_plan(make_args(256, 128, 1, 8192), 128, 1);
     expect_plan(make_args(128, 128, 1, 8192), 128, 2);
-    expect_plan(make_args(128, 128, 1, 4096), 64, 1);
+    expect_plan(make_args(64, 128, 1, 8192), 128, 4);
+    expect_plan(make_args(64, 128, 1, 4096), 64, 2);
     expect_plan(make_args(32, 128, 1, 8192), 64, 4);
     // a long context, which low tiles would read several times
     expect_plan(make_args(1, 96, 1, 1 << 20), 128, 256);

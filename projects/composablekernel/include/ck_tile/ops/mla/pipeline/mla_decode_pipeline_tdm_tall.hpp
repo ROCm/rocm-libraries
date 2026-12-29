@@ -498,6 +498,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             r.group[g].row_sum =
                 Base::template LoadLds<float>(shrink_base(lane) + (g * kGroupFloats + kRowBytes));
         });
+        wait_vmem_sources(); // for the flush that can follow, which writes registers
         return r;
     }
 

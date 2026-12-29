@@ -40,11 +40,12 @@ struct BlockMlaDecodeCombine
     static constexpr index_t kPartBytes  = kChunkRows * kRowPitch;
     static constexpr index_t kChunkBytes = kRadix * kPartBytes;
     static constexpr index_t kLseOffset  = 2 * kChunkBytes;
+    static constexpr index_t kOutOffset  = kLseOffset + kRadix * kM0 * sizeof(LSEDataType);
     static_assert(kRowPitch % 32 == 16);
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
-        return kLseOffset + kRadix * kM0 * sizeof(LSEDataType);
+        return kOutOffset + 2 * kPartBytes;
     }
 
 #if defined(__gfx125__)
@@ -105,26 +106,27 @@ struct BlockMlaDecodeCombine
 
         // blocks of a row's dims, so that the two halves of a wave read different banks
         const index_t i_block = (i_wave & 1) + (lane / kChunkRows) * 2 + (i_wave >> 1) * 4;
-        const auto o_res      = make_wave_buffer_resource(out_o);
         const auto lse_res    = make_wave_buffer_resource(out_lse);
-        // the lane's part of a combined chunk
-        struct
-        {
-            Bits o[kLoads];
-            float lse;
-        } done;
+        const auto out_of     = [&](index_t i_chunk) {
+            return lds + (kOutOffset + (i_chunk & 1) * kPartBytes);
+        };
+        float done_lse; // of the lane's row of a combined chunk, whose O is in LDS
         const auto store_chunk = [&](index_t i_chunk) {
-            const index_t row = first_row(i_chunk) + lane_row;
-            const index_t o_at =
-                (row * kHdimV + i_block * kLaneDims) * static_cast<index_t>(sizeof(ODataType));
+            constexpr index_t kWaveRows = kChunkRows / kNumWaves;
+            const index_t wave_row      = first_row(i_chunk) + i_wave * kWaveRows;
+            // a partial has room for the padding rows
+            mla_tdm_store<kBoxCols, kWaveRows, kStoreScope>(
+                out_o + static_cast<long_index_t>(wave_row) * kHdimV,
+                kHdimV,
+                kInPlace ? kWaveRows : num_rows - wave_row,
+                kHdimV,
+                out_of(i_chunk) + i_wave * kWaveRows * kRowPitch);
+
+            const index_t row        = first_row(i_chunk) + lane_row;
             const index_t out_lse_at = row * static_cast<index_t>(sizeof(LSEDataType));
             thread_buffer<LSEDataType, 1> row_lse;
-            row_lse[number<0>{}] = done.lse;
+            row_lse[number<0>{}] = done_lse;
             const auto store     = [&]() {
-                static_for<0, kLoads, 1>{}([&](auto i) {
-                    amd_buffer_store_impl<ODataType, kLoadDims, kStoreScope>(
-                        bit_cast<Values>(done.o[i]), o_res, o_at, i * 16);
-                });
                 // both halves of the wave store the same LSE
                 if(out_lse != nullptr && i_wave == 0)
                     amd_buffer_store_impl<LSEDataType, 1, kStoreScope>(
@@ -141,6 +143,7 @@ struct BlockMlaDecodeCombine
         for(index_t i_chunk = 0; i_chunk < num_chunks; ++i_chunk)
         {
             s_wait_tensorcnt<0>();
+            lds_flush(flush_at);
             block_sync_lds();
             if(i_chunk + 1 < num_chunks)
                 issue_chunk(i_chunk + 1);
@@ -198,15 +201,21 @@ struct BlockMlaDecodeCombine
             }
             const float rcp = sum == 0.f ? 0.f : 1.f / sum;
 
+            const MlaLdsBytes to =
+                out_of(i_chunk) + (lane_row * kRowPitch + i_block * kLaneDims * sizeof(ODataType));
             static_for<0, kLoads, 1>{}([&](auto i) {
                 Values v;
                 static_for<0, kLoadDims, 1>{}(
                     [&](auto d) { v[d] = type_convert<ODataType>(acc[i * kLoadDims + d] * rcp); });
-                done.o[i] = bit_cast<Bits>(v);
+                mla_store_lds(to + i * 16, bit_cast<Bits>(v));
             });
-            done.lse = log(sum) + lse_base;
+            wait_vmem_sources();
+            done_lse = log(sum) + lse_base;
         }
+        lds_flush(flush_at);
+        block_sync_lds();
         store_chunk(num_chunks - 1);
+        s_wait_tensorcnt<0>();
         // a wave ahead of the others must not touch the LDS they read
         block_sync_lds();
     }

@@ -126,7 +126,7 @@ struct mla_tile_cost
 };
 using mla_tile_costs                          = std::array<mla_tile_cost, 4>;
 inline constexpr mla_tile_costs kMlaTileCosts = {
-    {{16, 58000, 142}, {32, 75000, 156}, {64, 120000, 185}, {128, 280000, 300}}};
+    {{16, 58000, 142}, {32, 75000, 156}, {64, 120000, 185}, {128, 250000, 300}}};
 inline constexpr mla_tile_costs kMlaTileCostsFp8 = {
     {{16, 43000, 85}, {32, 59000, 90}, {64, 108000, 110}, {128, 233000, 155}}};
 // more for combining several clusters, and for a balanced plan

@@ -168,6 +168,12 @@ struct MlaDecodeKernelBase
                 1};
     }
 
+    // A tile's O in LDS: rows a multiple of 16 bytes apart that is odd, see
+    // MlaDecodeTdmBase::kPadElements.
+    static constexpr index_t kStagedCols  = kHdimV + 16 / sizeof(ODataType);
+    static constexpr index_t kStagedPitch = kStagedCols * sizeof(ODataType);
+    static_assert(kM0 * kStagedPitch <= Pipeline::kStages * Pipeline::kTileBytes);
+
     // The tile's rows from row_begin on; o and lse are those of row 0, lse may be null.
     // kDeviceScope: other workgroups read them during the launch.
     template <bool kDeviceScope = false>
@@ -177,7 +183,8 @@ struct MlaDecodeKernelBase
                                            LSEDataType* lse,
                                            index_t row_begin,
                                            index_t num_rows,
-                                           index_t lane)
+                                           index_t lane,
+                                           void* smem)
     {
         constexpr index_t kDims  = 8; // that a lane holds of a step
         constexpr index_t kSteps = BlockResult::kSteps;
@@ -185,27 +192,24 @@ struct MlaDecodeKernelBase
 
         constexpr index_t kGroups = BlockResult::kGroups;
 
-        // All addresses and values come ahead of the first store, and the stores of O follow each
-        // other without a branch: writing to a register that a store uses, and changing EXEC, waits
-        // for the address translation of the stores before.
-        ODataType* o_at[kGroups];
-        index_t o_offs[kGroups]; // bytes from o
+        // Rows go to memory whole, from LDS: a lane has 16 bytes of many rows, and stores of so
+        // little of a cache line each are slow. The pipeline is done with its LDS.
+        const MlaLdsBytes lds = mla_to_lds(smem);
+        MlaLdsBytes o_at[kGroups];
         index_t lse_offs[kGroups];
         // whole registers: the compiler leaves a large array of narrow elements in memory
         using Bits = ext_vector_t<int32_t, kDims * sizeof(ODataType) / sizeof(int32_t)>;
         Bits o_out[kGroups][kSteps];
         thread_buffer<LSEDataType, 1> lse_out[kGroups];
         index_t rows[kGroups];
-        const auto o_res   = make_wave_buffer_resource(o);
         const auto lse_res = make_wave_buffer_resource(lse);
         static_for<0, kGroups, 1>{}([&](auto g) {
-            const auto& part = result.group[g];
-            rows[g]          = row_begin + BlockResult::FirstRow(g) + (lane & 15);
-            const index_t at =
-                rows[g] * kHdimV + BlockResult::FirstStep() * 2 * kDims + (lane >> 4) * kDims;
-            o_at[g]     = o + at;
-            o_offs[g]   = at * sizeof(ODataType);
-            lse_offs[g] = rows[g] * sizeof(LSEDataType);
+            const auto& part  = result.group[g];
+            rows[g]           = row_begin + BlockResult::FirstRow(g) + (lane & 15);
+            const index_t col = BlockResult::FirstStep() * 2 * kDims + (lane >> 4) * kDims;
+            o_at[g]           = lds + ((rows[g] - row_begin) * kStagedPitch +
+                             col * static_cast<index_t>(sizeof(ODataType)));
+            lse_offs[g]       = rows[g] * sizeof(LSEDataType);
             // Without a visible token the row sum is 0 and so is O. A NaN goes on to O and the LSE.
             const bool empty = part.row_sum == 0.f;
             float rcp        = empty ? 0.f : 1.f / part.row_sum;
@@ -222,19 +226,25 @@ struct MlaDecodeKernelBase
                 empty ? -numeric<float>::infinity() : part.row_max * kLn2 + log(part.row_sum);
         });
         __builtin_amdgcn_sched_barrier(0);
-        const auto store_o = [&](auto g) {
+        constexpr auto kScope = kDeviceScope ? amd_buffer_coherence_enum::DEVICE
+                                             : amd_buffer_coherence_enum::coherence_default;
+        static_for<0, kGroups, 1>{}([&](auto g) {
             static_for<0, kSteps, 1>{}([&](auto i) {
-                if constexpr(kDeviceScope)
-                    // the constant as a scalar offset: added to the address it takes a register
-                    amd_buffer_store_impl<ODataType, kDims, amd_buffer_coherence_enum::DEVICE>(
-                        bit_cast<thread_buffer<ODataType, kDims>>(o_out[g][i]),
-                        o_res,
-                        o_offs[g],
-                        i * 2 * kDims * static_cast<index_t>(sizeof(ODataType)));
-                else
-                    __builtin_memcpy(o_at[g] + i * 2 * kDims, &o_out[g][i], sizeof(o_out[g][i]));
+                mla_store_lds(o_at[g] + i * 2 * kDims * static_cast<index_t>(sizeof(ODataType)),
+                              o_out[g][i]);
             });
-        };
+        });
+        wait_vmem_sources(); // for the flush, which writes registers
+        lds_flush(FlushAddress(smem));
+        block_sync_lds();
+        constexpr index_t kWaveRows = kM0 / (kBlockSize / Pipeline::kWaveSize);
+        const index_t wave_row      = get_warp_id() * kWaveRows;
+        mla_tdm_store<kStagedCols, kWaveRows, kScope>(
+            o + static_cast<long_index_t>(row_begin + wave_row) * kHdimV,
+            kHdimV,
+            num_rows - row_begin - wave_row,
+            kHdimV,
+            lds + wave_row * kStagedPitch);
         // both halves of the wave store the same LSE
         const auto store_lse = [&](auto g) {
             if constexpr(kDeviceScope)
@@ -252,10 +262,10 @@ struct MlaDecodeKernelBase
                         store_group(g);
                 });
         };
-        store(store_o);
         if(lse != nullptr && BlockResult::StoresLse())
             store(store_lse);
         wait_vmem_sources();
+        s_wait_tensorcnt<0>();
     }
 #endif
 };
