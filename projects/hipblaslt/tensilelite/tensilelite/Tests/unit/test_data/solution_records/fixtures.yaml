@@ -201,3 +201,13 @@ gfx1250-streamk-cluster-gemm-a2a:
   base: gfx1250-streamk-cluster
   set:
     ProblemType.FusedA2A: GemmA2A
+
+# GemmRSShape with a 32x64 tile and ClusterDim [2, 1], so it tells MacroTile0
+# from MacroTile1 and ClusterDim[0] from ClusterDim[1].
+gfx1250-streamk-cluster-gemm-rs:
+  base: gfx1250-streamk-cluster
+  set:
+    ProblemType.FusedA2A: GemmRS
+    ProblemType.UseBeta: false
+    ProblemType.DestDataType: 7  # BFloat16
+    MacroTile1: 64

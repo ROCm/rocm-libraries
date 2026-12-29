@@ -98,6 +98,9 @@ class _ClassicPapWriter:
             use64bShadowLimit=use64b_shadow,
             use64bShadowLimitMX=use64b_shadow_mx,
             version=version,
+            # restoreShadowLimitSrd (KW:3630) reads this; only gfx125x packs the
+            # SRD num_records into Srd+1, other archs keep the normal encoding.
+            archCaps={"PacksSrdNumRecordsIntoSrd1": version[0] == 12 and version[1] == 5},
         )
         self._next_tmp_sgpr = 100
         self.vgprPool = _TrackingRegisterPool(RegisterType.Vgpr)
@@ -1758,7 +1761,7 @@ def _resolve_sets(asm):
 
 def _emit_asm(gfx1250_iim, assembler, **overrides):
     """(solution, assembly text or None). CPU-only; no GPU is touched."""
-    import shutil
+    from toolchain_test_helpers import cxx_compiler
     import rocisa
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -1777,7 +1780,7 @@ def _emit_asm(gfx1250_iim, assembler, **overrides):
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
             ri.init(tuple(kernel["ISA"]),
-                    shutil.which("amdclang++") or "/usr/bin/amdclang++")
+                    cxx_compiler())
             ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
             kernel.duplicate = False
             kernel["BaseName"] = getKernelFileBase(False, kernel)
