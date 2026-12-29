@@ -111,6 +111,13 @@ namespace rocwmma
         static_assert(is_same_v<typename FragCTraits::DataT, typename FragDTraits::DataT>,
                       "Accum fragments C and D must have the same type");
 
+        // No target has an xfloat32_t accumulator: xfloat32_t inputs accumulate in
+        // float32_t. No mma instruction would be selected, and mma_sync would leave
+        // the accumulator unchanged.
+        static_assert(!is_same_v<ComputeT, xfloat32_t>,
+                      "rocWMMA: xfloat32_t is not supported as an accumulator type. Use "
+                      "float32_t accumulator fragments with xfloat32_t inputs.");
+
         // Fragment dimensions are constant
         static constexpr uint32_t FragM = FragATraits::FragM;
         static constexpr uint32_t FragN = FragATraits::FragN;

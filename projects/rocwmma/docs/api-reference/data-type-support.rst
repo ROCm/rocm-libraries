@@ -94,6 +94,8 @@ Supported data types:
 
     Mixed f8 / bf8 inputs must use the same f8 format: ``float8_fnuz_t`` with ``bfloat8_fnuz_t`` on gfx942, and ``float8_t`` with ``bfloat8_t`` on gfx950, gfx1200, gfx1201, gfx1250 and gfx1251.
 
+    xf32 is an input type only. Use an f32 accumulator with xf32 inputs; ``mma_sync`` with an xf32 accumulator fails to compile.
+
 .. tabularcolumns::
    |C|C|C|C|C|C|
 
@@ -224,7 +226,7 @@ Supported data types:
 |                              |32          |32         | 2+            |           gfx9             |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |16          |16         | 8+            |                            |                    |
-|     xf32 / xf32 / xf32       +------------+-----------+---------------+          gfx942            |        \-          |
+|      xf32 / f32 / f32        +------------+-----------+---------------+          gfx942            |        \-          |
 |                              |32          |32         | 4+            |                            |                    |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |      f64 / f64 / f64         |16          |16         | 4+            |  gfx90a, gfx942, gfx950,   |        \-          |

@@ -14,7 +14,7 @@ data_types:
   - type: "bfloat16"
     support: "✅"
   - type: "tensorfloat32"
-    support: "✅"
+    support: "Input only"
   - type: "float32"
     support: "✅"
   - type: "float64"
