@@ -656,4 +656,23 @@ TEST(MxGemmTdmScheduledHost, PeelBuffers)
     EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_peel");
 }
 
+// FourSegmentLds: with 2 LDS buffers, places A0, B0, A1, B1 into four per-component ping-pong
+// slots with buffer_stride = 0x8200 (total 308,224 B on MAF); falls back with 3 buffers; _4seg.
+TEST(MxGemmTdmScheduledHost, FourSegmentLds)
+{
+    using On = SchedulePolicy<true, false, false, false, false, false, true>;
+    EXPECT_EQ(On::template Validate<Maf>(), nullptr);
+    constexpr auto a       = On::template GetLdsOperand<Maf, true>();
+    constexpr auto b       = On::template GetLdsOperand<Maf, false>();
+    constexpr auto b_scale = On::template GetLdsOperand<Maf, false, true>();
+    EXPECT_EQ((On::template GetLdsBufferStride<Maf>()), 0x8200);
+    EXPECT_EQ(a.base, 0x00000);
+    EXPECT_EQ(a.stride, 0x20800);
+    EXPECT_EQ(b.base, 0x10400);
+    EXPECT_EQ(b.stride, 0x20800);
+    EXPECT_EQ(b_scale.base, 0x41000);
+    EXPECT_EQ((On::template GetSmemSize<Maf>()), 308224);
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_4seg");
+}
+
 } // namespace

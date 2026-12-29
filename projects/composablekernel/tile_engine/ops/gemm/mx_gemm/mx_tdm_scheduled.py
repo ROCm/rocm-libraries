@@ -101,6 +101,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "disable_wmma_arb_stall": False,
     "reuse_b": False,
     "peel_buffers": False,
+    "four_segment_lds": False,
 }
 
 #: Knobs that only reorder the K loop or set hardware modes: they never change whether an
@@ -306,6 +307,7 @@ class MxTdmScheduledSpec:
     disable_wmma_arb_stall: bool = False
     reuse_b: bool = False
     peel_buffers: bool = False
+    four_segment_lds: bool = False
     mma: str = "32x16"
     warp_tile_k: int = WMMA_K
     a_dtype: str = "fp4"
@@ -596,32 +598,52 @@ class MxTdmScheduledSpec:
         placement = _Placement("ok", a_base, a_bytes, 0, b_bytes, b_end)
         baseline_span = a_base + 2 * a_bytes
         natural_stride = a_base + _round_up(2 * a_bytes, align)
-        if self.interleave_lds_regions:
-            placement = self._interleave_placement(
-                a_bytes,
-                b_bytes,
-                a_rows * row_bytes,
-                b_rows * row_bytes,
-                b_scale_region + a_scale_region,
-            )
-            if placement.reason != "ok":
-                return LdsLayout(reason=placement.reason)
-        # Buffer i starts i * buffer_stride in (the policy's GetLdsLayout): not aligned, the
-        # stride is natural_stride rounded up to a power of two when the last buffer still fits;
-        # aligned, always a power of two, and lds_buffers strides must fit.
         buffers = self.lds_buffers
-        if placement.aligned:
-            buffer_stride = _pow2_ceil(max(natural_stride, placement.span))
-            if buffers * buffer_stride > LDS_CAPACITY_BYTES:
-                return LdsLayout(reason="interleave_capacity")
-            last = (buffers - 1) * buffer_stride
-            lds_bytes = max(last + baseline_span, last + placement.span)
+        if self.four_segment_lds and buffers == 2:
+            scale_bytes = b_scale_region + a_scale_region
+            comp_stride = _round_up(max(a_bytes, b_bytes, scale_bytes), align)
+            seg_slot = 2 * comp_stride
+            placement = _Placement(
+                "ok",
+                a_base=0,
+                a_stride=2 * seg_slot,
+                b_base=seg_slot,
+                b_stride=2 * seg_slot,
+                scale_base=4 * seg_slot,
+                aligned=False,
+            )
+            buffer_stride = comp_stride
+            lds_bytes = (
+                placement.scale_base + buffer_stride + scale_bytes
+                if scale_bytes > 0
+                else 4 * seg_slot
+            )
         else:
-            buffer_stride = natural_stride
-            pow2 = _pow2_ceil(natural_stride)
-            if (buffers - 1) * pow2 + natural_stride <= LDS_CAPACITY_BYTES:
-                buffer_stride = pow2
-            lds_bytes = (buffers - 1) * buffer_stride + baseline_span
+            if self.interleave_lds_regions:
+                placement = self._interleave_placement(
+                    a_bytes,
+                    b_bytes,
+                    a_rows * row_bytes,
+                    b_rows * row_bytes,
+                    b_scale_region + a_scale_region,
+                )
+                if placement.reason != "ok":
+                    return LdsLayout(reason=placement.reason)
+            # Buffer i starts i * buffer_stride in (the policy's GetLdsLayout): not aligned, the
+            # stride is natural_stride rounded up to a power of two when the last buffer still fits;
+            # aligned, always a power of two, and lds_buffers strides must fit.
+            if placement.aligned:
+                buffer_stride = _pow2_ceil(max(natural_stride, placement.span))
+                if buffers * buffer_stride > LDS_CAPACITY_BYTES:
+                    return LdsLayout(reason="interleave_capacity")
+                last = (buffers - 1) * buffer_stride
+                lds_bytes = max(last + baseline_span, last + placement.span)
+            else:
+                buffer_stride = natural_stride
+                pow2 = _pow2_ceil(natural_stride)
+                if (buffers - 1) * pow2 + natural_stride <= LDS_CAPACITY_BYTES:
+                    buffer_stride = pow2
+                lds_bytes = (buffers - 1) * buffer_stride + baseline_span
         b_scale_base = placement.scale_base
         a_scale_base = b_scale_base + b_scale_region
         a_scale_comp = scale_component(a_rows, pads["a_scale"])
@@ -836,6 +858,8 @@ class MxTdmScheduledSpec:
             name += "_rb"
         if self.peel_buffers:
             name += "_peel"
+        if self.four_segment_lds:
+            name += "_4seg"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -871,6 +895,7 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
         "disable_wmma_arb_stall",
         "reuse_b",
         "peel_buffers",
+        "four_segment_lds",
         *_EDGE_KEYS,
         *_WIDE_KEYS,
     ):
@@ -904,9 +929,11 @@ def schedule_tunings() -> List[Dict[str, object]]:
                 "lds_buffers": buffers,
                 "group_lds_reads": grouped,
                 "register_scales": registers,
+                "four_segment_lds": four_seg,
             }
         )
-        for registers, grouped, buffers, split_b, prefetch, interleave in itertools.product(
+        for four_seg, registers, grouped, buffers, split_b, prefetch, interleave in itertools.product(
+            (False, True),
             (False, True),
             (False, True),
             LDS_BUFFERS,
@@ -975,6 +1002,7 @@ def spec_from_tile(
         disable_wmma_arb_stall=t["disable_wmma_arb_stall"],
         reuse_b=t["reuse_b"],
         peel_buffers=t["peel_buffers"],
+        four_segment_lds=t["four_segment_lds"],
         mma=mma,
         warp_tile_k=warp_tile_k,
         a_dtype=a_dtype,
@@ -1070,6 +1098,7 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
         ("true" if t["disable_wmma_arb_stall"] else "false", "false"),
         ("true" if t["reuse_b"] else "false", "false"),
         ("true" if t["peel_buffers"] else "false", "false"),
+        ("true" if t["four_segment_lds"] else "false", "false"),
     ]
     while defaulted and defaulted[-1][0] == defaulted[-1][1]:
         defaulted.pop()

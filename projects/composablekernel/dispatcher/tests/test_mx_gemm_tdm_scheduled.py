@@ -659,6 +659,7 @@ class TestParity(unittest.TestCase):
             "lds_buffers": sched.LDS_BUFFERS,
             "group_lds_reads": (False, True),
             "register_scales": (False, True),
+            "four_segment_lds": (False, True),
         }
         fixed = ("cluster_dim", "gl2_prefetch_distance", *sched.SCHEDULE_KNOBS)
         self.assertEqual(set(domains), set(sched.TUNING_DEFAULTS) - set(fixed))
@@ -703,6 +704,33 @@ class TestParity(unittest.TestCase):
                     sched.cpp_policy_type({key: not value}), sched.cpp_policy_type({})
                 )
             before.append("false" if value else "true")
+
+    def test_four_segment_lds(self):
+        # FourSegmentLds places A0, B0, A1, B1 into 4 per-component ping-pong slots with 2 LDS
+        # buffers (_4seg), and falls back to the standard layout with 3 LDS buffers.
+        tuning = {"four_segment_lds": True}
+        spec = sched.spec_from_tile(TILE, tuning)
+        self.assertEqual(sched.validate_instance(spec, tuning), "ok")
+        self.assertEqual(spec.tuning_name(), "_c4x4_4seg")
+        layout = spec.lds_layout()
+        self.assertEqual(layout.buffer_stride, 0x8200)
+        self.assertEqual(layout.a.base, 0x00000)
+        self.assertEqual(layout.a.stride, 0x20800)
+        self.assertEqual(layout.b.base, 0x10400)
+        self.assertEqual(layout.b.stride, 0x20800)
+        self.assertEqual(layout.b_scale.base, 0x41000)
+        self.assertEqual(layout.lds_bytes, 308224)
+        self.assertEqual(
+            sched.cpp_policy_type({"four_segment_lds": True}),
+            "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<"
+            "4, true, true, true, 2, false, false, true, false, false, false, false, false, true>",
+        )
+        med = {**TILE, "tile_m": 128}
+        lb3_default = sched.spec_from_tile(med, {"lds_buffers": 3})
+        lb3_4seg = sched.spec_from_tile(
+            med, {"lds_buffers": 3, "four_segment_lds": True}
+        )
+        self.assertEqual(lb3_4seg.lds_layout(), lb3_default.lds_layout())
 
     def test_unreachable_reasons_are_unreachable(self):
         # Every instance the tile grid offers (each MX type, tile_m and tile_n 16..256, tile_k

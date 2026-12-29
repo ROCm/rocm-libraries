@@ -300,6 +300,9 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  * @tparam PeelBuffers          With 2 LDS buffers and an even tile count (TailNumber::Two), peel
  *                              the first 2 K tiles ahead of the loop even without GroupLdsReads,
  *                              keeping zero-initialized accumulators out of loop-preheader PHIs.
+ * @tparam FourSegmentLds       With 2 LDS buffers, place A0, B0, A1, B1 into four per-component
+ *                              ping-pong slots (buffer 0 and buffer 1 adjacent per component,
+ *                              buffer_stride = comp_stride) followed by scales.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -313,7 +316,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool Gl2Pointers            = false,
           bool DisableWmmaArbStall    = false,
           bool ReuseB                 = false,
-          bool PeelBuffers            = false>
+          bool PeelBuffers            = false,
+          bool FourSegmentLds         = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -329,6 +333,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kDisableWmmaArbStall    = DisableWmmaArbStall;
     static constexpr bool kReuseB                 = ReuseB;
     static constexpr bool kPeelBuffers            = PeelBuffers;
+    static constexpr bool kFourSegmentLds         = FourSegmentLds;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1164,6 +1169,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_rb";
         if(kPeelBuffers)
             name += "_peel";
+        if(kFourSegmentLds)
+            name += "_4seg";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
@@ -1512,44 +1519,69 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             baseline.a_base + static_cast<index_t>(round_up(2 * a.bytes, align));
 
         LdsLayout out{};
-        Placement placement = baseline;
-        if(kInterleaveLdsRegions)
-        {
-            placement = GetInterleavePlacement<Problem>(a.bytes,
-                                                        b.bytes,
-                                                        a_rows * row_bytes,
-                                                        b_rows * row_bytes,
-                                                        b_scale_region + a_scale_region);
-            if(placement.reason != MxTdmScheduledReason::Ok)
-            {
-                out.reason = placement.reason;
-                return out;
-            }
-        }
-        // Buffer i starts i * buffer_stride in. Not aligned, the stride is natural_stride rounded
-        // up to a power of two when the last buffer still fits, else natural_stride. Aligned, it
-        // is the power of two at or above natural_stride and the placement's span, so that every
-        // buffer has the same place in the 64 KiB segments, and kLdsBuffers strides must fit.
+        Placement placement   = baseline;
         index_t buffer_stride = 0;
         index_t lds_bytes     = 0;
-        if(placement.aligned)
+        if constexpr(kFourSegmentLds && kLdsBuffers == 2)
         {
-            buffer_stride = static_cast<index_t>(
-                pow2_ceil(natural_stride > placement.span ? natural_stride : placement.span));
-            if(long_index_t{kLdsBuffers} * buffer_stride > kLdsCapacityBytes)
-            {
-                out.reason = MxTdmScheduledReason::InterleaveCapacity;
-                return out;
-            }
-            const index_t last = (kLdsBuffers - 1) * buffer_stride;
-            lds_bytes          = max_i(last + baseline_span, last + placement.span);
+            // Per-component ping-pong across four consecutive slots (A0, B0, A1, B1), followed by
+            // scales, with buffer_stride = comp_stride: a component's buffer 0 and buffer 1 are
+            // adjacent.
+            const index_t scale_bytes = b_scale_region + a_scale_region;
+            const index_t comp_stride =
+                static_cast<index_t>(round_up(max_i(max_i(a.bytes, b.bytes), scale_bytes), align));
+            const index_t seg_slot = 2 * comp_stride;
+            placement.a_base       = 0;
+            placement.a_stride     = 2 * seg_slot;
+            placement.b_base       = seg_slot;
+            placement.b_stride     = 2 * seg_slot;
+            placement.scale_base   = 4 * seg_slot;
+            placement.aligned      = false;
+            buffer_stride          = comp_stride;
+            lds_bytes              = scale_bytes > 0
+                                         ? placement.scale_base + buffer_stride + scale_bytes
+                                         : 4 * seg_slot;
         }
         else
         {
-            buffer_stride = natural_stride;
-            if((kLdsBuffers - 1) * pow2_ceil(natural_stride) + natural_stride <= kLdsCapacityBytes)
-                buffer_stride = static_cast<index_t>(pow2_ceil(natural_stride));
-            lds_bytes = (kLdsBuffers - 1) * buffer_stride + baseline_span;
+            if(kInterleaveLdsRegions)
+            {
+                placement = GetInterleavePlacement<Problem>(a.bytes,
+                                                            b.bytes,
+                                                            a_rows * row_bytes,
+                                                            b_rows * row_bytes,
+                                                            b_scale_region + a_scale_region);
+                if(placement.reason != MxTdmScheduledReason::Ok)
+                {
+                    out.reason = placement.reason;
+                    return out;
+                }
+            }
+            // Buffer i starts i * buffer_stride in. Not aligned, the stride is natural_stride
+            // rounded up to a power of two when the last buffer still fits, else natural_stride.
+            // Aligned, it is the power of two at or above natural_stride and the placement's span,
+            // so that every buffer has the same place in the 64 KiB segments, and kLdsBuffers
+            // strides must fit.
+            if(placement.aligned)
+            {
+                buffer_stride = static_cast<index_t>(
+                    pow2_ceil(natural_stride > placement.span ? natural_stride : placement.span));
+                if(long_index_t{kLdsBuffers} * buffer_stride > kLdsCapacityBytes)
+                {
+                    out.reason = MxTdmScheduledReason::InterleaveCapacity;
+                    return out;
+                }
+                const index_t last = (kLdsBuffers - 1) * buffer_stride;
+                lds_bytes          = max_i(last + baseline_span, last + placement.span);
+            }
+            else
+            {
+                buffer_stride = natural_stride;
+                if((kLdsBuffers - 1) * pow2_ceil(natural_stride) + natural_stride <=
+                   kLdsCapacityBytes)
+                    buffer_stride = static_cast<index_t>(pow2_ceil(natural_stride));
+                lds_bytes = (kLdsBuffers - 1) * buffer_stride + baseline_span;
+            }
         }
         const index_t b_scale_base = placement.scale_base;
         const index_t a_scale_base = b_scale_base + b_scale_region;

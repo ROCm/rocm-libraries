@@ -145,6 +145,7 @@ never name it; pipelines without an extension take no tuning. `comp_tdm_schedule
 | `disable_wmma_arb_stall` | `false` | Disable the WMMA arbitration stall at kernel entry (SCHED_MODE), so WMMAs queue back to back; helps dense schedules, can slow others |
 | `reuse_b` | `false` | With `war_safe_reads`, set `matrix_b_reuse` on WMMAs followed by one with the same B fragment. Risky: wrong results if the compiler reorders WMMAs, so check the built kernel |
 | `peel_buffers` | `false` | With 2 LDS buffers and an even K tile count, peel the first 2 K tiles ahead of the main loop even without `group_lds_reads`, keeping zeroed accumulators out of loop-preheader PHIs |
+| `four_segment_lds` | `false` | With 2 LDS buffers, place A0, B0, A1, B1 into four per-component ping-pong slots (`buffer_stride = comp_stride`) followed by scales (`_4seg`) |
 | `edge_m`, `edge_n` | `true` | Partial M or N tiles (`false` drops that edge code) |
 | `tail_steps` | `0` | K tail in 128-wide steps: ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 (that partial tile runs in the loop) |
 | `wide_a`, `wide_b`, `wide_e` | `false` | 64-bit offsets for A or B past 2^31 bytes, or E past 2^31 elements (`wide_e`: the epilogue rebases E) |
