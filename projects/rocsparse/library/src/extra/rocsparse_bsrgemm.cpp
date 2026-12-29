@@ -483,8 +483,6 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR(status);
                 return rocsparse_status_success;
             }
-
-            return rocsparse_status_continue;
         }
         else if(info_C->csrgemm_info->mul == true && info_C->csrgemm_info->add == true)
         {
@@ -601,8 +599,6 @@ namespace rocsparse
             {
                 ROCSPARSE_CHECKARG_POINTER(30, temp_buffer);
             }
-
-            return rocsparse_status_continue;
         }
         else if(info_C->csrgemm_info->mul == true && info_C->csrgemm_info->add == false)
         {
@@ -699,13 +695,16 @@ namespace rocsparse
                 2, trans_A, trans_A != rocsparse_operation_none, rocsparse_status_not_implemented);
             ROCSPARSE_CHECKARG(
                 3, trans_B, trans_B != rocsparse_operation_none, rocsparse_status_not_implemented);
+        }
 
-            return rocsparse_status_continue;
-        }
-        else
-        {
-            return rocsparse_status_continue;
-        }
+        // Shared block columns must retain D's base for both scale-only
+        // and multiply-add, which can reread them on the next pass.
+        ROCSPARSE_CHECKARG(28,
+                           bsr_col_ind_C,
+                           (info_C->csrgemm_info->add && nnzb_D != 0
+                            && bsr_col_ind_C == bsr_col_ind_D && descr_C->base != descr_D->base),
+                           rocsparse_status_invalid_value);
+        return rocsparse_status_continue;
     }
 
     template <typename... P>

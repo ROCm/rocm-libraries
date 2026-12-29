@@ -36,12 +36,12 @@ namespace rocsparse
         --(*nnz);
     }
 
-    // Copy an array
+    // The scale-only nnz stage can copy row offsets in place.
     template <uint32_t BLOCKSIZE, typename I, typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
-    void csrgemm_copy(I size,
-                      const J* __restrict__ in,
-                      J* __restrict__ out,
+    void csrgemm_copy(I                    size,
+                      const J*             in,
+                      J*                   out,
                       rocsparse_index_base idx_base_in,
                       rocsparse_index_base idx_base_out)
     {
@@ -710,6 +710,8 @@ namespace rocsparse
         }
     }
 
+    // C can overwrite D's columns and values in place. Neither the fill
+    // kernels nor their device helpers may assume these arrays are disjoint.
     // Compute column entries and accumulate values, where each row is processed by a single wavefront
     template <uint32_t BLOCKSIZE,
               uint32_t WFSIZE,
@@ -732,11 +734,11 @@ namespace rocsparse
                                                              const T* __restrict__ csr_val_B,
                                                              T beta,
                                                              const I* __restrict__ csr_row_ptr_D,
-                                                             const J* __restrict__ csr_col_ind_D,
-                                                             const T* __restrict__ csr_val_D,
+                                                             const J* csr_col_ind_D,
+                                                             const T* csr_val_D,
                                                              const I* __restrict__ csr_row_ptr_C,
-                                                             J* __restrict__ csr_col_ind_C,
-                                                             T* __restrict__ csr_val_C,
+                                                             J*                   csr_col_ind_C,
+                                                             T*                   csr_val_C,
                                                              rocsparse_index_base idx_base_A,
                                                              rocsparse_index_base idx_base_B,
                                                              rocsparse_index_base idx_base_C,
@@ -900,11 +902,11 @@ namespace rocsparse
                                                                 const T* __restrict__ csr_val_B,
                                                                 T beta,
                                                                 const I* __restrict__ csr_row_ptr_D,
-                                                                const J* __restrict__ csr_col_ind_D,
-                                                                const T* __restrict__ csr_val_D,
+                                                                const J* csr_col_ind_D,
+                                                                const T* csr_val_D,
                                                                 const I* __restrict__ csr_row_ptr_C,
-                                                                J* __restrict__ csr_col_ind_C,
-                                                                T* __restrict__ csr_val_C,
+                                                                J*                   csr_col_ind_C,
+                                                                T*                   csr_val_C,
                                                                 rocsparse_index_base idx_base_A,
                                                                 rocsparse_index_base idx_base_B,
                                                                 rocsparse_index_base idx_base_C,

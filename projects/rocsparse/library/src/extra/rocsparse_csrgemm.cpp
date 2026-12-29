@@ -542,8 +542,6 @@ namespace rocsparse
                                trans_B,
                                (trans_B != rocsparse_operation_none),
                                rocsparse_status_not_implemented);
-
-            return rocsparse_status_continue;
         }
         else if(mul == false && add == true)
         {
@@ -614,14 +612,19 @@ namespace rocsparse
                 RETURN_IF_ROCSPARSE_ERROR(status);
                 return rocsparse_status_success;
             }
-
-            return rocsparse_status_continue;
         }
         else
         {
             rocsparse_host_assert(mul == false && add == false, "Wrong logical dispatch.");
         }
 
+        // Scaling skips the copy for shared columns. Multiply-add may read
+        // them again as D after writing them in C's base.
+        ROCSPARSE_CHECKARG(
+            26,
+            csr_col_ind_C,
+            (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D && descr_C->base != descr_D->base),
+            rocsparse_status_invalid_value);
         return rocsparse_status_continue;
     }
 }

@@ -140,6 +140,17 @@ rocsparse_status rocsparse::csrgemm_multadd_core(rocsparse_handle          handl
                 rocsparse_status_not_implemented,
                 "((trans_A != rocsparse_operation_none) || (trans_B != rocsparse_operation_none))");
         }
+
+        // Sorting shared columns would leave D's values in their original
+        // order unless compute also writes the shared values.
+        if(nnz_D != 0 && csr_col_ind_C == csr_col_ind_D && csr_val_C != csr_val_D
+           && descr_D->storage_mode == rocsparse_storage_mode_unsorted)
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                rocsparse_status_requires_sorted_storage,
+                "C and D share column indices but not values and D is unsorted");
+        }
+
         // Perform gemm calculation
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrgemm_calc_template(handle,
                                                                    trans_A,

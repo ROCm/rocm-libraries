@@ -595,6 +595,105 @@ TEST_F(ExtraCsrgemm, scsrgemm_multadd_f32)
     EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
 }
 
+// With nonempty D, multadd rejects the shared row pointer without changing it.
+// With empty D, only A * B is computed and its offsets replace the zeros.
+static void check_csrgemm_shared_row_ptr(rocsparse_handle handle, bool empty_D)
+{
+    const rocsparse_int              m = 3, n = 3, k = 3, nnz = 3;
+    const rocsparse_int              nnz_D = empty_D ? 0 : nnz;
+    const std::vector<rocsparse_int> h_row_ptr{0, 1, 2, 3};
+    const std::vector<rocsparse_int> zeros(m + 1, 0);
+    device_vector<rocsparse_int>     row_ptr{h_row_ptr};
+    device_vector<rocsparse_int>     col_ind{std::vector<rocsparse_int>{0, 1, 2}};
+    device_vector<rocsparse_int>     row_ptr_D{empty_D ? zeros : h_row_ptr};
+    ASSERT_TRUE(row_ptr.ptr && col_ind.ptr && row_ptr_D.ptr);
+
+    rocsparse_mat_descr descr = nullptr;
+    ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
+    rocsparse_mat_info info = nullptr;
+    ASSERT_EQ(rocsparse_create_mat_info(&info), rocsparse_status_success);
+
+    const float               alpha = 1.0f, beta = 1.0f;
+    const rocsparse_operation opn = rocsparse_operation_none;
+
+    size_t           buffer_size = 0;
+    rocsparse_status st          = rocsparse_scsrgemm_buffer_size(handle,
+                                                         opn,
+                                                         opn,
+                                                         m,
+                                                         n,
+                                                         k,
+                                                         &alpha,
+                                                         descr,
+                                                         nnz,
+                                                         row_ptr,
+                                                         col_ind,
+                                                         descr,
+                                                         nnz,
+                                                         row_ptr,
+                                                         col_ind,
+                                                         &beta,
+                                                         descr,
+                                                         nnz_D,
+                                                         row_ptr_D,
+                                                         col_ind,
+                                                         info,
+                                                         &buffer_size);
+    if(!empty_D && st == rocsparse_status_not_implemented)
+    {
+        EXPECT_EQ(rocsparse_destroy_mat_info(info), rocsparse_status_success);
+        EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+        GTEST_SKIP() << "csrgemm multadd not implemented for this configuration";
+    }
+    ASSERT_EQ(st, rocsparse_status_success);
+
+    device_vector<char> buffer{buffer_size};
+    ASSERT_TRUE(buffer.ptr);
+
+    rocsparse_int nnz_C = -1;
+    EXPECT_EQ(rocsparse_csrgemm_nnz(handle,
+                                    opn,
+                                    opn,
+                                    m,
+                                    n,
+                                    k,
+                                    descr,
+                                    nnz,
+                                    row_ptr,
+                                    col_ind,
+                                    descr,
+                                    nnz,
+                                    row_ptr,
+                                    col_ind,
+                                    descr,
+                                    nnz_D,
+                                    row_ptr_D,
+                                    col_ind,
+                                    descr,
+                                    row_ptr_D,
+                                    &nnz_C,
+                                    info,
+                                    buffer.ptr),
+              empty_D ? rocsparse_status_success : rocsparse_status_invalid_value);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    if(empty_D)
+        EXPECT_EQ(nnz_C, nnz);
+    EXPECT_EQ(to_host(row_ptr_D), h_row_ptr);
+
+    EXPECT_EQ(rocsparse_destroy_mat_info(info), rocsparse_status_success);
+    EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+}
+
+TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
+{
+    check_csrgemm_shared_row_ptr(handle, false);
+}
+
+TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D_empty_D)
+{
+    check_csrgemm_shared_row_ptr(handle, true);
+}
+
 TEST_F(ExtraCsrgemm, bad_args)
 {
     const rocsparse_int          m = 3, n = 3, k = 3, nnz = 3;
