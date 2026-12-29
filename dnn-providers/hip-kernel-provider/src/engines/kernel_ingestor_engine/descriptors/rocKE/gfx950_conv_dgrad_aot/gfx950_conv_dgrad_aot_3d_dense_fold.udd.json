@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "32b84a37-21d9-5079-90e3-a7e475075ffd",
+  "name": "Gfx950ConvDgradAot 3-D dense fold dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_dense_dgrad.fold_dispatch"
+}

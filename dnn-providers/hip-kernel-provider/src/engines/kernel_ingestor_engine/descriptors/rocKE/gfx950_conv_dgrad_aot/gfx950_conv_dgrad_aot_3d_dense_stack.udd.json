@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "350dc2cb-4490-5f88-ab8d-a01302244d4a",
+  "name": "Gfx950ConvDgradAot 3-D dense stack dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_dense_dgrad.stack_dispatch"
+}

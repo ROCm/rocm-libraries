@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dDenseNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
@@ -1316,6 +1317,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto admitted = conv3d_dense::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound(E, context, bound);
     return matched
            && (aotKernelPlan<E>(*matched, kernel).has_value()
@@ -1332,6 +1337,10 @@ double
 {
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
+    if(const auto score = conv3d_dense::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound(E, context, bound);
     if(!matched)
     {
@@ -2575,6 +2584,7 @@ compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache()
 void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
+    conv3d_dense::registerDgradSymbols(scope);
 }
 
 void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)

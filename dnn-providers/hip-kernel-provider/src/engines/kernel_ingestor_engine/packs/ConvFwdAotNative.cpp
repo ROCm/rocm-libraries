@@ -37,6 +37,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dDenseNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
@@ -1735,6 +1736,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto admitted = conv3d_dense::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound<E>(context, bound);
     return matched && aotKernelFits<E>(*matched, kernel).has_value();
 }
@@ -1747,6 +1752,10 @@ template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
+    if(const auto score = conv3d_dense::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     // Deterministic fallback only. Only kernels the kernel matcher admitted are scored,
     // so a refusal here is a contract violation, ranked last (-1). A depthwise direct
     // instance (std, spatial, tiled, col) ranks above every
@@ -3141,6 +3150,7 @@ compilation::KpackModuleCache& gfx1250ConvFwdAotKpackModuleCache()
 void registerGfx950ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
+    conv3d_dense::registerFwdSymbols(scope);
 }
 
 void resetGfx950ConvFwdAotModuleCache()

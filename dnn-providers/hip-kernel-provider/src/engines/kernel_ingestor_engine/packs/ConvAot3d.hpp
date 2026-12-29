@@ -242,12 +242,14 @@ std::optional<Match3d> matchConv3d(const hipdnn_plugin_sdk::ingestor::MatchConte
     const auto* s = attributes->stride();
     const auto* p = attributes->pre_padding();
     const auto* d = attributes->dilation();
-    return Match3d{
-        roles.direction, (*tensors)[0]->data_type(), roles.uids, layouts,
-        Problem3d{x->Get(0), x->Get(1), w->Get(0), x->Get(2), x->Get(3), x->Get(4),
-                  w->Get(2), w->Get(3), w->Get(4), s->Get(0),  s->Get(1), s->Get(2),
-                  p->Get(0), p->Get(1), p->Get(2), d->Get(0),  d->Get(1), d->Get(2),
-                  *groups,   out[0],    out[1],    out[2]}};
+    return Match3d{roles.direction,
+                   (*tensors)[0]->data_type(),
+                   roles.uids,
+                   layouts,
+                   Problem3d{x->Get(0), x->Get(1), w->Get(0), x->Get(2), x->Get(3), x->Get(4),
+                             w->Get(2), w->Get(3), w->Get(4), s->Get(0), s->Get(1), s->Get(2),
+                             p->Get(0), p->Get(1), p->Get(2), d->Get(0), d->Get(1), d->Get(2),
+                             *groups,   out[0],    out[1],    out[2]}};
 }
 
 /// The bound token holding a graph's Match3d (match3dTokenValues). Private (`_`): the graph
@@ -267,10 +269,28 @@ inline std::vector<int64_t> match3dTokenValues(const Match3d& m)
             static_cast<int64_t>(m.layouts[0]),
             static_cast<int64_t>(m.layouts[1]),
             static_cast<int64_t>(m.layouts[2]),
-            p.n,         p.c,         p.k,         p.di,      p.hi,      p.wi,
-            p.z,         p.y,         p.x,         p.strideD, p.strideH, p.strideW,
-            p.padD,      p.padH,      p.padW,      p.dilationD, p.dilationH, p.dilationW,
-            p.groups,    p.dout,      p.ho,        p.wo};
+            p.n,
+            p.c,
+            p.k,
+            p.di,
+            p.hi,
+            p.wi,
+            p.z,
+            p.y,
+            p.x,
+            p.strideD,
+            p.strideH,
+            p.strideW,
+            p.padD,
+            p.padH,
+            p.padW,
+            p.dilationD,
+            p.dilationH,
+            p.dilationW,
+            p.groups,
+            p.dout,
+            p.ho,
+            p.wo};
 }
 
 /// The Match3d an engine's graph matcher bound, for the kernel matcher, score and dispatch
@@ -306,12 +326,25 @@ inline hipdnn_plugin_sdk::ingestor::BoundTokens
             {std::string(PROBLEM3D_TOKEN), match3dTokenValues(match)}};
 }
 
-/// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
-/// A 3-D pack adds its own condition here, one line per pack; none ships yet, so every such
-/// graph is refused.
-inline bool trueConv3dServed([[maybe_unused]] const Match3d& match)
+/// The problems of the 3-D dense forward and backward-data pack (Conv3dDenseNative.cpp): an
+/// ungrouped bf16 3x3x3 filter, unit strides and dilations, no padding, all three tensors
+/// channels last. Its instances' own admission narrows them (conv3d_dense::makePlan).
+inline bool servesDense3d(const Match3d& match)
 {
-    return false;
+    const auto& p = match.problem;
+    return match.direction != Direction::WGRAD
+           && match.dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16
+           && match.layouts == std::array<Layout, 3>{Layout::NHWC, Layout::NHWC, Layout::NHWC}
+           && p.groups == 1 && p.z == 3 && p.y == 3 && p.x == 3 && p.strideD == 1 && p.strideH == 1
+           && p.strideW == 1 && p.padD == 0 && p.padH == 0 && p.padW == 0 && p.dilationD == 1
+           && p.dilationH == 1 && p.dilationW == 1;
+}
+
+/// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
+/// A 3-D pack adds its own condition here, one line per pack.
+inline bool trueConv3dServed(const Match3d& match)
+{
+    return servesDense3d(match);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot

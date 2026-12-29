@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "a2ed35ca-bb5c-522d-9456-2862a586b85b",
+  "name": "Gfx950ConvFwdAot 3-D dense plain dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_dense_fwd.dispatch"
+}

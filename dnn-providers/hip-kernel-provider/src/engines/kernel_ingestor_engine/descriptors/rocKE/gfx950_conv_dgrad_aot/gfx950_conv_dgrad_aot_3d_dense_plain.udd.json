@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "e3bbe4c7-812e-564b-94b3-0e7f2d4bf3d5",
+  "name": "Gfx950ConvDgradAot 3-D dense plain dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_dense_dgrad.dispatch"
+}

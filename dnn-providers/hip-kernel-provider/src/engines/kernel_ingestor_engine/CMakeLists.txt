@@ -46,6 +46,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942ConvWgradNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvWgradAotNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/Conv3dDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp
