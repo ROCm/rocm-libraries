@@ -387,12 +387,13 @@ namespace hiptensor
             size_t elementsCD = storageElements(2);
 
             CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
+            test::readPlanCache(handle);
 
             CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(
                 logLevel
                 & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE)); // keep ERROR/API_TRACE diagnostics but strip
-                                                     // PERF_TRACE so the CK backend does not run its
-                                                     // internal cold/hot timed loop
+                // PERF_TRACE so the CK backend does not run its
+                // internal cold/hot timed loop
 
             uint32_t alignmentRequirement = 1;
             // lengths - m, n, u, v, h, k
@@ -878,9 +879,10 @@ namespace hiptensor
                                 beta.size() > 1 ? beta[1] : 0.0));
 
             /**************************
-            * Disable Plan Cache for tests
+            * Disable Plan Cache for tests, but for the plan cache tests and with a plan cache
+            * file (benchmarks)
             ***************************/
-            if(!mEnablePlanCache)
+            if(!mEnablePlanCache && test::planCacheFile().empty())
             {
                 const hiptensorCacheMode_t cacheMode = HIPTENSOR_CACHE_MODE_NONE;
                 CHECK_HIPTENSOR_ERROR(
@@ -1219,6 +1221,7 @@ namespace hiptensor
                 CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
                 desc = nullptr;
             }
+            test::writePlanCache(handle);
             CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
 
             if(a_ms_ks)

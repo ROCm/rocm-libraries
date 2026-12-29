@@ -264,11 +264,40 @@ def test_parse_ctest_file(tmp_path):
         'contraction_bench__contraction_bench_params.csv'
 
     args = argparse.Namespace(hot_runs=7, cold_runs=2, min_bench_ms=50, flush_batch_count=1,
-                              flush_mb=256)
+                              flush_mb=256, output_dir='/tmp/out', plan_cache_file=None)
     command = hiptensor_bench.bench_command(executable, arguments, Path('/tmp/o.csv'), args)
     assert command.count('--hot_runs') == 1 and command[command.index('--hot_runs') + 1] == '7'
     assert command[command.index('--flush_memory_size') + 1] == str(256 * 2**20)
     assert '-y' in command and command.count('-v') == 1
+    # the plan cache file: in the output directory by default, given, or none
+    assert command[command.index('--plan_cache_file') + 1] == '/tmp/out/plan_cache.bin'
+    args.plan_cache_file = '/tmp/gpu.bin'
+    command = hiptensor_bench.bench_command(executable, arguments, Path('/tmp/o.csv'), args)
+    assert command[command.index('--plan_cache_file') + 1] == '/tmp/gpu.bin'
+    args.plan_cache_file = 'none'
+    command = hiptensor_bench.bench_command(executable, arguments, Path('/tmp/o.csv'), args)
+    assert '--plan_cache_file' not in command
+
+
+def test_plan_cache_file_per_library_build(tmp_path, monkeypatch):
+    args = argparse.Namespace(plan_cache_file=None, output_dir=str(tmp_path))
+    assert hiptensor_bench.plan_cache_file(args).name == 'plan_cache.bin'
+    library = tmp_path / 'libhiptensor.so.1'
+    library.write_bytes(b'build 1')
+    args.library_tag = hiptensor_bench.library_tag(library)
+    first = hiptensor_bench.plan_cache_file(args)
+    assert first.name == f'plan_cache_{args.library_tag}.bin'
+    # a rebuild changes the size or modification time, and so the file
+    library.write_bytes(b'build 2, longer')
+    assert hiptensor_bench.library_tag(library) != args.library_tag
+    # a given file is used as is
+    args.plan_cache_file = str(tmp_path / 'mine.bin')
+    assert hiptensor_bench.plan_cache_file(args).name == 'mine.bin'
+    # the library is the one ldd reports
+    class Done:
+        stdout = f'\tlibhiptensor.so.1 => {library} (0x00007f)\n\tlibc.so.6 => /x (0x1)\n'
+    monkeypatch.setattr(hiptensor_bench.subprocess, 'run', lambda *a, **k: Done())
+    assert hiptensor_bench.hiptensor_library('client') == library.resolve()
 
 
 def test_bench_environment():
