@@ -420,13 +420,15 @@ class ShortPathFold(Analysis):
         drain_step = {lab: i for i, lab in enumerate(drains)}
         short_step = {lab: i for i, lab in enumerate(short_labels)}
         entry = _entry_gens(prog)
+        cold = tuple(lab for lab, b in prog.blocks.items()
+                     if b.block_role.kind is BlockRoleKind.PAP_COLD_LOAD)
 
         free_axes = prog.meta.get("free_axes", {})
         # An "extra" is an instruction with no CONSUMER key.  It is not thereby uncorresponded.
         f_reach, f_keys, extras, f_providers, f_nodes = _trace(
-            prog, folded_labels, entry, drain_step.get, free_axes)
+            prog, cold + folded_labels, entry, drain_step.get, free_axes)
         s_reach, s_keys, _, _s_providers, _s_nodes = _trace(
-            prog, short_labels, entry, short_step.get, free_axes)
+            prog, cold + short_labels, entry, short_step.get, free_axes)
 
         # F1 -- coverage: every COMPUTE the short arm performs must also happen on the folded path.
         # Restricted to `wmma` for the same reason F2 is (below): the two shapes deliberately read

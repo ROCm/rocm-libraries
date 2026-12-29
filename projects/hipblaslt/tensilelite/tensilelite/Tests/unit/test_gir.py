@@ -2443,7 +2443,7 @@ def test_nested_pipeline_pattern_wins_over_standard_pipeline():
     entry = lowered.blocks[lowered.entry].term
     assert isinstance(entry, CondGoto)
     assert (entry.pred.lhs, entry.pred.op, entry.pred.rhs.const) \
-        == ("tile_extent", ">", 1)
+        == ("tile_extent", ">", 0)
     assert lowered.edge_attrs[("steady", "steady")].transfers
 
 
@@ -3549,3 +3549,90 @@ def test_a_self_latched_loop_does_not_contain_what_precedes_it():
     loops = AnalysisManager().get(NaturalLoops(), persistent.program)
     assert loops.body("steady") == {"steady"}
     assert loops.body("tile_setup") == set(persistent.program.blocks) - {"persist_guard", "end"}
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("plr", [0, 1])
+@pytest.mark.parametrize("tail_loop", [False, True])
+def test_pap_lowers_with_cold_load_prefetch_and_continuous_bank_phase(
+    pgr, plr, tail_loop
+):
+    from dataclasses import replace
+    from tensilelite.Components.LoopModel.Program import exerciseLoopModelProgram
+    from tensilelite.Lowering.gir.edge_state import Advance
+    from tensilelite.Lowering.gir.nodes import BlockRoleKind, Move, terminator_targets
+
+    point = replace(
+        theta({
+            **BF16_NT_KMN,
+            "Persistent": True,
+            "PrefetchAcrossPersistent": 1,
+            "PrefetchGlobalRead": pgr,
+            "PrefetchLocalRead": plr,
+        }),
+        tail_loop=tail_loop,
+    )
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "NestedPapShape"
+    res = exerciseLoopModelProgram(decoded.program, decoded.profile)
+    prog, contract = res.program, res.contract
+
+    # Structural roles: cold load outside the tile loop, setup at loop header,
+    # guarded PAP prefetch before the final drain stage.
+    assert prog.entry == "persist_guard"
+    assert prog.blocks["pap_cold_load"].block_role.kind is BlockRoleKind.PAP_COLD_LOAD
+    assert prog.blocks["tile_setup"].block_role.kind is BlockRoleKind.TILE_SETUP
+    assert prog.blocks["pap_guard"].block_role.kind is BlockRoleKind.PAP_GUARD
+    assert prog.blocks["pap_prefetch"].block_role.kind is BlockRoleKind.PAP_PREFETCH
+    assert list(terminator_targets(prog.blocks["persist_guard"].term)) == [
+        "pap_cold_load", "end"]
+    assert list(terminator_targets(prog.blocks["tile_close"].term)) == [
+        "tile_setup", "end"]
+
+    # Cold load and PAP prefetch each issue the chunk-0 tensor_loads.
+    assert [a.kind for a in res.emit_plan["pap_cold_load"]] == [
+        "tensor_load", "tensor_load"]
+    assert [a.kind for a in res.emit_plan["pap_prefetch"]] == [
+        "tensor_load", "tensor_load"]
+
+    # Tile setup carries chunk-0 swap (and gr_inc for PGR=2) so both cold and
+    # primed tiles advance descriptors/banks after the primed-skip merge.
+    setup_kinds = [a.kind for a in res.emit_plan["tile_setup"]]
+    assert setup_kinds.count("swap") == 2
+    assert setup_kinds.count("gr_inc") == (2 if pgr == 2 else 0)
+
+    # Outer back-edge preserves the shared bank phase across tiles via Advance(+1)
+    # instead of resetting to 0.
+    close_to_setup = prog.edge_attrs[("tile_close", "tile_setup")].transfers
+    assert close_to_setup == {gen: Advance(1) for gen in prog.gens.values()}
+
+    # Every edge from drain_last back to tile_setup is relative on shared-memory
+    # ring generations, and carries a PAP guard requirement so the back-edge is
+    # only reachable when pap_prefetch ran.
+    setup_anchor = res.emit_plan["tile_setup"][0].action_id
+    ring_gens = {gid for gid, g in contract.generations.items() if g.advance != 0}
+    drain_last = f"drain{pgr - 1}"
+    drain_anchor = res.emit_plan[drain_last][0].action_id
+    back_ring_edges = [
+        e for e in contract.edges
+        if e.src == drain_anchor and e.dst == setup_anchor and e.gen in ring_gens
+    ]
+    assert len(back_ring_edges) == len(ring_gens)
+    assert all(e.relative for e in back_ring_edges)
+
+    pap_reqs = [
+        r for r in contract.requires
+        if r.src == drain_anchor and r.dst == setup_anchor
+    ]
+    assert len(pap_reqs) == 1
+    assert pap_reqs[0].values == (1,)
+
+    # pap_prefetch's tensor_loads depend on a WAR barrier from the preceding
+    # tile's ds_loads, and prologue/drain ds_loads read chunk 0 from shared memory.
+    pref_moves = [
+        inst for inst in prog.blocks["pap_prefetch"].body
+        if isinstance(inst, Move)
+    ]
+    assert len(pref_moves) == 2
+    assert all(any("WAR" in str(dep) for dep in inst.deps) for inst in pref_moves)
+

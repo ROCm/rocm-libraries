@@ -10,11 +10,13 @@ from .analysis import AnalysisManager
 from .analyses.lds_buffers import LdsBufferIds
 from .analyses.cfg import BackEdges, NaturalLoops, predecessors, reachable, reset_edges, successors, tile_successors
 from .analyses.trip_domains import TripDomains
-from .edge_state import Advance, Assign
+from .edge_state import Advance, Assign, Identity
 from .emit_plan import plan_program
 from .nodes import (
+    BlockRoleKind,
     OUTER_LOOP_ROLES,
     AbsolutePhase,
+    blocks_for_role,
     frame_contract_basis,
     Move,
     RelativePhase,
@@ -269,54 +271,84 @@ def _live_generations(prog, plans, accesses):
     return live
 
 
+def _compose_transfer(prev, step):
+    """Compose two consecutive per-Gen edge transfers along a forwarding path."""
+    if isinstance(step, Assign):
+        return step
+    if isinstance(step, Advance):
+        if isinstance(prev, Assign):
+            return Assign(int(prev.value) + int(step.delta))
+        if isinstance(prev, Advance):
+            return Advance(int(prev.delta) + int(step.delta))
+        return step
+    return prev
+
+
 def _edges_of(prog, plans, live):
-    """Project live canonical per-Gen edge transfers onto physical anchors."""
+    """Project live canonical per-Gen edge transfers onto physical anchors.
+
+    Walks across action-less forwarding blocks (such as ``tile_close``,
+    ``tile_setup``, ``pap_guard``, or empty joins), composing their transfers
+    and rebasing with the ACTUAL source and destination blocks' frame bases.
+    """
     out = set()
-    for (source_label, destination_label), attrs in prog.edge_attrs.items():
-        if destination_label not in prog.blocks:
+    succ = successors(prog)
+    all_gens = tuple(prog.gens.values())
+    for source_label, source_actions in plans.items():
+        if not source_actions:
             continue
-        # The outer loop's control blocks hold no action.  What reaches the next tile is what
-        # the setup assigns, so only the edge leaving the setup states a phase.
-        if prog.blocks[destination_label].block_role.kind in OUTER_LOOP_ROLES:
-            continue
-        sources = _anchor_actions(
-            prog, plans, source_label, False
-        )
-        destinations = _anchor_actions(
-            prog, plans, destination_label, True
-        )
-        if not sources or not destinations:
-            continue
-        source_basis = frame_contract_basis(
-            prog, prog.blocks[source_label])
-        destination_basis = frame_contract_basis(
-            prog, prog.blocks[destination_label])
-        for gen, transfer in attrs.transfers.items():
-            if int(gen.id) not in live.get(destination_label, ()):
-                continue
-            if isinstance(transfer, Assign):
-                value, relative = (
-                    int(transfer.value) - destination_basis,
-                    False,
-                )
-            elif isinstance(transfer, Advance):
-                value, relative = (
-                    int(transfer.delta)
-                    + source_basis
-                    - destination_basis,
-                    True,
-                )
-            else:
-                continue
-            for source in sources:
-                for destination in destinations:
-                    out.add(Edge(
-                        int(destination),
-                        int(source),
-                        int(gen.id),
-                        value % max(1, int(gen.ring)),
-                        relative,
-                    ))
+        source_anchor = int(source_actions[0].action_id)
+        source_basis = frame_contract_basis(prog, prog.blocks[source_label])
+        # BFS/DFS through action-less blocks, composing transfers per Gen.
+        start_state = {gen: Identity() for gen in all_gens}
+        stack = [(source_label, start_state, (source_label,))]
+        while stack:
+            cur, state, path = stack.pop()
+            for nxt in succ.get(cur, ()):
+                if nxt not in prog.blocks:
+                    continue
+                attrs = prog.edge_attrs.get((cur, nxt))
+                transfers = attrs.transfers if attrs is not None else {}
+                composed = {
+                    gen: _compose_transfer(state[gen], transfers.get(gen, Identity()))
+                    for gen in all_gens
+                }
+                dst_actions = plans.get(nxt, ())
+                if dst_actions:
+                    destination_anchor = int(dst_actions[0].action_id)
+                    destination_basis = frame_contract_basis(prog, prog.blocks[nxt])
+                    live_here = live.get(nxt, ())
+                    for gen, transfer in composed.items():
+                        if int(gen.id) not in live_here:
+                            continue
+                        if isinstance(transfer, Assign):
+                            value, relative = (
+                                int(transfer.value) - destination_basis,
+                                False,
+                            )
+                        elif isinstance(transfer, Advance):
+                            value, relative = (
+                                int(transfer.delta)
+                                + source_basis
+                                - destination_basis,
+                                True,
+                            )
+                        elif source_basis != destination_basis:
+                            value, relative = (
+                                source_basis - destination_basis,
+                                True,
+                            )
+                        else:
+                            continue
+                        out.add(Edge(
+                            destination_anchor,
+                            source_anchor,
+                            int(gen.id),
+                            value % max(1, int(gen.ring)),
+                            relative,
+                        ))
+                elif nxt not in path:
+                    stack.append((nxt, composed, path + (nxt,)))
     return sorted(out, key=lambda e: (e.relative, e.dst, e.src, e.gen, e.value))
 
 
@@ -482,6 +514,55 @@ def _steady_copy_guard(prog, plans, gen_id):
     return {gen_id: Generation(gen_id, len(chain) + 1, 0, 0)}, incomings, requires
 
 
+def _pap_guard(prog, plans, gen_id):
+    """Correlate PAP's next-tile prefetch with the outer persistent back-edge.
+
+    State 0 is entry/undecided; state 1 records that ``PAP_PREFETCH`` ran
+    (so the tile is primed and may take the outer back-edge into ``PROLOGUE``,
+    never into ``PAP_COLD_LOAD``); state 2 records that ``PAP_PREFETCH`` was
+    skipped (last tile, which exits rather than taking the outer back-edge).
+    """
+    pap_blocks = blocks_for_role(prog, BlockRoleKind.PAP_PREFETCH)
+    cold_blocks = blocks_for_role(prog, BlockRoleKind.PAP_COLD_LOAD)
+    guard_blocks = blocks_for_role(prog, BlockRoleKind.PAP_GUARD)
+    setup_blocks = blocks_for_role(prog, BlockRoleKind.TILE_SETUP)
+    if not (pap_blocks and cold_blocks and guard_blocks and setup_blocks):
+        return {}, [], []
+
+    pap_label = pap_blocks[0].label
+    cold_label = cold_blocks[0].label
+    guard_label = guard_blocks[0].label
+    setup_label = setup_blocks[0].label
+    drain_targets = successor_labels(prog.blocks[pap_label])
+    if not drain_targets:
+        return {}, [], []
+    drain_label = drain_targets[0]
+
+    pap_anchors = _anchor_actions(prog, plans, pap_label, False)
+    cold_anchors = _anchor_actions(prog, plans, cold_label, True)
+    drain_in = _anchor_actions(prog, plans, drain_label, True)
+    drain_out = _anchor_actions(prog, plans, drain_label, False)
+    setup_anchors = _anchor_actions(prog, plans, setup_label, True)
+    guard_preds = _anchor_actions(prog, plans, guard_label, False)
+    if not (pap_anchors and cold_anchors and drain_in and drain_out and setup_anchors):
+        return {}, [], []
+
+    incomings, requires = [], []
+    for src in pap_anchors:
+        for dst in drain_in:
+            incomings.append(Edge(int(dst), int(src), gen_id, 1, False))
+    for src in guard_preds:
+        for dst in drain_in:
+            incomings.append(Edge(int(dst), int(src), gen_id, 2, False))
+    for src in drain_out:
+        for dst in setup_anchors:
+            requires.append(Requires(int(dst), int(src), gen_id, (1,)))
+            incomings.append(Edge(int(dst), int(src), gen_id, 0, False))
+        for dst in cold_anchors:
+            requires.append(Requires(int(dst), int(src), gen_id, (0,)))
+    return {gen_id: Generation(gen_id, 3, GUARD_UNDECIDED, 0)}, incomings, requires
+
+
 def _tile_resets(prog, plans, control_gens):
     """Every control state back to its entry value on the edge into the next tile.
 
@@ -541,9 +622,12 @@ def build_contract(prog) -> Contract:
     chain_gens, chain_incomings, chain_requires = _steady_copy_guard(
         prog, plans, max(contract.generations, default=-1) + 1)
     contract.generations.update(chain_gens)
-    contract.edges = (list(contract.edges) + chain_incomings
+    pap_gens, pap_incomings, pap_requires = _pap_guard(
+        prog, plans, max(contract.generations, default=-1) + 1)
+    contract.generations.update(pap_gens)
+    contract.edges = (list(contract.edges) + chain_incomings + pap_incomings
                       + _tile_resets(prog, plans, {**guard_gens, **chain_gens}))
-    contract.requires = list(contract.requires) + chain_requires
+    contract.requires = list(contract.requires) + chain_requires + pap_requires
     return contract
 
 

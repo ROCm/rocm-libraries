@@ -1118,12 +1118,21 @@ class PhaseBuilder:
     def nested_pap(self, program):
         """Pipeline the second runtime loop that encloses the finished pipeline.
 
-        The enclosing loop (a persistent tile loop, for example) gets the
-        same phase structure: a steady Loop over every trip but the last and
-        a drain Let for the last.  Each trip runs the whole inner pipeline.
-        The outer PROLOGUE is empty because lowering issues the first trip's
-        inner PROLOGUE there and each next trip's inner PROLOGUE from the
-        trip before it.  SHORT is the zero-trip case.
+        The enclosing loop (a persistent tile loop) is pipelined by one chunk
+        across trips:
+
+        - Outer ``PROLOGUE`` issues the first tile's chunk-0 ``TENSOR_LOAD``s
+          (guarded by ``T >= 1``).
+        - Every inner ``PROLOGUE`` (and ``SHORT`` trip 0) drops those chunk-0
+          ``TENSOR_LOAD``s because they were already issued before the tile
+          began.
+        - Outer ``STEADY`` (``tile in [0, tile_extent - 1)``) prepends the next
+          tile's chunk-0 ``TENSOR_LOAD``s (at ``tile + 1, iter = 0``) to the
+          last inner ``DRAIN`` step (and the final ``SHORT`` trip), overlapping
+          them with the current tile's final drain compute.
+        - Outer ``DRAIN`` (``at tile = tile_extent - 1``) runs the last tile
+          with no next-tile prefetch.
+        - Outer ``SHORT`` is the zero-tile case.
         """
 
         enclosing = tuple(
@@ -1136,15 +1145,194 @@ class PhaseBuilder:
                 f"pipeline, found {len(enclosing)}"
             )
         outer = enclosing[0]
+
+        def split_sections(body):
+            sections = []
+            current_tag = None
+            current_nodes = []
+            for node in body:
+                if isinstance(node, Region):
+                    if current_tag is not None or current_nodes:
+                        sections.append((current_tag, tuple(current_nodes)))
+                    current_tag = node.tag
+                    current_nodes = []
+                else:
+                    current_nodes.append(node)
+            if current_tag is not None or current_nodes:
+                sections.append((current_tag, tuple(current_nodes)))
+            return sections
+
+        inner_conds = tuple(
+            node for node in outer.body
+            if isinstance(node, Cond)
+            and any(
+                isinstance(item, Region) and item.tag is PROLOGUE
+                for item in node.then_body
+            )
+        )
+        if len(inner_conds) > 1:
+            raise RuntimeError(
+                "NestedPapShape expects at most one inner pipeline Cond "
+                f"inside the enclosing loop, found {len(inner_conds)}"
+            )
+        inner_cond = inner_conds[0] if inner_conds else None
+        inner_sections = split_sections(
+            inner_cond.then_body if inner_cond is not None else outer.body
+        )
+        steady_loops = tuple(
+            node
+            for tag, nodes in inner_sections
+            if tag is STEADY
+            for node in _runtime_loops(nodes)
+        )
+        if len(steady_loops) != 1:
+            raise RuntimeError(
+                "NestedPapShape expects one inner steady runtime loop, "
+                f"found {len(steady_loops)}"
+            )
+        inner_axis = steady_loops[0].axis
+
+        def is_chunk0_tensor_load(node):
+            if not self._is_tensor_load(node):
+                return False
+            matched = False
+            for transfer in node.transfers:
+                for axis, expr in zip(
+                    transfer.local_tile.operand.axes,
+                    transfer.local_tile.indices,
+                ):
+                    if axis is inner_axis:
+                        if expr.constant_value != 0:
+                            return False
+                        matched = True
+            return matched
+
+        chunk0_loads = tuple(
+            node
+            for tag, nodes in inner_sections
+            if tag is PROLOGUE
+            for node in nodes
+            if is_chunk0_tensor_load(node)
+        )
+        if not chunk0_loads:
+            raise RuntimeError(
+                "NestedPapShape expects chunk-0 TENSOR_LOADs in the inner "
+                "PROLOGUE"
+            )
+
+        cold_loads = tuple(
+            substitute_operation(op, {outer.axis: outer.lo})
+            for op in chunk0_loads
+        )
+        next_loads = tuple(
+            substitute_operation(op, {outer.axis: outer.axis + 1})
+            for op in chunk0_loads
+        )
+
+        def rewrite_sections(sections, *, prefetch_next):
+            has_drain = any(tag is DRAIN for tag, _nodes in sections)
+            rebuilt = []
+            for tag, nodes in sections:
+                if tag is not None:
+                    rebuilt.append(Region(tag))
+                if tag is PROLOGUE:
+                    rebuilt.extend(
+                        node for node in nodes
+                        if not is_chunk0_tensor_load(node)
+                    )
+                elif tag is DRAIN and prefetch_next:
+                    last_let = max(
+                        (
+                            index
+                            for index, node in enumerate(nodes)
+                            if isinstance(node, Let)
+                            and node.axis is inner_axis
+                        ),
+                        default=None,
+                    )
+                    if last_let is None:
+                        raise RuntimeError(
+                            "NestedPapShape requires a DRAIN step binding the "
+                            "inner runtime axis to host next-tile prefetches"
+                        )
+                    for index, node in enumerate(nodes):
+                        if index == last_let:
+                            rebuilt.append(
+                                Let(
+                                    node.axis,
+                                    node.value,
+                                    (*next_loads, *node.body),
+                                )
+                            )
+                        else:
+                            rebuilt.append(node)
+                elif tag is STEADY and prefetch_next and not has_drain:
+                    rebuilt.extend(nodes)
+                    rebuilt.extend(next_loads)
+                else:
+                    rebuilt.extend(nodes)
+            return tuple(rebuilt)
+
+        if inner_cond is not None:
+            def rewrite_short(else_body, *, prefetch_next):
+                output = []
+                for node in else_body:
+                    if isinstance(node, Loop) and node.axis is inner_axis:
+                        rebuilt = []
+                        if prefetch_next:
+                            rebuilt.append(
+                                Cond(
+                                    inner_axis == inner_axis.extent - 1,
+                                    next_loads,
+                                    (),
+                                )
+                            )
+                        for item in node.body:
+                            if self._is_tensor_load(item):
+                                rebuilt.append(
+                                    Cond(inner_axis >= 1, (item,), ())
+                                )
+                            else:
+                                rebuilt.append(item)
+                        output.append(
+                            Loop(node.axis, node.lo, node.hi, tuple(rebuilt))
+                        )
+                    else:
+                        output.append(node)
+                return tuple(output)
+
+            def rewrite_inner_body(*, prefetch_next):
+                rewritten_cond = Cond(
+                    inner_cond.pred,
+                    rewrite_sections(
+                        inner_sections, prefetch_next=prefetch_next
+                    ),
+                    rewrite_short(
+                        inner_cond.else_body, prefetch_next=prefetch_next
+                    ),
+                )
+                return tuple(
+                    rewritten_cond if node is inner_cond else node
+                    for node in outer.body
+                )
+        else:
+            def rewrite_inner_body(*, prefetch_next):
+                return rewrite_sections(
+                    inner_sections, prefetch_next=prefetch_next
+                )
+
         last = outer.hi - 1
+        steady_body = rewrite_inner_body(prefetch_next=True)
+        drain_body = rewrite_inner_body(prefetch_next=False)
         replacement = Cond(
             outer.hi - outer.lo >= 1,
             (
                 Region(PROLOGUE),
+                Cond(inner_axis.extent >= 1, cold_loads, ()),
                 Region(STEADY),
-                Loop(outer.axis, outer.lo, last, outer.body),
+                Loop(outer.axis, outer.lo, last, steady_body),
                 Region(DRAIN),
-                Let(outer.axis, last, outer.body),
+                Let(outer.axis, last, drain_body),
             ),
             (Region(SHORT),),
         )

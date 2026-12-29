@@ -140,6 +140,10 @@ class GrIncrementRegions(Analysis):
         it is `pins`, handed to the solver.
         """
         blk = prog.blocks[lab]
+        if blk.block_role.kind is BlockRoleKind.PAP_PREFETCH:
+            # PAP rebuilds the next tile's global-read descriptor from scratch rather than
+            # advancing the current tile's descriptor.
+            return [], npeel
         # LOADS per chunk, which is only the region count while each region is its own movement.
         nmov = max(1, _n_movements(prog, unit))
         out = []

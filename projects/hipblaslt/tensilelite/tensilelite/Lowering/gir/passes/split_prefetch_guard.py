@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from ..cfg_edit import CfgEdit
 from ..nodes import (AbsolutePhase, BlockRole, BlockRoleKind, Bound, Mark, Move,
-                     Pred, copy_unit, first_shared_ref, pipeline_entry, read_operand)
+                     Pred, RelativePhase, copy_unit, first_shared_ref, pipeline_entry,
+                     read_operand)
 from .base import Pass
 from .early_exit import _drain_chain
 from .fold_short_path import folded
@@ -23,14 +24,18 @@ _ENTRY_SKIP_BLOCK, _ENTRY_PEEL_BLOCK = "prefetch_skip_entry", "prefetch_entry"
 
 
 def peel_generation(inst):
-    """The absolute peel generation a copy Move fetches, or None if `inst` is not a peel copy."""
+    """The peel generation a copy Move fetches, or None if `inst` is not a peel copy."""
     if not isinstance(inst, Move):
         return None
     members, dst_refs = copy_unit(inst)
     if members is None or not dst_refs:
         return None
     phase = dst_refs[0].phase
-    return phase.value if isinstance(phase, AbsolutePhase) else None
+    if isinstance(phase, AbsolutePhase):
+        return phase.value
+    if isinstance(phase, RelativePhase):
+        return phase.delta
+    return None
 
 
 def _copy_region(inst):
@@ -68,10 +73,15 @@ def _guarded_generation(blk):
     """The last peel generation, when the block fills more than one; else None.
 
     Only the last is guardable: TensileLite's ladder tests one trip count, and a deeper peel needs
-    the chain that #150 owns.
+    the chain that #150 owns.  Under PAP chunk 0 lives in ``PAP_COLD_LOAD`` / ``PAP_PREFETCH``,
+    so a peel-depth-2 prologue holds only generation 1.
     """
     gens = {g for g in (peel_generation(i) for i in blk.body) if g is not None}
-    return max(gens) if len(gens) == 2 else None
+    if len(gens) == 2:
+        return max(gens)
+    if gens == {1} and blk.block_role.count == 2:
+        return 1
+    return None
 
 
 class SplitPrefetchGuardPass(Pass):

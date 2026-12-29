@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from ..cfg_edit import CfgEdit
 from ..nodes import BlockRoleKind, CondGoto, CondChain
-from .early_exit import _drain_chain
+from .early_exit import _drain_chain, _drain_entry
 from ..analyses.cfg import NaturalLoops
 from .base import Pass
 
@@ -79,7 +79,7 @@ def _label_guard_arms(cfg, loops):
         if isinstance(t, CondChain):
             if any(p.label for p, _tgt in t.arms) or t.default_label:
                 continue                            # already labelled
-            drains = _drain_chain(prog)
+            drains = tuple(_drain_entry(prog, d) for d in _drain_chain(prog))
             deepest = drains[-1] if drains else None
             base = _SCAFFOLD_LABEL["early_exit"]
             arms = []
@@ -105,11 +105,12 @@ def _label_guard_arms(cfg, loops):
         # is outside every loop guards the entry to it. Both read off the back-edges, so an
         # unrolled body whose copies each test the counter needs no special case.
         kind = blk.block_role.kind
-        if kind is BlockRoleKind.PERSIST_GUARD:
+        if kind in (BlockRoleKind.PERSIST_GUARD, BlockRoleKind.PAP_GUARD):
             continue                                # the tile scheduler owns this branch
         if kind is BlockRoleKind.TILE_CLOSE:
             role = "tile_back_edge"
-        elif lab in loops.exiting or t.f_target in _drain_chain(prog)[:1]:
+        elif lab in loops.exiting or t.f_target in tuple(
+                _drain_entry(prog, d) for d in _drain_chain(prog)[:1]):
             # Skipping the loop for the first drain lands on the same LoopEndL as leaving it.
             role = "back_edge"
         else:

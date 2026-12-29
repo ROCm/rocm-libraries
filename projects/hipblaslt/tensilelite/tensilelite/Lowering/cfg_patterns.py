@@ -10,7 +10,7 @@ Patterns own CFG topology.  Operation projection remains in
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dc_replace
 import itertools
 
 from ..LoopModel.loopir import (
@@ -18,11 +18,14 @@ from ..LoopModel.loopir import (
     PROLOGUE,
     SHORT,
     STEADY,
+    TENSOR_LOAD,
     Cond,
     Let,
     Loop,
+    Movement,
     Program,
     Region,
+    walk,
 )
 from .loopir_to_gir import (
     BlockBinding as _BlockBinding,
@@ -32,6 +35,7 @@ from .loopir_to_gir import (
 )
 from .gir.cfg_edit import CfgEdit
 from .gir.nodes import (
+    AbsolutePhase,
     Block,
     BlockRole,
     BlockRoleKind,
@@ -40,10 +44,16 @@ from .gir.nodes import (
     EXIT,
     Goto,
     Mark,
+    Mma,
+    Move,
     Pred,
+    RelativePhase,
     Return,
     Trips,
+    blocks_for_role,
+    copy_unit,
     counted_back_edge,
+    descriptor_unit,
     terminator_targets,
 )
 
@@ -95,6 +105,9 @@ def _nested_parts(body):
         short = _marked_segments(node.else_body)
         if {PROLOGUE, STEADY, DRAIN} <= set(regions):
             return PipelineParts(node, regions, short)
+    regions = _marked_segments(body)
+    if {PROLOGUE, STEADY} <= set(regions):
+        return PipelineParts(None, regions, {})
     return None
 
 
@@ -721,9 +734,20 @@ class PipelinePhases(CfgPattern):
         return gir
 
 
-@CfgPattern.register(priority=200)
+@CfgPattern.register(priority=450)
 class NestedPipeline(PipelinePhases):
-    """Pipeline with an inner structural pipeline inside steady."""
+    """Pipeline with an inner structural pipeline inside steady (PAP).
+
+    For ``NestedPapShape`` (an enclosing persistent loop pipelined by one chunk
+    across trips), lowers the inner pipeline as its own CFG and wraps it with::
+
+        persist_guard -> pap_cold_load -> tile_setup -> prologue -> ...
+          -> pap_guard -> pap_prefetch -> drain_last -> tile_close -> tile_setup | end
+
+    Unlike :class:`PersistentPipeline`, the outer back-edge carries the LDS
+    generation forward by ``+1`` rather than resetting to 0, matching PAP's
+    bank-preserving handoff into the next tile.
+    """
 
     def match(self, fragment, profile=None):
         parts = _pipeline_parts(fragment)
@@ -735,6 +759,245 @@ class NestedPipeline(PipelinePhases):
             if isinstance(node, Loop)
         ]
         return bool(steady and _nested_parts(steady[0].body))
+
+    @staticmethod
+    def _tensor_loads(nodes):
+        return tuple(
+            node for node in walk(nodes)
+            if isinstance(node, Movement) and node.op is TENSOR_LOAD
+        )
+
+    @staticmethod
+    def _pap_loads(outer_loop):
+        inner = _nested_parts(outer_loop.body)
+        if inner is None:
+            return ()
+        if DRAIN in inner.regions:
+            lets = [n for n in inner.regions[DRAIN] if isinstance(n, Let)]
+            if not lets:
+                return ()
+            return NestedPipeline._tensor_loads(lets[-1].body)
+        return tuple(
+            n for n in inner.regions.get(STEADY, ())
+            if isinstance(n, Movement) and n.op is TENSOR_LOAD
+        )
+
+    @staticmethod
+    def _gen_for_ref(ref, gens):
+        operand = str(ref.tile.operand)
+        if (operand, 0) in gens:
+            return gens[(operand, 0)]
+        for (op_name, _region), gen in gens.items():
+            if op_name == operand:
+                return gen
+        return None
+
+    @classmethod
+    def _relativize_move(cls, inst, gens, *, dst_delta=None):
+        if not isinstance(inst, Move):
+            return inst
+
+        def rewrite_ref(ref, override):
+            if ref.tile.space != "shared":
+                return ref
+            gen = cls._gen_for_ref(ref, gens)
+            if gen is None:
+                return ref
+            if override is not None:
+                return _dc_replace(ref, phase=RelativePhase(gen, int(override)))
+            if isinstance(ref.phase, AbsolutePhase):
+                return _dc_replace(ref, phase=RelativePhase(gen, int(ref.phase.value)))
+            return ref
+
+        return _dc_replace(
+            inst,
+            srcs=tuple(rewrite_ref(r, None) for r in inst.srcs),
+            dsts=tuple(rewrite_ref(r, dst_delta) for r in inst.dsts),
+        )
+
+    def emit(self, fragment, profile, *, include_dependencies=True, enclosing=None):
+        parts = _pipeline_parts(fragment)
+        if parts is None:
+            raise RuntimeError("NestedPipeline requires outer pipeline Regions")
+        cold_loads = self._tensor_loads(parts.regions.get(PROLOGUE, ()))
+        outer_loop = next(
+            node for node in parts.regions[STEADY] if isinstance(node, Loop)
+        )
+        outer_drain = next(
+            (node for node in parts.regions.get(DRAIN, ()) if isinstance(node, Let)),
+            None,
+        )
+        if not cold_loads or outer_drain is None:
+            return super().emit(
+                fragment,
+                profile,
+                include_dependencies=include_dependencies,
+                enclosing=enclosing,
+            )
+
+        pap_loads = self._pap_loads(outer_loop)
+        tile = Program(
+            fragment.params,
+            fragment.axes,
+            fragment.operands,
+            outer_drain.body,
+            fragment.agents,
+        )
+        gir = CfgPattern.match_root(tile, profile).emit(
+            tile,
+            profile,
+            include_dependencies=include_dependencies,
+            enclosing=fragment,
+        )
+
+        # Every prologue shared access rotates with the tile-entry LDS bank
+        # rather than pinning to physical bank 0.
+        prologue_label = gir.entry
+        prologue_blk = gir.blocks[prologue_label]
+        prologue_blk.body = [
+            self._relativize_move(inst, gir.gens)
+            for inst in prologue_blk.body
+        ]
+        if not any(isinstance(inst, (Move, Mma)) for inst in prologue_blk.body):
+            prologue_blk.body.append(Mark("guard_anchor", {}))
+
+        deps, issue_axes, source_issue_axes, env = _projection_inputs(
+            tile, profile, include_dependencies, enclosing=fragment
+        )
+        cold_moves, _ = _convert_body(
+            cold_loads,
+            gir.gens,
+            deps,
+            env,
+            profile=profile,
+            carried=True,
+            before_loop=True,
+            issue_axes=issue_axes,
+            source_issue_axes=source_issue_axes,
+        )
+        cold_moves = [
+            self._relativize_move(inst, gir.gens, dst_delta=0)
+            for inst in cold_moves
+        ]
+        pap_moves = []
+        if pap_loads:
+            raw_pap, _ = _convert_body(
+                pap_loads,
+                gir.gens,
+                deps,
+                env,
+                profile=profile,
+                carried=True,
+                before_loop=False,
+                issue_axes=issue_axes,
+                source_issue_axes=source_issue_axes,
+            )
+            pap_moves = [
+                self._relativize_move(inst, gir.gens, dst_delta=1)
+                for inst in raw_pap
+            ]
+
+        variable, sub = _parameter_minus_constant(outer_loop.hi - outer_loop.lo)
+        entry_sub = max(0, int(sub) - 1)
+        drains = blocks_for_role(gir, BlockRoleKind.DRAIN)
+
+        # Units initialized to chunk 0 / bank 0 at tile_setup so both cold and
+        # primed tiles share the same post-first-load gr_increment and swap.
+        setup_pins = []
+        seen_gr, seen_swap = set(), set()
+        for inst in cold_moves:
+            members, _refs = copy_unit(inst)
+            if members is None:
+                continue
+            unit = tuple(members)
+            if unit not in seen_gr:
+                seen_gr.add(unit)
+                setup_pins.append(Mark("chunk_pin", {"unit": unit, "chunk": 0}))
+            desc = descriptor_unit(gir, members)
+            if desc not in seen_swap:
+                seen_swap.add(desc)
+                setup_pins.append(
+                    Mark("buffer_pin", {"hop": "tensor_load", "unit": desc, "gen": 0})
+                )
+
+        with CfgEdit(gir) as cfg:
+            if pap_moves and drains:
+                drain_last = drains[-1].label
+                pap_prefetch = cfg.add_block(
+                    "pap_prefetch",
+                    body=list(pap_moves),
+                    term=Goto(drain_last),
+                    block_role=BlockRole.pap_prefetch(),
+                )
+                pap_guard = cfg.add_block(
+                    "pap_guard",
+                    body=[Mark("phase_boundary", {"phase": "pap_guard"})],
+                    term=CondGoto(
+                        Pred(variable, ">", Bound(const=int(sub))),
+                        pap_prefetch.label,
+                        drain_last,
+                    ),
+                    block_role=BlockRole.pap_guard(),
+                )
+                for label in [
+                    label for label, block in gir.blocks.items()
+                    if label not in (pap_guard.label, pap_prefetch.label)
+                    and drain_last in terminator_targets(block.term)
+                ]:
+                    cfg.retarget(label, drain_last, pap_guard.label)
+                cfg.place_before(drain_last, (pap_guard.label, pap_prefetch.label))
+
+            close = cfg.add_block(
+                "tile_close",
+                body=[Mark("phase_boundary", {"phase": "tile_close"})],
+                term=Goto(EXIT),
+                block_role=BlockRole.tile_close(),
+            )
+            for label in [
+                label for label, block in gir.blocks.items()
+                if label != close.label and EXIT in terminator_targets(block.term)
+            ]:
+                cfg.retarget(label, EXIT, close.label)
+            close.body.extend(gir.blocks[EXIT].body)
+            gir.blocks[EXIT].body = []
+
+            setup = cfg.add_block(
+                "tile_setup",
+                body=[Mark("phase_boundary", {"phase": "tile_setup"}), *setup_pins],
+                term=Goto(prologue_label),
+                block_role=BlockRole.tile_setup(),
+            )
+            cfg.branch(close.label, counted_back_edge(
+                Trips(variable, entry_sub), setup.label, EXIT))
+            _bind_block(
+                gir,
+                close.label,
+                _BlockBinding(loop_axis=outer_loop.axis, span=1),
+            )
+
+            cold = cfg.add_block(
+                "pap_cold_load",
+                body=list(cold_moves),
+                term=Goto(setup.label),
+                block_role=BlockRole.pap_cold_load(),
+            )
+            guard = cfg.add_block(
+                "persist_guard",
+                body=[Mark("phase_boundary", {"phase": "persist_guard"})],
+                term=CondGoto(
+                    Pred(variable, ">", Bound(const=entry_sub)),
+                    cold.label,
+                    EXIT,
+                ),
+                block_role=BlockRole.persist_guard(),
+            )
+            _bind_block(gir, guard.label, _BlockBinding(absolute=True, handoff=0))
+            _bind_block(gir, prologue_label, _BlockBinding())
+            cfg.place_before(
+                prologue_label, (guard.label, cold.label, setup.label)
+            )
+            gir.entry = guard.label
+        return gir
 
 
 @CfgPattern.register(priority=300)

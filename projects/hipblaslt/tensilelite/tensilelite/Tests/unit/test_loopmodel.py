@@ -4154,10 +4154,18 @@ def test_nested_pap_shape_is_selected_by_an_enclosing_runtime_loop():
     drain = next(
         node for node in outer.then_body if isinstance(node, loopir.Let))
     assert steady.axis is tile and drain.axis is tile
-    assert not any(
-        isinstance(node, loopir.Movement)
-        for node in outer.then_body
-    )
+    # Outer PROLOGUE holds tile 0's guarded chunk-0 loads.
+    outer_prologue_cond = next(
+        node for node in outer.then_body if isinstance(node, loopir.Cond))
+    cold_loads = [
+        node for node in outer_prologue_cond.then_body
+        if isinstance(node, loopir.Movement) and node.op is loopir.TENSOR_LOAD
+    ]
+    assert len(cold_loads) == 2
+    for op in cold_loads:
+        tile_idx, iter_idx = op.transfers[0].local_tile.indices[:2]
+        assert tile_idx.constant_value == 0
+        assert iter_idx.constant_value == 0
     for trip in (steady.body, drain.body):
         tags = [
             node.tag for node in loopir.walk(trip)
@@ -4165,6 +4173,72 @@ def test_nested_pap_shape_is_selected_by_an_enclosing_runtime_loop():
         ]
         assert {loopir.PROLOGUE, loopir.STEADY} <= set(tags)
         assert tags.count(loopir.PROLOGUE) == 1
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_nested_pap_pipelines_first_chunk_across_tiles(pgr):
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    point = _RAW_PARAMS_TO_THETA(calculate_registers({
+        **mi_inputs(BF16_NT_KMN),
+        "Persistent": True,
+        "PrefetchAcrossPersistent": 1,
+        "PrefetchGlobalRead": pgr,
+    }))
+    decoded = decode_theta(point)
+    assert decoded.program.shape == "NestedPapShape"
+    assert validate_loopir(decoded.program) == []
+    assert validate_loopir(decoded.program, decoded.profile) == []
+
+    (outer,) = decoded.program.body
+    persist = next(
+        axis for axis in decoded.program.axes if axis.name == "persist")
+    steady = next(
+        node for node in outer.then_body if isinstance(node, loopir.Loop))
+    drain = next(
+        node for node in outer.then_body if isinstance(node, loopir.Let))
+    assert steady.axis is persist and drain.axis is persist
+
+    def inner_region_loads(trip_body, region_tag):
+        inner_cond = next(
+            node for node in trip_body if isinstance(node, loopir.Cond))
+        active = None
+        found = []
+        for node in inner_cond.then_body:
+            if isinstance(node, loopir.Region):
+                active = node.tag
+                continue
+            if active is region_tag:
+                for sub in loopir.walk((node,)):
+                    if isinstance(sub, loopir.Movement) and sub.op is loopir.TENSOR_LOAD:
+                        found.append(sub)
+        return found
+
+    # Inner PROLOGUE has no iter=0 tensor_load (only iter=1 for PGR=2).
+    for trip in (steady.body, drain.body):
+        pro_loads = inner_region_loads(trip, loopir.PROLOGUE)
+        expected_iters = [1, 1] if pgr == 2 else []
+        assert [
+            op.transfers[0].local_tile.indices[1].constant_value
+            for op in pro_loads
+        ] == expected_iters
+
+    # Outer STEADY's last inner DRAIN step prefetches (persist + 1, iter = 0).
+    steady_drain_loads = inner_region_loads(steady.body, loopir.DRAIN)
+    assert len(steady_drain_loads) == 2
+    for op in steady_drain_loads:
+        tile_idx, iter_idx = op.transfers[0].local_tile.indices[:2]
+        assert loopir.expr_equivalent(tile_idx, persist + 1)
+        assert iter_idx.constant_value == 0
+
+    # Outer DRAIN (last tile) issues no next-tile prefetch in DRAIN or SHORT.
+    assert inner_region_loads(drain.body, loopir.DRAIN) == []
+    drain_inner_cond = next(
+        node for node in drain.body if isinstance(node, loopir.Cond))
+    for sub in loopir.walk(drain_inner_cond.else_body):
+        if isinstance(sub, loopir.Movement) and sub.op is loopir.TENSOR_LOAD:
+            tile_idx = sub.transfers[0].local_tile.indices[0]
+            assert loopir.expr_equivalent(tile_idx, persist)
 
 
 def test_hand_authored_program_gets_profile_without_shape_decoder():
