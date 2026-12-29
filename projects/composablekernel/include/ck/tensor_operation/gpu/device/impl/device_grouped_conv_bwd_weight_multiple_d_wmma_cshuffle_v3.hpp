@@ -663,6 +663,32 @@ struct DeviceGroupedConvBwdWeightMultipleD_Wmma_CShuffleV3
                 // Cap k_batch_ to 128 to avoid accuracy issues
                 k_batch_ = std::min(k_batch_, 128);
 
+                k_batch_ = largest_supported_k_batch(k_batch_, [&](index_t k_batch) {
+                    return is_supported_once_workspace_attached<DeviceOp>(
+                        Argument{p_in_grid,
+                                 p_wei_grid,
+                                 p_out_grid,
+                                 p_ds,
+                                 b_g_n_c_wis_lengths,
+                                 b_g_n_c_wis_strides,
+                                 e_g_k_c_xs_lengths,
+                                 e_g_k_c_xs_strides,
+                                 a_g_n_k_wos_lengths,
+                                 a_g_n_k_wos_strides,
+                                 ds_g_k_c_xs_lengths,
+                                 ds_g_k_c_xs_strides,
+                                 conv_filter_strides,
+                                 conv_filter_dilations,
+                                 input_left_pads,
+                                 input_right_pads,
+                                 M01,
+                                 N01,
+                                 in_element_op,
+                                 wei_element_op,
+                                 out_element_op,
+                                 k_batch});
+                });
+
                 if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
                 {
                     std::cout << "[SPLIT-K AUTODEDUCE] k_batch max value: " << k_batch_max
