@@ -171,6 +171,15 @@ def read(path):
         return f.read()
 
 
+def solutionUids(paths):
+    """The SolutionUIDs in the files, each with the file of every solution that has it."""
+    owners = {}
+    for path in paths:
+        for uid in re.findall(r"^\s*(?:- )*SolutionUID:\s*['\"]?(\w+)", read(path), re.M):
+            owners.setdefault(uid, []).append(str(path))
+    return owners
+
+
 def seedFile(path, replace=("missing",)):
     """Writes the files whose state is in ``replace``. Returns (files written, solutions dropped per
     file, state of each file before), or None for other types."""
@@ -234,9 +243,12 @@ def main():
         print(f"kept, tuned or edited: {target}")
     for target in kept["stale"]:
         print(f"kept, but its Default file changed (see --update): {target}")
-    # The processes draw their UIDs independently. The files that existed come first, so they keep theirs.
-    new = set(written)
-    replaced = rewrite_colliding_solution_uids([f for f in files if f not in new] + written)
+    # The processes draw their UIDs independently. Only the new files may change.
+    owners = solutionUids(set(files) - set(written))
+    for uid, paths in owners.items():
+        if len(paths) > 1:
+            print(f"kept, but SolutionUID {uid} is used {len(paths)} times: {', '.join(sorted(set(paths)))}")
+    replaced = rewrite_colliding_solution_uids(written, reserved=owners)
     print(f"{eligible} Default files, {len(written)} files written, {replaced} colliding SolutionUIDs replaced")
 
 
