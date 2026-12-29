@@ -25,6 +25,7 @@
 #pragma once
 
 #include "rocsparse_common.hpp"
+#include "rocsparse_givens_rotation.hpp"
 
 namespace rocsparse
 {
@@ -51,6 +52,24 @@ namespace rocsparse
         {
             out[batch_count * i + b] = in[batch_stride * i + b];
         }
+    }
+
+    // Exponent e, zero or positive, that brings the largest magnitude `largest` of a group of
+    // real entries below 2^(max_exponent - 4), by dividing every entry of the group by 2^e. The
+    // exponent is zero unless `largest` is already at or above that bound, and for a zero or a
+    // non-finite `largest`. That leaves a factor of 8 of room above the group, for sums of a
+    // few entries times coefficients of magnitude at most two.
+    template <typename T>
+    __device__ __forceinline__ int gpsv_headroom_exponent(T largest)
+    {
+        constexpr int max_exponent = std::numeric_limits<T>::max_exponent;
+
+        if(std::isfinite(largest)
+           && largest >= rocsparse::scalbn(static_cast<T>(1), max_exponent - 4))
+        {
+            return rocsparse::ilogb(largest) - (max_exponent - 5);
+        }
+        return 0;
     }
 
     template <uint32_t BLOCKSIZE, typename T>
@@ -115,56 +134,130 @@ namespace rocsparse
                 Bp2  = B[idp2c];
             }
 
-            T v1 = dlp1;
-            T v2 = dsp2;
+            T v1   = dlp1;
+            T v2   = dsp2;
+            T diag = d[idp0];
 
-            T v1v2sq = rocsparse::fma(v1, v1, v2 * v2);
-
-            if(v1v2sq != static_cast<T>(0))
+            // The reflector depends only on the ratios of diag, v1, and v2. Divide by
+            // the largest one before squaring: v1^2 + v2^2 overflows or underflows once
+            // the bands leave the square root of the floating-point range. The squared
+            // length of the scaled values can still round to zero when v1 and v2 are tiny
+            // next to diag, so whether there is anything to eliminate is decided from
+            // the entries themselves below, not from that squared length.
+            T scale = rocsparse::max(rocsparse::abs(diag),
+                                     rocsparse::max(rocsparse::abs(v1), rocsparse::abs(v2)));
+            T sd    = diag;
+            T sv1   = v1;
+            T sv2   = v2;
+            if(scale != static_cast<T>(0))
             {
-                T diag = d[idp0];
-                T val  = rocsparse::sqrt(rocsparse::fma(diag, diag, v1v2sq));
-                T a_ii = (rocsparse::gt(diag, static_cast<T>(0))) ? diag + val : diag - val;
+                sd  = diag / scale;
+                sv1 = v1 / scale;
+                sv2 = v2 / scale;
+            }
 
-                v1 = v1 / a_ii;
-                v2 = v2 / a_ii;
+            T v1v2sq = rocsparse::fma(sv1, sv1, sv2 * sv2);
+
+            // Skipping on v1v2sq == 0 would also skip a lower coefficient that is nonzero
+            // but small next to diag. That row still has to be eliminated.
+            if(v1 != static_cast<T>(0) || v2 != static_cast<T>(0))
+            {
+                T val  = rocsparse::sqrt(rocsparse::fma(sd, sd, v1v2sq));
+                T a_ii = (rocsparse::gt(sd, static_cast<T>(0))) ? sd + val : sd - val;
+
+                v1 = sv1 / a_ii;
+                v2 = sv2 / a_ii;
 
                 T sq   = a_ii * a_ii;
                 T beta = static_cast<T>(2) * sq / (v1v2sq + sq);
                 T tau  = static_cast<T>(2)
                         / rocsparse::fma(v2, v2, (rocsparse::fma(v1, v1, static_cast<T>(1))));
 
-                // Process the five diagonals
-                T d1 = rocsparse::fma(v2, dsp2, rocsparse::fma(v1, dlp1, diag)) * beta;
-                T d2 = rocsparse::fma(v2, dlp2, rocsparse::fma(v1, dp1, du[idp0])) * beta;
-                T d3 = rocsparse::fma(v2, dp2, rocsparse::fma(v1, dup1, dw[idp0])) * beta;
-                T d4 = rocsparse::fma(v2, dup2, rocsparse::fma(v1, dwp1, t1[idp0c])) * beta;
-                T d5 = rocsparse::fma(v2, dwp2, rocsparse::fma(v1, t1[idp1c], t2[idp0c])) * beta;
-                T fs = rocsparse::fma(v2, Bp2, rocsparse::fma(v1, Bp1, B[idp0c])) * tau;
+                // |v1|, |v2| <= 1, beta <= 2 and tau <= 2, so with M the largest magnitude of
+                // the entries in the three rows, d1 .. d5 and fs are at most 6 M and the
+                // updated entries at most 7 M. The updated entries can fit in T while d1 .. d5
+                // and fs, which are subtracted from them, do not: the entries themselves are
+                // near the largest finite value. So the bands and the right-hand side are
+                // scaled down by a power of two, each by its own exponent, once their largest
+                // entry leaves no room for a factor of 7. The exponents are zero, and the
+                // scaling does nothing, for all but those entries.
+                const T t1_0 = t1[idp0c];
+                const T t2_0 = t2[idp0c];
+                const T t1_1 = t1[idp1c];
+                const T du_0 = du[idp0];
+                const T dw_0 = dw[idp0];
+                const T B_0  = B[idp0c];
 
-                // Update
-                d[idp0] -= d1;
-                du[idp0] -= d2;
-                dw[idp0] -= d3;
-                t1[idp0c] -= d4;
-                t2[idp0c] -= d5;
-                B[idp0c] -= fs;
+                using real_t = decltype(rocsparse::abs(T{}));
+
+                const real_t band_max = rocsparse::max(
+                    rocsparse::max(
+                        rocsparse::max(rocsparse::max(rocsparse::abs(diag), rocsparse::abs(du_0)),
+                                       rocsparse::max(rocsparse::abs(dw_0), rocsparse::abs(t1_0))),
+                        rocsparse::max(rocsparse::max(rocsparse::abs(t2_0), rocsparse::abs(dlp1)),
+                                       rocsparse::max(rocsparse::abs(dp1), rocsparse::abs(dup1)))),
+                    rocsparse::max(
+                        rocsparse::max(rocsparse::max(rocsparse::abs(dwp1), rocsparse::abs(t1_1)),
+                                       rocsparse::max(rocsparse::abs(dsp2), rocsparse::abs(dlp2))),
+                        rocsparse::max(rocsparse::max(rocsparse::abs(dp2), rocsparse::abs(dup2)),
+                                       rocsparse::abs(dwp2))));
+                const real_t rhs_max = rocsparse::max(
+                    rocsparse::abs(B_0), rocsparse::max(rocsparse::abs(Bp1), rocsparse::abs(Bp2)));
+                const int eb = gpsv_headroom_exponent(band_max);
+                const int er = gpsv_headroom_exponent(rhs_max);
+
+                const T s_diag = rocsparse::scalbn(diag, -eb);
+                const T s_du_0 = rocsparse::scalbn(du_0, -eb);
+                const T s_dw_0 = rocsparse::scalbn(dw_0, -eb);
+                const T s_t1_0 = rocsparse::scalbn(t1_0, -eb);
+                const T s_t2_0 = rocsparse::scalbn(t2_0, -eb);
+                const T s_B_0  = rocsparse::scalbn(B_0, -er);
+
+                const T s_dlp1 = rocsparse::scalbn(dlp1, -eb);
+                const T s_dp1  = rocsparse::scalbn(dp1, -eb);
+                const T s_dup1 = rocsparse::scalbn(dup1, -eb);
+                const T s_dwp1 = rocsparse::scalbn(dwp1, -eb);
+                const T s_t1_1 = rocsparse::scalbn(t1_1, -eb);
+                const T s_Bp1  = rocsparse::scalbn(Bp1, -er);
+
+                const T s_dsp2 = rocsparse::scalbn(dsp2, -eb);
+                const T s_dlp2 = rocsparse::scalbn(dlp2, -eb);
+                const T s_dp2  = rocsparse::scalbn(dp2, -eb);
+                const T s_dup2 = rocsparse::scalbn(dup2, -eb);
+                const T s_dwp2 = rocsparse::scalbn(dwp2, -eb);
+                const T s_Bp2  = rocsparse::scalbn(Bp2, -er);
+
+                // Process the five diagonals
+                T d1 = rocsparse::fma(v2, s_dsp2, rocsparse::fma(v1, s_dlp1, s_diag)) * beta;
+                T d2 = rocsparse::fma(v2, s_dlp2, rocsparse::fma(v1, s_dp1, s_du_0)) * beta;
+                T d3 = rocsparse::fma(v2, s_dp2, rocsparse::fma(v1, s_dup1, s_dw_0)) * beta;
+                T d4 = rocsparse::fma(v2, s_dup2, rocsparse::fma(v1, s_dwp1, s_t1_0)) * beta;
+                T d5 = rocsparse::fma(v2, s_dwp2, rocsparse::fma(v1, s_t1_1, s_t2_0)) * beta;
+                T fs = rocsparse::fma(v2, s_Bp2, rocsparse::fma(v1, s_Bp1, s_B_0)) * tau;
+
+                // Update, and scale the updated entries back.
+                d[idp0]   = rocsparse::scalbn(s_diag - d1, eb);
+                du[idp0]  = rocsparse::scalbn(s_du_0 - d2, eb);
+                dw[idp0]  = rocsparse::scalbn(s_dw_0 - d3, eb);
+                t1[idp0c] = rocsparse::scalbn(s_t1_0 - d4, eb);
+                t2[idp0c] = rocsparse::scalbn(s_t2_0 - d5, eb);
+                B[idp0c]  = rocsparse::scalbn(s_B_0 - fs, er);
 
                 dl[idp1]  = v1;
-                d[idp1]   = rocsparse::fma(-d2, v1, dp1);
-                du[idp1]  = rocsparse::fma(-d3, v1, dup1);
-                dw[idp1]  = rocsparse::fma(-d4, v1, dwp1);
-                t1[idp1c] = rocsparse::fma(-d5, v1, t1[idp1c]);
-                B[idp1c]  = rocsparse::fma(-v1, fs, Bp1);
+                d[idp1]   = rocsparse::scalbn(rocsparse::fma(-d2, v1, s_dp1), eb);
+                du[idp1]  = rocsparse::scalbn(rocsparse::fma(-d3, v1, s_dup1), eb);
+                dw[idp1]  = rocsparse::scalbn(rocsparse::fma(-d4, v1, s_dwp1), eb);
+                t1[idp1c] = rocsparse::scalbn(rocsparse::fma(-d5, v1, s_t1_1), eb);
+                B[idp1c]  = rocsparse::scalbn(rocsparse::fma(-v1, fs, s_Bp1), er);
 
                 if(!second_last_row)
                 {
                     ds[idp2] = v2;
-                    dl[idp2] = rocsparse::fma(-d2, v2, dlp2);
-                    d[idp2]  = rocsparse::fma(-d3, v2, dp2);
-                    du[idp2] = rocsparse::fma(-d4, v2, dup2);
-                    dw[idp2] = rocsparse::fma(-d5, v2, dwp2);
-                    B[idp2c] = rocsparse::fma(-v2, fs, Bp2);
+                    dl[idp2] = rocsparse::scalbn(rocsparse::fma(-d2, v2, s_dlp2), eb);
+                    d[idp2]  = rocsparse::scalbn(rocsparse::fma(-d3, v2, s_dp2), eb);
+                    du[idp2] = rocsparse::scalbn(rocsparse::fma(-d4, v2, s_dup2), eb);
+                    dw[idp2] = rocsparse::scalbn(rocsparse::fma(-d5, v2, s_dwp2), eb);
+                    B[idp2c] = rocsparse::scalbn(rocsparse::fma(-v2, fs, s_Bp2), er);
                 }
             }
         }
@@ -218,9 +311,8 @@ namespace rocsparse
             rocsparse_int ind_k_2 = batch_stride * (i + 2) + gid;
 
             // For penta diagonal matrices, need to apply two givens rotations to remove lower and lower - 1 entries
-            T radius    = static_cast<T>(0);
-            T cos_theta = static_cast<T>(0);
-            T sin_theta = static_cast<T>(0);
+            T cos_theta;
+            T sin_theta;
 
             // Apply first Givens rotation
             // | cos  sin | |lk_1 dk_1 uk_1 wk_1 0   |
@@ -235,11 +327,7 @@ namespace rocsparse
             T wk_1 = dw[ind_k_1];
             T wk_2 = dw[ind_k_2];
 
-            radius = rocsparse::sqrt(rocsparse::abs(
-                rocsparse::fma(lk_1, rocsparse::conj(lk_1), sk_2 * rocsparse::conj(sk_2))));
-
-            cos_theta = rocsparse::conj(lk_1) / radius;
-            sin_theta = rocsparse::conj(sk_2) / radius;
+            rocsparse::givens_rotation(lk_1, sk_2, cos_theta, sin_theta);
 
             T dlk_1_new = rocsparse::fma(lk_1, cos_theta, sk_2 * sin_theta);
             T dk_1_new  = rocsparse::fma(dk_1, cos_theta, lk_2 * sin_theta);
@@ -281,10 +369,7 @@ namespace rocsparse
             T rk   = r3[batch_count * i + gid];
             T rk_1 = r3[batch_count * (i + 1) + gid];
 
-            radius    = rocsparse::sqrt(rocsparse::abs(
-                rocsparse::fma(dk, rocsparse::conj(dk), lk_1 * rocsparse::conj(lk_1))));
-            cos_theta = rocsparse::conj(dk) / radius;
-            sin_theta = rocsparse::conj(lk_1) / radius;
+            rocsparse::givens_rotation(dk, lk_1, cos_theta, sin_theta);
 
             d[ind_k]   = rocsparse::fma(dk, cos_theta, lk_1 * sin_theta);
             d[ind_k_1] = rocsparse::fma(
@@ -322,10 +407,9 @@ namespace rocsparse
         T rk   = r3[batch_count * (m - 2) + gid];
         T rk_1 = r3[batch_count * (m - 1) + gid];
 
-        T radius = rocsparse::sqrt(
-            rocsparse::abs(rocsparse::fma(dk, rocsparse::conj(dk), lk_1 * rocsparse::conj(lk_1))));
-        T cos_theta = rocsparse::conj(dk) / radius;
-        T sin_theta = rocsparse::conj(lk_1) / radius;
+        T cos_theta;
+        T sin_theta;
+        rocsparse::givens_rotation(dk, lk_1, cos_theta, sin_theta);
 
         d[batch_stride * (m - 2) + gid] = rocsparse::fma(dk, cos_theta, lk_1 * sin_theta);
         d[batch_stride * (m - 1) + gid]
@@ -350,38 +434,38 @@ namespace rocsparse
             = rocsparse::fma(-xk, rocsparse::conj(sin_theta), xk_1 * rocsparse::conj(cos_theta));
 
         // Backward substitution on upper triangular R * x = x
-        x[batch_stride * (m - 1) + gid]
-            = x[batch_stride * (m - 1) + gid] / d[batch_stride * (m - 1) + gid];
-        x[batch_stride * (m - 2) + gid]
-            = (x[batch_stride * (m - 2) + gid]
-               - du[batch_stride * (m - 2) + gid] * x[batch_stride * (m - 1) + gid])
-              / d[batch_stride * (m - 2) + gid];
+        x[batch_stride * (m - 1) + gid] = rocsparse::scaled_div(x[batch_stride * (m - 1) + gid],
+                                                                d[batch_stride * (m - 1) + gid]);
+        x[batch_stride * (m - 2) + gid] = rocsparse::scaled_div(
+            x[batch_stride * (m - 2) + gid]
+                - du[batch_stride * (m - 2) + gid] * x[batch_stride * (m - 1) + gid],
+            d[batch_stride * (m - 2) + gid]);
 
-        x[batch_stride * (m - 3) + gid]
-            = (x[batch_stride * (m - 3) + gid]
-               - du[batch_stride * (m - 3) + gid] * x[batch_stride * (m - 2) + gid]
-               - dw[batch_stride * (m - 3) + gid] * x[batch_stride * (m - 1) + gid])
-              / d[batch_stride * (m - 3) + gid];
+        x[batch_stride * (m - 3) + gid] = rocsparse::scaled_div(
+            x[batch_stride * (m - 3) + gid]
+                - du[batch_stride * (m - 3) + gid] * x[batch_stride * (m - 2) + gid]
+                - dw[batch_stride * (m - 3) + gid] * x[batch_stride * (m - 1) + gid],
+            d[batch_stride * (m - 3) + gid]);
 
         if(m >= 4)
         {
-            x[batch_stride * (m - 4) + gid]
-                = (x[batch_stride * (m - 4) + gid]
-                   - du[batch_stride * (m - 4) + gid] * x[batch_stride * (m - 3) + gid]
-                   - dw[batch_stride * (m - 4) + gid] * x[batch_stride * (m - 2) + gid]
-                   - r3[batch_count * (m - 4) + gid] * x[batch_stride * (m - 1) + gid])
-                  / d[batch_stride * (m - 4) + gid];
+            x[batch_stride * (m - 4) + gid] = rocsparse::scaled_div(
+                x[batch_stride * (m - 4) + gid]
+                    - du[batch_stride * (m - 4) + gid] * x[batch_stride * (m - 3) + gid]
+                    - dw[batch_stride * (m - 4) + gid] * x[batch_stride * (m - 2) + gid]
+                    - r3[batch_count * (m - 4) + gid] * x[batch_stride * (m - 1) + gid],
+                d[batch_stride * (m - 4) + gid]);
         }
 
         for(rocsparse_int i = m - 5; i >= 0; i--)
         {
-            x[batch_stride * i + gid]
-                = (x[batch_stride * i + gid]
-                   - du[batch_stride * i + gid] * x[batch_stride * (i + 1) + gid]
-                   - dw[batch_stride * i + gid] * x[batch_stride * (i + 2) + gid]
-                   - r3[batch_count * i + gid] * x[batch_stride * (i + 3) + gid]
-                   - r4[batch_count * i + gid] * x[batch_stride * (i + 4) + gid])
-                  / d[batch_stride * i + gid];
+            x[batch_stride * i + gid] = rocsparse::scaled_div(
+                x[batch_stride * i + gid]
+                    - du[batch_stride * i + gid] * x[batch_stride * (i + 1) + gid]
+                    - dw[batch_stride * i + gid] * x[batch_stride * (i + 2) + gid]
+                    - r3[batch_count * i + gid] * x[batch_stride * (i + 3) + gid]
+                    - r4[batch_count * i + gid] * x[batch_stride * (i + 4) + gid],
+                d[batch_stride * i + gid]);
         }
     }
 }
