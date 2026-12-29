@@ -26,6 +26,7 @@
 #include <hiptensor/hiptensor.h>
 
 #include <algorithm>
+#include <memory>
 
 #include "ck_tensor_limits.hpp"
 #include "data_types.hpp"
@@ -364,18 +365,26 @@ namespace hiptensor
                 }
             }
 
-            size_t elementsA  = std::accumulate(a_ms_ks_lengths.begin(),
-                                               a_ms_ks_lengths.end(),
-                                               size_t{1},
-                                               std::multiplies<size_t>());
-            size_t elementsB  = std::accumulate(b_ns_ks_lengths.begin(),
-                                               b_ns_ks_lengths.end(),
-                                               size_t{1},
-                                               std::multiplies<size_t>());
-            size_t elementsCD = std::accumulate(cd_ms_ns_lengths.begin(),
-                                                cd_ms_ns_lengths.end(),
-                                                size_t{1},
-                                                std::multiplies<size_t>());
+            // Elements of each tensor's storage: up to the last element its strides reach, so
+            // that tensors with padded strides, and the copies the timing loop makes of them
+            // when flushing caches, stay within their allocations.
+            auto storageElements = [&](size_t t) {
+                size_t elements = std::accumulate(
+                    lengths[t].begin(), lengths[t].end(), size_t{1}, std::multiplies<size_t>());
+                if(!strides.empty())
+                {
+                    size_t span = 1;
+                    for(size_t i = 0; i < lengths[t].size(); ++i)
+                    {
+                        span += (lengths[t][i] - 1) * strides[t][i];
+                    }
+                    elements = std::max(elements, span);
+                }
+                return elements;
+            };
+            size_t elementsA  = storageElements(0);
+            size_t elementsB  = storageElements(1);
+            size_t elementsCD = storageElements(2);
 
             CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
 
@@ -466,7 +475,11 @@ namespace hiptensor
                 hiptensorDataTypeSize(DDataType));
 
             auto resource = getResource();
-            resource->resizeStorage(lengths, elementBytes);
+            resource->resizeStorage(std::make_tuple(int64_t(elementsA),
+                                                    int64_t(elementsB),
+                                                    int64_t(elementsCD),
+                                                    int64_t(elementsCD)),
+                                    elementBytes);
 
             uint32_t seed = static_cast<uint32_t>(256);
 
@@ -897,29 +910,6 @@ namespace hiptensor
 
             auto resource = getResource();
 
-            auto& opts = HiptensorOptions::instance();
-            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
-            // between two events.
-            mBenchReport.timing = test::timeLaunches(
-                [&]() {
-                    CHECK_HIPTENSOR_ERROR(hiptensorContract(handle,
-                                                            plan,
-                                                            (void*)&alphaBuf,
-                                                            resource->deviceA().get(),
-                                                            resource->deviceB().get(),
-                                                            (void*)&betaBuf,
-                                                            resource->deviceC().get(),
-                                                            resource->deviceD().get(),
-                                                            workspace,
-                                                            worksize,
-                                                            0 /* stream */));
-                },
-                opts->coldRuns(),
-                opts->hotRuns(),
-                test::minBenchMs());
-            // Read after the calls: a backend may select the kernel at the first execution.
-            mBenchReport.kernel = test::planKernelInfo(plan);
-
             auto toOperand = [](hiptensorTensorDescriptor_t t,
                                 std::vector<int32_t> const& modes,
                                 hiptensorDataType_t         type) {
@@ -946,6 +936,64 @@ namespace hiptensor
 
             mBenchReport.footprintBytes = perf.footprintBytes;
             mBenchReport.problemClass   = perf.problemClass;
+
+            // Operand copies the timing loop cycles through when flushing caches. Copy 0 is
+            // the resource's tensors, which the first call uses and validation reads.
+            // Each copy holds the elements up to the last one the strides reach.
+            auto spanBytes = [](test::ContractionOperand const& t) {
+                size_t span = 1;
+                for(size_t i = 0; i < t.lengths.size(); ++i)
+                {
+                    size_t stride = i < t.strides.size() ? t.strides[i] : 0;
+                    span += (t.lengths[i] - 1) * stride;
+                }
+                return std::max(span, test::detail::elementCount(t)) * t.elementBytes;
+            };
+            bool                                  hasC = CDataType != NONE_TYPE;
+            std::vector<std::pair<void*, size_t>> operands
+                = {{resource->deviceA().get(), spanBytes(opA)},
+                   {resource->deviceB().get(), spanBytes(opB)},
+                   {resource->deviceD().get(), spanBytes(opD)}};
+            if(hasC)
+            {
+                operands.push_back({resource->deviceC().get(), spanBytes(opC)});
+            }
+            std::vector<size_t> operandBytes;
+            for(auto const& operand : operands)
+            {
+                operandBytes.push_back(operand.second);
+            }
+            // Complex contractions split their operands into real and imaginary buffers on
+            // each call, which takes about the operands' bytes of device memory.
+            auto rotating = std::make_unique<test::RotatingBuffers>(
+                operands, test::flushCopyCount(operandBytes, isComplex ? perf.footprintBytes : 0));
+            mBenchReport.operandCopies = rotating->copies();
+
+            auto& opts = HiptensorOptions::instance();
+            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
+            // between two events.
+            mBenchReport.timing = test::timeLaunches(
+                [&](int32_t call) {
+                    CHECK_HIPTENSOR_ERROR(
+                        hiptensorContract(handle,
+                                          plan,
+                                          (void*)&alphaBuf,
+                                          rotating->get(0, call),
+                                          rotating->get(1, call),
+                                          (void*)&betaBuf,
+                                          hasC ? rotating->get(3, call) : resource->deviceC().get(),
+                                          rotating->get(2, call),
+                                          workspace,
+                                          worksize,
+                                          0 /* stream */));
+                },
+                opts->coldRuns(),
+                opts->hotRuns(),
+                test::minBenchMs());
+            // Free the copies before validation, which allocates a reference output.
+            rotating.reset();
+            // Read after the calls: a backend may select the kernel at the first execution.
+            mBenchReport.kernel = test::planKernelInfo(plan);
 
             mElapsedTimeMs        = mBenchReport.timing.meanMs;
             mTotalGFlops          = perf.flops * 1e-9;
