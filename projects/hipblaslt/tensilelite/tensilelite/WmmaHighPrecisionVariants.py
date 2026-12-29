@@ -33,6 +33,8 @@ _LIBRARY_VALUES = {variant: value for value, variant in enumerate(VARIANTS)}
 # gfx1250-strict shares the ISA but gets only the Default kernels.
 _VARIANT_ARCHITECTURE = "gfx1250"
 
+_FILE_TAG = re.compile(r"_WHP[A-Z]+$")
+
 
 def hasVariants(problemType, architecture: str) -> bool:
     """Whether a problem type is built once per variant.
@@ -63,13 +65,31 @@ def fileVariant(
             f"{srcFile}: no FAST_ACCUM setting selects WmmaHiPrec {found[0]}; expected one of {VARIANTS}"
         )
     suffix = placeholderSuffix(found[0])
-    tag = re.search(r"_WHP[A-Z]+$", Path(srcFile).stem)
+    tag = _FILE_TAG.search(Path(srcFile).stem)
     if (tag[0] if tag else "") != suffix:
         raise ValueError(
             f"{srcFile}: holds WmmaHiPrec {found[0]}, so its name must "
             + (f"end in {suffix}" if suffix else "not end in _WHP<variant>")
         )
     return found[0]
+
+
+def checkNoVariant(
+    solutions: List[Dict[str, Any]], fileDefaults: Optional[Dict[str, Any]], srcFile: str
+) -> None:
+    """Refuse precise kernels in a logic file of a type without variants.
+
+    Its library serves every request, so they would also run for FAST_ACCUM 1.
+    """
+    default = (fileDefaults or {}).get("WmmaHiPrec", DEFAULT_VARIANT)
+    values = {default} | {s.get("WmmaHiPrec", default) for s in solutions}
+    found = sorted((v for v in values if v != DEFAULT_VARIANT), key=str)
+    tag = _FILE_TAG.search(Path(srcFile).stem)
+    if found or tag:
+        raise ValueError(
+            f"{srcFile}: this problem type and architecture have no FAST_ACCUM variants, but the file "
+            + (f"holds WmmaHiPrec {found}" if found else f"is named {tag[0]}")
+        )
 
 
 def placeholderSuffix(variant: Optional[Variant]) -> str:

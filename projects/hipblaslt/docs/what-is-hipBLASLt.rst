@@ -339,8 +339,9 @@ and a data-parallel rocRoller kernel, still run. ``HIPBLASLT_MATMUL_DESC_SM_COUN
 toward a compute-unit budget, which is useful when a GEMM has to share the device with other work.
 
 ``HIPBLASLT_MATMUL_DESC_FAST_ACCUM`` selects how gfx1250 accumulates FP8, BF8, MXFP8 and MXBF8 products.
-The default, ``1``, is the fastest kernel. ``0`` selects a precise kernel, and the uniform summation
-order request decides which one:
+The default, ``1``, is the fastest kernel. cuBLASLt's attribute defaults to ``0``. The difference is
+intended, so code ported from cuBLASLt must set the attribute itself. ``0`` selects a precise kernel, and
+the uniform summation order decides which one:
 
 .. list-table::
    :header-rows: 1
@@ -355,8 +356,13 @@ order request decides which one:
      - off
      - FlipNegate
    * - ``0``
-     - on
+     - on (the gfx1250 default)
      - DoubleStep
+
+The uniform summation order is on by default on gfx1250, so setting only ``FAST_ACCUM`` to ``0`` gives
+DoubleStep. For FlipNegate, also set ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT`` to ``0``.
+FlipNegate is faster, but it draws random signs for every launch, so the last bits of a result can differ
+from run to run.
 
 Set the attribute before querying algorithms. An algorithm found under one setting is refused under
 another. Other data types and devices ignore it.

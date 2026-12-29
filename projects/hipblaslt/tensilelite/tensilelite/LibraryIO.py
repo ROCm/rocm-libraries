@@ -609,6 +609,7 @@ def fastAccumVariant(data, srcFile="?") -> Optional[int]:
     normalizeLogicProblemType(problemTypeState)
     problemType = ProblemType(problemTypeState, False, raiseOnTypeMismatch=False)
     if not WmmaHighPrecisionVariants.hasVariants(problemType, architecture):
+        WmmaHighPrecisionVariants.checkNoVariant(solutions, fileDefaults, srcFile)
         return None
     return WmmaHighPrecisionVariants.fileVariant(solutions, fileDefaults, srcFile)
 
