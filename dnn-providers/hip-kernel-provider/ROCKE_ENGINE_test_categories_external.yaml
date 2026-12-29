@@ -419,6 +419,12 @@ test_categories:
       - "rocke_library_conv_tf32_lowering_pytest"
       - "rocke_library_conv_fwd_aot_packaging_pytest"
       - "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
+      # Not registered on Windows (compiler tools). L1 and the allocation check
+      # over every conv catalog instance, one item per instance.
+      - "rocke_library_conv_instance_health_pytest"
+      - "rocke_library_conv_instance_allocation_pytest"
+      # The conv block benchmark tooling's host checks; no GPU, no compiler.
+      - "rocke_library_conv_blocks_tooling_pytest"
       # The attention backward and GDN host checks: with their tests re-timed the
       # standard shards were again over rocKE's 540 s share (TESTING.md S4).
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
