@@ -1957,6 +1957,106 @@ std::optional<uint32_t> estimateLoopBodyCycles(StinkyInstruction* head, const Cy
     return *last - *first;
 }
 
+/// The label of the loop that \p label is a WmmaHiPrecPhase clone of, or \p label itself.
+std::string canonicalLoopLabel(const std::string& label) {
+    constexpr std::string_view kPrefix = "label_WmmaHiPrecPhase_";
+    if (label.rfind(kPrefix, 0) != 0) return label;
+    const size_t pos = label.find('_', kPrefix.size());
+    return pos != std::string::npos ? label.substr(pos + 1) : label;
+}
+
+/// The cluster handshakes of one trip through a loop, by their place among its workgroup barriers.
+struct LoopHandshakes {
+    /// Workgroup waits in front of each cluster signal.
+    std::vector<int> signals;
+    /// Workgroup signals in front of each cluster wait.
+    std::vector<int> waits;
+    int workgroupBarriers = 0;
+    /// Cluster waits that a signal from the trip before (or the preheader) serves.
+    int carried = 0;
+
+    LoopHandshakes(StinkyInstruction* head, StinkyInstruction* latch) {
+        int workgroupWaits = 0;
+        for (auto it = BasicBlock::iterator(head); it.getNodePtr() != latch; ++it) {
+            auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
+            if (inst == nullptr) continue;
+            if (isWorkgroupBarrierSignal(*inst)) ++workgroupBarriers;
+            if (isWorkgroupBarrierWait(*inst)) ++workgroupWaits;
+            if (isClusterBarrierSignal(*inst)) signals.push_back(workgroupWaits);
+            if (isClusterBarrierWait(*inst)) {
+                waits.push_back(workgroupBarriers);
+                carried = std::max(carried, static_cast<int>(waits.size() - signals.size()));
+            }
+        }
+    }
+
+    /// The same places for handshake \p n, counted from the first trip on.
+    int waitAt(int n) const {
+        const int perTrip = static_cast<int>(waits.size());
+        return waits[n % perTrip] + n / perTrip * workgroupBarriers;
+    }
+    int signalAt(int n) const {
+        const int perTrip = static_cast<int>(signals.size());
+        n -= carried;
+        return signals[n % perTrip] + n / perTrip * workgroupBarriers;
+    }
+};
+
+/// True when waves in loop \p a and waves in loop \p b of one workgroup can hand shake with each
+/// other. Wave 0 sends the cluster signal, in whichever loop it runs. For every handshake n:
+///  - the signal of one loop needs no workgroup barrier that the other loop reaches after its
+///    wait n: each side would wait for the other;
+///  - the signal n + 1 of one loop comes after a workgroup barrier that the other loop reaches
+///    after its wait n: without it the cluster barrier could complete twice before a wave has
+///    waited once.
+/// So the waits do not have to be at the same workgroup barrier.
+bool canHandshakeTogether(const LoopHandshakes& a, const LoopHandshakes& b) {
+    const size_t perTrip = a.waits.size();
+    if (a.signals.size() != perTrip || b.signals.size() != perTrip || b.waits.size() != perTrip ||
+        a.workgroupBarriers != b.workgroupBarriers)
+        return false;
+    const int first = std::max(a.carried, b.carried);
+    for (int n = first; n < first + 2 * static_cast<int>(perTrip); ++n) {
+        for (const auto& [signaler, waiter] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
+            if (signaler->signalAt(n) > waiter->waitAt(n) ||
+                signaler->signalAt(n + 1) <= waiter->waitAt(n))
+                return false;
+        }
+    }
+    return true;
+}
+
+/// Stops the build when a WmmaHiPrecPhase clone and its original loop cannot hand shake with each
+/// other. Waves of one workgroup run the two loops at the same time and share every barrier, but
+/// the loops are scheduled independently, and nothing in the DAG forbids a tensor_load to cross a
+/// workgroup barrier in only one of them. Such a kernel would hang at run time.
+void verifyPhaseCloneHandshakes(BasicBlock& bb) {
+    std::vector<StinkyInstruction*> labels;
+    std::unordered_set<std::string> cloned;
+    for (IRBase& node : bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&node);
+        if (inst == nullptr || !isLabel(*inst)) continue;
+        const auto* ld = inst->getModifier<LabelData>();
+        if (ld == nullptr) continue;
+        labels.push_back(inst);
+        const std::string original = canonicalLoopLabel(ld->label);
+        if (original != ld->label) cloned.insert(original);
+    }
+    std::unordered_map<std::string, LoopHandshakes> loops;
+    for (StinkyInstruction* head : labels) {
+        const std::string original = canonicalLoopLabel(head->getModifier<LabelData>()->label);
+        if (cloned.count(original) == 0) continue;
+        StinkyInstruction* latch = findLatchBranchFor(head);
+        if (latch == nullptr) continue;
+        const LoopHandshakes handshakes(head, latch);
+        const auto [other, isFirst] = loops.try_emplace(original, handshakes);
+        if (!isFirst && !canHandshakeTogether(other->second, handshakes))
+            STINKY_UNREACHABLE(
+                "Cluster barrier: phase clone and its original loop cannot hand shake with each "
+                "other");
+    }
+}
+
 /// How far ahead of its wait the Rule 3 signal for \p cand can go, capped at \p leadCycles.
 /// This is the same climb the real placement runs, so a signal pinned near a loop head or in
 /// front of a tensor-counter drain reports the short distance it would actually get. No other
@@ -2261,12 +2361,6 @@ class InsertClusterBarrierPassImpl : public Pass {
                 // same segments. An equal count per trip is not enough: with the handshakes in
                 // different segments, one wave parks on the cluster wait while its wave 0 parks
                 // on the next workgroup barrier. The original loop picks, its clones reuse.
-                auto canonicalLoopLabel = [](const std::string& label) -> std::string {
-                    constexpr std::string_view kPrefix = "label_WmmaHiPrecPhase_";
-                    if (label.rfind(kPrefix, 0) != 0) return label;
-                    const size_t pos = label.find('_', kPrefix.size());
-                    return pos != std::string::npos ? label.substr(pos + 1) : label;
-                };
                 std::unordered_map<std::string, std::optional<uint32_t>> sharedPeriod;
                 for (StinkyInstruction* head : heads) {
                     const auto* ld = head->getModifier<LabelData>();
@@ -2497,6 +2591,10 @@ class InsertClusterBarrierPassImpl : public Pass {
                                                "cluster barrier wait", irBuilder, archId);
             }
         }
+
+        // In a wave-split loop, a copy has only the signal or only the wait.
+        if (!splitWaveLoop_)
+            for (BasicBlock& bb : func) verifyPhaseCloneHandshakes(bb);
 
         // The gates above carry placeholder indices (see makeSymbolicSgpr).
         // Resolve them here: downstream, a register is its index alone.
