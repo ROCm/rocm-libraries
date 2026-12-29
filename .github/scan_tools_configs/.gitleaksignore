@@ -11,3 +11,12 @@
 #   3f2a9c1e...:tests/fixtures/creds.py:generic-api-key:12
 #
 # Entries here combine with a .gitleaksignore at the repository root.
+
+# hip-kernel-provider conv wgrad packs: the X/DY/DW *_TOKEN constants are graph
+# tensor-uid names (e.g. "gfx942_conv_wgrad.x.uid"), not credentials.
+aa8f1ee6703c88ff0861001283f47e155ccfe366:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNative.cpp:generic-api-key:74
+aa8f1ee6703c88ff0861001283f47e155ccfe366:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNative.cpp:generic-api-key:75
+aa8f1ee6703c88ff0861001283f47e155ccfe366:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNative.cpp:generic-api-key:76
+adaa00ac779fc6d1725a35d782d08b7d4471fe65:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/ConvWgradAotNative.cpp:generic-api-key:93
+adaa00ac779fc6d1725a35d782d08b7d4471fe65:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/ConvWgradAotNative.cpp:generic-api-key:94
+adaa00ac779fc6d1725a35d782d08b7d4471fe65:dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/ConvWgradAotNative.cpp:generic-api-key:95
