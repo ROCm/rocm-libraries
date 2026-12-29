@@ -323,7 +323,7 @@ reduction:
     - kv_segments
     - window_wave_skip
     - chiplet_num_xcds
-  aot_budget_per_arch: 1900
+  aot_budget_per_arch: 2000
 packs:
 - name: gfx942_attention_dense
   arch:

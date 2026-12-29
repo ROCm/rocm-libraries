@@ -641,6 +641,8 @@ namespace TensileLite
         /// to the shipped solution. Returns null when the UID is unknown and
         /// when the map is absent or failed to load; uidMappingStatus() tells
         /// those apart. A failed load is not retried for the life of the process.
+        /// A map entry whose solution stores another UID, as in a map left from
+        /// another build, is treated as unknown, so it never runs another kernel.
         std::shared_ptr<MySolution> getSolutionByUid(MyProblem const& problem,
                                                      Hardware const&  hardware,
                                                      uint64_t         uid) const
@@ -649,7 +651,7 @@ namespace TensileLite
             auto        it      = mapping.find(uid);
             if(it == mapping.end())
                 return {};
-            return getSolutionByIndex(problem, hardware, it->second);
+            return solutionWithUid(getSolutionByIndex(problem, hardware, it->second), uid);
         }
 
         /// As above, for a caller without a problem, like
@@ -661,7 +663,16 @@ namespace TensileLite
             auto        it      = mapping.find(uid);
             if(it == mapping.end())
                 return {};
-            return getSolutionByIndex(hardware, it->second);
+            return solutionWithUid(getSolutionByIndex(hardware, it->second), uid);
+        }
+
+        /// The solution the UID map found for `uid`, or null when it stores another UID.
+        static std::shared_ptr<MySolution> solutionWithUid(std::shared_ptr<MySolution> solution,
+                                                           uint64_t                    uid)
+        {
+            if(solution && solution->solutionUid != uid)
+                return {};
+            return solution;
         }
 
         virtual std::shared_ptr<MySolution> findBestSolution(MyProblem const& problem,

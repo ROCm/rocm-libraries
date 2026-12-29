@@ -86,6 +86,23 @@ The workspace has undefined contents when ``execute()`` starts.
 The capture works in ``hipStreamCaptureModeGlobal`` (the PyTorch default),
 ``hipStreamCaptureModeThreadLocal``, and ``hipStreamCaptureModeRelaxed``.
 
+Restored execution plans
+------------------------
+
+Deserialized execution plans follow the same capture and lifetime rules as freshly built plans:
+
+- Deserialize the plan (via ``Graph::deserialize(handle, data)``,
+  ``Graph::deserialize_compiled_plan()``, or
+  ``hipdnnBackendCreateAndDeserializeExecutionPlan_ext()``) **before** calling
+  ``hipStreamBeginCapture()``, never inside a capture. Deserialization loads
+  the saved kernel code objects onto the device.
+- Restored plans for ``SUPPORTS_GRAPH_CAPTURE`` engines are capturable on their first
+  ``execute()`` with no warm-up run required.
+- Do not destroy a restored execution plan while another thread is in a
+  ``hipStreamCaptureModeGlobal`` capture. Destroying a restored plan unloads its owned HIP module
+  via ``hipModuleUnload()``, which can free device allocations and invalidate an active Global-mode
+  capture on another thread (see `Plan build on another thread`_).
+
 Check whether an engine supports capture
 ========================================
 
@@ -125,12 +142,18 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
 - Kernel ingestor engines: ``hipkernel:Gfx950AttentionDense``, ``hipkernel:flydsl_rmsnorm``,
   ``hipkernel:flydsl_rmsnorm_bwd``, ``hipkernel:flydsl_sdpa_cdna``,
   ``hipkernel:flydsl_sdpa_cdna_dualwave``, and ``hipkernel:flydsl_sdpa_cdna_decode``.
-- RDNA kernel ingestor engines, verified on gfx1201 and, except ``hipkernel:flydsl_sdpa_aiw``, on
-  gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``, ``hipkernel:flydsl_sdpa_rdna_decode``,
-  ``hipkernel:flydsl_sdpa_aiw``, ``hipkernel:Gfx1151WmmaAttention``, and
-  ``hipkernel:Gfx1151WmmaAttentionDecode``.
-- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950) and
-  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
+- RDNA kernel ingestor engines, verified on gfx1201, gfx1250 (``hipkernel:flydsl_sdpa_rdna_decode``),
+  and, except ``hipkernel:flydsl_sdpa_aiw``, on gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``,
+  ``hipkernel:flydsl_sdpa_rdna_decode``, ``hipkernel:flydsl_sdpa_aiw``,
+  ``hipkernel:Gfx1151WmmaAttention``, and ``hipkernel:Gfx1151WmmaAttentionDecode``.
+- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950),
+  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950, gfx1101, and gfx1250), and on gfx1250:
+  ``hipkernel:flydsl_sdpa_bwd_direct`` and ``hipkernel:flydsl_sdpa_bwd_decode``.
+  (``hipkernel:flydsl_sdpa_bwd_selective`` is not yet verified by an external graph-capture lane.)
+- gfx1250 SDPA forward kernel ingestor engines: ``hipkernel:flydsl_sdpa_gfx1250`` and
+  ``hipkernel:flydsl_sdpa_gfx1250_prefill``.
+- Pure-HIP gfx1250 SDPA kernel ingestor engines: ``hipkernel:gfx1250_sdpa_split_kv`` and
+  ``hipkernel:gfx1250_sdpa_grouped_bwd``.
 - HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
   ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
   ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,
@@ -190,9 +213,12 @@ the process can invalidate a capture that is in progress. Handle creation and de
 another thread can therefore invalidate a Global-mode capture whichever engine you use, because
 a hipDNN handle creates and destroys the handle of every loaded provider, and the MIOpen and
 hipBLASLt provider handles allocate and free device memory. Plan build, applicability queries
-and plan destroy can do so for engines that allocate, free or synchronize there. Create the
-handles and build the plans before any thread starts a capture, and destroy them after the
-capture ends.
+and plan destroy can do so for engines that allocate, free or synchronize there. In particular,
+deserialized kernel-ingestor plans (including ``hipkernel:flydsl_sdpa_bwd_split``,
+``hipkernel:flydsl_sdpa_bwd_direct``, ``hipkernel:flydsl_sdpa_bwd_selective``, and
+``hipkernel:flydsl_sdpa_bwd_decode``) unload their code objects with ``hipModuleUnload`` on destroy.
+Create the handles and build or deserialize the plans before any thread starts a capture, and
+destroy them after the capture ends.
 
 After a failed capture
 ----------------------

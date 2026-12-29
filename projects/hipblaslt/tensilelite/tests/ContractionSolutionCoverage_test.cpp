@@ -1208,6 +1208,36 @@ namespace
     }
 }
 
+TEST(MainKernelArguments, PacksLaunchMappingWithAndWithoutUniformSummationOrder)
+{
+    Buffers             buf;
+    auto                problem = makeProblem();
+    ContractionSolution s;
+    configure(s, problem);
+    s.internalArgsSupport.version    = 1;
+    s.sizeMapping.workGroupMapping   = 7;
+    s.sizeMapping.staggerU           = 8;
+    s.sizeMapping.staggerUMapping    = 1;
+    s.sizeMapping.staggerStrideShift = 2;
+
+    for(bool universal : {false, true})
+    {
+        SCOPED_TRACE(universal);
+        s.internalArgsSupport.useUniversalArgs = universal;
+        for(int uniform : {0, 1, 0})
+        {
+            SCOPED_TRACE(uniform);
+            problem.setParams().setUniformSummationOrder(uniform);
+            auto call = solveMain(s, problem, buf.inputs());
+            EXPECT_EQ(argValue<int32_t>(call.args, "internalArgs1"), 7);
+            // Uniform order clears the entire stagger group, not just StaggerU.
+            auto word = argValue<uint32_t>(call.args, "internalArgs");
+            EXPECT_EQ(word >> ContractionSolution::kInternalArg0StaggerUShift,
+                      uniform ? 0u : (1u << 13) | (2u << 8) | 8u);
+        }
+    }
+}
+
 TEST(MainKernelArguments, EpilogueArguments)
 {
     Buffers buf;

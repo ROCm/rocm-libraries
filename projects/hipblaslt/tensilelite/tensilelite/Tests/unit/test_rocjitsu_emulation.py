@@ -412,6 +412,19 @@ def test_emulation_setup(tmp_path, rocm):
 
 
 @linux_only
+def test_emulation_setup_engine_threads(tmp_path, rocm):
+    env = {"ROCM_PATH": str(rocm), "AMDGPU_TARGETS": "gfx1250", "ROCJITSU_ENGINE_THREADS": "8"}
+    launcher.emulation_setup(env, 96, tmp_path)
+    assert json.loads((tmp_path / "rocjitsu-config.json").read_text())["num_threads"] == 8
+
+
+@pytest.mark.parametrize("value", ["0", "two", "-1"])
+def test_engine_threads_must_be_a_positive_integer(value):
+    with pytest.raises(SystemExit, match="ROCJITSU_ENGINE_THREADS"):
+        launcher.engine_threads({"ROCJITSU_ENGINE_THREADS": value})
+
+
+@linux_only
 def test_emulation_setup_keeps_overrides(tmp_path, rocm):
     env = {
         "ROCM_PATH": str(rocm),

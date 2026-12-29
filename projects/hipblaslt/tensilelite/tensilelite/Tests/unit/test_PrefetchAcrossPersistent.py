@@ -175,6 +175,7 @@ class _SetupNewTilePapTdmWriter:
         self.states = SimpleNamespace(
             actualSummationLoops=1,
             dcpTokenGate=False,
+            deferLdsAddrs=False,
             doShadowInit=2,
             IncLdsBufSwitch=False,
             ldsTensorTokenIdx=0,
@@ -2482,8 +2483,12 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
 def test_pap_local_split_u_reduction_follows_the_compute_banks(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
     """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
-    reduction is based past them instead of at LDS 0."""
-    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    reduction is based past them instead of at LDS 0.
+
+    The LDS this needs is over 32 KiB, which turns the store batch limit off by default and lets the epilogue grow
+    the register pool past what the workgroup gets on gfx1250 (Occupancy limit with 8 waves), so the batch is capped
+    at 16 elements."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1, NumElementsPerBatchStore=16)
     ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
     sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
     assert sol.get("Valid") and asm, capsys.readouterr().out

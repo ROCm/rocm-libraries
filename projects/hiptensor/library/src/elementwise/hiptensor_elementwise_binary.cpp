@@ -25,6 +25,7 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "elementwise_solution.hpp"
@@ -45,6 +46,7 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
                                                     const void*             C,
                                                     void*                   D,
                                                     hipStream_t             stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -73,6 +75,10 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
                                            nullptr,
                                            0,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorElementwiseBinaryExecute");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::elementwiseBinary(hiptensorHandle_t            handle,

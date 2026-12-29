@@ -388,10 +388,10 @@ class ResolvePullRequestTest(unittest.TestCase):
         ]
         self.assertEqual(sut.resolve_pull_request(client, "ROCm/repo", self.SHA), 42)
 
-    def test_unclassified_commit_fails_instead_of_skipping(self):
+    def test_unclassified_commit_names_supported_merge_strategy(self):
         client = MagicMock()
         client.get_pull_requests_for_commit.return_value = []
-        with self.assertRaisesRegex(RuntimeError, "refusing to skip or guess"):
+        with self.assertRaisesRegex(RuntimeError, "one-commit squash merges"):
             sut.resolve_pull_request(client, "ROCm/repo", self.SHA)
 
     def test_ambiguous_commit_fails_instead_of_guessing(self):

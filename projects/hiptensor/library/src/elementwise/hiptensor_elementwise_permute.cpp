@@ -25,6 +25,7 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "elementwise_solution.hpp"
@@ -43,6 +44,7 @@ hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                    const void*             A,
                                    void*                   B,
                                    const hipStream_t       stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -69,6 +71,10 @@ hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                            nullptr,
                                            0,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorPermute");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::permute(hiptensorHandle_t            handle,

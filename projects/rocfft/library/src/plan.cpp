@@ -1194,6 +1194,29 @@ rocfft_status
         }
     }
 
+    // -----------------------------------------
+    //   Validate I/O buffer sizes
+    // -----------------------------------------
+    for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
+    {
+        const auto& io_layout = io == io_data_label::INPUT ? input_layout : output_layout;
+        const auto& io_fields = io == io_data_label::INPUT ? inFields : outFields;
+        // I/O buffers hold bricks if fields are set, the full data range otherwise. The full
+        // range is not checked with fields: distributed data may (legitimately) exceed what
+        // one buffer would hold.
+        if(io_fields.empty() && !io_layout.has_representable_buffer_size())
+            return rocfft_status_invalid_arg_value;
+        if(std::any_of(io_fields.begin(), io_fields.end(), [](const auto& io_field) {
+               return std::any_of(
+                   io_field.get_bricks().begin(),
+                   io_field.get_bricks().end(),
+                   [](const auto& brick) { return !brick.layout.has_representable_buffer_size(); });
+           }))
+        {
+            return rocfft_status_invalid_arg_value;
+        }
+    }
+
     // Non-zero offsets are not supported yet, actually.
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {

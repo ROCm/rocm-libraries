@@ -28,6 +28,10 @@ enum class GroupLengths
     EDGE,
     /// One batch that spans several Q-tiles and has at least as many keys as queries.
     SINGLE_BATCH,
+    /// Non-tile-multiple S_q = 600 (ceil(600/128) = 5 vs floor = 4) with per-batch Q lengths
+    /// 599 and 260, exercising the gfx942 hd192x128 causal group kernel's ceil(s_seq_len/128)
+    /// tile-count reversal on device.
+    NON_TILE_MULTIPLE_SEQ_Q,
 };
 
 /**

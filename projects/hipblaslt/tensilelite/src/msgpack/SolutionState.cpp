@@ -1773,6 +1773,7 @@ namespace TensileLite
             rv.dynamicParallel           = isp.truthy("SupportStreamKDynamicParallel", false);
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
             rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
+            rv.groupedNativeArgs         = isp.truthy("SupportGroupedNativeArgs", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;

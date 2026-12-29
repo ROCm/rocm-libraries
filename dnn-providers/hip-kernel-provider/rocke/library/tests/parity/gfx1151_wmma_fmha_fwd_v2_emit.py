@@ -34,6 +34,10 @@
 #            per-tile path, head 96 paged)
 #   186      gfx11-generic head 96 paged at page 32 with block_m 64, as the
 #            catalog ships it on gfx11
+#   187..194 SHIPPED_PAGED_BIAS x (gfx11-generic, gfx12-generic): the shipped
+#            paged objects with an additive bias (f32 and Q dtype; dense Q and
+#            ragged Q with seqused_q; pages 16 / 32 / 64; head 256 wave-paired)
+#   195      gfx11-generic head 96 paged f32 bias at page 64 with block_m 64
 #
 # The head counts (Hq / Hkv / Hv), head widths, strides and window bounds
 # are kernel arguments, so every config covers Hv != Hkv by construction.
@@ -111,6 +115,14 @@ SHIPPED_PAGED = (
 )
 # gfx11 ships head 96 at pages 32 and 64 with block_m 64.
 SHIPPED_PAGED_GFX11 = ("fp16", 96, 96, "causal", None, "du", "paged", 32, 32, None)
+# Shipped paged objects with an additive bias (no sinks).
+SHIPPED_PAGED_BIAS = (
+    ("bf16", 128, 128, "causal", "f32", "du", "paged", 16, 32, None),
+    ("fp16", 64, 64, "causal", "q", "u", "paged", 64, 32, None),
+    ("bf16", 256, 256, "causal", "q", "du", "paged", 32, 32, None),
+    ("fp16", 256, 256, "causal", "f32", "u", "paged", 64, 32, None),
+)
+SHIPPED_PAGED_BIAS_GFX11 = ("bf16", 96, 96, "causal", "f32", "u", "paged", 64, 32, None)
 
 
 def _feature_fields(row):
@@ -244,6 +256,12 @@ def _configs():
             out.append((arch, _feature_fields(row)))
     out.append(
         ("gfx11-generic", dict(_feature_fields(SHIPPED_PAGED_GFX11), block_m=64))
+    )
+    for arch in ARCHS:
+        for row in SHIPPED_PAGED_BIAS:
+            out.append((arch, _feature_fields(row)))
+    out.append(
+        ("gfx11-generic", dict(_feature_fields(SHIPPED_PAGED_BIAS_GFX11), block_m=64))
     )
     return out
 

@@ -205,19 +205,21 @@ def test_attention_ir_cpp_python_byte_identity():
         )
 
     # Opt-in K LDS double buffering / V register prefetch (bf16 D128 persistent
-    # CFVST): the gfx942 golden's pipeline cases, which the harness and the LSE
-    # cases above build with both levers off; and the golden's additive-bias cases,
-    # some of which (hkv_major decode, the persistent D64 LSE bodies, the fp16 wave
-    # skip) the harness's bias rows do not build.
+    # CFVST), the QK-lookahead body and the xcd_local decode: the gfx942 golden's
+    # pipeline cases, which the harness and the LSE cases above build with every
+    # lever off; and the golden's additive-bias cases, some of which (hkv_major
+    # decode, the persistent D64 LSE bodies, the fp16 wave skip) the harness's bias
+    # rows do not build.
     import test_attention_dense_gfx942_golden as gfx942_golden
 
     golden_cases = gfx942_golden._cases()
     pipeline = {
         cid: build
         for cid, build in golden_cases.items()
-        if "_kdb" in cid or "_vpf" in cid
+        if "_kdb" in cid or "_vpf" in cid or "_xcdlocal" in cid
     }
     assert pipeline, "gfx942 golden declares no KDB/VPF cases"
+    assert any("_qkla" in cid for cid in pipeline), "no qk_lookahead case"
     bias = {cid: build for cid, build in golden_cases.items() if "/bias_" in cid}
     assert bias, "gfx942 golden declares no additive-bias cases"
     for cid, build in {**pipeline, **bias}.items():

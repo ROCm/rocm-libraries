@@ -142,10 +142,7 @@ __launch_bounds__(BlockSize) __global__
                                    OutputIteratorT d_out_guarded,
                                    int             num_items)
 {
-    enum
-    {
-        TileSize = BlockSize * ItemsPerThread
-    };
+    static constexpr unsigned int TileSize = BlockSize * ItemsPerThread;
 
     // The item type used for both load and store, taken from the input iterator. The output
     // iterator's value type may not be usable as an item type (e.g. thrust::discard_iterator's

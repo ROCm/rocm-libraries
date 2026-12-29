@@ -13,7 +13,20 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
     find_package(hip REQUIRED)
 
     add_executable(hipdnn_bench_tool HipdnnBench.cpp)
-    set_target_properties(hipdnn_bench_tool PROPERTIES OUTPUT_NAME hipdnn_bench)
+    # Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+    # wheel-bundled hipDNN libraries cannot shadow freshly built dependencies.
+    set(_hipdnn_bench_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_hipdnn_bench_build_with_install_rpath TRUE)
+    endif()
+    set_target_properties(
+        hipdnn_bench_tool
+        PROPERTIES
+            OUTPUT_NAME hipdnn_bench
+            INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+            BUILD_WITH_INSTALL_RPATH ${_hipdnn_bench_build_with_install_rpath}
+    )
+
     target_compile_options(hipdnn_bench_tool PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
     # detail/EngineQueries.hpp decodes FlatBuffers pages; the frontend does not link the SDK.
     target_link_libraries(hipdnn_bench_tool

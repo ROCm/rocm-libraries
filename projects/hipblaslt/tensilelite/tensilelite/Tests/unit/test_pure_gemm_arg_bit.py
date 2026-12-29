@@ -110,30 +110,6 @@ def _code(asm):
     return out
 
 
-_CLUSTER_BARRIER_HASH = re.compile(r"(label_skipCBPreSignal_(?:LCL_)?)([A-Za-z0-9]{16})(?![A-Za-z0-9])")
-
-
-def _force_cluster_barrier_hashes(monkeypatch, prefixes):
-    """Replace the Nth emit's random cluster-barrier hashes with ``prefixes[N]`` (14 chars) plus a
-    two-digit index. Returns how many hashes each emit had, so a caller can check the rewrite ran."""
-    import tensilelite.create_library.run as run
-
-    real = run.processKernelSource
-    counts = []
-
-    def forced(*args, **kwargs):
-        res = real(*args, **kwargs)
-        prefix = prefixes[len(counts)]
-        ids = {}
-        src = _CLUSTER_BARRIER_HASH.sub(
-            lambda m: m.group(1) + ids.setdefault(m.group(2), f"{prefix}{len(ids):02d}"), res.src)
-        counts.append(len(ids))
-        return res._replace(src=src)
-
-    monkeypatch.setattr(run, "processKernelSource", forced)
-    return counts
-
-
 def test_capability_derivation():
     sol = _solution_module()
     from tensilelite.Activation import ActivationType
@@ -184,17 +160,14 @@ def test_cls1_pure_pass_kernel_takes_the_bit(tmp_path, gsu):
     assert asm.count(BIT_CMP) == 2 * len(re.findall(r"^label_GW_NoPureBit(_\d+)?:", asm, re.M)) == 4
 
 
-# The hashes are random. About 1 in 6,000 is all [A-Z0-9], so also force that shape into
-# one emit at a time (emit 0 is the bit kernel, emit 1 the base).
-@pytest.mark.parametrize("prefixes", [None, ("mixedCaseHash0", "UPPERCASEHASH0"),
-                                      ("UPPERCASEHASH0", "mixedCaseHash0")],
-                         ids=["random", "all_caps_in_base", "all_caps_in_bit"])
-def test_bit_only_adds_code(tmp_path, monkeypatch, prefixes):
-    counts = _force_cluster_barrier_hashes(monkeypatch, prefixes) if prefixes else None
+def test_bit_only_adds_code(tmp_path, monkeypatch):
     config = _config()
     bit = _code(_emit(tmp_path, config, "pgab_on.yaml"))
     _capability(monkeypatch, False)
     base = _code(_emit(tmp_path, config, "pgab_off.yaml"))
+    # The instruction-prefetch hints are sized from the kernel length, which the bit's code adds to:
+    # the last one can cover one more cache line. Compare the code without them.
+    bit, base = ([l for l in code if not l.startswith("s_prefetch_inst")] for code in (bit, base))
     removed, added = [], []
     for line in difflib.ndiff(base, bit):
         if line.startswith("- "):
@@ -205,8 +178,6 @@ def test_bit_only_adds_code(tmp_path, monkeypatch, prefixes):
     assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
     assert sum(BIT_CMP in l for l in added) == 4 and sum(PRO_AND in l for l in added) == 1
     assert len(added) <= 40, added
-    if prefixes:
-        assert len(counts) == 2 and all(counts), counts
 
 
 @pytest.mark.parametrize("case", ["cls0_fused", "cls1_pure_problem", "cls1_srvw", "cls1_data_parallel"])

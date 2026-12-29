@@ -50,6 +50,7 @@ from tensilelite.Components.NonTemporal import tdmAbsentHints, tdmCacheModifiers
 from tensilelite.Components.TDMFuse import (TDM_FUSE_GROUPING, tdmBothTensors,
                                         tdmFusePaired, tdmGrouping,
                                         tdmWaveComponents, tdmWavePartition)
+from tensilelite.SolutionStructs.Solution import _validateMXScaleKGroupSplit
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmEmitWaveCarriesSCC
 
 pytestmark = pytest.mark.unit
@@ -97,6 +98,93 @@ def test_paired_wave_assignment(tc, waves):
     numComp, got = tdmWavePartition(_ks(), tc)
     assert (numComp, got) == (2, waves)
     assert tdmWaveComponents(_ks(), tc) == (2, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "numWaves, depthU, tc, waves, expected",
+    [
+        # 8 waves, 2 K-groups: the even/odd wave runs have 4 components but only 2 K-groups, so
+        # two strided waves repeat each K-group (component = (WaveIdx - offset) >> 2).
+        (8, 256, "MXSA", (0, 2, 4, 6), (2, 2, 0)),
+        (8, 256, "MXSB", (1, 3, 5, 7), (2, 2, 1)),
+        # 16 waves, 2 and 4 K-groups.
+        (16, 256, "MXSA", tuple(range(0, 16, 2)), (2, 3, 0)),
+        (16, 512, "MXSB", tuple(range(1, 16, 2)), (4, 2, 1)),
+        # Enough K-groups for one component per wave: the K-group split needs no repeat.
+        (8, 512, "MXSA", (0, 2, 4, 6), (4, 1, 0)),
+        # One K-group has no K-group axis to misplace, so the row split stays.
+        (8, 128, "MXSA", (0, 2, 4, 6), (4, 1, 0)),
+        # Four waves: two components, two K-groups, unchanged.
+        (4, 256, "MXSA", (0, 2), (2, 1, 0)),
+    ],
+)
+def test_strided_scale_waves_repeat_k_groups(numWaves, depthU, tc, waves, expected):
+    """TDMFuse=0 puts MXSA on the even waves and MXSB on the odd ones. With more components than
+    K-groups the scale's K-groups must be repeated over the strided waves, not row-split: the
+    row split's per-component LDS blocks do not match the reader's K-group-major layout."""
+    ks = _ks(fuse=0, NumWaves=numWaves, DepthU=depthU, MatrixInstK=128)
+    assert tdmWavePartition(ks, tc)[1] == waves
+    assert tdmWaveComponents(ks, tc) == expected
+    _, shift, offset = tdmWaveComponents(ks, tc)
+    kGroups = depthU // 128
+    comps = [(w - offset) >> shift for w in waves]
+    if expected[0] == kGroups and len(waves) > kGroups:
+        # Every K-group is carried by the same number of waves.
+        assert sorted(set(comps)) == list(range(kGroups))
+        assert all(comps.count(c) == len(waves) // kGroups for c in range(kGroups))
+
+
+@pytest.mark.parametrize(
+    "fuse, tc, waves, expected",
+    [
+        # TDMFuse=1 swaps the parities: MXSA rides the odd waves. Checked on hardware.
+        (1, "MXSA", (1, 3, 5, 7), (2, 2, 1)),
+        (1, "MXSB", (0, 2, 4, 6), (2, 2, 0)),
+    ],
+)
+def test_strided_scale_waves_repeat_k_groups_tdmfuse1(fuse, tc, waves, expected):
+    ks = _ks(fuse=fuse, NumWaves=8, DepthU=256, MatrixInstK=128)
+    assert tdmWavePartition(ks, tc)[1] == waves
+    assert tdmWaveComponents(ks, tc) == expected
+
+
+@pytest.mark.parametrize("fuse, tc", [(2, "MXSA"), (2, "MXSB"), (3, "MXSA"), (3, "MXSB")])
+def test_strided_repeat_is_limited_to_tdmfuse_0_and_1(fuse, tc):
+    """TDMFuse 2/3 were not checked on hardware, so a strided scale there keeps the row split
+    (4 components for 2 K-groups) instead of taking the repeat mapping, and validation rejects it."""
+    ks = _ks(fuse=fuse, NumWaves=8, DepthU=256, MatrixInstK=128)
+    assert tdmWaveComponents(ks, tc) == (4, 1, 0)
+    ks["Valid"] = True
+    assert _validateMXScaleKGroupSplit(ks, False) is False
+
+
+def _kgroup_split_state(fuse, numWaves, depthU, **extra):
+    state = _ks(fuse=fuse, NumWaves=numWaves, DepthU=depthU, MatrixInstK=128,
+                ProblemType={"MXBlockA": 32, "MXBlockB": 32})
+    state.update(extra)
+    return state
+
+
+@pytest.mark.parametrize(
+    "fuse, numWaves, depthU, ok",
+    [
+        (0, 8, 256, True),    # strided repeat: 4 components -> 2 K-groups
+        (1, 8, 256, True),
+        (0, 4, 256, True),    # components == K-groups
+        (0, 8, 128, True),    # one K-group: no K-group axis to misplace
+        (0, 8, 384, False),   # 3 K-groups cannot be spread over 4 components
+        (0, 16, 384, False),
+    ],
+)
+def test_validate_mx_scale_kgroup_split(fuse, numWaves, depthU, ok, capsys):
+    state = _kgroup_split_state(fuse, numWaves, depthU)
+    assert _validateMXScaleKGroupSplit(state, True) is ok
+    out = capsys.readouterr().out
+    if ok:
+        assert out == ""
+    else:
+        assert state["Valid"] is False
+        assert "row split would misplace scale rows" in out
 
 
 @pytest.mark.parametrize(
@@ -253,6 +341,25 @@ def test_solution_accepts_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, f
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse, StaggerU=32)
     assert sol.get("Valid") is True, out
     assert "requires StaggerU=0" not in out
+
+
+@pytest.mark.parametrize("scheduleIterAlg, kept", [(4, 1), (0, 0)])
+def test_solution_keeps_three_lds_buffers_only_under_the_frame_contract(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg, kept):
+    # The contract needs StinkyTofu's O3 pipeline (SIA4); elsewhere the kernel keeps 2 buffers.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=1,
+                       ScheduleIterAlg=scheduleIterAlg)
+    assert sol.get("Valid") is True, out
+    assert (sol["TDMPlusLdsBuf"], sol["NumLdsBlk"]) == (kept, 2 + kept)
+
+
+def test_solution_auto_lds_buffers_give_way_to_requested_segment_interleave(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    # LDSSegmentInterleave=1 pairs 2 buffers; auto TDMPlusLdsBuf must not reject it with a third.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=-1, ScheduleIterAlg=4,
+                       LDSSegmentInterleave=1)
+    assert "requires paired LDS placement" not in out, out
+    assert sol["TDMPlusLdsBuf"] == 0
 
 
 @pytest.mark.parametrize(
@@ -1096,11 +1203,12 @@ def test_solution_rejects_one_mx_scale_on_another_isa(_gp_gfx1250, gfx1250_iim, 
 # through the kernel's .set table, so a member that aliases its set owner's registers counts
 # as that set.
 # ---------------------------------------------------------------------------
-# 64x64 on one wave and on waves [2,1]; 64x128 on waves [2,2].
+# 64x64 on one wave and on waves [2,1]; 64x128 on waves [2,2]; 32x64 on waves [2,4].
 _ONE_SIDED_MI = {
     1: [16, 16, 128, 1, 1, 4, 4, 1, 1],
     2: [16, 16, 128, 1, 1, 2, 4, 2, 1],
     4: [16, 16, 128, 1, 1, 2, 4, 2, 2],
+    8: [16, 16, 128, 1, 1, 1, 1, 2, 4],
 }
 # One scale leaves a BLOCK row's set holding its data tensor and one scale. That is row 1's own
 # grouping when the survivor is the tensor's own scale, so the gate carries the solution over to
@@ -1584,6 +1692,25 @@ def test_four_wave_lone_scale_splits_by_k_group(tdmKernel, mxA, mxB):
     _, source = tdmKernel(0, 4, mxA, mxB)
     assert "woffset = wCompId * mt//numComp(" not in source, "a scale piece is split by rows"
     assert "numMxKGroups(2) // numComp(2)" in source
+
+
+@pytest.mark.parametrize("numWaves, mxA, mxB", [(4, 32, 0), (4, 0, 32), (8, 32, 32)],
+                         ids=["four_mx_a", "four_mx_b", "eight_both"])
+def test_scale_descriptor_stride_is_not_below_its_tile_when_tile1_is_one(tdmKernel, numWaves, mxA, mxB):
+    """A scale descriptor whose tile_dim1 is 1 never steps by stride0, but stride0 (M * mxUnit) drops
+    below tile_dim0 once M is smaller than the MacroTile, and the TDM spec has no tile_dim1 == 1
+    exception for that. Each such descriptor raises its stride to the tile width at run time."""
+    _, source = tdmKernel(0, numWaves, mxA, mxB)
+    scales = [tc for tc, mx in (("MXSA", mxA), ("MXSB", mxB)) if mx]
+    for tc in scales:
+        tiles = re.findall(r"s_or_b32 s\[sgprtdm%sGroup1\+3\], s\[sgprtdm%sGroup1\+3\], 0x[0-9a-f]+ "
+                           r"// set tile0 to (\d+)" % (tc, tc), source)
+        tile1 = re.findall(r"s_or_b32 s\[sgprtdm%sGroup1\+4\], s\[sgprtdm%sGroup1\+4\], 0x[0-9a-f]+ "
+                           r"// set tile1 to (\d+)" % (tc, tc), source)
+        assert tiles and tile1 == ["1"] * len(tile1) and tile1, (tc, tiles, tile1)
+        clamps = re.findall(r"s_max_u32 s\[sgprtdm%sGroup1\+5\], s\[sgprtdm%sGroup1\+5\], (\d+) "
+                            r"// stride0 >= tile0" % (tc, tc), source)
+        assert clamps == tiles, (tc, tiles, clamps)
 
 
 @pytest.fixture(scope="module")

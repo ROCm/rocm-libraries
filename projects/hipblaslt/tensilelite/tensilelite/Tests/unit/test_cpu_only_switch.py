@@ -604,6 +604,7 @@ def test_off_path_text_golden(tmp_path, monkeypatch, _restore_gp):
         forBenchmark=True,
         problemSizes=ProblemSizesMockDummy(),
         biasTypeArgs="",
+        scaleAlphaVecTypeArgs="",
         factorDimArgs=_FactorDimArgs(),
         activationArgs="",
         icacheFlushArgs="",

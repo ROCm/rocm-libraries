@@ -32,18 +32,13 @@
 #include <type_traits>
 #include <vector>
 
+#include "test_env.hpp"
 #include "test_seed.hpp"
 #include "bitwise_repro/bwr_db.hpp"
 
 #include <gtest/gtest.h>
 
-#if _THRUST_HAS_DEVICE_SYSTEM_STD
-#  include _THRUST_STD_INCLUDE(__algorithm/min.h)
-#else
-#  include <thrust/detail/algorithm_wrapper.h>
-
-#  include <limits>
-#endif
+#include _THRUST_STD_INCLUDE(__algorithm/min.h)
 
 #define TEST_EVENT_WAIT(e) test_event_wait(e)
 
@@ -118,57 +113,14 @@ bool should_skip()
 namespace test
 {
 
-inline char* get_env(const char* name)
-{
-  char* env;
-#ifdef _MSC_VER
-  size_t len;
-  errno_t err = _dupenv_s(&env, &len, name);
-  if (err)
-  {
-    return nullptr;
-  }
-#else
-  env = std::getenv(name);
-#endif
-  return env;
-}
-
-inline void clean_env(char* name)
-{
-#ifdef _MSC_VER
-  if (name != nullptr)
-  {
-    free(name);
-  }
-#endif
-  (void) name;
-}
-
 inline int set_device_from_ctest()
 {
-  static const std::string rg0 = "CTEST_RESOURCE_GROUP_0";
-  char* env                    = get_env(rg0.c_str());
-  int device                   = 0;
-  if (env != nullptr)
+  const int device = get_device_from_ctest_env();
+  if (device < 0)
   {
-    std::string amdgpu_target(env);
-    std::transform(
-      amdgpu_target.cbegin(),
-      amdgpu_target.cend(),
-      amdgpu_target.begin(),
-      // Feeding std::toupper plainly results in implicitly truncating conversions between int and char triggering
-      // warnings.
-      [](unsigned char c) {
-        return static_cast<char>(std::toupper(c));
-      });
-    char* env_reqs = get_env((rg0 + "_" + amdgpu_target).c_str());
-    std::string reqs(env_reqs);
-    device = std::atoi(reqs.substr(reqs.find(':') + 1, reqs.find(',') - (reqs.find(':') + 1)).c_str());
-    clean_env(env_reqs);
-    HIP_CHECK(hipSetDevice(device));
+    return 0;
   }
-  clean_env(env);
+  HIP_CHECK(hipSetDevice(device));
   return device;
 }
 } // namespace test
