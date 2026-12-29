@@ -70,7 +70,8 @@ namespace rocsparse
         const int64_t colB = col * ldb;
 
         const I row_start = csr_row_ptr[row] - idx_base;
-        const I row_end   = csr_row_ptr[row + 1] - idx_base;
+        const I row_end
+            = (alpha != static_cast<T>(0)) ? csr_row_ptr[row + 1] - idx_base : row_start;
 
         T sum = static_cast<T>(0);
 
@@ -166,7 +167,8 @@ namespace rocsparse
         }
 
         const I row_start = csr_row_ptr[row] - idx_base;
-        const I row_end   = csr_row_ptr[row + 1] - idx_base;
+        const I row_end
+            = (alpha != static_cast<T>(0)) ? csr_row_ptr[row + 1] - idx_base : row_start;
 
         T sum[LOOPS]{};
 
@@ -272,7 +274,9 @@ namespace rocsparse
         }
 
         const I row_start = rocsparse::nontemporal_load(csr_row_ptr + row) - idx_base;
-        const I row_end   = rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base;
+        const I row_end   = (alpha != static_cast<T>(0))
+                                ? rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base
+                                : row_start;
 
         for(J l = col_start; l < col_end; l += SUBWFSIZE * LOOPS)
         {
@@ -415,7 +419,9 @@ namespace rocsparse
         }
 
         const I row_start = rocsparse::nontemporal_load(csr_row_ptr + row) - idx_base;
-        const I row_end   = rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base;
+        const I row_end   = (alpha != static_cast<T>(0))
+                                ? rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base
+                                : row_start;
 
         const J col = col_start + slid;
         T       sum = static_cast<T>(0);
@@ -558,7 +564,9 @@ namespace rocsparse
         }
 
         const I row_start = rocsparse::nontemporal_load(csr_row_ptr + row) - idx_base;
-        const I row_end   = rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base;
+        const I row_end   = (alpha != static_cast<T>(0))
+                                ? rocsparse::nontemporal_load(csr_row_ptr + row + 1) - idx_base
+                                : row_start;
 
         const J col_loop = col_start + slid;
 

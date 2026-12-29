@@ -604,7 +604,7 @@ namespace rocsparse
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-        if(alpha != 0 || beta != 1)
+        if(alpha != 0)
         {
             rocsparse::csrmvn_symm_adaptive_device<BLOCK_SIZE, WG_SIZE>(conj,
                                                                         nnz,
@@ -641,7 +641,7 @@ void csrmvn_symm_large_adaptive_kernel(bool conj,
 {
     ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
     ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
-    if(alpha != 0 || beta != 1)
+    if(alpha != 0)
     {
         rocsparse::csrmvn_symm_large_adaptive_device<BLOCK_SIZE, WG_SIZE>(conj,
                                                                           nnz,

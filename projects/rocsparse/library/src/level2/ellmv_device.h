@@ -43,13 +43,13 @@ namespace rocsparse
     {
         const int64_t first_row  = static_cast<int64_t>(BLOCKSIZE) * hipBlockIdx_x + hipThreadIdx_x;
         const int64_t row_stride = static_cast<int64_t>(BLOCKSIZE) * hipGridDim_x;
+        const I       width      = (alpha != static_cast<T>(0)) ? ell_width : 0;
 
         for(int64_t ai = first_row; ai < m; ai += row_stride)
         {
             T sum = static_cast<T>(0);
-            for(I p = 0; p < ell_width; ++p)
+            for(I p = 0; p < width; ++p)
             {
-
                 const int64_t idx = ELL_IND(ai, static_cast<int64_t>(p), m, ell_width);
                 const I       col = rocsparse::nontemporal_load(ell_col_ind + idx) - idx_base;
                 if(col >= 0 && col < n)

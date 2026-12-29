@@ -68,7 +68,7 @@ namespace rocsparse
         // Sub-row sum accumulators
         T sum[UNROLL]{};
 
-        if(row < m)
+        if(row < m && alpha != static_cast<T>(0))
         {
             const uint32_t step = UNROLL * nworkers;
 

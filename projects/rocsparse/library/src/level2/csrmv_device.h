@@ -71,6 +71,33 @@ namespace rocsparse
         const J gid = hipBlockIdx_x * BLOCKSIZE + hipThreadIdx_x;
         const J nwf = hipGridDim_x * (BLOCKSIZE / WF_SIZE);
 
+        // With alpha zero, write y = beta * y without reading A or x
+        if(alpha == static_cast<T>(0))
+        {
+            for(J row = gid / WF_SIZE; row < m; row += nwf)
+            {
+                if(lid == WF_SIZE - 1)
+                {
+                    T sum = static_cast<T>(0);
+                    if(beta != static_cast<T>(0))
+                    {
+                        sum = rocsparse::fma<T>(beta, y[row], sum);
+                    }
+                    for(rocsparse_int i = 0; i < num_extra; ++i)
+                    {
+                        T gamma = gamma_device_array[i];
+                        if(gamma != static_cast<T>(0))
+                        {
+                            sum = rocsparse::fma<T>(
+                                gamma, rocsparse::nontemporal_load(z_arrays[i] + row), sum);
+                        }
+                    }
+                    y[row] = sum;
+                }
+            }
+            return;
+        }
+
         // Loop over rows
         for(J row = gid / WF_SIZE; row < m; row += nwf)
         {
@@ -293,6 +320,51 @@ namespace rocsparse
 
         // Get the workgroup within this long row ID
         const J wg = wg_ids[gid];
+
+        // With alpha zero, write y = beta * y without reading A or x
+        if(alpha == static_cast<T>(0))
+        {
+            const auto scaled_y = [&](I r) {
+                T sum = static_cast<T>(0);
+                if(beta != static_cast<T>(0))
+                {
+                    sum = rocsparse::fma<T>(beta, y[r], sum);
+                }
+                for(rocsparse_int i = 0; i < num_extra; ++i)
+                {
+                    T gamma = gamma_device_array[i];
+                    if(gamma != static_cast<T>(0))
+                    {
+                        sum = rocsparse::fma<T>(
+                            gamma, rocsparse::nontemporal_load(z_arrays[i] + r), sum);
+                    }
+                }
+                return sum;
+            };
+
+            if(num_rows > ROWS_FOR_VECTOR || (num_rows >= 1 && !wg))
+            {
+                for(I r = row + lid; r < stop_row; r += WG_SIZE)
+                {
+                    y[r] = scaled_y(r);
+                }
+            }
+            else if(lid == 0)
+            {
+                // Keep the long-row flags in step with the protocol below
+                const J first_wg_in_row = gid - wg;
+                if(gid == first_wg_in_row)
+                {
+                    y[row] = scaled_y(row);
+                    atomicXor(&wg_flags[first_wg_in_row], 1U);
+                }
+                else
+                {
+                    wg_flags[gid] ^= 1U;
+                }
+            }
+            return;
+        }
 
         // Any workgroup only calculates, at most, BLOCK_MULTIPLIER*BLOCKSIZE items in a row.
         // If there are more items in this row, we assign more workgroups.
@@ -800,7 +872,7 @@ namespace rocsparse
                     const uint32_t col_idx_in_row = lid & ((1 << bin_id) - 1);
                     const uint32_t lds_idx        = base_idx + lid;
 
-                    if(col_idx_in_row < row_len)
+                    if(alpha != static_cast<T>(0) && col_idx_in_row < row_len)
                     {
                         const A val
                             = rocsparse::conj_val(csr_val[row_start + col_idx_in_row], conj);
@@ -933,7 +1005,7 @@ namespace rocsparse
 
                     const uint32_t col_idx_in_row = lid & ((1 << bin_id) - 1);
                     const uint32_t lds_idx        = base_idx + lid;
-                    if(col_idx_in_row < row_len)
+                    if(alpha != static_cast<T>(0) && col_idx_in_row < row_len)
                     {
                         const A val
                             = rocsparse::conj_val(csr_val[row_start + col_idx_in_row], conj);
@@ -1058,11 +1130,14 @@ namespace rocsparse
             const I vecStart = csr_row_ptr[row] - idx_base;
             const I vecEnd   = csr_row_ptr[row + 1] - idx_base;
 
-            for(I j = vecStart + lid; j < vecEnd; j += WF_SIZE)
+            if(alpha != static_cast<T>(0))
             {
-                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                             x[csr_col_ind[j] - idx_base],
-                                             temp_sum);
+                for(I j = vecStart + lid; j < vecEnd; j += WF_SIZE)
+                {
+                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                                 x[csr_col_ind[j] - idx_base],
+                                                 temp_sum);
+                }
             }
 
             // Obtain row sum using parallel warp reduction
@@ -1173,11 +1248,14 @@ namespace rocsparse
 
             // Load in a bunch of partial results into your register space, rather than LDS (no contention)
             // Then dump the partially reduced answers into the LDS for inter-work-item reduction.
-            for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
+            if(alpha != static_cast<T>(0))
             {
-                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                             x[csr_col_ind[j] - idx_base],
-                                             temp_sum);
+                for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
+                {
+                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                                 x[csr_col_ind[j] - idx_base],
+                                                 temp_sum);
+                }
             }
 
             partialSums[lid] = temp_sum;
@@ -1335,11 +1413,14 @@ namespace rocsparse
             // Load in a bunch of partial results into your register space, rather than LDS (no
             // contention)
             // Then dump the partially reduced answers into the LDS for inter-work-item reduction.
-            for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
+            if(alpha != static_cast<T>(0))
             {
-                temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
-                                             x[csr_col_ind[j] - idx_base],
-                                             temp_sum);
+                for(I j = vecStart + lid; j < vecEnd; j += BLOCKSIZE)
+                {
+                    temp_sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
+                                                 x[csr_col_ind[j] - idx_base],
+                                                 temp_sum);
+                }
             }
 
             partialSums[lid] = temp_sum;
