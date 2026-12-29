@@ -155,12 +155,14 @@ def check_positive(**knobs) -> None:
             raise ValueError(f"{name} must be a positive integer (got {v!r})")
 
 
-def check_nchw_problem(p, grouped: bool = False) -> None:
+def check_nchw_problem(p, grouped: bool = False, depth: bool = False) -> None:
     """The problem guards of every native-NCHW family: 16-bit storage, one
     group (the ``grouped`` binaries: more than one, not depthwise), stride 1
     or 2, a dilated filter at stride 1 only."""
     if p.dtype not in DTYPES:
         raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
+    if hasattr(p, "KD") and not depth:
+        raise ValueError("this kernel computes a 2-D convolution")
     if grouped:
         if p.groups < 2:
             raise ValueError("grouped binaries serve groups > 1 only")
@@ -177,10 +179,12 @@ def check_nchw_problem(p, grouped: bool = False) -> None:
 def max_operand_bytes(p, eb: int = 2) -> int:
     """Bytes of the largest operand tensor (activations, weights, output) of
     the dense problem ``p``: each must end below :data:`OOB_BASE`."""
+    # A 3-D problem (DirectConvProblem3d) has a depth, its filter one too.
+    d, kd, do = getattr(p, "D", 1), getattr(p, "KD", 1), getattr(p, "Do", 1)
     return max(
-        eb * p.N * p.total_c * p.H * p.W,
-        eb * p.total_c * p.total_k * p.KH * p.KW,
-        eb * p.N * p.total_k * p.Ho * p.Wo,
+        eb * p.N * p.total_c * d * p.H * p.W,
+        eb * p.total_c * p.total_k * kd * p.KH * p.KW,
+        eb * p.N * p.total_k * do * p.Ho * p.Wo,
     )
 
 
