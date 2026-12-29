@@ -292,8 +292,8 @@ def tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop):
           and (isPersistent(kernel) or isStreamK(kernel))):
     raise NotImplementedError(
         f"tdmLoadRegionGir({tc}): a persistent or Stream-K grid selects the tail's LDS bank per "
-        f"tile (PAP bank select), which GIR does not model, and both are rejected under "
-        f"UseLoopModel (#236).  The ordinary tail rebinds both pointers itself.")
+        f"tile (PAP bank select), which GIR does not model (#236).  The scaffold's own tail load "
+        f"does it.")
   comp: TensorDataMoverLoad = TensorDataMoverLoad.find(writer)
   comp.setMemToken([int(t) for t in memToken])
   is_iter = tdmGirIsIter(writer, kernel, tc)

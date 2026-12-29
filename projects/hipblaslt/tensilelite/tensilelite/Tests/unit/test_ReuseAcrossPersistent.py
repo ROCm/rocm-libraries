@@ -680,10 +680,9 @@ def test_rap_checks_the_k_remainder_against_the_final_asem(
             id="with_subtile",
         ),
         pytest.param(
-            # RAP runs on the persistent loop, which the loop model does not model at all, so
-            # the reject names the loop rather than this one of its users.
+            # The loop model covers the plain persistent loop, not an operand held across tiles.
             {"UseLoopModel": True},
-            "UseLoopModel not supported with a persistent kernel",
+            "UseLoopModel not supported with ReuseAcrossPersistent",
             id="with_loop_model",
         ),
         pytest.param(

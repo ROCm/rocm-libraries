@@ -42,8 +42,8 @@ def test_every_tdm_store_configuration_generates(config, index):
     step = process[0]
     solutions = []
     for fork in constructForkPermutations(step.forkParams, step.paramGroups):
-      # The persistent loop is a second dynamic axis the loop model does not model, so that one
-      # pairing is rejected by design (Solution.assignDerivedParameters). Pin the reject rather
+      # The loop model covers only the plain DataParallel persistent loop, so StreamK and RAP are
+      # rejected with it by design (Solution.assignDerivedParameters). Pin the reject rather
       # than skip it, so the pairing cannot start generating again unnoticed.
       settings = dict(step.constantParams)
       settings.update(fork)

@@ -370,6 +370,20 @@ def test_paired_buffers_take_tdmfuse_1_only_under_the_loop_model():
     assert paired_buffer_reason(dict(state, TDMFuse=2, UseLoopModel=True)) == "TDMFuse=2 is not supported"
 
 
+@pytest.mark.parametrize("strategy", ["DataParallel", "StreamK"])
+def test_persistent_mx_tdmfuse_1_keeps_the_scaffold_rule_under_the_loop_model(strategy):
+    # The swap-mask SGPRs can put a persistent MX kernel over the limit.
+    from tensilelite.SolutionStructs.segment_interleave import paired_buffer_reason
+    state = {"LDSSegmentInterleave": 1, "NumLdsBlk": 2, "1LDSBuffer": 0,
+             "PrefetchGlobalRead": 2, "WavefrontSize": 32, "UseLoopModel": True,
+             "TileProcessingStrategy": strategy}
+    mx = dict(state, ProblemType={"MXBlockA": 32, "MXBlockB": 32})
+    assert paired_buffer_reason(dict(mx, TDMFuse=1)) == "TDMFuse=1 is not supported"
+    assert paired_buffer_reason(dict(mx, TDMFuse=0)) is None
+    assert paired_buffer_reason(dict(mx, TDMFuse=1, TileProcessingStrategy="None")) is None
+    assert paired_buffer_reason(dict(state, TDMFuse=1)) is None
+
+
 @pytest.mark.parametrize("pgr", [1, 2])
 @pytest.mark.parametrize("mx_block", [16, 32])
 @pytest.mark.parametrize("mode", [-1, 1])
