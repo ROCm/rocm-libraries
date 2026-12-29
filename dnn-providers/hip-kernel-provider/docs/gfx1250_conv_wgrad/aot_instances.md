@@ -132,5 +132,7 @@ describes.
 
 ## Current limits
 
-- NHWC only, as on gfx950.
+- Packed NHWC operands only. What the gfx950 engine serves beyond that (packed NCHW
+  operands, and batches past the i32 kernel ABI through batch slices) is off here
+  (`operandPaths` in `ConvWgradAotNative.cpp`): such graphs are declined.
 - Graphs with a tensor of 2 GiB or more are declined (i32 byte sizes and offsets).
