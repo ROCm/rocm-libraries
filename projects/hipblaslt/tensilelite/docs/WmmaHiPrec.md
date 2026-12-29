@@ -62,10 +62,13 @@ the rounding always goes in the same direction, the rounding errors of the two p
 is inside one K step, so tails and odd step counts need no bookkeeping. The result does not depend on
 a random coin.
 
+The accumulators hold twice the sum until the scale after the loop, so a partial sum with a magnitude of
+2^127 or more overflows to infinity (see Limits).
+
 | Area | File | What |
 |---|---|---|
 | Passes | `KernelWriterAssembly.mfmaIter` | Runs the tile loop twice. Pass 1 negates each fragment in place before its first use. |
-| Scale | `KernelWriterAssembly.wmmaHiPrecUnsign` | Multiplies every accumulator by -0.5, which is exact. |
+| Scale | `KernelWriterAssembly.wmmaHiPrecUnsign` | Multiplies every accumulator by -0.5. This is exact unless the doubled sum overflowed. |
 | HalfPLR | `KernelWriter.py` | The second half of the local reads overwrites fragments that pass 1 still needs, so it starts after 3/4 of the WMMAs instead of 1/2. |
 
 ## 3. Common parts
@@ -96,6 +99,11 @@ generated FP8 and MX FP8 kernels, and covers every reject reason.
 The rounding error cancels when the products of a sum have mixed signs or lie within a few powers of
 two. On same-sign data with a wide range (all FP8 codes equally likely, or log-normal with sigma 2)
 part of it remains, and it can be larger than with `WmmaHiPrec` 0.
+
+DoubleStep has half the range of the other values. Once a partial sum reaches 2^127 in magnitude, its
+doubled accumulator is infinite, and it stays infinite or becomes NaN even if later products would cancel
+the sum. `WmmaHiPrec` 0 and FlipNegate are still finite there. Only MX types with very large block scales
+reach this; the products of plain FP8 and BF8 are far too small.
 
 ---
 

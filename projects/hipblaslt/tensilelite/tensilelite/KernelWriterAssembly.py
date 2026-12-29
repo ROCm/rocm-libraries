@@ -14844,7 +14844,8 @@ class KernelWriterAssembly(KernelWriter):
     operands as loaded (C = P - C); then one operand (the one with fewer fragments) is negated in
     place and pass 1 runs the same WMMAs again (C = -P - C). Each K step leaves C - 2P, and its
     two roundings land on accumulators of opposite sign. After the loop C = -2 * A*B, which the
-    epilogue scales by -0.5 (exact). The two WMMAs of one accumulator are a whole pass apart."""
+    epilogue scales by -0.5. That is exact, but the doubled sum overflows once a partial sum reaches
+    2^127 in magnitude. The two WMMAs of one accumulator are a whole pass apart."""
     return kernel.get("WmmaHiPrec", 0) == "DoubleStep"
 
   def _hiPrecParityTc(self, kernel):
