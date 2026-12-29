@@ -306,12 +306,25 @@ inline hipdnn_plugin_sdk::ingestor::BoundTokens
             {std::string(PROBLEM3D_TOKEN), match3dTokenValues(match)}};
 }
 
-/// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
-/// A 3-D pack adds its own condition here, one line per pack; none ships yet, so every such
-/// graph is refused.
-inline bool trueConv3dServed([[maybe_unused]] const Match3d& match)
+/// The problems of the 3-D dense wgrad pack (Conv3dWgradNative.cpp): an ungrouped bf16
+/// 3x3x3 filter, unit strides and dilations, no padding, all three tensors channels last.
+/// Its instances' own admission narrows them (conv3d_wgrad::makePlan).
+inline bool servesDenseWgrad3d(const Match3d& match)
 {
-    return false;
+    const auto& p = match.problem;
+    return match.direction == Direction::WGRAD
+           && match.dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16
+           && match.layouts == std::array<Layout, 3>{Layout::NHWC, Layout::NHWC, Layout::NHWC}
+           && p.groups == 1 && p.z == 3 && p.y == 3 && p.x == 3 && p.strideD == 1 && p.strideH == 1
+           && p.strideW == 1 && p.padD == 0 && p.padH == 0 && p.padW == 0 && p.dilationD == 1
+           && p.dilationH == 1 && p.dilationW == 1;
+}
+
+/// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
+/// A 3-D pack adds its own condition here, one line per pack.
+inline bool trueConv3dServed(const Match3d& match)
+{
+    return servesDenseWgrad3d(match);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot

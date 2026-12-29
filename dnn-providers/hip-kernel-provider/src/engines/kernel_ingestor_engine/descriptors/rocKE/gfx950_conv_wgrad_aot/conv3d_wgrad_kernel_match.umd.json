@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "0f7f7a5e-6a0f-5a7b-9a35-7d5b8f3c1e01",
+  "name": "3-D wgrad kernel plans the graph's problem",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx950_conv3d_wgrad.kernel_match"
+}
