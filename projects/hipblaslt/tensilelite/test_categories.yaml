@@ -177,9 +177,11 @@ test_categories:
     pytest_markers:
       - "{AMDGPU_TARGETS}"
     # ffm_full configs take longer than this category's per-test timeout under
-    # FFM, so they run only in ffm-full.
+    # FFM, and ffm_fail configs are known to fail under FFM, so both run only in
+    # ffm-full.
     exclude_markers:
       - "ffm_full"
+      - "ffm_fail"
     # These GEMM tests build/run independent kernels; run them across xdist
     # workers (overrides the global execution_settings.parallel_workers).
     parallel_workers: 16
@@ -195,10 +197,10 @@ test_categories:
     labels:
       - "ffm-quick"
 
-  # ffm-full: every config for the target, including the ffm_full ones that
-  # ffm-quick leaves out; for a scheduled FFM job, not per-PR.
+  # ffm-full: every config for the target, including the ffm_full and ffm_fail
+  # ones that ffm-quick leaves out; for a scheduled FFM job, not per-PR.
   ffm-full:
-    description: "All common GEMM tests for the target under FFM emulation, including ffm_full configs (for a nightly job)"
+    description: "All common GEMM tests for the target under FFM emulation, including ffm_full and ffm_fail configs (for a nightly job)"
     test_paths:
       - "tensilelite/Tests/common"
     pytest_markers:
