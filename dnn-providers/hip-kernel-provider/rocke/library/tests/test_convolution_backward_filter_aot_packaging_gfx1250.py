@@ -44,6 +44,7 @@ from builders.common.convolution_backward_filter import (
     aot_wgrad_direct_instance_fields,
     conv_wgrad_aot_fold_fields,
     conv_wgrad_aot_plan,
+    conv_wgrad_aot_problem_for_request,
     conv_wgrad_aot_reduce_fields,
     conv_wgrad_aot_runtime_candidates,
     conv_wgrad_aot_step_signature,
@@ -487,3 +488,49 @@ def test_direct_ws_replicas_zero_is_refused_on_two_stage_direct():
     bad = dataclasses.replace(spec, direct_ws_replicas=0)
     ok, why = supports_gfx1250_conv_wgrad_aot(bad)
     assert not ok and "direct_ws_replicas" in why, why
+
+
+@pytest.mark.parametrize("arch", sorted(TARGETS))
+def test_spec_for_identity_refuses_what_the_engine_does_not_package(arch):
+    """Each refusal of conv_wgrad_aot_spec_for_identity, on a catalog identity of
+    every packaged engine: another operand dtype, an arch without an engine, an
+    engine the caller did not ask for, and a spec supports_conv_wgrad_aot refuses."""
+    registered = gc.registered_conv_grouped_instances(arch, direction="wgrad")
+    identity = next(e.identity for e in registered if not e.identity.is_direct)
+    spec, why = conv_wgrad_aot_spec_for_identity(identity, arch=arch)
+    assert spec is not None and why == "", why
+
+    def refused(changes, reason, **kwargs):
+        bad = dataclasses.replace(identity, **changes)
+        spec, why = conv_wgrad_aot_spec_for_identity(bad, **kwargs)
+        assert spec is None and reason in why, (changes, why)
+
+    other_dtype = "bf16" if identity.dtype_a == "fp16" else "fp16"
+    refused({"dtype_b": other_dtype}, "mixed operand dtypes")
+    refused({"arch": "gfx000"}, "no packaged wgrad engine for arch 'gfx000'")
+    other_arch = next(a for a in sorted(TARGETS) if a != arch)
+    refused({}, f"not a {other_arch} wgrad identity", arch=other_arch)
+    other_wave = 96 - identity.wave_size  # 32 <-> 64
+    refused({"wave_size": other_wave}, f"wave_size must be {identity.wave_size}")
+
+
+def test_arch_entry_points_refuse_another_arch_and_another_type():
+    """The arch and spec-type refusals of the gfx1250 entry points and of the
+    shared predicate behind them."""
+    spec = next(s for s in _catalog() if not s.is_direct)
+    assert supports_gfx1250_conv_wgrad_aot(spec)[0]
+    ok, why = supports_gfx1250_conv_wgrad_aot(spec, arch="gfx950")
+    assert not ok and "requires arch=gfx1250" in why, why
+    for bad in (object(), None):
+        ok, why = supports_gfx1250_conv_wgrad_aot(bad)
+        assert not ok and why == "expected Gfx1250ConvWgradAotSpec"
+        ok, why = supports_conv_wgrad_aot(bad)
+        assert not ok and why.startswith("expected one of"), why
+
+
+def test_problem_for_request_refuses_an_arch_without_an_engine():
+    request = dataclasses.replace(
+        _request_for(_problem(2, 32, 32, 14, 3, p=1), True), arch="gfx942"
+    )
+    with pytest.raises(ValueError, match="requires arch in"):
+        conv_wgrad_aot_problem_for_request(request)
