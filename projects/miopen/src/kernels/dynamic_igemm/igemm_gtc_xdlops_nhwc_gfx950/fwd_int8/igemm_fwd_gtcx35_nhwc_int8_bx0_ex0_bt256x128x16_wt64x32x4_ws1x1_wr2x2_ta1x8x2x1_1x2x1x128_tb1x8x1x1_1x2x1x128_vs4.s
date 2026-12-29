@@ -1018,7 +1018,7 @@ L_igemm_fwd_gtcx35_nhwc_int8_bx0_ex0_bt256x128x16_wt64x32x4_ws1x1_wr2x2_ta1x8x2x
     .amdhsa_ieee_mode 1
     .amdhsa_dx10_clamp 1
     .amdhsa_float_round_mode_32 3
-    .amdhsa_float_round_mode_16_64 3
+    .amdhsa_float_round_mode_16_64 0
     .amdhsa_tg_split 0
     .amdhsa_accum_offset 52
 .end_amdhsa_kernel

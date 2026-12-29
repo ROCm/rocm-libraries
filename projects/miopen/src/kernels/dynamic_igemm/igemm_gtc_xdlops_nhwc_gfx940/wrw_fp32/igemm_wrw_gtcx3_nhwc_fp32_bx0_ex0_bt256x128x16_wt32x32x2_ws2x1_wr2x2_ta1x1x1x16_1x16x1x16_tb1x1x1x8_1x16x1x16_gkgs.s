@@ -1730,7 +1730,7 @@ L_igemm_wrw_gtcx3_nhwc_fp32_bx0_ex0_bt256x128x16_wt32x32x2_ws2x1_wr2x2_ta1x1x1x1
     .amdhsa_ieee_mode 1
     .amdhsa_dx10_clamp 1
     .amdhsa_float_round_mode_32 3
-    .amdhsa_float_round_mode_16_64 3
+    .amdhsa_float_round_mode_16_64 0
     .amdhsa_tg_split 0
     .amdhsa_accum_offset 72
 .end_amdhsa_kernel
