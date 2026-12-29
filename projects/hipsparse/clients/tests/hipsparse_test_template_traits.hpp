@@ -86,17 +86,45 @@ struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::spv
 };
 
 template <hipsparse_test_enum::value_type ROUTINE>
-struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::ijabct_spmv>
+struct hipsparse_test_product_traits
 {
-    using filter = typename hipsparse_test_ijabct_spmv_template<ROUTINE>::test;
+    using filter = typename hipsparse_test_product_template<ROUTINE>::test;
     template <typename... P>
-    using caller = typename hipsparse_test_ijabct_spmv_template<ROUTINE>::template test_call<P...>;
+    using caller = typename hipsparse_test_product_template<ROUTINE>::template test_call<P...>;
 };
 
 template <hipsparse_test_enum::value_type ROUTINE>
-struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::iabct_spmv>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::ijaxyt_spmv>
+    : hipsparse_test_product_traits<ROUTINE>
 {
-    using filter = typename hipsparse_test_iabct_spmv_template<ROUTINE>::test;
-    template <typename... P>
-    using caller = typename hipsparse_test_iabct_spmv_template<ROUTINE>::template test_call<P...>;
+};
+
+template <hipsparse_test_enum::value_type ROUTINE>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::iaxyt_spmv>
+    : hipsparse_test_product_traits<ROUTINE>
+{
+};
+
+template <hipsparse_test_enum::value_type ROUTINE>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::ijabct_spmm>
+    : hipsparse_test_product_traits<ROUTINE>
+{
+};
+
+template <hipsparse_test_enum::value_type ROUTINE>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::iabct_spmm>
+    : hipsparse_test_product_traits<ROUTINE>
+{
+};
+
+template <hipsparse_test_enum::value_type ROUTINE>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::ijabct_sddmm>
+    : hipsparse_test_product_traits<ROUTINE>
+{
+};
+
+template <hipsparse_test_enum::value_type ROUTINE>
+struct hipsparse_test_template_traits<ROUTINE, hipsparse_test_dispatch_enum::iabct_sddmm>
+    : hipsparse_test_product_traits<ROUTINE>
+{
 };

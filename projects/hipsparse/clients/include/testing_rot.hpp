@@ -176,10 +176,10 @@ void testing_rot(Arguments argus)
             nnz, hx_val_gold.data(), hx_ind.data(), hy_gold.data(), hc_coeff, hs_coeff, idxBase);
 
         // Verify results against host
-        unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_1.data());
-        unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_2.data());
-        unit_check_general(1, size, 1, hy_gold.data(), hy_1.data());
-        unit_check_general(1, size, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_1.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_2.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, size, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, size, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

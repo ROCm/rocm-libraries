@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -89,13 +89,10 @@ void testing_coo2csr(Arguments argus)
     std::vector<int> hcoo_col_ind;
     std::vector<T>   hcoo_val;
 
-    // Read or construct CSR matrix
+    // Read or construct COO matrix
     int nnz = 0;
-    if(!generate_coo_matrix(filename, m, n, nnz, hcoo_row_ind, hcoo_col_ind, hcoo_val, idx_base))
-    {
-        fprintf(stderr, "Cannot open [read] %s\ncol", filename.c_str());
-        return;
-    }
+    CHECK_GENERATE_MATRIX_ERROR(
+        generate_coo_matrix(filename, m, n, nnz, hcoo_row_ind, hcoo_col_ind, hcoo_val, idx_base));
 
     std::vector<int> hcsr_row_ptr(m + 1);
     std::vector<int> hcsr_row_ptr_gold(m + 1, 0);
@@ -125,7 +122,8 @@ void testing_coo2csr(Arguments argus)
         host_coo2csr(m, nnz, hcoo_row_ind.data(), hcsr_row_ptr_gold.data(), idx_base);
 
         // Unit check
-        unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data()));
     }
 
     if(argus.timing)
@@ -154,16 +152,16 @@ void testing_coo2csr(Arguments argus)
         double gbyte_count = coo2csr_gbyte_count<T>(m, nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::coo2csr,
+                                            {{p::M, m}, {p::N, n}},
+                                            display_key_t::nnz,
+                                            nnz,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

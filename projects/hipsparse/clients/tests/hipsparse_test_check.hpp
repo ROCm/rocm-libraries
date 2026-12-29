@@ -50,6 +50,8 @@ public:
             return std::is_same<T, hipComplex>{} || std::is_same<T, hipDoubleComplex>{};
         }
         case hipsparse_test_numeric_types_enum::spvv:
+        case hipsparse_test_numeric_types_enum::spmv:
+        case hipsparse_test_numeric_types_enum::spmm:
         {
             return std::is_same<T, int8_t>{} || std::is_same<T, int32_t>{}
                    || std::is_same<T, hipsparseFloat16>{} || std::is_same<T, hipsparseBfloat16>{}
@@ -64,10 +66,9 @@ public:
                    || std::is_same<T, double>{} || std::is_same<T, hipComplex>{}
                    || std::is_same<T, hipDoubleComplex>{};
         }
-        case hipsparse_test_numeric_types_enum::spmv:
+        case hipsparse_test_numeric_types_enum::sddmm:
         {
-            return std::is_same<T, int8_t>{} || std::is_same<T, int32_t>{}
-                   || std::is_same<T, hipsparseFloat16>{} || std::is_same<T, hipsparseBfloat16>{}
+            return std::is_same<T, hipsparseFloat16>{} || std::is_same<T, hipsparseBfloat16>{}
                    || std::is_same<T, float>{} || std::is_same<T, double>{}
                    || std::is_same<T, hipComplex>{} || std::is_same<T, hipDoubleComplex>{};
         }
@@ -94,17 +95,17 @@ public:
                && is_valid_type<T>();
     };
 
-    template <typename I, typename A, typename X, typename Y, typename T>
+    template <typename I, typename A, typename Input, typename Output, typename T>
     static constexpr bool is_valid_type()
     {
-        return std::is_integral<I>::value && is_valid_type<A>() && is_valid_type<X>()
-               && is_valid_type<Y>() && is_valid_type<T>();
+        // The routine-specific dispatcher selects the allowed operand combinations.
+        return std::is_integral_v<I> && is_valid_type<A>() && is_valid_type<Input>()
+               && is_valid_type<Output>() && is_valid_type<T>();
     };
 
-    template <typename I, typename J, typename A, typename X, typename Y, typename T>
+    template <typename I, typename J, typename A, typename Input, typename Output, typename T>
     static constexpr bool is_valid_type()
     {
-        return std::is_integral<I>::value && std::is_integral<J>::value && is_valid_type<A>()
-               && is_valid_type<X>() && is_valid_type<Y>() && is_valid_type<T>();
+        return std::is_integral_v<J> && is_valid_type<I, A, Input, Output, T>();
     };
 };

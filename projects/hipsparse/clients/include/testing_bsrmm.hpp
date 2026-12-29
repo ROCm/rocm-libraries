@@ -410,8 +410,8 @@ void testing_bsrmm(const Arguments& argus)
     int                  n         = argus.N;
     int                  k         = argus.K;
     int                  block_dim = argus.block_dim;
-    T                    h_alpha   = make_DataType<T>(argus.alpha);
-    T                    h_beta    = make_DataType<T>(argus.beta);
+    T                    h_alpha   = argus.get_alpha<T>();
+    T                    h_beta    = argus.get_beta<T>();
     hipsparseDirection_t dirA      = argus.dirA;
     hipsparseOperation_t transA    = argus.transA;
     hipsparseOperation_t transB    = argus.transB;
@@ -630,8 +630,8 @@ void testing_bsrmm(const Arguments& argus)
                    idx_base);
 
         // Unit check
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)
@@ -701,36 +701,23 @@ void testing_bsrmm(const Arguments& argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::direction,
-                            dirA,
-                            display_key_t::transA,
-                            transA,
-                            display_key_t::transB,
-                            transB,
-                            display_key_t::nnzb,
-                            nnzb,
-                            display_key_t::block_dim,
-                            block_dim,
-                            display_key_t::nnzB,
-                            nnz_B,
-                            display_key_t::nnzC,
-                            nnz_C,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::bsrmm,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnzb,
+            nnzb,
+            display_key_t::nnzB,
+            nnz_B,
+            display_key_t::nnzC,
+            nnz_C,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 }
 

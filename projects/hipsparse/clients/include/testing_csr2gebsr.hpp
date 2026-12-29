@@ -574,11 +574,16 @@ void testing_csr2gebsr(Arguments argus)
                              hbsr_val_gold);
 
         // Unit check
-        unit_check_general(1, 1, 1, &bsr_nnzb_gold, &hbsr_nnzb);
-        unit_check_general(1, mb + 1, 1, hbsr_row_ptr_gold.data(), hbsr_row_ptr.data());
-        unit_check_general(1, hbsr_nnzb, 1, hbsr_col_ind_gold.data(), hbsr_col_ind.data());
-        unit_check_general(
-            1, hbsr_nnzb * row_block_dim * col_block_dim, 1, hbsr_val_gold.data(), hbsr_val.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &bsr_nnzb_gold, &hbsr_nnzb));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, mb + 1, 1, hbsr_row_ptr_gold.data(), hbsr_row_ptr.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, hbsr_nnzb, 1, hbsr_col_ind_gold.data(), hbsr_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1,
+                                            hbsr_nnzb * row_block_dim * col_block_dim,
+                                            1,
+                                            hbsr_val_gold.data(),
+                                            hbsr_val.data()));
     }
 
     if(argus.timing)
@@ -634,24 +639,20 @@ void testing_csr2gebsr(Arguments argus)
             = csr2gebsr_gbyte_count<T>(m, mb, nnz, hbsr_nnzb, row_block_dim, col_block_dim);
         double gpu_gbyte = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::Mb,
-                            mb,
-                            display_key_t::Nb,
-                            nb,
-                            display_key_t::row_block_dim,
-                            row_block_dim,
-                            display_key_t::col_block_dim,
-                            col_block_dim,
-                            display_key_t::nnzb,
-                            hbsr_nnzb,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csr2gebsr,
+                                            {{p::M, m}, {p::N, n}},
+                                            display_key_t::Mb,
+                                            mb,
+                                            display_key_t::Nb,
+                                            nb,
+                                            display_key_t::nnzb,
+                                            hbsr_nnzb,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

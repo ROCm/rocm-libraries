@@ -317,13 +317,17 @@ void testing_spmm_bsr(Arguments argus)
                       : ((transB == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? n : k);
     int64_t ldc = (orderC == HIPSPARSE_ORDER_COL) ? m : n;
 
-    ldb = std::max(int64_t(1), ldb);
-    ldc = std::max(int64_t(1), ldc);
+    ldb = std::max(int64_t(1), ldb * argus.ld_multiplier_B);
+    ldc = std::max(int64_t(1), ldc * argus.ld_multiplier_C);
 
     int64_t nrowB = (orderB == HIPSPARSE_ORDER_COL) ? ldb : B_m;
     int64_t ncolB = (orderB == HIPSPARSE_ORDER_COL) ? B_n : ldb;
     int64_t nrowC = (orderC == HIPSPARSE_ORDER_COL) ? ldc : C_m;
     int64_t ncolC = (orderC == HIPSPARSE_ORDER_COL) ? C_n : ldc;
+
+    if((nrowB > 0 && ncolB > std::numeric_limits<int>::max() / nrowB)
+       || (nrowC > 0 && ncolC > std::numeric_limits<int>::max() / nrowC))
+        throw std::invalid_argument("Padded dense matrix exceeds the host index range");
 
     int64_t nnz_A = int64_t(nnzb_A) * blockDim * blockDim;
     int64_t nnz_B = nrowB * ncolB;
@@ -453,8 +457,8 @@ void testing_spmm_bsr(Arguments argus)
                             ldc,
                             idx_base);
 
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)

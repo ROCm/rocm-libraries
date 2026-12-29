@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -141,8 +141,8 @@ void testing_dotci(Arguments argus)
 
         // enable unit check, notice unit check is not invasive, but norm check is,
         // unit check and norm check can not be interchanged their order
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult_1);
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult_2));
     }
 
     if(argus.timing)
@@ -178,14 +178,16 @@ void testing_dotci(Arguments argus)
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        display_timing_info(display_key_t::nnz,
-                            nnz,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::dotci,
+                                            {},
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

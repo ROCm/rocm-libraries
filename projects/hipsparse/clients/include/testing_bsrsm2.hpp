@@ -690,6 +690,7 @@ void testing_bsrsm2(Arguments argus)
     hipsparseStatus_t status_analysis = hipsparseXbsrsm2_zeroPivot(handle, info, &pos_analysis);
     CHECK_HIPSPARSE_ZERO_PIVOT(status_analysis, pos_analysis);
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // HIPSPARSE pointer mode host
@@ -793,17 +794,16 @@ void testing_bsrsm2(Arguments argus)
                    &struct_position_gold,
                    &numeric_position_gold);
 
-        unit_check_general(1, 1, 1, &struct_position_gold, &pos_analysis);
-        unit_check_general(1, 1, 1, &numeric_position_gold, &hposition_1);
-        unit_check_general(1, 1, 1, &numeric_position_gold, &hposition_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &struct_position_gold, &pos_analysis));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &numeric_position_gold, &hposition_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &numeric_position_gold, &hposition_2));
 
-        if(hposition_1 != -1 || hposition_2 != -1)
+        if(hposition_1 == -1 && hposition_2 == -1)
         {
-            return;
+            CHECK_UNIT_ERROR(unit_check_near(nrowX, ncolX, ldx, hX_gold.data(), hX_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(nrowX, ncolX, ldx, hX_gold.data(), hX_2.data()));
+            verified = true;
         }
-
-        unit_check_near(nrowX, ncolX, ldx, hX_gold.data(), hX_1.data());
-        unit_check_near(nrowX, ncolX, ldx, hX_gold.data(), hX_2.data());
     }
 
     if(argus.timing)
@@ -874,32 +874,19 @@ void testing_bsrsm2(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::nnz,
-                            nnzb * block_dim * block_dim,
-                            display_key_t::nrhs,
-                            nrhs,
-                            display_key_t::block_dim,
-                            block_dim,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::transA,
-                            hipsparse_operation2string(transA),
-                            display_key_t::transX,
-                            hipsparse_operation2string(transX),
-                            display_key_t::diag_type,
-                            hipsparse_diagtype2string(diag_type),
-                            display_key_t::fill_mode,
-                            hipsparse_fillmode2string(fill_mode),
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::bsrsm2,
+                                              {{p::M, m}, {p::N, nrhs}, {p::alpha, h_alpha}},
+                                              display_key_t::nnz,
+                                              nnzb * block_dim * block_dim,
+                                              display_key_t::gflops,
+                                              gpu_gflops,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

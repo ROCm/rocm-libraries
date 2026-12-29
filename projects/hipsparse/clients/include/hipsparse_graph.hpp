@@ -34,19 +34,8 @@
 #include "hipsparse.hpp"
 #include "hipsparse_local_handle.hpp"
 
-#if HIP_VERSION >= 50300000
-#define GRAPH_TEST 1
-#else
-#define GRAPH_TEST 0
-#endif
-
-#if GRAPH_TEST
 #define BEGIN_GRAPH_CAPTURE() handle.hipsparseStreamBeginCapture()
 #define END_GRAPH_CAPTURE() handle.hipsparseStreamEndCapture()
-#else
-#define BEGIN_GRAPH_CAPTURE()
-#define END_GRAPH_CAPTURE()
-#endif
 
 #define TESTING_TEMPLATE(NAME_)                                                  \
     template <typename... P>                                                     \
@@ -156,8 +145,10 @@ namespace testing
 #endif
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
     TESTING_TEMPLATE(SpMM_bufferSize)
-    TESTING_TEMPLATE(SpMM_preprocess)
     TESTING_TEMPLATE(SpMM)
+#endif
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
+    TESTING_TEMPLATE(SpMM_preprocess)
 #endif
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
     TESTING_TEMPLATE(SDDMM)

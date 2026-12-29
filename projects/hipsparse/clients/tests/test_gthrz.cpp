@@ -25,5 +25,5 @@
 #include "testing_gthrz.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-TEST_ROUTINE(gthrz, level1, arg.N, arg.nnz, arg.baseA, arg.graph_test);
+TEST_ROUTINE(gthrz, level1, arg, hipsparse_parameters::gthrz.fields);
 #endif

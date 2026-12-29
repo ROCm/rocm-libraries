@@ -205,8 +205,8 @@ static void call_sddmm(hipsparseHandle_t&     handle,
     std::vector<T> hval_2(nnz);
     CHECK_HIP_ERROR(hipMemcpy(hval_2.data(), dval, sizeof(T) * nnz, hipMemcpyDeviceToHost));
 
-    unit_check_near(1, nnz, 1, hval_gold.data(), hval_1.data());
-    unit_check_near(1, nnz, 1, hval_gold.data(), hval_2.data());
+    CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval_gold.data(), hval_1.data()));
+    CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval_gold.data(), hval_2.data()));
 }
 
 // Exercises the multi-configuration shared-buffer path: query bufferSize once
@@ -403,7 +403,8 @@ static void call_sddmm_shared_buffer(hipsparseHandle_t&                       ha
                                        hcsr_col_ind.data(),
                                        idx_base);
 
-                        unit_check_near(1, nnz, 1, hval_gold.data(), hval_out.data());
+                        CHECK_UNIT_ERROR(
+                            unit_check_near(1, nnz, 1, hval_gold.data(), hval_out.data()));
                     }
                 }
             }

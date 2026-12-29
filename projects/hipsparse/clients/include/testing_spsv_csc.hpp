@@ -169,10 +169,7 @@ void testing_spsv_csc(Arguments argus)
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
-    // Host structures. A CSC matrix stores A^T in CSR layout, i.e.
-    //   csc_col_ptr == csr_row_ptr(A^T), csc_row_ind == csr_col_ind(A^T).
-    // We therefore generate a square CSR matrix and feed its arrays directly to
-    // hipsparseCreateCsc.
+    // File inputs must keep their original triangle when converted to CSC.
     std::vector<I> hcsc_col_ptr;
     std::vector<J> hcsc_row_ind;
     std::vector<T> hcsc_val;
@@ -182,11 +179,12 @@ void testing_spsv_csc(Arguments argus)
 
     I nnz;
     CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
+        generate_csc_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
 
     if(m != n)
     {
-        // Skip non-square matrices
+        if(argus.timing)
+            throw std::invalid_argument("Triangular solve requires a square matrix");
         return;
     }
 
@@ -263,6 +261,7 @@ void testing_spsv_csc(Arguments argus)
     CHECK_HIPSPARSE_ERROR(
         hipsparseSpSV_analysis(handle, transA, d_alpha, A, x, y2, typeT, alg, descr, buffer));
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // HIPSPARSE pointer mode host
@@ -323,8 +322,9 @@ void testing_spsv_csc(Arguments argus)
 
         if(struct_pivot == -1 && numeric_pivot == -1)
         {
-            unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-            unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
+            verified = true;
         }
     }
 
@@ -359,22 +359,19 @@ void testing_spsv_csc(Arguments argus)
         double gbyte_count = csrsv_gbyte_count<T>(m, nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::algorithm,
-                            hipsparse_spsvalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::cscsv,
+                                              {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::gflops,
+                                              gpu_gflops,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

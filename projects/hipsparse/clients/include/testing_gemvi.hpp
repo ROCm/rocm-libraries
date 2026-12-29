@@ -159,14 +159,13 @@ template <typename T>
 void testing_gemvi(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-    int                  m        = argus.M;
-    int                  n        = argus.N;
-    int                  nnz      = argus.nnz;
-    T                    alpha    = argus.get_alpha<T>();
-    T                    beta     = argus.get_beta<T>();
-    hipsparseOperation_t trans    = argus.transA;
-    hipsparseIndexBase_t idxBase  = argus.baseA;
-    std::string          filename = argus.filename;
+    int                  m       = argus.M;
+    int                  n       = argus.N;
+    int                  nnz     = argus.nnz;
+    T                    alpha   = argus.get_alpha<T>();
+    T                    beta    = argus.get_beta<T>();
+    hipsparseOperation_t trans   = argus.transA;
+    hipsparseIndexBase_t idxBase = argus.baseA;
 
     int lda = m;
 
@@ -251,7 +250,7 @@ void testing_gemvi(Arguments argus)
         // Verify results against host
         CHECK_HIP_ERROR(hipMemcpy(hy.data(), dy, sizeof(T) * m, hipMemcpyDeviceToHost));
 
-        unit_check_near(m, 1, 1, hy_gold.data(), hy.data());
+        CHECK_UNIT_ERROR(unit_check_near(m, 1, 1, hy_gold.data(), hy.data()));
     }
 
     if(argus.timing)
@@ -310,24 +309,16 @@ void testing_gemvi(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::trans,
-                            hipsparse_operation2string(trans),
-                            display_key_t::alpha,
-                            alpha,
-                            display_key_t::beta,
-                            beta,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::gemvi,
+                                            {{p::alpha, alpha}, {p::beta, beta}},
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

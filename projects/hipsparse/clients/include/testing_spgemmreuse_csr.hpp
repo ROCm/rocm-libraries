@@ -441,8 +441,9 @@ void testing_spgemmreuse_csr(Arguments argus)
                                            idxBaseC,
                                            HIPSPARSE_INDEX_BASE_ZERO);
     // Verify nnz and row pointer array
-    unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C);
-    unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data());
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
 
     // Compute SpGEMM on host
     std::vector<J> hcsr_col_ind_C_gold(nnz_C_gold);
@@ -471,8 +472,10 @@ void testing_spgemmreuse_csr(Arguments argus)
                   HIPSPARSE_INDEX_BASE_ZERO);
 
     // Verify column and value array
-    unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data());
-    unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C.data());
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C.data()));
 
     // Clean up
 #endif

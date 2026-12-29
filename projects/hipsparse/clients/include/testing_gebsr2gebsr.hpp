@@ -1104,7 +1104,7 @@ void testing_gebsr2gebsr(Arguments argus)
     if(argus.unit_check)
     {
         // Check that using host and device pointer mode gives the same result
-        unit_check_general(1, 1, 1, &hnnzb_C_copied_from_device, &hnnzb_C);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hnnzb_C_copied_from_device, &hnnzb_C));
     }
 
     // Allocate memory on the device
@@ -1179,14 +1179,16 @@ void testing_gebsr2gebsr(Arguments argus)
         int nnzb_C_gold = hbsr_row_ptr_C_gold[mb_C] - hbsr_row_ptr_C_gold[0];
 
         // Unit check
-        unit_check_general(1, 1, 1, &nnzb_C_gold, &hnnzb_C);
-        unit_check_general(1, mb_C + 1, 1, hbsr_row_ptr_C_gold.data(), hbsr_row_ptr_C.data());
-        unit_check_general(1, hnnzb_C, 1, hbsr_col_ind_C_gold.data(), hbsr_col_ind_C.data());
-        unit_check_general(1,
-                           hnnzb_C * row_block_dim_C * col_block_dim_C,
-                           1,
-                           hbsr_val_C_gold.data(),
-                           hbsr_val_C.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnzb_C_gold, &hnnzb_C));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, mb_C + 1, 1, hbsr_row_ptr_C_gold.data(), hbsr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, hnnzb_C, 1, hbsr_col_ind_C_gold.data(), hbsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1,
+                                            hnnzb_C * row_block_dim_C * col_block_dim_C,
+                                            1,
+                                            hbsr_val_C_gold.data(),
+                                            hbsr_val_C.data()));
     }
 
     if(argus.timing)
@@ -1256,34 +1258,26 @@ void testing_gebsr2gebsr(Arguments argus)
                                                         hnnzb_C);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::MbA,
-                            mb,
-                            display_key_t::NbA,
-                            nb,
-                            display_key_t::MbC,
-                            mb_C,
-                            display_key_t::NbC,
-                            nb_C,
-                            display_key_t::row_block_dimA,
-                            row_block_dim_A,
-                            display_key_t::col_block_dimA,
-                            col_block_dim_A,
-                            display_key_t::row_block_dimC,
-                            row_block_dim_C,
-                            display_key_t::col_block_dimC,
-                            col_block_dim_C,
-                            display_key_t::nnzbA,
-                            nnzb,
-                            display_key_t::nnzbC,
-                            hnnzb_C,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::gebsr2gebsr,
+                                            {{p::M, m}, {p::N, n}},
+                                            display_key_t::MbA,
+                                            mb,
+                                            display_key_t::NbA,
+                                            nb,
+                                            display_key_t::MbC,
+                                            mb_C,
+                                            display_key_t::NbC,
+                                            nb_C,
+                                            display_key_t::nnzbA,
+                                            nnzb,
+                                            display_key_t::nnzbC,
+                                            hnnzb_C,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

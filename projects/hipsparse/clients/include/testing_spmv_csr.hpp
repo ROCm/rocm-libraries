@@ -208,8 +208,8 @@ void testing_spmv_csr(Arguments argus)
     srand(12345ULL);
 
     I nnz;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcol_ind, hval, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(
+        filename, m, n, nnz, hcsr_row_ptr, hcol_ind, hval, idx_base, HIPSPARSE_ACTION_SYMBOLIC));
 
     // Redefine sparse matrix values
     hipsparseInit<A>(hval, hval.size(), 1);
@@ -314,8 +314,8 @@ void testing_spmv_csr(Arguments argus)
                                      hy_gold.data(),
                                      idx_base);
 
-        unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)
@@ -343,33 +343,26 @@ void testing_spmv_csr(Arguments argus)
 
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
-        double gflop_count = spmv_gflop_count(m, nnz, h_beta != make_DataType<T>(0.0));
-        double gbyte_count
-            = csrmv_gbyte_count<A, X, Y, I, J>(m, n, nnz, h_beta != make_DataType<T>(0.0));
+        const bool beta_nonzero = h_beta != make_DataType<T>(0.0);
+        double     gflop_count  = spmv_gflop_count(y_size, nnz, beta_nonzero);
+        double gbyte_count = csrmv_gbyte_count<A, X, Y, I, J>(m, x_size, y_size, nnz, beta_nonzero);
 
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::transA,
-                            transA,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_spmvalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::csrmv,
+            {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

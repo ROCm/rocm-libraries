@@ -170,10 +170,10 @@ void testing_roti(Arguments argus)
 
         // enable unit check, notice unit check is not invasive, but norm check is,
         // unit check and norm check can not be interchanged their order
-        unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_1.data());
-        unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_2.data());
-        unit_check_general(1, N, 1, hy_gold.data(), hy_1.data());
-        unit_check_general(1, N, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_1.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val_2.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, N, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, N, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)
@@ -207,14 +207,16 @@ void testing_roti(Arguments argus)
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        display_timing_info(display_key_t::nnz,
-                            nnz,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::roti,
+                                            {{p::c, c}, {p::s, s}},
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

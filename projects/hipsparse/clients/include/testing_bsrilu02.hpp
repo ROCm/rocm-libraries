@@ -496,6 +496,7 @@ void testing_bsrilu02(Arguments argus)
     int h_solve_pivot_1;
     int h_solve_pivot_2;
 
+    bool verified = false;
     if(argus.unit_check)
     {
         hipsparseStatus_t status_analysis_1;
@@ -635,15 +636,18 @@ void testing_bsrilu02(Arguments argus)
             h_solve_pivot_gold = std::min(numerical_pivot, structural_pivot);
         }
 
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1);
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2));
 
         if(h_analysis_pivot_gold == -1 && h_solve_pivot_gold == -1)
         {
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data());
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data()));
+            verified = true;
         }
     }
 
@@ -653,8 +657,6 @@ void testing_bsrilu02(Arguments argus)
         int number_hot_calls  = argus.iters;
 
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
-        CHECK_HIPSPARSE_ERROR(
-            hipsparseXbsrilu02_numericBoost(handle, info, 0, (double*)nullptr, (T*)nullptr));
 
         // The numeric factorization needs the analysis to have filled `info`.
         CHECK_HIPSPARSE_ERROR(hipsparseXbsrilu02_analysis(handle,
@@ -669,6 +671,8 @@ void testing_bsrilu02(Arguments argus)
                                                           info,
                                                           policy,
                                                           dbuffer));
+        CHECK_HIPSPARSE_ERROR(
+            hipsparseXbsrilu02_numericBoost(handle, info, boost, &boost_tol, &boost_val));
 
         // Warm up
         for(int iter = 0; iter < number_cold_calls; ++iter)
@@ -723,20 +727,19 @@ void testing_bsrilu02(Arguments argus)
         double gbyte_count = bsrilu0_gbyte_count<T>(mb, block_dim, nnzb);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::Mb,
-                            mb,
-                            display_key_t::nnzb,
-                            nnzb,
-                            display_key_t::block_dim,
-                            block_dim,
-                            display_key_t::direction,
-                            hipsparse_direction2string(dir),
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::bsrilu02,
+                                              {{p::M, m}, {p::boostval, boost_val}},
+                                              display_key_t::Mb,
+                                              mb,
+                                              display_key_t::nnzb,
+                                              nnzb,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

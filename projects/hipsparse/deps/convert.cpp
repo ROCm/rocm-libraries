@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -22,6 +22,8 @@
  * ************************************************************************ */
 
 #include <algorithm>
+#include <climits>
+#include <ctype.h>
 #include <math.h>
 #include <sstream>
 #include <stdio.h>
@@ -48,6 +50,7 @@ int read_mtx_matrix(const char*          filename,
     // Check for banner
     if(!fgets(line, 1024, f))
     {
+        fclose(f);
         return -1;
     }
 
@@ -58,8 +61,9 @@ int read_mtx_matrix(const char*          filename,
     char type[16];
 
     // Extract banner
-    if(sscanf(line, "%s %s %s %s %s", banner, array, coord, data, type) != 5)
+    if(sscanf(line, "%15s %15s %15s %15s %15s", banner, array, coord, data, type) != 5)
     {
+        fclose(f);
         return -1;
     }
 
@@ -76,35 +80,42 @@ int read_mtx_matrix(const char*          filename,
     // Check banner
     if(strncmp(line, "%%MatrixMarket", 14) != 0)
     {
+        fclose(f);
         return -1;
     }
 
     // Check array type
     if(strcmp(array, "matrix") != 0)
     {
+        fclose(f);
         return -1;
     }
 
     // Check coord
     if(strcmp(coord, "coordinate") != 0)
     {
+        fclose(f);
         return -1;
     }
 
     // Check data
-    if(strcmp(data, "real") != 0 && strcmp(data, "integer") != 0 && strcmp(data, "pattern") != 0)
+    if(strcmp(data, "real") != 0 && strcmp(data, "integer") != 0 && strcmp(data, "pattern") != 0
+       && strcmp(data, "complex") != 0)
     {
+        fclose(f);
         return -1;
     }
 
     // Check type
-    if(strcmp(type, "general") != 0 && strcmp(type, "symmetric") != 0)
+    if(strcmp(type, "general") != 0 && strcmp(type, "symmetric") != 0
+       && strcmp(type, "skew-symmetric") != 0 && strcmp(type, "hermitian") != 0)
     {
+        fclose(f);
         return -1;
     }
 
-    // Symmetric flag
-    int symm = !strcmp(type, "symmetric");
+    // Non-general matrices only store one triangle, the other one is mirrored when reading
+    const bool symm = strcmp(type, "general") != 0;
 
     // Skip comments
     while(fgets(line, 1024, f))
@@ -115,22 +126,36 @@ int read_mtx_matrix(const char*          filename,
         }
     }
 
-    // Read dimensions
-    int snnz;
+    // CSR allocation and output both use nrow + 1 signed row pointers.
+    int snnz = 0;
 
-    sscanf(line, "%d %d %d", &nrow, &ncol, &snnz);
-    nnz = symm ? (snnz - nrow) * 2 + nrow : snnz;
+    if(sscanf(line, "%d %d %d", &nrow, &ncol, &snnz) != 3 || nrow < 0 || nrow == INT_MAX || ncol < 0
+       || snnz < 0 || (symm && nrow != ncol))
+    {
+        fclose(f);
+        return -1;
+    }
 
-    std::vector<int>    unsorted_row(nnz);
-    std::vector<int>    unsorted_col(nnz);
-    std::vector<double> unsorted_val(nnz);
+    // Count all declared entries up front, then add only off-diagonal mirrors.
+    nnz = snnz;
+    std::vector<int>    unsorted_row;
+    std::vector<int>    unsorted_col;
+    std::vector<double> unsorted_val;
+
+    const size_t capacity
+        = symm ? std::min(2 * static_cast<size_t>(snnz), static_cast<size_t>(INT_MAX)) : snnz;
+    unsorted_row.reserve(capacity);
+    unsorted_col.reserve(capacity);
+    unsorted_val.reserve(capacity);
 
     // Read entries
-    int idx = 0;
+    int nread = 0;
     while(fgets(line, 1024, f))
     {
-        if(idx >= nnz)
+        if(nread >= snnz)
         {
+            // More entries than announced in the header
+            fclose(f);
             return -1;
         }
 
@@ -140,40 +165,75 @@ int read_mtx_matrix(const char*          filename,
 
         if(!strcmp(data, "pattern"))
         {
-            sscanf(line, "%d %d", &irow, &icol);
+            if(sscanf(line, "%d %d", &irow, &icol) != 2)
+            {
+                fclose(f);
+                return -1;
+            }
             ival = 1.0;
+        }
+        else if(!strcmp(data, "complex"))
+        {
+            double re;
+            double im;
+            if(sscanf(line, "%d %d %lg %lg", &irow, &icol, &re, &im) != 4)
+            {
+                fclose(f);
+                return -1;
+            }
+            // hipSPARSE .bin files are real, use the magnitude of complex values
+            ival = hypot(re, im);
         }
         else
         {
-            sscanf(line, "%d %d %lg", &irow, &icol, &ival);
+            if(sscanf(line, "%d %d %lg", &irow, &icol, &ival) != 3)
+            {
+                fclose(f);
+                return -1;
+            }
         }
 
         --irow;
         --icol;
 
+        if(irow < 0 || irow >= nrow || icol < 0 || icol >= ncol)
+        {
+            fclose(f);
+            return -1;
+        }
+
+        const bool mirror = symm && irow != icol;
+        if(mirror && nnz == INT_MAX)
+        {
+            // The .bin header and CSR row pointers use signed int counts.
+            fclose(f);
+            return -1;
+        }
+
         // Take absolute matrix value to avoid rounding issues when testing
         ival = std::abs(ival);
 
-        unsorted_row[idx] = irow;
-        unsorted_col[idx] = icol;
-        unsorted_val[idx] = ival;
+        unsorted_row.push_back(irow);
+        unsorted_col.push_back(icol);
+        unsorted_val.push_back(ival);
 
-        ++idx;
+        ++nread;
 
-        if(symm && irow != icol)
+        if(mirror)
         {
-            if(idx >= nnz)
-            {
-                return -1;
-            }
-
-            unsorted_row[idx] = icol;
-            unsorted_col[idx] = irow;
-            unsorted_val[idx] = ival;
-            ++idx;
+            ++nnz;
+            unsorted_row.push_back(icol);
+            unsorted_col.push_back(irow);
+            unsorted_val.push_back(ival);
         }
     }
     fclose(f);
+
+    if(nread != snnz)
+    {
+        // Fewer entries than announced in the header
+        return -1;
+    }
 
     row.resize(nnz);
     col.resize(nnz);
@@ -254,6 +314,12 @@ int coo_to_csr(int m, int nnz, const int* src_row, std::vector<int>& dst_ptr)
 
 int main(int argc, char* argv[])
 {
+    if(argc != 3)
+    {
+        fprintf(stderr, "Usage: %s <input.mtx> <output.bin>\n", argv[0]);
+        return -1;
+    }
+
     int m;
     int n;
     int nnz;

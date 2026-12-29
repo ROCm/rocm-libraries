@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -36,6 +36,7 @@ HIPSPARSE_DO_ROUTINE(sctr)          \
 HIPSPARSE_DO_ROUTINE(bsrsv2)        \
 HIPSPARSE_DO_ROUTINE(coomv)         \
 HIPSPARSE_DO_ROUTINE(csrmv)         \
+HIPSPARSE_DO_ROUTINE(sellmv)        \
 HIPSPARSE_DO_ROUTINE(csrsv)         \
 HIPSPARSE_DO_ROUTINE(cscsv)         \
 HIPSPARSE_DO_ROUTINE(gemvi)         \
@@ -49,6 +50,10 @@ HIPSPARSE_DO_ROUTINE(coosm)         \
 HIPSPARSE_DO_ROUTINE(csrsm)         \
 HIPSPARSE_DO_ROUTINE(cscsm)         \
 HIPSPARSE_DO_ROUTINE(gemmi)         \
+HIPSPARSE_DO_ROUTINE(sddmm_coo)     \
+HIPSPARSE_DO_ROUTINE(sddmm_coo_aos) \
+HIPSPARSE_DO_ROUTINE(sddmm_csc)     \
+HIPSPARSE_DO_ROUTINE(sddmm_csr)     \
 HIPSPARSE_DO_ROUTINE(csrgeam)       \
 HIPSPARSE_DO_ROUTINE(csrgemm)       \
 HIPSPARSE_DO_ROUTINE(bsric02)       \
@@ -107,23 +112,25 @@ private:
 #undef HIPSPARSE_DO_ROUTINE
 
 public:
+    enum class dispatch_mode
+    {
+        preflight,
+        run
+    };
+
     hipsparse_routine();
     hipsparse_routine& operator()(const char* function);
     explicit hipsparse_routine(const char* function);
-    hipsparseStatus_t
-        dispatch(const char precision, const char indextype, const Arguments& arg) const;
+    hipsparseStatus_t     check_backend(const Arguments& arg) const;
+    hipsparseStatus_t     dispatch(const Arguments& arg, dispatch_mode mode) const;
     constexpr const char* to_string() const;
 
 private:
-    template <hipsparse_routine::value_type FNAME, typename T, typename I, typename J = I>
-    static hipsparseStatus_t dispatch_call(const Arguments& arg);
+    template <typename... Ts>
+    struct select_dispatch;
 
-    template <hipsparse_routine::value_type FNAME, typename T>
-    static hipsparseStatus_t dispatch_indextype(const char cindextype, const Arguments& arg);
-
-    template <hipsparse_routine::value_type FNAME>
-    static hipsparseStatus_t
-        dispatch_precision(const char precision, const char indextype, const Arguments& arg);
+    template <typename I, typename J, typename A, typename Input, typename Output, typename T>
+    bool dispatch_call(const Arguments& arg, dispatch_mode mode) const;
 
     static bool is_routine_supported(hipsparse_routine::value_type FNAME);
     static void print_routine_support_info(hipsparse_routine::value_type FNAME);

@@ -17,8 +17,6 @@ set(HIPSPARSE_TEST_SOURCES
     test_gather.cpp
     test_rot.cpp
     test_scatter.cpp
-    test_sddmm_coo.cpp
-    test_sddmm_csc.cpp
     test_sddmm_csr.cpp
     test_sddmm_batched_csr.cpp
     test_sparse_to_dense_coo.cpp
@@ -62,8 +60,6 @@ set(HIPSPARSE_TEST_YAMLS
     cuda/13/test_gather.yaml
     cuda/13/test_rot.yaml
     cuda/13/test_scatter.yaml
-    cuda/13/test_sddmm_coo.yaml
-    cuda/13/test_sddmm_csc.yaml
     cuda/13/test_sddmm_csr.yaml
     cuda/13/test_sddmm_batched_csr.yaml
     cuda/13/test_sparse_to_dense_coo.yaml

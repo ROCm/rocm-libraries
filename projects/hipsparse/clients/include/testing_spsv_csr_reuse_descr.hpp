@@ -177,8 +177,8 @@ static void call_spsv(hipsparseHandle_t&     handle,
     if(struct_pivot == -1 && numeric_pivot == -1)
     {
         const double atol = spsv_reuse_descr_atol<T>();
-        unit_check_near(1, m, 1, hy_gold.data(), hy_1.data(), -1.0, atol);
-        unit_check_near(1, m, 1, hy_gold.data(), hy_2.data(), -1.0, atol);
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data(), -1.0, atol));
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data(), -1.0, atol));
     }
 }
 
@@ -311,13 +311,13 @@ static void call_spsv_shared_buffer(hipsparseHandle_t&                       han
 
                         if(struct_pivot == -1 && numeric_pivot == -1)
                         {
-                            unit_check_near(1,
-                                            m,
-                                            1,
-                                            hy_gold.data(),
-                                            hy_out.data(),
-                                            -1.0,
-                                            spsv_reuse_descr_atol<T>());
+                            CHECK_UNIT_ERROR(unit_check_near(1,
+                                                             m,
+                                                             1,
+                                                             hy_gold.data(),
+                                                             hy_out.data(),
+                                                             -1.0,
+                                                             spsv_reuse_descr_atol<T>()));
                         }
                     }
                 }

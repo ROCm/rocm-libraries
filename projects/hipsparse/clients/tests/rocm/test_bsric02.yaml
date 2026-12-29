@@ -41,6 +41,16 @@ Tests:
   solve_policy: [HIPSPARSE_SOLVE_POLICY_NO_LEVEL, HIPSPARSE_SOLVE_POLICY_USE_LEVEL]
   baseA: [HIPSPARSE_INDEX_BASE_ZERO]
 
+# Both matrices have no stored blocks, but only M=1 has a missing diagonal block.
+- name: bsric02
+  category: quick
+  function: bsric02
+  precision: *single_double_precisions_complex_real
+  M: [0, 1]
+  block_dim: 2
+  solve_policy: HIPSPARSE_SOLVE_POLICY_NO_LEVEL
+  baseA: [HIPSPARSE_INDEX_BASE_ZERO, HIPSPARSE_INDEX_BASE_ONE]
+
 - name: bsric02
   category: pre_checkin
   function: bsric02

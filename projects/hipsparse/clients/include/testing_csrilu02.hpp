@@ -247,6 +247,7 @@ void testing_csrilu02(Arguments argus)
 
     void* dbuffer = (void*)dbuffer_managed.get();
 
+    bool verified = false;
     if(argus.unit_check)
     {
         CHECK_HIP_ERROR(hipMemcpy(dboost_tol, &boost_tol, sizeof(double), hipMemcpyHostToDevice));
@@ -295,22 +296,21 @@ void testing_csrilu02(Arguments argus)
                                          boost_tol,
                                          boost_val);
 
-        unit_check_general(1, 1, 1, &position_gold, &hposition_1);
-        unit_check_general(1, 1, 1, &position_gold, &hposition_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
-        if(hposition_1 != -1 || hposition_2 != -1)
+        if(hposition_1 == -1 && hposition_2 == -1)
         {
-            return;
-        }
-
 #if defined(__HIP_PLATFORM_AMD__)
-        unit_check_general(1, nnz, 1, hcsr_val.data(), result1.data());
-        unit_check_general(1, nnz, 1, hcsr_val.data(), result2.data());
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result1.data()));
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result2.data()));
 #elif defined(__HIP_PLATFORM_NVIDIA__)
-        // do weaker check for cusparse
-        unit_check_near(1, nnz, 1, hcsr_val.data(), result1.data());
-        unit_check_near(1, nnz, 1, hcsr_val.data(), result2.data());
+            // do weaker check for cusparse
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result2.data()));
 #endif
+            verified = true;
+        }
     }
 
     if(argus.timing)
@@ -323,6 +323,8 @@ void testing_csrilu02(Arguments argus)
         // The numeric factorization needs the analysis to have filled `info`.
         CHECK_HIPSPARSE_ERROR(hipsparseXcsrilu02_analysis(
             handle, m, nnz, descr, dval1, dptr, dcol, info, policy, dbuffer));
+        CHECK_HIPSPARSE_ERROR(
+            hipsparseXcsrilu02_numericBoost(handle, info, boost, &boost_tol, &boost_val));
 
         // Warm up
         for(int iter = 0; iter < number_cold_calls; ++iter)
@@ -353,16 +355,17 @@ void testing_csrilu02(Arguments argus)
         double gbyte_count = csrilu0_gbyte_count<T>(m, nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::csrilu02,
+                                              {{p::M, m}, {p::boostval, boost_val}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

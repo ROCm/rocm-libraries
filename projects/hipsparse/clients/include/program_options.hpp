@@ -1,19 +1,22 @@
 /* ************************************************************************
- * Copyright (C) 2020-2021 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  * ************************************************************************ */
 // This emulates the required functionality of boost::program_options
 
 #pragma once
 
-#include <cinttypes>
-#include <cstdio>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
 #include <iomanip>
+#include <map>
 #include <ostream>
 #include <regex>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,8 +24,26 @@
 static const std::regex program_options_regex{"[, \\f\\n\\r\\t\\v]+",
                                               std::regex_constants::optimize};
 
-// variables_map is a set of seen options
-using variables_map = std::set<std::string>;
+// Key by canonical name, but retain the user's spelling and value for diagnostics.
+struct parsed_option
+{
+    std::string name;
+    std::string text;
+    const char* conversion_error = nullptr;
+
+    [[noreturn]] void reject(const std::string& expected) const
+    {
+        throw std::invalid_argument("Invalid value for " + name + ": '" + text + "' (expected "
+                                    + expected + ")");
+    }
+
+    void validate() const
+    {
+        if(conversion_error)
+            reject(conversion_error);
+    }
+};
+using variables_map = std::map<std::string, parsed_option>;
 
 // Polymorphic base class to use with dynamic_cast
 class value_base
@@ -36,7 +57,9 @@ public:
         return m_has_default;
     }
 
-    virtual ~value_base() = default;
+    virtual bool        parse(const std::string& text) const = 0;
+    virtual const char* expected_format() const              = 0;
+    virtual ~value_base()                                    = default;
 };
 
 // Value parameters
@@ -56,6 +79,58 @@ public:
     T* get_ptr() const
     {
         return m_var;
+    }
+
+    const char* expected_format() const override
+    {
+        if constexpr(std::is_floating_point_v<T>)
+            return "a finite number";
+        if constexpr(std::is_same_v<T, char>)
+            return "a single character";
+        if constexpr(std::is_integral_v<T>)
+            return "an integer";
+        return "text";
+    }
+
+    bool parse(const std::string& text) const override
+    {
+        if constexpr(std::is_same_v<T, std::string>)
+        {
+            *m_var = text;
+        }
+        else if constexpr(std::is_floating_point_v<T>)
+        {
+            // Unlike stream extraction, from_chars reports underflow to zero as out of range.
+            const char* first = text.data();
+            const char* last  = first + text.size();
+            // Preserve the optional leading '+' accepted by stream extraction.
+            if(first != last && *first == '+')
+            {
+                ++first;
+                if(first != last && *first == '-')
+                    return false;
+            }
+            T          parsed{};
+            const auto result = std::from_chars(first, last, parsed);
+            if(result.ec != std::errc{} || result.ptr != last || !std::isfinite(parsed))
+                return false;
+            *m_var = parsed;
+        }
+        else
+        {
+            // Reject overflow and partial matches such as "12rows" or "Transpose".
+            std::istringstream input(text);
+            T                  parsed{};
+            if(!(input >> std::noskipws >> parsed) || input.peek() != std::char_traits<char>::eof())
+                return false;
+            if constexpr(std::is_unsigned_v<T>)
+            {
+                if(text.front() == '-')
+                    return false;
+            }
+            *m_var = parsed;
+        }
+        return true;
     }
 
     // Allows default_value()
@@ -138,78 +213,47 @@ class options_description
             return m_desc;
         }
 
-        // Set a value
-        void set_val(int& argc, char**& argv) const
+        parsed_option
+            set_val(const std::string& name, const char* attached, int& argc, char**& argv) const
         {
-            // We test all supported types with dynamic_cast and parse accordingly
-            bool match = false;
-            if(dynamic_cast<value<int32_t>*>(m_val))
+            auto* flag = dynamic_cast<bool_switch*>(m_val);
+            if(!m_val || flag)
             {
-                auto* val = dynamic_cast<value<int32_t>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%" SCNd32, val) == 1;
-            }
-            else if(dynamic_cast<value<uint32_t>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<uint32_t>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%" SCNu32, val) == 1;
-            }
-            else if(dynamic_cast<value<int64_t>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<int64_t>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%" SCNd64, val) == 1;
-            }
-            else if(dynamic_cast<value<uint64_t>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<uint64_t>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%" SCNu64, val) == 1;
-            }
-            else if(dynamic_cast<value<float>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<float>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%f", val) == 1;
-            }
-            else if(dynamic_cast<value<double>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<double>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, "%lf", val) == 1;
-            }
-            else if(dynamic_cast<value<char>*>(m_val))
-            {
-                auto* val = dynamic_cast<value<char>*>(m_val)->get_ptr();
-                match     = argc && sscanf(*argv, " %c", val) == 1;
-            }
-            else if(dynamic_cast<value<bool>*>(m_val))
-            {
-                // We handle bool specially, setting the value to true without argument
-                auto* val = dynamic_cast<value<bool>*>(m_val)->get_ptr();
-                *val      = true;
-                return;
-            }
-            else if(dynamic_cast<value<std::string>*>(m_val))
-            {
-                if(argc)
-                {
-                    *dynamic_cast<value<std::string>*>(m_val)->get_ptr() = *argv;
-                    match                                                = true;
-                }
-            }
-            else
-            {
-                throw std::logic_error("Internal error: Unsupported data type");
+                if(attached)
+                    throw std::invalid_argument(name + " does not take a value");
+                if(flag)
+                    *flag->get_ptr() = true;
+                return {name, {}};
             }
 
-            if(!match)
-                throw std::invalid_argument(argc ? *argv : "Missing required argument");
-
-            // Skip past the argument's value
-            ++argv;
-            --argc;
+            if(!attached)
+            {
+                // A following option is not a value. Allow negative numbers, including -.5.
+                if(!argc)
+                    throw std::invalid_argument("Missing value for " + name);
+                const char* next = *argv;
+                if(next[0] == '-'
+                   && (next[1] == '-'
+                       || (std::isalpha(static_cast<unsigned char>(next[1]))
+                           && (next[2] == '\0' || next[2] == '='))))
+                    throw std::invalid_argument("Missing value for " + name);
+                attached = *argv++;
+                --argc;
+            }
+            if(!*attached)
+                throw std::invalid_argument("Missing value for " + name);
+            parsed_option result{name, attached};
+            // Defer conversion errors so a more specific validator can list the valid choices.
+            if(!m_val->parse(result.text))
+                result.conversion_error = m_val->expected_format();
+            return result;
         }
     };
 
     // Description and option list
     std::string              m_desc;
     std::vector<desc_option> m_optlist;
+    bool                     m_reject_duplicates = false;
 
     // desc_optionlist allows chains of options to be parenthesized
     class desc_optionlist
@@ -237,6 +281,11 @@ public:
     {
     }
 
+    void reject_duplicates()
+    {
+        m_reject_duplicates = true;
+    }
+
     // Start a desc_optionlist chain
     desc_optionlist add_options() &
     {
@@ -246,6 +295,12 @@ public:
     // Parse an option at the current (argc, argv) position
     void parse_option(int& argc, char**& argv, variables_map& vm, bool ignoreUnknown = false) const
     {
+        // Accept both --name value and --name=value.
+        const std::string token(*argv);
+        const auto        equal = token.find('=');
+        const std::string name  = token.substr(0, equal);
+        const char* attached    = equal == std::string::npos ? nullptr : token.c_str() + equal + 1;
+
         // Iterate across all options
         for(const auto& opt : m_optlist)
         {
@@ -258,24 +313,34 @@ public:
                 tok != std::sregex_token_iterator();
                 ++tok)
             {
-                // The first option in a list of options is the canonical name
-                if(!canonical_name.length())
+                // The canonical name is a long option even for one-letter fields
+                // such as --c and --s. One-letter aliases use a single dash.
+                const bool first = canonical_name.empty();
+                if(first)
                     canonical_name = tok->str();
 
-                // If the length of the option is 1, it is single-dash; otherwise double-dash
-                const char* prefix = tok->length() == 1 ? "-" : "--";
+                const char* prefix = !first && tok->length() == 1 ? "-" : "--";
 
                 // If option matches
-                if(*argv == prefix + tok->str())
+                if(name == prefix + tok->str())
                 {
+                    if(m_reject_duplicates)
+                    {
+                        const auto previous = vm.find(canonical_name);
+                        if(previous != vm.end())
+                            throw std::invalid_argument("Duplicate option " + name
+                                                        + "; already specified as "
+                                                        + previous->second.name);
+                    }
                     ++argv;
                     --argc;
 
-                    // If option has a value, set it; otherwise indicate option in set
-                    if(opt.get_val())
-                        opt.set_val(argc, argv);
-                    else
-                        vm.insert(canonical_name);
+                    // Record explicit options even when their value matches the default.
+                    auto result = opt.set_val(name, attached, argc, argv);
+                    // Repeated options must not overwrite an earlier conversion error.
+                    if(!m_reject_duplicates)
+                        result.validate();
+                    vm[canonical_name] = std::move(result);
                     return; // Return successfully
                 }
             }
@@ -289,30 +354,30 @@ public:
         }
         else
         {
-            throw std::invalid_argument(*argv);
+            throw std::invalid_argument("Unrecognized option or argument: " + token);
         }
     }
 
-    // Formatted output of command-line arguments description
-    friend std::ostream& operator<<(std::ostream& os, const options_description& d)
+    // Filter by the same canonical name used in variables_map, keeping aliases
+    // and defaults together with the option they belong to.
+    template <typename Include>
+    std::ostream& print(std::ostream& os, Include include) const
     {
-        // Iterate across all options
-        for(const auto& opt : d.m_optlist)
+        for(const auto& opt : m_optlist)
         {
+            std::sregex_token_iterator tok{
+                opt.get_opts().begin(), opt.get_opts().end(), program_options_regex, -1};
+            if(tok == std::sregex_token_iterator() || !include(tok->str()))
+                continue;
+
             bool               first = true;
             const char*        delim = "";
             std::ostringstream left;
 
             // Iterate across tokens in the opts
-            for(std::sregex_token_iterator tok{opt.get_opts().begin(),
-                                               opt.get_opts().end(),
-                                               program_options_regex,
-                                               -1};
-                tok != std::sregex_token_iterator();
-                ++tok, first = false, delim = " ")
+            for(; tok != std::sregex_token_iterator(); ++tok, first = false, delim = " ")
             {
-                // If the length of the option is 1, it is single-dash; otherwise double-dash
-                const char* prefix = tok->length() == 1 ? "-" : "--";
+                const char* prefix = !first && tok->length() == 1 ? "-" : "--";
                 left << delim << (first ? "" : "[ ") << prefix << tok->str() << (first ? "" : " ]");
             }
 
@@ -351,6 +416,11 @@ public:
         }
         return os << std::flush;
     }
+
+    friend std::ostream& operator<<(std::ostream& os, const options_description& d)
+    {
+        return d.print(os, [](const std::string&) { return true; });
+    }
 };
 
 // Class representing command line parser
@@ -383,5 +453,9 @@ public:
     }
 };
 
-// We can define the notify() function as a no-op for our purposes
-inline void notify(const variables_map&) {}
+// Let the benchmark diagnose misspelled options and symbolic values before numeric errors.
+inline void notify(const variables_map& vm)
+{
+    for(const auto& entry : vm)
+        entry.second.validate();
+}

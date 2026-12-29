@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -223,8 +223,10 @@ void testing_nnz(Arguments argus)
                                   hipMemcpyDeviceToHost));
 
         // Check results.
-        unit_check_general<int>(1, MN, 1, hd_nnzPerRowColumn.data(), h_nnzPerRowColumn.data());
-        unit_check_general<int>(1, 1, 1, hd_nnzTotalDevHostPtr.data(), h_nnzTotalDevHostPtr.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general<int>(1, MN, 1, hd_nnzPerRowColumn.data(), h_nnzPerRowColumn.data()));
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, 1, 1, hd_nnzTotalDevHostPtr.data(), h_nnzTotalDevHostPtr.data()));
 
         // Pointer mode host for nnz and call.
         int dh_nnz;
@@ -237,8 +239,9 @@ void testing_nnz(Arguments argus)
             hd_nnzPerRowColumn.data(), d_nnzPerRowColumn, sizeof(int) * MN, hipMemcpyDeviceToHost));
 
         // Check results.
-        unit_check_general<int>(1, MN, 1, hd_nnzPerRowColumn.data(), h_nnzPerRowColumn.data());
-        unit_check_general<int>(1, 1, 1, &dh_nnz, h_nnzTotalDevHostPtr.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general<int>(1, MN, 1, hd_nnzPerRowColumn.data(), h_nnzPerRowColumn.data()));
+        CHECK_UNIT_ERROR(unit_check_general<int>(1, 1, 1, &dh_nnz, h_nnzTotalDevHostPtr.data()));
     }
 
     if(argus.timing)

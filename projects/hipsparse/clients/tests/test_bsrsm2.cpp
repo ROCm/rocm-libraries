@@ -24,18 +24,4 @@
 #include "test.hpp"
 #include "testing_bsrsm2.hpp"
 
-TEST_ROUTINE(bsrsm2,
-             level3,
-             arg.M,
-             arg.N,
-             arg.block_dim,
-             arg.alpha,
-             arg.alphai,
-             arg.diag_type,
-             arg.fill_mode,
-             arg.solve_policy,
-             arg.transA,
-             arg.transB,
-             arg.dirA,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(bsrsm2, level3, arg, hipsparse_parameters::bsrsm2.fields);

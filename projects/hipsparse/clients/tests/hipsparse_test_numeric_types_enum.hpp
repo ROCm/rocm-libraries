@@ -33,6 +33,8 @@ struct hipsparse_test_numeric_types_enum
         scatter,
         gather,
         spvv,
-        spmv
+        spmv,
+        spmm,
+        sddmm
     } value_type;
 };

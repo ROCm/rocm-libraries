@@ -26,7 +26,7 @@
 
 TEST_ROUTINE_WITH_CONFIG(spmv_csr_reuse_descr,
                          generic,
-                         hipsparse_test_config_ijabct_spmv,
+                         hipsparse_test_config_ijaxyt_spmv,
                          arg.M,
                          arg.N,
                          arg.alpha,
