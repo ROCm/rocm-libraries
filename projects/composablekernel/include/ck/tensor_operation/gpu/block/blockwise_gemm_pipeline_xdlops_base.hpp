@@ -264,10 +264,10 @@ struct BlockwiseGemmXdlops_pipeline_base
             });
         }
 
-        template <index_t ReadsPerSlot, index_t MfmasPerSlot = 1>
+        template <index_t ReadsPerSlot, index_t MfmasPerSlot = 1, index_t Slots = LdsReadSlots>
         __device__ static constexpr void ScheduleLdsReadMfma()
         {
-            static_for<0, LdsReadSlots, 1>{}([](auto) {
+            static_for<0, Slots, 1>{}([](auto) {
                 // clang-format off
                 EmitSchedGroups<SCHED_GROUP_LDS_READ, ReadsPerSlot,
                                 SCHED_GROUP_MFMA,     MfmasPerSlot>();

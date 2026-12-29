@@ -269,8 +269,15 @@ struct BlockwiseGemmXdlops_pipeline_v3<BlockGemmPipelineScheduler::Intrawave,
                     // VMEM -> MFMAs -> VMEM. A paced LDS_WRITE precedes the last MFMA.
                     Schedule::template ScheduleVmemWithMfmaGaps<Transfer, mfma_gap, pace_writes>();
 
-                    // LDS_READ -> MFMA -> ... Leave the other read in each pair to LLVM.
-                    Schedule::template ScheduleLdsReadMfma<1>();
+                    // LDS_READ -> MFMA -> ... for every read if enough MFMAs remain after
+                    // the loads. Otherwise leave the other read in each pair to LLVM.
+                    constexpr bool space_every_read =
+                        Schedule::NumMfmas - mfma_gap * Transfer::VmemLoads >=
+                        Schedule::NumLdsReads;
+                    if constexpr(space_every_read)
+                        Schedule::template ScheduleLdsReadMfma<1, 1, Schedule::NumLdsReads>();
+                    else
+                        Schedule::template ScheduleLdsReadMfma<1>();
                     return;
                 }
             }
