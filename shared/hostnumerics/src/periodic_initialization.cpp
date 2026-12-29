@@ -18,7 +18,7 @@
 
 #include "detail/layout_analysis.hpp"
 #include "detail/prepared_scalar_storage.hpp"
-#include "parallel_chunks.hpp"
+#include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
 namespace {
@@ -306,47 +306,47 @@ void PeriodicInitialization::fillInto(Tensor destination,
         return boundary;
     };
 
-    const size_t chunkCount = detail::parallelChunkCount(totalElements);
-    detail::parallelForChunks(
-        totalElements, chunkCount, [&](size_t, size_t begin, size_t end) noexcept {
-            size_t first = chunkCount > 1 ? adjustBoundary(begin) : begin;
-            const size_t pastLast = chunkCount > 1 ? adjustBoundary(end) : end;
-            while (first < pastLast) {
-                const size_t outerIndex = first / inner.extent;
-                const size_t firstInner = first % inner.extent;
-                const size_t count = std::min(inner.extent - firstInner, pastLast - first);
-                size_t remaining = outerIndex;
-                size_t dstBase = minDestinationOffset;
-                size_t seedBase = 0;
-                for (size_t p = rank - 1; p > 0; --p) {
-                    const AxisPlan& axis = axes[p - 1];
-                    const size_t u = remaining % axis.extent;
-                    remaining /= axis.extent;
-                    dstBase += u * axis.dstStep;
-                    const size_t seedCoord =
-                        axis.reverse ? subModulo(axis.seedStart, u % axis.period, axis.period)
-                                     : addModulo(axis.seedStart, u % axis.period, axis.period);
-                    seedBase += seedCoord * axis.seedStride;
-                }
-                const size_t dstOffset = dstBase + firstInner * inner.dstStep;
-                const size_t innerStep = firstInner % inner.period;
-                const size_t seedPos = inner.reverse
-                                           ? subModulo(inner.seedStart, innerStep, inner.period)
-                                           : addModulo(inner.seedStart, innerStep, inner.period);
-                if (inner.dstStep == 1) {
-                    if (bits % 8 == 0)
-                        copyUnitStrideBytes(source, seedBase, inner, seedPos, target, dstOffset,
-                                            count, bits / 8);
-                    else
-                        copyUnitStridePacked(source, seedBase, inner, seedPos, target, dstOffset,
-                                             count, bits);
-                } else {
-                    copyStridedRun(source, seedBase, inner, seedPos, target, dstOffset, count,
-                                   bits);
-                }
-                first += count;
+    const size_t chunkCount =
+        static_cast<size_t>(detail::operationThreadCount(totalElements, 4096));
+    detail::forEachParallelIndex(chunkCount, totalElements, true, 4096, [&](size_t chunk) {
+        const auto [begin, end] = detail::evenlyPartitionedRange(totalElements, chunkCount, chunk);
+        size_t first = chunkCount > 1 ? adjustBoundary(begin) : begin;
+        const size_t pastLast = chunkCount > 1 ? adjustBoundary(end) : end;
+        while (first < pastLast) {
+            const size_t outerIndex = first / inner.extent;
+            const size_t firstInner = first % inner.extent;
+            const size_t count = std::min(inner.extent - firstInner, pastLast - first);
+            size_t remaining = outerIndex;
+            size_t dstBase = minDestinationOffset;
+            size_t seedBase = 0;
+            for (size_t p = rank - 1; p > 0; --p) {
+                const AxisPlan& axis = axes[p - 1];
+                const size_t u = remaining % axis.extent;
+                remaining /= axis.extent;
+                dstBase += u * axis.dstStep;
+                const size_t seedCoord =
+                    axis.reverse ? subModulo(axis.seedStart, u % axis.period, axis.period)
+                                 : addModulo(axis.seedStart, u % axis.period, axis.period);
+                seedBase += seedCoord * axis.seedStride;
             }
-        });
+            const size_t dstOffset = dstBase + firstInner * inner.dstStep;
+            const size_t innerStep = firstInner % inner.period;
+            const size_t seedPos = inner.reverse
+                                       ? subModulo(inner.seedStart, innerStep, inner.period)
+                                       : addModulo(inner.seedStart, innerStep, inner.period);
+            if (inner.dstStep == 1) {
+                if (bits % 8 == 0)
+                    copyUnitStrideBytes(source, seedBase, inner, seedPos, target, dstOffset, count,
+                                        bits / 8);
+                else
+                    copyUnitStridePacked(source, seedBase, inner, seedPos, target, dstOffset, count,
+                                         bits);
+            } else {
+                copyStridedRun(source, seedBase, inner, seedPos, target, dstOffset, count, bits);
+            }
+            first += count;
+        }
+    });
 }
 
 void PeriodicInitialization::fillInto(Tensor destination) const {

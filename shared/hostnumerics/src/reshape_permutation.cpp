@@ -12,7 +12,7 @@
 
 #include <roc/hostnumerics/reshape_permutation.hpp>
 
-#include "parallel_chunks.hpp"
+#include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
 
@@ -129,14 +129,15 @@ void detail::copyReshapePermutationBytes(const std::byte* input, std::byte* outp
         return;
     }
     const size_t factorCount = transform.reshapedShape().rank();
-    const size_t chunkCount = parallelChunkCount(count);
+    const size_t chunkCount = static_cast<size_t>(operationThreadCount(count, 4096));
     // Each chunk updates its counter for every element, so keep the counters of
     // different chunks at least one 64-byte cache line apart.
     constexpr size_t wordsPerCacheLine = 64 / sizeof(size_t);
     const size_t digitStride = factorCount + (chunkCount > 1 ? wordsPerCacheLine : 0);
     std::vector<size_t> digits(chunkCount * digitStride);
     // Natural elements have distinct destinations; padding keeps its initial value.
-    parallelForChunks(count, chunkCount, [&](size_t chunk, size_t begin, size_t end) noexcept {
+    forEachParallelIndex(chunkCount, count, true, 4096, [&](size_t chunk) {
+        const auto [begin, end] = evenlyPartitionedRange(count, chunkCount, chunk);
         copyNaturalRange(input, output, elementSize, transform,
                          transform.m_physicalLayout.strides(),
                          std::span(digits).subspan(chunk * digitStride, factorCount), begin, end);
