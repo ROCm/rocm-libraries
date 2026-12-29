@@ -398,6 +398,34 @@ def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_ope
         1: Recorder.ActionRecord(Recorder.ACCESS, "write", False, storage=Recorder.EPILOGUE)}
 
 
+def test_a_read_notes_how_far_ahead_it_reaches_and_a_detour_marks_the_swaps_of_its_arm():
+    states, recorder = recorded()
+    recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0], ahead=1)
+    kept, arm = Module("kept"), Module("arm")
+    for module in (kept, arm):
+        module.add(SMovB32(dst=sgpr(0), src=0, comment=""))
+        recorder.swap(module, "A", Recorder.READ_STREAM)
+    arm.add(recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0]))
+    assert recorder.detour(arm) is arm
+    assert [(record.kind, record.ahead, record.detour)
+            for record in recorder.actions.records.values()] == [
+        (Recorder.ACCESS, 1, False), (Recorder.SWAP, 0, False), (Recorder.SWAP, 0, True),
+        (Recorder.ACCESS, 0, False)]
+    states.girRecording = False
+    assert recorder.detour(arm) is arm
+
+
+def test_an_address_written_with_the_value_it_holds_moves_no_stream():
+    _, recorder = recorded()
+    fanOut = Module("fan-out")
+    assert recorder.rewrite(fanOut, "A", Recorder.READ_STREAM) is fanOut
+    assert recorder.actions.records == {}
+    fanOut.add(SMovB32(dst=sgpr(0), src=0, comment=""))
+    recorder.rewrite(fanOut, "A", Recorder.READ_STREAM)
+    assert recorder.actions.records == {
+        0: Recorder.ActionRecord(Recorder.REBUILD, "read", members=("A",))}
+
+
 def test_only_the_reads_of_a_storage_that_does_not_rotate_reach_across_waves():
     """Each wave writes its own part of the epilogue scratch, so two writes never conflict across
     waves; a read may take another wave's part. An operand's buffers rotate whole."""

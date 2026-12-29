@@ -271,7 +271,10 @@ class LocalRead(Component):
         fullComment = "%s %s" % (comment, syncComment) if comment else syncComment
         inst = LocalReadX(dst=dst, src=src, ds=ds, comment=fullComment)
         tc = tP["tensorChar"] if tP else None
-        recorderOf(writer).ldsAccess(inst, operand(tc), READ, tokenList, gir=memToken is not None)
+        # ExpandPointerSwap's second loop copy reads the other buffer through its offset.
+        ahead = 1 if tP and tP.get("localReadSwapByteOffset") else 0
+        recorderOf(writer).ldsAccess(inst, operand(tc), READ, tokenList, gir=memToken is not None,
+                                     ahead=ahead)
         # logical-IR migration (Phase 3 §10.3 Slice 3.3): inside a local-read
         # logical_region() on a logical ISA, lower this ds_load to a LogicalLeaf.
         # The mem token is already set above, so the eager lowering captures it.

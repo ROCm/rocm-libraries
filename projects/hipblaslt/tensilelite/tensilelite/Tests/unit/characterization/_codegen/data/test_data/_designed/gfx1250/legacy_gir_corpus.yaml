@@ -2,9 +2,9 @@
 # their first fork permutations: the production shape (persistent StreamK, PGR2), its
 # PrefetchAcrossPersistent variant, three LDS buffers, decoupled PGR, ExpandPointerSwap, a kernel
 # without TDM, PGR1 with the StreamK tile loop, three LDS buffers with MX scales, at
-# PrefetchLocalRead 2, and with LocalSplitU 2 on four and on two waves. One problem each, a bf16 TN
-# GEMM (MXF8 for the three LDS buffers with MX scales) with the production defaults otherwise (TDM on
-# A and B, four waves, ScheduleIterAlg 4).
+# PrefetchLocalRead 2, and with LocalSplitU 2 on four and on two waves, ExpandPointerSwap with the
+# StreamK tile loop. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX
+# scales) with the production defaults otherwise (TDM on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -316,3 +316,28 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 1024]
+
+  # tdm2_eps with the StreamK tile loop.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1]
+        - ExpandPointerSwap: [True]
+        - TileProcessingStrategy: ["StreamK"]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]

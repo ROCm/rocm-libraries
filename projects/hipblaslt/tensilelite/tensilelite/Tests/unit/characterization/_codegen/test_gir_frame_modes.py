@@ -27,6 +27,8 @@ _LOWERED = {
     "tdm2_pgr1_streamk": (corpus.CORPUS_CONFIG, 6, 1),
     "tdm2_pgr1": ("tensilelite/Tests/common/gsu/store_remap_accumulation_gfx1250.yaml", 0, 1),
     "tdm2_pgr1_one_wave": ("tensilelite/Tests/common/gemm/gfx12/cgemm_gfx1250.yaml", 1, 1),
+    "tdm2_eps": (corpus.CORPUS_CONFIG, 4, 1),
+    "tdm2_eps_streamk": (corpus.CORPUS_CONFIG, 11, 1),
     # 6-bit MX: a 192-bit LDS load is split in two, and each half needs its token.
     "split_load": (_STREAMK + "sk_mxf8b6gemm_tdm.yaml", 0, 3),
     # StreamK with HalfPLR.
