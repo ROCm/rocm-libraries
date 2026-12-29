@@ -94,12 +94,24 @@ struct Operand
     /// With flipFilter: the graph's filter is NHWC (KYXC), so the NHWC copy is made from it
     /// (an NCHW operand's copy is made from KCYX); the one operand of an NHWC graph staged.
     bool flipFromNhwc = false;
+    /// An input whose graph tensor holds this many channels, fewer than @c channels: the
+    /// operand is zero-padded to @c channels before its NHWC copy is made (padStaged), so
+    /// the kernels see a channel count they serve. 0: not padded.
+    int64_t realChannels = 0;
+    /// With realChannels: the padded axis is @c outer (a filter's K rows) instead of the
+    /// channels: the copy is the graph's bytes followed by zeros.
+    bool padOuter = false;
 
     /// The transpose between the graph's NCHW tensor and its NHWC copy: NCHW to NHWC for
     /// an input, NHWC to NCHW for an output.
     Transpose transpose() const
     {
-        return input ? Transpose{outer, channels, spatial} : Transpose{outer, spatial, channels};
+        if(input)
+        {
+            return Transpose{outer, channels, spatial};
+        }
+        // An output's realChannels is its real outer extent (a dW padded to more K rows).
+        return Transpose{realChannels > 0 ? realChannels : outer, spatial, channels};
     }
 };
 
@@ -117,6 +129,11 @@ struct StagedOperand
     bool flip = false;
     /// With flip: the source filter is NHWC (KYXC).
     bool flipFromNhwc = false;
+    /// A padded input: where its zero-padded NCHW copy starts in the workspace (-1: none;
+    /// the transpose then reads the graph's tensor) and the graph's channel count.
+    int64_t padOffset = -1;
+    int64_t realChannels = 0;
+    bool padOuter = false;
 };
 
 /// The NHWC copies of a convolution's NCHW operands. The convolution's own workspace keeps
@@ -152,6 +169,13 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
         {
             continue;
         }
+        int64_t padOffset = -1;
+        if(operand.input && operand.realChannels > 0
+           && operand.realChannels < (operand.padOuter ? operand.outer : operand.channels))
+        {
+            padOffset = alignStaging(end);
+            end = padOffset + operand.bytes;
+        }
         const auto offset = alignStaging(end);
         staging.operands.push_back({i,
                                     operand.input,
@@ -159,11 +183,43 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
                                     offset,
                                     operand.bytes,
                                     operand.flipFilter,
-                                    operand.flipFromNhwc});
+                                    operand.flipFromNhwc,
+                                    padOffset,
+                                    operand.input && padOffset < 0 ? 0 : operand.realChannels,
+                                    padOffset >= 0 && operand.padOuter});
         end = offset + operand.bytes;
     }
     staging.workspaceBytes = end;
     return staging;
+}
+
+/// @p bytes (the three operands' sizes as the lifted problem states them) with each padded
+/// operand at the size of the graph's own tensor: what an overlap check against the caller's
+/// buffers must use, since the padding lives in the workspace only.
+inline std::array<int64_t, 3> graphBytes(const Staging& staging, std::array<int64_t, 3> bytes)
+{
+    constexpr int64_t ELEMENT_BYTES = 2;
+    for(const auto& operand : staging.operands)
+    {
+        if(operand.realChannels <= 0)
+        {
+            continue;
+        }
+        const auto& t = operand.transpose;
+        if(!operand.input)
+        {
+            bytes[operand.operand] = t.batch * t.rows * t.cols * ELEMENT_BYTES;
+        }
+        else if(operand.padOuter)
+        {
+            bytes[operand.operand] = operand.realChannels * t.rows * t.cols * ELEMENT_BYTES;
+        }
+        else
+        {
+            bytes[operand.operand] = t.batch * operand.realChannels * t.cols * ELEMENT_BYTES;
+        }
+    }
+    return bytes;
 }
 
 /// A wgrad problem's extents as its staging reads them: dY [N, K, Ho*Wo], X [N, C, Hi*Wi]
@@ -177,6 +233,9 @@ struct WgradExtents
     int64_t outPixels;
     int64_t inPixels;
     int64_t taps;
+    /// The graph's K when @c k is a padded one (dY zero-padded, the dW copy's extra rows
+    /// never copied back), else 0.
+    int64_t realK = 0;
 };
 
 /// The NHWC copies of a wgrad convolution's NCHW operands (dY, X, dW in @p layouts, of
@@ -188,9 +247,9 @@ inline Staging stageWgrad(int64_t base,
                           const std::array<int64_t, 3>& bytes)
 {
     return stage(base,
-                 {Operand{layouts[0], true, e.n, e.k, e.outPixels, bytes[0]},
+                 {Operand{layouts[0], true, e.n, e.k, e.outPixels, bytes[0], false, false, e.realK},
                   Operand{layouts[1], true, e.n, e.c, e.inPixels, bytes[1]},
-                  Operand{layouts[2], false, e.k, e.cpg, e.taps, bytes[2]}});
+                  Operand{layouts[2], false, e.k, e.cpg, e.taps, bytes[2], false, false, e.realK}});
 }
 
 /// The bytes a wgrad plan's merged prep launch zeroes: the workspace it adds into
@@ -753,6 +812,33 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
             task->rows = static_cast<int32_t>(f.rows);
             task->cols = static_cast<int32_t>(f.cols);
             task->variant = operand.flipFromNhwc ? 1 : 0;
+            // A filter padded along K: the task zeroes the rows from the graph's K up.
+            task->blocksX = operand.padOffset >= 0 && operand.padOuter
+                                ? static_cast<int32_t>(operand.realChannels)
+                                : 0;
+            plan.transposes.push_back(operand);
+            continue;
+        }
+        if(operand.padOffset >= 0 && !operand.padOuter)
+        {
+            // Zero-padded along the channels as it is transposed: one gather task.
+            constexpr int64_t PER_BLOCK = int64_t{prep::BLOCK_THREADS} * 8;
+            const auto& t = operand.transpose;
+            const auto total = t.batch * t.rows * t.cols;
+            if(total < 1 || total > I32_MAX || t.rows > I32_MAX || t.cols > I32_MAX)
+            {
+                return std::nullopt;
+            }
+            auto* task = add(prep::Kind::PAD_TRANSPOSE,
+                             std::clamp<int64_t>((total + PER_BLOCK - 1) / PER_BLOCK, 1, 4096));
+            if(task == nullptr)
+            {
+                return std::nullopt;
+            }
+            task->batch = static_cast<int32_t>(t.batch);
+            task->rows = static_cast<int32_t>(operand.realChannels);
+            task->cols = static_cast<int32_t>(t.cols);
+            task->variant = static_cast<int32_t>(t.rows);
             plan.transposes.push_back(operand);
             continue;
         }
@@ -865,6 +951,58 @@ inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoa
     return PreparedPrep{std::move(code), std::move(*plan)};
 }
 
+namespace detail
+{
+
+/// Where the transpose of staged input @p operand reads: its zero-padded NCHW copy when
+/// it has one, else the graph's tensor @p tensor.
+inline void* inputSource(const StagedOperand& operand, void* tensor, void* workspace)
+{
+    return operand.padOffset >= 0 ? static_cast<char*>(workspace) + operand.padOffset : tensor;
+}
+
+/// Makes @p operand's zero-padded NCHW copy (nothing for an unpadded one): per image the
+/// graph's realChannels * pixels 16-bit elements, then zeros up to the padded channels.
+inline void padInput(const StagedOperand& operand,
+                     hipStream_t stream,
+                     void* tensor,
+                     void* workspace)
+{
+    if(operand.padOffset < 0 || !operand.input)
+    {
+        return;
+    }
+    const auto& t = operand.transpose;
+    constexpr int64_t ELEMENT_BYTES = 2;
+    if(operand.padOuter)
+    {
+        const auto whole = static_cast<size_t>(t.batch * t.rows * t.cols * ELEMENT_BYTES);
+        const auto real = static_cast<size_t>(operand.realChannels * t.rows * t.cols * ELEMENT_BYTES);
+        auto* copy = static_cast<char*>(workspace) + operand.padOffset;
+        if(hipMemcpyAsync(copy, tensor, real, hipMemcpyDeviceToDevice, stream) != hipSuccess
+           || hipMemsetAsync(copy + real, 0, whole - real, stream) != hipSuccess)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "NCHW filter padding launch failed");
+        }
+        return;
+    }
+    const auto srcPitch = static_cast<size_t>(operand.realChannels * t.cols * ELEMENT_BYTES);
+    const auto dstPitch = static_cast<size_t>(t.rows * t.cols * ELEMENT_BYTES);
+    auto* dst = static_cast<char*>(workspace) + operand.padOffset;
+    const auto images = static_cast<size_t>(t.batch);
+    const auto copied = hipMemcpy2DAsync(
+        dst, dstPitch, tensor, srcPitch, srcPitch, images, hipMemcpyDeviceToDevice, stream);
+    const auto zeroed = hipMemset2DAsync(dst + srcPitch, dstPitch, 0, dstPitch - srcPitch, images, stream);
+    if(copied != hipSuccess || zeroed != hipSuccess)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "NCHW channel padding launch failed");
+    }
+}
+
+} // namespace detail
+
 /// Launches @p prepared on @p stream: the staged inputs from @p tensors into their copies
 /// in @p workspace, the zero fill at @p zero and the table at @p table.
 inline void launchPrep(const PreparedPrep& prepared,
@@ -878,6 +1016,7 @@ inline void launchPrep(const PreparedPrep& prepared,
     for(size_t i = 0; i < prepared.plan.transposes.size(); ++i)
     {
         const auto& operand = prepared.plan.transposes[i];
+        // A padded operand's task reads the graph's tensor: it pads as it copies.
         args.tasks[i].src = tensors[operand.operand];
         args.tasks[i].dst = static_cast<char*>(workspace) + operand.offset;
     }
@@ -1114,7 +1253,11 @@ inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
             continue;
         }
         void* copy = static_cast<char*>(workspace) + operand.offset;
-        void* src = inputs ? tensors[operand.operand] : copy;
+        if(inputs)
+        {
+            padInput(operand, stream, tensors[operand.operand], workspace);
+        }
+        void* src = inputs ? inputSource(operand, tensors[operand.operand], workspace) : copy;
         void* dst = inputs ? copy : tensors[operand.operand];
         std::array<void*, 5> params{static_cast<void*>(&src),
                                     static_cast<void*>(&dst),

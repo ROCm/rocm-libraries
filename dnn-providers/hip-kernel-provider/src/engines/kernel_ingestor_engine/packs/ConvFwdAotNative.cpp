@@ -200,7 +200,37 @@ struct MatchedProblem
     /// How the graph stores X, W and Y.
     std::array<conv_aot::Layout, 3> layouts{
         conv_aot::Layout::NHWC, conv_aot::Layout::NHWC, conv_aot::Layout::NHWC};
+    /// The graph's channel count when @c problem was lifted to a zero-padded one
+    /// (liftedChannels), else 0: X and W then reach the kernels as padded NHWC copies.
+    int64_t realC = 0;
 };
+
+/// The channel count an NCHW graph of @p p runs at: C rounded up to a multiple of 32 when
+/// it is not a multiple of 8 (every vectorised implicit-GEMM load refuses such a C), from
+/// 224 channels up. nullopt: the problem runs as it is. NHWC and grouped graphs never lift.
+std::optional<int64_t> liftedChannels(const conv::Problem& p,
+                                      const std::array<conv_aot::Layout, 3>& layouts)
+{
+    constexpr int64_t MIN_C = 224;
+    constexpr int64_t MULTIPLE = 32;
+    if(layouts[0] != conv_aot::Layout::NCHW || layouts[1] != conv_aot::Layout::NCHW
+       || p.groups != 1 || p.c < MIN_C || p.c % 8 == 0)
+    {
+        return std::nullopt;
+    }
+    return (p.c + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
+}
+
+/// @p matched's problem as the graph states it (channels not padded).
+conv::Problem realProblem(const MatchedProblem& matched)
+{
+    auto p = matched.problem;
+    if(matched.realC > 0)
+    {
+        p.c = matched.realC;
+    }
+    return p;
+}
 
 /// The AOT problem block of one family's ABI, the arguments after the leading six.
 using ConvKernargs = std::variant<conv::ImplicitGemmKernargs, conv::DirectKernargs>;
@@ -288,14 +318,22 @@ bool outputMatches(const data_objects::TensorAttributes* output, const MatchedPr
 /// (conv::nongroupedBatchChunks) whose tensors pass the i32 launch ABI, its largest
 /// chunk's, which only a batch-split launch reads.
 std::optional<MatchedProblem> matchedOf(const Binding& binding,
-                                        const conv::Problem& problem,
+                                        const conv::Problem& graphProblem,
                                         data_objects::DataType dtype,
                                         const std::array<conv_aot::Layout, 3>& layouts)
 {
+    auto problem = graphProblem;
+    int64_t realC = 0;
+    if(const auto lifted = liftedChannels(graphProblem, layouts))
+    {
+        problem.c = *lifted;
+        realC = graphProblem.c;
+    }
     auto chunks = conv::nongroupedBatchChunks(problem);
     if(const auto geometry = conv::deriveGeometry(problem))
     {
-        return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), true, layouts};
+        return MatchedProblem{
+            binding, problem, *geometry, dtype, std::move(chunks), true, layouts, realC};
     }
     if(chunks.empty())
     {
@@ -308,7 +346,8 @@ std::optional<MatchedProblem> matchedOf(const Binding& binding,
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), false, layouts};
+    return MatchedProblem{
+        binding, problem, *geometry, dtype, std::move(chunks), false, layouts, realC};
 }
 
 template <const Engine& E>
@@ -439,7 +478,8 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 /// on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
-    const auto& p = matched.problem;
+    auto p = matched.problem;
+    p.c = matched.realC > 0 ? matched.realC : p.c;
     return {matched.binding.x,
             matched.binding.w,
             matched.binding.y,
@@ -1465,7 +1505,7 @@ std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
 std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
                                        const native::FwdInstance& instance)
 {
-    const auto& p = matched.problem;
+    const auto p = realProblem(matched);
     const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
         return matched.layouts[operand] == conv_aot::Layout::NCHW
                || native::nhwcIsAlsoNchw(channels, pixels);
@@ -1654,13 +1694,24 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool y
     return conv_nchw::stage(
         base,
         {conv_nchw::Operand{
-             matched.layouts[0], true, p.n, p.c, p.hi * p.wi, 2 * p.n * p.c * p.hi * p.wi},
+             matched.layouts[0],
+             true,
+             p.n,
+             p.c,
+             p.hi * p.wi,
+             2 * p.n * p.c * p.hi * p.wi,
+             false,
+             false,
+             matched.realC},
          conv_nchw::Operand{matched.layouts[1],
                             true,
                             p.k,
                             p.c / p.groups,
                             p.y * p.x,
-                            2 * p.k * (p.c / p.groups) * p.y * p.x},
+                            2 * p.k * (p.c / p.groups) * p.y * p.x,
+                            false,
+                            false,
+                            matched.realC},
          conv_nchw::Operand{yInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
                             p.n,
@@ -2605,9 +2656,10 @@ public:
         const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(a.ptr),
                                                  reinterpret_cast<uintptr_t>(b.ptr),
                                                  reinterpret_cast<uintptr_t>(d.ptr)};
-        const auto tensorBytes = convPrepared.batchChunks().empty()
-                                     ? wholeBytes(convPrepared.bytes())
-                                     : convPrepared.wholeBytes();
+        const auto tensorBytes = conv_nchw::graphBytes(staging,
+                                                       convPrepared.batchChunks().empty()
+                                                           ? wholeBytes(convPrepared.bytes())
+                                                           : convPrepared.wholeBytes());
         if(!conv::bufferRangesDoNotOverlap(addresses, tensorBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
