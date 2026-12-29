@@ -289,6 +289,29 @@ def test_the_report_plugin_writes_its_session_sum(cache, compiler, monkeypatch):
     assert not hsaco_cache.session_log(cache, session).exists()
 
 
+def test_an_xdist_worker_logs_under_the_controllers_session(
+    cache, compiler, monkeypatch
+):
+    from rocke.tests import hsaco_cache_report as report
+
+    controller = SimpleNamespace(stash=pytest.Stash())
+    report.pytest_configure(controller)
+    session = os.environ[hsaco_cache.SESSION_ENV]
+    # An xdist worker inherits the id; its configure and unconfigure must keep it
+    # and leave the log for the controller to read.
+    worker = SimpleNamespace(stash=pytest.Stash(), workerinput={})
+    report.pytest_configure(worker)
+    assert os.environ[hsaco_cache.SESSION_ENV] == session
+    build()
+    build()
+    report.pytest_unconfigure(worker)
+    assert os.environ[hsaco_cache.SESSION_ENV] == session
+    assert "requests=2 hits=1 misses=1" in report.summary_line(cache, session)
+    report.pytest_unconfigure(controller)
+    assert not hsaco_cache.session_log(cache, session).exists()
+    assert hsaco_cache.SESSION_ENV not in os.environ
+
+
 def test_the_fresh_compile_child_runs_uncached(tmp_path, monkeypatch):
     monkeypatch.setenv(hsaco_cache.HSACO_CACHE_ENV, str(tmp_path))
     seen = {}
