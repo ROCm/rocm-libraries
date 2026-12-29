@@ -26,8 +26,6 @@ FUSED_A2A = dict(TDM3["ProblemType"], FusedA2A="A2AGemm")
 #: What a kernel of a recorded family does that the recorder does not describe yet.
 NOT_YET_RECORDED = [
     {"ISA": (9, 5, 0)},
-    # The reuse copy of the compute section moves the resident operand's LDS address differently.
-    {"ReuseAcrossPersistent": 1},
 ]
 
 
@@ -60,6 +58,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(dict(TDM2_PGR2, ExpandPointerSwap=True)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ProblemType=FUSED_A2A)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ReuseAcrossPersistent=1)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
@@ -69,6 +68,8 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     # The fill of the next tile carries the token of a buffer it does not write.
     ({"HalfPLR": True}, Mode.OFF),
     ({"ClusterDim": [2, 1]}, Mode.OFF),
+    # It lies behind the region StinkyTofu analyses.
+    ({"ReuseAcrossPersistent": 1}, Mode.OFF),
 ])
 def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(overrides, mode):
     kernel = dict(TDM2_PGR2, PrefetchAcrossPersistent=True, TileProcessingStrategy="DataParallel",
@@ -88,7 +89,7 @@ def test_a_listed_family_is_owned_instead_of_lowered(monkeypatch, families):
     monkeypatch.setattr(Mode, "OWNABLE_FAMILIES", frozenset({Families.TDM2_PGR2}))
     _own(monkeypatch, families)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
-    assert Mode.girFrameMode(dict(TDM2_PGR2, ReuseAcrossPersistent=1)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ISA=(9, 5, 0))) == Mode.OFF
     _force(monkeypatch, "lower")
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
 
@@ -115,7 +116,9 @@ def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
     {"_StinkyTofuOptLevel": 0},
     # The accesses of the staged D tile name one of the buffers it can lie over.
     {"TDMStoreInst": True},
-    # Those of the election ticket name no buffer.
+    # The two copies of the compute section are not one rotation.
+    {"ReuseAcrossPersistent": 1},
+    # The accesses of the election ticket name no buffer.
     {"ProblemType": FUSED_A2A},
     {"PrefetchGlobalRead": 1},
     {"NumThreads": 32},

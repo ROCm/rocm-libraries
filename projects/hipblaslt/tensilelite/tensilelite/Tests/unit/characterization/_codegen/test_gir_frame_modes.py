@@ -32,6 +32,8 @@ _LOWERED = {
     "tdm_store": ("tensilelite/Tests/common/gemm/gfx12/tdm_store_beta_gfx1250.yaml", 4, 1),
     "a2a_gemm": ("tensilelite/Tests/common/comm/gfx1250/a2a_gemm.yaml", 0, 6),
     "gemm_a2a": ("tensilelite/Tests/common/comm/gfx1250/gemm_a2a.yaml", 0, 1),
+    # Two copies of the compute section without a loop, and one with it.
+    "rap": ("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 11, 2),
     # DataParallel, then StreamK.
     "tdm2_pap": (_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 2),
     # StreamK with HalfPLR, at PGR1 and at PGR2.

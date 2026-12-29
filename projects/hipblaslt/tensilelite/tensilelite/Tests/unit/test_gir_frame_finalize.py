@@ -57,9 +57,10 @@ class _Recording:
     def __init__(self, ring=2):
         self.records = {}
         self.ring = ring
+        self.section = 0
 
     def _new(self, record):
-        self.records[len(self.records)] = record
+        self.records[len(self.records)] = record._replace(section=self.section)
         return len(self.records) - 1
 
     def read(self, token, inst=None, ahead=0):
@@ -640,6 +641,71 @@ def test_a_read_carries_the_token_of_the_buffer_its_address_points_at():
                     Finalize.nameActions(_writer(rec.records, ring), body)
 
 
+def _twoSections(rec, second):
+    """Two compute sections without a loop, as ReuseAcrossPersistent emits them: the first runs two
+    k-tiles and may leave after the first, and the second sets its addresses again."""
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    leave = SCBranchSCC1(labelName="label_End", comment="")
+    first = [rec.fill(0), rec.read(0), rec.swap(tensor), rec.swap(read), leave,
+             rec.fill(1), rec.read(1), Label("End", "")]
+    rec.section = 1
+    return _module("body", _module("loopBody", *first, _tdmAddressWrite(), *second(rec)))
+
+
+def _tileOfSecond(rec):
+    return [rec.fill(0), rec.read(0), rec.swap(Recorder.TENSOR_STREAM), rec.fill(1)]
+
+
+def test_swaps_outside_every_loop_leave_each_access_the_buffer_it_goes_to():
+    """The second section starts at buffer 0 again, whichever way control left the first."""
+    rec = _Recording()
+    body = _twoSections(rec, _tileOfSecond)
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    assert not frame.contract.generations
+    assert frame.contract.cfgEdges
+    accesses = [access for item, _ in Finalize.spanWithModules(body)
+                if isinstance(item, Instruction) and item.getGirActionData()
+                for access in item.getGirActionData()["accesses"]]
+    assert [(access["gen"], access["absolute"]) for access in accesses] \
+        == [(-1, 0), (-1, 0), (-1, 1), (-1, 1), (-1, 0), (-1, 0), (-1, 1)]
+
+
+@pytest.mark.parametrize("second, message", [
+    (lambda rec: [rec.fill(1)], "fills buffer 1 of A, its descriptor buffer 0"),
+    (lambda rec: [rec.fill(0), rec.swap(Recorder.READ_STREAM), rec.read(0)],
+     "reads buffer 0 of A, its read address buffer 1"),
+    # An address written between two actions of one section moved behind the frame's back.
+    (lambda rec: [rec.fill(0), _tdmAddressWrite(), rec.fill(0)], "without being marked as a swap"),
+])
+def test_an_access_outside_every_loop_with_another_buffer_s_token_is_refused(second, message):
+    rec = _Recording()
+    body = _twoSections(rec, second)
+    with pytest.raises(Recorder.GirFrameCheckError, match=message):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
+def test_an_access_two_paths_reach_with_different_buffers_is_refused():
+    """The exit ahead of the swaps joins the code behind them, where one token cannot name both."""
+    rec = _Recording()
+    tensor = Recorder.TENSOR_STREAM
+    body = _module("body", _module("loopBody", rec.fill(0),
+                                   SCBranchSCC1(labelName="label_Join", comment=""),
+                                   rec.swap(tensor), Label("Join", ""), rec.fill(1)))
+    with pytest.raises(Recorder.GirFrameCheckError, match="descriptor buffer 0 on one path"):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
+def test_two_sections_that_rotate_in_a_loop_are_refused():
+    rec = _Recording()
+    tensor = Recorder.TENSOR_STREAM
+    loop = [rec.fill(0), Label("Loop", ""), rec.swap(tensor), rec.fill(1),
+            SCBranchSCC1(labelName="label_Loop", comment="")]
+    rec.section = 1
+    body = _module("body", _module("loopBody", *loop, rec.fill(0)))
+    with pytest.raises(Recorder.GirFrameCheckError, match="2 compute sections"):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
 def test_a_read_ahead_of_its_address_carries_the_token_of_the_buffer_its_offset_reaches():
     """K6 for ExpandPointerSwap: the second copy of the loop reads the buffer after the one its
     address points at, by its own offset. The loop leaves the address at buffer 1."""
@@ -767,6 +833,21 @@ def test_a_fence_names_what_it_guards_from_its_own_block():
     assert (phase[(3, tensorGen)] + 1) % 2 == 0
     assert "kind=fence" in LegacyDump.frontendDump(frame)
     assert 'guards' in LegacyDump.girText(frame)
+
+
+def test_a_fence_is_in_no_compute_section():
+    """The planner adds the fences once every section is written, so their records carry the number
+    of the last one wherever they stand. One between a swap and a fill must not start the stream
+    over."""
+    use_isa("gfx1250", 32)
+    rec = _Recording()
+    fills = [rec.fill(0), rec.swap(Recorder.TENSOR_STREAM), rec.fill(1)]
+    rec.section = 1
+    fence = _fence(rec, 1, Recorder.TENSOR_STREAM)
+    body = _module("body", _module("loopBody", fills[0], fills[1], fence, fills[2]))
+    frame = Finalize.nameActions(_fencing(rec), body)
+    assert not frame.contract.generations
+    assert _named(fence)[2] == [{"gen": -1, "gdelta": 0, "absolute": 1}]
 
 
 @pytest.mark.parametrize("barrier", [

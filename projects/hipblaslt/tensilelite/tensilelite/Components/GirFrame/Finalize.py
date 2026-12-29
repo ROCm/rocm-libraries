@@ -30,7 +30,8 @@ from dataclasses import dataclass, field
 
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, Text, cfg_edges
 from .Recorder import (ACCESS, ANCHOR, FENCE, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
-                       WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams, dropTokens)
+                       UNSECTIONED, WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams,
+                       dropTokens)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -460,10 +461,11 @@ def checkCoverage(lds, kernelName=""):
 def checkAddressWrites(span, records, kernel, kernelName=""):
     """K5: once a stream of an operand has been accessed or swapped, only a marked swap or TDM
     descriptor rebuild writes its LDS address, so a helper that marks nothing cannot move a phase
-    behind the frame's back. A write before then sets the address the stream starts from.
+    behind the frame's back. A write before then sets the address the stream starts from, and so does
+    one ahead of the first action of a later compute section, which starts its streams afresh.
     `records` maps each provisional action id to its ActionRecord."""
     from ...ir import sched_is_instruction
-    used, unmarked = set(), []
+    used, unmarked, section, sectionStart = set(), [], 0, 0
     for item in span:
         if not sched_is_instruction(item):
             continue
@@ -473,6 +475,13 @@ def checkAddressWrites(span, records, kernel, kernelName=""):
                 unmarked.append(item)
             continue
         record = records[data["action_id"]]
+        if record.kind in UNSECTIONED:
+            continue
+        if record.section != section:
+            # The writes since the last action set this section's addresses.
+            del unmarked[sectionStart:]
+            used, section = set(), record.section
+        sectionStart = len(unmarked)
         if record.kind == SWAP:
             used.update((member, record.stream) for member in record.members)
         elif record.rotating:
@@ -487,12 +496,14 @@ def checkAddressWrites(span, records, kernel, kernelName=""):
 
 def checkResets(blocks, records, kernelName=""):
     """K5 after a reset: a TDM descriptor rebuild that puts its sets back at buffer 0 takes their
-    tensor streams out of the frame, so no access of those streams may follow it on any path."""
+    tensor streams out of the frame, so no access of those streams in its compute section may follow
+    it on any path."""
     for block in blocks:
         for position, inst in enumerate(block.instructions):
             data = inst.getGirActionData()
             if data is None or records[data["action_id"]].kind != RESET:
                 continue
+            section = records[data["action_id"]].section
             reset = {(member, TENSOR_STREAM) for member in records[data["action_id"]].members}
             after = list(block.instructions[position + 1:])
             for index in sorted(set().union(*(reachable(blocks, successor.index)
@@ -501,7 +512,8 @@ def checkResets(blocks, records, kernelName=""):
             for later in after:
                 laterData = later.getGirActionData()
                 record = records[laterData["action_id"]] if laterData is not None else None
-                if record is None or record.kind != ACCESS or not record.rotating:
+                if record is None or record.kind != ACCESS or not record.rotating \
+                        or record.section != section:
                     continue
                 if reset & {(OPERANDS[access["operand"]], record.stream)
                             for access in laterData["accesses"]}:
@@ -547,6 +559,48 @@ def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName="
         raise GirFrameCheckError("%s: %d TDM fill(s) or LDS read(s) carry the token of another LDS "
                                  "buffer than the one their address points at, such as %s"
                                  % (kernelName, len(wrong), wrong[:3]))
+
+
+def checkFixedPhases(blocks, stamped, actions, ring, kernelName=""):
+    """K6 for a kernel whose swaps lie in no loop, as when ReuseAcrossPersistent unrolls its main loop:
+    each access goes to one buffer however control got there, so its token names that buffer itself
+    and StinkyTofu needs no generation. Follow the swaps along every path, not only the reference
+    path, and refuse an access that goes to another buffer on one of them. A compute section sets its
+    LDS addresses first, so its streams start at buffer 0."""
+    wrong, work = {}, [(0, 0, frozenset())]
+    seen = set(work)
+    while work:
+        index, section, phases = work.pop()
+        phases, swapped = dict(phases), set()
+        for (action, _), (inst, data) in zip(blocks[index].actions, stamped[blocks[index]]):
+            record = actions[action][0]
+            if record.kind in UNSECTIONED:
+                continue
+            if record.section != section:
+                section, phases = record.section, {}
+            if record.kind == SWAP and action not in swapped:
+                swapped.add(action)
+                for member in record.members:
+                    key = (member, record.stream)
+                    phases[key] = (phases.get(key, 0) + 1) % ring
+            if record.kind != ACCESS or not record.rotating or record.stream not in _ADDRESSED_BY:
+                continue
+            verb, address = _ADDRESSED_BY[record.stream]
+            for access in data["accesses"]:
+                operandName = OPERANDS[access["operand"]]
+                points = (phases.get((operandName, record.stream), 0) + record.ahead) % ring
+                if access["absolute"] % ring != points:
+                    wrong["%s %s buffer %d of %s, its %s buffer %d on one path"
+                          % (_text(inst), verb, access["absolute"], operandName, address, points)] = True
+        for successor in blocks[index].successors:
+            state = (successor.index, section, frozenset(phases.items()))
+            if state not in seen:
+                seen.add(state)
+                work.append(state)
+    if wrong:
+        raise GirFrameCheckError("%s: %d TDM fill(s) or LDS read(s) carry the token of another LDS "
+                                 "buffer than the one their address points at, such as %s"
+                                 % (kernelName, len(wrong), list(wrong)[:3]))
 
 
 def describeFences(writer, body, span):
@@ -694,6 +748,17 @@ def nameActions(writer, body):
     detours = {block.index for record, block in actions.values() if record.detour}
     loopOf = innermostLoops(blocks, loops(blocks, back))
     rotating = {index for index in swaps if index in loopOf}
+    if swaps and not rotating:
+        checkFixedPhases(blocks, stamped, actions, ring, kernelName)
+        for block in blocks:
+            for (action, _), (inst, data) in zip(block.actions, stamped[block]):
+                inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), data["accesses"])
+        frame.contract.cfgEdges = anchorTransitions(blocks, back)
+        return frame
+    sections = {record.section for record, _ in actions.values() if record.kind not in UNSECTIONED}
+    if len(sections) > 1:
+        raise GirFrameCheckError("%s: %d compute sections rotate their LDS buffers in a loop, but a "
+                                 "generation follows one" % (kernelName, len(sections)))
     frames = textFrames(blocks, referencePredecessors(blocks, back, detours, rotating), swaps,
                         generations, ring)
     checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName)
