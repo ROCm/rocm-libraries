@@ -71,3 +71,16 @@ if(GPU_TARGETS MATCHES "gfx11|gfx12")
                                   ${CMAKE_CURRENT_SOURCE_DIR}/wmma_builtin_unavailable.cpp
                                   "rocWMMA: the compiler does not provide __builtin_amdgcn_wmma_")
 endif()
+
+# A fragment of an fp8 type that the target does not support names the supported targets.
+set(ROCWMMA_UNSUPPORTED_FP8_MESSAGE "rocWMMA: this fp8 data type is not supported on the current target")
+if(GPU_TARGETS MATCHES "gfx942")
+    add_rocwmma_compile_fail_test(fragment_fp8_ocp_gfx942_fails
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/fragment_fp8_ocp_gfx942.cpp
+                                  "${ROCWMMA_UNSUPPORTED_FP8_MESSAGE}")
+endif()
+if(GPU_TARGETS MATCHES "gfx950")
+    add_rocwmma_compile_fail_test(fragment_fp8_fnuz_gfx950_fails
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/fragment_fp8_fnuz_gfx950.cpp
+                                  "${ROCWMMA_UNSUPPORTED_FP8_MESSAGE}")
+endif()

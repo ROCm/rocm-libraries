@@ -178,6 +178,17 @@ namespace rocwmma
 
     } // namespace fragment_scheduler
 
+    namespace detail
+    {
+        //! The fp8 types are only available on the targets that support them: OCP fp8 when
+        //! ROCWMMA_FP8 is set and FNUZ fp8 when ROCWMMA_FP8_FNUZ is set.
+        template <typename DataT>
+        constexpr bool is_fragment_data_type_supported_v
+            = !((is_same_v<DataT, float8_t> || is_same_v<DataT, bfloat8_t>) && !(bool)ROCWMMA_FP8)
+              && !((is_same_v<DataT, float8_fnuz_t> || is_same_v<DataT, bfloat8_fnuz_t>)
+                   && !(bool)ROCWMMA_FP8_FNUZ);
+    } // namespace detail
+
     //! @class fragment
     //! @brief rocWMMA fragment class. This is the primary object used in block-wise decomposition of the matrix multiply-accumulate (mma)
     //! problem space. In general, fragment data is associated with a matrix context (matrix_a, matrix_b or accumulator), a block size (BlockM/N/K),
@@ -202,6 +213,13 @@ namespace rocwmma
               typename Scheduler   = fragment_scheduler::default_schedule>
     class __align__(4) fragment
     {
+        static_assert(detail::is_fragment_data_type_supported_v<DataT>,
+                      "rocWMMA: this fp8 data type is not supported on the current target, or "
+                      "HIP does not support it. float8_t and bfloat8_t (OCP) need gfx950 or gfx12. "
+                      "float8_fnuz_t and bfloat8_fnuz_t (FNUZ) need gfx942. In a kernel that is "
+                      "built for other targets too, guard the code that uses the type with "
+                      "#if ROCWMMA_FP8 or #if ROCWMMA_FP8_FNUZ.");
+
     public:
         //! Input / output traits specific to AMDGCN architecture
         using IOTraits =
@@ -234,11 +252,14 @@ namespace rocwmma
         public:
             constexpr static uint32_t Size = IOTraits::UnpackedSize / WaveCount;
 
-            //! Unpacked data access view
-            using AccessT = VecT<UnpackedElementT, Size>;
-
             //! Packed data storage view
             using StorageT = VecT<PackedElementT, IOTraits::PackedSize / WaveCount>;
+
+            //! Unpacked data access view. Falls back to the storage view for an unsupported
+            //! data type, so that only the data type check in fragment fails to compile.
+            using AccessT = conditional_t<detail::is_fragment_data_type_supported_v<DataT>,
+                                          VecT<UnpackedElementT, Size>,
+                                          StorageT>;
 
             static_assert(IOTraits::UnpackedSize % IOTraits::PackedSize == 0,
                           "Unable to pack fragment elements");
