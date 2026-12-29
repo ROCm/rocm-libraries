@@ -2135,3 +2135,71 @@ def test_contiguous_a_rectangular_mxf4_derivation(derive, source_swap, tile, wid
     assert sol["StoreVectorWidth"] == expected_store
     assert (sol["MacroTile0"], sol["MacroTile1"]) == mt
     assert sol["LdsNumBytes"] <= sol["MaxLDS"]
+
+
+def _emit_paired_streamk(derive, assembler, mxA, mxB, **overrides):
+    from codegen_harness import emit_one_kernel
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    problem = {"DataType": "F8", "DestDataType": "s", "MXBlockA": mxA, "MXBlockB": mxB}
+    sol, out = _derive_shipped_streamk(derive, 1, ProblemType=problem, **overrides)
+    assert sol["Valid"], out
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    name, source, error = emit_one_kernel(KernelWriterAssembly(assembler, DebugConfig()), kernel, canonical=False)
+    assert error == 0, name
+    code = [line.split("//", 1)[0].strip() for line in source.splitlines()]
+    return sol["LDSSegInterleaveOffsets"], [line for line in code if line and not line.startswith("/*")]
+
+
+@pytest.mark.parametrize("mxA,mxB", [(32, 32), (32, 0), (0, 32), (0, 0)],
+                         ids=["both-scales", "mxa-only", "mxb-only", "no-scale"])
+def test_persistent_swap_masks_come_from_each_waves_own_descriptor(derive, assembler, mxA, mxB):
+    """mask = (LDS address + buffer stride) ^ LDS address, of the tensor that the wave loads: even
+    waves load A and MXSA, odd waves B and MXSB, and a scale without a partner rides every wave."""
+    offsets, code = _emit_paired_streamk(derive, assembler, mxA, mxB)
+
+    def compute(mask, tc):
+        address = "s[sgprtdm%sGroup0+1]" % tc
+        return ["s_add_u32 s[sgpr%s], %s, %u" % (mask, address, offsets["bufferStride" + tc]),
+                "s_xor_b32 s[sgpr%s], s[sgpr%s], %s" % (mask, mask, address)]
+
+    def by_parity(mask, even, odd):
+        return ["s_bitcmp1_b32 s[sgprArgType], 8", "s_cbranch_scc1 label_PairedSwapMask" + odd,
+                *compute(mask, even), "s_branch label_PairedSwapMask%s%sEnd" % (even, odd),
+                "label_PairedSwapMask%s:" % odd, *compute(mask, odd),
+                "label_PairedSwapMask%s%sEnd:" % (even, odd)]
+
+    scales = [tc for tc, mx in (("MXSA", mxA), ("MXSB", mxB)) if mx]
+    expected = by_parity("PairedTDMSwap", "A", "B")
+    if len(scales) == 2:
+        expected += by_parity("PairedTDMScaleSwap", *scales)
+    elif scales:
+        expected += compute("PairedTDMScaleSwap", *scales)
+    # The masks take registers that the tile setup releases, WaveIdx last. ArgType bit 8 then
+    # holds the wave parity.
+    masks = [i for i, line in enumerate(code)
+             if line.startswith(".set sgprPairedTDM") and not line.endswith("UNDEF")]
+    assert len(masks) == 1 + bool(scales)
+    assert code[masks[0] - 1] == ".set sgprWaveIdx, UNDEF"
+    parity = code.index("s_or_b32 s[sgprArgType], s[sgprArgType], 0x100")
+    assert code[parity - 2].startswith("s_bitcmp1_b32 s[sgprWaveIdx], 0")
+    assert code[parity - 1].startswith("s_cbranch_scc0 ") and parity < masks[0]
+    start = masks[-1] + 1
+    assert code[start:start + len(expected)] == expected
+    # Nothing else in the kernel writes a mask.
+    writes = [line for line in code if line.startswith("s_") and "], " in line
+              and line.split(None, 1)[1].startswith("s[sgprPairedTDM")]
+    assert len(writes) == sum(line.startswith(("s_add_u32", "s_xor_b32")) for line in expected)
+
+
+def test_prefetch_across_persistent_keeps_the_swap_masks_through_the_tile_setup(derive, assembler):
+    # The tile handoff reads the masks before the point where other kernels compute them.
+    _, code = _emit_paired_streamk(derive, assembler, 32, 32, PrefetchAcrossPersistent=1,
+                                   ForceDisableShadowInit=True)
+    assert not any(line.startswith("label_PairedSwapMask") for line in code)
+    tile = code.index("label_PersistentLoopStart:")
+    for mask in ("PairedTDMSwap", "PairedTDMScaleSwap"):
+        assert any(line.startswith(".set sgpr%s," % mask) for line in code[:tile]), mask
