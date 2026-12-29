@@ -202,9 +202,10 @@ struct BlockwiseGemmXdlops_pipeline_v4<BlockGemmPipelineScheduler::Intrawave,
             if constexpr(has_enough_mfmas)
             {
                 // An LDS write can end a staged value's live range before the next load.
-                // Pair at least half the loads with writes; 4:1 regressed on gfx950.
+                // Pair every load with a write. At 2:1 a batched GEMM needed 50 more
+                // VGPRs and lost a wave per SIMD on gfx950; 4:1 regressed.
                 constexpr bool has_favorable_load_ratio =
-                    Transfer::VmemLoads <= 2 * Transfer::LdsWrites;
+                    Transfer::VmemLoads <= Transfer::LdsWrites;
 
                 // Early LDS reads extend operand live ranges, so allow register headroom.
                 if constexpr(Schedule::template LowPressure<Transfer> && has_favorable_load_ratio)
