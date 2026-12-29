@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Every attribute hipblasLtMatmulDescSetAttribute accepts reads back through
-// hipblasLtMatmulDescGetAttribute with the value that was set.
+// hipblasLtMatmulDescGetAttribute with the value that was set, and is accepted only with
+// the size of its storage.
 
 #include <gtest/gtest.h>
 #include <hipblaslt/hipblaslt.h>
@@ -182,11 +183,64 @@ namespace
                   HIPBLAS_STATUS_INVALID_VALUE);
     }
 
+    // Only the attribute's own size is accepted, and a rejected call leaves the descriptor as
+    // it was. A_SCALE_MODE and B_SCALE_MODE have no readable value until they or their scale
+    // pointers are set, so a rejected scale pointer that still sets a mode changes the snapshot.
+    TEST_F(HostUnitMatmulDescAttribute, smoke_SetRejectsMismatchedSizes)
+    {
+        const auto cases    = settableAttributes();
+        const auto snapshot = [&] {
+            std::vector<std::pair<hipblasStatus_t, std::vector<uint8_t>>> values;
+            for(const auto& c : cases)
+            {
+                std::vector<uint8_t> out(c.value.size(), 0xA5);
+                const auto           status = hipblasLtMatmulDescGetAttribute(
+                    desc, c.attr, out.data(), out.size(), nullptr);
+                values.emplace_back(status, out);
+            }
+            return values;
+        };
+
+        const auto before = snapshot();
+        for(const auto& c : cases)
+        {
+            const size_t size = c.value.size();
+            // The value is valid, so only the size can be the reason for the rejection.
+            std::vector<uint8_t> buf(2 * size, 0);
+            std::copy(c.value.begin(), c.value.end(), buf.begin());
+            for(size_t wrongSize : {size - 1, size + 1, 2 * size})
+            {
+                SCOPED_TRACE(testing::Message() << c.name << " sizeInBytes " << wrongSize);
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc, c.attr, buf.data(), wrongSize),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+                EXPECT_EQ(snapshot(), before);
+            }
+        }
+    }
+
+    // A non-NULL aux scale is refused with NOT_SUPPORTED, but only once its size is right.
+    TEST_F(HostUnitMatmulDescAttribute, smoke_AuxScaleSizeIsCheckedBeforeItsValue)
+    {
+        const std::array<const void*, 2> scale{reinterpret_cast<const void*>(0x1000), nullptr};
+        const auto                       set = [&](size_t size) {
+            return hipblasLtMatmulDescSetAttribute(
+                desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER, scale.data(), size);
+        };
+        EXPECT_EQ(set(sizeof(void*) - 1), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(set(sizeof(void*)), HIPBLAS_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(set(2 * sizeof(void*)), HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
     // A new attribute whose setter accepts zero bytes fails here until it is added to
-    // settableAttributes(), so its getter is tested by the round trip above.
+    // settableAttributes(), so its getter is tested by the round trip above. The setter accepts
+    // only the attribute's own size, so every storage size in use is tried.
     TEST_F(HostUnitMatmulDescAttribute, smoke_EverySettableAttributeIsInTheRoundTripTable)
     {
         const auto cases = settableAttributes();
+        for(const auto& c : cases)
+            EXPECT_TRUE(c.value.size() == 4 || c.value.size() == 8)
+                << c.name << " has a storage size this test does not try";
+
         for(int value = 0; value < HIPBLASLT_MATMUL_DESC_MAX; ++value)
         {
             const auto attr    = static_cast<hipblasLtMatmulDescAttributes_t>(value);
@@ -195,10 +249,12 @@ namespace
             if(inTable)
                 continue;
 
-            std::array<uint8_t, 16> zeros{};
-            EXPECT_NE(hipblasLtMatmulDescSetAttribute(desc, attr, zeros.data(), zeros.size()),
-                      HIPBLAS_STATUS_SUCCESS)
-                << "attribute " << value << " is settable but missing from settableAttributes()";
+            alignas(8) std::array<uint8_t, 8> zeros{};
+            for(size_t size : {size_t{4}, size_t{8}})
+                EXPECT_NE(hipblasLtMatmulDescSetAttribute(desc, attr, zeros.data(), size),
+                          HIPBLAS_STATUS_SUCCESS)
+                    << "attribute " << value << " is settable with " << size
+                    << " bytes but missing from settableAttributes()";
         }
     }
 } // namespace
