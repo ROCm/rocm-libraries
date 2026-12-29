@@ -37,9 +37,9 @@ def arch():
     return _ARCH
 
 
-def test_the_catalog_is_173_selectable_kernels_and_8_helpers_per_dtype(specs):
+def test_the_catalog_is_61_selectable_kernels_and_8_helpers_per_dtype(specs):
     """The gfx942 dgrad instance list, one count per (kernel_family, direct_variant)
-    pair: 128 implicit-GEMM and 45 direct selectable kernels, and the 8 weight-transform
+    pair: 32 implicit-GEMM and 29 direct selectable kernels, and the 8 weight-transform
     helpers its MFMA rows launch."""
     by_dtype = collections.defaultdict(collections.Counter)
     for spec in specs:
@@ -47,20 +47,20 @@ def test_the_catalog_is_173_selectable_kernels_and_8_helpers_per_dtype(specs):
         by_dtype[spec.dtype][(spec.kernel_family, spec.direct_variant)] += 1
     for dtype in ("bf16", "fp16"):
         assert by_dtype[dtype] == {
-            (0, "none"): 128,
-            (1, "depthwise_dgrad"): 9,
-            (1, "depthwise_dgrad_win"): 14,
+            (0, "none"): 32,
+            (1, "depthwise_dgrad"): 4,
+            (1, "depthwise_dgrad_win"): 9,
             (1, "grouped_dgrad_fused"): 5,
-            (1, "grouped_dgrad_mfma"): 6,
+            (1, "grouped_dgrad_mfma"): 4,
             (1, "grouped_dgrad_4c"): 1,
-            (1, "dgrad_mfma_rtc"): 10,
+            (1, "dgrad_mfma_rtc"): 6,
             (2, "transpose"): 4,
             (2, "reorganize"): 2,
             (2, "transpose_rtc"): 1,
             (2, "reorganize_rtc"): 1,
         }
-    assert sum(1 for s in specs if not s.is_helper) == 346
-    assert len(specs) == 362
+    assert sum(1 for s in specs if not s.is_helper) == 122
+    assert len(specs) == 138
 
 
 def test_the_catalog_leaves_every_gfx950_only_knob_off(specs):

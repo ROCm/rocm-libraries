@@ -151,9 +151,9 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
-    # 244 per dtype, less the held-back dw_cols pair and the fold helper only it
+    # 69 per dtype, less the held-back dw_cols pair and the fold helper only it
     # launches (unranked_direct_variants()).
-    assert len(seen) == 2 * 241
+    assert len(seen) == 2 * 66
 
 
 def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
@@ -394,8 +394,9 @@ def _bound_ranker():
 #: hipdnn_strict_skips fails an xfail like any other skip.
 _PENDING_RETRAIN = (
     "the shipped gfx950 wgrad catalog has grown past the one its ranker was trained "
-    "on (stale on staging since #18258/#18269); it is retrained on it in the conv "
-    "engines staging PR (#17171)"
+    "on (stale on staging since #18258/#18269), and has since been reduced to the "
+    "instances that keep every brad-corpus graph within 5% of the full catalog's "
+    "best; it is retrained on the reduced catalog in a follow-up"
 )
 
 

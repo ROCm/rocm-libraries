@@ -132,6 +132,23 @@ def test_every_shipped_supplementary_kernel_is_listed():
             assert len(entries) == len(kdp["kernelDescriptors"]), (pack, dt)
 
 
+def test_every_ws_replica_count_has_its_reduce_helper():
+    """A ws-store kernel of ``ws_replicas`` N launches the reduce helper of N, which the
+    engine looks up across the bundle; without one it refuses N as a knob value."""
+    for dt in _DTYPES:
+        used, helpers = set(), set()
+        for path in sorted(_artifact(f"{_BUNDLE.name}_{dt}_implicit.kdp.json").parent.glob("*.kdp.json")):
+            for k in json.loads(path.read_text())["kernelDescriptors"]:
+                meta = k["metadata"]
+                if meta.get("dtype") != dt:
+                    continue
+                if meta.get("reduce_ws_replicas"):
+                    helpers.add(meta["reduce_ws_replicas"])
+                elif meta.get("ws_replicas"):
+                    used.add(meta["ws_replicas"])
+        assert used <= helpers, (dt, sorted(used - helpers))
+
+
 def test_every_shipped_c2b_kernel_is_listed():
     """The c2b counterpart: every label of c2b.labels is a kernel of its dtype's pack
     (the tool exits non-zero on a dropped one), and the pack carries nothing else

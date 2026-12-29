@@ -176,64 +176,64 @@ def test_every_catalog_instance_is_packageable():
 # is re-recorded on purpose.
 _EXPECTED_CANDIDATES = (
     (
-        135,
+        32,
         (
             "c9ec28f8cf69eb69d05eccc1e427034e2fa1170e",
-            "0c7fef8186464f616f472e6a34bd13205903a5a1",
+            "b00e0909dbd2ad2fb5f164ac7da0a770953d93af",
         ),
         (
-            "873ff43049d5b03f745def26f1c3502c640e96c8",
-            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+            "345019131a79cc72ef5be4792e44dca0218e787c",
+            "ae42280b6410a5a3f4e763273bbe0552a243c30a",
         ),
-        "b266bb3ee5ee9248",
+        "eee66deb421cf4ca",
     ),
     (
-        109,
+        24,
         (
-            "fa01b41ccc8132a39a88a2b7f9f1e2d43c287b61",
-            "9a0112945d82e995d741efc2ddeb58a5a6742b5c",
+            "e51a5a6dfa2afab9b5e15bf080538532e8c0735a",
+            "1ec1dccec3ce4483268dd37bca85d12e563ef2af",
         ),
         (
-            "873ff43049d5b03f745def26f1c3502c640e96c8",
-            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+            "345019131a79cc72ef5be4792e44dca0218e787c",
+            "ae42280b6410a5a3f4e763273bbe0552a243c30a",
         ),
-        "d4b60dbfd4e837f5",
+        "480aa48adb6c11a8",
     ),
     (
-        18,
+        5,
         (
             "aebc74fe3469b297b49139b35e8a790b8eef3b53",
-            "9224051dfdf0723fb9cefdb8f9ddd466dd8c3f97",
+            "70a89a6cd7eddbc7e928adf7db4640b1830bf037",
         ),
         (
             "1d862ee3ebe4521c688820399cd934c63a3cfcc5",
             "293d7eb9fe9a99da74f80d1c26d11d2bd2e59dee",
         ),
-        "df00c66f5c8a172c",
+        "ca6556ab80349d61",
     ),
     (
-        114,
+        26,
         (
             "f2fce11962b58620424ed8eb789113cdda921b14",
             "aaaa8cd3b64bdbc89fe2f33345757bd69434a91e",
         ),
         (
-            "873ff43049d5b03f745def26f1c3502c640e96c8",
-            "136b0358d82e67cfa74b3b078dc6b476793e85ca",
+            "345019131a79cc72ef5be4792e44dca0218e787c",
+            "ae42280b6410a5a3f4e763273bbe0552a243c30a",
         ),
-        "46cd0b028e686057",
+        "4fd2e962ad692efe",
     ),
     (
-        135,
+        32,
         (
             "4478c8d639d51b134f671434b0d3c7d4a80ddeca",
-            "48badf86bdd36485b5c0b68d0fa04bff8dc7da67",
+            "3d6f3957e8a7b441b86a2b581f055a0e22d7afd4",
         ),
         (
-            "2af0e355f8092da075a1698c0b475b19daa2c9f0",
-            "9efe28b5b88dbe4b1eb636e6e0a2a6cced830301",
+            "4c5bee183306286d53b2deca452ea43bd776ef45",
+            "494be8b6f0fe1d6d9f66e65213a61d475bc605ad",
         ),
-        "3f8c4d09e24d0ac9",
+        "004adca0fba1b1e8",
     ),
 )
 
