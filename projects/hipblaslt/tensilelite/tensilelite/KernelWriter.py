@@ -13853,10 +13853,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if _isLabelDef(leaf):
         labelDefIndex.setdefault(leaf.getLabelName(), idx)
 
+    def _branchTarget(leaf):
+      # A long branch is a module of plain instructions ending in s_setpc_b64, which
+      # names its target in longBranchLabel and leaves labelName empty.
+      leaf = sched_rocisa_view(leaf)
+      return getattr(leaf, "labelName", None) or getattr(leaf, "longBranchLabel", None) or None
+
     # beginLabelName -> (beginIdx, backBranchIdx) using the widest back-edge span.
     loopSpanByLabel = {}
     for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):
-      target = getattr(leaf, "labelName", None)
+      target = _branchTarget(leaf)
       if target is None or not _isUnrollLoopBeginLabel(target):
         continue
       beginIdx = labelDefIndex.get(target, None)
@@ -13882,10 +13888,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     )
 
     # List unconditional branches explicitly; unknown branch types are treated
-    # as conditional (safe to hoist once, unsafe to ignore).
-    unconditionalBranchClassNames = (
-      "SBranch", "SLongBranch", "SLongBranchPositive", "SLongBranchNegative",
-    )
+    # as conditional (safe to hoist once, unsafe to ignore). SLongBranch* are functions
+    # returning a module, so in this tree a long branch is its s_setpc_b64.
+    unconditionalBranchClassNames = ("SBranch", "SSetPCB64")
 
     # A flipped region may feed this SCC/sgpr dataflow analysis LogicalLeaf items;
     # read each item's rocisa view so type-name / .dst / .srcs introspection matches
@@ -13924,7 +13929,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # rocisa view of the (possibly leaf) item for all raw type/text introspection.
       leafView = sched_rocisa_view(leaf)
       if _isConditionalBranch(leaf):
-        endIdx = labelDefIndex.get(getattr(leafView, "labelName", None))
+        endIdx = labelDefIndex.get(_branchTarget(leaf))
         # A backward branch is a loop back-edge, and a target this tree does not
         # define is not a region that closes at a known point either.
         if sccIsWaveDivergent and endIdx is not None and endIdx > idx:
@@ -14084,7 +14089,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # rocisa view for raw type/label introspection on a possibly-leaf item.
       itemView = sched_rocisa_view(item)
-      branchLabelName = getattr(itemView, "labelName", None)
+      branchLabelName = _branchTarget(item)
       if isinstance(itemView, BranchInstruction) and branchLabelName is not None and \
          labelDefIndex.get(branchLabelName, -1) > idx:
         if branchLabelName not in forwardBranchStates:
