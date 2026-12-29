@@ -676,9 +676,14 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     for (const GirFrameRequiresSpec& need : result.contract.requires_) {
         auto destinations = anchorEntries.find(need.destinationAction);
         if (destinations == anchorEntries.end()) continue;
-        for (BasicBlock* block : destinations->second)
-            requiredValues[block][need.sourceAction][need.genId].insert(need.values.begin(),
-                                                                        need.values.end());
+        const std::set<int> values(need.values.begin(), need.values.end());
+        for (BasicBlock* block : destinations->second) {
+            auto [stored, inserted] =
+                requiredValues[block][need.sourceAction].emplace(need.genId, values);
+            if (!inserted && stored->second != values)
+                STINKY_UNREACHABLE(
+                    "GirFrameAnalysis: conflicting REQUIRES values for physical block");
+        }
     }
 
     for (const GirFrameIncomingSpec& incoming : result.contract.incomings) {
