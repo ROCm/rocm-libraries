@@ -357,6 +357,32 @@ inline const std::map<std::string, int64_t>&
     return families;
 }
 
+/// The kernel ids of the shipped instances of @p dtype in the bundle named
+/// @p descriptorPrefix whose kernel stores Y NCHW itself (a label-carried implicit-GEMM
+/// instance whose rocKE label carries the "onchw<v>" token): on X and W NHWC and Y NCHW
+/// such a plan reads and writes every operand as it is, so it copies none. Read once per
+/// prefix and dtype.
+inline const std::set<std::string>& shippedNchwOutputKernelIds(const std::string& descriptorPrefix,
+                                                               DataType dtype)
+{
+    static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
+    const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
+    auto& ids = slot->second;
+    if(inserted)
+    {
+        const auto catalog = conv_aot_common::readShippedCatalog(descriptorPrefix);
+        const auto token = conv_aot_common::dtypeToken(dtype);
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype == token && kernel.label.find("-onchw") != std::string::npos)
+            {
+                ids.insert(kernel.id);
+            }
+        }
+    }
+    return ids;
+}
+
 /// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
 /// instances of @p dtype in the bundle named @p descriptorPrefix
 /// (conv_aot_common::readShippedCatalog). Empty when there are none. Read once per prefix
@@ -595,7 +621,14 @@ protected:
                 const ScopedPluginLogCapture capture(this);
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
                 native = selectedNativeNchw(capture.recorder(), variant.dtype);
-                if(copies && !native)
+                // A kernel that stores Y NCHW itself serves X and W NHWC and Y NCHW with no
+                // copy.
+                const bool storesY
+                    = nchw == NchwOperands{false, false, true}
+                      && shippedNchwOutputKernelIds(_target.descriptorPrefix, variant.dtype)
+                                 .count(selectedKernel(capture.recorder()))
+                             != 0;
+                if(copies && !native && !storesY)
                 {
                     EXPECT_GT(_workspaceSize, 0)
                         << nativeNchwHint(capture.recorder(), variant.dtype)
@@ -819,6 +852,23 @@ protected:
                 recorder.clearLogs();
                 const auto graph = buildGraph(dtype, p, {true, true, true});
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+                if(pinKernel && selectedKernel(recorder) != pointwiseKernel)
+                {
+                    // The ranker scores the graph it is given (a full-window filter), not
+                    // its 1x1 view, so the two may rank the same candidates differently:
+                    // the plan it picked is checked against the reference, then the view's
+                    // kernel, pinned, must serve the full-window graph.
+                    EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
+                    ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
+                    const auto catalog
+                        = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
+                    const auto* kernel = catalog.find(pointwiseKernel);
+                    ASSERT_NE(kernel, nullptr) << pointwiseKernel;
+                    auto knobs = kernel->knobs;
+                    knobs.push_back(disableBenchmarkingKnob());
+                    recorder.clearLogs();
+                    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+                }
                 if(pinKernel)
                 {
                     EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
