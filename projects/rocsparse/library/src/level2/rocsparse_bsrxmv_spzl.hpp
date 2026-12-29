@@ -58,18 +58,28 @@ namespace rocsparse
         // covers the full range.
         int64_t       idx    = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE + hipThreadIdx_x;
         const int64_t stride = static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE;
+        // With beta == 0, y is not read: it is set to zero, so that a NaN or an Inf
+        // already in y does not survive as beta * y.
+        const bool beta_is_zero = (beta == static_cast<T>(0));
+
         for(; idx < nentries; idx += stride)
         {
-            if(bsr_mask_ptr == nullptr)
-            {
-                y[idx] *= beta;
-            }
-            else
+            int64_t pos = idx;
+            if(bsr_mask_ptr != nullptr)
             {
                 const int64_t shift
                     = (static_cast<int64_t>(bsr_mask_ptr[idx / block_dim]) - idx_base) * block_dim;
 
-                y[shift + (idx % block_dim)] *= beta;
+                pos = shift + (idx % block_dim);
+            }
+
+            if(beta_is_zero)
+            {
+                y[pos] = static_cast<T>(0);
+            }
+            else
+            {
+                y[pos] *= beta;
             }
         }
     }
