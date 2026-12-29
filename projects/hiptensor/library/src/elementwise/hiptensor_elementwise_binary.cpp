@@ -25,10 +25,14 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
+#include "backends/ck/ck_backend.hpp"
+#include "backends/common/registry.hpp"
 #include "elementwise_solution.hpp"
 #include "elementwise_solution_instances.hpp"
 #include "elementwise_solution_registry.hpp"
 #include "elementwise_type_support.hpp"
+#include "elementwise_zero_scales.hpp"
 #include "handle.hpp"
 #include "logger.hpp"
 
@@ -43,7 +47,52 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
                                                     const void*             C,
                                                     void*                   D,
                                                     hipStream_t             stream)
+try
 {
+    hiptensor::backend::LaunchConfig cfg;
+    cfg.stream = stream;
+
+    // Plans run on the backend selected when they were created.
+    if(handle == nullptr || plan == nullptr || plan->mBackend == nullptr)
+    {
+        return hiptensor::ckbackend::elementwiseBinary(handle, plan, alpha, A, gamma, C, D, cfg);
+    }
+
+    hiptensor::backend::Scalars scalars;
+    scalars.alpha = alpha;
+    scalars.gamma = gamma;
+
+    hiptensor::backend::Buffers buffers;
+    buffers.A   = A;
+    buffers.C   = C;
+    buffers.out = D;
+
+    return hiptensor::backend::executePlan("hiptensorElementwiseBinaryExecute",
+                                           hiptensor::backend::OpKind::ElementwiseBinary,
+                                           handle,
+                                           plan,
+                                           scalars,
+                                           buffers,
+                                           nullptr,
+                                           0,
+                                           cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorElementwiseBinaryExecute");
+}
+
+hiptensorStatus_t hiptensor::ckbackend::elementwiseBinary(hiptensorHandle_t            handle,
+                                                          hiptensorPlan_t              plan,
+                                                          void const*                  alpha,
+                                                          void const*                  A,
+                                                          void const*                  gamma,
+                                                          void const*                  C,
+                                                          void*                        D,
+                                                          backend::LaunchConfig const& cfg)
+{
+    hipStream_t const stream = cfg.stream;
+
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
@@ -91,11 +140,18 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
     hiptensorStatus_t checkResult = HIPTENSOR_STATUS_SUCCESS;
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, alpha);
-    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+    // An input is not read when its scaling factor is zero, and may then be nullptr.
+    if(!hiptensor::isZeroElementwiseScale(alpha, typeScalar))
+    {
+        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+    }
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, modeA);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, gamma);
-    CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, C);
+    if(!hiptensor::isZeroElementwiseScale(gamma, typeScalar))
+    {
+        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, C);
+    }
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descC);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, modeC);
     CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, D);
@@ -141,6 +197,19 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
         gammaD = hiptensor::readVal<double>(gamma, hiptensor::convertToComputeType(typeScalar));
     }
 
+    if(alphaD == 0.0 || gammaD == 0.0)
+    {
+        // An input whose scaling factor is zero is not read and its operator is not applied.
+        return hiptensor::elementwiseZeroScales(
+            "hiptensorElementwiseBinaryExecute",
+            {{descA, modeA, A, opA, alphaD}, {descC, modeC, C, opC, gammaD}},
+            {opAC},
+            *descD,
+            modeD,
+            D,
+            cfg);
+    }
+
     auto trial = autotuneMgr->setAutotune<hiptensor::ElementwiseSolution>(
         hiptensor::AutotuneOps::Autotune_BinaryOp, handle, plan);
 
@@ -183,17 +252,7 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
             // Perform elementwise binary with LOG_LEVEL_PERF_TRACE
             if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
             {
-                using hiptensor::HiptensorOptions;
-                auto& options = HiptensorOptions::instance();
-
-                time = pSolution->run(args,
-                                      StreamConfig{
-                                          stream, // stream id
-                                          true, // time_kernel
-                                          0, // log_level
-                                          options->coldRuns(), // cold_niters
-                                          options->hotRuns(), // nrepeat
-                                      });
+                time = pSolution->run(args, toStreamConfig(timedLaunch(cfg)));
                 if(time < 0)
                 {
                     return HIPTENSOR_STATUS_CK_ERROR;
@@ -227,7 +286,7 @@ hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t hand
             // Perform elementwise binary without timing
             else
             {
-                time = pSolution->run(args, StreamConfig{stream, false});
+                time = pSolution->run(args, toStreamConfig(cfg));
                 if(time < 0)
                 {
                     return HIPTENSOR_STATUS_CK_ERROR;

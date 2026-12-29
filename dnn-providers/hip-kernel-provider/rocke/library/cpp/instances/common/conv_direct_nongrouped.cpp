@@ -39,6 +39,7 @@
 #include "rocke/helper_rocke.helpers.io.h" /* rocke_b_io_ir_type, rocke_b_smem_load_fragment */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params */
+#include "rocke/instance_conv_direct_nongrouped_internal.hpp" /* OOB_BASE, atom table */
 #include "rocke/lower_llvm.h"
 
 /* Global load width for the 16-bit activation staging path, in halves
@@ -49,57 +50,13 @@
  * staging vector and the LDS alignment unit, whatever the element width. */
 #define ROCKE_DCONV_NONGROUPED_VEC_BYTES 16
 
-/* Canonical i32 byte offset for every masked-out buffer access (staging loads
- * and epilogue stores); see the Python `_OOB_BASE` comment. Loop-invariant
- * predication is folded into the base offset, and a buffer access past
- * num_records is dropped (a load returns zero). */
-#define ROCKE_DCONV_NONGROUPED_OOB_BASE 0x7F000000
-
 /* Output elements per thread of the split-C reduction (Python _REDUCE_VEC): one
  * dwordx4 store of 16-bit outputs, read as two dwordx4 fp32 loads per slab. */
 #define ROCKE_DCONV_SPLIT_REDUCE_VEC 8
 
-/* ===================================================================== *
- *  Atom table  (Python _ATOMS: name -> (tile, K, frag))
- * ===================================================================== */
-typedef rocke_value_t* (*rocke_dconv_nongrouped_mfma_fn)(rocke_ir_builder_t*,
-                                                         rocke_value_t*,
-                                                         rocke_value_t*,
-                                                         rocke_value_t*);
-
-typedef struct rocke_dconv_nongrouped_atom
-{
-    const char* name;
-    int tile; /* MFMA M == N                         */
-    int k; /* MFMA K                              */
-    int frag; /* elements per lane in an A/B fragment (halves, or floats
-               * with fp32 storage)                                      */
-    rocke_dconv_nongrouped_mfma_fn f16;
-    rocke_dconv_nongrouped_mfma_fn bf16;
-} rocke_dconv_nongrouped_atom_t;
-
-static const rocke_dconv_nongrouped_atom_t k_nongrouped_atoms[] = {
-    {"32x32x16", 32, 16, 8, rocke_b_mfma_f32_32x32x16_f16, rocke_b_mfma_f32_32x32x16_bf16},
-    {"32x32x8", 32, 8, 4, rocke_b_mfma_f32_32x32x8_f16, rocke_b_mfma_f32_32x32x8_bf16},
-    {"16x16x32", 16, 32, 8, rocke_b_mfma_f32_16x16x32_f16, rocke_b_mfma_f32_16x16x32_bf16},
-    {"16x16x16", 16, 16, 4, rocke_b_mfma_f32_16x16x16_f16, rocke_b_mfma_f32_16x16x16_bf16},
-};
-
 static const rocke_dconv_nongrouped_atom_t* nongrouped_atom(const char* name)
 {
-    size_t i;
-    if(name == NULL)
-    {
-        return NULL;
-    }
-    for(i = 0; i < sizeof(k_nongrouped_atoms) / sizeof(k_nongrouped_atoms[0]); ++i)
-    {
-        if(strcmp(k_nongrouped_atoms[i].name, name) == 0)
-        {
-            return &k_nongrouped_atoms[i];
-        }
-    }
-    return NULL;
+    return rocke_dconv_nongrouped_atom_lookup(name);
 }
 
 static const char* nongrouped_dtype(const rocke_direct_conv_nongrouped_spec_t* spec)

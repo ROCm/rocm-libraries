@@ -60,7 +60,7 @@ extern "C" {
 *  @param[out]
 *  p_buffer_size_in_bytes  number of bytes of the buffer.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if the user is not interested in obtaining an error descriptor.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
@@ -94,6 +94,24 @@ rocsparse_status rocsparse_spilu0_buffer_size(rocsparse_handle            handle
 *    \end{array}
 *  \f]
 *  for each entry found in the matrix \f$A\f$.
+*
+*  When numeric boost is enabled (\ref rocsparse_spilu0_input_boost_enable), the
+*  factorization tests each computed pivot \f$p = U_{jj}\f$ after updates from earlier
+*  rows, not the original entry \f$A_{jj}\f$. For BSR, the test applies to each scalar
+*  pivot within a diagonal block.
+*
+*  If \f$|p|\f$ is at most the boost tolerance (\ref rocsparse_spilu0_input_boost_tolerance),
+*  the factorization replaces \f$p\f$ with \f$|b| (p / |p|)\f$ for a nonzero pivot or
+*  with \f$|b|\f$ for a zero pivot, where \f$b\f$ is the boost value
+*  (\ref rocsparse_spilu0_input_boost_value). A nonzero boost preserves the sign or
+*  complex phase of a nonzero pivot. A negative boost tolerance replaces no values.
+*
+*  \note
+*  While numeric boost is enabled, no \ref rocsparse_singularity_numeric_near is reported.
+*  A pivot that is exactly zero after the optional boost counts as
+*  \ref rocsparse_singularity_numeric_exact. The first singularity and its row (block row for BSR)
+*  are available through \ref rocsparse_spilu0_output_singularity and
+*  \ref rocsparse_spilu0_output_singularity_position of \ref rocsparse_spilu0_get_output.
 *
 *  Performing the above operation requires two stages, the stage \ref rocsparse_spilu0_stage_analysis and the stage \ref rocsparse_spilu0_stage_compute.
 *  The stage \ref rocsparse_spilu0_stage_analysis is required to perform the stage \ref rocsparse_spilu0_stage_compute and only needs to be called once for a given sparse matrix \f$A\f$, while the stage \ref rocsparse_spilu0_stage_compute can be repeatedly used with different matrices \f$A\f$ that have the same sparsity pattern.
@@ -131,7 +149,7 @@ rocsparse_status rocsparse_spilu0_buffer_size(rocsparse_handle            handle
 *  @param[in]
 *  buffer       buffer allocated by the user.
 *  @param[out]
-*  p_error      error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+*  p_error      error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.

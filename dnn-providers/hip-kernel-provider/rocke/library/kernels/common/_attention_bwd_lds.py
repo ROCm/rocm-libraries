@@ -375,8 +375,18 @@ def default_xt_writer(
     Picks the widest global vector (``vec_d``) that still leaves each unit at
     least two sequence rows (so the transposed store is at least 4 bytes), and
     up to four sequence rows per unit (8-byte stores) when the tile is large
-    enough to keep every thread busy.
+    enough to keep every thread busy. Raises ``ValueError`` for a thread count
+    or element size that is not positive.
     """
+    if threads <= 0:
+        raise ValueError(
+            f"default_xt_writer failed - threads={threads}, expected a positive count"
+        )
+    if elem_bytes <= 0:
+        raise ValueError(
+            f"default_xt_writer failed - elem_bytes={elem_bytes}, expected a positive "
+            "size"
+        )
     max_vec = max(1, max_vec_bytes // elem_bytes)
     per_thread = max(1, (seq * depth) // threads)
     vec_d = min(max_vec, depth)
@@ -563,7 +573,13 @@ def planner_xt_swizzle(
     """The swizzle the planner gives an XT image no ``lds_swizzle`` entry
     names: :func:`choose_xt_swizzle` over the image's default writer and the
     reading atom (``"xor"`` on the gfx942 start points; RDNA, without a
-    predictor profile, ``"pad8"``)."""
+    predictor profile, ``"pad8"``). The recorded choice
+    (``_attention_bwd_xt_swizzles.XT_SWIZZLES``) when the image has one."""
+    from kernels.common._attention_bwd_xt_swizzles import XT_SWIZZLES
+
+    recorded = XT_SWIZZLES.get((rows, cols, threads, arch, elem_bytes, atom_k))
+    if recorded is not None:
+        return recorded
     writer = default_xt_writer(cols, rows, threads, elem_bytes=elem_bytes)
     best, _table = choose_xt_swizzle(
         rows, cols, writer, arch, elem_bytes=elem_bytes, atom_k=atom_k

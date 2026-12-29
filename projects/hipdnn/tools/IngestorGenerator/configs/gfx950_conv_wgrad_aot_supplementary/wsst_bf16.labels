@@ -1,0 +1,12 @@
+# ws-store two-stage twins (two_stage 2) and the reduce helpers of their replica counts: artifacts/gfx950_conv_wgrad_aot_bf16_implicit_wsst.kdp.json, in pack order
+# (make_conv_wgrad_supplementary_kdp.py; see its docstring for the command).
+# The bf16 twins serve strided problems only: the engine refuses them at unit stride.
+@pack-id 65788084-3a87-5ec9-96fb-0115002752e3
+wgrad-implicit_gemm-bf16-2d-t256x128x64-w8x2-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr4-wsst-pgr-wave64-gfx950-llvm24 id=bcebf4a9-669b-544c-b40d-45175d2878a9
+wgrad-implicit_gemm-bf16-2d-t64x64x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr16-wsst-pgr-wave64-gfx950-llvm24 id=7fa3df28-8cb6-5c21-8687-d48ee8d7618f
+wgrad-implicit_gemm-bf16-2d-t192x192x64-w2x6-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=4dffb376-7193-535f-8c93-9420c97d109d
+wgrad-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr16-wsst-pgr-wave64-gfx950-llvm24 id=bd283ed7-cd5d-504d-a39d-7e316cc940fb
+wgrad-implicit_gemm-bf16-2d-t128x128x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr4-wsst-pgr-wave64-gfx950-llvm24 id=08be65c1-c196-5818-84ca-3840940a9e3a
+wgrad-implicit_gemm-bf16-2d-t128x128x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=545a4f0d-1c45-5894-bad1-61ce0a7c6651
+wgrad_helper-direct_wgrad_reduce-bf16-2d-f0x0-p0x0-s0x0-d0x0-c0k0-dtype_d=bf16-ws_replicas=4-wave64-gfx950-llvm24 id=fa53b19b-93f9-52c6-a03c-7590daa92fd5
+wgrad_helper-direct_wgrad_reduce-bf16-2d-f0x0-p0x0-s0x0-d0x0-c0k0-dtype_d=bf16-ws_replicas=16-wave64-gfx950-llvm24 id=b4daea6e-a02b-5aea-a381-a15e669690e6

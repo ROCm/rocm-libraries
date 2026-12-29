@@ -90,17 +90,23 @@
  *  108    the same base at split_k = 1 with vector_size_c = 2: the cshuffle
  *         store epilogue honours the explicit dW width (C = 64 alone would
  *         pick 8). Must match the Python _ATOMIC_VEC_C_BASES.
- *  109-113 reg_transpose on the gfx1201 WMMA base (config 6): auto widths,
+ *  109-115 ws_store=true (two-stage per-split plain stores): the two-stage
+ *         fp16 base (109), the gfx942 two-stage base (110), the odd-wg_N
+ *         two-stage base (111), a compv4 K-outer two-stage into bf16 dW (112);
+ *         one slab (ws_replicas=1), stream-K and split_k above ws_replicas
+ *         (two slices on one slab), which both engines must reject (113,
+ *         114, 115). Must match the Python _WS_STORE_BASES.
+ *  116-120 reg_transpose on the gfx1201 WMMA base (config 6): auto widths,
  *         bf16 at widths 4 / 2, scalar loads, split-K on gfx1200, and gfx950
  *         (rejected). Must match the Python _REGT_CFGS.
- *  114-116 regt_prefetch: mode 3, mode 3 bf16 at width 2 on gfx12-generic;
+ *  121-123 regt_prefetch: mode 3, mode 3 bf16 at width 2 on gfx12-generic;
  *         mode 2 (rejected). Must match the Python _REGT_CFGS.
- *  117-118 regt_addr_step on a stride-2 problem with Wo = 8: the plain loop
+ *  124-125 regt_addr_step on a stride-2 problem with Wo = 8: the plain loop
  *         and regt_prefetch mode 3. Must match the Python _REGT_CFGS.
- *  119-121 wmma_atomic_pair: fp16 dW with reg_transpose, bf16 dW on the
+ *  126-128 wmma_atomic_pair: fp16 dW with reg_transpose, bf16 dW on the
  *         default loader, and two-stage (rejected). Must match the Python
  *         _REGT_CFGS.
- *  122-124 x_run on the stem probe N1 16x16 C8 K64 4x4 stride 4: the
+ *  129-131 x_run on the stem probe N1 16x16 C8 K64 4x4 stride 4: the
  *         regt_prefetch mode-3 loop, bf16 on the default loader, and a W
  *         padded problem (rejected). Must match the Python _REGT_CFGS.
  */
@@ -108,6 +114,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_implicit_gemm_wgrad.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -333,9 +340,9 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
     *arch = "gfx1201";
     switch(idx)
     {
-    case 109:
+    case 116:
         break;
-    case 110:
+    case 117:
         spec->dtype_a = "bf16";
         spec->dtype_b = "bf16";
         spec->dtype_d = "bf16";
@@ -344,27 +351,27 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
         spec->has_vector_size_b = true;
         spec->vector_size_b = 2;
         break;
-    case 111:
+    case 118:
         spec->has_vector_size_a = true;
         spec->vector_size_a = 1;
         spec->has_vector_size_b = true;
         spec->vector_size_b = 1;
         break;
-    case 112:
+    case 119:
         spec->split_k = 2;
         *arch = "gfx1200";
         break;
-    case 113:
+    case 120:
         /* rejected: a wave64 target */
         spec->wave_size = 64;
         spec->warp_tile_m = 32;
         spec->warp_tile_n = 32;
         *arch = "gfx950";
         break;
-    case 114:
+    case 121:
         spec->regt_prefetch = 3;
         break;
-    case 115:
+    case 122:
         spec->regt_prefetch = 3;
         spec->dtype_a = "bf16";
         spec->dtype_b = "bf16";
@@ -375,50 +382,50 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
         spec->vector_size_b = 2;
         *arch = "gfx12-generic";
         break;
-    case 116:
+    case 123:
         /* rejected: no mode 2 */
         spec->regt_prefetch = 2;
         break;
-    case 117:
-    case 118:
+    case 124:
+    case 125:
         /* Python _P_S2: N2 16x16 C32 K64 3x3, stride 2, pad 1 (Wo = 8). */
         spec->problem = rocke_conv_problem_make(2, 16, 16, 32, 64, 3, 3, 2, 2, 1, 1, 1, 1);
         spec->regt_addr_step = true;
-        spec->regt_prefetch = idx == 118 ? 3 : 0;
+        spec->regt_prefetch = idx == 125 ? 3 : 0;
         break;
-    case 119:
+    case 126:
         spec->split_k = 2;
         spec->wmma_atomic_pair = true;
         break;
-    case 120:
+    case 127:
         spec->reg_transpose = false;
         spec->split_k = 2;
         spec->wmma_atomic_pair = true;
         spec->dtype_d = "bf16";
         break;
-    case 121:
+    case 128:
         /* rejected: the two-stage scratch has no packed atomics */
         spec->reg_transpose = false;
         spec->split_k = 2;
         spec->two_stage = true;
         spec->wmma_atomic_pair = true;
         break;
-    case 122:
-    case 123:
-    case 124:
+    case 129:
+    case 130:
+    case 131:
         /* Python _P_XR: N1 16x16 C8 K64 4x4, stride 4, no padding. */
         spec->problem = rocke_conv_problem_make(1, 16, 16, 8, 64, 4, 4, 4, 4, 0, 0, 1, 1);
         spec->x_run = true;
-        if(idx == 122)
+        if(idx == 129)
             spec->regt_prefetch = 3;
-        if(idx == 123)
+        if(idx == 130)
         {
             spec->reg_transpose = false;
             spec->dtype_a = "bf16";
             spec->dtype_b = "bf16";
             spec->dtype_d = "bf16";
         }
-        if(idx == 124)
+        if(idx == 131)
         {
             /* rejected: W padding (the filter-row run leaves the image) */
             spec->problem = rocke_conv_problem_make(1, 16, 16, 8, 64, 4, 4, 4, 4, 1, 1, 1, 1);
@@ -434,12 +441,31 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
  * On success sets *spec and *arch. */
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
-    if(idx >= 109 && idx <= 124)
+    if(idx >= 116 && idx <= 131)
         return make_regt_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 89 && idx <= 105)
         return make_pgr_cfg(idx, spec, arch);
+    if(idx >= 109 && idx <= 115)
+    {
+        /* ws_store on a base config (Python _WS_STORE_BASES). */
+        static const int bases[7] = {15, 16, 19, 15, 15, 24, 15};
+        if(make_cfg(bases[idx - 109], spec, arch) != 0)
+            return -1;
+        spec->ws_store = true;
+        if(idx == 112)
+        {
+            spec->dtype_d = "bf16";
+            spec->pipeline = "compv4";
+            spec->lds_k_outer = true;
+        }
+        if(idx == 113)
+            spec->ws_replicas = 1;
+        if(idx == 115)
+            spec->ws_replicas = 2; /* split_k 4 > 2 slabs */
+        return 0;
+    }
     if(idx == 108)
     {
         /* split_k = 1 cshuffle store at dW width 2 (Python
@@ -924,6 +950,7 @@ static int make_base_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

@@ -1172,6 +1172,17 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
     return edit
 
 
+def _leaves_the_loop_after_one_tile(ir: str) -> str:
+    """The key-tile loop body branches to the loop exit after its first tile."""
+    loop = re.search(r"br i1 %[-\w.]+, label %[-\w.]+, label (%[-\w.]+)\n", ir)
+    assert loop, "no conditional branch in the lowered IR"
+    return _substitute_once(
+        r"br label (%for\.latch\.\d+)\n",
+        r"%early = icmp eq i32 %kt, 0\n"
+        rf"  br i1 %early, label {loop.group(1)}, label \1\n",
+    )(ir)
+
+
 @pytest.mark.parametrize(
     "edit,match",
     [
@@ -1184,6 +1195,42 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
             _replace_once("sdiv i32 %seqlen_kv, 64", "sdiv i32 %seqlen_kv, 128"),
             "key-tile loop bound",
         ),
+        (_leaves_the_loop_after_one_tile, "not the key-tile loop alone"),
+        (
+            # Every tile after the first reads the first tile's keys and values:
+            # a compare that chooses an index, not a buffer extent.
+            _substitute_once(
+                r"(%mul_\d+) = mul nsw i32 %kt, 64\n",
+                r"%later = icmp sgt i32 %kt, 0\n"
+                r"  %tile = select i1 %later, i32 0, i32 %kt\n"
+                r"  \1 = mul nsw i32 %tile, 64\n",
+            ),
+            "compare that neither ends the key-tile loop nor sizes a buffer",
+        ),
+        (
+            # Below a million keys the slab has no records: every key tile reads
+            # zeros.
+            _replace_once(
+                "icmp sgt i32 %seqlen_kv, 0", "icmp sgt i32 %seqlen_kv, 1000000"
+            ),
+            "compare that neither ends the key-tile loop nor sizes a buffer",
+        ),
+        (
+            # The guard picks 0 records when there are keys.
+            _substitute_once(
+                r"select i1 (%[-\w.]+), i32 (%[-\w.]+), i32 0\n",
+                r"select i1 \1, i32 0, i32 \2\n",
+            ),
+            "compare that neither ends the key-tile loop nor sizes a buffer",
+        ),
+        (
+            # The guard itself is the record count: one byte when there are keys.
+            _substitute_once(
+                r"select i1 (%[-\w.]+), i32 %[-\w.]+, i32 0\n",
+                r"zext i1 \1 to i32\n",
+            ),
+            "compare that neither ends the key-tile loop nor sizes a buffer",
+        ),
         (
             _replace_once(f"fdiv float {_F32_ONE},", "fdiv float 0x4000000000000000,"),
             "expected one fdiv 1.0",
@@ -1192,8 +1239,8 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
         (
             # The normalizer sums the cast weight instead of the uncast one.
             _substitute_once(
-                r"(%fadd\d+) = fadd float (%fadd\d+), (%exp2f\d+)\n"
-                r"(\s+)(%cast\d+) = fptrunc float \3 to half\n",
+                r"(%fadd_\d+) = fadd float (%fadd_\d+), (%exp2f_\d+)\n"
+                r"(\s+)(%cast_\d+) = fptrunc float \3 to half\n",
                 r"\5 = fptrunc float \3 to half\n"
                 r"\4%recast = fpext half \5 to float\n"
                 r"\4\1 = fadd float \2, %recast\n",
@@ -1203,7 +1250,7 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
         (
             # A score is masked after the scale.
             _substitute_once(
-                r"(%fsub\d+) = fsub float (%fmul\d+), (%fmax\d+)\n",
+                r"(%fsub_\d+) = fsub float (%fmul_\d+), (%fmax_\d+)\n",
                 rf"%masked = select i1 true, float \2, float {_F32_INITIAL_MAX}\n"
                 r"  \1 = fsub float %masked, \3\n",
             ),
@@ -1214,6 +1261,11 @@ def _substitute_once(pattern: str, replacement: str) -> Callable[[str], str]:
         "fast-math",
         "fpmath",
         "half-the-key-tiles",
+        "early-loop-exit",
+        "compare-chooses-a-tile",
+        "empty-slab-guard-at-a-million-keys",
+        "empty-slab-guard-picks-no-records",
+        "empty-slab-guard-is-the-record-count",
         "reciprocal-of-two",
         "probability-cast-type",
         "normalizer-sums-cast-weights",
@@ -1250,9 +1302,45 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
     loaded = re.search(r"(%[-\w.]+) = load <4 x half>, ptr addrspace\(1\)", ir)
     assert loaded, "no <4 x half> load from a global pointer in the lowered IR"
     return _substitute_once(
-        r"(<4 x half> %vp\d+, <4 x half> )%vp\d+(, <16 x float> )",
+        r"(<4 x half> %vp_\d+, <4 x half> )%vp_\d+(, <16 x float> )",
         rf"\g<1>{loaded.group(1)}\2",
     )(ir)
+
+
+def _slab_pointer(ir: str, tensor: str) -> str:
+    """The pointer to the (batch, head) slab of ``tensor`` in the lowered IR."""
+    found = re.findall(
+        rf"(%[-\w.]+) = getelementptr inbounds i8, ptr addrspace\(1\) %{tensor}_ptr,",
+        ir,
+    )
+    assert len(found) == 1, f"{len(found)} slab pointers of {tensor} in the lowered IR"
+    return found[0]
+
+
+def _buffers_over_slabs(**slabs: str) -> Callable[[str], str]:
+    """Build the buffer resource of each tensor named as a keyword over the slab
+    of the tensor it names instead: ``v="k"`` reads V from K's slab."""
+
+    def edit(ir: str) -> str:
+        moved = {_slab_pointer(ir, t): _slab_pointer(ir, s) for t, s in slabs.items()}
+        replaced: list[str] = []
+
+        def replace(match: re.Match) -> str:
+            pointer = match.group(2)
+            if pointer not in moved:
+                return match.group(0)
+            replaced.append(pointer)
+            return match.group(1) + moved[pointer]
+
+        edited = re.sub(
+            r"(make\.buffer\.rsrc\.[\w.]+\(ptr addrspace\(1\) )(%[-\w.]+)", replace, ir
+        )
+        assert sorted(replaced) == sorted(
+            moved
+        ), f"buffer resources over {replaced}, expected one over each of {moved}"
+        return edited
+
+    return edit
 
 
 @pytest.mark.parametrize(
@@ -1269,17 +1357,33 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
         ),
         (
             # The V region is filled from K.
-            _substitute_once(
-                r"(make\.buffer\.rsrc\.[\w.]+\(ptr addrspace\(1\) )%v_ptr",
-                r"\1%k_ptr",
-            ),
+            _buffers_over_slabs(v="k"),
             "LDS fill from %k_ptr",
+        ),
+        (
+            # The K region is filled from V and the V region from K.
+            _buffers_over_slabs(k="v", v="k"),
+            "LDS fill from %v_ptr",
+        ),
+        (
+            # K's slab is found with V's head stride.
+            _replace_once(
+                "zext i32 %stride_k_head to i64", "zext i32 %stride_v_head to i64"
+            ),
+            "LDS fill from %k_ptr offset by %stride_v_head",
+        ),
+        (
+            # A V tile steps from row to row by K's token stride.
+            _replace_once(
+                "mul nsw i32 %stride_v_token, 2", "mul nsw i32 %stride_k_token, 2"
+            ),
+            "LDS fill from %v_ptr offset by %stride_k_token",
         ),
         (
             # One probability enters an atom twice and its neighbour never.
             _substitute_once(
-                r"(insertelement <4 x half> undef, half (%cast\d+), i32 0\n"
-                r"\s+%[-\w.]+ = insertelement <4 x half> %[-\w.]+, half )%cast\d+"
+                r"(insertelement <4 x half> undef, half (%cast_\d+), i32 0\n"
+                r"\s+%[-\w.]+ = insertelement <4 x half> %[-\w.]+, half )%cast_\d+"
                 r"(, i32 1\n)",
                 r"\1\2\3",
             ),
@@ -1288,8 +1392,8 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
         (
             # A value chain skips its first atom.
             _substitute_once(
-                r"(%acc\d+)( = call <16 x float> @llvm\.amdgcn\.mfma[^\n]*"
-                r"<16 x float> (%vp\d+), i32 0, i32 0, i32 0\)\n(?:[^\n]*\n)*?"
+                r"(%acc_\d+)( = call <16 x float> @llvm\.amdgcn\.mfma[^\n]*"
+                r"<16 x float> (%vp_\d+), i32 0, i32 0, i32 0\)\n(?:[^\n]*\n)*?"
                 r"[^\n]*<16 x float> )\1(, i32 0, i32 0, i32 0\))",
                 r"\1\2\3\4",
             ),
@@ -1298,9 +1402,14 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
         (
             # A score atom multiplies K by K.
             _substitute_once(
-                r"(getelementptr inbounds half, ptr addrspace\(1\) )%q_ptr", r"\1%k_ptr"
+                r"(getelementptr inbounds i8, ptr addrspace\(1\) )%q_ptr", r"\1%k_ptr"
             ),
             "does not read Q from q_ptr",
+        ),
+        (
+            # A Q row is found with O's token stride.
+            _replace_once(", %stride_q_token\n", ", %stride_o_token\n"),
+            "does not read Q from q_ptr but %q_ptr offset by %stride_o_token",
         ),
         (
             # A value atom multiplies V by a Q vector: its second operand is a
@@ -1312,9 +1421,9 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
             # Slot 0 of a pack is written twice. The later write wins, so the
             # first probability never enters the atom.
             _substitute_once(
-                r"(%vpk\.\d+)( = insertelement <4 x half> undef, half %cast\d+, "
+                r"(%vpk\.\d+)( = insertelement <4 x half> undef, half %cast_\d+, "
                 r"i32 0\n)(\s+)(%vpk\.\d+ = insertelement <4 x half> )\1"
-                r"(, half (%cast\d+), i32 1\n)",
+                r"(, half (%cast_\d+), i32 1\n)",
                 r"\1\2\3%rewritten = insertelement <4 x half> \1, half \6, i32 0\n"
                 r"\3\4%rewritten\5",
             ),
@@ -1323,9 +1432,9 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
         (
             # A pack restarts from undef at slot 1, so slot 0 is never written.
             _substitute_once(
-                r"(insertelement <4 x half> undef, half %cast\d+, i32 0\n"
+                r"(insertelement <4 x half> undef, half %cast_\d+, i32 0\n"
                 r"\s+%vpk\.\d+ = insertelement <4 x half> )%vpk\.\d+"
-                r"(, half %cast\d+, i32 1\n)",
+                r"(, half %cast_\d+, i32 1\n)",
                 r"\1undef\2",
             ),
             "not four cast probabilities",
@@ -1334,9 +1443,13 @@ def _value_atom_takes_a_loaded_vector(ir: str) -> str:
     ids=[
         "value-region-aliases-keys",
         "values-filled-from-keys",
+        "keys-and-values-swapped",
+        "key-slab-at-a-value-stride",
+        "value-rows-at-the-key-stride",
         "probability-used-twice",
         "value-chain-skips-an-atom",
         "score-reads-keys-twice",
+        "query-row-at-the-output-stride",
         "pack-is-not-an-insert-chain",
         "pack-slot-written-twice",
         "pack-slot-never-written",

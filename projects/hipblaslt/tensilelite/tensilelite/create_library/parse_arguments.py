@@ -102,13 +102,6 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         help="Include logic files in directories named 'Experimental'.",
     )
     argParser.add_argument(
-        "--enable-gemm-a2a-fusion",
-        dest="EnableGemmA2AFusion",
-        action="store_true",
-        default=False,
-        help="Include logic whose ProblemType enables fused GEMM + all-to-all.",
-    )
-    argParser.add_argument(
         "--no-enumerate", action="store_true", help="Do not run rocm_agent_enumerator."
     )
     argParser.add_argument("--version", help="Version string to embed into library file.")
@@ -189,6 +182,35 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
         help="Do not remove the temporary build directory (may required hundreds of GBs of space)",
     )
     argParser.add_argument(
+        "--output-loop-ir",
+        dest="OutputLoopIR",
+        action="store_true",
+        default=False,
+        help="Also dump the LoopModel theta-IR for each kernel to a sibling ir/ directory",
+    )
+    scheduleGroup = argParser.add_mutually_exclusive_group()
+    scheduleGroup.add_argument(
+        "--dump-gir-schedule",
+        dest="GIRScheduleDumpPath",
+        metavar="DIR",
+        default="",
+        help="Write one compact, editable GIR schedule YAML per true-SIA0 kernel",
+    )
+    scheduleGroup.add_argument(
+        "--load-gir-schedule",
+        dest="GIRScheduleLoadPath",
+        metavar="DIR",
+        default="",
+        help="Apply edited GIR schedule YAML files from DIR to true-SIA0 kernels",
+    )
+    argParser.add_argument(
+        "--loopmodel-ir-verify",
+        dest="LoopModelIRVerify",
+        action="store_true",
+        default=None,   # unpassed leaves the globalParameters default alone
+        help="Verify LoopIR/GIR for each LoopModel kernel",
+    )
+    argParser.add_argument(
         "--logic-filter",
         dest="LogicFilter",
         action="store",
@@ -241,6 +263,11 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["AsmDebug"] = args.AsmDebug
     arguments["BuildIdKind"] = args.BuildIdKind
     arguments["KeepBuildTmp"] = args.KeepBuildTmp
+    arguments["OutputLoopIR"] = args.OutputLoopIR
+    if args.LoopModelIRVerify is not None:
+        arguments["LoopModelIRVerify"] = args.LoopModelIRVerify
+    arguments["GIRScheduleDumpPath"] = args.GIRScheduleDumpPath
+    arguments["GIRScheduleLoadPath"] = args.GIRScheduleLoadPath
     arguments["AsanBuild"] = args.AsanBuild
     arguments["UseCompression"] = not args.NoCompress
     arguments["CxxCompiler"] = args.CxxCompiler
@@ -251,7 +278,6 @@ def parseArguments(input: Optional[List[str]] = None) -> Dict[str, Any]:
     arguments["LogicFilter"] = args.LogicFilter
     arguments["OutputPath"] = args.OutputPath
     arguments["Experimental"] = args.Experimental
-    arguments["EnableGemmA2AFusion"] = args.EnableGemmA2AFusion
     arguments["GenSolTable"] = args.GenSolTable
 
     return arguments

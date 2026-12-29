@@ -63,7 +63,7 @@ list( APPEND CMAKE_PREFIX_PATH ${ROCM_PATH}/lib/cmake/hip /opt/rocm /opt/rocm/ll
 # rocm-cmake contains common cmake code for rocm projects to help setup and install
 include(dependencies)
 
-set ( VERSION_STRING "3.9.0" )
+set ( VERSION_STRING "3.10.0" )
 rocm_setup_version( VERSION ${VERSION_STRING} )
 
 option( BUILD_VERBOSE "Output additional build information" OFF )
@@ -167,6 +167,14 @@ if( BUILD_CLIENTS_SAMPLES OR BUILD_CLIENTS_TESTS OR BUILD_CLIENTS_BENCHMARKS )
   endif()
 
   add_subdirectory( clients )
+
+  # Package dependencies the client directories record (see clients/benchmarks). Declared here,
+  # because rocm_create_package reads them from this directory scope.
+  get_property( HIPBLAS_BENCHMARKS_DEPENDS GLOBAL PROPERTY HIPBLAS_BENCHMARKS_PACKAGE_DEPENDS )
+  if( HIPBLAS_BENCHMARKS_DEPENDS )
+    rocm_package_add_rpm_dependencies(COMPONENT benchmarks DEPENDS ${HIPBLAS_BENCHMARKS_DEPENDS})
+    rocm_package_add_deb_dependencies(COMPONENT benchmarks DEPENDS ${HIPBLAS_BENCHMARKS_DEPENDS})
+  endif()
 endif( )
 
 # Build docs
@@ -182,7 +190,7 @@ endif( )
 
 # Package specific CPACK vars
 if(NOT USE_CUDA)
-  set(rocblas_minimum 5.9.0)
+  set(rocblas_minimum 5.10.0)
   set(rocsolver_minimum 3.33.0)
   rocm_package_add_dependencies(SHARED_DEPENDS "rocblas >= ${rocblas_minimum}" "rocsolver >= ${rocsolver_minimum}")
   rocm_package_add_rpm_dependencies(STATIC_DEPENDS "rocblas-static-devel >= ${rocblas_minimum}" "rocsolver-static-devel >= ${rocsolver_minimum}")

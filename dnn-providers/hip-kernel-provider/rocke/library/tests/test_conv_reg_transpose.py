@@ -72,10 +72,12 @@ def _ident(**kw):
 
 def _ll(spec, arch="gfx1201"):
     from kernels.common.conv_implicit_gemm_wgrad import build_implicit_gemm_conv_wgrad
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    return _lower_kernel_to_llvm_python(
-        build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch
+    return lower_kernel_to_llvm(
+        build_implicit_gemm_conv_wgrad(spec, arch=arch),
+        arch=arch,
+        backend="python",
     )
 
 
@@ -622,6 +624,9 @@ class TestWgradRdna4Grid(unittest.TestCase):
         for arch in ("gfx1250", "gfx950"):
             target = ArchTarget.from_gfx(arch)
             for direction in ("fwd", "dgrad", "wgrad"):
+                if (arch, direction) == ("gfx950", "dgrad"):
+                    # gfx950 dgrad has tile_k 128 geometries of its own.
+                    continue
                 with self.subTest(arch=arch, direction=direction):
                     self.assertFalse(at_128(target, direction))
 

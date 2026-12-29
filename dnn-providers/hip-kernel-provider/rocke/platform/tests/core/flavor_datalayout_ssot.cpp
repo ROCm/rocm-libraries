@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <string>
 
 #include "rocke/isa_backend.h"
 #include "rocke/lower_llvm.h"
@@ -109,7 +110,9 @@ int main(void)
         rocke_llvm_flavor_t f = rocke_llvm_flavor_from_name(name);
         const char* dl = ckc::rocke_ll_datalayout_for_flavor(f);
         const ckc::rocke_ll_emission_profile_t* profile = ckc::rocke_ll_emission_profile(f);
-        bool want_me = profile && profile->datalayout == ckc::ROCKE_LL_DATALAYOUT_PROFILE_LLVM23;
+        bool want_me = profile
+                       && (profile->datalayout == ckc::ROCKE_LL_DATALAYOUT_PROFILE_LLVM23
+                           || profile->datalayout == ckc::ROCKE_LL_DATALAYOUT_PROFILE_LLVM24);
         bool has_me = dl != NULL && strstr(dl, "-m:e-") != NULL;
 
         CHECK(profile != NULL && dl != NULL && has_me == want_me, name);
@@ -121,8 +124,16 @@ int main(void)
         = ckc::rocke_ll_emission_profile(ROCKE_LLVM_FLAVOR_LLVM24);
     CHECK(llvm23 != NULL && llvm24 != NULL && llvm23 != llvm24,
           "llvm24 has a distinct named-barrier declaration profile");
-    CHECK(llvm23->datalayout == llvm24->datalayout,
-          "llvm23 and llvm24 retain one datalayout profile");
+    CHECK(llvm23->datalayout != llvm24->datalayout,
+          "llvm24 has its own datalayout profile (upstream reserves address space 12)");
+    const std::string p12_field = "-p12:32:32";
+    std::string llvm23_without_p12 = ckc::ROCKE_LL_DATALAYOUT_LLVM23;
+    const size_t p12_at = llvm23_without_p12.find(p12_field);
+    CHECK(p12_at != std::string::npos, "the llvm23 datalayout sizes address space 12");
+    if(p12_at != std::string::npos)
+        llvm23_without_p12.erase(p12_at, p12_field.size());
+    CHECK(llvm23_without_p12 == ckc::ROCKE_LL_DATALAYOUT_LLVM24,
+          "the llvm24 datalayout is the llvm23 one without p12:32:32");
     CHECK(ckc::rocke_ll_profile_has(ROCKE_LLVM_FLAVOR_LLVM24, ckc::ROCKE_LL_CAP_LLVM23_TARGET_OPS),
           "llvm24 admits LLVM23-generation target operations");
     CHECK(ckc::rocke_ll_profile_has(ROCKE_LLVM_FLAVOR_LLVM24, ckc::ROCKE_LL_CAP_NAMED_BARRIER_AS15),

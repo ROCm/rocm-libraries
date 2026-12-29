@@ -530,8 +530,10 @@ def test_solution_uid_unique_across_logic_files(logic_root: Path) -> None:
     strict = os.environ.get(STRICT_ENV, "").lower() in {"1", "true", "yes"}
     if strict and missing > 0:
         pytest.fail(
-            f"{missing} solution(s) under {logic_root} are missing SolutionUID "
-            f"(set {STRICT_ENV}=0 to warn only during migration)"
+            f"{missing} solution(s) under {logic_root} are missing SolutionUID. "
+            "Add them, changing no other line, from projects/hipblaslt/tensilelite with "
+            "`python3 -m tensilelite.TensileGenerateUID --fill-missing --corpus "
+            f"{logic_root} <logic files>`"
         )
     if missing > 0:
         warnings.warn(
@@ -568,5 +570,6 @@ def test_corpus_check_warns_or_fails_on_missing_uids(
         test_solution_uid_unique_across_logic_files(tmp_path)
 
     monkeypatch.setenv(STRICT_ENV, "1")
-    with pytest.raises(pytest.fail.Exception, match="missing SolutionUID"):
+    with pytest.raises(pytest.fail.Exception, match="missing SolutionUID") as failure:
         test_solution_uid_unique_across_logic_files(tmp_path)
+    assert "TensileGenerateUID --fill-missing" in str(failure.value)

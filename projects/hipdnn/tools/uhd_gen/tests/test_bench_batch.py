@@ -1,7 +1,8 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """`generate --bench-batch`: many graphs per hipdnn_bench process, against a stand-in bench
-executable that answers `--graph` and `--graph-list` as hipdnn_bench does."""
+executable that answers `--graph` and `--graph-list` as hipdnn_bench does, for an
+engine-level measurement and for a catalog sweep."""
 import json
 import os
 import sys
@@ -12,9 +13,10 @@ import pytest
 
 pytest.importorskip("pandas")
 
-# One immediate response per graph, as hipdnn_bench --collect-immediate writes it. Timings
-# depend on the metric and on the GPU HIP_VISIBLE_DEVICES selects, which the response names
-# as its device. A graph whose id names "crash" kills a --graph-list process when reached;
+# One immediate response per graph, as hipdnn_bench --collect-immediate writes it, or with
+# --sweep one sweep response timing a two-kernel catalog. Timings depend on the metric and on
+# the GPU HIP_VISIBLE_DEVICES selects, which the response names as its device. A graph whose
+# id names "crash" kills a --graph-list process when reached;
 # one naming "slow" takes SLOW_SECONDS in a --graph-list process; one naming "pause" holds a
 # --graph-list process for PAUSE_SECONDS before it answers; one naming "stall" starts a
 # child that holds the output pipes, writes its own and the child's pid to stall.pids, then
@@ -23,8 +25,8 @@ pytest.importorskip("pandas")
 # pid it writes to escape.pid; one naming "latin" writes a log line that is not UTF-8 to
 # stdout before its answer in a --graph-list process; one naming "poison" is measured but
 # fails every graph a --graph-list process measures after it, as a broken device or handle
-# would; one naming "bad" fails on its own. Every process start is appended to calls.txt
-# beside the script.
+# would (a sweep then times none of its candidates); one naming "bad" fails on its own.
+# Every process start is appended to calls.txt beside the script.
 _BENCH = r"""
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -36,7 +38,7 @@ argv = sys.argv[1:]
 here = Path(__file__).parent
 with open(here / "calls.txt", "a", encoding="utf-8") as calls:
     calls.write(("list" if "--graph-list" in argv else "single") + "\n")
-metric = argv[argv.index("--ranking-metric") + 1]
+metric = argv[argv.index("--ranking-metric") + 1] if "--ranking-metric" in argv else "tflops"
 ordinal = int(os.environ.get("HIP_VISIBLE_DEVICES") or 0)
 poisoned = False
 SLEEPER = [sys.executable, "-c", f"import time; time.sleep({STALL_SECONDS})"]
@@ -49,8 +51,59 @@ ESCAPE = (
 )
 
 
+def sweep(path, listed):
+    global poisoned
+    graph = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "crash" in graph["id"] and listed:
+        sys.stdout.flush()
+        os._exit(3)
+    if "bad" in graph["id"]:
+        # As hipdnn_bench: the reason on stderr, and a line naming the graph in a list.
+        print("no plan for this graph", file=sys.stderr)
+        if listed:
+            line = {"engine_id": 7, "is_valid": False, "skip_reason": "no plan for this graph",
+                    "graph_path": path}
+            print(json.dumps(line), flush=True)
+        return False
+    failed = poisoned
+    poisoned = poisoned or ("poison" in graph["id"] and listed)
+    candidates = [
+        {"id": f"kernel-{tile}", "knob_settings": {"tile_m": tile},
+         "kernel_features": {"kernel.tile_m": tile}}
+        for tile in (32, 64)
+    ]
+    results = []
+    for candidate in candidates:
+        elapsed = (1.0 + graph["size"] / 10) * candidate["knob_settings"]["tile_m"] / 32
+        results.append({
+            "candidate_id": candidate["id"], "knob_settings": candidate["knob_settings"],
+            "kernel_features": candidate["kernel_features"], "succeeded": not failed,
+            "is_valid": not failed, "numerically_valid": None if failed else True,
+            "validation": "not_run: hipErrorIllegalAddress" if failed
+            else "agrees_with_catalog: 2 of 2 cross-checked candidates produced this output",
+            "robust_time_ms": None if failed else elapsed,
+            "min_time_ms": None if failed else elapsed * 0.9,
+            "avg_time_ms": None if failed else elapsed * 1.05,
+            "stddev_ms": None if failed else 0.01, "iterations": 0 if failed else 40,
+        })
+    line = {
+        "engine_id": 7, "graph_key": graph["id"], "graph_id": graph["id"],
+        "device_id": "board", "device_arch": "gfx942", "engine_descriptor_id": "ued-1",
+        "engine_name": "provider:engine7",
+        "problem_features": {"graph.flops": 2e9 * (graph["size"] + 1)},
+        "device_features": {"device.cu_count": 120},
+        "candidates": candidates, "total_count": 2, "next_offset": None, "results": results,
+    }
+    if listed:
+        line["graph_path"] = path
+    print(json.dumps(line), flush=True)
+    return True
+
+
 def answer(path, listed):
     global poisoned
+    if "--sweep" in argv:
+        return sweep(path, listed)
     graph = json.loads(Path(path).read_text(encoding="utf-8"))
     if "crash" in graph["id"] and listed:
         sys.stdout.flush()
@@ -144,6 +197,9 @@ def _world(tmp_path: Path, ids: list[str]) -> dict:
 
 
 def _collect(world: dict, output: Path, batch: int, *extra: str) -> int:
+    # uhd_gen's command line imports its training stack.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     if world["calls"].exists():
@@ -243,18 +299,23 @@ def test_a_batched_collection_measures_what_one_process_per_graph_does(
     assert len(_rows(tmp_path / "batched")) == 8
 
 
-def test_a_batch_that_crashes_is_finished_one_graph_per_process(tmp_path, monkeypatch):
-    """The graphs before the crash keep their batch answers; the crashing graph and the rest
-    are measured alone, where only the graph that fails on its own is recorded as failed.
-    """
+def test_a_batch_that_crashes_isolates_the_crash_and_rebatches_the_rest(
+    tmp_path, monkeypatch
+):
+    """The graphs before the crash keep their batch answers; the crashing graph is measured
+    alone, and the untouched tail is re-batched so only graphs that fail on their own are
+    measured alone and recorded as failed."""
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     world = _world(tmp_path, ["g0", "crash1", "bad2", "g3"])
 
     assert _collect(world, tmp_path / "out", 4, "--max-graph-failures", "0.5") == 0
 
-    assert (
-        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 3
-    )
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+        "single",
+    ]
     assert set(_rows(tmp_path / "out")) == {"g0", "crash1", "g3"}
     manifest = json.loads(
         (tmp_path / "out" / "collection_manifest.json").read_text(encoding="utf-8")
@@ -299,8 +360,8 @@ def test_a_batch_that_stalls_is_killed_with_what_it_started_at_the_timeout(
     tmp_path, monkeypatch
 ):
     """A graph that stalls gets the batch killed after --bench-timeout together with the
-    child it started, which holds the output pipes; the graphs the batch left are measured
-    alone."""
+    child it started, which holds the output pipes; the stalling graph is measured alone
+    and the untouched tail is re-batched."""
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     world = _world(tmp_path, ["g0", "stall1", "g2", "g3"])
     pids_file = world["calls"].with_name("stall.pids")
@@ -316,10 +377,11 @@ def test_a_batch_that_stalls_is_killed_with_what_it_started_at_the_timeout(
         assert _gone(
             _pids(pids_file)
         ), "the stalled bench or its child outlived the run"
-        assert (
-            world["calls"].read_text(encoding="utf-8").split()
-            == ["list"] + ["single"] * 3
-        )
+        assert world["calls"].read_text(encoding="utf-8").split() == [
+            "list",
+            "single",
+            "list",
+        ]
         assert len(_rows(tmp_path / "out")) == 4
     finally:
         if pids_file.exists():
@@ -355,9 +417,11 @@ def test_a_graph_that_stalls_past_its_own_timeout_ends_the_batch(tmp_path, monke
 
     assert _collect(world, tmp_path / "out", 4, "--bench-timeout", "2") == 0
 
-    assert (
-        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 3
-    )
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+    ]
     assert len(_rows(tmp_path / "out")) == 4
 
 
@@ -483,29 +547,123 @@ def test_each_device_of_a_batch_measures_on_its_own_gpu(tmp_path, monkeypatch):
     }
 
 
-def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
+def _sweep_batch(world: dict, tmp_path: Path):
+    """The world's graphs, in order, through `collect_catalog_batch`."""
+    from uhd_gen.generate import collect_catalog_batch
+
+    if world["calls"].exists():
+        world["calls"].unlink()
+    environment = {
+        key: value for key, value in os.environ.items() if key != "HIP_VISIBLE_DEVICES"
+    }
+    return collect_catalog_batch(
+        [world["bench"], "--engine-id", "7"],
+        sorted(world["graphs"].iterdir()),
+        environment,
+        tmp_path / "commands",
+        [],
+        engine_descriptor_id="ued-1",
+    )
+
+
+def _swept(outcome) -> list:
+    rows, _ = outcome
+    return [(row["benchmark"], row["kernel"], row["avgTimeMs"]) for row in rows]
+
+
+def test_a_batched_sweep_times_what_one_process_per_graph_does(tmp_path):
+    """Four graphs' catalogs take one process, and give the rows a process per graph does."""
+    from uhd_gen.generate import collect_graph
+
+    world = _world(tmp_path, [f"g{i}" for i in range(4)])
+    batched = _sweep_batch(world, tmp_path)
+    assert world["calls"].read_text(encoding="utf-8").split() == ["list"]
+
+    environment = {
+        key: value for key, value in os.environ.items() if key != "HIP_VISIBLE_DEVICES"
+    }
+    single = [
+        collect_graph(
+            [world["bench"], "--engine-id", "7", "--graph", str(graph)],
+            environment,
+            tmp_path / "single",
+            [],
+            engine_descriptor_id="ued-1",
+        )
+        for graph in sorted(world["graphs"].iterdir())
+    ]
+    assert [_swept(outcome) for outcome in batched] == [
+        _swept(outcome) for outcome in single
+    ]
+    assert [len(_swept(outcome)) for outcome in batched] == [2] * 4
+
+
+def test_a_sweep_a_broken_batch_failed_is_swept_again_alone(tmp_path):
+    """After a graph breaks the device, the batch's later sweeps time no candidate; each is
+    swept again alone and keeps its timings, while a graph that fails on its own fails.
+    """
+    world = _world(tmp_path, ["g0", "poison1", "g2", "bad3"])
+    outcomes = _sweep_batch(world, tmp_path)
+
+    assert (
+        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 2
+    )
+    assert all(row[2] is not None for row in _swept(outcomes[2]))
+    assert [isinstance(outcome, ValueError) for outcome in outcomes] == [
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert "no plan for this graph" in str(outcomes[3])
+
+
+def test_a_sweep_batch_that_crashes_isolates_the_crash_and_rebatches_the_rest(tmp_path):
+    """The sweeps before the crash keep their batch answers; the crashing graph is swept
+    alone and the untouched tail is re-batched."""
+    world = _world(tmp_path, ["g0", "crash1", "g2", "g3"])
+    outcomes = _sweep_batch(world, tmp_path)
+
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+    ]
+    assert [len(_swept(outcome)) for outcome in outcomes] == [2, 2, 2, 2]
+
+
+def test_uhd_id_refusal_stays_single_graph_when_first_graph_fails(
+    tmp_path, monkeypatch
+):
+    """A training L1 run measures graphs alone until one produces rows, so a failing first
+    graph does not cause a UHD-id refusal to waste a full batch."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
-    world = _world(tmp_path, ["g0"])
-    code = main(
-        [
-            "generate",
-            "--collect-only",
-            "--graphs",
-            str(world["graphs"]),
-            "--descriptor-tree",
-            str(world["tree"]),
-            "--engine-id",
-            "7",
-            "--role",
-            "sort_kernel_catalog",
-            "--bench",
-            world["bench"],
-            "--bench-batch",
-            "4",
-            "--output-dir",
-            str(tmp_path / "out"),
-        ]
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["bad0", "g1", "g2", "g3", "g4"])
+
+    assert (
+        main(
+            [
+                "generate",
+                "--graphs",
+                str(world["graphs"]),
+                "--descriptor-tree",
+                str(world["tree"]),
+                "--engine-id",
+                "7",
+                "--role",
+                "predict_engine",
+                "--bench",
+                world["bench"],
+                "--bench-batch",
+                "4",
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 1
     )
-    assert code == 1
-    assert "--bench-batch batches engine-level" in caplog.text
+    assert world["calls"].read_text(encoding="utf-8").split() == ["single", "single"]

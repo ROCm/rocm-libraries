@@ -128,7 +128,6 @@ struct device_segmented_topk_air_impl : BaseType
 
     // Using functions from the regular topk
     using BaseType::equal_last_n_bits;
-    using BaseType::extract_digit_flip_xaxis;
     using BaseType::less_last_n_bits;
     template<size_t HistogramSize>
     using histogram_t = typename BaseType::template histogram_t<HistogramSize>;

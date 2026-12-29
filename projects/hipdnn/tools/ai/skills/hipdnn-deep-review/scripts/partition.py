@@ -18,6 +18,7 @@ the files the lane reads.
 """
 
 import argparse
+import fnmatch
 import json
 import re
 import sys
@@ -89,6 +90,52 @@ TIER_NAME = re.compile(
     r"|(?:Test|Integration)[A-Z0-9][^/]*\.(?:cpp|cc|cxx|hpp|h))"
 )
 
+# Changes under these trigger the EXEC lane (lanes/execution-contract.md): provider and core
+# runtime code. A path under one is in scope unless it is documentation, sits under a
+# component of EXEC_EXCLUDED_DIRS (tests, fixtures, samples) or is a test file (`test_stem`).
+# Production `.ued.json` descriptors and `flydsl/gen_descriptors.py` are in scope. The two
+# contract documents are in scope by exact path.
+EXEC_PREFIXES = (
+    "dnn-providers/",
+    "projects/hipdnn/backend/",
+    "projects/hipdnn/frontend/",
+    "projects/hipdnn/plugin_sdk/",
+    "projects/hipdnn/data_sdk/",
+)
+EXEC_EXCLUDED_DIRS = {
+    "test",
+    "tests",
+    "integration_tests",
+    "integration-tests",
+    "test_descriptors",
+    "fixtures",
+    "examples",
+}
+EXEC_DOCS = (
+    "projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst",
+    "projects/hipdnn/docs/PluginDevelopment.md",
+)
+
+# Graph-capture harness files (`fnmatch` patterns over the repository path; `*` also matches
+# `/`, so a YAML pattern matches at any depth under `dnn-providers/`): the integration harness's
+# capture sources (`Capture*`, `GraphCapture*`), `PlanWorkspace.hpp` and the providers' capture
+# test-category YAMLs. `PlanWorkspace.hpp` is shared with the eager, benchmark and bundle paths;
+# it is listed because the capture step allocates the capture workspace through it, and the
+# workspace-poisoning check applies to that allocation. A TESTQ packet lists the changed ones
+# under `## Capture harness` for lanes/test-quality.md *Capture harness*.
+# `bundle/IntegrationBundleVerificationHarness.cpp` is not listed although it calls the capture
+# step and defines its `resetOutputs` and `checkOutputs` replay hooks: it is the general
+# verification harness, so listing it would put every bundle-harness edit in the capture
+# section, and TESTQ still receives it as a changed file. EXEC's scope does not use this list:
+# the harness sources sit under EXEC_EXCLUDED_DIRS.
+CAPTURE_HARNESS = (
+    "dnn-providers/integration-tests/src/harness/Capture*",
+    "dnn-providers/integration-tests/src/harness/GraphCapture*",
+    "dnn-providers/integration-tests/src/harness/PlanWorkspace.hpp",
+    "dnn-providers/*/GRAPH_CAPTURE_test_categories*.yaml",
+    "dnn-providers/*/test_categories_graph_capture*.yaml",
+)
+
 PROJECT_ROOTS = ("projects", "dnn-providers", "shared")
 LICENSE_STEMS = {"LICENSE", "CONTRIBUTING", "SECURITY", "README"}
 CONCERN_LANES = {
@@ -108,6 +155,7 @@ CONCERN_LANES = {
     "DRIFT",
     "IMPACT",
     "APPL",
+    "EXEC",
 }
 # Prefixes of every agent that writes a report. PROVISIONAL_ID matches `<prefix><k>-p<n>`
 # and the invalid follow-up form `<prefix><k>-f<j>-p<n>`.
@@ -133,6 +181,11 @@ def is_docs(path: str) -> bool:
     if ext in ("md", "markdown", "rst"):
         return True
     return ext == "txt" and any(p in ("docs", "doc") for p in parts[:-1])
+
+
+def is_capture_harness(path: str) -> bool:
+    """A graph-capture harness file or capture test-category YAML (CAPTURE_HARNESS)."""
+    return any(fnmatch.fnmatchcase(path, pat) for pat in CAPTURE_HARNESS)
 
 
 def _matches(path: str, prefix: str) -> str | None:
@@ -398,6 +451,18 @@ def concern_scope(lane: str, rows):
                 or TIER_NAME.fullmatch(name(r[0]))
             )
         ]
+    if lane == "EXEC":
+        return [
+            r
+            for r in rows
+            if r[0] in EXEC_DOCS
+            or (
+                r[0].startswith(EXEC_PREFIXES)
+                and not is_docs(r[0])
+                and EXEC_EXCLUDED_DIRS.isdisjoint(r[0].split("/")[:-1])
+                and test_stem(r[0]) is None
+            )
+        ]
     if lane == "DESIGN":
         return [r for r in rows if not is_docs(r[0])]
     return rows
@@ -450,6 +515,11 @@ def write_packet(rd: Path, lane: str, kind: str, rows, areas, sampled, parent) -
         out += ["", f"Stack parent: {parent or 'none'}"]
     if lane == "DRIFT":
         out += ["", "## Target drift", "", "- drift.txt"]
+    capture = [r[0] for r in rows if is_capture_harness(r[0])]
+    if lane == "TESTQ" and capture:
+        out += ["", "## Capture harness", ""]
+        out += [f"- {p}" for p in capture]
+        out += ["", "Check them per lanes/test-quality.md *Capture harness*."]
     marked = [r[0] for r in rows if r[0] in sampled]
     if marked and kind == "correctness":
         gens = sorted({sampled[p][0] for p in marked})
@@ -478,9 +548,10 @@ def write_packet(rd: Path, lane: str, kind: str, rows, areas, sampled, parent) -
 def cmd_packets(args) -> None:
     """Write packets/<LANE>.md for each lane of owners.tsv (files with numstat rows, areas,
     Orient paths, `Sampled:`) and each concern lane named by --lanes (changed files in
-    scope). BUILD, DEPS, IMPACT, APPL and TIER scope to their trigger files, DESIGN to the
+    scope). BUILD, DEPS, IMPACT, APPL, TIER and EXEC scope to their trigger files, DESIGN to the
     non-documentation files, other concern lanes take every changed file; DRIFT also lists
-    drift.txt and is N/A when its Trigger is `no`. The diff is not read."""
+    drift.txt and is N/A when its Trigger is `no`; TESTQ also lists its capture-harness files
+    (CAPTURE_HARNESS) under `## Capture harness`. The diff is not read."""
     rd = Path(args.round_dir)
     rows = {r[0]: r for r in read_numstat(rd)}
     areas = read_areas(rd)
@@ -556,10 +627,11 @@ def cmd_orient_gate(args) -> None:
     """Orient Gate: every repository path CONTEXT.md and orient/*.md cite in backticks
     (`dir/file` or `dir/file:<line>`) exists at PIN.md's BASE, or is a files.txt path absent
     at BASE (a file the change adds). A citation starting `orient/` that names a file under
-    this round's own orient/ directory is this round's self-reference (CONTEXT.md's Areas
-    table), not a repository path, and is checked there instead. Prints `not at base: <path>
-    (cited at <file>:<line>[, +<n> more])` for any other citation; exit 0 only when it prints
-    nothing."""
+    this round's own orient/ directory is this round's self-reference, which can appear
+    anywhere in CONTEXT.md or orient/*.md, not a repository path, and is checked there
+    instead. Prints `not at base: <path> (cited at <file>:<line>, <file>:<line>, ...)`
+    listing every citation site in discovery order (CONTEXT.md, then orient/*.md sorted)
+    for any other citation; exit 0 only when it prints nothing."""
     rd = Path(args.round_dir)
     if not (rd / "PIN.md").is_file():
         fail(f"PIN.md not found: {rd / 'PIN.md'}")
@@ -597,8 +669,7 @@ def cmd_orient_gate(args) -> None:
     ]
     for path in missing:
         where = sites[path]
-        extra = f", +{len(where) - 1} more" if len(where) > 1 else ""
-        print(f"not at base: {path} (cited at {where[0]}{extra})")
+        print(f"not at base: {path} (cited at {', '.join(where)})")
     if missing:
         sys.exit(1)
 

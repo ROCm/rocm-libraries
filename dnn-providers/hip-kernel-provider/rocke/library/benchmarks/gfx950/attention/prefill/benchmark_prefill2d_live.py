@@ -436,7 +436,7 @@ class CkVariantBench:
             supports_tiled_2d,
         )
         from kernels.common.attention_unified import (
-            _tiled_2d_signature,
+            tiled_2d_signature,
             _enable_i64_kv_addr,
             _select_2d_compile_backend,
         )
@@ -512,16 +512,16 @@ class CkVariantBench:
                 problem, "gfx950"
             )
             if backend == "hipcc":
-                from rocke.helpers.compile import compile_kernel_via_hipcc
+                from rocke.helpers.compile import compile_kernel_via_hip
 
-                artifact = compile_kernel_via_hipcc(kernel)
+                artifact = compile_kernel_via_hip(kernel)
             else:
                 artifact = compile_kernel(kernel, capture_ir_text=False)
             self._launchers[key] = (
                 KernelLauncher(
                     hsaco=artifact.hsaco,
                     kernel_name=artifact.kernel_name,
-                    signature=_tiled_2d_signature("gfx950", dtype),
+                    signature=tiled_2d_signature("gfx950", dtype),
                     cache_key=("prefill2d_live", key),
                 ),
                 spec,

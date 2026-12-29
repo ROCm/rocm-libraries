@@ -5,7 +5,7 @@
 The C++ engine (``rocke_library_engine``) must build every knob from the
 Python spec dict byte for byte and refuse the same specs with the same
 reason. Skipped where the binding is not built. The fixed two-engine corpus
-is configs 109 onward of the wgrad parity emitters.
+is configs 116 onward of the wgrad parity emitters.
 """
 
 from __future__ import annotations
@@ -38,10 +38,12 @@ def _wgrad(**kw):
 
 def _lower(spec, arch):
     from kernels.common.conv_implicit_gemm_wgrad import build_implicit_gemm_conv_wgrad
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    return _lower_kernel_to_llvm_python(
-        build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch
+    return lower_kernel_to_llvm(
+        build_implicit_gemm_conv_wgrad(spec, arch=arch),
+        arch=arch,
+        backend="python",
     )
 
 

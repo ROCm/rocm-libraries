@@ -26,6 +26,7 @@ import logging
 import sys
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .GlobalParameters import globalParameters
 
@@ -43,6 +44,17 @@ if not _timing_logger.handlers:
 # (analyze_timing.py) handles overhead subtraction using the hierarchy and
 # the timing_overhead record emitted by the C++ client.
 _timing_buffer = []
+_timing_prefix = ContextVar("tensile_timing_prefix", default="")
+
+
+@contextmanager
+def benchmarkStepTimings():
+    """Tag per-step timers that can overlap work for other groups in the same phase."""
+    token = _timing_prefix.set("benchmark_step.")
+    try:
+        yield
+    finally:
+        _timing_prefix.reset(token)
 
 
 @contextmanager
@@ -62,6 +74,7 @@ def timing_context(category_name, enabled=None):
     if enabled is None:
         enabled = globalParameters.get("TimingInstrumentation", False)
     if enabled:
+        category_name = _timing_prefix.get() + category_name
         start = time.time_ns()
         try:
             yield
@@ -81,7 +94,7 @@ def record_timing(category_name, duration_ms):
     callers must still verify that their nested measurements are subtracted correctly.
     """
     if globalParameters.get("TimingInstrumentation", False):
-        _timing_buffer.append((category_name, max(0.0, duration_ms)))
+        _timing_buffer.append((_timing_prefix.get() + category_name, max(0.0, duration_ms)))
 
 
 def flush_timing_buffer():

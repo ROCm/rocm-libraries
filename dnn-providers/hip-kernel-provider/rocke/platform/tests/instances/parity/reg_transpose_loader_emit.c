@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of reg_transpose_loader_emit.py (config table must
  * match). */
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.loads.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -209,6 +210,7 @@ static int build(rocke_ir_builder_t* b, const case_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     int num_configs = NUM_CASES * NUM_ARCHES;
     if(argc < 2)
     {

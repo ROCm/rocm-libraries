@@ -331,6 +331,14 @@ bool profile_grouped_conv_bwd_data_impl(int do_verification,
             valid_instances++;
             std::string op_name = op_ptr->GetTypeString();
 
+            // Poison the output so an instance that does not write it cannot pass by reusing the
+            // result of a previous instance, and so an op that leaves pixels unwritten without
+            // zeroing them fails verification (the reference result is zero there). 0xFF bytes are
+            // NaN for fp32/fp16/bf16, which verification rejects at any tolerance (a small finite
+            // value could fall below the absolute tolerance), and -1 for integer types.
+            hip_check_error(hipMemset(
+                in_device_buf.GetDeviceBuffer(), 0xFF, sizeof(InDataType) * in_element_space_size));
+
             auto invoker_ptr = op_ptr->MakeInvokerPointer();
 
             // Run first instance twice to get proper time

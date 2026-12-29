@@ -69,6 +69,7 @@ struct SubField {
 
 STINKYTOFU_EXPORT SubField schedModeDepMode(GfxArchID arch);
 STINKYTOFU_EXPORT SubField schedModeDisableXdlArbStall(GfxArchID arch);
+STINKYTOFU_EXPORT SubField modeScalarPrefetchEn(GfxArchID arch);
 
 STINKYTOFU_EXPORT bool nameToId(GfxArchID arch, std::string_view name, Id& out);
 STINKYTOFU_EXPORT std::string_view idToName(GfxArchID arch, uint16_t id);

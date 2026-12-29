@@ -137,6 +137,34 @@ _BASES = {
     ),
 }
 
+# The UID of a base whose source has no SolutionUID. Without one the Python
+# builder draws a new UID on every run, so the record could not be checked in.
+_PINNED_UIDS = {
+    "gfx950-mx": "0uR2wCMAxx3D",
+    "gfx1151-int4": "0uR2wCMAxx32",
+    "gfx1250-streamk-cluster": "0uR2wCMAxx3O",
+}
+
+
+def _with_uid(name: str, state: dict) -> dict:
+    """The state, given its pinned SolutionUID if its source has none.
+
+    Args:
+        name: The base name, a key of ``_BASES``.
+        state: The derived state, updated in place.
+
+    Returns:
+        ``state``.
+
+    Raises:
+        KeyError: If the state has no SolutionUID and none is pinned for ``name``.
+    """
+    if "SolutionUID" not in state:
+        if name not in _PINNED_UIDS:
+            raise KeyError(f"{name} has no SolutionUID; pin one in _PINNED_UIDS")
+        state["SolutionUID"] = _PINNED_UIDS[name]
+    return state
+
 
 def dump(state):
     return yaml.safe_dump(ordered(state), sort_keys=False, default_flow_style=None, width=100)
@@ -144,7 +172,7 @@ def dump(state):
 
 def main(names):
     for name in names or sorted(_BASES):
-        state = _BASES[name]()
+        state = _with_uid(name, _BASES[name]())
         (records_dir() / "states" / f"{name}.yaml").write_text(dump(state))
         print(name, len(state))
 

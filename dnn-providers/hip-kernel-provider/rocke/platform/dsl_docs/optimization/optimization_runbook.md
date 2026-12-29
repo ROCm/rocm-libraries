@@ -218,7 +218,7 @@ Decide what the kernel computes before deciding how it should run.
 - For non-trivial mappings (paged KV, im2col), the coordinate
   transform DAG lives in `transforms.py`. Operators are
   `pass_through`, `pad`, `pad_dynamic`, `embed`, `unmerge`, `merge`,
-  `indirect`. Walkthrough: `architecture/TRANSFORM_DAG.md`.
+  `indirect`. Walkthrough: `architecture/transform_dag.md`.
 - State alignment and contiguity at the descriptor: `TensorDescriptor`
   in `transforms.py` and the legacy `TensorView` / `TileWindow` in
   `helpers/tensor_view.py`.
@@ -239,8 +239,7 @@ Decide what the kernel computes before deciding how it should run.
 - Always set a tolerance policy. The `examples/common/ck_tile_parity.py`
   harness encodes the per-op tolerances we currently believe in
   (elementwise linear ops bit-exact, silu/gelu `<= 2e-4`, layer/rms
-  norm `<= 5e-3` (was 2.5e-3 before noise widening, see
-  `notes/PROPOSALS_IMPLEMENTATION_REPORT.md::F2`), reduce `<= 1.5e-3`,
+  norm `<= 5e-3` (was 2.5e-3 before noise widening), reduce `<= 1.5e-3`,
   gemm `<= 7e-2`).
 - fp64 kernels compute natively in f64 and are checked against a float64
   reference (`tests/instances/differential/numeric.py`: elementwise
@@ -317,7 +316,6 @@ Use the best available vendor / library baseline:
 - Triton: AITER ships the production `unified_attention` kernel that
   vLLM and AITER use. Path comes in via `AITER_PATH` env var.
 - AITER FA / FA2 for the FMHA shapes.
-- Torch eager: `examples/common/ck_tile_parity.py::_bench_torch`.
 - A naive scalar `_fmha_warp_body.py` (`fmha_warp_fwd_inner_body`) is
   the **correctness oracle** for the FMHA family. Several FMHA specs
   still ship with the warp-scalar body (paged_prefill, splitkv_decode,
@@ -356,6 +354,11 @@ top-level constraint applies verbatim here.
   event-timed loop.
 - Pin GPU clocks if you suspect throttling:
   `sudo rocm-smi --setperflevel high && sudo rocm-smi --setsclk 7`.
+- To compare two code versions, time every arm in ONE process on the same
+  buffers, in a balanced mirrored order, and load the baseline's code object a
+  second time as an A/A' noise control; one process per arm showed offsets as
+  large as the effect being measured (worked example:
+  `library/builders/gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md`).
 
 ### 2.4 Metadata To Record
 
@@ -513,7 +516,7 @@ Before paying for a full rocprof run, exercise the static probes under
 | Will it fit at the expected occupancy? | `probe_occupancy.py` | ~0.5 s/variant (compile + readelf) |
 | Are the right intrinsics emitted? | `probe_intrinsic_counts.py` | ~0.05 s/variant (lower only) |
 | What is the opcode mix? | `probe_isa_inspect.py` | ~0.5 s/variant (compile + objdump) |
-| Does HIP-debug agree with LLVM-direct? | `probe_lowering_compare.py` | ~10 s/variant (hipcc) |
+| Does HIP-debug agree with LLVM-direct? | `probe_lowering_compare.py` | ~10 s/variant (amdclang++) |
 | Best variant of a sweep? | `probe_config_sweep.py` + your `run_fn` | depends on `run_fn` |
 | Best vs Triton on production shapes? | `probe_targeted_bench.py` | ~0.5 s per (shape, backend) |
 
@@ -819,9 +822,9 @@ Consider:
   (e.g. `gemm_universal.gemm_universal_grid`).
 - Avoid putting too much work only in grid-z if it reduces scheduler
   interleaving.
-- Balance blocks across CUs. The MI350X chiplet swizzle in
+- Balance blocks across CUs. The gfx942 / gfx950 chiplet swizzle in
   `helpers/grid.py::chiplet_transform_chunked` (with
-  `NUM_XCDS_MI300X/MI325X/MI350X == 8`) can help.
+  `NUM_XCDS_GFX942` / `NUM_XCDS_GFX950`, both 8) can help.
 - Ensure enough CTAs for occupancy.
 - Avoid too many tiny CTAs with high launch overhead.
 - Avoid too few huge CTAs that underfill the GPU.
@@ -1274,6 +1277,15 @@ layout match, independent of the atom's compute throughput.
   arbitrary addresses (lane-contiguous for gfx9 `buffer_load … lds`; gfx1250's
   `global_load_async_to_lds` takes a per-lane LDS address; see Sections 6.3 and 6.4a).
 - If arbitrary swizzle is needed, verify the intrinsic supports it.
+- The LDS destination of a gfx9 `buffer_load ... lds` copy is wave-uniform. Keep
+  the wave's first group offset in one SGPR computed once and add a
+  compile-time group constant per copy: deriving it per row in a VGPR costs a
+  VGPR and a `v_readfirstlane` per issue in the loop. On the gfx950 dense
+  attention grid bodies this paid for the extra address arithmetic of
+  launch-time strides; on gfx942 it did not help every body (on the selection
+  shapes it timed slower on the non-causal bf16 D128 grid, which keeps the
+  per-row form; on held-out shapes that choice shows no measured effect), so
+  time it per body and re-check the schedule (Section 8.5).
 
 ### 8.3 Waits And Barriers
 
@@ -1358,7 +1370,16 @@ top of the main-loop body**, and when you use it **suppress the manual
   exists.
 - Group enough MFMA between waits.
 - Watch scalar ALU address arithmetic (`probe_isa_inspect.py`'s
-  `salu` sub-bucket grows if the address math is not hoisted).
+  `salu` sub-bucket grows if the address math is not hoisted). Hoist what does
+  not depend on the work item, keep the per-lane part in the VGPR offset, and
+  re-check the schedule after any address change: in the gfx942 D128 attention
+  KV loop at LLVM 22, address-code changes moved every softmax exp ahead of the
+  PV MFMAs in some kernels and let them overlap in others that had been
+  serialized. Emitting the PV MFMAs in issue order, each once the P pack it
+  reads exists and in the PV loop order, gave part of the lost overlap back and
+  added overlap where there had been none; each MFMA follows its own pack only
+  with the k-major PV order, since the default order emits most of them after
+  the last pack. The schedule LLVM picks differs between compiler versions.
 
 ### 8.6 Diagnosing the bound: barrier-bound vs schedule-bound
 
@@ -1688,11 +1709,11 @@ near-assembly results (cf. Triton); the work is always in the backend/scheduler.
 **CK Tile is NOT a hand-assembly baseline — there is no ceiling against it.**
 When measuring against CK Tile FMHA / GEMM, remember the comparison is
 IR-frontend vs IR-frontend, not IR vs assembly. CK Tile is C++ templates →
-`hipcc` (clang) → the **same** LLVM AMDGPU backend (same instruction selection,
+`amdclang++` (clang) → the **same** LLVM AMDGPU backend (same instruction selection,
 register allocation, post-RA scheduler) the DSL emits IR into. The DSL's control
 is a strict superset: it *states* the atom, the LDS swizzle, the partial
 `lgkmcnt` waits, the direct-to-LDS async copies, and the scheduling fences that
-hipcc must *infer*. So matching and beating CK Tile everywhere is the correct
+amdclang++ must *infer*. So matching and beating CK Tile everywhere is the correct
 expectation — a gap to CK Tile is undone engineering (a missing technique or a
 selection bug), not an architectural wall. The hand-assembly ceiling above
 applies **only** to full hand-asm targets that bypass the LLVM scheduler
@@ -1713,11 +1734,12 @@ optimization possible anyway:
   the achievable WG/CU exactly. This is also how a backend artifact gets
   caught: an early llvm20 reading of the d128 attention prefill body showed
   256 VGPR + spills / 1 WG/CU and pointed at an LDS-cut occupancy story; the
-  production llvm22 reading of the same body is 213 VGPR / 0 spill / 2 WG/CU,
+  llvm22 reading of the same body is 213 VGPR / 0 spill / 2 WG/CU,
   so occupancy was never the wall and the lever is a schedule hint
   (`iglp_opt`), not a register/LDS redesign — see arch reference §21.4a.
-  (Register/occupancy counts are backend-sensitive; always read them on the
-  production backend — llvm22 + comgr 7.2, torch imported first.)
+  (Register/occupancy counts are compiler-sensitive; read them on the
+  compiler rocKE's discovery loads and record which one it was, see
+  [Compiler detection and provenance](../reference/env_flags.md#compiler-detection-and-provenance).)
 - **Perf only via same-session ratios + large effects.** Benchmark the
   candidate and its reference (flash, CK Tile, or the prior config)
   **back-to-back in one process**, and only trust the *ratio*; the throttle
@@ -1756,7 +1778,7 @@ probe_occupancy.py          → readelf notes + occupancy estimate
 To diff a DSL kernel against a **hand-written C++/HIP reference** (a tile-library
 or research kernel you want to match), use
 `utilities/tools/utils/reference_isa_diff.py`: it compiles the reference with
-`hipcc`, extracts the `gfx950` code object from the fatbin (`roc-obj-ls`),
+`amdclang++`, extracts the `gfx950` code object from the fatbin (`roc-obj-ls`),
 disassembles both sides, and prints a semantic histogram + run-length diff
 (`reference_isa()` / `rocke_isa()` / `diff_report()`). This is the only tool that
 introspects a non-DSL reference — the rest of the layer only sees `KernelDef`s.
@@ -1903,7 +1925,7 @@ matches → zero re-pack. See §17.4 for the quantitative reduction.
 | `async_dma` | conv_implicit_gemm, conv_implicit_gemm_wgrad, conv_implicit_gemm_dgrad | False / True | Enable direct global → LDS DMA (`raw_ptr_buffer_load_lds`). It **pins the schedule**: forward conv and wgrad both build `SchedulePolicy.for_pipeline("async_dma")` (interwave, `s_setprio 1`) and ignore `spec.pipeline` on that leg, which is why the sweep pins the pipeline to `"mem"` there instead of compiling one body under five kernel names. Incompatible with `pipeline="basic"` (all conv families) and with `pipeline="wavelet"` (forward conv); rejected outright on dgrad by `is_valid_dgrad_spec` (the dgrad builder has no direct global→LDS path). A **swept axis**, not a run-level flag — unlike `lds_k_outer` it is not deducible from `(arch, spec)`: it removes the register staging of the tile, but it also forces the LDS pad to 0 (the intrinsic writes a packed lane-contiguous tile) and coarsens the load-width ladder to the chunk widths the intrinsic accepts, and both terms are functions of tile width and channel run, which are themselves sweep axes. On wgrad it *requires* `lds_k_outer=True`; on dgrad it is *rejected* under `lds_k_outer` (the tilde builder has no direct global→LDS path). Python-unrolls the K loop, so it is bounded by `_MAX_UNROLLED_K_ITERS` |
 | `_MAX_UNROLLED_K_ITERS` | `instances/common/conv_implicit_gemm_wgrad.py` module constant (mirrored as `ROCKE_MAX_UNROLLED_K_ITERS` in the C engine) | 128 | Cap on `ceil((wg_K_padded / split_k) / tile_k)` for the statically-unrolled wgrad `async_dma` loop. A build-practicality bound, not a hardware one: over the cap `is_valid_wgrad_spec` rejects the spec, so raise `split_k` or `tile_k` rather than raising the constant. `pipeline="basic"` no longer applies — it uses a runtime `scf.for` loop and is not bounded by this constant |
 | `unroll_k` | conv_implicit_gemm | False | Python-time unroll of the K loop. Bigger code, fewer waits. Rejected by `is_valid_dgrad_spec` (the dgrad builder has no unrolled loop) |
-| `uniform_k_decode` | conv_implicit_gemm_dgrad | False | Decode the reduction index once per K tile, in uniform registers. The AOT dgrad kernel is shape-generic, so its plain K loop splits every load chunk's `k` into `(ydot, xdot, k_out)` with two runtime signed divisions and forms the offset from runtime-stride products -- per chunk, per iteration, ahead of the first `buffer_load`. When `kpg % tile_k == 0` (checked at run time) a K tile never straddles a filter tap, so the flag's loop carries the tile's `(k_out, xdot, ydot)` as uniform iteration arguments, advances them with a compare-and-wrap, splits each offset into a loop-invariant per-element part plus a uniform per-tile part, and issues all of the tile's reads before its LDS writes. The plain loop is also emitted and runs for every other `kpg`, so the binary serves the same problems; both loops visit the same k values in the same order, so dX is bit-identical with `split_k == 1`. Rejected with `pipeline="wavelet"` (own K loop). **Not a knob:** select it with `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size, pipeline)` (gfx950 wave64, non-wavelet), which the JIT sweep worker and the AOT job generator both call. |
+| `uniform_k_decode` | conv_implicit_gemm_dgrad | False | Decode the reduction index once per K tile, in uniform registers. The AOT dgrad kernel is shape-generic, so its plain K loop splits every load chunk's `k` into `(ydot, xdot, k_out)` with two runtime signed divisions and forms the offset from runtime-stride products -- per chunk, per iteration, ahead of the first `buffer_load`. When `kpg % tile_k == 0` (checked at run time) a K tile never straddles a filter tap, so the flag's loop carries the tile's `(k_out, xdot, ydot)` as uniform iteration arguments, advances them with a compare-and-wrap, splits each offset into a loop-invariant per-element part plus a uniform per-tile part, and by default (`stage_ab_sequential=False`) issues all of the tile's reads before its LDS writes. The plain loop is also emitted and runs for every other `kpg`, so the binary serves the same problems; both loops visit the same k values in the same order, so dX is bit-identical with `split_k == 1`. Rejected with `pipeline="wavelet"` (own K loop). **Not a knob:** select it with `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size, pipeline)` (gfx950 wave64, non-wavelet), which the JIT sweep worker and the AOT job generator both call. |
 | `tap_outer_k` | conv_implicit_gemm_dgrad | False / True | Stride-1, dilation-1 K loop as (filter tap outer) x (output-channel chunk inner): the tap decode is uniform, the `(n, hi, wi)` pixel decode and the dY bounds are loop-invariant, each chunk adds one uniform offset, and the tile's global reads are issued before its LDS writes. Needs `kpg % tile_k == 0` with no fallback loop (the validator rejects, the AOT cache offers the binary only where it holds), `split_k == 1`, wave64 MFMA, not `wavelet`, not with `uniform_k_decode`. It is the only stride-1 binary the AOT grid builds (`_dgrad_tap_outer_variants`, `kernels/conv/aot_jobs.py`). Tags `tapk` |
 | `xcd_tile_order` | conv_implicit_gemm_dgrad | True | gfx950, grouped, folded record, no split-K: the launch-order id is remapped with `chiplet_transform_chunked_runtime` so each XCD runs whole groups and keeps their dY rows and weights in its own L2. The decision is a runtime select (groups > 1, more than one tap or N tile, enough workgroups); a bijection, so correctness never depends on it. `False` (`noxcd`) exists only for A/B; never swept. A 1x1 filter with a single N tile shares no dY row between tiles, so the remap is skipped there |
 | `dy_halo` | conv_implicit_gemm_dgrad | 0 / 1 / 2 | Tap-outer mode for same-size outputs (`Ho == Hi`, `Wo == Wi`) with a multi-tap filter: chunk outer, tap inner (unrolled), one staged dY tile plus `(Y-1)*Wo + (X-1)` halo pixels per chunk served to every tap at a row shift; out-of-image lanes read a zero LDS row. `2` double-buffers the B tile with its next-tap reads fenced by `sched_barrier`. Once dY traffic is gone, the LDS fragment reads co-limit: prefer 4x1 waves over 2x2 on the larger tiles, and model LDS occupancy steps (one lost workgroup per CU costs more than the knob gains). Compare against the tile the non-halo path would pick, not only other halo tiles. Tags `halo<n>` |
@@ -1920,9 +1942,13 @@ matches → zero re-pack. See §17.4 for the quantitative reduction.
 | `lds_pad` / `stage_out` | DirectConv (`DirectConvSpec`) | 0 / False | `lds_pad`: extra elements per staged input column; a stride that is an odd number of 16-byte units spreads a fragment read's 16 q-lanes over the banks, one that already is only wastes LDS. `stage_out` (`kpg % 16 == 0`): finished rows go through a double-buffered LDS tile and out as 16-byte lanes instead of 8-byte MFMA-layout stores. Both add LDS: drop them where they would add a launch round |
 | `xcd_tiles` | DirectConv (`DirectConvSpec`, gfx950) | False / True | All workgroups of one image row band run on one XCD (`chiplet_transform_chunked_runtime`, chunk from the kernargs), so neighbouring group tiles share each pixel's cache lines. Needs `XCD_TILES_MIN_ROW_BANDS` row bands (re-checked on the real problem by `plan_for`). Pays only once the stores and banks are fixed (`stage_out`, `lds_pad`); the AOT cache builds the stack as one block (`DGRAD_FUSED_STREAM`) |
 | `dot2` / `mfma` | `DirectDepthwiseDgradWindowedSpec` (gfx950) | False / False | `dot2`: tap pairs on `arith.fdot2`, the window kept in 16 bits; for FMA-issue-bound 5-wide and larger filters, neutral on memory-bound 3x3. `mfma`: the Toeplitz form (one-hot weights x 8 channels per `mfma_f32_16x16x32`, LDS-staged dY windows and dX rows) moves the multiply-adds to the matrix core; a non-finite dY value then reaches its whole 8-channel group. `v_dot2c_f32_*` and `v_pk_fma_f32` save instructions but not multiply-add throughput, so a VALU-bound depthwise kernel needs the matrix core |
+| `dot2` | `DirectDepthwiseSpatialSpec` (gfx950, 16-bit storage) | False | Small-group depthwise forward: pair filter taps on `arith.fdot2` with 16-bit weight and input tap pairs (an odd `KW` pads the last pair with a zero). Default-off register-reduction knob. It also emits `sched_barrier(0)` after every row flush, so the scheduler keeps each row's `fdot2` chain and flush store in order. Tag `dot2` |
+| `prune_zero_slots` | `DirectDepthwiseDgradStreamSpec` (`cpl == 1`) | False | Carry only the accumulator slot rows that are statically non-zero at the KH-group back edge (every slot is flushed once per group, so the set is known at build time): fewer loop-carried accumulators, same dX. Refused for `cpl > 1`. Often paired with `waves_per_eu`; see the `waves_per_eu=3` caveat in the next row. Tag `pzs` |
+| `waves_per_eu` | `DirectDepthwiseDgradStreamSpec` | None / 1..8 | AMDGPU occupancy target, lowered to `"amdgpu-waves-per-eu"="N,N"`: it caps maximum occupancy as well as setting the floor, so it is not just a hint. **Caveat:** `waves_per_eu=3` can produce code identical to the `None` build (the sweep's `prune_halo_entries` drops such binaries for the grouped-halo forward grid), so compare the ISA or the VGPR count before keeping a `we3` entry. Tag `we<N>` |
+| `lds_frag_window` / `stage_ab_sequential` | conv_implicit_gemm_dgrad (wave64 MFMA, not `wavelet`) | 0 / False | Default-off register-reduction fences; the MFMA reduction order is unchanged, so dX matches the knob-off kernel bit for bit. `lds_frag_window = N > 0` emits `sched_barrier(0)` every `N` `kk`-steps of the MFMA phase to cap cross-`kk` LDS fragment prefetch (`N < k_atoms_per_tile_k`). `stage_ab_sequential` finishes A's LDS store and fences before issuing B's global loads in the synchronous K loops, capping staging registers; refused with `tap_outer_k`, `dy_halo` and `async_dma`. Tags `lfw<N>`, `seqab` |
 | `prefetch_addr` | conv_implicit_gemm_wgrad | False | Carry each load's global byte offset across K-loop iterations. The AOT wgrad kernel is shape-generic, so its plain K loop derives every load chunk's address (runtime magic-number divides, stride products, bounds checks) ahead of the `buffer_load`s. With the flag each iteration issues all of the tile's reads from the carried offsets first, derives the next tile's offsets while they are in flight, then writes LDS. Costs one live VGPR per load chunk, so it suits small and medium tiles on latency-bound problems; large tiles keep the plain loop. Rejected with `async_dma`, `unroll_k` and WMMA (separate loop bodies). **Not a knob:** select it with `WgradConvSpec.default_prefetch_addr(*, arch, tile_m, tile_n, tile_k, lds_k_outer, wave_size, async_dma, unroll_k)` (gfx950 wave64, K-outer, `(tile_m + tile_n) * tile_k <= 320 * 64`), which the JIT sweep workers and the AOT job generator both call. |
 | `register_prefetch` | conv_implicit_gemm_wgrad (with `pipeline="compv3"` and `prefetch_addr`) | False | Goes one step further than plain `prefetch_addr` under `pipeline="compv3"` only (CK's compv3: one LDS buffer, the next tile prefetched into registers): a prologue stages the first tile, and each iteration issues the next tile's loads into registers while the current tile's MFMAs run out of LDS, then barriers and overwrites LDS. This changes the data dependency (LDS publishes a full iteration later), unlike plain `prefetch_addr`'s address-math-only reordering, so it is a separate flag rather than folded into `pipeline="compv3"` + `prefetch_addr`'s existing identity -- that combination's default (`register_prefetch=False`) stays on the plain loop every other pipeline here shares, and keeps its kernel name and cached binaries. Ignored (and untagged) off `pipeline="compv3"`. Tags `rpf`. |
-| `prefetch_global_regs` | conv_implicit_gemm_wgrad (MFMA) | False | Register prefetch in the plain single-buffer synchronous K loop of every pipeline that shares it, without carried offsets: tile k+1's global reads are issued right after the barrier that publishes tile k, stay in VGPRs under tile k's MFMAs, and are written to LDS at the top of the next iteration. Both barriers of the loop are LDS-only (`sync_lds_only`); a full barrier drains `vmcnt` and serialises the reads with the MFMAs again. Costs one live VGPR vector per load chunk, at most 32 chunks per thread per operand. Rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and WMMA. Tags `pgr`; on gfx950 the AOT grid builds it on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover. |
+| `prefetch_global_regs` | conv_implicit_gemm_wgrad, conv_implicit_gemm, conv_implicit_gemm_dgrad (MFMA) | False | Register prefetch of the plain single-buffer synchronous K loop (tag `pgr`). The loop, its rejections, its VGPR cost and where the AOT grids build it: `library/kernels/conv/docs/convolution.md` (the `prefetch_global_regs` items). |
 | `reg_transpose` | conv_implicit_gemm_wgrad (WMMA) | False | Register-transpose operand loads for the M-outer A / B tiles (`RegTransposeTileLoader`): 8 K x `v` free-axis micro-tiles, `v`-wide global reads, one 16-byte LDS store per row instead of one 16-bit store per element. For targets without an LDS transpose read (`lds_k_outer`). Rejected with `lds_k_outer`, `async_dma`, `prefetch_addr`, `prefetch_global_regs` and non-16-bit A/B. Tags `regt`. |
 | `regt_prefetch` | conv_implicit_gemm_wgrad (`reg_transpose`, gfx12 RDNA) | 0 | Register-prefetch K loop of the register-transpose loaders: tile k+1's global reads are issued into registers before tile k's MMAs and stored to the single LDS buffer after them. Mode 3: LDS-only barriers, the reads pinned ahead of the MMAs with `sched_barrier` and branched under partial participation. Accepted values: 0 (off) and 3. Rejected with `unroll_k` and stream-K. Tags `rtp<N>`. |
 | `regt_addr_step` | conv_implicit_gemm_wgrad (`reg_transpose`) | False | Decode each register-transpose micro-tile's first output position once and step the other 7 (`wo + j`) instead of a magic-number decode per K column; a wave-uniform branch falls back to the per-column decode unless `Wo % 8 == 0` and the slice start is 8-aligned. 2-D, plain regt loop and `regt_prefetch=3`. Tags `ras`. |
@@ -1969,7 +1995,7 @@ stay direct (§9.3, §17.4 register-PV regression analogue).
 | `lds_k_group_pad` | `AttentionDenseSpec` (dense prefill, gfx950 + gfx942) | 8 | Per-K-row-group LDS pad (bytes); must be a multiple of 8 (`smem_load_vN` stamps align 16 unconditionally). Sweepable via `--lds-k-group-pad` on the dense prefill benchmark. See `library/builders/gfx950/attention/prefill/README.md §Tuning` for the full sweep methodology and decision record. |
 | `LdsLayout` swizzle | `helpers/layouts.py` | — | XOR swizzle (zero LDS waste, higher ALU cost) vs padding swizzle (small LDS waste, lower ALU). Architecture-specific rule §6.4a |
 | `TransposeLdsReader` | `helpers/layouts.py` | — | Use `ds_read_tr16_b{64,128}` for transposed BF16/F16 loads |
-| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | Pad operands to tile boundaries (avoids tail scalar path) |
+| `pad_m` / `pad_n` / `pad_k` | GEMM `TraitSpec` | False | `pad_m` / `pad_n` guard the C stores past M / N; `pad_k` masks the last K tile on the VGPR loader. Which runtime K a kernel accepts: [instances/gemm.md, Validation](../instances/gemm.md#validation) |
 | `Q_lds`, `K_lds`, `V_lds`, `P_lds` sizing | Attention 2D (implicit via shape) | — | The §17.4 case showed 16 KiB allocated for `P_lds` was the structural cost; `use_register_pv` removes it |
 
 Caveat: the transpose fragment length is **per-atom, not a constant**. The
@@ -2111,7 +2137,7 @@ read the validator before combining flags. Cohort impact is from §17.4.
 | `use_k_single_buffer` | One `K_lds` slot instead of two, keeping `T=2*block_size` | In the tree but **not the production lever** — it addressed an llvm20 occupancy wall that does not exist on llvm22 (the d128 body is already 213 VGPR / 2 WG/CU) |
 | `use_sched_barrier` | Compile-time `llvm.amdgcn.sched.barrier` fence between the QK MFMA cluster and the post-QK prefetch issue (keeps QK MFMAs packed) | An early llvm20 measurement gave +35–36 % at `num_warps==1` only; **backend-specific and superseded** by `use_softmax_mfma_interleave` on llvm22 — off on every live cohort, kept for the mechanism |
 | `use_agpr_alloc_zero` | Force VGPR-form MFMA | Bit-accurate but **not** the d128 lever on llvm22 (leaves the inter-MFMA gap unchanged); redundant on R4 (already 0 AGPR moves) |
-| `use_additive_bias` | **Feature flag, not a perf lever** — adds an fp32 `[B,H,Sq,Sk]` bias (stride 0 broadcasts B/H) to the scores; also on `UnifiedAttention3DTiledSpec`. gfx950 only, default OFF, driven by `UnifiedAttentionProblem.use_additive_bias` | Do not sweep. Rejected with the transposed softmax VALU opts, `use_grouped_kv2_softmax` and `use_register_pv`; see the [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference) |
+| `use_additive_bias` | **Feature flag, not a perf lever** — adds an fp32 `[B,H,Sq,Sk]` bias (stride 0 broadcasts B/H) to the scores; also on `UnifiedAttention3DTiledSpec`. gfx950 only on the unified path (RDNA serves the bias through its WMMA kernels), default OFF, driven by `UnifiedAttentionProblem.use_additive_bias` | Do not sweep. Rejected with the transposed softmax VALU opts, `use_grouped_kv2_softmax` and `use_register_pv`; see the [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference) |
 
 **Selector-driven (auto-on) attention routing levers.** The single-batch d128
 levers above are *selected automatically* by
@@ -2184,10 +2210,10 @@ measures the whole series at once.
 |---|---|---|---|
 | `chiplet_swizzle` | GEMM / conv | False | Remap WGIDs so contiguous stripes land on the same XCD (L2 reuse). Rejected by `is_valid_dgrad_spec`: the dgrad builder does not implement it (dgrad has `xcd_tile_order`) |
 | `chiplet_wgm` | GEMM / conv | 8 | Super-tile WGM grouping |
-| `chiplet_num_xcds` | GEMM / conv / dense attention | 8 | MI300X / MI325X / MI350X have 8 XCDs; dense attention's XCD-aware block orders read it |
+| `chiplet_num_xcds` | GEMM / conv / dense attention | 8 | gfx950 and the 304-CU gfx942 part have 8 XCDs (the 228-CU gfx942 part has 6); dense attention's XCD-aware block orders read it |
 | `chiplet_chunk_size` | GEMM / conv | 64 | XCD round-robin chunk size |
 | `helpers/grid.py::chiplet_transform_chunked` | helper | — | Pure helper if you author your own kernel |
-| Constants `NUM_XCDS_MI300X / MI325X / MI350X` | `helpers/grid.py` | — | All 8 today |
+| Constants `NUM_XCDS_GFX942` / `NUM_XCDS_GFX950` | `helpers/grid.py` | — | Both 8 |
 
 #### 12.1.M Compiler flags
 
@@ -2397,9 +2423,8 @@ sweep CSVs.
 - Coalesced V/O stores.
 - LSE output.
 - 2D vs 3D selection heuristic (`select_2d_config`, `use_2d_kernel`).
-- ALiBi / QQ-bias paths exercised (per
-  `notes/ATTENTION_PARITY_REPORT.md` 2D path was failing C9/C10/C11
-  until the score-block fix landed).
+- ALiBi / QQ-bias paths exercised (an out-of-tree attention parity report
+  found the 2D path failing C9/C10/C11 until the score-block fix landed).
 
 ### 13.4 Reduction Checklist
 
@@ -2502,6 +2527,9 @@ sweep CSVs.
 - Scalar loads.
 - Excessive barriers.
 - Excessive waits.
+- Serialized LDS operand reads: an `s_waitcnt lgkmcnt(0)` after every `ds_read`
+  feeding an MFMA, often after an unrelated loop-carry change (empirical case
+  study 9).
 - Register spills (`probe_occupancy.py`: `spill > 0`).
 - Low occupancy (`probe_occupancy.py`: `waves_per_cu < 4`).
 - Bank conflicts (`analyze_lds_conflicts.py`).
@@ -2627,6 +2655,9 @@ An optimization is done when:
   good enough.
 - If compiler flags produce wrong answers, remove them even if
   another codebase uses them safely.
+- If paged copies each read their own page id, read one id per page,
+  carry the next tiles' ids in the loop and share one buffer resource per
+  page (empirical case study 9).
 - If attention PV reads V from LDS with narrow loads, a store-side
   transpose that allows wide LDS reads may pay for its extra
   registers (`use_cfvst` on gfx942 bf16 D128).
@@ -2635,6 +2666,17 @@ An optimization is done when:
   only and prefetch next-tile V into registers (`lds_num_buffers=2`,
   `v_reg_prefetch=True`). Each is independent; see the
   [gfx942 bf16 D128 case study](../../../library/builders/gfx942/attention/prefill/gfx942_dense_cfvst_kdb_vprefetch_case_study.md).
+- If softmax VALU work and QK/PV MFMAs run in separate sequential phases
+  even with K/V latency hidden, pipeline one tile deep: issue QK of
+  the next tile under the current tile's softmax, and follow each MFMA
+  with one chunk of independent VALU/LDS work so no two MFMAs issue back
+  to back (`qk_lookahead` on gfx942 bf16 D128). A deeper pipeline needs
+  more LDS slots; with two K and two V^T slots it keeps one barrier per
+  tile. It runs on a persistent decode that gives each XCD its own block
+  of Q heads (so each kv head's work stays on one XCD when the GQA ratio
+  divides the heads per XCD) and hands out the longest causal query blocks
+  first (`xcd_local`); see the
+  [gfx942 QK lookahead case study](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md).
 - If the HIP-debug backend disagrees with LLVM-direct on a kernel,
   one of the two is missing an op lowering — file the issue,
   don't ignore it.
@@ -3022,7 +3064,7 @@ Round 11 ports the idea into the DSL kernels.
    HSACO for any combination of `(preshuffle_b, active_tile_skip)`
    on demand, so the four binary variants per kernel family share
    one cache.
-6. `examples/gfx950/moe/test_active_tile_skip.py`: standalone parity +
+6. `examples/gfx950/moe/active_tile_skip_check.py`: standalone parity +
    perf harness. Confirms bitwise-equal output to baseline when
    all tiles active, zero output for inactive tiles, ~14× speedup
    when every tile is inactive.
@@ -3061,8 +3103,8 @@ decode_T1_E8_K2_H4096_I7168 :
 Closed roughly 30 % of the gap to CK Tile on the canonical
 decode_T1, and ~50 % on `decode_T1_E16`. Bitwise parity
 (`rel=0.00e+00`) across every standalone and e2e variant in
-`test_active_tile_skip.py`, `test_fused_moe_preshuffle.py`,
-`test_preshuffle_b.py`.
+`active_tile_skip_check.py`, `fused_moe_preshuffle_check.py`,
+`preshuffle_b_check.py`.
 
 **Lessons reinforced.**
 
@@ -3139,11 +3181,11 @@ pattern is unchanged.
    the preshuffled tensors inside `capture_graph` *before* the
    warmup loop so the one-time `torch.cat / permute / contiguous`
    cost stays out of the captured / replayed region.
-5. `examples/gfx950/moe/test_preshuffle_b.py`: standalone batched-GEMM
+5. `examples/gfx950/moe/preshuffle_b_check.py`: standalone batched-GEMM
    parity + perf harness that flips `preshuffle_b` and confirms
    bitwise-equal kernel outputs (`max|delta|=0.0` between the
    two paths) plus per-shape timing.
-6. `examples/gfx950/moe/test_fused_moe_preshuffle.py`: end-to-end harness
+6. `examples/gfx950/moe/fused_moe_preshuffle_check.py`: end-to-end harness
    that runs five FusedMoeForward configurations
    (`baseline_interleaved`, `baseline_packed`, `preshuf_down_only`,
    `preshuf_packed_full`, `preshuf_intl_full`) per scenario with
@@ -3224,7 +3266,7 @@ CTA), so the in-tile B-load is a smaller fraction of kernel time.
 ### 17.7 Skinny-M Decode GEMM (o_proj M=2)
 
 Case study from `examples/dsl_o_proj_decode/`. The matmul is Qwen3-8B's
-`o_proj` decode: `bf16`, `M=2`, `N=4096`, `K=4096`, MI355X / gfx950, 8 TB/s
+`o_proj` decode: `bf16`, `M=2`, `N=4096`, `K=4096`, gfx950, 8 TB/s
 HBM peak. rocBLAS sits at 10.10 µs (best) / 42 % HBM efficiency. The
 exercise: do whatever it takes to match or exceed rocBLAS, end-to-end
 through the runbook loop.
@@ -3275,7 +3317,7 @@ of N=10 attempts × 500 iters with the §2.3 hygiene rules.
   help.
 * **HBM efficiency is the cap on skinny-M.** With `M=2, N=4096, K=4096,
   bf16`, B alone is 32 MB and each CTA sees a unique N-stripe — there is
-  no cross-CTA B-reuse. Total HBM ≈ 33.5 MB; sustained HBM on MI355X for
+  no cross-CTA B-reuse. Total HBM ≈ 33.5 MB; sustained HBM on gfx950 for
   streaming bf16 reads tops out near 3.5 TB/s ≈ 44 % of the 8 TB/s
   marketed peak. Both our kernel (44 %) and rocBLAS (42 %) live at this
   ceiling. Beating rocBLAS at this HBM efficiency means reducing total
@@ -3389,7 +3431,7 @@ This sequence costs roughly:
 - step 2: 500 ms × N → typically 5-10 s
 - step 3: 50 ms × N
 - step 4: 500 ms × N
-- step 5: 10 s × N (hipcc dominates)
+- step 5: 10 s × N (amdclang++ dominates)
 - step 6: 1-5 s × N × M shapes
 - step 7: 10-60 s per kernel (rocprof)
 
@@ -3587,9 +3629,9 @@ points at the arch files directly.**
 
 Pick your target:
 
-- **[arch/gfx950.md](arch/gfx950.md)** — CDNA4 / MI350X / MI355X (the
+- **[arch/gfx950.md](arch/gfx950.md)** — CDNA4 (the
   DSL's default target).
-- **[arch/gfx942.md](arch/gfx942.md)** — CDNA3 / MI300X / MI325X.
+- **[arch/gfx942.md](arch/gfx942.md)** — CDNA3.
 
 See [arch/README.md](arch/README.md) for the index and how to add a new
 architecture. Every arch reference uses the same `21.x` layout, so a

@@ -130,7 +130,7 @@ only below 64 groups, and every grid axis at most 65535.
 
 The other variants serve what rocKE's grouped-convolution dispatcher admits for them
 (and `grouped_halo` only for more than one group),
-which is what its direct benchmark offers them (`_aot_direct_serves`;
+which is what its direct benchmark offers them (`_gfx950_direct_launch_serves`;
 `identity_supports_problem`, then `direct_spec_for_problem`, which rebuilds the kernel
 spec on the real problem and runs its validator):
 the graph has one stride and one padding, the compiled filter, stride, padding and
@@ -155,7 +155,7 @@ are where the packaged guard is knowingly stricter: spatial at exactly 64 groups
 before), and graphs whose two axes differ in stride or padding, which rocKE's direct
 problem cannot state.
 
-Natively, `aotDirectInstance` in `Gfx950ConvFwdNative.cpp` parses the variant and its
+Natively, `aotDirectInstance` in `ConvFwdAotNative.cpp` parses the variant and its
 knobs (`aotDirectVariantUses`), and `conv::directInstanceLaunch` in
 `Gfx950ConvFwdGeometry.hpp` applies the variant's rule (`depthwiseTileLaunch`,
 `groupedDirectLaunch`, `nongroupedDirectLaunch` for both DirectNongroupedConvSpec
@@ -195,7 +195,7 @@ launch as keep both windows below the offset, and the launches are balanced: a b
 images.
 
 The packaged engine runs it the same way. `conv::nongroupedBatchChunks` in
-`Gfx950ConvFwdGeometry.hpp` (`gfx950_conv_fwd_aot_batch_chunks` in the adapter) gives
+`Gfx950ConvFwdGeometry.hpp` (`conv_fwd_aot_batch_chunks` in the adapter) gives
 the images per launch. The graph matcher admits such a graph even when a whole tensor
 passes the i32 launch ABI; only a non-grouped or grouped-halo instance serves it, and
 only when it serves each chunk as a problem of its own. That is stricter than
@@ -215,8 +215,20 @@ cross-correlation, packed NHWC fp16/bf16, fp32 accumulation, symmetric padding. 
 pointwise graphs are served by grouped instances: an instance is built against a 3x3
 probe, so it is never rocKE's pointwise GEMM.
 
+Each of X, W and Y may instead be packed NCHW (W as KCYX). The kernels still address NHWC:
+the engine transposes an NCHW input into an NHWC copy in the caller's workspace before the
+convolution and an NHWC output copy back into the graph's NCHW Y after it
+(`packs/ConvNchwTranspose.hpp`). The copies follow any split-C partial sums, each aligned to
+256 bytes. The transposes are the bundle's `gfx950_conv_fwd_aot_nchw_transpose.kdp.json`,
+HIP kernels compiled at pack time: a 64x64 tile and two narrow shapes for a matrix with
+one extent of at most 128 (a filter's Y*X, an image's channels), each in four vector
+widths. Each launch takes the widest serving width of the tile, or a narrow shape where the
+small extent holds the tile back (`selectVariant`). An instance serves an NCHW graph exactly when it
+serves the NHWC one and its archive ships those kernels. A tensor both layouts describe (one
+channel, or a 1x1 image or filter) is the same bytes either way and is not copied.
+
 An implicit-GEMM instance serves a graph when all of these hold (`aotInstanceLaunch` in
-`Gfx950ConvFwdGeometry.hpp`, `gfx950_conv_fwd_aot_serves` in the adapter). Both apply
+`Gfx950ConvFwdGeometry.hpp`, `conv_fwd_aot_serves` in the adapter). Both apply
 the exact-shape engine's capability check (`implicitGemmServes`,
 `_implicit_gemm_serves`) to the widths the identity records, plus the async chunks:
 
@@ -285,7 +297,7 @@ for the graph, across all packs listing it (every shard here), and keeps a subse
 No descriptor changes: a matcher with no filter registered keeps what it admitted.
 `hipkernel:Gfx950ConvFwdAot` registers `aotCandidateFilter` under its kernel matcher's
 symbol; the policy itself is `conv::widestVectorSelection` in
-`Gfx950ConvFwdAotSelection.hpp`. Direct instances of every variant are all kept:
+`ConvFwdAotSelection.hpp`. Direct instances of every variant are all kept:
 rocKE's direct benchmark (`direct_plans` in `benchmarks/common/direct_kernel_sweep.py`)
 runs every direct kernel that serves, with no cross-candidate rule. So are group-merged
 instances, whose widths are derived (recorded as 0) and never compared. A graph's direct
@@ -297,7 +309,7 @@ applies to them alone, in this order: the knob filter (a forced `tile_k` or
 `HIPDNN_INGESTOR_SHORTLIST_LIMIT`. A forced knob therefore picks among the selected
 instances; a knob value that only narrower copies have selects nothing.
 
-The Python mirror is `gfx950_conv_fwd_aot_runtime_candidates` in
+The Python mirror is `conv_fwd_aot_runtime_candidates` in
 `rocke/library/builders/common/convolution_forward.py`. Three tests hold the three
 together:
 
@@ -323,17 +335,22 @@ subset instead, a one-off override, not the normal path:
 
 | Family | fp16 | bf16 |
 |---|---:|---:|
-| Implicit GEMM | 83 | 83 |
-| Implicit GEMM, group-merged | 6 | 6 |
-| Direct `nongrouped` | 82 | 82 |
-| Direct depthwise/grouped `win` (`cpg` 1 or 8..64, stride 1 or 2) | 45 | 45 |
-| Direct `grouped_halo` | 9 | 9 |
-| Direct depthwise `tiled` | 4 | 4 |
-| Direct depthwise `col` | 3 | 3 |
+| Implicit GEMM | 6 | 6 |
+| Implicit GEMM, group-merged | 3 | 3 |
+| Direct `nongrouped` | 7 | 7 |
+| Direct depthwise/grouped `win` (`cpg` 1 or 8..64, stride 1 or 2) | 7 | 7 |
+| Direct `grouped_halo` | 4 | 4 |
+| Direct depthwise `tiled` | 2 | 2 |
+| Direct depthwise `col` | 1 | 1 |
 | Direct depthwise `spatial` | 1 | 1 |
-| **Total** | **233** | **233** |
+| **Total** | **31** | **31** |
 
-466 instances in all. Every entry must be an identity of rocKE's gfx950 forward
+62 instances in all. The list was reduced from 233 per dtype to the instances that keep
+every graph of the brad corpus (2-D, fp16/bf16, 1x1 stride-1 unpadded excluded) within
+5% of the full catalog's best, measured with dnn-benchmark, with fp16/bf16 twins kept
+together and at least one instance left per family, group-merge degree and rocKE
+dispatch-test shape. The other packs of the bundle (label, flex, implicit-label,
+native NCHW) were reduced the same way. Every entry must be an identity of rocKE's gfx950 forward
 sweeps (`aot_jobs.py` for implicit GEMM, `direct_aot_jobs.py` for direct) and
 must convert, that is, the packaged launch runs it. The tool fails on any entry that
 is not, rather than dropping it.
@@ -473,7 +490,7 @@ together:
 
 - `tests/test_enumerate_conv_aot_instances.py` fails when the lists are not what the
   tool builds from the committed dispatcher list and the rocKE tree beside them, when
-  an entry is not a sweep identity or does not convert, or when the catalog is not 233 kernels per
+  an entry is not a sweep identity or does not convert, or when the catalog is not 31 kernels per
   dtype, the same in both.
 - `tests/test_make_conv_aot_config.py` fails when a shipped shard is not exactly the
   lists' instances of its shard, with instance-derived ids, or when a committed file is
@@ -489,7 +506,7 @@ current sources.
 
 ### Build and package cost
 
-The product pack compiles every instance, 466 variants for this engine.
+The product pack compiles every instance, 62 variants for this engine.
 
 The build figures below were measured for an earlier catalog, rocKE's whole forward
 sweep with only the std and spatial direct kernels (about 159,000 variants with the
@@ -653,8 +670,8 @@ Each row of the table states how many instances of each family are selected for 
 graph, in the seed and in the full catalog, with the full catalog's implicit-GEMM count
 per dtype, since each dtype has a list of its own.
 `tests/test_make_conv_aot_config.py` recomputes the counts with
-`gfx950_conv_fwd_aot_runtime_candidates` over the committed lists, checks that they never
-exceed what `gfx950_conv_fwd_aot_serves` counts, and checks that every seed instance is
+`conv_fwd_aot_runtime_candidates` over the committed lists, checks that they never
+exceed what `conv_fwd_aot_serves` counts, and checks that every seed instance is
 selected for some graph. The integration
 CMake compiles each engine's suite only where that engine ships: the seed's where the
 integration root packs it for gfx950, the product's where the product root offers it.
@@ -662,7 +679,7 @@ integration root packs it for gfx950, the product's where the product root offer
 ## Current limits
 
 - Forward only. The launch runs every forward kernel of rocKE's sweeps, but the shipped
-  catalog packages only the 233 per dtype its label list names; the seed exercises
+  catalog packages only the 31 per dtype its list names; the seed exercises
   knob values the catalog does not ship.
 - The trained `sort_kernel_catalog` model predates the group-merged, grouped-halo,
   and `win` instances. It ignores the `group_merge`, `prefetch_rows`

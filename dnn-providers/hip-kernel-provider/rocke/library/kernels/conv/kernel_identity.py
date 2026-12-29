@@ -22,10 +22,13 @@ Names are spelled by :mod:`kernels.conv.kernel_label`.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import math
 from dataclasses import asdict, dataclass, field
+
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 __all__ = [
     "DIRECT_PROBLEM_CAPABILITY_ATTRS",
@@ -41,7 +44,7 @@ __all__ = [
 
 # The per-axis workgroup-count cap the validators enforce (gridDim y/z on
 # AMD; x is capped the same way for symmetry with is_valid_spec_for_problem).
-_MAX_GRID_DIM = 65535
+_MAX_GRID_DIM = HIP_GRID_YZ_MAX
 
 # The convolution directions an identity names (``KernelIdentity.direction``,
 # the first token of its label).
@@ -132,6 +135,9 @@ class KernelIdentity:
     # binary's identity rather than a default the two could drift apart on.
     # 0 = no scratch (not two-stage).
     ws_replicas: int = 0
+    # Two-stage per-split plain stores (WgradConvSpec.ws_store). Left out of
+    # the hash while False, like ws_replicas.
+    ws_store: bool = False
     # wgrad stream-K (WgradConvSpec.streamk / streamk_reduction): the launch
     # mode ("dp_sk" or "persistent") and the partial-sum reduction are baked
     # into the ISA; the CTA pool is a kernarg, so it is not here. "off" / ""
@@ -143,8 +149,9 @@ class KernelIdentity:
     # Left out of the hash while False, like ws_replicas, so identities that
     # predate the field keep their hash and their cache entries.
     prefetch_addr: bool = False
-    # wgrad only (WgradConvSpec.prefetch_global_regs): the register-prefetch K loop.
-    # Left out of the hash while False, like prefetch_addr.
+    # fwd, dgrad and wgrad (ImplicitGemmConvSpec / DgradConvSpec /
+    # WgradConvSpec.prefetch_global_regs): the register-prefetch K loop. Left
+    # out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
     # fwd ImplicitGemmConvSpec.regt_prefetch (the wgrad register-prefetch
     # loops share this field): the register-prefetch K loop mode.
@@ -167,10 +174,14 @@ class KernelIdentity:
     # wgrad x_run: the X vector spans the (x, c) filter-row run. Left out
     # of the hash while False.
     x_run: bool = False
-    # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
+    # dgrad (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
-    # identity_supports_problem). Left out of the hash while False.
+    # identity_supports_problem). fwd (ImplicitGemmConvSpec.patch): the
+    # width-folded patch GEMM's loads. Left out of the hash while False.
     patch: bool = False
+    # fwd and dgrad (ImplicitGemmConvSpec.dtl / DgradConvSpec.dtl): the patch
+    # GEMM's DMA-staged two-stage K loop. Left out of the hash while False.
+    dtl: bool = False
     # dgrad only (DgradConvSpec.tap_outer_k): the stride-1 tap-outer K loop.
     # Serves only problems whose kpg is a multiple of tile_k (see
     # identity_supports_problem). Left out of the hash while False.
@@ -184,6 +195,11 @@ class KernelIdentity:
     dy_halo_kouter_pad: int = 0
     num_load_waves: int = 0
     cshuffle_no_alias: bool = False
+    # fwd and dgrad (ImplicitGemmConvSpec.out_nchw / DgradConvSpec.out_nchw):
+    # the output (Y / dX) is stored NCHW, ``out_nchw`` GEMM-M elements per
+    # store. Changes the store and the problems served (see
+    # identity_supports_problem). Left out of the hash at 0.
+    out_nchw: int = 0
     # ---- capability: bounds which problems this binary can serve ----
     is_3d: bool = False
     is_pointwise: bool = False
@@ -264,11 +280,19 @@ class KernelIdentity:
         Suitable as a filesystem-safe filename component. Deterministic
         across Python versions (sorted JSON keys, no randomization).
         """
+        return self._stable_digest
+
+    @functools.cached_property
+    def _stable_digest(self) -> str:
+        """The digest :meth:`stable_hash` returns, computed once: an identity is
+        immutable, and the sweeps and caches ask for it many times."""
         fields = asdict(self)
         # Left out at its "no scratch" value so identities that predate the
         # field keep their hash (and their cache entries).
         if not fields["ws_replicas"]:
             del fields["ws_replicas"]
+        if not fields["ws_store"]:
+            del fields["ws_store"]
         if not fields["prefetch_addr"]:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
@@ -287,6 +311,8 @@ class KernelIdentity:
             del fields["x_run"]
         if not fields["patch"]:
             del fields["patch"]
+        if not fields["dtl"]:
+            del fields["dtl"]
         if not fields["tap_outer_k"]:
             del fields["tap_outer_k"]
         for name in ("dy_halo", "dy_halo_setprio", "dy_halo_kouter_pad", "halo_max_wo"):
@@ -294,11 +320,13 @@ class KernelIdentity:
                 del fields[name]
         if not fields["split_k_cluster"]:
             del fields["split_k_cluster"]
+        if not fields["out_nchw"]:
+            del fields["out_nchw"]
         # Same for the stream-K pair at "no stream-K".
         if fields["streamk"] == "off" and not fields["streamk_reduction"]:
             del fields["streamk"], fields["streamk_reduction"]
         payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha1(payload.encode()).hexdigest()
+        return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()
 
     def label(self) -> str:
         """The kernel's name in logs, benchmark tables and instance lists.
@@ -369,7 +397,11 @@ def dgrad_sub_gemms(identity: KernelIdentity, problem: object) -> list:
 
     if identity.patch:
         return patch_sub_gemms(
-            problem, identity.tile_m, identity.tile_n, tile_k=identity.tile_k
+            problem,
+            identity.tile_m,
+            identity.tile_n,
+            tile_k=identity.tile_k,
+            split_k=max(1, identity.split_k),
         )
     return enumerate_sub_gemms(
         problem,
@@ -459,6 +491,64 @@ def _grid_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _out_nchw_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
+    """Can an NCHW-output (``out_nchw``) binary store ``problem``'s output?
+
+    ``problem`` is the launched one, as for every identity: the width-folded
+    problem (``fold_width``) when the caller folds. A fold keeps the NHWC
+    bytes but not the NCHW ones, so a dgrad kernel must know the factor
+    (``problem.width_fold_factor``): a non-patch kernel indexes dX by the launched
+    problem and serves no folded one, a patch kernel recovers the real
+    extents through its compile-time filter width ``out_nchw`` and serves
+    exactly the fold by it. The rule then reads the unfolded problem -- the
+    one the hipDNN host gates on (ConvDgradAotNative.cpp). A forward Y is
+    the same tensor folded or not (Ho, Wo, K do not change).
+    """
+    v = int(identity.out_nchw)
+    if bool(getattr(problem, "is_3d", False)):
+        return False, "out_nchw kernels are 2-D only"
+    fold = int(getattr(problem, "width_fold_factor", 1))
+    if identity.direction == "fwd":
+        hw = int(getattr(problem, "Ho", 0)) * int(getattr(problem, "Wo", 0))
+    elif identity.direction == "dgrad" and identity.patch:
+        # Patch dgrad: out_nchw is the filter width X == sW; a store is 8 // X
+        # patch positions of one image row, whose dX row is then whole. The
+        # kernel launches on the fold by X (X == sW == 1 there) and reads the
+        # filter in place as KCYX (the host stages no NCHW filter for it).
+        if fold != v or int(problem.X) != 1 or int(problem.sW) != 1:
+            return False, (
+                f"patch NCHW-output dgrad launches on the problem folded by "
+                f"out_nchw={v} (fold_width), got width_fold_factor={fold}"
+            )
+        # Unfolded, X == sW == fold == v and Wi is the folded Wi * v.
+        Ho, Wo = int(getattr(problem, "Ho", 0)), int(getattr(problem, "Wo", 0))
+        if (
+            int(problem.Y) != int(problem.sH)
+            or int(problem.Hi) != Ho * int(problem.sH)
+            or int(problem.Wi) != Wo
+            or Wo % (8 // v)
+        ):
+            return False, (
+                "patch NCHW-output dgrad needs X == sW == out_nchw, Y == sH, "
+                "no residue and Wo a multiple of 8 // X"
+            )
+        hw, v = 1, 1
+    elif identity.direction == "dgrad":
+        if fold != 1:
+            return False, (
+                f"NCHW-output dgrad kernel stores the launched dX: a problem "
+                f"folded by width_fold_factor={fold} has another NCHW layout"
+            )
+        if int(getattr(problem, "sH", 1)) != 1 or int(getattr(problem, "sW", 1)) != 1:
+            return False, "NCHW-output dgrad kernel serves stride 1 only"
+        hw = int(getattr(problem, "Hi", 0)) * int(getattr(problem, "Wi", 0))
+    else:
+        return False, "out_nchw is fwd / dgrad only"
+    if hw % v:
+        return False, f"output H*W={hw} not a multiple of out_nchw={v}"
+    return True, "ok"
+
+
 def identity_supports_problem(
     identity: KernelIdentity, problem: object, llvm_flavor: str | None = None
 ) -> tuple[bool, str]:
@@ -521,7 +611,18 @@ def identity_supports_problem(
         if why:
             return False, why
         extents = (extents[0], (int(problem.X) * cpg, "X*cpg"), extents[2])
-    if identity.patch:
+    if identity.patch and identity.direction == "fwd":
+        # The width-folded patch GEMM: X along C (one filter row), W along
+        # its whole Y*C row, Y along kpg.
+        from kernels.common.conv_implicit_gemm import is_fwd_patch_problem
+
+        if not is_fwd_patch_problem(problem):
+            return False, (
+                "patch kernel serves width-folded patch embeddings only (2-D, "
+                "ungrouped, X == 1, no padding or dilation, sH >= Y)"
+            )
+        extents = ((cpg, "cpg"), (int(problem.Y) * cpg, "Y*C"), (kpg, "kpg"))
+    elif identity.patch:
         # One GEMM over the filter's (y, x, c): dY along K, W along Y*X*C,
         # dX along the X*C of one filter row, which starts at a multiple of
         # sW*C and of the row Wi*C.
@@ -535,6 +636,29 @@ def identity_supports_problem(
         C, X, Y = int(problem.C), int(problem.X), int(problem.Y)
         run = math.gcd(X * C, int(problem.sW) * C, int(problem.Wi) * C)
         extents = ((kpg, "kpg"), (Y * X * C, "Y*X*C"), (run, "dX run"))
+    if identity.dtl:
+        # The DMA-staged K loops move whole 16-byte chunks that the buffer
+        # bound cannot clip inside the tensor, so the contiguous runs they
+        # copy must be whole chunks: fwd C (one filter row's channels), dgrad
+        # K (dY) and Y*X*C (one W row). Mirrors _fwd_dtl_conflict / _dtl_conflict.
+        if identity.direction == "fwd":
+            if int(problem.C) % 8:
+                return False, (
+                    f"dtl kernel needs C % 8 == 0 (a 16-byte chunk may not cross "
+                    f"a filter row), got C={int(problem.C)}"
+                )
+        elif identity.direction == "dgrad":
+            yxc = int(problem.Y) * int(problem.X) * int(problem.C)
+            if int(problem.K) % 8 or yxc % 8:
+                return False, (
+                    f"dtl kernel needs K % 8 == 0 and Y*X*C % 8 == 0 (a 16-byte "
+                    f"chunk may not cross a row), got K={int(problem.K)}, "
+                    f"Y*X*C={yxc}"
+                )
+    if identity.out_nchw:
+        ok, why = _out_nchw_fits(identity, problem)
+        if not ok:
+            return False, why
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)
@@ -552,6 +676,11 @@ def identity_supports_problem(
     for name, (extent, extent_name) in zip(
         ("vector_size_a", "vector_size_b", "vector_size_c"), extents
     ):
+        if name == "vector_size_c" and identity.out_nchw:
+            # An NCHW-output kernel stores out_nchw GEMM-M elements along
+            # (h, w) (CShuffleEpilogue m_major_vec, checked above); its
+            # vector_size_c caps an N-major store it does not issue.
+            continue
         vec = getattr(identity, name)
         if vec and extent and extent % vec != 0:
             return False, f"{extent_name}={extent} not divisible by {name}={vec}"
@@ -782,6 +911,8 @@ def identity_supports_problem(
 #: identity of the binary on disk -- they are invalidated, not misused.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
+    # NCHW output: serves only problems whose output H*W the store width divides.
+    "out_nchw",
     "direction",
     "is_direct",
     "is_3d",
