@@ -27,7 +27,7 @@
 #ifndef _HIPBLASLT_FLOAT8_H_
 #define _HIPBLASLT_FLOAT8_H_
 
-#if __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#if !defined(__HIPCC__) || __cplusplus < 201103L
 /*! \brief Struct to represent a 8 bit floating-point number. */
 
 typedef struct
@@ -50,7 +50,7 @@ typedef struct
     uint8_t __x;
 } hipblaslt_bf8;
 
-#else // __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#else // HIP C++11 or later
 
 #define HIP_HOST_DEVICE __host__ __device__
 #define HIP_HOST __host__
@@ -570,6 +570,6 @@ inline __host__ __device__ bool operator>(hipblaslt_f8 a, hipblaslt_f8 b)
 }
 // =================================================================================================
 
-#endif // __cplusplus < 201103L || (!defined(__HCC__) && !defined(__HIPCC__))
+#endif // HIP C++11 or later
 
 #endif // _HIPBLASLT_FLOAT8_H_

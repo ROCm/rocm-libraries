@@ -63,6 +63,30 @@ using TensileLite::Client::isMXTensor;
 using TensileLite::TestUtils::makeMinimalClientArgs;
 using TensileLite::TestUtils::setOption;
 
+TEST(DataInit, TensorDescContiguousStrides)
+{
+    using Tensor::Manipulation::Shape;
+    using Tensor::Manipulation::TensorDesc;
+
+    const TensorDesc scalar({});
+    EXPECT_EQ(scalar.numDims(), 0u);
+
+    const TensorDesc vector(Shape{7});
+    ASSERT_EQ(vector.numDims(), 1u);
+    EXPECT_EQ(vector.stride(0), 1u);
+
+    TensorDesc tensor({2, 3, 4}, {40, 10, 2});
+    EXPECT_EQ(tensor.stride(0), 40u);
+    tensor.setShape({2, 3, 4});
+    ASSERT_EQ(tensor.numDims(), 3u);
+    EXPECT_EQ(tensor.stride(0), 12u);
+    EXPECT_EQ(tensor.stride(1), 4u);
+    EXPECT_EQ(tensor.stride(2), 1u);
+
+    tensor.setShape({});
+    EXPECT_EQ(tensor.numDims(), 0u);
+}
+
 TEST(DataInit, ComplexLowPrecisionModesRoundBothComponents)
 {
     using TensileLite::ComplexHalf;

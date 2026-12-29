@@ -29,10 +29,6 @@
 #include <iosfwd>
 #include <memory>
 #include <vector>
-#ifdef _WIN32
-#include <BaseTsd.h>
-typedef SSIZE_T ssize_t;
-#endif
 
 namespace Tensor
 {
@@ -52,23 +48,13 @@ namespace Tensor
             explicit TensorDesc(std::initializer_list<size_t> shape)
                 : shape(shape)
             {
-                strides.assign(shape.size(), 1);
-
-                for(ssize_t i = strides.size() - 2; i >= 0; --i)
-                {
-                    strides[i] = strides[i + 1] * this->shape[i + 1];
-                }
+                setContiguousStrides();
             }
 
             explicit TensorDesc(const Shape& shape)
                 : shape(shape)
             {
-                strides.assign(shape.size(), 1);
-
-                for(int i = strides.size() - 2; i >= 0; --i)
-                {
-                    strides[i] = strides[i + 1] * this->shape[i + 1];
-                }
+                setContiguousStrides();
             }
 
             TensorDesc(std::initializer_list<size_t> shape, std::initializer_list<size_t> strides)
@@ -106,12 +92,7 @@ namespace Tensor
             void setShape(const Shape& shape)
             {
                 this->shape = shape;
-                strides.assign(shape.size(), 1);
-
-                for(int i = strides.size() - 2; i >= 0; --i)
-                {
-                    strides[i] = strides[i + 1] * this->shape[i + 1];
-                }
+                setContiguousStrides();
             }
 
             friend std::ostream& operator<<(std::ostream& os, const TensorDesc& desc)
@@ -166,6 +147,16 @@ namespace Tensor
             }
 
         private:
+            void setContiguousStrides()
+            {
+                strides.assign(shape.size(), 1);
+                for(size_t i = shape.size(); i > 1;)
+                {
+                    --i;
+                    strides[i - 1] = strides[i] * shape[i];
+                }
+            }
+
             Shape   shape;
             Strides strides;
         };

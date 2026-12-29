@@ -286,15 +286,9 @@ namespace TensileLite
             addInfoObject(info);
         };
 
-#ifndef TENSILE_USE_FP6
         addIfMissing(rocisa::DataType::Float6, "F6", 12.f / 16.f, 16);
-#endif
-#ifndef TENSILE_USE_BF6
         addIfMissing(rocisa::DataType::BFloat6, "B6", 12.f / 16.f, 16);
-#endif
-#ifndef TENSILE_USE_FP4
         addIfMissing(rocisa::DataType::Float4, "F4", 0.5f, 2);
-#endif
     }
 
     void DataTypeInfo::registerAllTypeInfoOnce()
