@@ -356,6 +356,17 @@ def test_a_missing_family_skips_only_its_own_block(monkeypatch):
     assert "direct_wgrad_dw_mfma" in reached
 
 
+def _without_runner_state(environ):
+    """The environment of a pytest run of its own: a runner's shard, plugins
+    and records folder would deselect or record the single item it looks at."""
+    drop = ("ROCKE_TEST_SHARD", "PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+    return {
+        k: v
+        for k, v in environ.items()
+        if k not in drop and not k.startswith("ROCKE_RUN_RECORDS")
+    }
+
+
 def test_an_empty_id_file_is_a_skip_that_says_so(tmp_path):
     """``--changed`` of a diff touching no instance names an empty id file:
     the per-instance test skips, saying the selection is empty."""
@@ -376,7 +387,7 @@ def test_an_empty_id_file_is_a_skip_that_says_so(tmp_path):
     done = subprocess.run(
         command,
         cwd=Path(__file__).parent.parent,
-        env={**os.environ, IDS_ENV: str(ids)},
+        env={**_without_runner_state(os.environ), IDS_ENV: str(ids)},
         capture_output=True,
         text=True,
     )
