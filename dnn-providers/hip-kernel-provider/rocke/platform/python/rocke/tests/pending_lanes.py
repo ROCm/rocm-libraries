@@ -1057,7 +1057,7 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_instance_health.py",
-        "it compiles every conv catalog instance for every arch (about 3,200 "
+        "it compiles every conv catalog instance for every arch (about 1,500 "
         "compiles): it runs only in rocke_library_conv_instance_health_pytest, a "
         "comprehensive-tier entry",
         _LIBRARY,
@@ -1074,7 +1074,7 @@ PENDING: tuple[PendingTest, ...] = (
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_instance_allocation.py",
         "it compiles every kernel of every conv catalog instance's launch plan "
-        "for every arch (about 3,900 compiles, each in a child process): it runs "
+        "for every arch (one compile per kernel, each in a child process): it runs "
         "only in rocke_library_conv_instance_allocation_pytest, a "
         "comprehensive-tier entry",
         _LIBRARY,

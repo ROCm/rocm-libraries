@@ -34,7 +34,7 @@ of two revisions) reads each code object with ``llvm-objdump`` and
 ``llvm-readelf``. Not on PATH, they are looked for where they predictably are
 (beside the loaded COMGR, ``$ROCM_PATH``, ``/opt/rocm``) and used from there;
 found nowhere, the command stops before any work and says so (exit status 2).
-Progress lines (``conv_health: 200/3216``) go to stderr on a terminal, or
+Progress lines (``conv_health: 200/1462``) go to stderr on a terminal, or
 with ``--progress``.
 """
 

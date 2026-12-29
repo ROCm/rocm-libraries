@@ -223,7 +223,7 @@ rocke_library_pytest_entry(rocke_library_conv_exhaustive_pytest
 # every arch, builds, compiles and fits its static budgets (LDS within the
 # arch's capacity, no spill or scratch beyond the loaded compiler's recorded
 # allowance, a workgroup resident per compute unit); one item per instance,
-# about 3,200 compiles. Scheduled CI only (the comprehensive tier). Linux only,
+# about 1,500 compiles. Scheduled CI only (the comprehensive tier). Linux only,
 # as the other entries that need the compiler tools.
 if(WIN32)
   message(STATUS "rocKE: rocke_library_conv_instance_health_pytest not registered on Windows (compiler tools)")
