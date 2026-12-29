@@ -30,6 +30,7 @@ def _run_salu(text, sizes_sum):
     """Execute straight-line scalar code; return (registers, last register written)."""
     regs = {"sgprSizesSum": sizes_sum}
     last = None
+    scc = None  # modelled for s_sub_u32, s_cmp_ge_u32 and s_subb_u32 only
 
     def value(op):
         name = re.fullmatch(r"s\[?(\w+)\]?", op)
@@ -49,13 +50,22 @@ def _run_salu(text, sizes_sum):
             regs[lo], regs[hi] = wide & U32, wide >> 32
             continue
         a, b = value(src[0]), value(src[1]) if len(src) > 1 else None
+        if opcode == "s_cmp_ge_u32":
+            scc = value(dst) >= a
+            continue
+        if opcode == "s_subb_u32":
+            assert scc is not None, line
         result = {
             "s_mov_b32": lambda: a,
             "s_add_u32": lambda: a + b,
+            "s_sub_u32": lambda: a - b,
+            "s_subb_u32": lambda: a - b - scc,
             "s_lshr_b32": lambda: a >> b,
             "s_mul_i32": lambda: a * b,
             "s_mul_hi_u32": lambda: (a * b) >> 32,
         }[opcode]()
+        if opcode in ("s_sub_u32", "s_subb_u32"):
+            scc = result < 0  # the borrow
         last = re.fullmatch(r"s\[?(\w+)\]?", dst)[1]
         regs[last] = result & U32
     return regs, last

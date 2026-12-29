@@ -21,6 +21,7 @@ class _Writer:
 
 def _execute(module, component):
     registers = {"s0": component}
+    scc = None  # modelled for s_sub_u32, s_cmp_ge_u32 and s_subb_u32 only
 
     def read(operand):
         if operand in registers:
@@ -43,6 +44,16 @@ def _execute(module, component):
             result = (values[0] * values[1]) >> 32
         elif opcode == 's_add_u32':
             result = values[0] + values[1]
+        elif opcode == 's_sub_u32':
+            result = values[0] - values[1]
+            scc = values[1] > values[0]
+        elif opcode == 's_subb_u32':
+            assert scc is not None, f'SCC read before it is set: {line}'
+            result = values[0] - values[1] - scc
+            scc = values[1] + scc > values[0]
+        elif opcode == 's_cmp_ge_u32':
+            scc = read(dst) >= values[0]
+            continue
         elif opcode in ('s_lshr_b32', 's_lshr_b64'):
             result = values[0] >> values[1]
         elif opcode == 's_mov_b32':
