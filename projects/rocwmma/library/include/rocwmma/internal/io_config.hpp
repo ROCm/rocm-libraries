@@ -33,6 +33,7 @@
 #include "io_tile.hpp"
 #include "io_traits.hpp"
 #include "layout/register_layout_transforms.hpp"
+#include "opaque_fill.hpp"
 #include "opaque_load.hpp"
 #include "opaque_store.hpp"
 #include "pack_util.hpp"
@@ -63,6 +64,7 @@ namespace rocwmma
     //! @param MappingUtil global mapping utility for current fragment
     //! @param PackUtil utility for packing / unpacking fragment data
     //! @param Broadcaster utility for broadcasting a scalar element to the entire vector
+    //! @param Filler fills in-bound fragment data with a scalar element and padding with 0
     //! @param Loader issues load instructions for raw fragment data
     //! @param PostLoadXForm handler to transform from memory to register layout
     //! @param PreStoreXForm handler to transform from register to memory layout
@@ -112,6 +114,21 @@ namespace rocwmma
                                   IOBoundsCtrlLoad,
                                   Scheduler>;
 
+        // Fill needs bounds control if matrix_a or matrix_b itself is padded (e.g., FragK = 6
+        // padded to 8). Mma multiplies and adds the padding, so it must be 0 like after a load.
+        // Accumulator padding is never added to the result, so it is filled like the rest.
+        static constexpr bool IOBoundsCtrlFillRequired
+            = (is_same_v<MatrixT, matrix_a>
+               && ((FragM != IOTile::BlockM) || (FragK != IOTile::BlockK)))
+              || (is_same_v<MatrixT, matrix_b>
+                  && ((FragN != IOTile::BlockN) || (FragK != IOTile::BlockK)));
+
+        // Fills in the same register order as the loader, followed by PostLoadXForm.
+        using Filler = OpaqueFill<typename IOLayout::DataLayout,
+                                  typename IOLayout::MatrixLayout,
+                                  IOBoundsCtrlLoad,
+                                  Scheduler>;
+
         // TODO: remove the waveCount dependency by adjusting the buffer size statically.
         using PostLoadXForm = register_layout_transform<typename IOLayout::StorageLayout,
                                                         typename IOLayout::FragmentLayout>;
@@ -145,6 +162,9 @@ namespace rocwmma
         using IOTraits    = IOTraits<IOShape::BlockDim, IOShape::KDim, DataT>;
         using PackUtil    = PackUtil<DataT>;
         using Broadcaster = Broadcast<DataT, IOTraits::UnpackedSize>;
+
+        // Accumulator padding is never added to the result, so it is filled like the rest.
+        static constexpr bool IOBoundsCtrlFillRequired = false;
     };
     /** @}*/
 

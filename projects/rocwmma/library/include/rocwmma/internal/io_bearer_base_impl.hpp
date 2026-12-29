@@ -103,7 +103,7 @@ namespace rocwmma
                     // Iterate over the input vector with split size
                     vector_mutate_for_each<SplitVecSize>(
                         forward<PBufferT>(buff),
-                        [](auto&& buff, auto&& idx, auto* dataPtr) {
+                        [](auto&& buff, auto&& idx, auto dataPtr) {
                             constexpr auto Idx = decay_t<decltype(idx)>::value;
                             if constexpr(Idx < PartialIterations)
                             {
@@ -229,9 +229,9 @@ namespace rocwmma
     //   vector_mutate_for_each provides a reference to raw vector data it is operating on, which
     //   will satisfy both loading and storing visitation needs.
     template <IOBearerBaseTypesDecl>
-    template <size_t Depth /*= 0*/, typename BufferT, typename Coord2d, typename ExternDataT>
+    template <size_t Depth /*= 0*/, typename BufferT, typename Coord2d, typename ExternDataPtrT>
     ROCWMMA_DEVICE inline auto IOBearerBase<IOBearerBaseTypesImpl>::unroll_impl(
-        BufferT&& buff, Coord2d&& baseOffset2d, ExternDataT* dataPtr, uint32_t ldm)
+        BufferT&& buff, Coord2d&& baseOffset2d, ExternDataPtrT dataPtr, uint32_t ldm)
     {
         // Get the layout strides for the current depth
         constexpr auto StrideSpace = pop_front<Depth>(MatrixLayout::strideCounts());
@@ -261,7 +261,7 @@ namespace rocwmma
                    auto&& baseOffset2d,
                    auto&& offsetStep2d,
                    auto&& boundsValue,
-                   auto*  dataPtr,
+                   auto   dataPtr,
                    auto   ldm) {
                     // Current offset from wave tile origin (0, 0)
                     auto currentOffset2d
@@ -297,7 +297,7 @@ namespace rocwmma
                    auto&&   baseOffset2d,
                    auto&&   offsetStep2d,
                    auto&&   boundsValue,
-                   auto*    dataPtr,
+                   auto     dataPtr,
                    uint32_t ldm) {
                     // Current offset from wave tile origin (0, 0)
                     auto currentOffset2d
@@ -428,10 +428,10 @@ namespace rocwmma
     }
 
     template <IOBearerBaseTypesDecl>
-    template <typename BufferT, typename ExternDataT>
-    ROCWMMA_DEVICE inline void IOBearerBase<IOBearerBaseTypesImpl>::exec(BufferT&&    buff,
-                                                                         ExternDataT* dataPtr,
-                                                                         uint32_t     ldm)
+    template <typename BufferT, typename ExternDataPtrT>
+    ROCWMMA_DEVICE inline void IOBearerBase<IOBearerBaseTypesImpl>::exec(BufferT&&      buff,
+                                                                         ExternDataPtrT dataPtr,
+                                                                         uint32_t       ldm)
     {
         // Current offset from wave tile origin (0, 0)
         auto currentOffset2d = MatrixLayout::baseOffset();
