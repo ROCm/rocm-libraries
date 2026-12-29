@@ -32,22 +32,22 @@
   },
   "llvm24-a8cc917579af": {
    "outcome": "validated",
-   "kernels": 3863,
-   "tuple_kernels": 114,
-   "probes": 114,
+   "kernels": 1667,
+   "tuple_kernels": 34,
+   "probes": 34,
    "probe_instances": [
     "gfx942/dgrad/direct_dgrad_mfma_rtc/bf16/58a577403b",
+    "gfx942/fwd/direct_depthwise/bf16/2065542e0e",
     "gfx942/fwd/direct_depthwise/fp16/eb390f8c80",
-    "gfx942/fwd/direct_depthwise_tiled/fp16/0385f58587",
-    "gfx942/wgrad/implicit_gemm/bf16/0540ca84a1",
-    "gfx942/wgrad/implicit_gemm/fp16/7972f86a66",
+    "gfx942/fwd/direct_depthwise_tiled/bf16/ca68b80827",
+    "gfx942/fwd/direct_depthwise_tiled/fp16/a069f96451",
+    "gfx942/wgrad/implicit_gemm/fp16/7531df4767",
     "gfx942/wgrad/implicit_gemm/fp16/f9c1009aaa",
-    "gfx950/dgrad/implicit_gemm/bf16/8618693597",
-    "gfx950/dgrad/implicit_gemm/fp16/1d86f02633",
-    "gfx950/dgrad/implicit_gemm/fp16/d6e708d494",
-    "gfx950/wgrad/direct_wgrad_gather/bf16/b6ab213691",
-    "gfx950/wgrad/direct_wgrad_tiled/bf16/4576ac0ae7",
-    "gfx950/wgrad/direct_wgrad_tiled/fp16/65477f217f"
+    "gfx950/dgrad/implicit_gemm/bf16/36dcb35645",
+    "gfx950/fwd/direct_depthwise_tiled/bf16/036e5a3f0d",
+    "gfx950/wgrad/direct_wgrad_tiled/bf16/341c62d229",
+    "gfx950/wgrad/direct_wgrad_tiled/bf16/d088681a29",
+    "gfx950/wgrad/direct_wgrad_tiled/fp16/b00e0909db"
    ],
    "miscompiles": {
     "conv_allocation_fixture_gfx950_dgrad_w2x1.ll": {
@@ -60,7 +60,7 @@
      ]
     }
    },
-   "evidence": "Faults planted into this build's own dumps of every catalog kernel that spills a scalar tuple and reads it back are all reported. On the dgrad sweep grid (16 problems of test_conv_dgrad_correctness.py, 82,872 kernels) the check reports 130 kernels under this build: the 106 whose output is wrong on a gfx950 GPU, and 24 whose output is right on the sweep's shape and wrong, on the same GPU, once the channel count is not a multiple of their tile; it reports none of the other 82,742. The fixture is one of the 106, reduced."
+   "evidence": "Faults planted into this build's own dumps of every catalog kernel that spills a scalar tuple and reads it back are all reported. On the dgrad sweep grid (16 problems of test_conv_dgrad_correctness.py, 82,872 kernels) the check reports 130 kernels under this build: the 106 whose output is wrong on a gfx950 GPU, and 24 whose output is right on the sweep's shape and wrong, on the same GPU, once the channel count is not a multiple of their tile; it reports none of the other 82,742. The fixture is one of the 106, reduced. Re-recorded after staging cut the catalogs to 1,462 instances: 34 probe kernels, all planted faults reported (the sweep comparison above was made on the earlier catalogs)."
   }
  }
 }
