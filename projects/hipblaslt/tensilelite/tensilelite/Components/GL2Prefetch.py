@@ -15,7 +15,7 @@ from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
 from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
-from ..ExecutionPolicy import isRuntimeClusterDim, runtimeClusterShapes
+from ..ExecutionPolicy import isPersistent, isRuntimeClusterDim, runtimeClusterShapes
 
 # Bit 15 of the packed GSU kernel argument selects how the summation loop is cut
 # up between the GSU groups, and the two layouts need different start offsets and
@@ -214,7 +214,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         launched ncc with a magic number (runtimeClusterShapeValues); gl2ncc is then the largest
         ncc. The rest is selected per shape in the prologue.
         """
-        shapes = {cd: self.geometry(writer, kernel, tp, cd) for cd in runtimeClusterShapes()}
+        shapes = {cd: self.geometry(writer, kernel, tp, cd) for cd in runtimeClusterShapes(isPersistent(kernel))}
         nccs = {g["ncc"] for g in shapes.values()}
         tp["gl2RuntimeNcc"] = len(nccs) > 1
         tp["gl2Shapes"] = shapes
@@ -322,7 +322,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         """
         if isRuntimeClusterDim(kernel["ClusterDim"]):
             return max(cls._leadCycles([c for tp in tpList for c in cls.chunksPerInst(kernel, tp, cd)])
-                       for cd in runtimeClusterShapes())
+                       for cd in runtimeClusterShapes(isPersistent(kernel)))
         return cls._leadCycles([c for tp in tpList for c in cls.chunksPerInst(kernel, tp)])
 
     @classmethod
@@ -547,6 +547,20 @@ class GL2PrefetchLoad(GL2Prefetch):
             return tileWGs * ceil(g["nc"] // tileWGs / g["nl"])
         return ceil(g["nc"] / g["nl"])
 
+    @staticmethod
+    def persistentTileIdx(kernel: Mapping, dstSgpr: int, tIdx: int, extentMinus1) -> Module:
+        """Cluster-local index of the tile this persistent work item processes.
+
+        A peer past the tile edge is clamped to the edge tile (ClusterTileMapping.clampPhantomTile),
+        so its WorkGroup{tIdx} is no longer the cluster base plus its TTMP6 position. The edge tile
+        lies in the same cluster block, whose base is a multiple of the power-of-two extent.
+        """
+        assert all(cd[tIdx] & (cd[tIdx] - 1) == 0 for cd in runtimeClusterShapes(isPersistent(kernel)))
+        mod = Module("persistent cluster-local tile idx")
+        mod.add(SAndB32(dst=sgpr(dstSgpr), src0=sgpr(f"WorkGroup{tIdx}"), src1=extentMinus1, \
+            comment="cluster-local idx of the (clamped) tile"))
+        return mod
+
     def runtimeClusterSlotIdx(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, \
                               tmpSgprRes: ContinuousRegister) -> Module:
         """The first cooperative chunk of every instruction, for the launched cluster shape.
@@ -557,8 +571,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         tileWGs - 1 chunks longer and still fits in the cluster's threads. A block that does not
         split evenly over the tile extent (TLU with MT * bpe not a multiple of the chunk size)
         steps by ceil(nc / nl) as is (runtimeTileStep). At GSU 1 the workgroup's
-        position in TTMP6 is WorkGroup{0,1} % ClusterDim (ClusterAIDRemap keeps it). Leaves
-        the cluster-local tile index in tmpSgprRes + 3, as the static path does, and under
+        position in TTMP6 is WorkGroup{0,1} % ClusterDim (ClusterAIDRemap keeps it), except for a
+        persistent peer past the tile edge (persistentTileIdx), which still takes its own share.
+        Leaves the cluster-local tile index in tmpSgprRes + 3, as the static path does, and under
         gl2RuntimeNcc the launched ncc and its magic number in tmpSgprRes + 4 and + 5.
         """
         mod = Module("gl2 prefetch runtime ClusterDim slot index")
@@ -612,6 +627,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                 addr = vgpr(f"{vgprAddrBaseName}_{i}")
                 mod.add(VCmpGtU32(VCC(), addr, sgpr(t1), comment="overflow number of needed cachelines?"))
                 mod.add(VCndMaskB32(addr, addr, sgpr(t1), VCC()))
+            if isPersistent(kernel):
+                mod.add(self.persistentTileIdx(kernel, t3, tIdx, sgpr(u[tIdx])))
             if "ncc" in plans:
                 mod.add(emit("ncc", tmpSgprRes.idx + 4))
                 mod.add(emit("nccMagic", tmpSgprRes.idx + 5))
@@ -883,8 +900,12 @@ class GL2PrefetchLoad(GL2Prefetch):
                 if foldKClampMX and runtimeCD:
                     # the K-index clamp limit took idx3: reread the cluster-local tile index
                     mod.add(SMovB32(dst=sgpr(tmpSgprIdx3), src="ttmp6", comment="launched cluster shape"))
+                    persistent: bool = isPersistent(kernel)
                     mod.add(SBfeU32(dst=sgpr(tmpSgprIdx3), src0=sgpr(tmpSgprIdx3), \
-                        src1=((4 << 16) | TTMP6_POS_OFFSET[tIdx]), comment="cluster-local tile idx"))
+                        src1=((4 << 16) | (TTMP6_EXTENT_OFFSET if persistent else TTMP6_POS_OFFSET)[tIdx]), \
+                        comment="cluster extent - 1" if persistent else "cluster-local tile idx"))
+                    if persistent:
+                        mod.add(self.persistentTileIdx(kernel, tmpSgprIdx3, tIdx, sgpr(tmpSgprIdx3)))
                 elif foldKClampMX:
                     # the K-index clamp limit took idx3: recompute the cluster-local tile index
                     mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \

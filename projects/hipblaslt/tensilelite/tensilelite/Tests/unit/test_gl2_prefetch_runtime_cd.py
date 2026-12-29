@@ -43,6 +43,7 @@ import test_gl2_prefetch_offset as harness  # noqa: E402
 from test_gl2_prefetch_offset import GL2Config, _A, _B, _M, _MXSA, _MXSB  # noqa: E402
 
 SHAPES = runtimeClusterShapes()
+PERSISTENT_SHAPES = runtimeClusterShapes(persistent=True)
 
 # K-contiguous and swizzled-TDM operands: the layouts whose coalesced extent does
 # not depend on the cluster shape. gsu=1 runs the GSU paths with one group, as a
@@ -82,11 +83,43 @@ CONFIGS = [
               depth_u=256, sparse=2, depth_u_metadata=96, gsu=1),
     GL2Config("rt_a_sparse_tlu_meta_edge", [_A(True, 256), _B(True, 256), _M("A", True, 256)],
               depth_u=256, num_threads=32, sparse=1, depth_u_metadata=256, gsu=1, size_i=300, size_j=130),
+    # Persistent (DataParallel, or StreamK with k_start): power-of-two shapes. The edge sizes
+    # leave peers past the tile edge, which are clamped to the edge tile but still prefetch
+    # their own share of the cluster's block.
+    GL2Config("rt_dp_ntlu", [_A(False, 256), _B(False, 256)], depth_u=128, persistent=True),
+    GL2Config("rt_dp_ntlu_edge", [_A(False, 256), _B(False, 256)], depth_u=128, persistent=True,
+              size_i=300, size_j=130),
+    GL2Config("rt_dp_ntlu_dense_edge", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
+              depth_u=64, num_threads=128, persistent=True, size_i=2100, size_j=130),
+    GL2Config("rt_dp_ntlu_edge_saddr", [_A(False, 512, bpe=2), _B(False, 256, bpe=2)],
+              depth_u=64, num_threads=128, persistent=True, saddr=True, inc64=True, size_i=520, size_j=700),
+    GL2Config("rt_dp_swizzled_tdm_edge", [_A(True, 64, swizzled_tdm=True), _B(False, 64, swizzled_tdm=True)],
+              depth_u=256, num_threads=64, persistent=True, size_i=130, size_j=70),
+    GL2Config("rt_dp_tlu_edge", [_A(True, 160, bpe=2), _B(True, 384, bpe=2)], depth_u=128, num_threads=128,
+              persistent=True, size_i=200, size_j=130),
+    GL2Config("rt_dp_mx_edge", [_A(True, 192), _B(True, 192), _MXSA(192), _MXSB(192)],
+              depth_u=256, mx_block=32, persistent=True, size_i=400, size_j=200),
+    GL2Config("rt_dp_mx_edge_tailfold", [_A(True, 192), _B(True, 192), _MXSA(192), _MXSB(192)],
+              depth_u=256, mx_block=32, persistent=True, tail_fold=True, size_i=400, size_j=200),
+    GL2Config("rt_mx_edge_tailfold", [_A(True, 192), _B(True, 192), _MXSA(192), _MXSB(192)],
+              depth_u=256, mx_block=32, tail_fold=True, size_i=400, size_j=200),
+    GL2Config("rt_dp_sparse_tlu_meta_edge", [_A(True, 256), _B(True, 256), _M("A", True, 256)],
+              depth_u=256, num_threads=32, sparse=1, depth_u_metadata=256, persistent=True,
+              size_i=300, size_j=130),
+    GL2Config("rt_sk_kstart_edge", [_A(True, 256), _B(False, 256)], persistent=True, k_start=3,
+              size_i=300, size_j=130),
+    GL2Config("rt_sk_kstart_dense_edge", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
+              depth_u=64, num_threads=128, persistent=True, k_start=5, size_i=2100, size_j=130),
 ]
 
 
 def _runtime(cfg, shape, **kw):
     return replace(cfg, cluster=shape, runtime_cd=True, **kw)
+
+
+def _shapes(cfg):
+    """The shapes the host can launch cfg's runtime kernel with."""
+    return PERSISTENT_SHAPES if cfg.persistent else SHAPES
 
 
 def test_runtime_cluster_shapes():
@@ -95,6 +128,13 @@ def test_runtime_cluster_shapes():
     assert all(1 <= x <= RUNTIME_CLUSTER_MAX_EXTENT and 1 <= y <= RUNTIME_CLUSTER_MAX_EXTENT
                and 2 <= x * y <= RUNTIME_CLUSTER_MAX_WGS for x, y in SHAPES)
     assert (15, 1) in SHAPES and (1, 15) in SHAPES and (4, 4) in SHAPES and (1, 1) not in SHAPES
+
+
+def test_persistent_cluster_shapes():
+    """A persistent spatial cluster is launched with power-of-two extents only."""
+    assert set(PERSISTENT_SHAPES) == {(1, 2), (1, 4), (1, 8), (2, 1), (4, 1), (8, 1), (2, 2), (2, 4),
+                                      (4, 2), (4, 4), (2, 8), (8, 2)}
+    assert set(PERSISTENT_SHAPES) < set(SHAPES)
 
 
 def _check_plan(values):
@@ -171,8 +211,8 @@ def test_runtime_geometry_matches_static(cfg):
     from tensilelite.KernelWriterAssembly import GL2PrefetchLoad
     kernel, tps = _init(_runtime(cfg, (2, 2)))
     for t, tp in tps:
-        assert set(tp["gl2Shapes"]) == set(SHAPES)
-        for cd in SHAPES:
+        assert set(tp["gl2Shapes"]) == set(_shapes(cfg))
+        for cd in _shapes(cfg):
             fixed = replace(cfg, cluster=cd)
             assert tp["gl2Shapes"][cd]["nc"] == harness.tensor_dims(t, fixed)[3], (t.tc, cd)
             assert tp["gl2Shapes"][cd]["nl"] == harness.tensor_gl2nl(t, fixed), (t.tc, cd)
@@ -183,7 +223,7 @@ def test_runtime_geometry_matches_static(cfg):
     if all(tp["gl2nl"] == 1 for _, tp in tps):
         # one instruction everywhere: the lead is the longest fixed-ClusterDim lead
         fixedLeads = []
-        for cd in SHAPES:
+        for cd in _shapes(cfg):
             fixedKernel, fixedTps = _init(replace(cfg, cluster=cd))
             fixedLeads.append(GL2PrefetchLoad.leadCycles(fixedKernel, [tp for _, tp in fixedTps]))
         assert GL2PrefetchLoad.leadCycles(kernel, [tp for _, tp in tps]) == max(fixedLeads)
@@ -200,7 +240,7 @@ def test_dense_config_has_padding():
 @pytest.mark.parametrize("cfg", CONFIGS, ids=lambda c: c.name)
 def test_runtime_codegen(cfg, tmp_path):
     """Generate and assemble the runtime kernel, issueLoad included (CPU)."""
-    asm, _, _ = harness.build_kernel(_runtime(cfg, (3, 5)), with_prefetch=True)
+    asm, _, _ = harness.build_kernel(_runtime(cfg, (2, 4)), with_prefetch=True)
     harness._assemble_for_target(asm, str(tmp_path / f"{cfg.name}.o"))
 
 
@@ -210,7 +250,7 @@ def test_runtime_codegen(cfg, tmp_path):
 def test_runtime_gl2_prefetch_offset(cfg, tmp_path):
     """The runtime kernel tiles each launchable shape's footprint like a fixed-ClusterDim kernel."""
     errors = []
-    for cd in SHAPES:
+    for cd in _shapes(cfg):
         errors += [f"{cd}: {e}" for e in harness.run_config(_runtime(cfg, cd), str(tmp_path))]
     assert not errors, f"Config {cfg.name}: " + "; ".join(errors[:12])
 

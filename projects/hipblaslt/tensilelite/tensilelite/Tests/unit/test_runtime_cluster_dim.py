@@ -183,6 +183,22 @@ def test_gl2_prefetch_runtime_cluster_derives(tmp_path, prefetchGL2):
         assert state["InternalSupportParams"]["SupportUserGSU"] is False
 
 
+@pytest.mark.parametrize("policy", [
+    {},
+    {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["StaticGrid"]},
+], ids=["DataParallel", "StreamK"])
+@pytest.mark.parametrize("prefetchGL2", [1, 2])
+def test_gl2_prefetch_persistent_runtime_cluster_derives(tmp_path, policy, prefetchGL2):
+    """Persistent kernels have GlobalSplitU=0, which the GSU 1 requirement must not reject."""
+    states = _derive_states(_write_variant(tmp_path, _PERSISTENT, "runtime.yaml",
+                                           {**policy, "ClusterDim": [_RUNTIME], "PrefetchGL2": [prefetchGL2]}))
+    assert states
+    for state in states:
+        assert list(state["ClusterDim"]) == _RUNTIME
+        assert state["PrefetchGL2"] == prefetchGL2
+        assert state["GlobalSplitU"] == 0
+
+
 def test_gl2_prefetch_runtime_cluster_needs_gsu1(tmp_path, rejections):
     control = _derive_states(_write_variant(tmp_path, _BF16_TN, "fixed.yaml",
                                             {"ClusterDim": [[2, 2]], "PrefetchGL2": [1], "GlobalSplitU": [2]}))
@@ -213,12 +229,13 @@ def _gl2State(**overrides):
     ({"ProblemType": {"TLUB": True, "SwizzleTensorB": True}}, None),
     ({"ProblemType": {"Sparse": 1, "TLUMetadata": False}}, None),
     ({"GlobalSplitU": -1}, "GlobalSplitU=1"),
+    ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, None),
     ({"SpaceFillingAlgo": [1, 1]}, "SpaceFillingAlgo=[]"),
     ({"ProblemType": {"TLUA": True}}, None),
     ({"ProblemType": {"TLUB": True, "SwizzleTensorB": True}, "TDMInst": 1}, None),
     ({"ProblemType": {"MXBlockB": 32}}, None),
     ({"ProblemType": {"Sparse": 2, "TLUMetadata": True}}, None),
-], ids=["nt", "swizzled-tdm-a", "swizzled-tdm-b", "sparse", "gsu", "sfc", "tlua", "tlub-no-tdm",
+], ids=["nt", "swizzled-tdm-a", "swizzled-tdm-b", "sparse", "gsu", "persistent", "sfc", "tlua", "tlub-no-tdm",
         "mx", "tlu-metadata"])
 def test_gl2_prefetch_runtime_cluster_layouts(rejections, overrides, requirement):
     """The runtime prefetch math covers A/B in every layout, MX scales and metadata in both layouts."""

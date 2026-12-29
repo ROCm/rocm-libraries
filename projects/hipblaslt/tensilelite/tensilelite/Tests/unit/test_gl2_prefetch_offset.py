@@ -233,6 +233,12 @@ class GL2Config:
                               # The grid is one cluster, so the prologue builds the
                               # TTMP6 the hardware would report (position and extents
                               # minus 1) and the kernel reads that sgpr instead.
+    persistent: bool = False  # persistent DataParallel (StreamK with k_start): a peer
+                              # past the tile edge is clamped to the edge tile, as
+                              # ClusterTileMapping.clampPhantomTile does, and still
+                              # takes its share of the prefetch.
+    tail_fold: bool = False   # _TailFolding with K a multiple of DepthU: the K-index
+                              # clamp is emitted and changes no address.
 
     @property
     def lc(self):
@@ -327,7 +333,7 @@ def tensor_gl2nl(spec, cfg):
 def runtime_gl2nl(spec, cfg):
     """Loads per thread of a runtime ClusterDim kernel: the most any launchable shape needs."""
     from tensilelite.ExecutionPolicy import runtimeClusterShapes
-    return max(tensor_gl2nl(spec, replace(cfg, cluster=cd)) for cd in runtimeClusterShapes())
+    return max(tensor_gl2nl(spec, replace(cfg, cluster=cd)) for cd in runtimeClusterShapes(cfg.persistent))
 
 
 def free_dim_size(cfg, subtc):
@@ -799,6 +805,11 @@ def _make_kernel(cfg):
     }
     if cfg.runtime_cd:
         kernel["ClusterDim"] = [-1, -1]
+    if cfg.persistent:
+        kernel["TileProcessingStrategy"] = "DataParallel" if cfg.k_start is None else "StreamK"
+    if cfg.tail_fold:
+        kernel["_TailFolding"] = True
+        kernel["ReuseAcrossPersistent"] = 0
     if m_spec is not None:
         kernel["MacroTileMetadata"] = m_spec.mt
         kernel["_DepthUMetadata"] = cfg.depth_u_metadata
@@ -908,6 +919,12 @@ def build_kernel(cfg, with_prefetch=False):
         # GSU packs the group count and the GSUC bit; SizesSum feeds numIter in the
         # contiguous branch.
         shared += ["GSU", "SizesSum"]
+    assert not (cfg.persistent and cfg.gsu_on), f"{cfg.name}: persistent kernels have GlobalSplitU=0"
+    if cfg.tail_fold:
+        assert not cfg.gsu_on and not cfg.user_args, f"{cfg.name}: tail_fold programs SizesSum itself"
+        shared += ["SizesSum"]
+        w.states.unrollIdx = 0
+        w.tailFoldGsu = lambda kernel: False
     if cfg.k_start is not None:
         assert not cfg.gsu_on, f"{cfg.name}: StreamK forces GlobalSplitU=0"
         shared += ["StreamKLocalStart"]
@@ -1055,6 +1072,8 @@ def build_kernel(cfg, with_prefetch=False):
         # packed GSU kernel argument: group count in the low bits, GSUC in bit 15
         consts += [("GSU", cfg.n_groups | (0x8000 if cfg.gsuc else 0)),
                    ("SizesSum", cfg.k_iters * cfg.depth_u)]
+    if cfg.tail_fold:
+        consts += [("SizesSum", cfg.k_iters * cfg.depth_u)]
     if cfg.user_args:
         consts += [("ArgType", cfg.arg_type)]
         if not cfg.gsu_on:
@@ -1107,6 +1126,13 @@ def build_kernel(cfg, with_prefetch=False):
                                % (w.sgprs["GSUSumIdx"], w.sgprs["WorkGroup2"], cfg.n_groups - 1)))
         prologue.add(TextBlock("  s_lshr_b32 s%d, s%d, %d\n"
                                % (w.sgprs["WorkGroup2"], w.sgprs["WorkGroup2"], cfg.n_groups.bit_length() - 1)))
+    if cfg.persistent:
+        # clampPhantomTile; TTMP6 and WGOUT above keep the peer's own position
+        for wg, subtc in (("WorkGroup0", "A"), ("WorkGroup1", "B")):
+            mt = next((t.mt for t in cfg.tensors if t.subtc == subtc), None)
+            if mt is not None:
+                prologue.add(TextBlock("  s_min_u32 s%d, s%d, %d\n" % (
+                    w.sgprs[wg], w.sgprs[wg], ceil(free_dim_size(cfg, subtc) / mt) - 1)))
 
     # ---- epilogue: for each stage, export (addr - base) per tensor into its own
     # output region, then incrementAddr to advance to the next stage. ----

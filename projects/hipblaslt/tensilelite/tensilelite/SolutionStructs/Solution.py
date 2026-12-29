@@ -842,7 +842,8 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
   handwritten custom kernel declares one fixed shape with its own launch grid.
 
   GL2 prefetch takes each workgroup's place in the cluster from TTMP6, which
-  matches WorkGroup0/1 only at GSU 1 and without a space-filling walk.
+  matches WorkGroup0/1 only at GSU 1 and without a space-filling walk. Persistent
+  kernels have no GSU (GlobalSplitU=0).
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
@@ -858,8 +859,7 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
   ]
   if state["PrefetchGL2"] > 0:
     constraints += [
-        (not isPersistent(state), "TileProcessingStrategy=None with PrefetchGL2"),
-        (state["GlobalSplitU"] == 1, "GlobalSplitU=1 with PrefetchGL2"),
+        (isPersistent(state) or state["GlobalSplitU"] == 1, "GlobalSplitU=1 with PrefetchGL2"),
         (not state["SpaceFillingAlgo"], "SpaceFillingAlgo=[] with PrefetchGL2"),
     ]
   for supported, requirement in constraints:

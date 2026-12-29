@@ -102,11 +102,23 @@ RUNTIME_CLUSTER_MAX_EXTENT = 15
 RUNTIME_CLUSTER_MAX_WGS = 16
 
 
-def runtimeClusterShapes():
-    """Every [x, y] a runtime ClusterDim can be launched with, as (x, y) tuples."""
-    return [(x, y) for y in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
-            for x in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
-            if 2 <= x * y <= RUNTIME_CLUSTER_MAX_WGS]
+# A persistent spatial cluster maps tiles with shifts and masks, so its extents are powers
+# of two, at most 8 in y; isPersistentClusterShape in ContractionSolution.cpp must agree.
+PERSISTENT_CLUSTER_MAX_Y = 8
+
+
+def runtimeClusterShapes(persistent=False):
+    """Every [x, y] a runtime ClusterDim can be launched with, as (x, y) tuples.
+
+    persistent: the shapes of a StaticGrid persistent spatial cluster, a subset.
+    """
+    shapes = [(x, y) for y in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
+              for x in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
+              if 2 <= x * y <= RUNTIME_CLUSTER_MAX_WGS]
+    if persistent:
+        shapes = [(x, y) for x, y in shapes
+                  if x & (x - 1) == 0 and y & (y - 1) == 0 and y <= PERSISTENT_CLUSTER_MAX_Y]
+    return shapes
 
 
 def isStreamKSpatialCluster(state):
