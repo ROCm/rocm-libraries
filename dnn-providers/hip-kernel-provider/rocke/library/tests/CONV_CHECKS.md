@@ -434,4 +434,7 @@ compiler's own dumps and records the build only when every one is reported.
 Then run `gate`: the per-instance numeric check must pass for the local arch
 under the new compiler, and the allocation check covers the arches this
 machine cannot launch. Commit the two data files with the change that needs
-them, or on their own.
+them, or on their own. Both are required: where the budgets cover the loaded
+build and the validation list does not, the allocation tests fail (they skip
+only on a build neither file knows). `--reason` becomes the recorded evidence
+text, so write the whole claim, or append to the text already there.
