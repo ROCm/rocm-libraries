@@ -3542,6 +3542,43 @@ TEST_F(InsertClusterBarrierPassTest, PhaseCloneAndOriginalMustBeAbleToHandshakeT
     }
 }
 
+// The same check on handshakes written by hand: B is a workgroup barrier, s and w are the cluster
+// signal and wait.
+TEST_F(InsertClusterBarrierPassTest, PhaseCloneHandshakeOrderRules) {
+    auto run = [&](const std::string& clone, const std::string& original) {
+        SetUp();
+        auto loop = [&](const std::string& body, const char* head) {
+            createLabel(head);
+            for (const char c : body) {
+                createWMMA(80, 8, 16);
+                if (c == 'B') {
+                    createBarrierSignal(kWorkgroupBarrierId);
+                    createBarrierWait(kWorkgroupBarrierId);
+                } else if (c == 's') {
+                    createBarrierSignal(kClusterBarrierId);
+                } else {
+                    createBarrierWait(kClusterBarrierId);
+                }
+            }
+            createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/92, head);
+        };
+        loop(clone, "label_WmmaHiPrecPhase_0_label_TestLoop");
+        loop(original, "label_TestLoop");
+        runPass();
+    };
+    const char* error = "cannot hand shake with each other";
+    run("swBB", "swBB");
+    run("swBB", "sBwB");
+    // The original loop signals behind its first barrier, and the clone waits in front of it.
+    EXPECT_DEATH(run("swBB", "BswB"), error);
+    EXPECT_DEATH(run("BswB", "swBB"), error);
+    // The clone sends its second signal behind one barrier. A wave in the original loop can be
+    // behind that barrier too and still in front of its first wait, so the cluster barrier could
+    // complete twice for it.
+    EXPECT_DEATH(run("swBsBwB", "sBwBswB"), error);
+    EXPECT_DEATH(run("sBwBswB", "swBsBwB"), error);
+}
+
 TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesEachGetClusterHandshakeWhenKnobOff) {
     const LaterUnrollCopies copies = buildLaterUnrollCopies();
     runPass();

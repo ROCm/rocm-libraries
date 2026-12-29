@@ -2357,10 +2357,9 @@ class InsertClusterBarrierPassImpl : public Pass {
                 }
 
                 // Wave-divergent phase clones (e.g. WmmaHiPrecPhase) execute concurrently
-                // within the same cluster, so paired versions of a loop must handshake in the
-                // same segments. An equal count per trip is not enough: with the handshakes in
-                // different segments, one wave parks on the cluster wait while its wave 0 parks
-                // on the next workgroup barrier. The original loop picks, its clones reuse.
+                // within the same cluster, so paired versions of a loop need the same number of
+                // handshakes per trip. The original loop picks, its clones reuse. An equal count
+                // is not enough: verifyPhaseCloneHandshakes checks the order at the end.
                 std::unordered_map<std::string, std::optional<uint32_t>> sharedPeriod;
                 for (StinkyInstruction* head : heads) {
                     const auto* ld = head->getModifier<LabelData>();

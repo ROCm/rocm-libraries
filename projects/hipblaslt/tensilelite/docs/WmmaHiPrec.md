@@ -138,9 +138,9 @@ the wave tile has at least 64 blocks, and for DoubleStep when both sides are at 
 
 Inside a WMMA window, a ready VALU that feeds a WMMA goes before ds_loads and other fillers. A barrier,
 last ds_load or prefetch that is due still goes first, and so does a tensor_load or prefetch that is the
-next pickable instruction other than a WMMA. The option also lets the last ds_load before a barrier go
-ahead of WMMAs once it is due, in every region of the kernel, even when no such VALU competes. It is only
-useful together with a larger lead. KernelWriter sets it for DoubleStep, with the lead of 48.
+next pickable instruction other than a WMMA. With `DsSpread` on, the option also lets the last ds_load
+before a barrier go ahead of WMMAs once it is due, in every region of the kernel, even when no such VALU
+competes. It is only useful together with a larger lead. KernelWriter sets it for DoubleStep, with the lead of 48.
 
 ### `WmmaHiPrecPhaseHoistXors` (int, default -1 = heuristic)
 

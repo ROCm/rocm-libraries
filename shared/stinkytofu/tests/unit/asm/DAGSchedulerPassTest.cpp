@@ -2694,6 +2694,16 @@ TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstYieldsToHigherLevels) {
             return i == 1 ? createMovableTensorLoad(bb, 220, 224, /*ldsToken=*/2) : nullptr;
         },
         none);
+    // No barrier and tensor_load follow this prefetch, so it has no planned window.
+    check(
+        "released prefetch", 32, 4, 6,
+        [&](int i) -> Rival {
+            return i == 1 ? createGlobalPrefetchB8(bb, /*vaddrReg=*/220, /*saddrReg=*/60) : nullptr;
+        },
+        [](PassFeatureConfig& pfc) {
+            pfc.dagFeatures.prefetchLeadWmmas = 20;
+            pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        });
     // The prefetch is planned 20 WMMAs before the end of the loop, so after WMMA 12, and goes
     // behind the VALUs of that window. If the VALUs had priority, it would miss the window.
     check(

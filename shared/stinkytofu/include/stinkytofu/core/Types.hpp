@@ -196,9 +196,9 @@ struct PassFeatureConfig {
         /// is due goes first, and so does a tensor_load or prefetch that is the next pickable
         /// non-WMMA; a prefetch that is not due does not stop the VALU when a ds_load is next.
         /// The option also turns on the promotion of the last ds_load before a barrier
-        /// (promoteDueLastDs) in every region of the kernel. Such a load can then go ahead of a
-        /// WMMA even when no VALU competes. Without the option only the loop queue-fill policy
-        /// turns that on.
+        /// (promoteDueLastDs) in every region of the kernel where dsSpread is on. Such a load can
+        /// then go ahead of a WMMA even when no VALU competes. Without the option only the loop
+        /// queue-fill policy turns that on.
         bool wmmaParentValuFirst = false;
         /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
         /// consumer in the region, those read by a VALU of the region are ordered first.
