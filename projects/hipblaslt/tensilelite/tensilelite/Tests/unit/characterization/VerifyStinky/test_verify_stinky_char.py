@@ -3,19 +3,21 @@
 # SPDX-License-Identifier: MIT
 ################################################################################
 
-"""Characterization tests for ``tensilelite.verify_stinky_comment_vs_elf_text``:
-the STINKY_TOTAL_INST_BYTES verification logic with synthetic fixtures."""
+"""Test STINKY_TOTAL_INST_BYTES verification and reader selection."""
 
-import importlib
-import os
-import sys
+import subprocess
 from pathlib import Path
 
 import pytest
 
-verify_stinky = importlib.import_module("tensilelite.verify_stinky_comment_vs_elf_text")
+import tensilelite_verify_stinky_elf_text as verify_stinky
+from tensilelite import verify_stinky_comment_vs_elf_text as generator_verifier
 
 pytestmark = pytest.mark.unit
+
+
+def _unexpected_lookup():
+    pytest.fail("readelf search paths were requested before an ELF read was needed")
 
 
 class TestExtractStinkyTotalInstBytes:
@@ -88,52 +90,82 @@ class TestParseDotTextSize:
 class TestFindReadelf:
     """Test readelf executable location."""
 
-    def test_find_readelf_via_path(self, tmp_path, monkeypatch):
-        # Create a fake readelf in a temp directory and put it on PATH
+    def test_find_readelf_in_selected_executable_path(self, tmp_path):
         readelf = tmp_path / "llvm-readelf"
         readelf.write_text("#!/bin/sh\necho fake")
-        os.chmod(readelf, 0o755)
-        monkeypatch.setenv("PATH", str(tmp_path))
-        # Clear ROCM_PATH and LLVM_BIN so it falls back to PATH
-        monkeypatch.delenv("ROCM_PATH", raising=False)
-        monkeypatch.delenv("LLVM_BIN", raising=False)
-        result = verify_stinky._find_readelf()
-        assert result is not None and len(result) == 1
-        assert "llvm-readelf" in result[0]
+        readelf.chmod(0o755)
 
-    def test_find_readelf_rocm_path_first(self, tmp_path, monkeypatch):
-        # ROCM_PATH should be tried first
-        rocm_bin = tmp_path / "rocm" / "bin"
-        rocm_bin.mkdir(parents=True)
-        readelf = rocm_bin / "llvm-readelf"
+        assert verify_stinky._find_readelf([tmp_path]) == readelf
+
+    def test_find_readelf_uses_selected_path_order(self, tmp_path):
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        readelf = second / "llvm-readelf"
         readelf.write_text("#!/bin/sh\necho rocm")
-        os.chmod(readelf, 0o755)
-        monkeypatch.setenv("ROCM_PATH", str(rocm_bin.parent))
-        monkeypatch.delenv("LLVM_BIN", raising=False)
-        result = verify_stinky._find_readelf()
-        assert result is not None
-        assert str(readelf) in result[0]
+        readelf.chmod(0o755)
+        assert verify_stinky._find_readelf([first, second]) == readelf
+        first_readelf = first / "readelf"
+        first_readelf.touch()
+        first_readelf.chmod(0o755)
+        assert verify_stinky._find_readelf([first, second]) == first_readelf
 
-    def test_find_readelf_not_found_returns_none(self, monkeypatch):
-        # Clear all paths
-        monkeypatch.delenv("ROCM_PATH", raising=False)
-        monkeypatch.delenv("LLVM_BIN", raising=False)
-        monkeypatch.setenv("PATH", "/nonexistent/path")
-        result = verify_stinky._find_readelf()
-        # This may or may not be None depending on system, but we're testing the logic
-        # Just verify it returns a list or None
-        assert result is None or isinstance(result, list)
+    def test_find_readelf_not_found_returns_none(self, tmp_path):
+        assert verify_stinky._find_readelf([tmp_path]) is None
 
 
 class TestReadelfSectionHeaders:
     """Test readelf invocation."""
 
-    def test_readelf_not_found(self, monkeypatch):
-        # Mock _find_readelf to return None
-        monkeypatch.setattr(verify_stinky, "_find_readelf", lambda: None)
-        rc, out, err = verify_stinky._readelf_section_headers(Path("/tmp/dummy.o"))
-        assert rc == 127
-        assert "no readelf/llvm-readelf found" in err
+    @pytest.mark.parametrize(
+        "error", [OSError("cannot launch"), subprocess.TimeoutExpired("readelf", 120)]
+    )
+    def test_reader_process_error_is_reported(self, tmp_path, monkeypatch, error):
+        s_path = tmp_path / "kernel.s"
+        s_path.write_text("# STINKY_TOTAL_INST_BYTES: 100\n")
+        o_path = tmp_path / "kernel.o"
+        o_path.touch()
+        readelf = tmp_path / "readelf"
+        readelf.touch()
+        readelf.chmod(0o755)
+
+        def fail(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(verify_stinky.subprocess, "run", fail)
+        rc, _, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=lambda: [tmp_path]
+        )
+        assert rc == 2
+        assert str(error) in err
+
+    def test_generator_retries_with_same_reader(self, tmp_path, monkeypatch):
+        s_path = tmp_path / "kernel.s"
+        s_path.write_text("# STINKY_TOTAL_INST_BYTES: 16\n")
+        o_path = tmp_path / "kernel.o"
+        o_path.touch()
+        readelf = tmp_path / "llvm-readelf"
+        readelf.touch()
+        readelf.chmod(0o755)
+        monkeypatch.setattr(generator_verifier, "executable_search_paths", lambda: [tmp_path])
+        commands = []
+
+        def run(argv, **kwargs):
+            commands.append(argv)
+            if "-W" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "unsupported option")
+            return subprocess.CompletedProcess(argv, 0, ".text PROGBITS 0 0 10 AX", "")
+
+        monkeypatch.setattr(verify_stinky.subprocess, "run", run)
+        rc, out, err = generator_verifier.verify_stinky_paths(s_path, o_path)
+        assert rc == 0
+        assert "OK STINKY_TOTAL_INST_BYTES=16" in out
+        assert not err
+        assert commands == [
+            [str(readelf), "-W", "-S", str(o_path)],
+            [str(readelf), "-S", str(o_path)],
+        ]
 
 
 class TestVerifyStinkyPaths:
@@ -143,7 +175,9 @@ class TestVerifyStinkyPaths:
         s_path = tmp_path / "missing.s"
         o_path = tmp_path / "kernel.o"
         o_path.write_bytes(b"")
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        rc, out, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=_unexpected_lookup
+        )
         assert rc == 2
         assert "missing file" in err
 
@@ -151,7 +185,9 @@ class TestVerifyStinkyPaths:
         s_path = tmp_path / "kernel.s"
         s_path.write_text("# STINKY_TOTAL_INST_BYTES: 100\n")
         o_path = tmp_path / "missing.o"
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        rc, out, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=_unexpected_lookup
+        )
         assert rc == 2
         assert "missing file" in err
 
@@ -160,7 +196,9 @@ class TestVerifyStinkyPaths:
         s_path.write_text("# just assembly\n.section .text\n")
         o_path = tmp_path / "kernel.o"
         o_path.write_bytes(b"")
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        rc, out, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=_unexpected_lookup
+        )
         assert rc == 0
         assert "skip" in out.lower()
 
@@ -178,18 +216,23 @@ class TestVerifyStinkyPaths:
             return original_read(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", mock_read)
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        rc, out, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=_unexpected_lookup
+        )
         assert rc == 2
         assert "read" in err
 
-    def test_verify_readelf_failure_no_tools(self, tmp_path, monkeypatch):
+    def test_generator_does_not_fall_back_to_host_path(self, tmp_path, monkeypatch):
         s_path = tmp_path / "kernel.s"
         s_path.write_text("# STINKY_TOTAL_INST_BYTES: 100\n")
         o_path = tmp_path / "kernel.o"
         o_path.write_bytes(b"")
-        # Mock _find_readelf to return None
-        monkeypatch.setattr(verify_stinky, "_find_readelf", lambda: None)
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        readelf = tmp_path / "readelf"
+        readelf.touch()
+        readelf.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(generator_verifier, "executable_search_paths", lambda: [tmp_path / "rocm"])
+        rc, out, err = generator_verifier.verify_stinky_paths(s_path, o_path)
         assert rc == 2
         assert "readelf" in err.lower()
 
@@ -199,12 +242,17 @@ class TestVerifyStinkyPaths:
         o_path = tmp_path / "kernel.o"
         o_path.write_bytes(b"")
         # Mock _readelf_section_headers to return valid but text-free output
+        readelf = tmp_path / "readelf"
+        readelf.touch()
+        readelf.chmod(0o755)
         monkeypatch.setattr(
             verify_stinky,
             "_readelf_section_headers",
-            lambda p: (0, "Section Headers:\n[.rodata]", ""),
+            lambda path, exe: (0, "Section Headers:\n[.rodata]", ""),
         )
-        rc, out, err = verify_stinky.verify_stinky_paths(s_path, o_path)
+        rc, out, err = verify_stinky.verify_stinky_paths(
+            s_path, o_path, search_paths=lambda: [tmp_path]
+        )
         assert rc == 2
         assert "could not find .text" in err
 

@@ -24,6 +24,7 @@ Review CMake targets, options, presets, install rules and CI configuration.
 - **CI files.** Workflow changes keep required checks, do not weaken triggers or skip suites,
   and pin actions and refs. A new `.github/skip-ci-config.toml` pattern matches no path that
   is built or installed.
-- **Version.** `version.json` and generated version headers change when the contract does.
+- **Version.** Package and plugin API version numbers are checked every round by the *Package versions* step (step 7) of
+  [public-api.md](public-api.md); this lane files no version-number finding.
 
 Read the full CMake file for each change, not just the hunk: ordering and scope matter.

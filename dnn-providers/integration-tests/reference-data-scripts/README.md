@@ -489,7 +489,7 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_conv_fwd_
 ```
 
 - It writes `{quick,standard,comprehensive,full}/ConvolutionFwd/Default` and
-  `{quick,standard,comprehensive,full}/ConvolutionFwdPointwise/{Default,Variant2..Variant6}`,
+  `{quick,standard,comprehensive,full}/ConvolutionFwdPointwise/{Default,Variant2..Variant7}`,
   each with `graph.template.json`, `sweep.json` and `support.json`. A topology
   that has no case at a level gets no directory there.
 - Before it writes, it removes the `ConvolutionFwd` and `ConvolutionFwdPointwise`

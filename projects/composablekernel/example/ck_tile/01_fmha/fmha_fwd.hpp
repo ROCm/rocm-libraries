@@ -746,7 +746,7 @@ fmha_batch_prefill_select_kv_load_mode(ck_tile::index_t page_block_size,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& s = {})
 {
     assert(args.nhead_q % args.nhead_k == 0);
     auto kargs = [&] {
@@ -812,7 +812,11 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.batch,
+                                             args.max_seqlen_q,
+                                             args.seqlen_k,
+                                             s.stream_id_);
         }
         else
         { // create batch mode kernel arguments
@@ -876,7 +880,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             s.stream_id_);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -891,8 +896,7 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        dim3 grids = FmhaKernel::GridSize(
-            args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k_ptr != nullptr);
+        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
         return ck_tile::make_tuple(kargs, grids);
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
@@ -937,7 +941,7 @@ inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args& a,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& = {})
 {
     if(args.max_logits_ptr != nullptr)
     {

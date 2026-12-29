@@ -1414,6 +1414,19 @@ class BwdDqKvGmemToLdsLoader(ParityKvGmemToLdsLoader):
 
         _stage_tile()
 
+    def _stage_linear(self, tile_start, src_div, stride_seq_v, dma_m0, buf_id):
+        self.stride_kv_n_v = stride_seq_v
+        self.dma_stage = 0
+        soffset = tile_start * stride_seq_v
+        self._async_load_kv_linear(
+            dma_m0,
+            buf_id,
+            src_div,
+            self.kv_gmem_elem_offset,
+            soffset,
+            self.NUM_DMA_K,
+        )
+
     def stage_k(self, tile_start):
         """K into the V region: GEMM1's and GEMM3's A operand, one copy."""
         self._stage(
@@ -1423,6 +1436,18 @@ class BwdDqKvGmemToLdsLoader(ParityKvGmemToLdsLoader):
     def stage_v(self, tile_start):
         """V into the K region: GEMM2's A operand."""
         self._stage(
+            tile_start, self.v_div, self.stride_v_seq_v, self.ctx_ref.k_dma_m0, 0
+        )
+
+    def stage_k_linear(self, tile_start):
+        """Branchless K stage for interior tiles guaranteed wholly inside [live_lo, live_end)."""
+        self._stage_linear(
+            tile_start, self.k_div, self.stride_k_seq_v, self.ctx_ref.v_dma_m0, 0
+        )
+
+    def stage_v_linear(self, tile_start):
+        """Branchless V stage for interior tiles guaranteed wholly inside [live_lo, live_end)."""
+        self._stage_linear(
             tile_start, self.v_div, self.stride_v_seq_v, self.ctx_ref.k_dma_m0, 0
         )
 

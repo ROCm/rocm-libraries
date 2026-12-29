@@ -5,13 +5,16 @@
 // Compiled via HipRTC with -DQ_TYPE -DK_TYPE -DV_TYPE -DO_TYPE -DDO_TYPE -DDQ_TYPE -DDK_TYPE
 // -DDV_TYPE -DMASK_TYPE -DCOMPUTE_TYPE (float).
 //
-// Mirrors CpuFpReferenceSdpa::backward exactly, without atomics: every output element is owned
-// by one thread, which sums its terms in the CPU's (b, hQ, sq, skv) order.
+// Mirrors CpuFpReferenceSdpa::backward exactly, without atomics: each output element is
+// accumulated in the CPU's (b, hQ, sq, skv) order.
 //   sdpaBwdRowStatsRef  one thread per (b, h, sq): D = sum(dO * O), and the row's LSE (given)
 //                       or recomputed max / exp-sum.
-//   sdpaBwdDqRef        one thread per dQ element.
-//   sdpaBwdDkRef        one thread per dK element (loops the query heads of its KV group).
-//   sdpaBwdDvRef        one thread per dV element.
+//   sdpaBwdDqRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, h, sq) dQ row with
+//                       LDS-tiled dS sharing across D.
+//   sdpaBwdDkRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, hk, skv) dK row with
+//                       LDS-tiled dS sharing across D (loops query heads of its KV group).
+//   sdpaBwdDvRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, hv, skv) dV row with
+//                       LDS-tiled P sharing across Dv (loops query heads of its KV group).
 //   sdpaBwdDSinkRef     one thread per query head: dSink = -sum exp(sink - LSE) * D over the live
 //                       rows, in the CPU's (b, sq) order, fp32 accumulate, one rounding.
 //   sdpaBwdDBiasRef     one thread per dBias element (loops the dims the bias broadcasts).
@@ -204,121 +207,285 @@ extern "C" __global__ void sdpaBwdRowStatsRef(SdpaBwdArgs a)
 
 extern "C" __global__ void sdpaBwdDqRef(SdpaBwdArgs a)
 {
-    long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if(idx >= a.batch * a.numHeads * a.seqQ * a.headDim)
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
+    constexpr int MAX_D_CHUNKS = 8;
+
+    const long long row = static_cast<long long>(blockIdx.x);
+    if(row >= a.batch * a.numHeads * a.seqQ)
     {
         return;
     }
-    const long long d = idx % a.headDim;
-    long long t = idx / a.headDim;
-    const long long sq = t % a.seqQ;
-    t /= a.seqQ;
+    const int tid = static_cast<int>(threadIdx.x);
+    const long long sq = row % a.seqQ;
+    const long long t = row / a.seqQ;
     const long long h = t % a.numHeads;
     const long long b = t / a.numHeads;
     const long long liveQ = sdpa_common::liveLength(a.seqLenQ, a.seqLenQStride, b, a.seqQ);
     const long long liveKv = sdpa_common::liveLength(a.seqLenKv, a.seqLenKvStride, b, a.seqKv);
     const auto* k = static_cast<const K_TYPE*>(a.k);
     const long long kvHeadK = h / (a.numHeads / a.numHeadsK);
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-    if(sq < liveQ)
+    DQ_TYPE* dQ = static_cast<DQ_TYPE*>(a.dQ);
+    const long long dqRowBase = b * a.dQStr.s[0] + h * a.dQStr.s[1] + sq * a.dQStr.s[2];
+
+    if(sq >= liveQ)
     {
-        for(long long skv = 0; skv < liveKv; ++skv)
+        for(long long d = tid; d < a.headDim; d += TILE)
         {
-            if(sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
+            dQ[dqRowBase + d * a.dQStr.s[3]] = fromAccum(static_cast<COMPUTE_TYPE>(0), dQ);
+        }
+        return;
+    }
+
+    __shared__ COMPUTE_TYPE sFactor[TILE];
+    __shared__ unsigned char sMasked[TILE];
+
+    for(long long dBase = 0; dBase < a.headDim;
+        dBase += static_cast<long long>(TILE) * MAX_D_CHUNKS)
+    {
+        COMPUTE_TYPE acc[MAX_D_CHUNKS];
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            acc[c] = static_cast<COMPUTE_TYPE>(0);
+        }
+
+        for(long long base = 0; base < liveKv; base += TILE)
+        {
+            const long long skv = base + tid;
+            const int tileLen = static_cast<int>((liveKv - base) < TILE ? (liveKv - base) : TILE);
+            if(skv < liveKv && !sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
             {
-                continue;
+                sMasked[tid] = 0U;
+                sFactor[tid] = dS(a, b, h, sq, skv) * softcapGrad(a, b, h, sq, skv)
+                               * static_cast<COMPUTE_TYPE>(a.score.scale);
             }
-            acc += dS(a, b, h, sq, skv) * softcapGrad(a, b, h, sq, skv)
-                   * static_cast<COMPUTE_TYPE>(a.score.scale)
-                   * toAccum(k[b * a.kStr.s[0] + kvHeadK * a.kStr.s[1] + skv * a.kStr.s[2]
-                               + d * a.kStr.s[3]]);
+            else
+            {
+                sMasked[tid] = 1U;
+                sFactor[tid] = static_cast<COMPUTE_TYPE>(0);
+            }
+            __syncthreads();
+
+            for(int j = 0; j < tileLen; ++j)
+            {
+                if(sMasked[j] != 0U)
+                {
+                    continue;
+                }
+                const COMPUTE_TYPE factor = sFactor[j];
+                const long long kRowBase
+                    = b * a.kStr.s[0] + kvHeadK * a.kStr.s[1] + (base + j) * a.kStr.s[2];
+                for(int c = 0; c < MAX_D_CHUNKS; ++c)
+                {
+                    const long long d = dBase + static_cast<long long>(c) * TILE + tid;
+                    if(d < a.headDim)
+                    {
+                        acc[c] += factor * toAccum(k[kRowBase + d * a.kStr.s[3]]);
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            const long long d = dBase + static_cast<long long>(c) * TILE + tid;
+            if(d < a.headDim)
+            {
+                dQ[dqRowBase + d * a.dQStr.s[3]] = fromAccum(acc[c], dQ);
+            }
         }
     }
-    DQ_TYPE* dQ = static_cast<DQ_TYPE*>(a.dQ);
-    dQ[b * a.dQStr.s[0] + h * a.dQStr.s[1] + sq * a.dQStr.s[2] + d * a.dQStr.s[3]]
-        = fromAccum(acc, dQ);
 }
 
 extern "C" __global__ void sdpaBwdDkRef(SdpaBwdArgs a)
 {
-    long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if(idx >= a.batch * a.numHeadsK * a.seqKv * a.headDim)
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
+    constexpr int MAX_D_CHUNKS = 8;
+
+    const long long keyRow = static_cast<long long>(blockIdx.x);
+    if(keyRow >= a.batch * a.numHeadsK * a.seqKv)
     {
         return;
     }
-    const long long d = idx % a.headDim;
-    long long t = idx / a.headDim;
-    const long long skv = t % a.seqKv;
-    t /= a.seqKv;
+    const int tid = static_cast<int>(threadIdx.x);
+    const long long skv = keyRow % a.seqKv;
+    const long long t = keyRow / a.seqKv;
     const long long hk = t % a.numHeadsK;
     const long long b = t / a.numHeadsK;
     const long long liveQ = sdpa_common::liveLength(a.seqLenQ, a.seqLenQStride, b, a.seqQ);
     const long long liveKv = sdpa_common::liveLength(a.seqLenKv, a.seqLenKvStride, b, a.seqKv);
     const long long group = a.numHeads / a.numHeadsK;
     const auto* q = static_cast<const Q_TYPE*>(a.q);
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-    if(skv < liveKv)
+    DK_TYPE* dK = static_cast<DK_TYPE*>(a.dK);
+    const long long dkRowBase = b * a.dKStr.s[0] + hk * a.dKStr.s[1] + skv * a.dKStr.s[2];
+
+    if(skv >= liveKv)
     {
+        for(long long d = tid; d < a.headDim; d += TILE)
+        {
+            dK[dkRowBase + d * a.dKStr.s[3]] = fromAccum(static_cast<COMPUTE_TYPE>(0), dK);
+        }
+        return;
+    }
+
+    __shared__ COMPUTE_TYPE sFactor[TILE];
+    __shared__ unsigned char sMasked[TILE];
+
+    for(long long dBase = 0; dBase < a.headDim;
+        dBase += static_cast<long long>(TILE) * MAX_D_CHUNKS)
+    {
+        COMPUTE_TYPE acc[MAX_D_CHUNKS];
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            acc[c] = static_cast<COMPUTE_TYPE>(0);
+        }
+
         for(long long h = hk * group; h < (hk + 1) * group; ++h)
         {
-            for(long long sq = 0; sq < liveQ; ++sq)
+            for(long long base = 0; base < liveQ; base += TILE)
             {
-                if(sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
+                const long long sq = base + tid;
+                const int tileLen = static_cast<int>((liveQ - base) < TILE ? (liveQ - base) : TILE);
+                if(sq < liveQ && !sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
                 {
-                    continue;
+                    sMasked[tid] = 0U;
+                    sFactor[tid] = dS(a, b, h, sq, skv) * softcapGrad(a, b, h, sq, skv)
+                                   * static_cast<COMPUTE_TYPE>(a.score.scale);
                 }
-                acc += dS(a, b, h, sq, skv) * softcapGrad(a, b, h, sq, skv)
-                       * static_cast<COMPUTE_TYPE>(a.score.scale)
-                       * toAccum(q[b * a.qStr.s[0] + h * a.qStr.s[1] + sq * a.qStr.s[2]
-                                   + d * a.qStr.s[3]]);
+                else
+                {
+                    sMasked[tid] = 1U;
+                    sFactor[tid] = static_cast<COMPUTE_TYPE>(0);
+                }
+                __syncthreads();
+
+                for(int j = 0; j < tileLen; ++j)
+                {
+                    if(sMasked[j] != 0U)
+                    {
+                        continue;
+                    }
+                    const COMPUTE_TYPE factor = sFactor[j];
+                    const long long qRowBase
+                        = b * a.qStr.s[0] + h * a.qStr.s[1] + (base + j) * a.qStr.s[2];
+                    for(int c = 0; c < MAX_D_CHUNKS; ++c)
+                    {
+                        const long long d = dBase + static_cast<long long>(c) * TILE + tid;
+                        if(d < a.headDim)
+                        {
+                            acc[c] += factor * toAccum(q[qRowBase + d * a.qStr.s[3]]);
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+        }
+
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            const long long d = dBase + static_cast<long long>(c) * TILE + tid;
+            if(d < a.headDim)
+            {
+                dK[dkRowBase + d * a.dKStr.s[3]] = fromAccum(acc[c], dK);
             }
         }
     }
-    DK_TYPE* dK = static_cast<DK_TYPE*>(a.dK);
-    dK[b * a.dKStr.s[0] + hk * a.dKStr.s[1] + skv * a.dKStr.s[2] + d * a.dKStr.s[3]]
-        = fromAccum(acc, dK);
 }
 
 extern "C" __global__ void sdpaBwdDvRef(SdpaBwdArgs a)
 {
-    long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if(idx >= a.batch * a.numHeadsV * a.seqKv * a.headDimV)
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
+    constexpr int MAX_D_CHUNKS = 8;
+
+    const long long keyRow = static_cast<long long>(blockIdx.x);
+    if(keyRow >= a.batch * a.numHeadsV * a.seqKv)
     {
         return;
     }
-    const long long dv = idx % a.headDimV;
-    long long t = idx / a.headDimV;
-    const long long skv = t % a.seqKv;
-    t /= a.seqKv;
+    const int tid = static_cast<int>(threadIdx.x);
+    const long long skv = keyRow % a.seqKv;
+    const long long t = keyRow / a.seqKv;
     const long long hv = t % a.numHeadsV;
     const long long b = t / a.numHeadsV;
     const long long liveQ = sdpa_common::liveLength(a.seqLenQ, a.seqLenQStride, b, a.seqQ);
     const long long liveKv = sdpa_common::liveLength(a.seqLenKv, a.seqLenKvStride, b, a.seqKv);
     const long long group = a.numHeads / a.numHeadsV;
     const auto* dO = static_cast<const DO_TYPE*>(a.dO);
-    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
-    if(skv < liveKv)
+    DV_TYPE* dV = static_cast<DV_TYPE*>(a.dV);
+    const long long dvRowBase = b * a.dVStr.s[0] + hv * a.dVStr.s[1] + skv * a.dVStr.s[2];
+
+    if(skv >= liveKv)
     {
+        for(long long dv = tid; dv < a.headDimV; dv += TILE)
+        {
+            dV[dvRowBase + dv * a.dVStr.s[3]] = fromAccum(static_cast<COMPUTE_TYPE>(0), dV);
+        }
+        return;
+    }
+
+    __shared__ COMPUTE_TYPE sProb[TILE];
+    __shared__ unsigned char sMasked[TILE];
+
+    for(long long dBase = 0; dBase < a.headDimV;
+        dBase += static_cast<long long>(TILE) * MAX_D_CHUNKS)
+    {
+        COMPUTE_TYPE acc[MAX_D_CHUNKS];
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            acc[c] = static_cast<COMPUTE_TYPE>(0);
+        }
+
         for(long long h = hv * group; h < (hv + 1) * group; ++h)
         {
-            for(long long sq = 0; sq < liveQ; ++sq)
+            for(long long base = 0; base < liveQ; base += TILE)
             {
-                if(sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
+                const long long sq = base + tid;
+                const int tileLen = static_cast<int>((liveQ - base) < TILE ? (liveQ - base) : TILE);
+                if(sq < liveQ && !sdpa_common::bandMasked(a.score, sq, skv, liveQ, liveKv))
                 {
-                    continue;
+                    sMasked[tid] = 0U;
+                    sProb[tid] = prob(a, rowIndex(a, b, h, sq), score(a, b, h, sq, skv))
+                                 * static_cast<COMPUTE_TYPE>(a.dropoutScale)
+                                 * dropoutMaskAt(a, b, h, sq, skv);
                 }
-                const COMPUTE_TYPE p = prob(a, rowIndex(a, b, h, sq), score(a, b, h, sq, skv))
-                                       * static_cast<COMPUTE_TYPE>(a.dropoutScale)
-                                       * dropoutMaskAt(a, b, h, sq, skv);
-                acc += p
-                       * toAccum(dO[b * a.dOStr.s[0] + h * a.dOStr.s[1] + sq * a.dOStr.s[2]
-                                    + dv * a.dOStr.s[3]]);
+                else
+                {
+                    sMasked[tid] = 1U;
+                    sProb[tid] = static_cast<COMPUTE_TYPE>(0);
+                }
+                __syncthreads();
+
+                for(int j = 0; j < tileLen; ++j)
+                {
+                    if(sMasked[j] != 0U)
+                    {
+                        continue;
+                    }
+                    const COMPUTE_TYPE p = sProb[j];
+                    const long long doRowBase
+                        = b * a.dOStr.s[0] + h * a.dOStr.s[1] + (base + j) * a.dOStr.s[2];
+                    for(int c = 0; c < MAX_D_CHUNKS; ++c)
+                    {
+                        const long long dv = dBase + static_cast<long long>(c) * TILE + tid;
+                        if(dv < a.headDimV)
+                        {
+                            acc[c] += p * toAccum(dO[doRowBase + dv * a.dOStr.s[3]]);
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+        }
+
+        for(int c = 0; c < MAX_D_CHUNKS; ++c)
+        {
+            const long long dv = dBase + static_cast<long long>(c) * TILE + tid;
+            if(dv < a.headDimV)
+            {
+                dV[dvRowBase + dv * a.dVStr.s[3]] = fromAccum(acc[c], dV);
             }
         }
     }
-    DV_TYPE* dV = static_cast<DV_TYPE*>(a.dV);
-    dV[b * a.dVStr.s[0] + hv * a.dVStr.s[1] + skv * a.dVStr.s[2] + dv * a.dVStr.s[3]]
-        = fromAccum(acc, dV);
 }
 
 extern "C" __global__ void sdpaBwdDBiasRef(SdpaBwdArgs a)
