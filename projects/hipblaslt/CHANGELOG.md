@@ -7,7 +7,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 ### Added
 
 * Grouped GEMM library logic for BF16 (BBS), BF16-to-FP32 (BSS), FP8-to-FP8 (F8F8S), and FP8-to-BF16 (F8BS) on gfx950 (MI350X), all four transpose orientations. These are untuned single-kernel solutions that provide initial coverage where none existed.
-* `HIPBLASLT_MATMUL_DESC_FAST_ACCUM` (`int8_t`, default `1`) and `hipblaslt-bench --fast_accum`. On gfx1250, `0` selects precise accumulation for GEMMs whose A and B are both FP8 or BF8, with or without MX scales. The uniform summation order request chooses between the two precise kernels. The device library builds those kernels unless `TENSILELITE_FAST_ACCUM_VARIANTS` is `OFF`. `gfx1250-strict` has only the Default kernels.
+* `HIPBLASLT_MATMUL_DESC_FAST_ACCUM` (`int8_t`, default `1`) and `hipblaslt-bench --fast_accum`. On gfx1250, `0` selects precise accumulation for GEMMs whose A and B are both FP8 or BF8, with or without MX scales. The uniform summation order request chooses between the two precise kernels. The device library builds those kernels unless `TENSILELITE_FAST_ACCUM_VARIANTS` is `OFF`. `gfx1250-strict` has only the Default kernels. Most of the precise kernels are untuned: they use the tile sizes and size tables of the Default kernels, so they can be slower than tuned ones.
 * `hipblaslt-bench --partitions N --split_dim M|N|B`, which runs `testing_matmul` through the
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.

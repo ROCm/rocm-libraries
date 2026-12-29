@@ -4384,27 +4384,39 @@ inline bool onlineTunable(const RocblasltContractionProblem& prob)
     return tuningCacheKeyable(prob) && !prob.adaptive_sm_count && !isFusedAllToAll(prob);
 }
 
+namespace
+{
+    // The contraction at index of a single or grouped GEMM, null if there is none.
+    const TensileLite::ContractionProblemGemm*
+        gemmForTest(const std::shared_ptr<void>& gemmData, bool grouped, size_t index)
+    {
+        if(!gemmData)
+            return nullptr;
+        if(!grouped)
+            return index == 0 ? ExtractProblemGemm(gemmData) : nullptr;
+        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        return index < data->problem.gemms.size() ? &data->problem.gemms[index] : nullptr;
+    }
+}
+
 extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_scheduling_for_test(
     std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* smCount, int32_t* mode)
 {
-    if(!gemmData || !smCount || !mode)
+    const auto* problem = gemmForTest(gemmData, grouped, index);
+    if(!problem || !smCount || !mode)
         return false;
-    const TensileLite::ContractionProblemGemm* problem = nullptr;
-    if(grouped)
-    {
-        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
-        if(index >= data->problem.gemms.size())
-            return false;
-        problem = &data->problem.gemms[index];
-    }
-    else
-    {
-        if(index != 0)
-            return false;
-        problem = ExtractProblemGemm(gemmData);
-    }
     *smCount = problem->getParams().smCountTarget();
     *mode    = problem->getParams().streamKTileSchedulingMode();
+    return true;
+}
+
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_uniform_summation_order_for_test(
+    std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* order)
+{
+    const auto* problem = gemmForTest(gemmData, grouped, index);
+    if(!problem || !order)
+        return false;
+    *order = problem->getParams().uniformSummationOrder();
     return true;
 }
 
