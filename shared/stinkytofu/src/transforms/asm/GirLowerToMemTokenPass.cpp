@@ -24,12 +24,6 @@
 namespace {
 using namespace stinkytofu;
 
-std::string listOf(const std::set<int>& tokens) {
-    std::string out = "{";
-    for (int token : tokens) out += (out.size() > 1 ? "," : "") + std::to_string(token);
-    return out + "}";
-}
-
 class GirLowerToMemTokenPass final : public Pass {
    public:
     static char ID;
@@ -60,9 +54,8 @@ class GirLowerToMemTokenPass final : public Pass {
             }
         }
         for (auto& [inst, tokens] : lowered)
-            if (!inst->getModifier<MemTokenData>())
-                inst->addModifier<MemTokenData>(
-                    MemTokenData{std::vector<int>(tokens.begin(), tokens.end())});
+            inst->addModifier<MemTokenData>(
+                MemTokenData{std::vector<int>(tokens.begin(), tokens.end())});
         function.eraseStructMetaData(kGirFrameContractKey);
         function.eraseStringMetaData(kGirFrameContractKey);
         return PreservedAnalyses::none();
@@ -88,20 +81,14 @@ class GirLowerToMemTokenPass final : public Pass {
     std::set<int> tokensOf(const StinkyInstruction& inst, const BasicBlock& block,
                            const GirFrameAnalysis::Result& frames) const {
         const auto* action = inst.getModifier<GirActionData>();
-        const auto* carried = inst.getModifier<MemTokenData>();
+        if (inst.getModifier<MemTokenData>())
+            refuse(inst, block, "the producer of a lowered kernel put a memory token on it");
         if (isWorkgroupBarrier(inst) && (!action || action->kind != GirActionKind::Fence))
             refuse(inst, block, "a workgroup barrier names no buffer it guards");
         std::set<int> tokens;
         if (action)
             for (const GirAccessData& access : action->accesses)
                 tokens.insert(tokenOf(access, *action, inst, block, frames));
-        if (carried) {
-            const std::set<int> given(carried->tokens.begin(), carried->tokens.end());
-            if (given != tokens)
-                refuse(inst, block,
-                       "the contract gives tokens " + listOf(tokens) + " but the producer " +
-                           listOf(given));
-        }
         return tokens;
     }
 

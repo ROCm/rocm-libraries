@@ -660,12 +660,12 @@ ring is `numLDSBlk`. The phase of a generation on entering a block is the number
 of its swaps control has run through, which is what the hardware address says on
 every path.
 
-**Reference path and `gdelta`.** The recorder chose each access's token, an
-absolute buffer, along program order. A block's reference path comes from the
+**Reference path and `gdelta`.** The recorder names the buffer of each access, an
+absolute one, along program order. A block's reference path comes from the
 predecessor latest in program order that control reaches and that does not reach
 it by a back edge, so it runs every loop once. The swaps on that path before the
 block are its text frame, and an access is written as
-`gdelta = (token - text frame) mod ring` of its generation.
+`gdelta = (buffer - text frame) mod ring` of its generation.
 
 The same text frames are the contract's `text` records.
 
@@ -688,13 +688,18 @@ on the reference path.
 - an LDS instruction of the span carries no action data (K1);
 - an instruction not marked as a swap or rebuild writes an LDS address the frame
   already follows, or an access follows its stream's reset (K5);
-- the token of a TDM fill or an LDS read is not the buffer its descriptor or read
+- the buffer a TDM fill or an LDS read names is not the one its descriptor or read
   address points at: the block-entry phase of its stream moved on by the swaps the
   block makes before the access (K6);
-- the tokens of a barrier are not exactly the buffers its `fence` action guards;
+- the buffers a barrier names are not exactly those its `fence` action guards;
 - an action lies outside the span, or where control never reaches;
 - the swaps lie in more than one loop, the loop's header holds no action, or a
   generation's accesses do not tie it to that loop.
+
+For a kernel of Lower, `checkLowering` then derives the tokens from the contract as
+`GirLowerToMemTokenPass` will, and refuses the kernel when an instruction would get
+another buffer's than the one the recorder noted for it. The kernel itself carries
+no memory token, so StinkyTofu has nothing to compare with.
 
 `StinkyTofuGirFrameDumpDir` writes the frontend's view, `<kernel>.frontend.gfd`,
 next to StinkyTofu's `<kernel>.backend.gfd`, and

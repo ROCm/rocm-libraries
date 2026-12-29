@@ -2802,16 +2802,14 @@ constexpr const char* kEnteredLoopText =
 
 /// What to change in the entered loop's contract facts, for the refusals below.
 struct LoweredLoop {
-    int readGdelta = 0;       ///< the read's delta; its token stays 0
-    int fenceGdelta = 1;      ///< the second barrier's delta; its token stays 1
     bool secondFence = true;  ///< whether the second barrier is a fence at all
     int ring = 2;
-    bool actions = true;  ///< whether the instructions carry GIR action data
-    bool tokens = true;   ///< whether the producer's tokens are on the instructions
+    bool tokens = false;  ///< whether the producer put its tokens on the instructions
 };
 
 // The entered loop shared by two waves, with a split barrier before the read and one after it,
-// ahead of the next trip's fill: the tokens the producer numbered along its text path.
+// ahead of the next trip's fill. The tokens are those of a producer that numbers the buffers along
+// its text path and writes them itself.
 void buildBarrieredEnteredLoop(Function& function, const LoweredLoop& with = {}) {
     setFunctionArch(function, GfxArchID::Gfx1250);
     setFunctionNumWaves(function, 2);
@@ -2822,8 +2820,7 @@ void buildBarrieredEnteredLoop(Function& function, const LoweredLoop& with = {})
     const auto stamp = [&](StinkyInstruction* inst, uint64_t action, uint64_t anchor,
                            GirActionKind kind, GirAccessData access, int token,
                            bool tagged = true) {
-        if (with.actions && tagged)
-            inst->addModifier<GirActionData>(GirActionData{action, anchor, kind, {access}});
+        if (tagged) inst->addModifier<GirActionData>(GirActionData{action, anchor, kind, {access}});
         if (with.tokens) inst->addModifier<MemTokenData>(MemTokenData{std::vector<int>{token}});
     };
     stamp(createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8), 0, 0, GirActionKind::Tensor,
@@ -2838,9 +2835,8 @@ void buildBarrieredEnteredLoop(Function& function, const LoweredLoop& with = {})
     };
     barrier(1, GirAccessData{false, 0, with.ring, 0, 0, -1, true}, 0, true);
     stamp(createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20), 2, 1, GirActionKind::Ds,
-          GirAccessData{false, 0, with.ring, 0, with.readGdelta, -1, true}, 0);
-    barrier(3, GirAccessData{true, 0, with.ring, 0, with.fenceGdelta, -1, true}, 1,
-            with.secondFence);
+          GirAccessData{false, 0, with.ring, 0, 0, -1, true}, 0);
+    barrier(3, GirAccessData{true, 0, with.ring, 0, 1, -1, true}, 1, with.secondFence);
     stamp(createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8), 4, 1, GirActionKind::Tensor,
           GirAccessData{true, 0, with.ring, 0, 1, -1, true}, 1);
 }
@@ -2857,9 +2853,8 @@ void lowerLoop(Function& function, const LoweredLoop& with, const char* contract
 
 // Lower hands the region on as a kernel written with tokens: after the import, the dump, the edge
 // check, the coverage dump and the lowering, no later pass can tell the function from one that
-// never had a contract, whether or not its producer still wrote the tokens. Without the lowering a
-// function its producer left the tokens off comes out another way, so the comparison is not
-// vacuous.
+// never had a contract and whose producer wrote the tokens. Without the lowering it comes out
+// another way, so the comparison is not vacuous.
 TEST(GirFrameAnalysisTest, LowerHandsTheRegionOnAsOneWrittenWithTokens) {
     const std::string dumpPath = ::testing::TempDir() + "gir_frame_lower.gfd";
     std::remove(dumpPath.c_str());
@@ -2896,30 +2891,23 @@ TEST(GirFrameAnalysisTest, LowerHandsTheRegionOnAsOneWrittenWithTokens) {
         return text;
     };
     const std::string written = emit(/*contract=*/false, /*lower=*/false, /*tokens=*/true);
-    EXPECT_EQ(emit(/*contract=*/true, /*lower=*/true, /*tokens=*/true), written);
     EXPECT_EQ(emit(/*contract=*/true, /*lower=*/true, /*tokens=*/false), written);
     EXPECT_NE(emit(/*contract=*/true, /*lower=*/false, /*tokens=*/false), written);
 }
 
-// Each fact the lowering reads, broken on its own: the producer's tokens stay right, so the kernel
-// must be refused rather than written with either answer.
+// Each fact the lowering reads, broken on its own. A token the producer left on the kernel is
+// refused although it is the one the contract gives: nothing would keep the two the same.
 TEST(GirFrameAnalysisDeathTest, LowerRefusesWhatTheContractDoesNotExplain) {
     const auto refused = [](const LoweredLoop& with, const char* contract, const char* why) {
         Function function("refused");
         EXPECT_DEATH(lowerLoop(function, with, contract), why);
     };
     LoweredLoop with;
-    with.readGdelta = 1;
-    refused(with, kEnteredLoopText, "the contract gives tokens \\{1\\} but the producer \\{0\\}");
-    with = {};
-    with.fenceGdelta = 0;
-    refused(with, kEnteredLoopText, "the contract gives tokens \\{0\\} but the producer \\{1\\}");
+    with.tokens = true;
+    refused(with, kEnteredLoopText, "the producer of a lowered kernel put a memory token on it");
     with = {};
     with.secondFence = false;
     refused(with, kEnteredLoopText, "a workgroup barrier names no buffer it guards");
-    with = {};
-    with.actions = false;
-    refused(with, kEnteredLoopText, "but the producer \\{0\\}");
     refused({}, kEnteredLoopFrames, "generation 0 has no text phase here");
     with = {};
     with.ring = 3;
@@ -2929,9 +2917,7 @@ TEST(GirFrameAnalysisDeathTest, LowerRefusesWhatTheContractDoesNotExplain) {
 // A text phase no path reaches cannot be the author's path, whatever tokens it gives.
 TEST(GirFrameAnalysisDeathTest, LowerRefusesATextPhaseNoPathReaches) {
     Function function("unreached");
-    LoweredLoop with;
-    with.tokens = false;
-    EXPECT_DEATH(lowerLoop(function, with,
+    EXPECT_DEATH(lowerLoop(function, {},
                            "gir-frame-contract\n"
                            "gen 0  ring=2 entry=0\n"
                            "incoming  dst=1 src=0 gen=0 value=0\n"
