@@ -30,6 +30,7 @@ import functools
 import gc
 import glob
 import itertools
+import json
 import os
 import random
 import shutil
@@ -71,6 +72,7 @@ from ..Common import (
 from ..Common.Architectures import archNamesByIsa, architectureMap, baseArchName, compilerTargetOf, gfxToIsa, isaCollisionFreeGroups, isaToGfx, splitArchsFromPredicates, filterLogicFilesByPredicates, expandAllArchitectures, steppingArchOf
 from ..Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, globalParameters
+from ..Common.Parallel import cgroupMemorySnapshots
 from ..Common.TimingInstrumentation import timing_context
 from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileKey, \
     getKernelFileBase, getKeyNoInternalArgs, getKernelNameMin
@@ -1998,7 +2000,17 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     if len(groups) > 1:
         if arguments["GenSolTable"]:
             _removeStaleMatchTables()
-        _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        reportMemory = (
+            os.environ.get("TENSILELITE_ROCM_ADAPTER") == "therock-ci"
+            and sorted(groups) == [["gfx1250"], ["gfx1250-strict"]]
+        )
+        if reportMemory:
+            print1(f"# Build cgroup memory before: {json.dumps(cgroupMemorySnapshots())}")
+        try:
+            _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
+        finally:
+            if reportMemory:
+                print1(f"# Build cgroup memory after: {json.dumps(cgroupMemorySnapshots())}")
         return
 
     archs = expandAllArchitectures(archs)
