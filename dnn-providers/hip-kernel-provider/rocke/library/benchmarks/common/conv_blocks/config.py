@@ -230,14 +230,15 @@ def geometry(config: BlockConfig, arch: str = "gfx950") -> Geometry:
     )
 
 
-# The knob sets the gfx950 instance lists use most: the commonest record of
-# each MFMA atom, and the commonest one that stores through the direct
-# epilogue. `python -m benchmarks.common.conv_blocks configs` prints the tally
-# they were read from.
+# Knob sets of the gfx950 instance lists: one record of each MFMA atom, and
+# one that stores through the direct epilogue (the lists are short, so each
+# is shared by few instances; the test keeps them records of the lists).
+# `python -m benchmarks.common.conv_blocks configs` prints the tally they were
+# read from.
 DEFAULT_CONFIGS: tuple[BlockConfig, ...] = (
     BlockConfig(
         dtype="fp16",
-        tile=(128, 64, 64),
+        tile=(128, 64, 32),
         warps=(4, 1),
         warp_tile=(32, 32, 16),
         vector=(8, 8, 8),
@@ -255,11 +256,11 @@ DEFAULT_CONFIGS: tuple[BlockConfig, ...] = (
     ),
     BlockConfig(
         dtype="fp16",
-        tile=(64, 16, 64),
-        warps=(2, 1),
+        tile=(128, 256, 64),
+        warps=(1, 4),
         warp_tile=(16, 16, 32),
         vector=(8, 8, 1),
-        pipeline="compv4",
+        pipeline="compv3",
         epilogue="default",
     ),
 )

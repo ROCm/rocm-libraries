@@ -725,7 +725,9 @@ def test_verify_holds_each_output_element_to_its_bound(monkeypatch):
     from benchmarks.common.conv_health import launch
     from builders.common import conv_instances as ci
 
-    inst = ci.instance_by_id("gfx950/fwd/implicit_gemm/bf16/7789c3119e")
+    inst = next(
+        i for i in ci.instances() if i.id.startswith("gfx950/fwd/implicit_gemm/bf16/")
+    )
     shape = ci.smallest_shape(inst)
     monkeypatch.setattr(ci, "compile", lambda built: built)
     for scale, passed in ((1.0, True), (1.01, False)):

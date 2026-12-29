@@ -760,7 +760,11 @@ def _exported(inst, shape):
 def test_ab_gate_holds_every_element_to_its_bound():
     # An output 1% off everywhere is within the peak-relative 5e-2 the gate
     # used to apply; the per-element bound of the arm's plan fails it.
-    inst = conv_instances.instance_by_id("gfx950/fwd/implicit_gemm/bf16/7789c3119e")
+    inst = next(
+        i
+        for i in conv_instances.instances()
+        if i.id.startswith("gfx950/fwd/implicit_gemm/bf16/")
+    )
     shape = conv_instances.smallest_shape(inst)
     manifest, built = _exported(inst, shape)
     inputs = conv_instances.make_inputs(inst, shape)

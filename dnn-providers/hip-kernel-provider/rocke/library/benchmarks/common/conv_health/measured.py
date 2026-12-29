@@ -8,7 +8,7 @@ library for ``phases``)::
 
     # hardware counters (layer B): K repeats, median and spread per diagnostic
     python -m benchmarks.common.conv_health.measured counters \\
-        --instance gfx950/fwd/implicit_gemm/bf16/7789c3119e --repeats 5 -o OUT
+        --instance gfx950/fwd/implicit_gemm/bf16/1672ed19fb --repeats 5 -o OUT
     # phase breakdown from an instruction trace (layer C)
     python -m benchmarks.common.conv_health.measured phases --instance ID -o OUT
     # fold a saved trace again after changing a phase rule (no GPU)
