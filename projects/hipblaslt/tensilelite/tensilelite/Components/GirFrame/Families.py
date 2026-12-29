@@ -29,8 +29,9 @@ TDM2_PGR1 = "tdm2_pgr1"
 TDM2_EPS = "tdm2_eps"
 TDM3 = "tdm3"
 DCP = "dcp"
+LOCAL_WRITE = "local_write"
 
-FAMILIES = (TDM2_PGR2, TDM2_PAP, TDM2_PGR1, TDM3, DCP, TDM2_EPS)
+FAMILIES = (TDM2_PGR2, TDM2_PAP, TDM2_PGR1, TDM3, DCP, TDM2_EPS, LOCAL_WRITE)
 
 NOT_PERSISTENT = "none"
 DATA_PARALLEL = "data_parallel"
@@ -53,9 +54,11 @@ def classify(kernel):
     problemType = kernel.get("ProblemType", {}) or {}
     if kernel.get("UseLoopModel"):
         return LOOP_MODEL
-    if not (kernel.get("enableTDMA") and kernel.get("enableTDMB")) \
-            or problemType.get("Sparse") or kernel.get("1LDSBuffer") == 1:
+    tdmA, tdmB = bool(kernel.get("enableTDMA")), bool(kernel.get("enableTDMB"))
+    if tdmA != tdmB or problemType.get("Sparse") or kernel.get("1LDSBuffer") == 1:
         return OUT_OF_SCOPE
+    if not tdmA:
+        return LOCAL_WRITE
     pgrA, pgrB = _tensorPgr(kernel)
     if pgrA != pgrB:
         return DCP

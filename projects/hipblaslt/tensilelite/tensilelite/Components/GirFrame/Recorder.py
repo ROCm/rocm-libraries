@@ -591,16 +591,13 @@ class GirFrameRecorder:
 
         It states the slot each token names as an absolute phase; `Finalize` turns that into a
         generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
-        token says, so it is named as that slot of every operand. A local write of no particular
-        operand (the NGLL retag) is not described. An access that names no storage, which only the
-        LDS no-op atomics do, is emitted outside the region and refused inside it."""
+        token says, so it is named as that slot of every operand. An access that names no storage,
+        which only the LDS no-op atomics do, is emitted outside the region and refused inside it."""
         if not self.recording():
             return None
         if storage is None:
             raise GirFrameCheckError("an LDS access that names no storage lies in the region "
                                      "StinkyTofu analyses, which cannot describe it")
-        if storage.kind == OPERAND and not storage.tc:
-            return None
         kernel = self.states.kernel
         rotating = storage.kind == OPERAND
         if not rotating:
@@ -652,6 +649,17 @@ class GirFrameRecorder:
             else:
                 _attachTokens(inst, tokens, None if permute else data)
         return item
+
+    def retagWrite(self, write):
+        """Put the token of the buffer the write cursor names now on `write`, a local write built
+        earlier. Its operand and its own offset stay as they were built. Returns `write`."""
+        data = write.getGirActionData()
+        if data is None:
+            _attachTokens(write, self.storages.only(LOCAL_WRITES, WRITE))
+            return write
+        operands = [OPERANDS[access["operand"]] for access in data["accesses"]]
+        return self.ldsAccess(write, operand(*operands), WRITE,
+                              ahead=self.actions.records[data["action_id"]].ahead)
 
     def tdmIssue(self, comp, storage, tokens, girTokens=None):
         """Name the tokens the next load `comp` issues carries: GIR's when it states them, else
