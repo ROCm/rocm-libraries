@@ -95,6 +95,7 @@ typedef struct
 // If this a full internal build, we need full support of complex arithmetic
 // and classes. We need __host__ and __device__ so we use <hip/hip_runtime.h>.
 
+#include <cmath>
 #include <complex>
 #include <limits>
 #include <math.h>
@@ -495,20 +496,15 @@ namespace std
     }
 
     // As in C99 hypot, an infinite part gives infinity even if the other part is NaN, and
-    // otherwise a NaN part gives NaN. The parts are only classified when tr + ti is not
-    // finite, so that finite values pay for a single comparison.
+    // otherwise a NaN part gives NaN.
     template <typename T>
     __device__ __host__ inline T abs(const rocblas_complex_num<T>& z)
     {
-        const T inf = std::numeric_limits<T>::infinity();
-        T       tr = rocblas_complex_num<T>::abs(z.x), ti = rocblas_complex_num<T>::abs(z.y);
-        if(!(tr + ti < inf))
-        {
-            if(tr == inf || ti == inf)
-                return inf;
-            if(tr != tr || ti != ti)
-                return std::numeric_limits<T>::quiet_NaN();
-        }
+        T tr = rocblas_complex_num<T>::abs(z.x), ti = rocblas_complex_num<T>::abs(z.y);
+        if(std::isinf(tr) || std::isinf(ti))
+            return std::numeric_limits<T>::infinity();
+        if(std::isnan(tr) || std::isnan(ti))
+            return std::numeric_limits<T>::quiet_NaN();
         // clang-format off
         return tr > ti ? (ti /= tr, tr * rocblas_complex_num<T>::sqrt(ti * ti + 1))
                        : ti ? (tr /= ti, ti * rocblas_complex_num<T>::sqrt(tr * tr + 1)) : 0;

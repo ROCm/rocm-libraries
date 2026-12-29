@@ -29,6 +29,7 @@
 
 #include "client_utility.hpp"
 
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -206,6 +207,15 @@ namespace
                     EXPECT_EQ(a, std::hypot(re, im)) << "abs(" << re << ", " << im << ")";
             }
         }
+
+        // finite parts whose sum overflows although the magnitude does not, such as
+        // 1.2e308 + 1.2e308i in double: the magnitude must not raise an overflow
+        volatile R big = std::numeric_limits<R>::max() / R(1.5);
+        std::feclearexcept(FE_OVERFLOW);
+        R big_abs = std::abs(T(big, big));
+        EXPECT_FALSE(std::fetestexcept(FE_OVERFLOW)) << "abs(" << big << ", " << big << ")";
+        R big_ref = std::hypot(R(big), R(big));
+        EXPECT_NEAR(big_abs, big_ref, 2 * std::numeric_limits<R>::epsilon() * big_ref);
     };
 
     // By default, arbitrary type combinations are invalid.
