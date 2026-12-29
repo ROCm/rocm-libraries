@@ -3,9 +3,10 @@
 # PrefetchAcrossPersistent variant, three LDS buffers, decoupled PGR, ExpandPointerSwap, a kernel
 # without TDM, three LDS buffers with MX scales, PrefetchAcrossPersistent at PrefetchLocalRead 0
 # with PrefetchGL2, ExpandPointerSwap with the StreamK tile loop, three LDS buffers at
-# PrefetchLocalRead 2, and three LDS buffers with LocalSplitU 2 on four and on two waves. One
-# problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX scales) with the production
-# defaults otherwise (TDM on A and B, four waves, ScheduleIterAlg 4).
+# PrefetchLocalRead 2, three LDS buffers with LocalSplitU 2 on four and on two waves, a sparse
+# operand without TDM, and one LDS buffer. One problem each, a bf16 TN GEMM (MXF8 for the three LDS
+# buffers with MX scales, fp16 for the sparse operand) with the production defaults otherwise (TDM on
+# A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -344,3 +345,64 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [128, 128, 1, 1024]
+
+  # No TDM with a sparse B: three operands filled by local writes.
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StaggerU: [0]
+        - DirectToVgprSparseMetadata: [False]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+
+  # No TDM with one LDS buffer, which ScheduleIterAlg 4 takes without ScheduleLocalWrite: each trip
+  # reads the buffer and fills it again.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - ScheduleLocalWrite: [0]
+        - TDMInst: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1, 2]
+        - StaggerU: [0]
+        - 1LDSBuffer: [1]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 512, 1, 512]

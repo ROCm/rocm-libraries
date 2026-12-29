@@ -147,8 +147,9 @@ def keepsLegacyTripleBuffer(state):
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
     no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
     stays when `state` would be a tdm3 kernel GIR can order. A forced mode writes every kernel
-    with tokens, so it falls back to two buffers there."""
-    return forcedMode() is None \
+    with tokens, so it falls back to two buffers there. So does a sparse kernel: the writer keeps no
+    base read address of the metadata to rebuild its cursor from."""
+    return forcedMode() is None and not (state.get("ProblemType") or {}).get("Sparse") \
         and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 \
         and _girOrdersThreeBuffers(state)
 

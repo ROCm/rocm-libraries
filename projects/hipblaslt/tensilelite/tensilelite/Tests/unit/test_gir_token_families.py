@@ -35,7 +35,7 @@ _FEATURES = [
     ({"enableTDMA": False, "enableTDMB": False}, Families.LOCAL_WRITE),
     ({"enableTDMB": False}, Families.OUT_OF_SCOPE),
     ({"1LDSBuffer": 1}, Families.OUT_OF_SCOPE),
-    ({"ProblemType": {"Sparse": 1}}, Families.OUT_OF_SCOPE),
+    ({"ProblemType": {"Sparse": 1}}, Families.TDM2_PGR2),
     ({"UseLoopModel": True}, Families.LOOP_MODEL),
 ]
 
@@ -58,7 +58,8 @@ def test_every_family_has_a_feature_that_selects_it():
     ({"ExpandPointerSwap": True, "PrefetchAcrossPersistent": 1, **STREAM_K}, Families.TDM2_EPS),
     ({"UseLoopModel": True, "enableTDMB": False}, Families.LOOP_MODEL),
     ({"enableTDMA": False, "enableTDMB": False, "ExpandPointerSwap": True}, Families.LOCAL_WRITE),
-    ({"enableTDMA": False, "enableTDMB": False, "1LDSBuffer": 1}, Families.OUT_OF_SCOPE),
+    ({"enableTDMA": False, "enableTDMB": False, "1LDSBuffer": 1}, Families.LOCAL_WRITE),
+    ({"enableTDMA": False, "enableTDMB": False, "ProblemType": {"Sparse": 1}}, Families.LOCAL_WRITE),
 ])
 def test_one_family_per_kernel_by_precedence(overrides, family):
     assert Families.classify(kernel(**overrides)) == family
