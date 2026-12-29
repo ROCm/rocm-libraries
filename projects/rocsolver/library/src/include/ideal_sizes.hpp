@@ -441,7 +441,7 @@
 /**************************** getf2/getfr *************************************
 *******************************************************************************/
 #ifndef GETF2_SPKER_MAX_M
-#define GETF2_SPKER_MAX_M 1024 // always <= 1024
+#define GETF2_SPKER_MAX_M ROCSOLVER_ASAN_VALUE(256, 1024) // always <= 1024
 #endif
 #ifndef GETF2_SPKER_MAX_N
 #define GETF2_SPKER_MAX_N 256 // always <= 256
