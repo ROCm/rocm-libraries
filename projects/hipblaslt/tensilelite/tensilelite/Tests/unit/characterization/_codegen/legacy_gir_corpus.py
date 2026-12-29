@@ -7,15 +7,18 @@ migration.
 Each step of the migration must leave the kernels it has not handed over unchanged, and change
 nothing but the token stream of those it has. `digest` emits every kernel of `MANIFEST` with the
 memory-token dump on and records a sha256 of its canonical assembly and of its token dump, with
-its main-loop family, and exits 1 when a kernel failed or does not match its entry; `compare`
-names every kernel whose assembly, tokens or family differ between two digests, or that failed to
-emit in either, and exits 1 if there is one. `inventory` tallies the token stream by family and by
+its main-loop family and its GIR frame mode, and exits 1 when a kernel failed or does not match its
+entry; `compare` names every kernel whose assembly, tokens or family differ between two digests, or
+that failed to emit in either, and exits 1 if there is one. A mode that differs is no difference,
+but `compare` counts the kernels by their mode before and after, which tells a kernel that came out
+the same in another mode from one that never left its old one. `inventory` tallies the token stream by family and by
 region: which instructions carry which tokens, and which LDS instructions carry none, which the
 frame recorder has to cover although the token code never did. `--logic DIR` runs `digest` or
 `inventory` over the logic files under DIR instead of `MANIFEST`, such as hipBLASLt's gfx1250
 production logic. That tree is retuned all the time, so it is named on the command line only: no
 characterization source builds a path into it. `--config PATH` digests every problem of another
-config instead, such as the UseLoopModel ones, for `--arch` (gfx1250 by default), and
+config instead, such as the UseLoopModel ones, for `--arch` (gfx1250 by default), up to `--limit`
+kernels of each (16 by default, 0 for all), and
 `--set KEY=VALUE` overrides a global parameter for every emit, such as a `StinkyTofu*` option.
 Every emit runs with the GIR frame recorder's storage check on, unless
 `TENSILELITE_GIR_FRAME_CHECK` is set to something other than 1.
@@ -49,7 +52,9 @@ for _path in (_PROJECT, _TESTS, _UNIT, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+from tensilelite.Common.GlobalParameters import globalParameters  # noqa: E402
 from tensilelite.Components.GirFrame import Families  # noqa: E402
+from tensilelite.Components.GirFrame import Mode as GirFrameMode  # noqa: E402
 from tensilelite.Components.GirFrame.TokenDump import DUMP_SUFFIX, parseTokenDump  # noqa: E402
 
 FORMAT = "legacy-gir-corpus-digest/1"
@@ -107,8 +112,13 @@ def _overrides(dumpDir, extra=None):
     return {**(extra or {}), "StinkyTofuMemTokenDumpDir": dumpDir or ""}
 
 
-def configEntries(path, limit=16):
-    """One `Entry` per problem of the config at `path`, expecting no particular family."""
+#: The kernels `--config` digests of each problem unless `--limit` says otherwise.
+CONFIG_LIMIT = 16
+
+
+def configEntries(path, limit=CONFIG_LIMIT):
+    """One `Entry` per problem of the config at `path`, expecting no particular family. A `limit` of
+    None takes every kernel."""
     from config_harness import _load_config
 
     problems = len(_load_config(path)["BenchmarkProblems"])
@@ -128,8 +138,22 @@ def parseSetting(text):
         return key, value
 
 
-def _kernelRecord(entryId, basename, src, err, kernel, dumpDir):
-    record = {"entry": entryId, "kernel": basename, "err": err,
+def withModes(results, overrides=None):
+    """`results`, the `(basename, source, err, kernel)` tuples of an emit under the `overrides` of
+    `globalParameters`, each with the name of the GIR frame mode its kernel was written in. The emit
+    has restored the globals the mode depends on, so they are set again to ask."""
+    saved = dict(globalParameters)
+    globalParameters.update(overrides or {})
+    try:
+        return [result + (GirFrameMode.MODE_NAMES[GirFrameMode.girFrameMode(result[3])],)
+                for result in results]
+    finally:
+        globalParameters.clear()
+        globalParameters.update(saved)
+
+
+def _kernelRecord(entryId, basename, src, err, kernel, dumpDir, mode):
+    record = {"entry": entryId, "kernel": basename, "err": err, "mode": mode,
               "family": Families.classify(kernel), "persistence": Families.persistence(kernel),
               "asm": _sha256(canonicalAsm(src or "")), "tokens": None}
     path = os.path.join(dumpDir, basename + DUMP_SUFFIX) if dumpDir else None
@@ -152,10 +176,10 @@ def _digest(source, kernels, failures):
 
 
 def _digestEntries(entries, emit, dumpRoot, tokens, source):
-    """Digest every kernel `emit(key, dumpDir)` emits for each `(entry id, key)` of `entries`. The
-    token dumps go under `dumpRoot`, one directory per entry, emptied first so that no dump of an
-    earlier run is hashed, or to a scratch directory; `tokens=False` emits with the dump off. An
-    entry that fails to emit is listed under "failures" and the rest go on."""
+    """Digest every kernel `emit(key, dumpDir)` emits (`withModes`) for each `(entry id, key)` of
+    `entries`. The token dumps go under `dumpRoot`, one directory per entry, emptied first so that
+    no dump of an earlier run is hashed, or to a scratch directory; `tokens=False` emits with the
+    dump off. An entry that fails to emit is listed under "failures" and the rest go on."""
     kernels, failures = [], []
     with tempfile.TemporaryDirectory() as scratch:
         for entryId, key in entries:
@@ -167,8 +191,8 @@ def _digestEntries(entries, emit, dumpRoot, tokens, source):
             except Exception as exc:  # noqa: BLE001 - one bad entry must not end the digest
                 failures.append({"entry": entryId, "error": "%s: %s" % (type(exc).__name__, exc)})
                 continue
-            kernels += [_kernelRecord(entryId, base, src, err, kernel, dumpDir)
-                        for base, src, err, kernel in results]
+            kernels += [_kernelRecord(entryId, base, src, err, kernel, dumpDir, mode)
+                        for base, src, err, kernel, mode in results]
     return _digest(source, kernels, failures)
 
 
@@ -180,10 +204,10 @@ def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None
 
     def emit(entry, dumpDir):
         settings = {**(entry.overrides or {}), **(overrides or {})}
-        return emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
-                                        canonical=False, problem_index=entry.problem,
-                                        global_overrides=_overrides(dumpDir, settings),
-                                        with_kernels=True)
+        return withModes(emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
+                                                  canonical=False, problem_index=entry.problem,
+                                                  global_overrides=_overrides(dumpDir, settings),
+                                                  with_kernels=True), settings)
 
     return _digestEntries(((entryName(entry), entry) for entry in manifest), emit, dumpRoot,
                           tokens, source)
@@ -205,9 +229,9 @@ def digestLogic(directory, perGroup=1, maxFiles=None, dumpRoot=None, tokens=True
         return chosen
 
     def emit(path, dumpDir):
-        return emit_kernels_from_logic(path, canonical=False,
-                                       global_overrides=_overrides(dumpDir, overrides),
-                                       with_kernels=True, select=select)
+        return withModes(emit_kernels_from_logic(path, canonical=False,
+                                                 global_overrides=_overrides(dumpDir, overrides),
+                                                 with_kernels=True, select=select), overrides)
 
     paths = sorted(glob.glob(os.path.join(directory, "**", "*.yaml"), recursive=True))[:maxFiles]
     entries = ((os.path.splitext(os.path.relpath(path, directory))[0].replace(os.sep, "--"), path)
@@ -260,6 +284,14 @@ def compareDigests(before, after, asmOnly=False):
             continue
         changes += [(field,) + key for field in fields if a[key].get(field) != b[key].get(field)]
     return changes
+
+
+def modeChanges(before, after):
+    """`Counter({(mode before, mode after): kernels})` of the kernels in both digests; "?" for a
+    digest that records none."""
+    modes = {(k["entry"], k["kernel"]): k.get("mode", "?") for k in before["kernels"]}
+    return collections.Counter((modes[key], kernel.get("mode", "?")) for kernel in after["kernels"]
+                               for key in [(kernel["entry"], kernel["kernel"])] if key in modes)
 
 
 def _fold(name):
@@ -332,10 +364,11 @@ def renderInventory(tallies):
 
 
 def renderSummary(digest):
-    groups = collections.Counter((k["family"], k["persistence"]) for k in digest["kernels"])
+    groups = collections.Counter((k["family"], k["persistence"], k["mode"])
+                                 for k in digest["kernels"])
     lines = ["%d kernels from %s" % (len(digest["kernels"]), digest["source"])]
-    lines += ["  %-14s %-14s %d" % (family, persistence, count)
-              for (family, persistence), count in sorted(groups.items())]
+    lines += ["  %-14s %-14s %-8s %d" % (group + (count,))
+              for group, count in sorted(groups.items())]
     lines += ["  failed: %s" % failure["entry"] for failure in digest["failures"]]
     return "\n".join(lines)
 
@@ -345,12 +378,15 @@ def _emitFor(args, dumpRoot, tokens=True):
     if args.logic is not None:
         return digestLogic(args.logic, args.per_group, args.max_files, dumpRoot, tokens, overrides)
     if args.config:
-        entries = tuple(entry for path in args.config for entry in configEntries(path))
+        entries = tuple(entry for path in args.config
+                        for entry in configEntries(path, args.limit or None))
         return digestManifest(entries, dumpRoot, tokens, overrides,
                               source="configs:" + ",".join(os.path.basename(p) for p in args.config),
                               arch=args.arch)
     if args.arch != ARCH:
         raise SystemExit("--arch applies to --config; the manifest is %s" % ARCH)
+    if args.limit != CONFIG_LIMIT:
+        raise SystemExit("--limit applies to --config; each manifest entry has its own")
     return digestManifest(MANIFEST, dumpRoot, tokens, overrides)
 
 
@@ -367,6 +403,8 @@ def main(argv=None):
                              help="a globalParameters override for every emit")
         command.add_argument("--arch", default=ARCH,
                              help="the architecture --config kernels are emitted for")
+        command.add_argument("--limit", type=int, default=CONFIG_LIMIT,
+                             help="kernels per problem of a --config, 0 for all (default: %(default)s)")
         command.add_argument("--per-group", type=int, default=1,
                              help="kernels per (family, persistence) pair and logic file")
         command.add_argument("--max-files", type=int, default=None, help="logic files to sweep")
@@ -382,9 +420,12 @@ def main(argv=None):
 
     if args.command == "compare":
         with open(args.before, encoding="utf-8") as a, open(args.after, encoding="utf-8") as b:
-            changes = compareDigests(json.load(a), json.load(b), args.asm_only)
+            before, after = json.load(a), json.load(b)
+        changes = compareDigests(before, after, args.asm_only)
         for change in changes:
             print("%-11s %s %s" % change)
+        for (was, now), count in sorted(modeChanges(before, after).items()):
+            print("%d kernels in mode %s, then %s" % (count, was, now))
         print("%d kernels differ" % len({change[1:] for change in changes}))
         return 1 if changes else 0
 

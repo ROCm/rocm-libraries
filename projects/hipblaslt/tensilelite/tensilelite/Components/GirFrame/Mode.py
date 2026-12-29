@@ -15,6 +15,8 @@ from ..DecouplePGR import pgrLevelsForTensors
 from . import Families
 
 OFF, OBSERVE, OWN = 0, 1, 2
+#: What a digest or a report calls each mode.
+MODE_NAMES = {OFF: "off", OBSERVE: "observe", OWN: "own"}
 
 _FORCED = {"off": OFF, "observe": OBSERVE}
 

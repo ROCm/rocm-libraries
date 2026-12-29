@@ -8,6 +8,8 @@ the same digest every time; otherwise a before/after comparison means nothing. N
 pinned: another toolchain emits other assembly. CPU-only: nothing runs on a GPU.
 """
 
+import json
+
 import pytest
 
 import legacy_gir_corpus as corpus
@@ -108,6 +110,42 @@ def test_compare_names_what_failed_to_emit_even_the_same_way_twice():
     digest = {"kernels": [failing, _kernel("k2")], "failures": [{"entry": "e-1", "error": "boom"}]}
     assert corpus.compareDigests(digest, dict(digest)) == [("failed", "e-1", "-"),
                                                            ("failed", "e-0", "k1")]
+
+
+def test_a_digest_records_the_mode_each_kernel_was_written_in(manifest):
+    # The corpus's tdm3 entries force a mode of their own, which the digest must see too.
+    _dumps, digest = manifest
+    modes = {(kernel["entry"], kernel["mode"]) for kernel in digest["kernels"]}
+    entries = {corpus.entryName(entry): entry.overrides for entry in corpus.MANIFEST}
+    assert {entry for entry, _mode in modes} == set(entries)
+    for entry, mode in modes:
+        forced = (entries[entry] or {}).get("StinkyTofuGirFrameMode")
+        assert mode == (forced or "off"), entry
+
+
+def test_compare_counts_the_kernels_that_changed_their_mode_and_nothing_else(tmp_path, capsys):
+    before = {"kernels": [_kernel("k1", mode="off"), _kernel("k2", mode="off")]}
+    after = {"kernels": [_kernel("k1", mode="own"), _kernel("k2", mode="off"),
+                         _kernel("added", mode="own")]}
+    assert corpus.modeChanges(before, after) == {("off", "own"): 1, ("off", "off"): 1}
+    after["kernels"].pop()
+    paths = [str(tmp_path / name) for name in ("before.json", "after.json")]
+    for path, digest in zip(paths, (before, after)):
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(digest, out)
+    assert corpus.main(["compare"] + paths) == 0
+    assert "1 kernels in mode off, then own" in capsys.readouterr().out
+
+
+def test_limit_0_digests_every_kernel_of_a_config(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(corpus, "digestManifest", lambda manifest, *args, **kwargs: asked.append(
+        [entry.limit for entry in manifest]) or corpus._digest("x", [], []))
+    for argv in ([], ["--limit", "3"], ["--limit", "0"]):
+        assert corpus.main(["digest", "--config", corpus.CORPUS_CONFIG] + argv) == 0
+    assert [set(limits) for limits in asked] == [{corpus.CONFIG_LIMIT}, {3}, {None}]
+    with pytest.raises(SystemExit):
+        corpus.main(["digest", "--limit", "3"])
 
 
 def _withoutTdm():
