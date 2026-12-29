@@ -38,12 +38,27 @@ _LOWERED = {
     # The metadata of a sparse operand is one more storage: with TDM and without.
     "sparse": ("tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_halfplr.yaml", 0, 4),
     "sparse_local_write": (corpus.CORPUS_CONFIG, 12, 1),
-    # Two copies of the compute section without a loop, and one with it.
-    "rap": ("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 11, 2),
-    # DataParallel, then StreamK.
-    "tdm2_pap": (_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 2),
-    # StreamK with HalfPLR, at PGR1 and at PGR2.
-    "half_plr": (_STREAMK + "sk_mxf8gemm_tdm_split.yaml", 1, 3),
+    # Two copies of the compute section, in no loop.
+    "rap": ("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 11, 3),
+    # DataParallel and StreamK.
+    "tdm2_pap": (_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 4),
+    "half_plr": (_STREAMK + "sk_mxf8gemm_tdm_split.yaml", 1, 8),
+}
+
+#: The parameters some lowered kernel of an entry must have, or the entry tests something else: the
+#: kernels a limit leaves depend on the order the config forks them in.
+_BRINGS = {
+    "tdm2_eps": [{"ExpandPointerSwap": True}],
+    "tdm2_eps_streamk": [{"ExpandPointerSwap": True}],
+    "tdm_store": [{"TDMStoreInst": True}],
+    "local_write": [{"enableTDMA": False}],
+    "local_write_eps": [{"enableTDMA": False, "ExpandPointerSwap": True}],
+    "sparse_local_write": [{"enableTDMA": False}],
+    "rap": [{"ReuseAcrossPersistent": 1}],
+    "tdm2_pap": [{"PrefetchAcrossPersistent": 1, "TileProcessingStrategy": "DataParallel"},
+                 {"PrefetchAcrossPersistent": 1, "TileProcessingStrategy": "StreamK"}],
+    "half_plr": [{"HalfPLR": 1, "PrefetchGlobalRead": 1},
+                 {"HalfPLR": 1, "PrefetchGlobalRead": 2}],
 }
 
 
@@ -119,13 +134,22 @@ def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled()
 
 
 @pytest.mark.parametrize("name", _LOWERED)
-def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(name, tmp_path):
+def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(
+        name, tmp_path, monkeypatch):
     """Lowering takes the recorder, Finalize, the contract StinkyTofu imports, the tokens it derives
     and both frame dumps through a real kernel. StinkyTofu refuses a kernel whose derived tokens
     are not its writer's, and FrameDiff finds TensileLite's frame and StinkyTofu's in agreement."""
     from tensilelite.Components.GirFrame.FrameDiff import compare_directory
     entry = corpus.Entry(*_LOWERED[name], frozenset())
     frames = os.path.join(str(tmp_path), "frames")
+    lowered, withModes = [], corpus.withModes
+
+    def noted(results, overrides=None):
+        results = withModes(results, overrides)
+        lowered.extend((src, kernel) for _, src, _, kernel, mode in results if mode == "lower")
+        return results
+
+    monkeypatch.setattr(corpus, "withModes", noted)
     off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
                                 overrides=_mode("off"))
     lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"),
@@ -133,8 +157,23 @@ def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_a
     assert not lower["failures"] and not [kernel for kernel in lower["kernels"] if kernel["err"]]
     assert corpus.modeChanges(off, lower)[("off", "lower")]
     assert corpus.compareDigests(off, lower) == []
+    for brings in _BRINGS.get(name, []):
+        assert any(all(kernel[key] == value for key, value in brings.items())
+                   for _, kernel in lowered), brings
     reports = compare_directory(frames)
-    assert reports and not [str(report) for report in reports if report.errors()]
+    errors = [str(error) for report in reports for error in report.errors()]
+    assert reports
+    if name != "rap":
+        assert not errors
+        return
+    # The writer guards the reuse copy with a branch that is always taken, so that StinkyTofu sees
+    # an edge into it from the first copy. FrameDiff follows that edge and finds no barrier. Control
+    # gets there from the end of a tile, outside the region the dumps cover, behind a barrier.
+    assert errors and all("no barrier of the kernel covers" in error for error in errors), errors
+    (reuse,) = [src for src, kernel in lowered if kernel["ReuseAcrossPersistent"]]
+    handoff = reuse[reuse.index("\nlabel_PersistentLoopClose:"):
+                    reuse.index("// branch to label_RAP_IterN")]
+    assert re.search(r"^s_wait_dscnt 0.*\ns_barrier_signal.*\ns_barrier_wait", handoff, re.M)
 
 
 @pytest.mark.parametrize("problem", [0, 5], ids=["tdm2_pgr2", "local_write"])
@@ -165,7 +204,8 @@ def test_lowering_keeps_the_gap_the_writer_leaves_with_one_lds_buffer(tmp_path):
     assert len(reports) == 2
     for report in reports:
         errors = [str(error) for error in report.errors()]
-        assert errors and all("cross-agent WAR" in error and "no barrier of the kernel covers" in error
+        assert errors and all("cross-agent WAR" in error
+                              and "no barrier of the kernel covers" in error
                               for error in errors), report
 
 
