@@ -1265,11 +1265,22 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (0, 36),
             ),
             (
-                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_*_vllm",
-                2,
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
                 2,
                 512,
                 False,
+                guard_val,
+                (24, 24),
+            ),
+            (
+                # ROCm 10.3 uses 0 B scratch; ROCm 10.2 clang 24 reserves a 20 B MainOffset
+                # stack frame with 0 scratch_load/scratch_store VGPR spill instructions (checked below).
+                "fmha_batch_prefill_d64_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
+                1,
+                2,
+                512,
+                True,
                 guard_val,
                 (24, 24),
             ),
@@ -1556,6 +1567,15 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             occ = min(int(x) for x in re.findall(r"; Occupancy: (\d+)", isa) if int(x) < 16)
             if not allow_scratch:
                 self.assertEqual(scratch, 0, f"{fname} spilled scratch={scratch}")
+            elif "_d64_" in fname and "_ps16_" in fname:
+                # Vectorized unmasked P16 D64 may carry a small frame reservation on older
+                # clang 24 snapshots (ROCm 10.2: 20 B on MainOffset), but must have 0 VGPR spills.
+                vgpr_spills = re.findall(r"(?m)^\s*scratch_(?:load|store)_\w+", isa)
+                self.assertEqual(
+                    vgpr_spills,
+                    [],
+                    f"{fname}: P16 D64 emitted VGPR scratch spills: {vgpr_spills[:4]}",
+                )
             if max_vgprs > 0:
                 self.assertLessEqual(
                     vgprs, max_vgprs, f"{fname} exceeded {max_vgprs} VGPRs: {vgprs}"
