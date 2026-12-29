@@ -125,7 +125,14 @@ struct MatchedProblem
     /// for a 2-D graph.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_aot::DepthFold depth = {};
+    /// The graph's K when this problem is the lifted one (liftedOf), else 0.
+    int64_t realK = 0;
 };
+
+/// @p matched with K rounded up to a multiple of 32, for an NCHW dY and dW with groups 1 and a
+/// K from 224 up that is not a multiple of 8. dY reaches the kernels as a zero-padded NHWC
+/// copy, dW as an NHWC copy whose extra K rows never reach the graph's tensor.
+std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched);
 
 using conv_aot::packedLayout;
 
@@ -154,6 +161,31 @@ std::optional<wgrad::Geometry> matchedGeometry(const wgrad::Problem& problem,
     auto slice = problem;
     slice.n = *images;
     return wgrad::deriveGeometry(slice);
+}
+
+std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched)
+{
+    constexpr int64_t MIN_K = 224;
+    constexpr int64_t MULTIPLE = 32;
+    const auto& p = matched.problem;
+    if(matched.realK > 0 || matched.layouts[0] != conv_aot::Layout::NCHW
+       || matched.layouts[2] != conv_aot::Layout::NCHW || p.groups != 1 || p.k < MIN_K
+       || p.k % 8 == 0)
+    {
+        return std::nullopt;
+    }
+    auto problem = p;
+    problem.k = (p.k + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
+    const auto geometry = matchedGeometry(problem, matched.layouts);
+    if(!geometry)
+    {
+        return std::nullopt;
+    }
+    auto lifted = matched;
+    lifted.problem = problem;
+    lifted.geometry = *geometry;
+    lifted.realK = p.k;
+    return lifted;
 }
 
 /// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
@@ -575,7 +607,8 @@ conv_nchw::Staging
                                   g.cpg,
                                   g.ho * g.wo * matched.depth.planes,
                                   p.hi * p.wi * matched.depth.planes,
-                                  p.y * p.x},
+                                  p.y * p.x,
+                                  matched.realK},
                                  wgrad::tensorBytes(p, g, 2),
                                  matched.depth.samples);
 }
@@ -590,13 +623,42 @@ struct StagedPlan
     /// so prepare() loads the helpers the matcher checked.
     int64_t taps = 0;
     int64_t reduceWsReplicas = 0;
+    /// dY, X and dW sizes of the problem the plan runs (the lifted one, when it is), dW at
+    /// its native 16-bit width.
+    std::array<int64_t, 3> bytes{};
 };
 
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it, with every helper its steps need present in its pack and a
 /// transpose in the engine for every NCHW operand.
+std::optional<StagedPlan> aotKernelPlanAs(const MatchedProblem& matched,
+                                          const KernelDefinition& kernel);
+
+/// The plan of @p kernel on the graph as it is, else on its lifted problem (liftedOf) when
+/// the lifted plan stages dY through a zero-padded copy and dW through a copy: a kernel that
+/// reads dY in place would read the padded K rows out of the graph's tensor.
 std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
                                         const KernelDefinition& kernel)
+{
+    if(auto plan = aotKernelPlanAs(matched, kernel))
+    {
+        return plan;
+    }
+    if(const auto lifted = liftedOf(matched))
+    {
+        auto plan = aotKernelPlanAs(*lifted, kernel);
+        const auto* dy = plan ? plan->staging.find(0) : nullptr;
+        const auto* dw = plan ? plan->staging.find(2) : nullptr;
+        if(dy != nullptr && dw != nullptr && dy->padOffset >= 0)
+        {
+            return plan;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<StagedPlan> aotKernelPlanAs(const MatchedProblem& matched,
+                                          const KernelDefinition& kernel)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf(kernel, scratch);
@@ -677,7 +739,11 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         plan->zeroWs = false;
     }
-    return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
+    return StagedPlan{std::move(*plan),
+                      std::move(staging),
+                      taps,
+                      reduceWsReplicas,
+                      wgrad::tensorBytes(matched.problem, matched.geometry, 2)};
 }
 
 /// The packed images a native-NCHW kernel reads as dY and X on a folded 3-D graph
@@ -996,7 +1062,7 @@ public:
         }
         // dW's real (native-dtype) tensor bytes -- dwBytes = 2, never the fp32 scratch
         // width a folded/two-stage instance's workspace uses.
-        const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
+        const auto bytes = staged->bytes;
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
         // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's

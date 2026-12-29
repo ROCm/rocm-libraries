@@ -253,11 +253,11 @@ TEST(TestConvAot3dFold, ASampledOperandKeepsItsOwnLaunch)
     const auto archive = nchw::archiveOf(kernel);
     const nchw::resample::Args args{2, 32, 8, 14, 14, 2, 2, 2, 4, 7, 7};
     EXPECT_EQ(nchw::resample::gridBlocks(args), 2 * 1 * 13);
-    const auto staging
-        = nchw::stage(0,
-                      {nchw::Operand{Layout::NCHW, true, 2, 32, 196, 25088, false, false, args},
-                       nchw::Operand{Layout::NHWC, true, 64, 32, 1, 4096},
-                       nchw::Operand{Layout::NHWC, false, 2, 64, 196, 50176}});
+    const auto staging = nchw::stage(
+        0,
+        {nchw::Operand{Layout::NCHW, true, 2, 32, 196, 25088, false, false, 0, false, args},
+         nchw::Operand{Layout::NHWC, true, 64, 32, 1, 4096},
+         nchw::Operand{Layout::NHWC, false, 2, 64, 196, 50176}});
     EXPECT_EQ(nchw::stagingVariants("test:Resample", archive, staging), std::nullopt);
     EXPECT_TRUE(nchw::fileTranspose("test:Resample", 64, kernel));
     const auto variants = nchw::stagingVariants("test:Resample", archive, staging);
@@ -284,17 +284,64 @@ TEST(TestConvAot3dFold, NativeKernelsGetAVolumesPlanesAsPackedImages)
     aot::stagePlaneCopy(staging, fold, Layout::NCHW, 2, false, 8, 64, 16);
     ASSERT_EQ(staging.operands.size(), 2U);
     const auto& input = *staging.operands[0].planes;
-    EXPECT_EQ((std::array{input.batch, input.rows, input.cols, input.run}),
-              (std::array{2, 32, 4, 49}));
+    EXPECT_EQ(
+        (std::array{input.batch, input.rows, input.cols, input.run, input.dstRows, input.srcCols}),
+        (std::array{2, 32, 4, 49, 32, 4}));
     const auto& output = *staging.operands[1].planes;
-    EXPECT_EQ((std::array{output.batch, output.rows, output.cols, output.run}),
-              (std::array{2, 4, 64, 16}));
+    EXPECT_EQ(
+        (std::array{
+            output.batch, output.rows, output.cols, output.run, output.dstRows, output.srcCols}),
+        (std::array{2, 4, 64, 16, 4, 64}));
     EXPECT_EQ(staging.operands[0].offset, 256);
     EXPECT_EQ(staging.operands[1].offset, 256 + (2 * 8 * 32 * 49 + 255) / 256 * 256);
     EXPECT_EQ(staging.workspaceBytes, staging.operands[1].offset + 2 * 8 * 64 * 16);
     EXPECT_EQ(nchw::resample::planeGridBlocks(input), (2 * 32 * 4 * 49 + 1023) / 1024);
     EXPECT_EQ(nchw::resample::planeGridBlocks(output), 1);
-    EXPECT_EQ(nchw::resample::planeGridBlocks({1 << 20, 1 << 10, 4, 1}), 0);
+    EXPECT_EQ(nchw::resample::planeGridBlocks({1 << 20, 1 << 10, 4, 1, 1 << 10, 4}), 0);
+}
+
+// The copies of a problem lifted to more channels than the graph has: an input is zero-padded,
+// an output loses the added channels, and the graph's tensors keep their own sizes.
+TEST(TestConvAot3dFold, LiftedOperandsKeepTheGraphsSizes)
+{
+    nchw::Staging native;
+    aot::DepthFold fold;
+    aot::stagePlaneCopy(native, fold, Layout::NCHW, 0, true, 2, 928, 49, 921);
+    nchw::stagePadSwap(native, 1, {921, 512, 928});
+    ASSERT_EQ(native.operands.size(), 2U);
+    const auto& images = *native.operands[0].planes;
+    EXPECT_EQ((std::array{images.rows, images.cols, images.run, images.dstRows, images.srcCols}),
+              (std::array{921, 1, 49, 928, 1}));
+    EXPECT_EQ(native.operands[0].bytes, 2 * 2 * 928 * 49);
+    const auto& filter = *native.operands[1].planes;
+    EXPECT_EQ((std::array{filter.rows, filter.cols, filter.run, filter.dstRows, filter.srcCols}),
+              (std::array{921, 512, 1, 928, 512}));
+    EXPECT_EQ(nchw::graphBytes(native, {1, 1, 7}),
+              (std::array<int64_t, 3>{2 * 2 * 921 * 49, 2 * 921 * 512, 7}));
+
+    const auto staged = nchw::stage(
+        0,
+        {nchw::Operand{Layout::NCHW, true, 2, 512, 49, 2 * 2 * 512 * 49},
+         nchw::Operand{Layout::NCHW, true, 512, 928, 3, 2 * 512 * 928 * 3, false, false, 921},
+         nchw::Operand{Layout::NCHW,
+                       false,
+                       2,
+                       928,
+                       49,
+                       2 * 2 * 928 * 49,
+                       false,
+                       false,
+                       0,
+                       false,
+                       std::nullopt,
+                       921}});
+    const auto* dx = staged.find(2);
+    ASSERT_TRUE(dx != nullptr && dx->planes);
+    EXPECT_EQ(
+        (std::array{dx->planes->rows, dx->planes->cols, dx->planes->dstRows, dx->planes->srcCols}),
+        (std::array{49, 921, 49, 928}));
+    EXPECT_EQ(nchw::graphBytes(staged, {2 * 2 * 512 * 49, 0, 0}),
+              (std::array<int64_t, 3>{2 * 2 * 512 * 49, 2 * 512 * 921 * 3, 2 * 2 * 921 * 49}));
 }
 
 } // namespace

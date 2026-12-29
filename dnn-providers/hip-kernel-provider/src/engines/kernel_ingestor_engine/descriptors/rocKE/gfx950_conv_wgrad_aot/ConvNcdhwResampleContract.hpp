@@ -56,18 +56,22 @@ constexpr int64_t gridBlocks(const Args& args)
     return tiles >= I32_LIMIT || tiles * args.batch >= I32_LIMIT ? 0 : tiles * args.batch;
 }
 
-/// ConvNcdhwPlanes16 swaps the two middle axes of a packed [batch][rows][cols][run] tensor:
-///   dst[b][col][row][i] = src[b][row][col][i].
+/// ConvNcdhwPlanes16 swaps the two middle axes of a [batch][rows][srcCols][run] tensor, of
+/// which it reads the first cols columns, into a [batch][cols][dstRows][run] one:
+///   dst[b][col][row][i] = row < rows ? src[b][row][col][i] : 0.
 /// With rows = C, cols = D, run = H * W it stores an NCDHW volume's planes as packed NCHW
-/// images; with rows = D, cols = C it stores such images back.
+/// images; with rows = D, cols = C it stores such images back. dstRows > rows zero-pads the
+/// channels of such images, srcCols > cols drops the last channels of the source.
 struct PlaneArgs
 {
     int32_t batch;
     int32_t rows;
     int32_t cols;
     int32_t run;
+    int32_t dstRows;
+    int32_t srcCols;
 };
-constexpr int32_t PLANE_ARG_COUNT = 4;
+constexpr int32_t PLANE_ARG_COUNT = 6;
 /// The vectors each thread moves.
 constexpr int32_t PLANE_VECTORS = 4;
 
@@ -81,14 +85,15 @@ constexpr int32_t planeWidth(int32_t run)
 /// The blocks along x a plane launch runs; 0 when its vectors pass the i32 range.
 constexpr int64_t planeGridBlocks(const PlaneArgs& args)
 {
-    const int64_t matrix = int64_t{args.rows} * args.cols;
+    const int64_t matrix = int64_t{args.rows > args.dstRows ? args.rows : args.dstRows}
+                           * (args.cols > args.srcCols ? args.cols : args.srcCols);
     const int64_t vectors = int64_t{args.batch} * (args.run / planeWidth(args.run));
     if(matrix >= I32_LIMIT || vectors >= I32_LIMIT || matrix * vectors >= I32_LIMIT)
     {
         return 0;
     }
     constexpr int64_t PER_BLOCK = int64_t{BLOCK_THREADS} * PLANE_VECTORS;
-    return (matrix * vectors + PER_BLOCK - 1) / PER_BLOCK;
+    return (int64_t{args.dstRows} * args.cols * vectors + PER_BLOCK - 1) / PER_BLOCK;
 }
 
 } // namespace hkp_conv_ncdhw_resample

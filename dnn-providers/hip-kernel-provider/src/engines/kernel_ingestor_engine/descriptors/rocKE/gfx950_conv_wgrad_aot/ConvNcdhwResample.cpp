@@ -183,12 +183,12 @@ __device__ void storeScattered(const Args& a, const Tile& t, uint16_t* dst, uint
     }
 }
 
-/// ConvNcdhwPlanes16's block, WIDTH elements per access.
+/// ConvNcdhwPlanes16's block, WIDTH elements per access: consecutive vectors of dst.
 template <int32_t WIDTH>
 __device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
 {
     const uint32_t runs = static_cast<uint32_t>(a.run / WIDTH);
-    const uint32_t rows = static_cast<uint32_t>(a.rows);
+    const uint32_t rows = static_cast<uint32_t>(a.dstRows);
     const uint32_t cols = static_cast<uint32_t>(a.cols);
     const uint32_t total = static_cast<uint32_t>(a.batch) * rows * cols * runs;
     const auto* in = reinterpret_cast<const Pack<WIDTH>*>(src);
@@ -203,7 +203,16 @@ __device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
         const uint32_t i = first + u * BLOCK_THREADS;
         if(i < total)
         {
-            packs[u] = in[i];
+            const uint32_t line = i / runs;
+            const uint32_t column = line / rows;
+            const uint32_t row = line - column * rows;
+            const uint32_t batch = column / cols;
+            packs[u] = Pack<WIDTH>{};
+            if(row < static_cast<uint32_t>(a.rows))
+            {
+                packs[u] = in[((batch * a.rows + row) * a.srcCols + (column - batch * cols)) * runs
+                              + (i - line * runs)];
+            }
         }
     }
 #pragma unroll
@@ -212,12 +221,7 @@ __device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
         const uint32_t i = first + u * BLOCK_THREADS;
         if(i < total)
         {
-            const uint32_t line = i / runs;
-            const uint32_t row = line / cols;
-            const uint32_t batch = row / rows;
-            const uint32_t col = line - row * cols;
-            out[((batch * cols + col) * rows + (row - batch * rows)) * runs + (i - line * runs)]
-                = packs[u];
+            out[i] = packs[u];
         }
     }
 }
@@ -332,9 +336,11 @@ extern "C" __global__ void __launch_bounds__(BLOCK_THREADS)
                       int32_t batch,
                       int32_t rows,
                       int32_t cols,
-                      int32_t run)
+                      int32_t run,
+                      int32_t dstRows,
+                      int32_t srcCols)
 {
-    const PlaneArgs a{batch, rows, cols, run};
+    const PlaneArgs a{batch, rows, cols, run, dstRows, srcCols};
     switch(planeWidth(run))
     {
     case 8:

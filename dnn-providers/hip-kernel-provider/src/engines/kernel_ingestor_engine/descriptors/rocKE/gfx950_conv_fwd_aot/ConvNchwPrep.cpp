@@ -462,8 +462,33 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
             const int64_t rest = i / k;
             const int64_t ci = rest / taps;
             const int64_t tap = rest % taps;
+            if(task.blocksX > 0 && ki >= task.blocksX)
+            {
+                dst[i] = 0;
+                continue;
+            }
             dst[i] = task.variant == 0 ? src[(ki * c + ci) * taps + (taps - 1 - tap)]
                                        : src[(ki * taps + (taps - 1 - tap)) * c + ci];
+        }
+        break;
+    }
+    case prep::Kind::PAD_TRANSPOSE:
+    {
+        const auto* src = static_cast<const uint16_t*>(task.src);
+        auto* dst = static_cast<uint16_t*>(task.dst);
+        const int32_t real = task.rows;
+        const int32_t cols = task.cols;
+        const int32_t padded = task.variant;
+        const int32_t total = task.batch * cols * padded;
+        for(int32_t i = local * prep::BLOCK_THREADS + tid; i < total;
+            i += blocks * prep::BLOCK_THREADS)
+        {
+            const int32_t channel = i % padded;
+            const int32_t rest = i / padded;
+            const int32_t pixel = rest % cols;
+            const int32_t image = rest / cols;
+            dst[i] = channel < real ? src[(image * real + channel) * cols + pixel]
+                                    : static_cast<uint16_t>(0);
         }
         break;
     }

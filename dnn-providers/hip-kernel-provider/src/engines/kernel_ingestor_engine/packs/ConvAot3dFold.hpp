@@ -134,7 +134,8 @@ inline std::optional<Fold2d> foldTo2d(const Match3d& match)
 /// Stages activation @p operand of a native-NCHW kernel (@p images images of @p channels
 /// channels and @p pixels pixels) as packed images at the end of @p staging when @p fold runs
 /// an NCHW volume's planes (conv_nchw::planeCopy). A tensor of one channel or pixel, which
-/// @p layout names NHWC, holds packed images already.
+/// @p layout names NHWC, holds packed images already. An input of @p realChannels > 0 channels
+/// in the graph's tensor is always copied, zero-padded to @p channels.
 inline void stagePlaneCopy(conv_nchw::Staging& staging,
                            const DepthFold& fold,
                            Layout layout,
@@ -142,11 +143,13 @@ inline void stagePlaneCopy(conv_nchw::Staging& staging,
                            bool input,
                            int64_t images,
                            int64_t channels,
-                           int64_t pixels)
+                           int64_t pixels,
+                           int64_t realChannels = 0)
 {
-    if(fold.planes != 1 && layout == Layout::NCHW)
+    if((fold.planes != 1 || realChannels > 0) && layout == Layout::NCHW)
     {
-        conv_nchw::planeCopy(staging, operand, input, fold.planes, images, channels, pixels);
+        conv_nchw::planeCopy(
+            staging, operand, input, fold.planes, images, channels, pixels, realChannels);
     }
 }
 

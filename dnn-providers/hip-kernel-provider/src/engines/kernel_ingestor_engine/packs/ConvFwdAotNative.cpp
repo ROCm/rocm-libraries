@@ -206,7 +206,37 @@ struct MatchedProblem
     /// for a 2-D graph.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_aot::DepthFold depth = {};
+    /// The graph's channel count when @c problem was lifted to a zero-padded one
+    /// (liftedChannels), else 0: X and W then reach the kernels as padded NHWC copies.
+    int64_t realC = 0;
 };
+
+/// The channel count an NCHW graph of @p p runs at: C rounded up to a multiple of 32 when
+/// it is not a multiple of 8 (every vectorised implicit-GEMM load refuses such a C), from
+/// 224 channels up. nullopt: the problem runs as it is. NHWC and grouped graphs never lift.
+std::optional<int64_t> liftedChannels(const conv::Problem& p,
+                                      const std::array<conv_aot::Layout, 3>& layouts)
+{
+    constexpr int64_t MIN_C = 224;
+    constexpr int64_t MULTIPLE = 32;
+    if(layouts[0] != conv_aot::Layout::NCHW || layouts[1] != conv_aot::Layout::NCHW || p.groups != 1
+       || p.c < MIN_C || p.c % 8 == 0)
+    {
+        return std::nullopt;
+    }
+    return (p.c + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
+}
+
+/// @p matched's problem as the graph states it (channels not padded).
+conv::Problem realProblem(const MatchedProblem& matched)
+{
+    auto p = matched.problem;
+    if(matched.realC > 0)
+    {
+        p.c = matched.realC;
+    }
+    return p;
+}
 
 /// The AOT problem block of one family's ABI, the arguments after the leading six.
 using ConvKernargs = std::variant<conv::ImplicitGemmKernargs, conv::DirectKernargs>;
@@ -302,17 +332,30 @@ bool outputMatches(const data_objects::TensorAttributes* output, const MatchedPr
 /// The match of @p problem: its whole geometry, or, for a batch rocKE runs in pieces
 /// (conv::nongroupedBatchChunks) whose tensors pass the i32 launch ABI, its largest
 /// chunk's, which only a batch-split launch reads.
+template <const Engine& E>
 std::optional<MatchedProblem> matchedOf(const Binding& binding,
-                                        const conv::Problem& problem,
+                                        const conv::Problem& graphProblem,
                                         data_objects::DataType dtype,
                                         const std::array<conv_aot::Layout, 3>& layouts,
                                         const conv_aot::DepthFold& depth = {})
 {
+    auto problem = graphProblem;
+    int64_t realC = 0;
+    // gfx950 only: the other engines' kernels and rankers are not tuned for a lifted problem. A
+    // strided NCDHW X (DepthFold::samples) has no zero-padded copy.
+    const auto lifted = &E == &GFX950_ENGINE && !depth.samples
+                            ? liftedChannels(graphProblem, layouts)
+                            : std::nullopt;
+    if(lifted)
+    {
+        problem.c = *lifted;
+        realC = graphProblem.c;
+    }
     auto chunks = conv::nongroupedBatchChunks(problem);
     if(const auto geometry = conv::deriveGeometry(problem))
     {
         return MatchedProblem{
-            binding, problem, *geometry, dtype, std::move(chunks), true, layouts, depth};
+            binding, problem, *geometry, dtype, std::move(chunks), true, layouts, depth, realC};
     }
     if(chunks.empty())
     {
@@ -326,7 +369,7 @@ std::optional<MatchedProblem> matchedOf(const Binding& binding,
         return std::nullopt;
     }
     return MatchedProblem{
-        binding, problem, *geometry, dtype, std::move(chunks), false, layouts, depth};
+        binding, problem, *geometry, dtype, std::move(chunks), false, layouts, depth, realC};
 }
 
 /// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
@@ -357,11 +400,11 @@ std::optional<MatchedProblem> matchFolded(const MatchContext& context)
                                 1,
                                 1,
                                 1};
-    return matchedOf(Binding{match3d->uids[0], match3d->uids[1], match3d->uids[2]},
-                     problem,
-                     match3d->dtype,
-                     fold->layouts,
-                     fold->depth);
+    return matchedOf<E>(Binding{match3d->uids[0], match3d->uids[1], match3d->uids[2]},
+                        problem,
+                        match3d->dtype,
+                        fold->layouts,
+                        fold->depth);
 }
 
 template <const Engine& E>
@@ -486,7 +529,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     // but no packaged pointwise binary is grouped (the adapter refuses to build one) and
     // conv::implicitGemmServes gives a grouped graph only grouped binaries, which index
     // through their descriptors.
-    auto matched = matchedOf(binding, problem, x->data_type(), {*xLayout, *wLayout, *yLayout});
+    auto matched = matchedOf<E>(binding, problem, x->data_type(), {*xLayout, *wLayout, *yLayout});
     if(!matched || !outputMatches(y, *matched))
     {
         return std::nullopt;
@@ -499,7 +542,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 /// is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
-    const auto& p = matched.problem;
+    const auto p = realProblem(matched);
     std::vector<int64_t> values{matched.binding.x,
                                 matched.binding.w,
                                 matched.binding.y,
@@ -543,7 +586,7 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto& v = *values;
     const conv::Problem problem{
         v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]};
-    return matchedOf(
+    return matchedOf<E>(
         Binding{v[0], v[1], v[2]},
         problem,
         static_cast<data_objects::DataType>(v[17]),
@@ -1540,7 +1583,7 @@ std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
 std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
                                        const native::FwdInstance& instance)
 {
-    const auto& p = matched.problem;
+    const auto p = realProblem(matched);
     const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
         return matched.layouts[operand] == conv_aot::Layout::NCHW
                || native::nhwcIsAlsoNchw(channels, pixels);
@@ -1747,13 +1790,18 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool y
                             2 * p.n * p.c * p.hi * p.wi,
                             false,
                             false,
+                            matched.realC,
+                            false,
                             matched.depth.samples},
          conv_nchw::Operand{matched.layouts[1],
                             true,
                             p.k,
                             p.c / p.groups,
                             p.y * p.x,
-                            2 * p.k * (p.c / p.groups) * p.y * p.x},
+                            2 * p.k * (p.c / p.groups) * p.y * p.x,
+                            false,
+                            false,
+                            matched.realC},
          conv_nchw::Operand{yInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
                             p.n / matched.depth.planes,

@@ -72,9 +72,14 @@ enum class Kind : int32_t
     /// (batch = K, rows = C, cols = Y*X, 16-bit elements) into [C][Y*X][K] with the taps
     /// reversed, dst[(c * cols + t) * batch + k] = src[(k * rows + c) * cols + cols - 1 - t],
     /// grid-strided over the task's own workgroup range (blockEnd - begin; blocksX and zcount
-    /// are unused). variant 1: the source is the NHWC filter KYXC,
+    /// are unused, except blocksX > 0: the K rows from blocksX up are zero, the source holding
+    /// that many only). variant 1: the source is the NHWC filter KYXC,
     /// dst[(c * cols + t) * batch + k] = src[(k * cols + cols - 1 - t) * rows + c].
     FLIP_SWAP = 4,
+    /// A 16-bit input zero-padded along its channels, then transposed: src [batch][rows][cols]
+    /// into dst [batch][cols][variant] (variant >= rows channels, the extra ones zero), grid-
+    /// strided over the task's own workgroup range; the element count stays within i32.
+    PAD_TRANSPOSE = 5,
 };
 
 struct Task
