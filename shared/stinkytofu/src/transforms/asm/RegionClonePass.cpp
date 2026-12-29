@@ -623,6 +623,59 @@ bool hiPrecReadsScc(const StinkyInstruction& inst) {
     return false;
 }
 
+/// True when any CFG path starting right after \p toggle reads SCC before another non-erased
+/// instruction writes it. Erased toggles do not kill SCC because they are removed too.
+bool hiPrecSccLiveAfter(Function& func, StinkyInstruction* toggle,
+                        const std::unordered_set<const StinkyInstruction*>& erasedToggles) {
+    BasicBlock* startBB = toggle->getParent();
+    if (startBB == nullptr) return true;
+
+    std::unordered_set<const BasicBlock*> visited;
+    std::vector<std::pair<BasicBlock*, BasicBlock::iterator>> work;
+    work.emplace_back(startBB, std::next(BasicBlock::iterator(toggle)));
+
+    while (!work.empty()) {
+        auto [bb, it] = work.back();
+        work.pop_back();
+        bool killed = false;
+        StinkyInstruction* lastInst = nullptr;
+        for (; it != bb->end(); ++it) {
+            auto* inst = dyn_cast<StinkyInstruction>(&*it);
+            if (inst == nullptr || isPseudoInst(inst) || erasedToggles.count(inst)) continue;
+            lastInst = inst;
+            if (hiPrecReadsScc(*inst)) return true;
+            if (hiPrecWritesScc(*inst) || isEndOfFunction(*inst)) {
+                killed = true;
+                break;
+            }
+            if (isBranch(*inst)) {
+                const std::string target = getBranchTarget(*inst);
+                if (!target.empty()) {
+                    if (BasicBlock* tb = findBlockByLabel(func, target)) {
+                        if (visited.insert(tb).second) work.emplace_back(tb, tb->begin());
+                    }
+                }
+                if (!isConditionalBranch(*inst)) {
+                    killed = true;
+                    break;
+                }
+            }
+        }
+        if (killed) continue;
+        for (BasicBlock* succ : bb->getSuccessors()) {
+            if (visited.insert(succ).second) work.emplace_back(succ, succ->begin());
+        }
+        const bool fallsThrough =
+            lastInst == nullptr || !((isBranch(*lastInst) && !isConditionalBranch(*lastInst)) ||
+                                     isEndOfFunction(*lastInst));
+        if (fallsThrough && bb->getNext() != nullptr) {
+            if (visited.insert(bb->getNext()).second)
+                work.emplace_back(bb->getNext(), bb->getNext()->begin());
+        }
+    }
+    return false;
+}
+
 // The value of an integer literal operand, given as an int or as a numeric string
 // (rocisa passes hex literals such as "0x80808080" as strings).
 std::optional<int32_t> hiPrecLiteral(const StinkyRegister& r) {
@@ -868,7 +921,6 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
             if (!sccKnown) {
                 // The dispatch clobbers SCC before the region: it must be dead there.
                 if (hiPrecReadsScc(*inst) || isBranch(*inst)) return fail("SCC live at the start");
-                sccKnown = hiPrecWritesScc(*inst);
             }
             Action a = None;
             if (writesSgpr(*inst, parity)) {
@@ -897,6 +949,7 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
                     return fail("a flip is not in place");
                 a = rel ? XorRel1 : XorRel0;
             }
+            if (!sccKnown && a != Toggle) sccKnown = hiPrecWritesScc(*inst);
             if (isBranch(*inst)) branches.emplace_back(getBranchTarget(*inst), rel);
             seq.push_back(inst);
             act.push_back(a);
@@ -904,6 +957,16 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
     }
     if (!flip || !haveParityReg) return fail("no step toggle in the loop");
     if (!sccKnown) return fail("SCC not rewritten in the region");
+    std::unordered_set<const StinkyInstruction*> erasedToggles;
+    std::vector<StinkyInstruction*> toggleList;
+    for (size_t i = 0; i < seq.size(); ++i)
+        if (act[i] == Toggle) {
+            erasedToggles.insert(seq[i]);
+            toggleList.push_back(seq[i]);
+        }
+    for (StinkyInstruction* toggle : toggleList)
+        if (hiPrecSccLiveAfter(func, toggle, erasedToggles))
+            return fail("SCC from a step toggle is live");
     for (const auto& [target, r] : branches) {
         auto it = labelRel.find(target);
         const int want = it == labelRel.end() ? 0 : it->second;  // leaving: even toggles

@@ -246,3 +246,53 @@ st.func @two_entering_blocks() {
 ^label_LoopEndL:
   "st.s_endpgm"()
 }
+
+# @scc_live_after_toggle_in_loop: a toggle's SCC is read inside the loop, so removing the toggle
+# would change s_cselect_b32: nothing changes.
+# CHECK: s_mov_b32 s9, 7
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @scc_live_after_toggle_in_loop() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(7)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  s11 = "st.s_cselect_b32"(1, 0, SCC0)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# @scc_live_after_toggle_at_exit: a toggle's SCC is read after leaving the loop: nothing changes.
+# CHECK: s_mov_b32 s9, 8
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_endpgm
+
+st.func @scc_live_after_toggle_at_exit() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(8)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  "st.s_cbranch_execnz"(label_LoopBeginL)
+^label_LoopEndL:
+  s11 = "st.s_cselect_b32"(1, 0, SCC0)
+  "st.s_endpgm"()
+}
