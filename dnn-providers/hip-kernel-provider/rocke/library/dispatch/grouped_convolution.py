@@ -1247,7 +1247,8 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
 #: (N * Ho * Wo) in fp32 before adding it into the workspace. On a long reduction a dW
 #: element near zero is the difference of running sums far larger than itself, and a long
 #: slice rounds them past the 16-bit tolerance of a float64 reference. Measured on gfx942:
-#: slices of at most this many reduction rows keep every such element in tolerance ...
+#: slices of at most this many reduction rows leave a passing candidate on every validated
+#: problem (not every kernel passes; the packaged engine refuses the rest per problem) ...
 GFX942_TWO_STAGE_NUMERICS_CHAIN = 2048
 #: ... up to this many slices (more slices add their own rounding in the workspace).
 GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024

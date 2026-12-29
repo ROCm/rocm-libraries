@@ -1188,8 +1188,10 @@ inline std::optional<int64_t>
 /// into the workspace. On a long reduction a dW element near zero is the difference of
 /// running sums far larger than itself, and a long slice rounds them past the 16-bit
 /// tolerance of a float64 reference. Measured on gfx942: slices of at most 2048 reduction
-/// rows keep every such element in tolerance, up to 1024 slices (more slices add their own
-/// rounding in the workspace).
+/// rows leave a passing candidate on every validated problem, up to 1024 slices (more
+/// slices add their own rounding in the workspace); the floor does not make every kernel
+/// pass, and the kernels that still miss the tolerance are refused per problem
+/// (Gfx942ConvWgradNumericsRefusal.hpp).
 ///
 /// The cap bounds how far the floor raises one launch's degree; it is not a bound on the
 /// partial sums the workspace takes. The CK formula alone may request more slices (up to
