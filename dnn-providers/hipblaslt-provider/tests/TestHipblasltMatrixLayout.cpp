@@ -8,6 +8,9 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 
+#include <cstdint>
+#include <limits>
+
 using namespace hipblaslt_plugin;
 
 TEST(TestHipblasltMatrixLayout, CanCreateAndDestroy)
@@ -154,6 +157,35 @@ TEST(TestHipblasltMatrixLayout, SetBatchCount)
         HipblasltMatrixLayout matLayout(tensorWrapper);
         matLayout.setBatchCount(2);
     });
+}
+
+// The attribute is an int32_t, so a count that does not fit must be refused, not truncated.
+TEST(TestHipblasltMatrixLayout, SetBatchCountStoresTheCountOrThrows)
+{
+    HipblasltMatrixLayout matLayout(HIP_R_32F, 4, 4, 4);
+    const auto storedCount = [&] {
+        int32_t stored = -1;
+        size_t sizeWritten = 0;
+        EXPECT_EQ(hipblasLtMatrixLayoutGetAttribute(matLayout.matrixLayout(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT,
+                                                    &stored,
+                                                    sizeof(stored),
+                                                    &sizeWritten),
+                  HIPBLAS_STATUS_SUCCESS);
+        return stored;
+    };
+
+    constexpr int32_t maxCount = std::numeric_limits<int32_t>::max();
+    matLayout.setBatchCount(maxCount);
+    EXPECT_EQ(storedCount(), maxCount);
+
+    matLayout.setBatchCount(2);
+    for(const int64_t count : {int64_t{maxCount} + 1, (int64_t{1} << 32) + 3, int64_t{-1}})
+    {
+        EXPECT_THROW(matLayout.setBatchCount(count), hipdnn_plugin_sdk::HipdnnPluginException)
+            << "count " << count;
+        EXPECT_EQ(storedCount(), 2) << "count " << count;
+    }
 }
 
 TEST(TestHipblasltMatrixLayout, setStridedBatchOffset)
