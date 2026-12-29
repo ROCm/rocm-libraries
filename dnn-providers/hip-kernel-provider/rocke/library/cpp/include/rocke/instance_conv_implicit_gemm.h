@@ -241,6 +241,14 @@ typedef struct rocke_implicit_gemm_conv_spec
      * never leaves its row). Tagged "dtl". Mirrors ImplicitGemmConvSpec.dtl.
      * Appended last. */
     bool dtl; /* default false */
+
+    /* out_nchw (0 = off; 1, 2, 4 or 8): the cshuffle epilogue stages the C
+     * tile transposed and stores out_nchw consecutive GEMM-M elements (along
+     * (n, ho, wo)) of one output channel per thread, so Y lands NCHW instead
+     * of NHWC. Same kernargs; serves problems whose Ho*Wo is a multiple of
+     * out_nchw. Tagged "onchw<v>". Mirrors ImplicitGemmConvSpec.out_nchw.
+     * Appended last. */
+    int out_nchw; /* default 0 */
 } rocke_implicit_gemm_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The caller
@@ -446,6 +454,11 @@ struct rocke_dynamic_tensor_descriptor*
 struct rocke_dynamic_tensor_descriptor*
     rocke_conv_make_d_descriptor_dynamic(rocke_ir_builder_t* b,
                                          const struct rocke_conv_build_ctx* ctx);
+/* spec.out_nchw: the NCHW Y descriptor "D_nkhw" (strides (D_stride_n, Wo, 1,
+ * Ho*Wo), the same m -> (n, ho, wo) decode). 2-D only. */
+struct rocke_dynamic_tensor_descriptor*
+    rocke_conv_make_d_nchw_descriptor_dynamic(rocke_ir_builder_t* b,
+                                              const struct rocke_conv_build_ctx* ctx);
 
 /* ============================================================ *
  * Build-time override callbacks   (Python build_implicit_gemm_conv args)

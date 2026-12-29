@@ -64,6 +64,29 @@ _WAVE = 64
 _BANKS = 64
 _HALF = 32
 
+# ``cw`` split planning: the most splits tried, and the slab scratch bound
+# (fp32 elements over all slabs, 128 MiB).
+CW_MAX_SPLITS = 16
+CW_SLAB_ELEMS = 1 << 25
+
+
+def cell_walk_splits(tiles: int, seg_iters: int, dw_elems: int, slots: int) -> int:
+    """Split count of a ``cw`` launch (the kernel computes the same).
+
+    ``tiles`` channel tiles x ``s`` splits are the cells; each cell runs
+    ``ceil(seg_iters / s)`` segment iterations and the cells run in
+    ``ceil(tiles * s / slots)`` rounds. The count with the fewest rounds x
+    iterations wins (ties: the fewer splits), at most ``seg_iters`` and
+    ``CW_MAX_SPLITS``, with every slab inside ``CW_SLAB_ELEMS``.
+    """
+    most = min(seg_iters, CW_MAX_SPLITS, max(1, CW_SLAB_ELEMS // max(dw_elems, 1)))
+    best, best_cost = 1, ceil_div(tiles, slots) * seg_iters
+    for s in range(2, CW_MAX_SPLITS + 1):
+        cost = ceil_div(tiles * s, slots) * ceil_div(seg_iters, s)
+        if s <= most and cost < best_cost:
+            best, best_cost = s, cost
+    return best
+
 
 @dataclass(frozen=True)
 class DirectWgradTiledSpec:
@@ -108,6 +131,11 @@ class DirectWgradTiledSpec:
     # plus a tail of nested row tests, instead of rounding H up to the
     # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
     row_tail: bool = False
+    # WIP (fixed rows_per_seg only): the strip's rows are split evenly over the
+    # same number of segments (ceil(H / rows_per_seg)), each running
+    # ceil(H / segments) rows as whole unrolled blocks plus nested row tests
+    # (as row_tail), instead of full segments with empty rows in the last.
+    seg_tail: bool = False
     # WIP (small images): one block per channel tile walks every segment, so
     # nothing else adds into its dW tile and the epilogue stores instead of
     # adding atomically (dW-bound layers: big C x K, few pixels).
@@ -138,6 +166,83 @@ class DirectWgradTiledSpec:
     # addresses are all formed before its first DMA, so no address register
     # is rewritten while an earlier DMA still reads it.
     pp_sched: bool = False
+    # WIP (small K): admit fewer output channels than one wave tile (kpg <
+    # wave_k, ungrouped). The MFMA M side runs padded: a dY chunk past kpg
+    # reads the next pixels' channels (or zero past the tensor) into dW rows
+    # the epilogue never stores, so the code is the plain tiled kernel's.
+    kpad: bool = False
+    # WIP (slab only): the split count is planned from the runtime shape so
+    # the (channel tile, split) cells fill whole rounds of ``target_blocks``
+    # (the block slots of the device) instead of ``ceil(target_blocks /
+    # tiles)``: ``cell_walk_splits`` picks the split count with the fewest
+    # rounds x segments per cell, capped by the slab scratch. The cells keep
+    # the tile-fastest XCD-contiguous order of the grid decode, so the blocks
+    # of one XCD read the same rows for consecutive channel tiles.
+    cw: bool = False
+    # WIP (launch only, label-carried): the instance serves only problems with
+    # N * Ho * Wo (the reduction length of a dW element per tap) above
+    # ``nhw_floor`` and at most ``nhw_cap``; 0 = no bound. The binary is the
+    # plain spec's.
+    nhw_cap: int = 0
+    nhw_floor: int = 0
+    # WIP (numerics): two-level accumulation. Each segment's MFMA chain starts
+    # at zero and is added into a carried fp32 sum at the segment's end, so a
+    # rounding step sees the magnitude of one segment's partial instead of the
+    # block's whole running sum (the chain error of a 1 M-term reduction drops
+    # several-fold). Costs a second accumulator set (registers) and one add
+    # per accumulator per segment; launched as its base.
+    acc2: bool = False
+    # WIP (numerics, q_groups 2 / 4): the block's running dW tile lives in LDS
+    # (fp32, replacing the q-group reduction buffers); each segment's MFMA
+    # chain starts at zero and is added into it with LDS atomics at the
+    # segment's end, so no register pair is needed (acc2 spills a 2x2 wave
+    # tile). The epilogue emits the LDS tile; launched as its base.
+    lds_acc: bool = False
+    # WIP (numerics, slab only): every segment's accumulators are added into
+    # the block's own slab with global fp32 atomics at the segment's end (the
+    # slab tile of a (tile, split) block is private; the block zeroes it
+    # first), and the MFMA chain restarts at zero. No register pair, no LDS;
+    # the slab fold sums the slabs as for ``slab``. Launched as its base.
+    sflush: bool = False
+    # WIP (NCHW dY, label-carried): dY is read straight from its NCHW tensor
+    # (the call stages only X): a DMA lane loads 8 consecutive output columns
+    # of one channel, the dY tile is [image][8-column chunk][channel] in LDS
+    # and a lane's MFMA fragment (8 columns of one channel) is one 16-byte
+    # read. Needs Wo % 8 == 0 (the engine refuses other shapes) and at most
+    # 4 images per strip (8-column chunks).
+    ndy: bool = False
+    # WIP (ndy, whole strips): the segment's dY planes (at most ``ndyw`` input
+    # rows, KH - 1 halo rows) are loaded into LDS once at the segment start,
+    # 8 consecutive lanes covering one channel's consecutive rows (whole
+    # 128-byte lines on Wo == 8) instead of one 16-byte row chunk per row
+    # step; the row steps then DMA X only. Auto launch only; the engine
+    # refuses H or Ho above ``ndyw``. 0 = off.
+    ndyw: int = 0
+    # WIP (q_groups 2 ping-pong): tight schedule. A group's LDS fragment reads
+    # go first in its memory phase (the row DMA after them) and are not
+    # waited for at the barrier that ends it: the MFMAs wait for them one
+    # operand at a time, in an order that needs the newest dY row last (the
+    # groups' ring slices are private, and a group's lead barrier retires its
+    # reads before its own DMA refills the buffer). The epilogue's q-group
+    # reduction is split evenly: each group sums and writes half of a tap.
+    q2t: bool = False
+    # WIP (numerics, slab, single-group ping-pong or the q_groups 2
+    # ping-pong, whose groups run half a rotation apart): rotating flush. Every
+    # row-loop iteration adds ``sf_rot`` of the wave's accumulator quads into
+    # the block's own slab tile with buffer fp32 atomics and restarts them at
+    # zero, the quads in turn, so each dW chain spans at most
+    # ``n_acc / sf_rot`` iterations' rows while the atomics stream at a steady
+    # rate (issued after the row's DMA, waited for by the counted row waits
+    # of the next ``prefetch`` rows) instead of a segment-end burst. The
+    # block zeroes its slab tile first and the epilogue adds the remainder.
+    # Launched as its base; 0 = off.
+    sf_rot: int = 0
+    # WIP (numerics, with sf_rot): flush period. The sf_rot flush runs on
+    # every ``sf_per``-th row-loop iteration only (a uniform branch per
+    # iteration between the flushing body and a plain one, each with its own
+    # exact counted waits), so each dW chain spans ``sf_per`` times as many
+    # rows at ``1 / sf_per`` of the atomics. 0 / 1 = every iteration.
+    sf_per: int = 0
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -210,23 +315,40 @@ class DirectWgradTiledSpec:
         )
         return ik, ic
 
+    def ndyw_instrs(self) -> int:
+        """ndyw: DMA instructions per wave for a segment's dY planes."""
+        sr = self.ndyw + self.problem.KH - 1
+        return ceil_div(ceil_div(_WO * self.block_k // _VEC * sr, _WAVE), self.n_waves)
+
     def lds_bytes(self) -> int:
         """The padded dY / X ring buffers, plus the q-group reduction buffers."""
         ik, ic = self.dma_instrs()
+        planes = 0
+        if self.ndyw:
+            planes = (
+                self.q_groups * self.n_waves * self.ndyw_instrs() * _WAVE * _VEC * 2
+            )
+            ik = 0
         slot = self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
         red = 0
-        if self.q_groups > 1:
+        if self.lds_acc:
+            red = self.lds_acc_bytes()
+        elif self.q_groups > 1:
             red = self.red_buffers() * self.red_slices() * self.red_slice_bytes()
-        return self.n_buffers * slot + red
+        return self.n_buffers * slot + red + planes
+
+    def lds_acc_bytes(self) -> int:
+        """lds_acc: the block's fp32 dW tile (every wave's accumulators)."""
+        return self.n_waves * self.acc_vgprs() * _WAVE * 4
 
     def red_slice_bytes(self) -> int:
         """One wave group's accumulators of one tap."""
         return self.n_waves * self.wave_k16 * self.wave_c16 * _WAVE * 16
 
     def red_slices(self) -> int:
-        # Two groups: the sender's slice. Four: every group's, each group
-        # then sums a quarter of the tap's atoms.
-        return 1 if self.q_groups == 2 else self.q_groups
+        # Two groups: the sender's slice. Four (or q2t): every group's, each
+        # group then sums its share of the tap's atoms.
+        return 1 if self.q_groups == 2 and not self.q2t else self.q_groups
 
     def red_buffers(self) -> int:
         """LDS buffers of the q-group reduction: two (one barrier per tap)
@@ -257,6 +379,8 @@ class DirectWgradTiledSpec:
             flags["ppt"] = True
         if self.row_tail:
             flags["rt"] = True
+        if self.seg_tail:
+            flags["stl"] = True
         if self.one_split:
             flags["os"] = True
         if self.dw16:
@@ -271,6 +395,26 @@ class DirectWgradTiledSpec:
             flags["l64"] = True
         if self.pp_sched:
             flags["pps"] = True
+        if self.kpad:
+            flags["kp"] = True
+        if self.cw:
+            flags["cw"] = True
+        if self.acc2:
+            flags["a2"] = True
+        if self.lds_acc:
+            flags["la"] = True
+        if self.sflush:
+            flags["sf"] = True
+        if self.ndy:
+            flags["ndy"] = True
+        if self.ndyw:
+            flags[f"ndyw{self.ndyw}"] = True
+        if self.q2t:
+            flags["q2t"] = True
+        if self.sf_rot:
+            flags[f"sfr{self.sf_rot}"] = True
+        if self.sf_per > 1:
+            flags[f"sfp{self.sf_per}"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -301,6 +445,14 @@ class DirectWgradTiledSpec:
         if self.one_split:
             return 1
         tiles = self.n_channel_tiles()
+        if self.cw:
+            p = self.problem
+            return cell_walk_splits(
+                tiles,
+                ceil_div(self.n_segments(), self.q_groups),
+                p.total_k * p.KH * p.KW * p.cpg,
+                self.target_blocks,
+            )
         if self.rows_per_seg:
             per_tile = ceil_div(self.target_blocks, tiles)
         else:
@@ -383,7 +535,9 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "pk16 adds atomically: not with one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
         return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
-    if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
+    if spec.kpad and (p.groups != 1 or spec.gpack or spec.waves_k != 1):
+        return False, "kpad: ungrouped, one wave along K"
+    if (p.kpg < spec.wave_k and not spec.kpad) or p.cpg < spec.wave_c:
         return False, "wave tile wider than the group's channels"
     if spec.pk16 and spec.n_splits() > _PK16_MAX_SPLITS:
         return False, f"pk16 sums its splits in fp16: at most {_PK16_MAX_SPLITS}"
@@ -391,8 +545,53 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
     if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
+    if spec.cw and not spec.slab:
+        return False, "cw plans the split count: needs slab"
+    if spec.nhw_cap < 0 or spec.nhw_floor < 0:
+        return False, "nhw_cap / nhw_floor must be >= 0"
+    if spec.nhw_cap and spec.nhw_floor >= spec.nhw_cap:
+        return False, "nhw_floor must be below nhw_cap"
+    if spec.sflush and (not spec.slab or spec.acc2 or spec.lds_acc):
+        return (
+            False,
+            "sflush adds into the block's own slab: needs slab, not acc2 / lds_acc",
+        )
+    if spec.q2t and (spec.q_groups != 2 or not spec.pingpong or spec.pp_sched):
+        return False, "q2t: the q_groups 2 ping-pong, not with pp_sched"
+    if spec.q2t and (spec.lds_acc or spec.sflush):
+        return False, "q2t: not with lds_acc / sflush"
+    if spec.sf_rot < 0:
+        return False, "sf_rot must be >= 0"
+    if spec.sf_per < 0 or (spec.sf_per > 1 and not spec.sf_rot):
+        return False, "sf_per: >= 0, a period of the sf_rot flush"
+    if spec.sf_rot:
+        n_quads = p.KH * p.KW * spec.wave_k16 * spec.wave_c16
+        if not spec.slab or spec.sflush or spec.acc2 or spec.lds_acc:
+            return (
+                False,
+                "sf_rot adds into the block's own slab: needs slab, not sflush / acc2 / lds_acc",
+            )
+        sfr_qg2 = spec.q_groups == 2 and spec.pingpong and not spec.q2t
+        if not (spec.q_groups == 1 and spec.pingpong_halves or sfr_qg2) or spec.gpack:
+            return (
+                False,
+                "sf_rot: ping-pong in halves or q_groups 2 (not q2t), not gpack",
+            )
+        if n_quads % spec.sf_rot:
+            return False, f"sf_rot must divide the {n_quads} accumulator quads"
+        n_in = spec.dma_instrs()[1] if spec.ndyw else sum(spec.dma_instrs())
+        if (spec.prefetch - 1) * n_in + 4 * spec.sf_rot > 63:
+            return False, "sf_rot: the counted row wait passes the vmcnt range"
+    if spec.lds_acc and (spec.q_groups == 1 or spec.acc2 or spec.gpack):
+        return False, "lds_acc: q_groups 2 or 4, not with acc2 / gpack"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
+    if spec.seg_tail and (not spec.rows_per_seg or spec.row_tail):
+        return False, "seg_tail needs a fixed rows_per_seg (and not row_tail)"
+    if spec.ndy and (spec.gpack or spec.l64 or spec.kpad or spec.unfold_n > 4):
+        return False, "ndy: not with gpack / l64 / kpad, unfold_n at most 4"
+    if spec.ndyw < 0 or (spec.ndyw and (not spec.ndy or spec.rows_per_seg)):
+        return False, "ndyw: needs ndy and the auto launch (rows_per_seg 0)"
     img_bytes = 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
     if spec.l64 and spec.unfold_n * img_bytes >= (1 << 31) - 1:
         return False, "l64: a segment's images exceed the i32 buffer range"
@@ -534,8 +733,15 @@ def build_direct_wgrad_tiled(
     # 1 KiB DMA instructions per wave and row, per operand. Slots past the
     # tile load zero (OOB sentinel) into the buffer's pad.
     IK, IC = spec.dma_instrs()
-    N_INSTR = IK + IC
+    NDYW = spec.ndyw
+    # ndyw: the row steps DMA X only (dY planes load once per segment).
+    N_INSTR = IC if NDYW else IK + IC
     QG = spec.q_groups
+    # sf_rot: quads flushed per row-loop iteration, and the rotation length.
+    SFR = spec.sf_rot
+    G_SFR = (KH * KW * WK16 * WC16) // SFR if SFR else 0
+    # sf_per: the flush runs on every SFP-th row-loop iteration.
+    SFP = max(spec.sf_per, 1)
     # A ring buffer holds one slice per wave group, group g's at g * G*_ELEMS.
     GDY_ELEMS = NW * IK * _WAVE * _VEC
     GX_ELEMS = NW * IC * _WAVE * _VEC
@@ -625,6 +831,11 @@ def build_direct_wgrad_tiled(
     else:
         n_hb = b.div(b.add(p_H, ci(HPB - 1)), ci(HPB))
         total_segs = b.mul(b.mul(n_ng, n_q), n_hb)
+        if spec.seg_tail:
+            # Even cover: the same segment count, each with ceil(H / n_hb)
+            # rows (never above rows_per_seg), the last one short. Every
+            # segment runs that many rows, so the q groups stay in step.
+            seg_rows = b.div(b.add(p_H, b.sub(n_hb, c1)), n_hb)
     # Same formula as DirectWgradTiledSpec.n_splits, which sizes the grid.
     seg_splits = b.div(b.add(total_segs, ci(spec.q_groups - 1)), ci(spec.q_groups))
     if AUTO:
@@ -633,7 +844,29 @@ def build_direct_wgrad_tiled(
         per_tile = b.div(
             b.add(ci(spec.target_blocks), b.sub(n_ch_tiles, c1)), n_ch_tiles
         )
-    n_splits = c1 if spec.one_split else b.smin(seg_splits, per_tile)
+    if spec.cw:
+        # cell_walk_splits on the runtime shape (unrolled over the counts).
+        dw_elems = b.mul(b.mul(params["p_total_k"], ci(KH * KW)), c_cpg)
+        most = b.smin(
+            b.smin(seg_splits, ci(CW_MAX_SPLITS)),
+            b.smax(b.div(ci(CW_SLAB_ELEMS), b.smax(dw_elems, c1)), c1),
+        )
+        slots = ci(spec.target_blocks)
+
+        def rounds(s: int) -> Value:
+            return b.div(
+                b.add(b.mul(n_ch_tiles, ci(s)), ci(spec.target_blocks - 1)), slots
+            )
+
+        n_splits = c1
+        best_cost = b.mul(rounds(1), seg_splits)
+        for s in range(2, CW_MAX_SPLITS + 1):
+            cost = b.mul(rounds(s), b.div(b.add(seg_splits, ci(s - 1)), ci(s)))
+            take = b.land(b.cmp_le(ci(s), most), b.cmp_lt(cost, best_cost))
+            n_splits = b.select(take, ci(s), n_splits)
+            best_cost = b.select(take, cost, best_cost)
+    else:
+        n_splits = c1 if spec.one_split else b.smin(seg_splits, per_tile)
 
     # Dispatch deals block ids round-robin over 8 XCDs; renumber so each XCD
     # gets a contiguous run, i.e. the channel tiles of the same segments,
@@ -670,22 +903,33 @@ def build_direct_wgrad_tiled(
 
     L64 = spec.l64
     PPS = spec.pp_sched
+    Q2T = spec.q2t
     if not L64:
         a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
         b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
 
     # ---- LDS: one allocation per ring buffer (one alias scope each) ---------
-    dy_bufs = [
-        b.smem_alloc(io_type, [1, DY_ELEMS], name_hint=f"dy{i}") for i in range(NB)
-    ]
+    if NDYW:
+        SR = NDYW + KH - 1
+        WIK = spec.ndyw_instrs()
+        WG_ELEMS = NW * WIK * _WAVE * _VEC
+        dyw_buf = b.smem_alloc(io_type, [1, QG * WG_ELEMS], name_hint="dyw")
+        dyw_addr = b.smem_addr_of(dyw_buf)
+        dy_bufs = [dyw_buf] * NB
+    else:
+        dy_bufs = [
+            b.smem_alloc(io_type, [1, DY_ELEMS], name_hint=f"dy{i}") for i in range(NB)
+        ]
     x_bufs = [
         b.smem_alloc(io_type, [1, X_ELEMS], name_hint=f"xs{i}") for i in range(NB)
     ]
-    dy_addr = [b.smem_addr_of(s) for s in dy_bufs]
+    dy_addr = [dyw_addr] * NB if NDYW else [b.smem_addr_of(s) for s in dy_bufs]
     x_addr = [b.smem_addr_of(s) for s in x_bufs]
 
     if QG > 1:
         qg_dy_bytes = b.zext(b.mul(qg, ci(GDY_ELEMS * 2)), I64)
+        if NDYW:
+            qgw_bytes = b.zext(b.mul(qg, ci(WG_ELEMS * 2)), I64)
         qg_x_bytes = b.zext(b.mul(qg, ci(GX_ELEMS * 2)), I64)
 
     def swz_val(row: Value, bits) -> Optional[Value]:
@@ -712,7 +956,23 @@ def build_direct_wgrad_tiled(
             out.append((img, col, b.mul(log, ci(_VEC)), b.cmp_lt(row, ci(rows))))
         return out
 
-    dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
+    NDY = spec.ndy
+    if NDY:
+        # NCHW dY: slot L = ((image * NWC + chunk) * BK + k), k fastest, so a
+        # 16-lane fragment read covers 16 consecutive 16-byte slots.
+        NWC = WU // _VEC
+        dy_lanes = []
+        for i in range(IK):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE)), lane)
+            kl = b.mod(slot, ci(BK))
+            rest = b.div(slot, ci(BK))
+            img = b.div(rest, ci(NWC)) if NWC > 1 else rest
+            col = b.mul(b.mod(rest, ci(NWC)), ci(_VEC)) if NWC > 1 else c0
+            dy_lanes.append((img, col, kl, b.cmp_lt(rest, ci(UN * NWC))))
+        ndy_hw = b.mul(p_Ho, p_Wo)
+        ndy_sn = b.mul(params["p_total_k"], ndy_hw)
+    else:
+        dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
     x_lanes = dma_lanes(IC, CHC, STRIP, SEG, swz_c)
 
     sdy_n = params["p_dY_stride_n"]
@@ -743,10 +1003,15 @@ def build_direct_wgrad_tiled(
             n_i = b.add(n0, img)
             wo = b.add(q0, col)
             ok = b.land(okr, b.land(b.cmp_lt(wo, p_Wo), b.cmp_lt(n_i, p_N)))
-            off = b.add(
-                b.add(b.mul(img if L64 else n_i, sdy_n), b.mul(wo, sdy_w)),
-                b.add(k_blk0, ch),
-            )
+            if NDY:
+                off = b.add(
+                    b.add(b.mul(n_i, ndy_sn), wo), b.mul(b.add(k_blk0, ch), ndy_hw)
+                )
+            else:
+                off = b.add(
+                    b.add(b.mul(img if L64 else n_i, sdy_n), b.mul(wo, sdy_w)),
+                    b.add(k_blk0, ch),
+                )
             dy.append((off, ok))
         xs = []
         for img, col, ch, okr in x_lanes:
@@ -778,7 +1043,7 @@ def build_direct_wgrad_tiled(
                 b.cmp_ge(t, ci(T_PRO)), b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, h_end))
             ),
         )
-        dy_row = b.mul(ho, sdy_h)
+        dy_row = b.mul(ho, p_Wo if NDY else sdy_h)
         x_row = b.mul(hi, sx_h)
         # pp_sched forms every DMA address of the row before the first DMA;
         # otherwise each DMA issues as soon as its address is formed.
@@ -790,7 +1055,7 @@ def build_direct_wgrad_tiled(
             else:
                 b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
-        for i, (off, ok) in enumerate(dy_offs):
+        for i, (off, ok) in enumerate([] if NDYW else dy_offs):
             voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
             lds = b.smem_ptr_add(
                 dy_addr[buf] if QG == 1 else b.smem_ptr_add(dy_addr[buf], qg_dy_bytes),
@@ -809,6 +1074,39 @@ def build_direct_wgrad_tiled(
             b.sched_barrier(0)
             for rsrc, lds, voff in loads:
                 b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
+
+    def issue_planes(n0: Value, q0: Value, rsrc, t_end: Value):
+        """ndyw: the segment's dY planes: slot L = ((image * NWC + chunk) * BK
+        + k) * SR + row slot, row slot fastest (ho = slot - (KH - 1 - PAD))."""
+        live = b.cmp_lt(c0, t_end)
+        for i in range(WIK):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(WIK)), ci(i)), ci(_WAVE)), lane)
+            rs = b.mod(slot, ci(SR))
+            rest = b.div(slot, ci(SR))
+            kl = b.mod(rest, ci(BK))
+            rest2 = b.div(rest, ci(BK))
+            img = b.div(rest2, ci(NWC)) if NWC > 1 else rest2
+            col = b.mul(b.mod(rest2, ci(NWC)), ci(_VEC)) if NWC > 1 else c0
+            n_i = b.add(n0, img)
+            wo = b.add(q0, col)
+            ho = b.sub(rs, ci(KH - 1 - PAD))
+            ok = b.land(
+                b.land(live, b.cmp_lt(rest2, ci(UN * NWC))),
+                b.land(
+                    b.land(b.cmp_lt(n_i, p_N), b.cmp_lt(wo, p_Wo)),
+                    b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho)),
+                ),
+            )
+            off = b.add(
+                b.add(b.mul(n_i, ndy_sn), b.add(b.mul(ho, p_Wo), wo)),
+                b.mul(b.add(k_blk0, kl), ndy_hw),
+            )
+            voff = b.select(ok, b.mul(off, c_two), oob)
+            lds = b.smem_ptr_add(
+                dyw_addr if QG == 1 else b.smem_ptr_add(dyw_addr, qgw_bytes),
+                b.zext(b.mul(b.add(b.mul(wave, ci(WIK)), ci(i)), ci(_WAVE * 16)), I64),
+            )
+            b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
     # ---- fragment read addresses (element index into a buffer) -------------
     # See _frag_row: a lane's 8 reduction elements are 8 columns of one image.
@@ -839,6 +1137,21 @@ def build_direct_wgrad_tiled(
 
     k_wave0 = b.mul(wave_k_id, ci(spec.wave_k))
     c_wave0 = b.mul(wave_c_id, ci(spec.wave_c))
+    if NDY:
+        # Element index of the lane's 16-byte slot: image img_l, chunk jl / 8,
+        # channel k_wave0 + mi * 16 + lane % 16.
+        lane16 = b.mod(lane, ci(16))
+        ndy_row = b.add(b.mul(img_l, ci(WU // _VEC)), b.div(jl, ci(_VEC)))
+        ndy_idx = []
+        for mi in range(WK16):
+            k_l = b.add(b.add(k_wave0, ci(mi * _ATOM)), lane16)
+            if NDYW:
+                idx = b.mul(b.add(b.mul(ndy_row, ci(BK)), k_l), ci(SR * _VEC))
+            else:
+                idx = b.mul(b.add(b.mul(ndy_row, ci(BK)), k_l), ci(_VEC))
+            if QG > 1:
+                idx = b.add(idx, b.mul(qg, ci(WG_ELEMS if NDYW else GDY_ELEMS)))
+            ndy_idx.append(idx)
     dy_idx = [
         [
             frag_index(0, rd, b.add(k_wave0, ci(mi * _ATOM)), CHK, swz_k, WU, GDY_ELEMS)
@@ -871,7 +1184,7 @@ def build_direct_wgrad_tiled(
     def acc_index(r, s, mi, ni):
         return ((r * KW + s) * WK16 + mi) * WC16 + ni
 
-    def wait_rows(lead: bool):
+    def wait_rows(lead: bool, xa: int = 0):
         """Before a barrier: lgkm, and the row DMA wait where it is needed.
 
         With q_groups == 1 the groups share the row buffers and every barrier
@@ -893,25 +1206,41 @@ def build_direct_wgrad_tiled(
                 # reads still in flight, which the MFMAs then wait for one
                 # fragment at a time. Without it (pp_tight) the reads retire
                 # here.
+                # sf_rot: ``xa`` flush atomics were issued after this row's
+                # DMA (vmcnt counts them in issue order).
                 if spec.pp_tight:
-                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
+                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR + xa, lgkmcnt=0)
                 else:
-                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
+                    b.s_waitcnt(vmcnt=(D - 1) * N_INSTR + xa)
         elif lead:
-            b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
-        else:
+            b.s_waitcnt(vmcnt=(D - 1) * N_INSTR + xa, lgkmcnt=0)
+        elif not Q2T:
             b.s_waitcnt(lgkmcnt=0)
 
-    def mid_barrier():
+    def mid_barrier(xa: int = 0):
         """The ping-pong barrier between a group's reads and its MFMAs."""
-        wait_rows(False)
+        wait_rows(False, xa)
         b.s_barrier_bare()
-        if spec.pingpong_halves or PPS:
+        if spec.pingpong_halves or PPS or Q2T:
             b.sched_barrier(0)
 
-    def step(buf: int, t: Value, ring, accs, compute: bool, issue):
-        """One row: wait, barrier, DMA row t + D, read, MFMA."""
-        wait_rows(True)
+    def step(
+        buf: int,
+        t: Value,
+        ring,
+        accs,
+        compute: bool,
+        issue,
+        flush=None,
+        xa=0,
+        xa_lead=0,
+    ):
+        """One row: wait, barrier, DMA row t + D, read, MFMA.
+
+        sf_rot: ``flush`` (accs -> accs) issues the iteration's flush atomics
+        after the row's DMA; ``xa`` atomics follow the row waited for at this
+        step's mid barrier (``xa_lead``: at its lead barrier)."""
+        wait_rows(True, xa_lead)
         b.s_barrier_bare()
         if PPS:
             # The row's setup stays after the barrier (not in the MFMA tail).
@@ -919,13 +1248,36 @@ def build_direct_wgrad_tiled(
         # Ping-pong pins this phase with scheduling fences; there the DMA goes
         # after the reads, or the waitcnt pass (which cannot tell the X buffer
         # reads from the new DMA's target) drains the DMAs before every read.
-        late = spec.pingpong_halves or PPS
+        late = spec.pingpong_halves or PPS or Q2T
         if not late:
             issue((buf + D) % NB, b.add(t, ci(D)))
-        newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
-        ring = ring[1:] + [newest]
         xf = None
-        if compute:
+        if compute and Q2T:
+            # X by tap column first, the newest dY row last: the MFMA order
+            # below consumes them in this order.
+            xf = [
+                [read_frag(x_bufs[buf], x_idx[s][ni]) for ni in range(WC16)]
+                for s in range(KW)
+            ]
+        if NDYW:
+            # Row slot t (h0 is 0 in the auto launch); rows past the planes
+            # only meet masked (zero) X rows.
+            t_off = b.mul(b.smin(t, ci(SR - 1)), ci(_VEC))
+            newest = [
+                b.smem_load_vN(
+                    dyw_buf, c0, b.add(ndy_idx[mi], t_off), dtype=io_type, n=_VEC
+                )
+                for mi in range(WK16)
+            ]
+        elif NDY:
+            newest = [
+                b.smem_load_vN(dy_bufs[buf], c0, ndy_idx[mi], dtype=io_type, n=_VEC)
+                for mi in range(WK16)
+            ]
+        else:
+            newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
+        ring = ring[1:] + [newest]
+        if compute and not Q2T:
             xf = [
                 [read_frag(x_bufs[buf], x_idx[s][ni]) for ni in range(WC16)]
                 for s in range(KW)
@@ -935,6 +1287,8 @@ def build_direct_wgrad_tiled(
             # under the LDS read latency.
             b.sched_barrier(0)
             issue((buf + D) % NB, b.add(t, ci(D)))
+        if flush is not None:
+            accs = flush(accs)
         if not compute:
             if spec.pingpong_halves:
                 # Keep two barriers per row: the groups share the buffers, so
@@ -944,20 +1298,26 @@ def build_direct_wgrad_tiled(
         if spec.pingpong:
             # The other group's half-step: its reads run under these MFMAs,
             # which take issue priority while they do.
-            mid_barrier()
+            mid_barrier(xa)
             b.s_setprio(1)
         accs = list(accs)
-        for r in range(KH):
+        if Q2T:
+            # Older dY rows (already in registers) by tap column, then the
+            # newest row: each accumulator still takes one MFMA per row.
+            order = [(r, s) for s in range(KW) for r in range(KH - 1, 0, -1)]
+            order += [(0, s) for s in range(KW)]
+        else:
+            order = [(r, s) for r in range(KH) for s in range(KW)]
+        for r, s in order:
             dyf = ring[KH - 1 - r]
-            for s in range(KW):
-                for mi in range(WK16):
-                    for ni in range(WC16):
-                        i = acc_index(r, s, mi, ni)
-                        accs[i] = _mfma(
-                            b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
-                        )
+            for mi in range(WK16):
+                for ni in range(WC16):
+                    i = acc_index(r, s, mi, ni)
+                    accs[i] = _mfma(
+                        b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
+                    )
         if spec.pingpong:
-            if spec.pingpong_halves or PPS:
+            if spec.pingpong_halves or PPS or Q2T:
                 b.sched_barrier(0)
             b.s_setprio(0)
         elif AUTO:
@@ -967,7 +1327,7 @@ def build_direct_wgrad_tiled(
         return ring, accs
 
     # ---- persistent segment loop -------------------------------------------
-    def segment(accs, n0, q, h0, h_end, valid=None):
+    def segment(accs, n0, q, h0, h_end, valid=None, fbase=None):
         """Rows [h0, h_end) of strip q of images n0 .. n0 + unfold_n - 1.
 
         ``valid`` false runs it with every load masked (a wave group with no
@@ -984,6 +1344,8 @@ def build_direct_wgrad_tiled(
         def issue(buf, t):
             issue_row(buf, t, h0, h_end, lane_offs, t_end)
 
+        if NDYW:
+            issue_planes(n0, b.mul(q, ci(WU)), lane_offs[2], t_end)
         for t in range(D):
             issue(t % NB, ci(t))
         if spec.pingpong_halves:
@@ -1000,9 +1362,16 @@ def build_direct_wgrad_tiled(
         n_iter_args += [
             (f"r{j}_m{mi}", ring[j][mi]) for j in range(1, KH) for mi in range(WK16)
         ]
+        if spec.seg_tail:
+            n_rb_s = b.div(seg_rows, ci(U))
+            n_tail_s = b.sub(seg_rows, b.mul(n_rb_s, ci(U)))
+        elif AUTO:
+            n_rb_s, n_tail_s = n_rb, (n_tail if spec.row_tail else None)
+        else:
+            n_rb_s = n_tail_s = None
         row_loop = b.scf_for_iter(
             c0,
-            n_rb if AUTO else ci(HPB // U),
+            n_rb_s if (AUTO or spec.seg_tail) else ci(HPB // U),
             c1,
             n_iter_args,
             iv_name="rb",
@@ -1015,24 +1384,76 @@ def build_direct_wgrad_tiled(
                 for j in range(1, KH)
             ]
             t_base = b.add(b.mul(rb, ci(U)), ci(T_PRO))
-            for u in range(U):
-                ring_i, accs_i = step(
-                    (T_PRO + u) % NB, b.add(t_base, ci(u)), ring_i, accs_i, True, issue
-                )
-            b.scf_yield(*accs_i, *[v for j in range(1, KH) for v in ring_i[j]])
+
+            def row_body(ring_i, accs_i, g_sel):
+                """U rows; ``g_sel`` None: no sf_rot flush (no atomics)."""
+                for u in range(U):
+                    fl, xa, xa_lead = None, 0, 0
+                    if g_sel is not None:
+                        # The flush goes out after step 0's DMA: the counted
+                        # row waits that follow it count its atomics, the mid
+                        # waits of steps 0 .. D - 1 (ping-pong in halves),
+                        # else the lead waits of steps 1 .. D (later ones in
+                        # the next iteration wait without them: conservative).
+                        if spec.pingpong_halves:
+                            xa = 4 * SFR if u < D else 0
+                        else:
+                            xa_lead = 4 * SFR if 1 <= u <= D else 0
+                        if u == 0:
+                            fl = lambda a, g_sel=g_sel: rot_flush(a, g_sel)
+                    ring_i, accs_i = step(
+                        (T_PRO + u) % NB,
+                        b.add(t_base, ci(u)),
+                        ring_i,
+                        accs_i,
+                        True,
+                        issue,
+                        flush=fl,
+                        xa=xa,
+                        xa_lead=xa_lead,
+                    )
+                return ring_i, accs_i
+
+            def ring_flat(ring_i):
+                return [v for j in range(1, KH) for v in ring_i[j]]
+
+            if SFR and SFP > 1:
+                # sf_per: the flushing body on every SFP-th iteration, the
+                # plain body (no atomics, no xa in its waits) on the others.
+                it = b.add(fbase, rb)
+                now = b.cmp_eq(b.mod(it, ci(SFP)), c0)
+                outs = list(accs_i) + ring_flat(ring_i)
+                br = b.scf_if_else(now, [v.type for v in outs])
+                with br as (then_ctx, else_ctx):
+                    with then_ctx:
+                        g_sel = b.mod(b.div(it, ci(SFP)), ci(G_SFR))
+                        r_, a_ = row_body(ring_i, accs_i, g_sel)
+                        b.scf_yield(*a_, *ring_flat(r_))
+                    with else_ctx:
+                        r_, a_ = row_body(ring_i, accs_i, None)
+                        b.scf_yield(*a_, *ring_flat(r_))
+                res = list(br.results)
+                accs_i = res[:n_acc]
+                ring_i = [[zero_frag] * WK16] + [
+                    res[n_acc + (j - 1) * WK16 : n_acc + j * WK16] for j in range(1, KH)
+                ]
+            else:
+                g_sel = b.mod(b.add(fbase, rb), ci(G_SFR)) if SFR else None
+                ring_i, accs_i = row_body(ring_i, accs_i, g_sel)
+            b.scf_yield(*accs_i, *ring_flat(ring_i))
         accs_out = list(row_loop.results[:n_acc])
-        if spec.row_tail and U > 1:
+        if (spec.row_tail or spec.seg_tail) and U > 1:
             ring_t = [[zero_frag] * WK16] + [
                 list(row_loop.results[n_acc + (j - 1) * WK16 : n_acc + j * WK16])
                 for j in range(1, KH)
             ]
-            t_tail = b.add(b.mul(n_rb, ci(U)), ci(T_PRO))
+            t_tail = b.add(b.mul(n_rb_s, ci(U)), ci(T_PRO))
             acc_type = zero_acc.type
 
             def tail(u, ring_u, accs_u):
                 """Tail rows u.. of the strip, each nested in the previous
                 row's test (one straight path with exits off it)."""
-                branch = b.scf_if_else(b.cmp_lt(ci(u), n_tail), [acc_type] * n_acc)
+                branch = b.scf_if_else(b.cmp_lt(ci(u), n_tail_s), [acc_type] * n_acc)
                 with branch as (then_ctx, else_ctx):
                     with then_ctx:
                         ring_n, accs_n = step(
@@ -1069,10 +1490,14 @@ def build_direct_wgrad_tiled(
         else:
             hb = b.mod(seg, n_hb)
             rest = b.div(seg, n_hb)
-            h0 = b.mul(hb, ci(HPB))
+            h0 = b.mul(hb, seg_rows if spec.seg_tail else ci(HPB))
         n0 = b.mul(b.div(rest, n_q), ci(UN))
         q = b.mod(rest, n_q)
-        h_end = p_H if AUTO else b.smin(b.add(h0, ci(HPB)), p_H)
+        h_end = (
+            p_H
+            if AUTO
+            else b.smin(b.add(h0, seg_rows if spec.seg_tail else ci(HPB)), p_H)
+        )
         return n0, q, h0, h_end
 
     # Ping-pong group: the q group, or the half of the block's waves.
@@ -1086,6 +1511,174 @@ def build_direct_wgrad_tiled(
         with b.scf_if(b.cmp_eq(pp_grp, c1)):
             b.s_barrier_bare()
     zero_accs = [(f"acc{i}", zero_acc) for i in range(n_acc)]
+
+    if spec.lds_acc:
+        # The block's running dW tile, zeroed before the first segment.
+        oacc = b.smem_alloc_f32([1, NW * n_acc * _WAVE * 4], name_hint="lacc")
+        n_quads = NW * n_acc * _WAVE
+        zero4 = b.zero_vec_f32(4)
+        for j in range(ceil_div(n_quads, spec.threads_per_block)):
+            qd = b.add(tid, ci(j * spec.threads_per_block))
+            if (j + 1) * spec.threads_per_block <= n_quads:
+                b.smem_store_vN_f32(oacc, [c0, b.mul(qd, ci(4))], zero4, 4)
+            else:
+                with b.scf_if(b.cmp_lt(qd, ci(n_quads))):
+                    b.smem_store_vN_f32(oacc, [c0, b.mul(qd, ci(4))], zero4, 4)
+        b.s_waitcnt(lgkmcnt=0)
+        b.s_barrier_bare()
+
+        # (wave, accumulator, lane, slot): one wave's quads per accumulator;
+        # a static accumulator / slot is an immediate offset off the base.
+        lacc_base = b.mul(b.add(b.mul(wave, ci(n_acc * _WAVE)), lane), ci(4))
+
+        def lacc_index(i, slot):
+            if isinstance(i, int) and isinstance(slot, int):
+                return b.add(lacc_base, ci(i * _WAVE * 4 + slot))
+            if isinstance(i, int):
+                i = ci(i)
+            if isinstance(slot, int):
+                slot = ci(slot)
+            return b.add(lacc_base, b.add(b.mul(i, ci(_WAVE * 4)), slot))
+
+    if spec.sflush or SFR:
+        # The epilogue's dW addressing (non-grouped tile path), into slab `split`.
+        f_rs = c_cpg
+        f_kst = b.mul(c_cpg, ci(KH * KW))
+        f_shift = b.mul(split, b.mul(params["p_total_k"], f_kst))
+        f_k_lane0 = b.add(b.add(k_blk0, k_wave0), b.mul(lane_hi, ci(4)))
+        f_k_in0 = b.sub(f_k_lane0, b.mul(group, c_kpg))
+        if GP:
+            f_c_lane0 = b.mod(lane, ci(16))
+            f_c_ok_lim = b.select(b.cmp_lt(group, p_groups), c_cpg, c0)
+        else:
+            f_c_lane0 = b.add(b.add(c_blk0, c_wave0), b.mod(lane, ci(16)))
+            f_c_ok_lim = c_cpg
+
+        # Buffer ops: the lane's byte offset in a VGPR, the (atom, slot, tap)
+        # part uniform (soffset), so no per-element 64-bit address stays live.
+        f_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
+        f_voff = b.mul(b.add(b.mul(f_k_lane0, f_kst), f_c_lane0), ci(4))
+
+        def slab_walk(put):
+            for ni in range(WC16):
+                c_in = b.add(f_c_lane0, ci(ni * _ATOM))
+                c_ok = b.cmp_lt(c_in, f_c_ok_lim)
+                for mi in range(WK16):
+                    for slot in range(4):
+                        k_in = b.add(f_k_in0, ci(mi * _ATOM + slot))
+                        ok = b.land(c_ok, b.cmp_lt(k_in, c_kpg))
+                        s_base = b.add(
+                            b.add(b.mul(ci(mi * _ATOM + slot), f_kst), ci(ni * _ATOM)),
+                            f_shift,
+                        )
+                        with b.scf_if(ok):
+                            for r in range(KH):
+                                for s in range(KW):
+                                    soff = b.mul(
+                                        b.add(s_base, b.mul(ci(r * KW + s), f_rs)),
+                                        ci(4),
+                                    )
+                                    put(soff, acc_index(r, s, mi, ni), slot)
+
+        # Zero the block's slab tile (one q group: the groups share it), and
+        # let the stores land before any group's first atomic.
+        def _zero():
+            zf = b.zero_vec_f32(1)
+            slab_walk(
+                lambda soff, i, slot: b.buffer_store_vN_f32(f_rsrc, f_voff, soff, zf, 1)
+            )
+
+        if QG > 1:
+            with b.scf_if(b.cmp_eq(qg, c0)):
+                _zero()
+        else:
+            _zero()
+        b.s_waitcnt(vmcnt=0)
+
+        def slab_flush(accs_f):
+            slab_walk(
+                lambda soff, i, slot: b.buffer_atomic_fadd_f32(
+                    f_rsrc, f_voff, soff, b.vec_extract(accs_f[i], slot)
+                )
+            )
+
+        # sf_rot flush addressing. A lane past the tile's channels / output
+        # channels adds 0.0 at its lane index inside the same slab tile
+        # (never an out-of-range offset: those are not reliably dropped for
+        # these atomics), so every lane stays in the workspace and issues the
+        # same atomics. Below 32 output channels (where that index could pass
+        # the last slab's end) every flush atomic adds 0.0 at its slab's start
+        # and the chains run on unflushed (the epilogue adds them whole).
+        if SFR:
+            f_big = b.cmp_lt(ci(31), params["p_total_k"])
+            f_vmask = b.select(f_big, b.mul(lane, ci(4)), c0)
+            f_soff0 = b.mul(f_shift, ci(4))
+            zf32 = b.vec_extract(zero_acc, 0)
+
+        def flush_quad(i, val):
+            """sf_rot: add accumulator quad ``i`` into the slab."""
+            ni = i % WC16
+            mi = (i // WC16) % WK16
+            rs = i // (WC16 * WK16)
+            c_ok = b.cmp_lt(b.add(f_c_lane0, ci(ni * _ATOM)), f_c_ok_lim)
+            for slot in range(4):
+                k_in = b.add(f_k_in0, ci(mi * _ATOM + slot))
+                ok = b.land(b.land(c_ok, b.cmp_lt(k_in, c_kpg)), f_big)
+                s_base = b.add(
+                    b.add(b.mul(ci(mi * _ATOM + slot), f_kst), ci(ni * _ATOM)), f_shift
+                )
+                soff = b.mul(b.add(s_base, b.mul(ci(rs), f_rs)), ci(4))
+                soff = b.select(f_big, soff, f_soff0)
+                voff = b.select(ok, f_voff, f_vmask)
+                v = b.select(ok, b.vec_extract(val, slot), zf32)
+                b.buffer_atomic_fadd_f32(f_rsrc, voff, soff, v)
+
+        def rot_tree(accs_r, g_sel, lo, hi):
+            """Groups [lo, hi): a binary dispatch on g whose every leaf flushes
+            one group, so each path issues the same atomics (the waitcnt pass
+            then counts them on every path). -> {quad: new value}."""
+            if hi - lo == 1:
+                idx = range(lo * SFR, (lo + 1) * SFR)
+                for i in idx:
+                    flush_quad(i, accs_r[i])
+                return {i: b.select(f_big, zero_acc, accs_r[i]) for i in idx}
+            mid = (lo + hi) // 2
+            qs = list(range(lo * SFR, hi * SFR))
+            br = b.scf_if_else(b.cmp_lt(g_sel, ci(mid)), [zero_acc.type] * len(qs))
+            with br as (then_ctx, else_ctx):
+                for ctx, (a_, z_) in ((then_ctx, (lo, mid)), (else_ctx, (mid, hi))):
+                    with ctx:
+                        res = rot_tree(accs_r, g_sel, a_, z_)
+                        b.scf_yield(*[res.get(i, accs_r[i]) for i in qs])
+            return dict(zip(qs, br.results))
+
+        def rot_flush(accs_r, g_sel):
+            """sf_rot: flush quads [g * SFR, (g + 1) * SFR) and restart them."""
+            res = rot_tree(list(accs_r), g_sel, 0, G_SFR)
+            return [res.get(i, a_) for i, a_ in enumerate(accs_r)]
+
+    def seg_start(carried):
+        # acc2 / lds_acc / sflush: the segment's chain starts at zero; else it continues.
+        two_level = spec.acc2 or spec.lds_acc or spec.sflush
+        return [zero_acc] * n_acc if two_level else list(carried)
+
+    def seg_end(carried, accs_out):
+        if spec.sflush:
+            slab_flush(accs_out)
+            return list(carried)
+        if spec.lds_acc:
+            for i in range(n_acc):
+                for slot in range(4):
+                    b.lds_atomic_add(
+                        oacc,
+                        [c0, lacc_index(i, slot)],
+                        b.vec_extract(accs_out[i], slot),
+                    )
+            return list(carried)
+        if not spec.acc2:
+            return accs_out
+        return [b.fadd(c, a) for c, a in zip(carried, accs_out)]
+
     if QG == 1:
         seg_loop = b.scf_for_iter(
             split,
@@ -1096,8 +1689,19 @@ def build_direct_wgrad_tiled(
             elide_trailing_barrier=False,
         )
         with seg_loop as (seg, carried):
-            accs_out = segment(list(carried), *seg_origin(seg))
-            b.scf_yield(*accs_out)
+            fbase = None
+            if SFR:
+                # The block's row-loop iterations so far (a fixed count per
+                # segment): the flush rotation runs on across segments.
+                if spec.seg_tail:
+                    n_it = b.div(seg_rows, ci(U))
+                elif AUTO:
+                    n_it = n_rb
+                else:
+                    n_it = ci(HPB // U)
+                fbase = b.mul(b.div(b.sub(seg, split), n_splits), n_it)
+            accs_out = segment(seg_start(carried), *seg_origin(seg), fbase=fbase)
+            b.scf_yield(*seg_end(carried, accs_out))
     else:
         # Group g of block `split` takes virtual split split * QG + g; both
         # groups run group 0's segment count (the larger) in lockstep.
@@ -1111,16 +1715,35 @@ def build_direct_wgrad_tiled(
         )
         with seg_loop as (segi, carried):
             seg = b.add(b.add(vsplit0, qg), b.mul(segi, n_vsplits))
+            fbase = None
+            if SFR:
+                if spec.seg_tail:
+                    n_it = b.div(seg_rows, ci(U))
+                elif AUTO:
+                    n_it = n_rb
+                else:
+                    n_it = ci(HPB // U)
+                # The groups add into one slab tile: half a rotation apart, so
+                # they flush different quads at a time.
+                fbase = b.add(b.mul(segi, n_it), b.mul(qg, ci((G_SFR // 2) * SFP)))
             accs_out = segment(
-                list(carried), *seg_origin(seg), valid=b.cmp_lt(seg, total_segs)
+                seg_start(carried),
+                *seg_origin(seg),
+                valid=b.cmp_lt(seg, total_segs),
+                fbase=fbase,
             )
-            b.scf_yield(*accs_out)
+            b.scf_yield(*seg_end(carried, accs_out))
     accs = list(seg_loop.results)
     if pp_groups:
         with b.scf_if(b.cmp_eq(pp_grp, c0)):
             b.s_barrier_bare()
 
     # ---- epilogue: atomic add into dW[total_k, KH, KW, cpg] -----------------
+    if spec.sflush:
+        return b.kernel  # every segment already added into the slab
+    if SFR:
+        slab_flush(accs)  # the chains' remainders
+        return b.kernel
     D_ptr = params["D"]
 
     rs_stride = c_cpg
@@ -1173,7 +1796,41 @@ def build_direct_wgrad_tiled(
     else:
         c_lane0 = b.add(b.add(c_blk0, c_wave0), b.mod(lane, ci(16)))
         c_cpg_ok = c_cpg
-    if QG == 4:
+    if spec.lds_acc:
+        b.s_waitcnt(lgkmcnt=0)
+        b.s_barrier_bare()
+        n_atoms = WK16 * WC16
+        per_g = n_atoms * 4 // QG
+        vw = min(per_g, 4)
+        for r in range(KH):
+            for s in range(KW):
+                tap = r * KW + s
+                for q in range(per_g // vw):
+                    flt = b.add(b.mul(qg, ci(per_g)), ci(q * vw))
+                    atom = b.div(flt, ci(4))
+                    mi_v = b.div(atom, ci(WC16))
+                    ni_v = b.mod(atom, ci(WC16))
+                    i_v = b.add(b.mul(b.add(ci(tap * WK16), mi_v), ci(WC16)), ni_v)
+                    tot = b.smem_load_vN_f32(
+                        oacc, c0, lacc_index(i_v, b.mod(flt, ci(4))), n=vw
+                    )
+                    c_in = b.add(c_lane0, b.mul(ni_v, ci(_ATOM)))
+                    c_ok = b.cmp_lt(c_in, c_cpg_ok)
+                    for e in range(vw):
+                        k_off = b.add(
+                            b.mul(mi_v, ci(_ATOM)), b.add(b.mod(flt, ci(4)), ci(e))
+                        )
+                        k_in = b.add(k_in_grp0, k_off)
+                        k_glb = b.add(k_lane0, k_off)
+                        ok = b.land(c_ok, b.cmp_lt(k_in, c_kpg))
+                        off = b.add(
+                            b.add(b.mul(k_glb, k_stride), c_in),
+                            b.mul(ci(tap), rs_stride),
+                        )
+                        val = tot if vw == 1 else b.vec_extract(tot, e)
+                        _emit(D_ptr, off, val, ok)
+        return b.kernel
+    if QG == 4 or Q2T:
         # Every group hands a tap's accumulators over through LDS, and group
         # g sums its quarter of the tap's floats over the four slices, so all
         # waves issue the atomics. Double-buffered on the tap parity (one

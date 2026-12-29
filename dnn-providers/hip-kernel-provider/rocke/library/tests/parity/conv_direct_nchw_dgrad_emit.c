@@ -7,7 +7,7 @@
  * rocke_direct_nchw_dgrad_spec_t identically to the Python emitter
  * conv_direct_nchw_dgrad_emit.py, builds the kernel via
  * rocke_build_direct_nchw_dgrad_new and lowers via rocke_lower_kernel_to_llvm
- * (gfx950, flavor AUTO), printing the .ll to stdout so the two outputs can be
+ * (per-config arch, flavor AUTO), printing the .ll to stdout so the two outputs can be
  * byte-compared. Keep in lockstep with _CONFIGS in
  * conv_direct_nchw_dgrad_emit.py (same numbering, same coverage).
  */
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -473,28 +474,269 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->problem = make_problem_full(1, 64, 64, 1, 64, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->row_bands = true;
         break;
+    case 69: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 70: /* fp16 3x3 s2 p1 C64 K96 W32: w_kcyx. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 96, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->tile_i = 4;
+        break;
+    case 71: /* fp16 3x3 s1 p1 g4 C128 K128 W32: w_kcyx + grouped. */
+        spec->problem = make_problem_full(1, 32, 32, 4, 32, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_c = 32;
+        break;
+    case 72: /* bf16 3x3 s1 p1 C64 K48 W32: w_kcyx + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 48, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_tail = true;
+        break;
+    case 73: /* fp16 3x3 s1 p1 C64 K64 W30: w_kcyx + w_tail. */
+        spec->problem = make_problem_full(1, 30, 30, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_tail = true;
+        break;
+    case 74: /* fp16 1x11 s1 p0/15 d1x3 C64 K64 W256: w_kcyx (dilated). */
+        spec->problem = make_problem_full(1, 1, 256, 1, 64, 64, 1, 11, 0, 1, "fp16", 1, 3, 15);
+        spec->w_kcyx = true;
+        spec->tile_i = 1;
+        spec->tile_j = 128;
+        spec->waves_n = 1;
+        spec->tile_c = 32;
+        spec->atom = "16x16x32";
+        break;
+    case 75: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_c = 32;
+        break;
+    case 76: /* rejected by both engines: w_kcyx with c_mask. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 3, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->c_mask = true;
+        break;
+    case 77: /* rejected by both engines: w_kcyx with C * KH * KW % 8 != 0. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 3, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 78: /* fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row). */
+        spec->problem = make_problem_full(2, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 79: /* bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row). */
+        spec->problem = make_problem_full(1, 35, 35, 1, 3, 32, 3, 3, 0, 2, "bf16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        spec->w_tail = true;
+        break;
+    case 80: /* fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row). */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 8;
+        spec->tile_j = 32;
+        spec->tg_ng = 1;
+        spec->tg_kchunks = 2;
+        break;
+    case 81: /* bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row). */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "bf16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 8;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 8;
+        spec->tile_j = 64;
+        spec->tg_ng = 1;
+        break;
+    case 82: /* fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, a 2x16 tile on 4 waves (two K chunks). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 1, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 1;
+        spec->tile_i = 2;
+        spec->tile_j = 16;
+        break;
+    case 83: /* fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail. */
+        spec->problem = make_problem_full(1, 32, 35, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tg_ng = 3;
+        spec->tg_kchunks = 2;
+        spec->w_tail = true;
+        break;
+    case 84: /* rejected by both engines: tap_gemm 3 on a C 4 problem. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 4, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 85: /* rejected by both engines: tg_ng without tap_gemm. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        spec->tg_ng = 1;
+        break;
+    case 86: /* rejected by both engines: tap_gemm at stride 1. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 87: /* rejected by both engines: tap_gemm with w_kcyx. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        spec->w_kcyx = true;
+        break;
+    case 88: /* fp16 3x3 s2 p1 C2 K32 W64: tap_gemm 2. */
+        spec->problem = make_problem_full(2, 64, 64, 1, 2, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 2;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 89: /* fp16 3x3 s2 p1 C4 K64 W64: tap_gemm 4, two K chunks. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 4, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 4;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 90: /* fp16 3x3 s2 p0 C3 K64 W35: tap_gemm 3 + w_tail, two K chunks. */
+        spec->problem = make_problem_full(1, 35, 35, 1, 3, 64, 3, 3, 0, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        spec->w_tail = true;
+        break;
+    case 91: /* bf16 3x3 s2 p1 C3 K64 W64: tap_gemm 3, two K chunks. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 3, 3, 1, 2, "bf16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
     default:
         return -1;
     }
     return 0;
 }
 
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in conv_direct_nchw_dgrad_emit.py. */
+#define N_GFX950 92
+static const int k_gfx942[] = {0,  1,  2,  3,  5,  7,  10, 12, 27, 29, 31, 33, 38, 40, 44, 46,
+                               47, 50, 52, 58, 62, 64, 65, 69, 70, 71, 72, 73, 74, 75, 78, 88};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
+}
+
+/* nchw_arch_knobs("direct_nchw_dgrad", knobs, "gfx942"): the atom mapped by
+ * NCHW_ARCH_ATOMS. */
+static void arch_knobs_gfx942(rocke_direct_nchw_dgrad_spec_t* s)
+{
+    if(strcmp(s->atom, "32x32x16") == 0)
+    {
+        s->atom = "32x32x8";
+    }
+    else if(strcmp(s->atom, "16x16x32") == 0)
+    {
+        s->atom = "16x16x16";
+    }
+}
+
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: conv_direct_nchw_dgrad_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_direct_nchw_dgrad_spec_t spec;
     if(make_cfg(idx, &spec) != 0)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
+    }
+    if(strcmp(arch, "gfx942") == 0)
+    {
+        arch_knobs_gfx942(&spec);
     }
 
     rocke_ir_builder_t b;

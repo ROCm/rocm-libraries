@@ -14,6 +14,7 @@
 #include <Tensile/KernelArguments.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -366,3 +367,51 @@ TEST(FusedA2AClientProblemFactory, A2AGemmAcceptsKBeyondM)
     ASSERT_EQ(factory.problems().size(), 1u);
     EXPECT_EQ(gemmAt(factory, 0).fusedA2AExtent(), 2048);
 }
+
+namespace
+{
+    void setCommWaitSolution(ContractionSolution& solution)
+    {
+        solution.problemType.fusedA2A  = FusedA2A::GemmA2A;
+        solution.sizeMapping.macroTile = TensileLite::dim3(256, 128, 1);
+    }
+
+    ContractionInputs commWaitInputs(uint32_t rank, void* flag)
+    {
+        ContractionInputs inputs;
+        inputs.fusedA2AMyRank = rank;
+        for(size_t j = 0; j < FUSED_A2A_MAX_RANKS; j++)
+            inputs.fusedA2APeers[j][FUSED_A2A_SLOT_FLAG_PTR] = reinterpret_cast<void*>(0x1000 * (j + 1));
+        inputs.fusedA2APeers[rank][FUSED_A2A_SLOT_FLAG_PTR] = flag;
+        return inputs;
+    }
+
+    template <typename T>
+    T commWaitArg(KernelInvocation const& kernel, size_t offset)
+    {
+        T value;
+        std::memcpy(&value, static_cast<uint8_t const*>(kernel.args.data()) + offset, sizeof(T));
+        return value;
+    }
+}
+
+TEST(FusedA2AProblem, CommWaitCallIsOneHelperWorkGroupWithTheLocalFlagBlockWorldAndSkip)
+{
+    void* flag     = reinterpret_cast<void*>(0xABC000);
+    ContractionSolution solution;
+    setCommWaitSolution(solution);
+    auto inputs = commWaitInputs(1, flag);
+
+    auto kernel = solution.generateCommWaitCall(fusedProblem(3072, 512, 3072, 4, 2048), inputs);
+    ASSERT_EQ(kernel.args.size(), 16u);
+    EXPECT_EQ(commWaitArg<void*>(kernel, 0), flag);
+    EXPECT_EQ(commWaitArg<uint32_t>(kernel, 8), 4u);
+    EXPECT_EQ(commWaitArg<uint32_t>(kernel, 12), 0u);
+    EXPECT_TRUE(kernel.isHelperKernel);
+    EXPECT_EQ(kernel.kernelName, FUSED_A2A_COMM_WAIT_KERNEL);
+    EXPECT_EQ(kernel.workGroupSize, TensileLite::dim3(FUSED_A2A_MAX_RANKS, 1, 1));
+    EXPECT_EQ(kernel.numWorkGroups, TensileLite::dim3(1, 1, 1));
+    EXPECT_EQ(kernel.numWorkItems, TensileLite::dim3(FUSED_A2A_MAX_RANKS, 1, 1));
+    EXPECT_EQ(kernel.clusterDim, TensileLite::dim3(1, 1, 1));
+}
+

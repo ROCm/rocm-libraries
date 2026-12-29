@@ -72,6 +72,7 @@ _BASELINE: Dict[str, Any] = dict(
     split_k_cluster=0,
     two_stage=False,
     ws_replicas=0,
+    ws_store=False,
     streamk="off",
     streamk_reduction="",
     group_merge=1,
@@ -106,6 +107,7 @@ _BASELINE: Dict[str, Any] = dict(
     async_chunk_a=0,
     async_chunk_b=0,
     knobs="",
+    out_nchw=0,
 )
 
 # Direct conv is not a GEMM: its identities zero the GEMM fields, so those are
@@ -272,6 +274,7 @@ _TAGS: Tuple[_Tag, ...] = (
     _num(("split_k_cluster",), "skc"),
     _Tag(("two_stage",), "2stage"),
     _num(("ws_replicas",), "wsr"),
+    _Tag(("ws_store",), "wsst"),
     _num(("group_merge",), "gm"),
     _Tag(("prefetch_addr",), "pfa"),
     _Tag(("prefetch_global_regs",), "pgr"),
@@ -285,6 +288,7 @@ _TAGS: Tuple[_Tag, ...] = (
     _num(("halo_max_wo",), "hwo"),
     _num(("max_sub_gemms",), "msg"),
     _num(("block_h",), "bh"),
+    _num(("out_nchw",), "onchw"),
 )
 
 _WAVE = _num(("wave_size",), "wave")

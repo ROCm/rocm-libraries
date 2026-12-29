@@ -184,3 +184,53 @@ def test_odd_vidx_without_rotate_has_no_rotation_code(asm_cache):
     asm = asm_cache(5, 1, 0)
     assert "B-rotate" not in asm
     assert "LocalReadAddrB+2" not in asm
+
+
+def _lsu2_params(iim, miwt1):
+    from tensilelite.Common.Architectures import gfxToIsa
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
+        matrixInstructionToMIParameters,
+    )
+
+    isa = gfxToIsa("gfx1250")
+    mi = [16, 16, 128, 1, 1, 8, miwt1, 1, 2]
+    problem_type = {
+        "OperationType": "GEMM", "DataType": "F8", "DestDataType": "s", "ComputeDataType": "s",
+        "HighPrecisionAccumulate": True, "TransposeA": True, "TransposeB": False,
+        "UseBeta": True, "Batched": True,
+    }
+    params = {
+        "ProblemType": problem_type, "ISA": isa, "MatrixInstruction": mi,
+        "WorkGroup": [16, 16, 2], "WavefrontSize": 32, "DepthU": 256, "TDMIterateMode": -1,
+        "KernelLanguage": "Assembly", "PrefetchGlobalRead": 2, "PrefetchLocalRead": 1,
+        "ScheduleIterAlg": 4, "StaggerU": 0, "GlobalSplitU": 1, "InnerUnroll": 1,
+        "TransposeLDS": -1, "LdsPadA": -1, "LdsPadB": -1,
+        "LdsBlockSizePerPadA": -1, "LdsBlockSizePerPadB": -1, "1LDSBuffer": 0,
+        "VectorWidthA": 8, "VectorWidthB": 1, "StoreVectorWidth": -1,
+        "GlobalReadVectorWidthA": -1, "GlobalReadVectorWidthB": -1, "LocalReadVectorWidth": -1,
+        "SourceSwap": True,
+        "GlobalSplitUAlgorithm": "MultipleBuffer", "TDMInst": 3,
+        "TDMSplit": False, "LDSTrInst": False, "LDSSegmentInterleave": 1,
+        "LDSSegmentBRotate": 1, "StreamK": 0, "PrefetchAcrossPersistent": 0,
+        "UseSubtileImpl": False, "StoreRemapVectorWidth": 0, "DirectToVgprA": False,
+        "DirectToVgprB": False, "DirectToVgprSparseMetadata": False, "WorkGroupMapping": 1,
+        "UseSgprForGRO": 0, "ForceDisableShadowInit": True,
+    }
+    params.update(matrixInstructionToMIParameters(
+        mi, isa, params["WavefrontSize"], problem_type, params["WorkGroup"], iim))
+    return params
+
+
+@pytest.mark.parametrize("miwt1", [3, 5])
+def test_lsu2_middle_group_uses_n_wave_bit(_gp_gfx1250, gfx1250_iim, assembler, monkeypatch, miwt1):
+    import sys
+    monkeypatch.setattr(sys.modules[__name__], "_params", lambda iim, *args: _lsu2_params(iim, miwt1))
+    asm = _emit_asm(gfx1250_iim, assembler, miwt1, 1, 1, 0)
+    assert re.search(r"^\.set sgprBRotateMidDelta,", asm, re.M)
+    assert re.search(r"s_and_b32 s\S+, s\S+, 1 +// B-rotate: wn = wave id & 1", asm)
+    assert "B-rotate: wave id >> 1" not in asm
+
+
+def test_2x2_middle_group_keeps_wave_bit_one(asm_cache):
+    asm = asm_cache(5, 1, 1)
+    assert "B-rotate: wn = (wave id >> 1) & 1" in asm

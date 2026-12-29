@@ -231,6 +231,16 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * existing aggregate initialisers keep their layout.
      * Default false: every existing config emits byte-identical IR. */
     bool prefetch_global_regs; /* default false */
+    /* ws_store: two-stage per-split plain stores. K-slice s of the launch
+     * writes its f32 tile with plain stores into slab s % ws_replicas
+     * (replica_sel = the slice) instead of atomic-adding into slab
+     * block_id_z % ws_replicas: no atomics and no scratch zero fill, bitwise
+     * deterministic. The host launches at a degree ks_count <= ws_replicas and
+     * folds exactly ks_count slabs. Needs two_stage, split_k != 1,
+     * ws_replicas > 1 and streamk "off". Mirrors WgradConvSpec.ws_store.
+     * Appended last so existing aggregate initialisers keep their layout.
+     * Default false: every existing config emits byte-identical IR. */
+    bool ws_store; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

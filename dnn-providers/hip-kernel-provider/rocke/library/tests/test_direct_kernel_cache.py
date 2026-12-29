@@ -2804,6 +2804,7 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
                 or k.get("c_tail")
                 or k.get("c_mask")
                 or k.get("grouped")
+                or k.get("tap_gemm")
             )
         )
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
@@ -3046,8 +3047,26 @@ def test_native_nchw_w_tail_grid_probe_and_count():
         tail_only = variant == "direct_nchw_wgrad"
         if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
             assert tails and len(tails) == len(grid), c
-        assert len(tails) <= 4, (variant, c)
-        assert not any(k.get("persist") for k in tails)
+        # (+ the searched w_tail geometries of the 3x3 stride-1 forward rows:
+        # daj._FWD_TAIL_S12_P1 / _P0 and the c_tail + w_tail _FWD_CTAIL_S12_P0,
+        # their persistent forms daj._FWD_TAIL_PERSIST_GEOMS and the w_tail
+        # rows of daj._RG_FWD.)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        rg = list(daj._RG_FWD.get(key, ())) if variant == "direct_nchw_fwd" else []
+        s12 = {
+            (3, 3, 1, 1, 1): len(daj._FWD_TAIL_S12_P1)
+            + len(daj._FWD_TAIL_PERSIST_GEOMS),
+            (3, 3, 0, 0, 1): 5,
+        }
+        limit = 4 + (
+            s12.get(key, 0) + sum(1 for k in rg if k.get("w_tail"))
+            if variant == "direct_nchw_fwd"
+            else 0
+        )
+        assert len(tails) <= limit, (variant, c)
+        persistent = [k for k in tails if k.get("persist")]
+        assert variant == "direct_nchw_fwd" or not persistent
+        assert len(persistent) <= len(daj._FWD_TAIL_PERSIST_GEOMS) + len(rg)
         for knobs in tails:
             probe = daj.probe_problem(c, "fp16", variant, knobs)
             w_bad, wo_bad = _off_runs(probe)
@@ -3070,11 +3089,15 @@ def test_native_nchw_w_tail_grid_probe_and_count():
                 assert rebuilt.spec_kwargs == job.spec_kwargs
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
-    # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
-    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4.
+    # small-channel ones: fwd 2, dgrad 1 + the tap-GEMM "valid" 3x3 stem 1,
+    # wgrad 2.) The 5x5 "same" dgrad /
+    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4. The
+    # forward "same" 3x3 adds its 30 searched w_tail rows, 7 persistent ones
+    # and 3 of _RG_FWD, the "valid" 3x3 3 + 2 (c_tail ones included) and 2 of
+    # _RG_FWD.
     assert counts == {
-        "direct_nchw_fwd": 27,
-        "direct_nchw_dgrad": 21,
+        "direct_nchw_fwd": 74,
+        "direct_nchw_dgrad": 22,
         "direct_nchw_wgrad": 21,
     }
 
@@ -3157,8 +3180,9 @@ def test_native_nchw_c_tail_grid_probe_and_count():
             rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (dgrad 3x3 stride 2: the small-C stems' 16-channel c_tail tiles, P2c.)
+    # (fwd "valid" 3x3: + 2 searched c_tail + w_tail rows.)
     assert counts == {
-        "direct_nchw_fwd": 12,
+        "direct_nchw_fwd": 14,
         "direct_nchw_dgrad": 4,
         "direct_nchw_wgrad": 10,
     }
@@ -3258,12 +3282,17 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
         small = list(daj._NCHW_SMALL_KNOBS[variant].get(key, ()))
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
-        assert len(small) <= 4, (variant, c)
+        # (+ the tap-GEMM dgrad stems: C baked, probed on their own channels.)
+        assert len([k for k in small if not k.get("tap_gemm")]) <= 4, (variant, c)
         assert all(k in grid for k in small)
         if c in daj._NCHW_SMALL_CH_CAPS[variant]:
             assert grid == small, (variant, c)
-        # (The grouped knobs that also carry c_mask: the P3 test.)
-        cm = [k for k in grid if k.get("c_mask") and not k.get("grouped")]
+        # (The grouped knobs that also carry c_mask: the P3 test; the searched
+        # c_mask geometry of the dgrad "same" 3x3: daj._RG_DGRAD.)
+        rg = list(daj._RG_DGRAD.get(key, ())) if variant == "direct_nchw_dgrad" else []
+        cm = [
+            k for k in grid if k.get("c_mask") and not k.get("grouped") and k not in rg
+        ]
         assert all(k in small for k in cm)
         _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         built = [j for _, j in jobs if j.spec_kwargs in small]
@@ -3281,9 +3310,10 @@ def test_native_nchw_small_channel_grid_probe_and_count():
             rows.add((variant,) + key)
         counts[variant] = counts.get(variant, 0) + len(small)
         masked[variant] = masked.get(variant, 0) + len(cm)
+    # (dgrad: + the 6 tap-GEMM stem knobs.)
     assert counts == {
         "direct_nchw_fwd": 10,
-        "direct_nchw_dgrad": 10,
+        "direct_nchw_dgrad": 16,
         "direct_nchw_wgrad": 11,
     }
     assert masked == {
@@ -3299,6 +3329,7 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         ("direct_nchw_dgrad", 7, 7, 3, 3, 2),
         ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
         ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_dgrad", 3, 3, 0, 0, 2),
         ("direct_nchw_dgrad", 1, 7, 0, 3, 1),
         ("direct_nchw_wgrad", 7, 7, 3, 3, 2),
         ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
@@ -3343,7 +3374,7 @@ def test_native_nchw_small_channel_selection(variant, knobs):
 def test_native_nchw_grouped_grid_probe_and_count():
     """The grouped (P3) knobs: a few per 3x3 "same" caps row (with the w_tail /
     c_tail / c_mask twins the corpus' grouped rows need), built on a grouped
-    probe; no persist or split-C."""
+    probe; no persist, split-C only in the forward's small-grid cells."""
     from kernels.conv import direct_aot_jobs as daj
     from kernels.conv.direct_variants import make_direct_spec
 
@@ -3364,14 +3395,17 @@ def test_native_nchw_grouped_grid_probe_and_count():
             assert probe.groups > 1 and probe.cpg > 1
             spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
             assert not getattr(spec, "persist", 0)
-            assert getattr(spec, "split_c", 1) == 1
+            if variant != "direct_nchw_fwd":
+                assert getattr(spec, "split_c", 1) == 1
             rebuilt = daj.direct_job_for_identity(job.identity)
             assert rebuilt.spec_kwargs == job.spec_kwargs
         if grouped:
             rows.add((variant,) + key)
         counts[variant] = counts.get(variant, 0) + len(grouped)
+    # The forward: + 8 split-C cells (sc 4 / 8, tile_k 16 / 32, w_tail forms)
+    # for the small-grid batch-1 grouped rows, + 2 wide-K c_tail cells.
     assert counts == {
-        "direct_nchw_fwd": 9,
+        "direct_nchw_fwd": 19,
         "direct_nchw_dgrad": 9,
         "direct_nchw_wgrad": 13,
     }
@@ -3417,11 +3451,11 @@ def test_native_nchw_grouped_selection(variant, stride):
             assert not served(problem, plain), (cpg, W)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1201"])
-def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
-    # The native-NCHW families are gfx950 kernels; some of their binaries
-    # would validate elsewhere (32x32x8 c_mask rows, the depthwise VALU and
-    # patch kernels), but the cache builds none of them for another arch.
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
+def test_native_nchw_variants_cache_nothing_off_gfx950_gfx942(arch):
+    # The native-NCHW families are gfx950 / gfx942 kernels; some of their
+    # binaries would validate elsewhere (the depthwise VALU and patch kernels),
+    # but the cache builds none of them for another arch.
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
     from kernels.conv.direct_variants import variant_layout
 
@@ -3434,6 +3468,144 @@ def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
                 variant,
                 caps,
             )
+
+
+def test_native_nchw_wgrad_pp_rows_that_saturate_vmcnt_are_skipped(monkeypatch):
+    # gfx942's pp DMAs are four one-dword loads per 16-byte lane: a deep
+    # pp_depth asks for more loads in flight than its 6-bit vmcnt holds, so
+    # every row wait drains every load. The cache skips such a row there and
+    # keeps it on gfx950 (one 16-byte DMA per lane); the grid's own rows
+    # (pp_depth 2) fit both, so both arches cache the same pp rows.
+    import kernels.conv.direct_aot_jobs as jobs
+    from kernels.common.conv_direct_nchw_wgrad_pp import pp_vmcnt_saturates
+
+    variant = "direct_nchw_wgrad"
+    caps = next(
+        c
+        for c in jobs.DIRECT_NCHW_CAPABILITIES[variant][1]
+        if (c.KH, c.PAD, c.stride, c.kw) == (3, 1, 1, 0) and not (c.cpg or c.kpg)
+    )
+
+    def pp_rows(arch):
+        cell = jobs._caps_jobs(arch, 64, variant, "wgrad", caps, "fp16")[1]
+        rows = [json.loads(job.identity.knobs) for _, job in cell]
+        return sorted(json.dumps(k, sort_keys=True) for k in rows if k.get("pp"))
+
+    shipped = pp_rows("gfx950")
+    assert len(shipped) == 2
+    assert pp_rows("gfx942") == shipped
+
+    # 32 x 32 on one wave: (2 + 3) DMAs per row, four one-dword loads each on
+    # gfx942, so 4 rows (pp_depth 5) in flight are 80 > 63 loads; its LDS fits
+    # both arches, so only the saturation tells the two grids apart.
+    row = dict(
+        pp=True,
+        tile_w=32,
+        tile_h=0,
+        tile_m=32,
+        tile_c=32,
+        waves_m=1,
+        waves_c=1,
+        pp_depth=5,
+        pp_pong=False,
+    )
+    probe = jobs.probe_problem(caps, "fp16", variant, row)
+    spec = jobs.make_spec(variant, probe, row, 64)
+    assert pp_vmcnt_saturates(spec, "gfx942")
+    assert not pp_vmcnt_saturates(spec, "gfx950")
+    assert not pp_vmcnt_saturates(replace(spec, pp_depth=4), "gfx942")
+    monkeypatch.setitem(jobs._NCHW_WGRAD_PP_KNOBS, (3, 3, 1, 1, 1), (row,))
+    deep = json.dumps(row, sort_keys=True)
+    assert deep in pp_rows("gfx950")
+    assert deep not in pp_rows("gfx942")
+
+
+def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
+    # gfx942 caches the forward / dgrad / wgrad native-NCHW families: the
+    # gfx950 grid with each 16-bit atom at half its reduction depth (no
+    # 16x16x32 / 32x32x16 there) and persistent grids sized for 304 CUs. The
+    # wgrad families carry no atom knob: their rows are gfx950's.
+    from kernels.common.conv_direct_nchw_common import ARCH_XCD_CUS, nchw_arch_knobs
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    gfx950_cus = ARCH_XCD_CUS["gfx950"][1]
+
+    ported = {
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
+        "direct_nchw_dw_fwd",
+        "direct_nchw_dw_dgrad",
+        "direct_nchw_patch_fwd",
+        "direct_nchw_patch_dgrad",
+        "direct_nchw_wgrad",
+        "direct_nchw_dw_wgrad",
+        "direct_nchw_patch_wgrad",
+    }
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for caps in caps_list:
+            got = list(_knob_grid(variant, "gfx942", "fp16", caps))
+            if variant not in ported:
+                assert not got, (variant, caps)
+                continue
+            for knobs in got:
+                assert knobs.get("atom") not in ("16x16x32", "32x32x16"), knobs
+                if knobs.get("persist"):
+                    # 304 CUs unless the gfx950 row names a smaller grid.
+                    assert knobs["num_cus"] != gfx950_cus, knobs
+            want = {
+                json.dumps(nchw_arch_knobs(variant, k, "gfx942"), sort_keys=True)
+                for k in _knob_grid(variant, "gfx950", "fp16", caps)
+            }
+            assert {json.dumps(k, sort_keys=True) for k in got} == want
+    assert nchw_arch_knobs("direct_nchw_fwd", {}, "gfx942") == {"atom": "32x32x8"}
+    assert nchw_arch_knobs("direct_nchw_fwd", {"atom": "16x16x32"}, "gfx942") == {
+        "atom": "16x16x16"
+    }
+    assert nchw_arch_knobs("direct_nchw_dw_fwd", {"planes": 4}, "gfx942") == {
+        "planes": 4
+    }
+    xcds, cus = ARCH_XCD_CUS["gfx942"]
+    assert nchw_arch_knobs("direct_nchw_fwd", {"persist": 1}, "gfx942") == {
+        "atom": "32x32x8",
+        "persist": 1,
+        "num_cus": cus,
+    }
+    # A row naming its own grid size keeps it.
+    assert (
+        nchw_arch_knobs("direct_nchw_fwd", {"persist": 1, "num_cus": 64}, "gfx942")[
+            "num_cus"
+        ]
+        == 64
+    )
+    # A gfx950-sized persistent grid laid out for another XCD count than the
+    # arch's is refused, not kept at gfx950's CU count.
+    with pytest.raises(ValueError, match="XCDs"):
+        nchw_arch_knobs(
+            "direct_nchw_fwd", {"persist": 1, "num_xcds": xcds // 2}, "gfx942"
+        )
+
+
+def test_native_nchw_spec_defaults_are_the_common_constants():
+    # nchw_arch_knobs reads these constants for a row that leaves the field
+    # out: they must be the specs' own defaults, and gfx950's grid size.
+    from dataclasses import fields
+
+    from kernels.common import conv_direct_nchw_common as common
+    from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+    fwd = {f.name: f.default for f in fields(DirectNchwFwdSpec)}
+    dgrad = {f.name: f.default for f in fields(DirectNchwDgradSpec)}
+    assert fwd["atom"] == dgrad["atom"] == common.NCHW_DEFAULT_ATOM
+    assert (fwd["num_xcds"], fwd["num_cus"]) == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
+    assert common.ARCH_XCD_CUS["gfx950"] == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
 
 
 _SWEEP_HELPER_CONSTRUCTORS = (

@@ -5,7 +5,7 @@
 # tests/parity/conv_direct_nchw_wgrad_emit.py -- Python reference emitter for the
 # native-NCHW direct wgrad convolution parity harness. Selects one of N
 # sampled spec configs by argv[1], builds the DirectNchwWgradSpec, calls
-# build_direct_conv_nchw_wgrad(spec, arch="gfx950") and prints
+# build_direct_conv_nchw_wgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm to stdout so it can be byte-compared with the C
 # emitter conv_direct_nchw_wgrad_emit.c. Keep the config table in lockstep with
 # that file's make_cfg().
@@ -1338,16 +1338,297 @@ _CONFIGS = [
         epilogue="direct",
         c_tail=True,
     ),
+    # 80: fp16 3x3 s1 p1 C256 K256 W65: two_stage + w_tail + waves_t 3 (lds epilogue, f32 slab).
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=65,
+            groups=1,
+            cpg=256,
+            kpg=256,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        tile_m=32,
+        tile_c=32,
+        tile_h=8,
+        tile_w=16,
+        waves_m=1,
+        waves_c=1,
+        waves_t=3,
+        w_tail=True,
+        two_stage=True,
+    ),
+    # 81: fp16 3x3 s2 p0 C252 K252 W64: two_stage + w_tail + c_mask + direct epilogue + waves_t 3.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=252,
+            kpg=252,
+            KH=3,
+            KW=3,
+            PAD=0,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        tile_m=32,
+        tile_c=16,
+        tile_h=8,
+        tile_w=16,
+        waves_m=1,
+        waves_c=1,
+        waves_t=3,
+        epilogue="direct",
+        w_tail=True,
+        c_mask=True,
+        two_stage=True,
+    ),
+    # 82: bf16 3x3 s1 p1, two_stage (default lds epilogue).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="bf16", two_stage=True),
+    # 83: fp16 5x5 s1 p2, y_groups=5 + epilogue="direct" + two_stage.
+    dict(
+        KH=5,
+        KW=5,
+        stride=1,
+        PAD=2,
+        dtype="fp16",
+        y_groups=5,
+        epilogue="direct",
+        two_stage=True,
+    ),
+    # 84: rejected by both engines: two_stage with atomic=False.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", atomic=False, two_stage=True),
+    # 85: fp16 3x3 s1 p1, pp (row-pipelined), run-time row blocking, ping-pong depth 2.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0),
+    # 86: bf16 3x3 s1 p1, pp depth 3, no ping-pong, fixed 12-row segments.
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="bf16",
+        pp=True,
+        pp_depth=3,
+        pp_pong=False,
+        tile_h=12,
+    ),
+    # 87: fp16 3x3 s1 p1 W64, pp with the 64-column strip (dY rows ring in LDS).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", W=64, pp=True, tile_w=64, tile_h=0),
+    # 88: fp16 3x3 s1 p1, pp + two_stage, 32x64 tile on 1x2 waves.
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        pp=True,
+        tile_m=32,
+        waves_m=1,
+        tile_h=0,
+        two_stage=True,
+    ),
+    # 89: bf16 3x3 s1 p1 W64, pp + two_stage, 64-column strip, no ping-pong, 30-row segments (15-row unroll).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="bf16",
+        W=64,
+        pp=True,
+        tile_w=64,
+        pp_pong=False,
+        tile_h=30,
+        two_stage=True,
+    ),
+    # 90: rejected by both engines: pp at stride 2.
+    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", pp=True, tile_h=0),
+    # 91: rejected by both engines: pp tile_h 4 (not a multiple of the 12-row unroll).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True),
+    # 92: rejected by both engines: pp with atomic=False.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, atomic=False),
+    # 93: rejected by both engines: pp tile_c 48 on one c wave (3 atoms).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        pp=True,
+        tile_h=0,
+        tile_c=48,
+        waves_c=1,
+        pp_pong=False,
+    ),
+    # 94: rejected by both engines: pp with xcd_remap=False (pp always remaps).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, xcd_remap=False),
+    # 95: rejected by both engines: pp with mfma_order "ks" (a knob pp ignores).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, mfma_order="ks"),
+    # 96: fp16 3x3 s1 p1, pp depth 1 (one row in flight, ping-pong: a 3-row unroll).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, pp_depth=1),
+    # 97: bf16 3x3 s1 p1, pp with 4 channel atoms per wave (tile_c = waves_c * 64).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="bf16",
+        pp=True,
+        tile_h=0,
+        tile_m=32,
+        waves_m=2,
+        tile_c=64,
+        waves_c=1,
+        pp_pong=False,
+    ),
+    # 98: fp16 3x3 s1 p1, pp with 4 output-channel atoms per wave (tile_m = waves_m * 64).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        pp=True,
+        tile_h=0,
+        tile_m=64,
+        waves_m=1,
+        tile_c=32,
+    ),
+    # 99: fp16 3x3 s1 p1 C248 K248 W64: two_stage + lds epilogue + c_tail + waves_t 3.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=248,
+            kpg=248,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        tile_m=32,
+        tile_c=32,
+        tile_h=8,
+        tile_w=16,
+        waves_m=1,
+        waves_c=1,
+        waves_t=3,
+        c_tail=True,
+        two_stage=True,
+    ),
+    # 100: fp16 3x3 s1 p1 C67: pp + two_stage on an odd channel count (f32 atomics,
+    # unpaired; the 16-bit pp refuses it).
+    dict(
+        P=dict(
+            N=2,
+            H=32,
+            W=32,
+            groups=1,
+            cpg=67,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        pp=True,
+        tile_h=0,
+        tile_m=32,
+        waves_m=1,
+        two_stage=True,
+    ),
+    # 101: rejected by both engines: pp_depth 9 (bounded before the unroll's lcm).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        pp=True,
+        tile_h=0,
+        pp_depth=9,
+        pp_pong=False,
+    ),
+    # 102: fp16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile, 64-column strip, no
+    # ping-pong (gfx942's one-dword DMAs: the row wait saturates vmcnt).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        W=64,
+        pp=True,
+        pp_depth=5,
+        pp_pong=False,
+        tile_h=0,
+        tile_m=16,
+        tile_c=32,
+        waves_m=1,
+        waves_c=1,
+        tile_w=64,
+    ),
+    # 103: bf16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile on 1x2 waves,
+    # ping-pong (gfx942: the row wait saturates vmcnt).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="bf16",
+        W=64,
+        pp=True,
+        pp_depth=5,
+        tile_h=0,
+        tile_m=16,
+        tile_c=32,
+        waves_m=1,
+        waves_c=2,
+        tile_w=64,
+    ),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (two 16x16x16 MFMAs per K=32 step, X
+#: fragments without the transpose read, pp's one-dword DMAs, 64 KiB of LDS).
+#: Every knob family once, the pp rows, and refusals (4 and 87: LDS past
+#: 64 KiB on gfx942 only). Keep in lockstep with k_gfx942 in the C emitter.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13, 15, 16, 17, 34, 36, 38, 39, 40)
+_GFX942 += (74, 75, 80, 81, 85, 86, 87, 88, 90, 96, 97, 98, 100, 102, 103)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
     cfg = dict(_CONFIGS[idx])
     if "P" in cfg:
         p = DirectConvProblem(**cfg.pop("P"))
-        return DirectNchwWgradSpec(problem=p, **cfg), "gfx950"
+        return DirectNchwWgradSpec(problem=p, **cfg), arch
     KH = cfg.pop("KH")
     KW = cfg.pop("KW")
     stride = cfg.pop("stride")
@@ -1355,7 +1636,7 @@ def _spec(idx: int):
     dtype = cfg.pop("dtype")
     over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
     p = _p(KH, KW, stride, PAD, dtype, **over)
-    return DirectNchwWgradSpec(problem=p, **cfg), "gfx950"
+    return DirectNchwWgradSpec(problem=p, **cfg), arch
 
 
 def main() -> int:

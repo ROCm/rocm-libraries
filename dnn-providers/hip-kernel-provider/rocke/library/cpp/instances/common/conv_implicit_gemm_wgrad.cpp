@@ -79,6 +79,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t rocke_implicit_gemm_conv_wgrad_spec_defaul
     s.prefetch_addr = false;
     s.register_prefetch = false;
     s.prefetch_global_regs = false;
+    s.ws_store = false;
     s.streamk = "off";
     s.streamk_reduction = "linear";
     s.streamk_ctas = -1;
@@ -354,7 +355,8 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
      *     self.acc_epilogue.tag(),   -- always "" (omitted) in this port
      *     flags={"async": async_dma, "kouter": lds_k_outer, "pad{N}": ...,
      *            "spk": split_k>1, "spkauto": split_k==-1, "twostage": ...,
-     *            "wsr{N}": ..., "unroll": unroll_k, "pfa": prefetch_addr},
+     *            "wsr{N}": ..., "wsst": ws_store, "unroll": unroll_k,
+     *            "pfa": prefetch_addr},
      *   )
      */
     if(s == NULL || out == NULL)
@@ -382,13 +384,13 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     /* acc_epilogue.tag() is always "" in this port (field omitted from struct). */
     const char* parts[5] = {short_buf, t_buf, w_buf, a_buf, pe_buf};
 
-    /* flags: async, kouter, pad{N}, spk/spkauto, twostage, wsr{N}, unroll, pfa,
+    /* flags: async, kouter, pad{N}, spk/spkauto, twostage, wsr{N}, wsst, unroll, pfa,
      * rpf, pgr, sk, skpers, skr{reduction}, tf32 -- at most WGRAD_NAME_MAX_FLAGS
      * when every conditional tag is present. The name is built before
      * validation, so an invalid spec can reach the maximum too. */
     enum
     {
-        WGRAD_NAME_MAX_FLAGS = 14
+        WGRAD_NAME_MAX_FLAGS = 15
     };
     char pad_flag[32] = {0};
     const char* flag_names[WGRAD_NAME_MAX_FLAGS];
@@ -457,6 +459,11 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
         flag_on[n_flags] = 1;
         n_flags++;
     }
+
+    /* Per-split plain stores: a different epilogue body. Mirrors Python. */
+    flag_names[n_flags] = "wsst";
+    flag_on[n_flags] = s->ws_store ? 1 : 0;
+    n_flags++;
 
     /* unroll_k hand-rolls a double-buffered K-loop -- a different body under
      * the same name otherwise. Only tagged when set, so every other kernel
@@ -1016,6 +1023,32 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
                      "ws_replicas must be >= 1 (got %d); it is the number of scratch "
                      "slabs a group's K-slices spread over",
                      s->ws_replicas);
+        return false;
+    }
+    /* Mirrors WgradConvSpec.validate(): the per-split stores need the
+     * two-stage split-K scratch with a slab per slice, on the classic grid. */
+    if(s->ws_store && !(s->two_stage && sk != 1 && s->ws_replicas > 1))
+    {
+        if(reason && reason_cap)
+            snprintf(reason, reason_cap, "ws_store=True requires the two-stage split-K path");
+        return false;
+    }
+    if(s->ws_store && sk > s->ws_replicas)
+    {
+        if(reason && reason_cap)
+            snprintf(reason,
+                     reason_cap,
+                     "ws_store=True needs split_k <= ws_replicas (slice s stores into slab s); "
+                     "got split_k=%d, ws_replicas=%d",
+                     sk,
+                     s->ws_replicas);
+        return false;
+    }
+    if(s->ws_store && wgrad_streamk_on(s))
+    {
+        if(reason && reason_cap)
+            snprintf(
+                reason, reason_cap, "ws_store=True is a classic split-K epilogue (streamk='off')");
         return false;
     }
 
@@ -2315,7 +2348,11 @@ static void wgrad_emit_workspace_store_epilogue(rocke_ir_builder_t* b,
                     rocke_value_t* ws_off = rocke_b_add(b, rocke_b_mul(b, c_m, wg_N_v), c_n);
                     if(slab_off != NULL)
                         ws_off = rocke_b_add(b, slab_off, ws_off);
-                    rocke_b_global_atomic_add(b, ws_ptr, ws_off, val_f32, NULL);
+                    /* ws_store: slice s owns slab s, so a plain store. */
+                    if(spec->ws_store)
+                        rocke_b_global_store(b, ws_ptr, ws_off, val_f32, 4);
+                    else
+                        rocke_b_global_atomic_add(b, ws_ptr, ws_off, val_f32, NULL);
                 }
                 rocke_b_region_leave(b);
             }
@@ -3159,6 +3196,9 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     {
         rocke_value_t* z_id = rocke_b_block_id_z(b);
         rocke_value_t* slice_id = rocke_b_mod(b, z_id, ks_count_param);
+        /* ws_store: the slice selects its own slab (Python replica_sel). */
+        if(spec->ws_store)
+            ctx->wgrad_replica_sel = slice_id;
         rocke_value_t* mul_lo = rocke_b_mul(b, slice_id, ks_param);
         k_lo = rocke_b_to_sgpr_u32(b, mul_lo);
         rocke_value_t* add_hi = rocke_b_add(b, k_lo, ks_param);

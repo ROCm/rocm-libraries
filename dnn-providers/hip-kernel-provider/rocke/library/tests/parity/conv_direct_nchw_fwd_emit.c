@@ -7,7 +7,7 @@
  * rocke_direct_nchw_fwd_spec_t identically to the Python emitter
  * conv_direct_nchw_fwd_emit.py, builds the kernel via
  * rocke_build_direct_nchw_fwd_new and lowers via rocke_lower_kernel_to_llvm
- * (gfx950, flavor AUTO), printing the .ll to stdout so the two outputs can be
+ * (per-config arch, flavor AUTO), printing the .ll to stdout so the two outputs can be
  * byte-compared. Keep in lockstep with _CONFIGS in conv_direct_nchw_fwd_emit.py
  * (same numbering, same coverage).
  */
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -838,28 +839,256 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->row_bands = true;
         break;
+    case 97: /* fp16 3x3 s1 p1 C96 K64 W32: w_flip (the dgrad through the forward). */
+        spec->problem = make_problem_full(2, 32, 32, 1, 96, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_flip = true;
+        break;
+    case 98: /* bf16 3x3 s1 p1 C64 K64 W30: w_flip + w_tail. */
+        spec->problem = make_problem_full(1, 30, 30, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_flip = true;
+        spec->w_tail = true;
+        break;
+    case 99: /* fp16 5x5 s1 p2 C64 K64 W32: w_flip + atom 16x16x32. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 5, 5, 2, 1, "fp16", 1, 1, -1);
+        spec->w_flip = true;
+        spec->atom = "16x16x32";
+        spec->tile_k = 32;
+        break;
+    case 100: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 101: /* fp16 3x3 s1 p1 C48 K64 W32: w_kcyx + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 48, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_tail = true;
+        break;
+    case 102: /* fp16 7x7 s2 p3 C3 K64 W64: w_kcyx + c_mask. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->tile_i = 4;
+        break;
+    case 103: /* bf16 3x3 s2 p0 C3 K32 W29: w_kcyx + c_mask + w_tail + col_split. */
+        spec->problem = make_problem_full(1, 29, 29, 1, 3, 32, 3, 3, 0, 2, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->w_tail = true;
+        spec->col_split = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->tile_i = 4;
+        spec->tile_k = 32;
+        spec->waves_m = 1;
+        break;
+    case 104: /* fp16 3x3 s1 p1 C96 K64 W32: w_kcyx + w_flip. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 96, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        break;
+    case 105: /* fp16 3x3 s1 p1 g4 C128 K128 W32: w_kcyx + w_flip + grouped. */
+        spec->problem = make_problem_full(1, 32, 32, 4, 32, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_k = 32;
+        break;
+    case 106: /* bf16 3x3 s1 p1 C48 K64 W32: w_kcyx + w_flip + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 48, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->c_tail = true;
+        break;
+    case 107: /* fp16 3x3 s1 p1 C64 K64 W30: persist 1 + w_tail. */
+        spec->problem = make_problem_full(2, 30, 30, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->persist = 1;
+        spec->w_tail = true;
+        break;
+    case 108: /* bf16 3x3 s1 p1 C64 K64 W65: persist 2 + persist_ep + w_tail + w_kcyx + whole_halo. */
+        spec->problem = make_problem_full(1, 33, 65, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->persist = 2;
+        spec->persist_ep = 1;
+        spec->w_tail = true;
+        spec->w_kcyx = true;
+        spec->whole_halo = true;
+        break;
+    case 109: /* fp16 3x3 s1 p1 g4 C512 K256 W8: grouped + split_c 2. */
+        spec->problem = make_problem_full(1, 8, 8, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->grouped = true;
+        spec->split_c = 2;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 110: /* fp16 3x3 s1 p1 g4 C256 K512 W14: grouped + split_c 4 + w_flip + w_kcyx + w_tail. */
+        spec->problem = make_problem_full(1, 14, 14, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->grouped = true;
+        spec->split_c = 4;
+        spec->w_flip = true;
+        spec->w_kcyx = true;
+        spec->w_tail = true;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 111: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4. */
+        spec->problem = make_problem_full(1, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->load_spread = 4;
+        break;
+    case 112: /* bf16 3x3 s1 p1 C128 K64 W32: w_kcyx + w_flip + split_c 2 + load_spread 4. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 128, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->split_c = 2;
+        spec->load_spread = 4;
+        break;
+    case 113: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + w_flip + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_k = 32;
+        break;
+    case 114: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_k = 32;
+        break;
+    case 115: /* fp16 1x7 s1 p0/3 C64 K64 W64: w_kcyx + w_flip (1 x R). */
+        spec->problem = make_problem_full(1, 1, 64, 1, 64, 64, 1, 7, 0, 1, "fp16", 1, 1, 3);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->tile_i = 1;
+        spec->tile_j = 64;
+        spec->waves_n = 1;
+        break;
+    case 116: /* fp16 3x3 s1 p1 g4 C512 K256 W16: w_kcyx + grouped (the runs form's m_row_off). */
+        spec->problem = make_problem_full(1, 16, 16, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 117: /* fp16 3x3 s1 p1 C128 K64 W32: w_kcyx + split_c 2 (runs, split reduction). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->split_c = 2;
+        spec->load_spread = 4;
+        break;
+    case 118: /* fp16 3x3 s1 p1 g2 C24 K64 W32: w_kcyx + c_mask + grouped (runs_cm, m_row_off). */
+        spec->problem = make_problem_full(1, 32, 32, 2, 12, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->grouped = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->stage_group = 4;
+        spec->tile_k = 32;
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        break;
+    case 119: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4 + pin_prefetch. */
+        spec->problem = make_problem_full(1, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->load_spread = 4;
+        spec->pin_prefetch = true;
+        break;
+    case 120: /* rejected by both engines: w_kcyx with smallk. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->smallk = true;
+        break;
+    case 121: /* rejected by both engines: w_kcyx with w_flip and persist. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->persist = 1;
+        break;
     default:
         return -1;
     }
     return 0;
 }
 
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in conv_direct_nchw_fwd_emit.py. */
+#define N_GFX950 122
+static const int k_gfx942[]
+    = {0,  1,  2,  6,  9,  10, 12, 28,  32,  36,  40,  42,  52,  57,  60, 61,
+       65, 68, 72, 80, 91, 92, 97, 100, 102, 107, 109, 113, 114, 117, 118};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
+}
+
+/* nchw_arch_knobs("direct_nchw_fwd", knobs, "gfx942"): the atom mapped by
+ * NCHW_ARCH_ATOMS, and a persistent grid of one workgroup per gfx950 CU (256)
+ * resized to one per gfx942 CU (304). */
+static void arch_knobs_gfx942(rocke_direct_nchw_fwd_spec_t* s)
+{
+    if(strcmp(s->atom, "32x32x16") == 0)
+    {
+        s->atom = "32x32x8";
+    }
+    else if(strcmp(s->atom, "16x16x32") == 0)
+    {
+        s->atom = "16x16x16";
+    }
+    if(s->persist && s->num_cus == 256)
+    {
+        s->num_cus = 304;
+    }
+}
+
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: conv_direct_nchw_fwd_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_direct_nchw_fwd_spec_t spec;
     if(make_cfg(idx, &spec) != 0)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
+    }
+    if(strcmp(arch, "gfx942") == 0)
+    {
+        arch_knobs_gfx942(&spec);
     }
 
     rocke_ir_builder_t b;

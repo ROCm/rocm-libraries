@@ -166,7 +166,7 @@ namespace
         expectZeroUidForIndices({TensileLite::JitKernelIndexBase - 1});
     }
 
-    // JIT kernels and registered local kernels are not in the UID map.
+    // A JIT kernel stores no UID, and no local kernel is registered in this process.
     TEST(SolutionUid_pre_checkin, GetUidFromAlgoIsZeroForJitAndLocalIndices)
     {
         expectZeroUidForIndices(

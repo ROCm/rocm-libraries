@@ -26,13 +26,12 @@ namespace
 #include <GpuRefBatchnormArgs.h> // NOLINT(misc-include-cleaner)
 
 std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
-    calculateGrid(int64_t c, int64_t inCstride, int64_t n, bool isLayoutNhwc)
+    calculateGrid(int64_t c, int64_t hw, int64_t n, bool isLayoutNhwc)
 {
     std::array<int64_t, 3> localSize;
     std::array<int64_t, 3> gridSize;
     const unsigned int maxLocalsize = 256;
     const unsigned int cUint = detail::checkedNarrowToUInt(c, "channel count");
-    const unsigned int cStrideUint = detail::checkedNarrowToUInt(inCstride, "channel stride");
     const unsigned int nUint = detail::checkedNarrowToUInt(n, "batch size");
 
     if(isLayoutNhwc)
@@ -46,8 +45,6 @@ std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
         localSize[1] = maxLocalsize;
     }
     gridSize[0] = cUint / localSize[0] + static_cast<unsigned int>(cUint % localSize[0] != 0);
-    gridSize[1]
-        = cStrideUint / localSize[1] + static_cast<unsigned int>(cStrideUint % localSize[1] != 0);
 
     // Check the device limits for grid size
     int deviceId;
@@ -55,6 +52,10 @@ std::pair<std::array<int64_t, 3>, std::array<int64_t, 3>>
     hipDeviceProp_t deviceProps;
     detail::throwOnHipError(hipGetDeviceProperties(&deviceProps, deviceId),
                             "hipGetDeviceProperties failed");
+
+    // The kernel loops over the spatial positions past the device's grid Y limit.
+    gridSize[1] = std::min((hw + localSize[1] - 1) / localSize[1],
+                           static_cast<int64_t>(deviceProps.maxGridSize[1]));
 
     localSize[2] = 1;
     const uint64_t activeThreadsXy

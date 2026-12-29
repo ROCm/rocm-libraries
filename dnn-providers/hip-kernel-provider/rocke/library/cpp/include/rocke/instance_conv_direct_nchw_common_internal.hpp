@@ -8,8 +8,8 @@
  * The forward (conv_direct_nchw_fwd.cpp) and dgrad (conv_direct_nchw_dgrad.cpp)
  * ports use the same MFMA atom table, problem guards, tile / wave / chunk
  * checks and arch checks; the wgrad port (conv_direct_nchw_wgrad.cpp) shares
- * the problem guards, the operand-size bound, the masked-access offset and
- * the halo load width. Most of it is host-side
+ * the problem guards, the operand-size bound, the masked-access offset, the
+ * halo load width and its 16x16x32 MFMA (K32Mfma). Most of it is host-side
  * spec validation and geometry; NchwStage (the twin of Python's
  * NchwStageEmitter) emits the IR the forward and dgrad builders share, in
  * Python's op order. Internal: not part of the public C API.
@@ -256,6 +256,22 @@ inline bool lds_fits(const rocke_arch_target_t* target, long long lds_bytes)
     return target != NULL && lds_bytes >= 0 && lds_bytes <= (long long)target->lds_capacity_bytes;
 }
 
+/* Whether `dwords` is in target.async_lds_dwords (a per-lane width of the
+ * arch's buffer_load ... lds). */
+inline bool async_lds_has_dwords(const rocke_arch_target_t* target, int dwords)
+{
+    int widths[ROCKE_LDS_DMA_ENCODED_DWORDS_N];
+    int n = rocke_arch_async_lds_dwords(target, widths);
+    for(int i = 0; i < n; ++i)
+    {
+        if(widths[i] == dwords)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* mma_reason: whether target has the tile x tile x k MFMA `atom_name` with
  * fp32 accumulation for the 16-bit storage type (bf16 or f16). */
 inline bool mma_check(const rocke_arch_target_t* target,
@@ -275,6 +291,152 @@ inline bool mma_check(const rocke_arch_target_t* target,
     }
     return true;
 }
+
+/* k32_mfma_reason: whether target runs a K32Mfma for the 16-bit storage type:
+ * it has the 16x16x32 MFMA or the 16x16x16 one the split takes (the reason
+ * names both atoms). */
+inline bool k32_mfma_check(
+    const rocke_arch_target_t* target, const char* arch, bool bf16, char* reason, size_t reason_cap)
+{
+    const char* ab = bf16 ? "bf16" : "f16";
+    if(rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 32)
+       || rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 16))
+    {
+        return true;
+    }
+    rocke_spec_set_reasonf(reason,
+                           reason_cap,
+                           "missing mfma_f32_16x16x32_%s and mfma_f32_16x16x16_%s on %s",
+                           ab,
+                           ab,
+                           arch);
+    return false;
+}
+
+/* The archs the native-NCHW wgrad kernels are validated on: gfx950, then the
+ * archs NCHW_ARCH_ATOMS (conv_direct_nchw_common.py) ports the grids to, in
+ * sorted order -- Python's ["gfx950", *sorted(NCHW_ARCH_ATOMS)].
+ * test_conv_direct_nchw_wgrad.py holds the two lists equal. */
+inline constexpr const char* NCHW_WGRAD_ARCHS[] = {"gfx950", "gfx942"};
+
+/* nchw_wgrad_arch_reason: whether the native-NCHW wgrad kernels take arch:
+ * they are validated on device on NCHW_WGRAD_ARCHS only, so another arch that
+ * has the MFMAs and wave64 (e.g. gfx90a) is refused until it is. */
+inline bool nchw_wgrad_arch_check(const char* arch, char* reason, size_t reason_cap)
+{
+    std::string ported;
+    for(const char* validated : NCHW_WGRAD_ARCHS)
+    {
+        if(strcmp(arch, validated) == 0)
+        {
+            return true;
+        }
+        ported += (ported.empty() ? "" : " and ") + std::string(validated);
+    }
+    rocke_spec_set_reasonf(reason,
+                           reason_cap,
+                           "native NCHW wgrad is validated on %s only (not %s)",
+                           ported.c_str(),
+                           arch);
+    return false;
+}
+
+/* xcd_remap (conv_direct_nchw_wgrad.py): the logical block id of dispatch id
+ * `lin` in an `n_blocks` 1-D grid dealt round-robin over `xcds` XCDs (the
+ * num_xcds kernarg). XCD x gets n_blocks / xcds ids plus one tail id when
+ * x < n_blocks % xcds and is handed the contiguous logical run after those of
+ * XCDs 0..x-1: a bijection on [0, n_blocks). Shared by the dense and pp native
+ * wgrad builders; emits Python's ops in Python's order. */
+inline rocke_dwg::V
+    xcd_remap(rocke_ir_builder_t* b, rocke_dwg::V lin, rocke_dwg::V n_blocks, rocke_dwg::V xcds)
+{
+    rocke_dwg::V xcd = rocke_b_mod(b, lin, xcds);
+    rocke_dwg::V pos = rocke_b_div(b, lin, xcds);
+    rocke_dwg::V per_x = rocke_b_div(b, n_blocks, xcds);
+    rocke_dwg::V rem = rocke_b_mod(b, n_blocks, xcds);
+    rocke_dwg::V run = rocke_b_mul(b, xcd, per_x);
+    rocke_dwg::V tail = rocke_b_smin(b, xcd, rem);
+    rocke_dwg::V start = rocke_b_add(b, run, tail);
+    return rocke_b_add(b, start, pos);
+}
+
+/* K32Mfma: the 16 x 16 x 32 16-bit MFMA of the native-NCHW wgrad kernels.
+ *
+ * v_mfma_f32_16x16x32_{f16,bf16} where the arch has it (gfx950); else (gfx942)
+ * two v_mfma_f32_16x16x16 over the halves of every lane's 8-element
+ * fragments: elements 0..3 of the A and B fragments are a K=16 operand pair,
+ * elements 4..7 another, and the two issues add every product of the K=32 one
+ * into the same 4 x f32 accumulator layout.
+ *
+ * A fragment goes through operand() (or pack()) once, after its LDS read, and
+ * any number of MFMAs then take it; on the native atom both are the identity,
+ * so its emitted code is the K=32 kernel's. Valid once k32_mfma_check passed. */
+struct K32Mfma
+{
+    /* An MFMA operand: the <8 x 16-bit> fragment (native), or its halves. */
+    struct Frag
+    {
+        rocke_dwg::V lo = NULL, hi = NULL;
+    };
+
+    rocke_ir_builder_t* b;
+    const rocke_type_t* io;
+    bool native;
+    rocke_dconv_nongrouped_mfma_fn fn;
+
+    K32Mfma(rocke_ir_builder_t* b_,
+            const rocke_arch_target_t* target,
+            bool bf16,
+            const rocke_type_t* io_)
+        : b(b_)
+        , io(io_)
+    {
+        const char* ab = bf16 ? "bf16" : "f16";
+        native = rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 32);
+        fn = atom_mfma(native ? "16x16x32" : "16x16x16", bf16);
+    }
+
+    /* The operand of 8 scalar fragment elements (reduction order). */
+    Frag pack(const rocke_dwg::V* elems) const
+    {
+        Frag f;
+        if(native)
+        {
+            f.lo = rocke_b_vec_pack(b, elems, 8, io);
+            return f;
+        }
+        f.lo = rocke_b_vec_pack(b, elems, 4, io);
+        f.hi = rocke_b_vec_pack(b, elems + 4, 4, io);
+        return f;
+    }
+
+    /* The operand of an <8 x 16-bit> fragment: its halves as the two 64-bit
+     * words of the vector, each bitcast to <4 x 16-bit>. */
+    Frag operand(rocke_dwg::V v) const
+    {
+        Frag f;
+        if(native)
+        {
+            f.lo = v;
+            return f;
+        }
+        rocke_dwg::V words = rocke_b_vec_bitcast(b, v, rocke_vector_type(b, rocke_i64(), 2));
+        const rocke_type_t* half = rocke_vector_type(b, io, 4);
+        f.lo = rocke_b_bitcast(b, rocke_b_vec_extract(b, words, 0), half);
+        f.hi = rocke_b_bitcast(b, rocke_b_vec_extract(b, words, 1), half);
+        return f;
+    }
+
+    rocke_dwg::V operator()(const Frag& a, const Frag& bv, rocke_dwg::V acc) const
+    {
+        if(native)
+        {
+            return fn(b, a.lo, bv.lo, acc);
+        }
+        rocke_dwg::V lo = fn(b, a.lo, bv.lo, acc);
+        return fn(b, a.hi, bv.hi, lo);
+    }
+};
 
 /* launch_arch_reason: whether target can launch a block of threads_per_block
  * threads in waves of wave_size using lds_bytes of LDS -- the arch checks
@@ -385,11 +547,31 @@ struct XUnit
     int width;
 };
 
-/* One W staging slot: (global byte offset, LDS element index). */
+/* One W staging slot: (global byte offset, LDS element index; NULL for the
+ * w_kcyx forms, whose slots NchwStage::w_dsts holds). */
 struct WSlot
 {
     rocke_dwg::V off;
     rocke_dwg::V lds_idx;
+};
+
+/* The W source form (NchwStageEmitter.w_mode): a repacked fragment-slot
+ * filter, or the graph's filter read in place (w_kcyx) by reduction rows, by
+ * per-lane runs, or by per-lane runs element by element (c_mask). */
+enum WMode
+{
+    kWFrag = 0,
+    kWRows = 1,
+    kWRuns = 2,
+    kWRunsCm = 3,
+};
+
+/* One W load of a chunk (a w_thunks entry): the unit's offset after the
+ * eager masks, and its index within the unit (row / tap / channel*taps+tap). */
+struct WLoad
+{
+    rocke_dwg::V off;
+    int i;
 };
 
 /* The compile-time geometry NchwStage reads: the NchwMfmaTiling properties
@@ -459,6 +641,11 @@ struct NchwStage
     bool c_tail = false;
     bool c_mask = false;
     std::vector<V> x_rem, x_grp, w_red_in;
+    /* W source form (stage_w / stage_w_rows / stage_w_runs); w_dsts holds,
+     * per W unit of the w_kcyx forms, the LDS slots it commits to. */
+    WMode w_mode = kWFrag;
+    std::vector<std::vector<V>> w_dsts;
+    std::vector<V> w_row_step;
 
     NchwStage(rocke_ir_builder_t* b_,
               const StageGeom& g_,
@@ -573,8 +760,12 @@ struct NchwStage
      * R stride), then the byte step of one chunk in each operand. m_row_off
      * (grouped) offsets the source row by the group's first output channel;
      * red_in collects each slot's first chunk-relative reduction channel. */
-    void
-        stage_w(V m_base, V m_total, V red_total, V m_row_off = NULL, std::vector<V>* red_in = NULL)
+    void stage_w(V m_base,
+                 V m_total,
+                 V red_total,
+                 V m_row_off = NULL,
+                 std::vector<V>* red_in = NULL,
+                 bool flip = false)
     {
         const int W_SLOTS = g.n_taps * g.m_tiles_total * g.k_atoms * g.wave;
         int w_passes = rocke_dwg::cdiv(W_SLOTS, g.threads);
@@ -609,6 +800,12 @@ struct NchwStage
             }
             V m_row = m_row_off != NULL ? e.add(m_row_off, m_out) : m_out;
             V em1 = e.mul(m_row, e.ci(g.n_taps));
+            if(flip)
+            {
+                /* Tap (r, s) from source tap (KH-1-r, KW-1-s). */
+                V last = e.ci(g.n_taps - 1);
+                tap = e.sub(last, tap);
+            }
             V em2 = e.add(em1, tap);
             V em3 = e.mul(em2, red_total);
             V elems = e.add(em3, r_in);
@@ -623,6 +820,345 @@ struct NchwStage
             V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
             x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
             w_chunk_bytes = e.ci(g.ck * EB);
+        }
+    }
+
+    /* stage_w_rows (w_kcyx, an [R][M][KH][KW] source read in place): a unit is
+     * FRAG consecutive reduction rows of the chunk times one 8-element run of
+     * the tile's m_tile * taps span (FRAG 16-byte loads), transposed into the
+     * fragments of its 8 (m, tap) positions at commit. row_off (grouped) is
+     * the group's first source row; flip as in stage_w. The slots do not
+     * depend on the tile: only the first call records them. */
+    void stage_w_rows(
+        V m_base, V m_total, V row_off = NULL, std::vector<V>* red_in = NULL, bool flip = false)
+    {
+        const int M_TILE = g.m_tiles_total * g.atom_tile;
+        const int VR = M_TILE * g.n_taps / kAlign;
+        const int UNITS = (g.ck / g.frag) * VR;
+        const bool fill = w_dsts.empty();
+        w_mode = kWRows;
+        V span = e.muli(m_total, g.n_taps);
+        for(const auto& up : unit_passes(UNITS))
+        {
+            V u = up.first, in_tile = up.second;
+            V v = e.modi(u, VR);
+            V r0_1 = e.divi(u, VR);
+            V r0 = e.muli(r0_1, g.frag);
+            if(red_in != NULL)
+            {
+                red_in->push_back(r0);
+            }
+            V pos_1 = e.muli(m_base, g.n_taps);
+            V pos_2 = e.muli(v, kAlign);
+            V pos = e.add(pos_1, pos_2);
+            V valid = e.lt(pos, span);
+            if(in_tile != NULL)
+            {
+                valid = e.land(valid, in_tile);
+            }
+            V row = row_off != NULL ? e.add(row_off, r0) : r0;
+            V el_1 = e.mul(row, span);
+            V elems = e.add(el_1, pos);
+            V el_2 = e.mul(elems, c_eb);
+            w_meta.push_back({e.select(valid, el_2, oob), NULL});
+            if(!fill)
+            {
+                continue;
+            }
+            /* Position e: m = (8v + e) / taps, tap (8v + e) % taps; rows
+             * r0 .. r0 + FRAG - 1 are one fragment (lane_hi, k atom). */
+            V katom = e.divi(r0, g.atom_k);
+            V lh_1 = e.modi(r0, g.atom_k);
+            V lane_hi = e.divi(lh_1, g.frag);
+            std::vector<V> dsts;
+            for(int ee = 0; ee < kAlign; ++ee)
+            {
+                V q_1 = e.muli(v, kAlign);
+                V q = e.addi(q_1, ee);
+                V m_l = e.divi(q, g.n_taps);
+                V tap = e.modi(q, g.n_taps);
+                if(flip)
+                {
+                    V last = e.ci(g.n_taps - 1);
+                    tap = e.sub(last, tap);
+                }
+                V m_tile = e.divi(m_l, g.atom_tile);
+                V gl_1 = e.modi(m_l, g.atom_tile);
+                V gl_2 = e.muli(lane_hi, g.atom_tile);
+                V g_lane = e.add(gl_1, gl_2);
+                V sl_1 = e.muli(tap, g.m_tiles_total);
+                V slot = e.add(sl_1, m_tile);
+                V sl_2 = e.muli(slot, g.k_atoms);
+                slot = e.add(sl_2, katom);
+                V d_1 = e.muli(slot, g.wave);
+                V d_2 = e.add(d_1, g_lane);
+                V dd = e.muli(d_2, g.frag);
+                if(in_tile != NULL)
+                {
+                    dd = e.select(in_tile, dd, e.ci((int64_t)g.lds_w_elems));
+                }
+                dsts.push_back(dd);
+            }
+            w_dsts.push_back(dsts);
+        }
+        if(x_chunk_bytes == NULL)
+        {
+            V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
+            x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
+            V wcb = e.ci(g.ck * g.n_taps * EB);
+            w_chunk_bytes = e.mul(wcb, m_total);
+        }
+        if(w_row_step.empty())
+        {
+            w_row_step.assign(1, NULL);
+            for(int i = 1; i < g.frag; ++i)
+            {
+                w_row_step.push_back(e.muli(m_total, i * g.n_taps * EB));
+            }
+        }
+    }
+
+    /* stage_w_runs (w_kcyx, an [M][R][KH][KW] source read in place): a unit is
+     * one lane's FRAG reduction channels of (m tile, k atom) over every tap,
+     * a contiguous run of FRAG * taps elements (taps FRAG-wide loads),
+     * committed as one fragment per tap. c_mask: the run is read element by
+     * element, the channels at or past the reduction extent out of bounds. */
+    void stage_w_runs(V m_base,
+                      V m_total,
+                      V red_total,
+                      V m_row_off = NULL,
+                      std::vector<V>* red_in = NULL,
+                      bool cmask = false)
+    {
+        const int UNITS = g.m_tiles_total * g.k_atoms * g.wave;
+        const bool fill = w_dsts.empty();
+        w_mode = cmask ? kWRunsCm : kWRuns;
+        for(const auto& up : unit_passes(UNITS))
+        {
+            V u = up.first, in_tile = up.second;
+            V g_lane = e.modi(u, g.wave);
+            V rest = e.divi(u, g.wave);
+            V katom = e.modi(rest, g.k_atoms);
+            V m_tile = e.divi(rest, g.k_atoms);
+            V mo_1 = e.muli(m_tile, g.atom_tile);
+            V mo_2 = e.modi(g_lane, g.atom_tile);
+            V mo_3 = e.add(mo_1, mo_2);
+            V m_out = e.add(m_base, mo_3);
+            V ri_1 = e.muli(katom, g.atom_k);
+            V ri_2 = e.divi(g_lane, g.atom_tile);
+            V ri_3 = e.muli(ri_2, g.frag);
+            V r_in = e.add(ri_1, ri_3);
+            if(red_in != NULL)
+            {
+                red_in->push_back(r_in);
+            }
+            V valid = e.lt(m_out, m_total);
+            if(in_tile != NULL)
+            {
+                valid = e.land(valid, in_tile);
+            }
+            if(fill)
+            {
+                std::vector<V> dsts;
+                for(int t = 0; t < g.n_taps; ++t)
+                {
+                    if(t)
+                    {
+                        V d_1 = e.addi(u, (int64_t)t * UNITS);
+                        dsts.push_back(e.muli(d_1, g.frag));
+                    }
+                    else
+                    {
+                        dsts.push_back(e.muli(u, g.frag));
+                    }
+                }
+                if(in_tile != NULL)
+                {
+                    V dump = e.ci((int64_t)g.lds_w_elems);
+                    for(V& dd : dsts)
+                    {
+                        dd = e.select(in_tile, dd, dump);
+                    }
+                }
+                w_dsts.push_back(dsts);
+            }
+            V m_row = m_row_off != NULL ? e.add(m_row_off, m_out) : m_out;
+            V el_1 = e.mul(m_row, red_total);
+            V el_2 = e.add(el_1, r_in);
+            V elems = e.muli(el_2, g.n_taps);
+            V el_3 = e.mul(elems, c_eb);
+            w_meta.push_back({e.select(valid, el_3, oob), NULL});
+        }
+        if(x_chunk_bytes == NULL)
+        {
+            V x_chunk_bytes_a = e.mul(e.ci(g.ck), x_stride);
+            x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
+            w_chunk_bytes = e.ci(g.ck * g.n_taps * EB);
+        }
+    }
+
+    /* w_thunks, eager half: the W loads of one chunk in issue order, from the
+     * units' (masked) offsets; left = the reduction channels left from the
+     * chunk's first one (kWRunsCm masks each channel against it). */
+    std::vector<WLoad> w_loads(const std::vector<V>& w_offs, V left) const
+    {
+        std::vector<WLoad> out;
+        switch(w_mode)
+        {
+        case kWFrag:
+            for(V o : w_offs)
+            {
+                out.push_back({o, 0});
+            }
+            break;
+        case kWRows:
+            for(V o : w_offs)
+            {
+                for(int i = 0; i < g.frag; ++i)
+                {
+                    out.push_back({o, i});
+                }
+            }
+            break;
+        case kWRuns:
+            for(V o : w_offs)
+            {
+                for(int t = 0; t < g.n_taps; ++t)
+                {
+                    out.push_back({o, t});
+                }
+            }
+            break;
+        case kWRunsCm:
+            for(size_t ui = 0; ui < w_offs.size(); ++ui)
+            {
+                for(int c = 0; c < g.frag; ++c)
+                {
+                    V o_c = w_offs[ui];
+                    if(c)
+                    {
+                        V k_1 = e.addi(w_red_in[ui], c);
+                        V keep = e.lt(k_1, left);
+                        o_c = e.select(keep, w_offs[ui], oob);
+                    }
+                    for(int t = 0; t < g.n_taps; ++t)
+                    {
+                        out.push_back({o_c, c * g.n_taps + t});
+                    }
+                }
+            }
+            break;
+        }
+        return out;
+    }
+
+    /* w_thunks, lazy half: emit one W load at chunk byte offset cw. */
+    V w_load(const WLoad& ld, V cw) const
+    {
+        switch(w_mode)
+        {
+        case kWFrag:
+        {
+            V a = e.add(ld.off, cw);
+            return rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2);
+        }
+        case kWRows:
+        {
+            V a = e.add(ld.off, cw);
+            if(ld.i)
+            {
+                a = e.add(a, w_row_step[(size_t)ld.i]);
+            }
+            return rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, kAlign / 2);
+        }
+        case kWRuns:
+        {
+            V a = e.add(ld.off, cw);
+            if(ld.i)
+            {
+                a = e.addi(a, (int64_t)ld.i * g.frag * EB);
+            }
+            return rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2);
+        }
+        case kWRunsCm:
+        {
+            V a = e.add(ld.off, cw);
+            if(ld.i)
+            {
+                a = e.addi(a, (int64_t)ld.i * EB);
+            }
+            return bf16 ? rocke_b_buffer_load_bf16(b, w_rsrc, a, c0)
+                        : rocke_b_buffer_load_f16(b, w_rsrc, a, c0);
+        }
+        }
+        return nullptr; /* unreachable: the switch covers every WMode */
+    }
+
+    /* commit_w: store one chunk's W loads to LDS (w_meta_first: the slots of
+     * the first staged tile; NULL = w_meta). */
+    void commit_w(const std::vector<V>& ws, const std::vector<WSlot>* w_meta_first = NULL) const
+    {
+        if(w_mode == kWFrag)
+        {
+            const std::vector<WSlot>& m = w_meta_first ? *w_meta_first : w_meta;
+            for(size_t k = 0; k < m.size(); ++k)
+            {
+                e.smem_store(W_smem, c0, m[k].lds_idx, ws[k], g.frag);
+            }
+            return;
+        }
+        if(w_mode == kWRows)
+        {
+            /* Position e of the FRAG rows -> one fragment (its channels the rows). */
+            for(size_t ui = 0; ui < w_dsts.size(); ++ui)
+            {
+                for(size_t ee = 0; ee < w_dsts[ui].size(); ++ee)
+                {
+                    std::vector<V> vals;
+                    for(int r = 0; r < g.frag; ++r)
+                    {
+                        vals.push_back(rocke_b_vec_extract(b, ws[ui * g.frag + r], (int)ee));
+                    }
+                    V packed = rocke_b_vec_pack(b, vals.data(), (int)vals.size(), io);
+                    e.smem_store(W_smem, c0, w_dsts[ui][ee], packed, g.frag);
+                }
+            }
+            return;
+        }
+        if(w_mode == kWRuns)
+        {
+            /* Run element c * taps + t -> the fragment of tap t, channel c. */
+            for(size_t ui = 0; ui < w_dsts.size(); ++ui)
+            {
+                for(int t = 0; t < g.n_taps; ++t)
+                {
+                    std::vector<V> vals;
+                    for(int c = 0; c < g.frag; ++c)
+                    {
+                        int el = c * g.n_taps + t;
+                        V run = ws[ui * g.n_taps + (size_t)(el / g.frag)];
+                        vals.push_back(rocke_b_vec_extract(b, run, el % g.frag));
+                    }
+                    V packed = rocke_b_vec_pack(b, vals.data(), (int)vals.size(), io);
+                    e.smem_store(W_smem, c0, w_dsts[ui][(size_t)t], packed, g.frag);
+                }
+            }
+            return;
+        }
+        /* kWRunsCm: one element per (channel c, tap t). */
+        const size_t per = (size_t)g.frag * g.n_taps;
+        for(size_t ui = 0; ui < w_dsts.size(); ++ui)
+        {
+            for(int t = 0; t < g.n_taps; ++t)
+            {
+                std::vector<V> vals;
+                for(int c = 0; c < g.frag; ++c)
+                {
+                    vals.push_back(ws[ui * per + (size_t)(c * g.n_taps + t)]);
+                }
+                V packed = rocke_b_vec_pack(b, vals.data(), (int)vals.size(), io);
+                e.smem_store(W_smem, c0, w_dsts[ui][(size_t)t], packed, g.frag);
+            }
         }
     }
 
@@ -648,11 +1184,12 @@ struct NchwStage
             w_offs.push_back(ws.off);
         }
         std::vector<std::vector<V>> x_keep;
+        V left = NULL;
         if(ch != NULL)
         {
             /* Channels left from this chunk's first one. */
             V l1 = e.muli(ch, g.ck);
-            V left = e.sub(red_total, l1);
+            left = e.sub(red_total, l1);
             if(c_mask)
             {
                 /* Per channel load: channel grp*G + e of the chunk. */
@@ -718,10 +1255,9 @@ struct NchwStage
                 }
             }
         }
-        for(V wo : w_offs)
+        for(const WLoad& ld : w_loads(w_offs, left))
         {
-            V a = e.add(wo, cw);
-            ws_out->push_back(rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2));
+            ws_out->push_back(w_load(ld, cw));
         }
     }
 
@@ -772,10 +1308,7 @@ struct NchwStage
                 }
             }
         }
-        for(size_t k = 0; k < w_meta.size(); ++k)
-        {
-            e.smem_store(W_smem, c0, w_meta[k].lds_idx, ws[k], g.frag);
-        }
+        commit_w(ws);
     }
 
     /* x_base / w_base: a lane's first X / W fragment element; x_row_elems is

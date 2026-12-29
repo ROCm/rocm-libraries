@@ -21,6 +21,7 @@ Run as a module from ``library/`` if pytest reports "No HIP GPUs are available":
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import json
 import unittest
@@ -246,9 +247,12 @@ class TestFwdNchwWTailHost(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("w_tail", why)
         self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
-        for kw in (dict(persist=1), dict(smallk=True)):
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, smallk=True))
+        self.assertFalse(ok)
+        # The persistent loop carries the staged tile's columns-left values.
+        for kw in (dict(persist=1), dict(persist=2, persist_ep=1)):
             ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, **kw))
-            self.assertFalse(ok, kw)
+            self.assertTrue(ok, (kw, why))
 
     def test_name_and_ir(self):
         from rocke.core.lower_llvm import lower_kernel_to_llvm
@@ -809,8 +813,10 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
 
         caps = DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0)
         _, jobs = _caps_jobs("gfx950", 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")
-        p = _problem(2, 16, 16, 128, 64)
-        planned = 0
+        flat = _problem(2, 16, 16, 128, 64)
+        # The grouped split-C cells run on a grouped problem.
+        grouped = replace(flat, groups=4, cpg=128, kpg=64)
+        planned = collections.Counter()
         for _, job in jobs:
             identity = job.identity
             knobs = json.loads(identity.knobs)
@@ -818,6 +824,7 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
                 continue
             if knobs.get("w_tail"):  # W 16: the aligned binaries serve it
                 continue
+            p = grouped if knobs.get("grouped") else flat
             plan, why = plan_for(
                 _FakeCache(),
                 identity,
@@ -829,7 +836,7 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             if plan is None:
                 self.assertIn("split_c", why)
                 continue
-            planned += 1
+            planned[bool(knobs.get("grouped"))] += 1
             conv, fold = plan.steps
             sc = knobs["split_c"]
             self.assertEqual(conv.buffers, ("x", "w", "ws_split"))
@@ -845,7 +852,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             self.assertEqual(geom.K, p.N * p.total_k * p.Ho * p.Wo)
             self.assertEqual(conv.conv_args.geom.K, p.total_k)
             self.assertEqual(fold.grid[1:], (1, 1))
-        self.assertGreater(planned, 0)
+        self.assertGreater(planned[False], 0)
+        self.assertGreater(planned[True], 0)
 
     def test_plain_plan_is_a_single_step(self):
         from benchmarks.common.direct_kernel_sweep import plan_for

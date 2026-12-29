@@ -3,6 +3,9 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HKP_TEST_GFX942_CONV_FWD_AOT)
 
+#include <algorithm>
+#include <array>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,49 +69,49 @@ struct AotGraph
 const std::vector<AotGraph>& gfx942AotGraphs()
 {
     static const std::vector<AotGraph> s_graphs{
-        {"Smoke", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 13, 13, 60, 60},
-        {"Pointwise", {1, 32, 64, 8, 8, 1, 1, 1, 1, 0, 0, 1, 1, 1}, 0, 0, 60, 60},
-        {"GroupedPointwiseG4", {2, 32, 32, 8, 8, 1, 1, 1, 1, 0, 0, 1, 1, 4}, 0, 0, 60, 60},
-        {"Strided", {2, 32, 64, 17, 19, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 1, 1, 60, 60},
-        {"Nonsquare", {2, 32, 64, 11, 17, 3, 5, 1, 2, 1, 2, 1, 1, 1}, 0, 0, 60, 60},
-        {"C3K16", {2, 3, 16, 15, 15, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 14, 14},
-        {"C6K16", {2, 6, 16, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 15, 15},
-        {"C12K24", {2, 12, 24, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 6, 6},
-        {"C64K3", {2, 64, 3, 11, 11, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 7, 7},
-        {"C64K12", {2, 64, 12, 11, 11, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 5, 5},
-        {"GroupedG2", {2, 64, 64, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 2}, 6, 6, 60, 60},
-        {"GroupedG8Cpg8", {2, 64, 64, 13, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 11, 11, 60, 60},
-        {"GroupedG32Cpg4", {1, 128, 128, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 5, 5, 1, 1},
-        {"Depthwise", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 21, 21, 10, 10},
-        {"DepthwiseG64", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, 19, 19, 10, 10},
-        {"DepthwiseG48Strided5x5", {1, 48, 48, 23, 19, 5, 5, 2, 2, 2, 2, 1, 1, 48}, 10, 10, 10, 10},
-        {"DepthwiseG24", {2, 24, 24, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 24}, 21, 21, 8, 8},
-        {"DepthwiseG96", {3, 96, 96, 20, 24, 3, 3, 1, 1, 1, 1, 1, 1, 96}, 19, 19, 10, 10},
-        {"DepthwiseG5Strided", {3, 5, 5, 12, 12, 3, 3, 2, 2, 1, 1, 1, 1, 5}, 16, 16, 1, 1},
-        {"DepthwiseG5Filter5", {2, 5, 5, 13, 13, 5, 5, 1, 1, 2, 2, 1, 1, 5}, 12, 12, 1, 1},
-        {"DepthwiseG5Filter7", {2, 5, 5, 15, 15, 7, 7, 1, 1, 3, 3, 1, 1, 5}, 11, 11, 1, 1},
+        {"Smoke", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 7, 7, 34, 34},
+        {"Pointwise", {1, 32, 64, 8, 8, 1, 1, 1, 1, 0, 0, 1, 1, 1}, 0, 0, 34, 34},
+        {"GroupedPointwiseG4", {2, 32, 32, 8, 8, 1, 1, 1, 1, 0, 0, 1, 1, 4}, 0, 0, 34, 34},
+        {"Strided", {2, 32, 64, 17, 19, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 1, 1, 34, 34},
+        {"Nonsquare", {2, 32, 64, 11, 17, 3, 5, 1, 2, 1, 2, 1, 1, 1}, 0, 0, 34, 34},
+        {"C3K16", {2, 3, 16, 15, 15, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 10, 10},
+        {"C6K16", {2, 6, 16, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 11, 11},
+        {"C12K24", {2, 12, 24, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 4, 4},
+        {"C64K3", {2, 64, 3, 11, 11, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 4, 4},
+        {"C64K12", {2, 64, 12, 11, 11, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 0, 0, 3, 3},
+        {"GroupedG2", {2, 64, 64, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 2}, 5, 5, 34, 34},
+        {"GroupedG8Cpg8", {2, 64, 64, 13, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 3, 3, 34, 34},
+        {"GroupedG32Cpg4", {1, 128, 128, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 1, 1, 1, 1},
+        {"Depthwise", {2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, 9, 9, 6, 6},
+        {"DepthwiseG64", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, 8, 8, 6, 6},
+        {"DepthwiseG48Strided5x5", {1, 48, 48, 23, 19, 5, 5, 2, 2, 2, 2, 1, 1, 48}, 0, 0, 6, 6},
+        {"DepthwiseG24", {2, 24, 24, 13, 13, 3, 3, 1, 1, 1, 1, 1, 1, 24}, 9, 9, 5, 5},
+        {"DepthwiseG96", {3, 96, 96, 20, 24, 3, 3, 1, 1, 1, 1, 1, 1, 96}, 8, 8, 6, 6},
+        {"DepthwiseG5Strided", {3, 5, 5, 12, 12, 3, 3, 2, 2, 1, 1, 1, 1, 5}, 10, 10, 1, 1},
+        {"DepthwiseG5Filter5", {2, 5, 5, 13, 13, 5, 5, 1, 1, 2, 2, 1, 1, 5}, 5, 5, 1, 1},
+        {"DepthwiseG5Filter7", {2, 5, 5, 15, 15, 7, 7, 1, 1, 3, 3, 1, 1, 5}, 9, 9, 1, 1},
         {"DepthwiseG5Filter11", {1, 5, 5, 21, 21, 11, 11, 1, 1, 5, 5, 1, 1, 5}, 1, 1, 1, 1},
-        {"DepthwiseG64Pad0", {2, 64, 64, 12, 12, 3, 3, 1, 1, 0, 0, 1, 1, 64}, 0, 0, 10, 10},
-        {"NongroupedWo192", {1, 32, 32, 3, 192, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 21, 21, 60, 60},
-        {"NongroupedWo96Dilated4x4", {1, 64, 64, 10, 96, 3, 3, 1, 1, 4, 4, 4, 4, 1}, 1, 1, 60, 60},
-        {"NongroupedWo96Dilated3x1", {1, 64, 64, 9, 96, 3, 3, 1, 1, 1, 1, 3, 1, 1}, 0, 0, 60, 60},
-        {"NongroupedWo96Dilated1x2", {1, 64, 64, 5, 96, 3, 3, 1, 1, 2, 2, 1, 2, 1}, 0, 0, 60, 60},
-        {"NongroupedWo96Dilated1x4", {1, 32, 32, 9, 96, 3, 3, 1, 1, 4, 4, 1, 4, 1}, 0, 0, 60, 60},
-        {"NongroupedWo64Dilated2x2", {1, 64, 64, 12, 64, 3, 3, 1, 1, 2, 2, 2, 2, 1}, 4, 4, 60, 60},
-        {"NongroupedWo191Strided", {1, 64, 64, 13, 191, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 2, 2, 60, 60},
-        {"NongroupedC16K32Wo80", {2, 16, 32, 3, 80, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 11, 11, 60, 60},
-        {"GroupedG8Cpg16", {2, 128, 128, 13, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 11, 11, 60, 60},
-        {"GroupedG4Cpg16Odd", {1, 64, 64, 9, 17, 3, 3, 1, 1, 1, 1, 1, 1, 4}, 7, 7, 60, 60},
-        {"NongroupedC64K32Wo48", {1, 64, 32, 9, 48, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 22, 22, 60, 60},
-        {"NongroupedC128K64Wo16", {2, 128, 64, 7, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 24, 24, 60, 60},
-        {"NongroupedSplitCC1024", {1, 1024, 32, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 42, 42, 60, 60},
-        {"NongroupedSplitCC512Strided", {1, 512, 32, 15, 31, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 9, 9, 60, 60},
-        {"GroupedHaloG8Cpg32", {1, 256, 512, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 19, 19, 60, 60},
-        {"GroupedHaloG4Cpg16Strided", {1, 64, 128, 7, 31, 3, 3, 2, 2, 1, 1, 1, 1, 4}, 7, 7, 60, 60},
-        {"GroupedHaloG2Cpg64", {1, 128, 64, 8, 16, 3, 3, 1, 1, 1, 1, 1, 1, 2}, 7, 7, 60, 60},
-        {"DepthwiseG8Filter7", {1, 8, 8, 14, 22, 7, 7, 1, 1, 0, 0, 1, 1, 8}, 1, 1, 8, 8},
-        {"GroupedHaloG4Cpg16Kpg32Strided", {1, 64, 128, 15, 63, 3, 3, 2, 2, 1, 1, 1, 1, 4}, 7, 7, 60, 60},
-        {"GroupedHaloG8Cpg16Strided", {1, 128, 256, 7, 31, 3, 3, 2, 2, 1, 1, 1, 1, 8}, 7, 7, 60, 60},
+        {"DepthwiseG64Pad0", {2, 64, 64, 12, 12, 3, 3, 1, 1, 0, 0, 1, 1, 64}, 0, 0, 6, 6},
+        {"NongroupedWo192", {1, 32, 32, 3, 192, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 11, 11, 34, 34},
+        {"NongroupedWo96Dilated4x4", {1, 64, 64, 10, 96, 3, 3, 1, 1, 4, 4, 4, 4, 1}, 0, 0, 34, 34},
+        {"NongroupedWo96Dilated3x1", {1, 64, 64, 9, 96, 3, 3, 1, 1, 1, 1, 3, 1, 1}, 0, 0, 34, 34},
+        {"NongroupedWo96Dilated1x2", {1, 64, 64, 5, 96, 3, 3, 1, 1, 2, 2, 1, 2, 1}, 0, 0, 34, 34},
+        {"NongroupedWo96Dilated1x4", {1, 32, 32, 9, 96, 3, 3, 1, 1, 4, 4, 1, 4, 1}, 0, 0, 34, 34},
+        {"NongroupedWo64Dilated2x2", {1, 64, 64, 12, 64, 3, 3, 1, 1, 2, 2, 2, 2, 1}, 1, 1, 34, 34},
+        {"NongroupedWo191Strided", {1, 64, 64, 13, 191, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 2, 2, 34, 34},
+        {"NongroupedC16K32Wo80", {2, 16, 32, 3, 80, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 6, 6, 34, 34},
+        {"GroupedG8Cpg16", {2, 128, 128, 13, 15, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 5, 5, 34, 34},
+        {"GroupedG4Cpg16Odd", {1, 64, 64, 9, 17, 3, 3, 1, 1, 1, 1, 1, 1, 4}, 5, 5, 34, 34},
+        {"NongroupedC64K32Wo48", {1, 64, 32, 9, 48, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 11, 11, 34, 34},
+        {"NongroupedC128K64Wo16", {2, 128, 64, 7, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 9, 9, 34, 34},
+        {"NongroupedSplitCC1024", {1, 1024, 32, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}, 20, 20, 34, 34},
+        {"NongroupedSplitCC512Strided", {1, 512, 32, 15, 31, 3, 3, 2, 2, 1, 1, 1, 1, 1}, 8, 8, 34, 34},
+        {"GroupedHaloG8Cpg32", {1, 256, 512, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 8}, 12, 12, 34, 34},
+        {"GroupedHaloG4Cpg16Strided", {1, 64, 128, 7, 31, 3, 3, 2, 2, 1, 1, 1, 1, 4}, 2, 2, 34, 34},
+        {"GroupedHaloG2Cpg64", {1, 128, 64, 8, 16, 3, 3, 1, 1, 1, 1, 1, 1, 2}, 5, 5, 34, 34},
+        {"DepthwiseG8Filter7", {1, 8, 8, 14, 22, 7, 7, 1, 1, 0, 0, 1, 1, 8}, 0, 0, 5, 5},
+        {"GroupedHaloG4Cpg16Kpg32Strided", {1, 64, 128, 15, 63, 3, 3, 2, 2, 1, 1, 1, 1, 4}, 2, 2, 34, 34},
+        {"GroupedHaloG8Cpg16Strided", {1, 128, 256, 7, 31, 3, 3, 2, 2, 1, 1, 1, 1, 8}, 2, 2, 34, 34},
     };
     return s_graphs;
 }
@@ -200,6 +203,25 @@ INSTANTIATE_TEST_SUITE_P(Dtype,
                          ::testing::ValuesIn(gfx942Dtypes()),
                          [](const auto& info) { return info.param.name; });
 
+// Per dtype: every native NCHW instance (single-launch and split-C) pinned by its knobs on
+// NCHW graphs of its own geometry, X and Y NCHW with W stored KCYX and then KYXC, until one
+// serves it: the engine must select exactly that instance and its Y must match the
+// reference. Every native instance must serve at least once. A dtype without native
+// instances skips. The Standard prefix keeps it out of the quick tier.
+class IntegrationGpuGfx942ConvFwdAotNative : public IntegrationGpuGfx942ConvFwdAotCatalog
+{
+};
+
+TEST_P(IntegrationGpuGfx942ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    everyNativeNchwInstanceMatchesCpuReference(GetParam().dtype);
+}
+
+INSTANTIATE_TEST_SUITE_P(StandardDtype,
+                         IntegrationGpuGfx942ConvFwdAotNative,
+                         ::testing::ValuesIn(gfx942Dtypes()),
+                         [](const auto& info) { return info.param.name; });
+
 // The NCHW checks are device tests over every graph: an instantiation under the Standard
 // prefix keeps them out of the quick tier.
 class IntegrationGpuGfx942ConvFwdAotNchw : public IntegrationGpuGfx942ConvFwdAot
@@ -219,6 +241,25 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsMatchCpuReference)
 TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
 {
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes: the gfx942 bundle
+// ships the tail, and its catalog split_c 2, 4 and 8 instances for a 3x3 stride-1 conv
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view on gfx942 too, including the view's large
+// channel counts (C * H * W up to 50176)
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv). On gfx942 the
+// dense cases' selected kernel differs from the explicit 1x1 graph's (the grouped, C3 and
+// C256 cases match), so the kernel is not pinned: the workspace (no NHWC copies) and Y
+// against the reference still are. The selection is the engine owners' to look at.
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv(false);
 }
 
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,

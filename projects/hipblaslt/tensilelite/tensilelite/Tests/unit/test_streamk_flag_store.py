@@ -219,6 +219,18 @@ def test_generated_flag_stores_select_one_wave_and_lane(
         assert block.index(save) < block.index(lines[store]) < block.index(restore)
 
 
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1250-strict"])
+def test_gfx1250_trace_kernel_starts_with_the_entry_prologue(arch):
+    """Without it TheRock's clang warns on the trace kernel for either gfx1250 target."""
+    source = _trace_kernel(_FlagWriter((12, 5, 0), 32), arch, 32)
+    first = source.split("test_kernel:\n", 1)[1].splitlines()[:3]
+    assert [line.strip() for line in first] == [
+        "s_mov_b64 s[62:63], 0",
+        "v_nop",
+        "global_prefetch_b8 v0, s[62:63] scope:SCOPE_SE th:TH_LOAD_RT",
+    ]
+
+
 def _trace_kernel(writer, arch, wave):
     body = Module("flag store trace")
     body.add(SLoadB64(dst=sgpr(4, 2), base=sgpr(0, 2), soffset=0))
@@ -256,6 +268,17 @@ def _trace_kernel(writer, arch, wave):
         else ""
     )
     accum_directive = "  .amdhsa_accum_offset 8\n" if arch == "gfx950" else ""
+    # A gfx1250 kernel must start with this sequence, or TheRock's clang warns "does not begin
+    # with the required prologue sequence" for gfx1250 and gfx1250-strict. Generated kernels
+    # get the same three instructions from stinkytofu's InsertInitialUnclausedVmemPass; s[62:63]
+    # is free here, since the kernel uses s0-s20 and declares 64 SGPRs.
+    entry = (
+        "  s_mov_b64 s[62:63], 0\n"
+        "  v_nop\n"
+        "  global_prefetch_b8 v0, s[62:63] scope:SCOPE_SE th:TH_LOAD_RT\n"
+        if arch.startswith("gfx1250")
+        else ""
+    )
     return f""".amdgcn_target "amdgcn-amd-amdhsa--{arch}"
 .set sgprAddressFlags, 4
 .set BufferOOB, 0xffffffff
@@ -266,7 +289,7 @@ def _trace_kernel(writer, arch, wave):
 .p2align 8
 .type test_kernel,@function
 test_kernel:
-{body}
+{entry}{body}
   s_endpgm
 .section .rodata,#alloc
 .p2align 6
@@ -299,31 +322,34 @@ amdhsa.kernels:
 """
 
 
-@pytest.mark.gpu
 @pytest.mark.parametrize(
     "arch,isa,wave",
     [
-        ("gfx1201", (12, 0, 1), 32),
-        ("gfx1201", (12, 0, 1), 64),
-        ("gfx950", (9, 5, 0), 64),
-        ("gfx1250", (12, 5, 0), 32),
+        pytest.param(a, isa, w, marks=pytest.mark.gpu(a))
+        for a, isa, w in [
+            ("gfx1201", (12, 0, 1), 32),
+            ("gfx1201", (12, 0, 1), 64),
+            ("gfx950", (9, 5, 0), 64),
+            ("gfx1250", (12, 5, 0), 32),
+        ]
     ],
 )
 def test_flag_store_has_one_active_writer_and_restores_exec(tmp_path, arch, isa, wave):
-    from gpu_test_helpers import GFX_TARGET, hip, run_on_gpu
+    from gpu_test_helpers import _assembler_target, run_on_gpu
 
-    if hip is None or GFX_TARGET != arch:
-        pytest.skip(f"requires HIP and {arch}, found {GFX_TARGET}")
+    # Build for the device the gate matched: gpu("gfx1250") also admits
+    # gfx1250-strict, and there the case should run the code strict kernels get.
+    target = _assembler_target()
     writer = _FlagWriter(isa, wave)
     source = tmp_path / "flag.s"
     code = tmp_path / "flag.co"
-    source.write_text(_trace_kernel(writer, arch, wave))
+    source.write_text(_trace_kernel(writer, target, wave))
     command = [
         writer.compiler,
         "-x",
         "assembler",
         "--target=amdgcn-amd-amdhsa",
-        f"-mcpu={arch}",
+        f"-mcpu={target}",
         "-mcode-object-version=5",
     ]
     if writer.states.archCaps["HasWavefrontSize32Directive"]:

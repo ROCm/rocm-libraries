@@ -14,16 +14,16 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-
 # The rocKE builders need numpy, a prerequisite of every lane that runs these
 # tests: imported outright, so a lane without it fails rather than skips.
 import numpy  # noqa: F401
+import pytest
 
 _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import launch_surface  # noqa: E402
+import make_conv_wgrad_aot_config as _cfg  # noqa: E402
 import make_conv_wgrad_aot_test_vectors as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
@@ -34,20 +34,17 @@ _DESCRIPTORS = _PROVIDER / "engines/kernel_ingestor_engine/descriptors/rocKE"
 _JOBS = min(16, os.cpu_count() or 1)
 _ARCHES = ("gfx950", "gfx1250")
 
-# Per engine: its vectors header, where its bundle keeps the KDPs (gfx950's are
-# committed beside the descriptors, gfx1250's are DVC-tracked under artifacts/),
-# and where rocKE's catalog states the LLVM flavor its identities embed.
+# Per engine: its vectors header, where its bundle keeps the KDPs (its DVC output
+# artifacts/, descriptors/README.md), and where rocKE's catalog states the LLVM flavor its identities embed.
 _ENGINES = {
     "gfx950": {
         "header": _PACKS / "Gfx950ConvWgradAotTestVectors.hpp",
-        "kdps": _DESCRIPTORS / "gfx950_conv_wgrad_aot",
-        "dvc": False,
+        "kdps": _DESCRIPTORS / "gfx950_conv_wgrad_aot" / "artifacts",
         "flavor": lambda catalog: catalog["instances"][0]["llvm_flavor"],
     },
     "gfx1250": {
         "header": _PACKS / "Gfx1250ConvWgradAotTestVectors.hpp",
         "kdps": _DESCRIPTORS / "gfx1250_conv_wgrad_aot" / "artifacts",
-        "dvc": True,
         "flavor": lambda catalog: catalog["defaults"]["llvm_flavor"],
     },
 }
@@ -60,12 +57,18 @@ def test_the_vectors_hold_exactly_the_shipped_instances(arch):
     in_vectors = re.findall(r"instance_id=([0-9a-f]{40})", header)
     assert len(in_vectors) == len(set(in_vectors))
     kdps = sorted(engine["kdps"].glob("*.kdp.json"))
-    if not kdps and engine["dvc"]:
+    if not kdps:
         pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {engine['kdps']}")
     shipped = {
         kernel["kernel_source"]["spec"]["instance_id"]
         for path in kdps
+        # The ws-store twins and extra / label-carried packs are not catalog packs
+        # (make_conv_wgrad_aot_config.is_supplementary_pack); the vectors cover the
+        # catalog.
+        if not _cfg.is_supplementary_pack(path.name)
         for kernel in json.loads(path.read_text())["kernelDescriptors"]
+        # The bundle's own HIP helpers (the NCHW transposes) are no rocKE instances.
+        if kernel["kernel_source"]["kind"] != "hip"
     }
     assert set(in_vectors) == shipped
 

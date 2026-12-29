@@ -1400,6 +1400,10 @@ enum class PlanKernel : int64_t
     REORGANIZE = 2,
     TRANSPOSE_RTC = 3,
     REORGANIZE_RTC = 4,
+    /// A flex instance's own launches (its `sources`, ConvFlexGeometry.hpp): the filter
+    /// transpose and the split-C fold.
+    FLEX_TRANSPOSE = 5,
+    FLEX_REDUCE = 6,
 };
 
 /// The ABI a step launches with (PLAN_ABI_CODES).
@@ -1427,6 +1431,8 @@ enum class Buffer : int64_t
     SUB_GEMM = 3,
     WS_T = 4,
     WS_COA = 5,
+    /// A split-C flex instance's fp32 slabs.
+    WS_SPLIT = 6,
 };
 
 /// A window of a buffer: a batch-split launch binds only its images.

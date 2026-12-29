@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_fwd_attributes_generated.h>
@@ -353,6 +354,19 @@ struct AotWidths
     int64_t c = 8;
 };
 
+/// A rocKE implicit-GEMM forward label (kernels/conv/kernel_label.py) of @p kernel's block
+/// tile (its tile_m / tile_n / tile_k), as a label-carried instance names it in
+/// instance_id; @p tags go between the head and the tail (e.g. "-sk2-2stage").
+inline std::string implicitLabelOf(const KernelDefinition& kernel, const std::string& tags = "")
+{
+    const auto field = [&](const char* name) {
+        return std::to_string(std::get<int64_t>(kernel.metadata.at(name)));
+    };
+    return "fwd-implicit_gemm-fp16-2d-t" + field("tile_m") + "x" + field("tile_n") + "x"
+           + field("tile_k") + "-w2x2-a32x32x16-v8x8x8-mem-cshuffle" + tags
+           + "-wave64-gfx950-llvm24";
+}
+
 /// An instance as make_conv_aot_config.py emits it: tuning and capability fields only,
 /// no problem extents.
 inline KernelDefinition aotKernel(AotWidths widths = {},
@@ -578,6 +592,29 @@ inline KernelDefinition directSampleKernel()
     kernel.metadata["dilation_h"] = kernel.metadata["dilation_w"] = int64_t{1};
     kernel.metadata["block_w"] = int64_t{4};
     kernel.metadata["block_waves"] = int64_t{1};
+    return kernel;
+}
+
+/// The tile-shaped NCHW transpose kernel of vector width @p width as
+/// gfx950_conv_fwd_aot_nchw_transpose
+/// .kdp.json gives it (omitted fields completed from the KMD defaults), its code in
+/// @p archive.
+inline KernelDefinition aotNchwTransposeKernel(int64_t width, const std::string& archive)
+{
+    auto kernel = aotKernel({width, 0, 0}, 0, "fp16", 0, 0);
+    for(const auto* field :
+        {"tile_k", "warp_m", "warp_n", "warp_tile_m", "warp_tile_n", "warp_tile_k"})
+    {
+        kernel.metadata[field] = int64_t{0};
+    }
+    kernel.name = "gfx950_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.kernelId[15] = static_cast<uint8_t>(width);
+    kernel.source.library = archive;
+    kernel.metadata["pipeline"] = std::string("tile");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
     return kernel;
 }
 

@@ -30,7 +30,7 @@ from rocisa.instruction import SAddCU32, SAddU32, SAndB32, SLoadB32, SStoreB32, 
     SCmpLeI32, VCmpGEI32, SSubI32, SCBranchSCC0, VMovB32, SLShiftLeftB32, SWaitCnt, SWaitXCnt, SBarrier, \
     SNop, SSleep, VAddF32, VAddI32, VReadfirstlaneB32, SMulHIU32, VAddPKF32, VCndMaskB32, SAtomicDec, \
     SCmpEQU64, BufferStoreB32, BufferLoadB32, VMovB64, FlatAtomicDecU32, VAddCOU32, VAddCCOU32
-from rocisa.functions import scalarStaticMultiply64, scalarUInt32DivideAndRemainder, vectorStaticMultiply
+from rocisa.functions import scalarStaticDivideAndRemainder, scalarStaticMultiply64, scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
 from ..Common import ceilDivide, log2, print2, INDEX_CHARS
 from ..Common.MxScaleLayout import mxFreeTile, mulScaleRows
@@ -441,16 +441,8 @@ class GSUOn(GSU):
         module.add(gsucLabel)
         gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
         loopCounterName = writer.loopCounterName(kernel, writer.states.unrollIdx)
-        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
-            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
-            module.add(SAddU32(dst=sgpr(loopCounterName), src0=sgpr("SizesSum"), src1=depthU - 1, \
-                               comment="TailFolding: SizesSum + DepthU - 1"))
-            module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr(loopCounterName), shiftHex=log2(depthU), \
-                                        comment="TailFolding: s[%s] = ceil(s[sgprSizesSum] / %s)"%(loopCounterName, depthU)))
-        else:
-            module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
-                                        comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
         tmpSgprInfo = ContinuousRegister(idx=stmp, size=2)
+        module.add(writer.calculateGsuNumIter(kernel, loopCounterName, tmpSgprInfo))
         module.add(writer.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
         module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthUDiv, comment=gsuOffsetStr))
         module.add(gsucLabelEnd)
@@ -719,8 +711,10 @@ class GSUOn(GSU):
             numTmpVgpr = self.tailLoopNumIterVgprs(writer, kernel)
             tmpVgpr = writer.vgprPool.checkOut(numTmpVgpr, tag="GSUOn_tailLoopNumIter_tmpVgpr")
             tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=numTmpVgpr)
-            module.add(SLShiftRightB32(dst=sgpr(tmpSgpr+1), src=sgpr("SizesSum"), shiftHex=log2(kernel["DepthU"]), \
-                                            comment="s%s = s[sgprSizesSum] / %s"%(tmpSgpr+1,kernel["DepthU"])))
+            # whole DepthU iterations only: the tail follows the last of them. The quotient may share
+            # the scratch pair because the divide writes it last.
+            module.add(scalarStaticDivideAndRemainder(qReg=tmpSgpr+1, rReg=-1, dReg="SizesSum", divisor=kernel["DepthU"], \
+                                                      tmpSgprRes=ContinuousRegister(idx=tmpSgpr, size=2), doRemainder=False))
             module.add(SAndB32(dst=sgpr(tmpSgpr+2), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
             module.add(scalarUInt32DivideAndRemainder(tmpSgpr, tmpSgpr+1, tmpSgpr+2, remainder, tmpVgprRes, kernel["WavefrontSize"]))
             module.add(SSubU32(dst=sgpr(tmpSgpr+1), src0=sgpr(tmpSgpr+2), src1=1, comment="GSU-1"))

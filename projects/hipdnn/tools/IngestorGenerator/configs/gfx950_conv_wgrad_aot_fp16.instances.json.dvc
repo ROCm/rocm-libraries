@@ -1,6 +1,6 @@
 outs:
-- md5: 59a6cfa6c5bebd163a7927ac4e726439
-  size: 130443
+- md5: d2cbaf8dcc9a04d61d2e3facf8efc50a
+  size: 37050
   hash: md5
   path: gfx950_conv_wgrad_aot_fp16.instances.json
   remote: ingestor

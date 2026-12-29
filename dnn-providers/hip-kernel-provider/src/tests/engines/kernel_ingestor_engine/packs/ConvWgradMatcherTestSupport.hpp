@@ -164,26 +164,12 @@ inline void expectBindsTheBackwardWeightTensorsAndTheProblem(const PackSymbols& 
         ASSERT_NE(problem, bound->end());
         const auto* values = std::get_if<std::vector<int64_t>>(&problem->second);
         ASSERT_NE(values, nullptr);
-        // dY, X, dW, then N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype.
+        // dY, X, dW, then N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype, then
+        // the layouts of dY, X and dW (0 NHWC).
         EXPECT_EQ(*values,
-                  (std::vector<int64_t>{1,
-                                        2,
-                                        3,
-                                        2,
-                                        14,
-                                        14,
-                                        32,
-                                        32,
-                                        3,
-                                        3,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        static_cast<int64_t>(dtype)}));
+                  (std::vector<int64_t>{1, 2, 3, 2, 14, 14, 32, 32, 3,
+                                        3, 1, 1, 1, 1,  1,  1,  1,  static_cast<int64_t>(dtype),
+                                        0, 0, 0}));
     }
 }
 
@@ -209,10 +195,11 @@ inline void expectRefusesTensorsThatDisagreeWithTheProblem(const PackSymbols& pa
                  tensor.dtype = data_objects::DataType::FLOAT;
              }
          }},
-        // Packed NHWC strides on every tensor.
-        {"NCHW dY", [](auto& s) { s.tensors[0].strides = {6272, 196, 14, 1}; }},
-        {"NCHW X", [](auto& s) { s.tensors[1].strides = {6272, 196, 14, 1}; }},
-        {"NCHW dW", [](auto& s) { s.tensors[2].strides = {288, 9, 3, 1}; }},
+        // Packed strides on every tensor (which packed layouts an engine takes is its own
+        // test's).
+        {"padded NCHW dY row", [](auto& s) { s.tensors[0].strides = {7168, 224, 16, 1}; }},
+        {"padded NCHW X row", [](auto& s) { s.tensors[1].strides = {7168, 224, 16, 1}; }},
+        {"CHWN dW", [](auto& s) { s.tensors[2].strides = {1, 9 * 32, 3 * 32, 32}; }},
         {"padded X row", [](auto& s) { s.tensors[1].strides = {7168, 1, 512, 32}; }},
         {"padded dY row", [](auto& s) { s.tensors[0].strides = {7168, 1, 512, 32}; }},
         // dY's dims against the problem X and dW state.

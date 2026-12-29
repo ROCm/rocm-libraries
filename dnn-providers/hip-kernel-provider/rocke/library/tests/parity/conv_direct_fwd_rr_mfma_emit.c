@@ -208,6 +208,34 @@ static rocke_fwd_rr_mfma_spec_t make_conv(const conv_row_t* r, const char* dtype
     return s;
 }
 
+/* Rows 63-64: the conv with wt8 (fp16 3x3 p1; bf16 K 256, k4w). */
+static const conv_row_t k_conv_wt8[] = {
+    {BASE_P, KN(4)},
+    {{2, 40, 1, 128, 256, 3, 1, -1},
+     {4, false, false, false, true, false, false, false, false, false}},
+};
+static const char* const k_conv_wt8_dtype[] = {"fp16", "bf16"};
+#define CONV_WT8_0 63
+#define N_CONV_WT8 ((int)(sizeof k_conv_wt8 / sizeof k_conv_wt8[0]))
+
+/* Rows 65-69: the helper's t8 form ({kw16, fw, nwk, dg, t8}, dtype); 69 is
+ * rejected by both engines (t8 without dg). */
+typedef struct
+{
+    int w[5];
+    const char* dtype;
+} wfmt_t8_t;
+
+static const wfmt_t8_t k_wfmt_t8[] = {
+    {{4, 3, 2, 1, 1}, "fp16"},
+    {{4, 3, 2, 1, 1}, "bf16"},
+    {{3, 1, 2, 1, 1}, "fp16"},
+    {{2, 3, 4, 1, 1}, "bf16"},
+    {{4, 3, 2, 0, 1}, "fp16"},
+};
+#define WFMT_T8_0 65
+#define N_WFMT_T8 ((int)(sizeof k_wfmt_t8 / sizeof k_wfmt_t8[0]))
+
 /* 0: conv spec in *conv, 1: helper spec in *wfmt, -1: unknown index. */
 static int make_cfg(int idx,
                     rocke_fwd_rr_mfma_spec_t* conv,
@@ -215,6 +243,25 @@ static int make_cfg(int idx,
                     const char** arch)
 {
     *arch = "gfx950";
+    if(idx >= CONV_WT8_0 && idx < CONV_WT8_0 + N_CONV_WT8)
+    {
+        *conv = make_conv(&k_conv_wt8[idx - CONV_WT8_0], k_conv_wt8_dtype[idx - CONV_WT8_0]);
+        conv->wt8 = true;
+        return 0;
+    }
+    if(idx >= WFMT_T8_0 && idx < WFMT_T8_0 + N_WFMT_T8)
+    {
+        const wfmt_t8_t* r = &k_wfmt_t8[idx - WFMT_T8_0];
+        prob_t pr = {2, 40, 1, 72, 192, r->w[1], 1, -1};
+        *wfmt = rocke_fwd_rr_wfmt_spec_default();
+        wfmt->problem = make_problem(&pr, r->dtype);
+        wfmt->kw16 = r->w[0];
+        wfmt->fw = r->w[1];
+        wfmt->nwk = r->w[2];
+        wfmt->dg = r->w[3] != 0;
+        wfmt->t8 = r->w[4] != 0;
+        return 1;
+    }
     if(idx >= 0 && idx < 2 * N_CONV)
     {
         *conv = make_conv(&k_conv[idx % N_CONV], idx >= N_CONV ? "bf16" : "fp16");

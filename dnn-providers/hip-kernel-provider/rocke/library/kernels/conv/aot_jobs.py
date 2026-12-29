@@ -140,7 +140,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from kernels.common.conv_split_k import FWD_SPLIT_K_ARCHS
 from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
@@ -722,6 +722,18 @@ CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     (256, 256, 64, 4, 4, 16),
 )
 
+# (gfx950): deep-K forward geometries (tile_k 256 / 512, the third field) of the
+# register-prefetch loop with the 16-element LDS K-row pad. A small-M GEMM (a patch
+# embedding: a few hundred output rows, K = Y*X*C in the thousands) runs its K loop as a
+# chain of global load round trips with few CTAs; a tile_k 256 / 512 trip carries four /
+# eight times the bytes of a tile_k 64 trip for the same latency, so the chain is four /
+# eight times shorter. Reached through the label path (job_for_identity) only: the sweep grid
+# (_geometries) does not walk them.
+CACHE_FWD_DEEP_K_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (64, 64, 256, 2, 4, 16),
+    (64, 64, 512, 4, 4, 16),
+)
+
 # ---- wgrad stream-K axis (opt-in) -------------------------------------------
 # Stream-K (WgradConvSpec.streamk) bakes its launch mode and its partial-sum
 # reduction into the kernel; the CTA pool -- and with it the whole iteration
@@ -1266,7 +1278,10 @@ def _fwd_loop_variants(
         variants.append(dict(prefetch_global_regs=True))
     if geometry in CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES:
         variants.append(dict(lds_k_pad=CACHE_FWD_WIDE_LDS_K_PAD))
-    if geometry in CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES:
+    if (
+        geometry in CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES
+        or geometry in CACHE_FWD_DEEP_K_GEOMETRIES
+    ):
         variants.append(
             dict(lds_k_pad=CACHE_FWD_WIDE_LDS_K_PAD, prefetch_global_regs=True)
         )
@@ -2916,6 +2931,68 @@ def count_jobs(
 
 
 def _direction_jobs(
+    direction: str,
+    arch: str,
+    dtype: str,
+    target,
+    split_ks: Sequence[int],
+    max_sub_gemms: int,
+    *,
+    streamk_modes: Sequence[str] = (),
+    streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    **kw,
+) -> Iterator[BuildJob]:
+    jobs = _direction_jobs_base(
+        direction,
+        arch,
+        dtype,
+        target,
+        split_ks,
+        max_sub_gemms,
+        streamk_modes=streamk_modes,
+        streamk_reductions=streamk_reductions,
+        **kw,
+    )
+    if direction in ("fwd", "dgrad") and arch in CACHE_OUT_NCHW_ARCHS:
+        return _with_out_nchw_twins(jobs)
+    return jobs
+
+
+#: WIP (gfx950): NCHW-output twins (ImplicitGemmConvSpec.out_nchw /
+#: DgradConvSpec.out_nchw) of the listed fwd / dgrad labels only, at the store
+#: widths listed per label (kernels/conv/out_nchw_cells.py).
+CACHE_OUT_NCHW_ARCHS = frozenset({"gfx950"})
+
+
+def _flavorless(label: str) -> str:
+    """``label`` without its trailing LLVM flavor token (``-llvm24``)."""
+    head, _, last = label.rpartition("-")
+    return head if last.startswith("llvm") else label
+
+
+def out_nchw_widths() -> Dict[str, Tuple[int, ...]]:
+    """The out_nchw cells keyed on their flavor-less labels: a flavor bump
+    keeps the twins of the same kernels instead of silently matching none."""
+    from kernels.conv.out_nchw_cells import OUT_NCHW_CELLS
+
+    return {_flavorless(label): widths for label, widths in OUT_NCHW_CELLS.items()}
+
+
+def _with_out_nchw_twins(jobs: Iterable[BuildJob]) -> Iterator[BuildJob]:
+    from dataclasses import replace
+
+    cells = out_nchw_widths()
+    for job in jobs:
+        yield job
+        for v in cells.get(_flavorless(job.identity.label()), ()):
+            yield replace(
+                job,
+                identity=replace(job.identity, out_nchw=v),
+                spec_kwargs={**job.spec_kwargs, "out_nchw": v},
+            )
+
+
+def _direction_jobs_base(
     direction: str,
     arch: str,
     dtype: str,

@@ -72,6 +72,20 @@ extern "C" {
  *      slab: bool = False          # WIP
  *      l64: bool = False           # WIP
  *      pp_sched: bool = False
+ *      kpad: bool = False          # WIP
+ *      cw: bool = False            # WIP
+ *      nhw_cap: int = 0            # WIP (launch only)
+ *      nhw_floor: int = 0          # WIP (launch only)
+ *      acc2: bool = False          # WIP
+ *      lds_acc: bool = False       # WIP
+ *      sflush: bool = False        # WIP
+ *      ndy: bool = False           # WIP
+ *      ndyw: int = 0               # WIP
+ *      q2t: bool = False           # WIP
+ *      sf_rot: int = 0             # WIP
+ *      sf_per: int = 0             # WIP
+ *  (seg_tail: bool = False, WIP, sits after row_tail in the dataclass; the
+ *   struct appends it with the other later knobs.)
  * ===================================================================== */
 typedef struct rocke_direct_wgrad_tiled_spec
 {
@@ -111,6 +125,48 @@ typedef struct rocke_direct_wgrad_tiled_spec
      * memory phase, and a row's DMA addresses are all formed before its first
      * DMA. */
     bool pp_sched;
+    /* WIP (fixed rows_per_seg only): the strip's rows are split evenly over
+     * ceil(H / rows_per_seg) segments of ceil(H / segments) rows each, run as
+     * whole unrolled blocks plus nested row tests (as row_tail). */
+    bool seg_tail;
+    /* WIP (small K, ungrouped, waves_k 1): admit kpg below one wave tile; the
+     * MFMA M side runs padded into dW rows the epilogue never stores. */
+    bool kpad;
+    /* WIP (slab only): the split count is planned from the runtime shape
+     * (cell_walk_splits) so the (channel tile, split) cells fill whole rounds
+     * of target_blocks. */
+    bool cw;
+    /* WIP (launch only, label-carried): the instance serves only problems with
+     * nhw_floor < N * Ho * Wo <= nhw_cap; 0 = no bound. The binary is the
+     * plain spec's (neither is in the name or the IR). */
+    int nhw_cap;
+    int nhw_floor;
+    /* WIP (numerics): each segment's MFMA chain starts at zero and is added
+     * into a carried fp32 sum at the segment's end. */
+    bool acc2;
+    /* WIP (numerics, q_groups 2 / 4): the running dW tile lives in LDS (fp32);
+     * each segment's chain is added into it with LDS atomics. */
+    bool lds_acc;
+    /* WIP (numerics, slab only): every segment's accumulators are added into
+     * the block's own slab with buffer fp32 atomics at the segment's end. */
+    bool sflush;
+    /* WIP (NCHW dY, label-carried): dY is read straight from its NCHW tensor,
+     * 8 consecutive output columns of one channel per DMA lane. */
+    bool ndy;
+    /* WIP (ndy, auto launch): the segment's dY planes (at most ndyw input rows
+     * plus the KH - 1 halo rows) load into LDS once; the row steps DMA X only.
+     * 0 = off. */
+    int ndyw;
+    /* WIP (q_groups 2 ping-pong): tight schedule; the X fragments are read
+     * first, the MFMAs take the newest dY row last, and the epilogue's q-group
+     * reduction is split evenly between the groups. */
+    bool q2t;
+    /* WIP (numerics, slab): rotating flush of sf_rot accumulator quads per
+     * row-loop iteration into the block's own slab tile; 0 = off. */
+    int sf_rot;
+    /* WIP (with sf_rot): the flush runs on every sf_per-th row-loop
+     * iteration; 0 / 1 = every iteration. */
+    int sf_per;
 } rocke_direct_wgrad_tiled_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -125,6 +181,11 @@ long rocke_direct_wgrad_tiled_lds_bytes(const rocke_direct_wgrad_tiled_spec_t* s
 int rocke_direct_wgrad_tiled_n_channel_tiles(const rocke_direct_wgrad_tiled_spec_t* spec);
 int rocke_direct_wgrad_tiled_n_segments(const rocke_direct_wgrad_tiled_spec_t* spec);
 int rocke_direct_wgrad_tiled_n_splits(const rocke_direct_wgrad_tiled_spec_t* spec);
+/* cell_walk_splits(tiles, seg_iters, dw_elems, slots): the split count of a
+ * cw launch, the fewest rounds x segment iterations per cell (ties: fewer
+ * splits), at most seg_iters and 16 splits, with every slab inside 2^25 fp32
+ * elements. */
+int rocke_direct_wgrad_tiled_cell_walk_splits(int tiles, int seg_iters, long dw_elems, int slots);
 /* launch_geometry() -> (grid, block). */
 void rocke_direct_wgrad_tiled_launch_geometry(const rocke_direct_wgrad_tiled_spec_t* spec,
                                               int grid[3],
@@ -132,7 +193,8 @@ void rocke_direct_wgrad_tiled_launch_geometry(const rocke_direct_wgrad_tiled_spe
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}p{PAD}[x{PAD_W}],
  * wt{wk}x{wc}, w{waves_k}x{waves_c}, rps{n}, pf{n}, tb{n}, flags [bf16, u{n},
- * un{n}, qg{n}, pp, ppt, rt, os, d16, pk, gp, sl, l64, pps]). */
+ * un{n}, qg{n}, pp, ppt, rt, stl, os, d16, pk, gp, sl, l64, pps, kp, cw, a2, la,
+ * sf, ndy, ndyw{n}, q2t, sfr{n}, sfp{n}]). */
 rocke_status_t rocke_direct_wgrad_tiled_kernel_name(const rocke_direct_wgrad_tiled_spec_t* spec,
                                                     char* out,
                                                     size_t out_cap);

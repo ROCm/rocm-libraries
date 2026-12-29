@@ -1514,6 +1514,114 @@ static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
     }
 }
 
+/* The later tiled wgrad knobs' host-side geometry, pinned to the Python
+ * DirectWgradTiledSpec values (n_splits with cw, lds_bytes with lds_acc /
+ * ndyw) and cell_walk_splits on a few shapes. */
+static void test_wgrad_tiled_later_knob_geometry()
+{
+    auto wp = [](int H, int W) {
+        rocke_direct_conv_problem_t p = dense_problem(H, W, 64, 64);
+        p.KH = 3;
+        p.KW = 3;
+        p.PAD = 1;
+        return p;
+    };
+    struct Case
+    {
+        const char* what;
+        rocke_direct_wgrad_tiled_spec_t s;
+        int splits;
+        long lds;
+    };
+    std::vector<Case> cases;
+    {
+        rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+        s.problem = wp(16, 32);
+        s.slab = true;
+        s.cw = true;
+        s.rows_per_seg = 3;
+        s.target_blocks = 64;
+        cases.push_back({"cw rps3 tb64", s, 12, 49152});
+        s.problem = wp(13, 32);
+        s.rows_per_seg = 0;
+        s.row_tail = true;
+        s.target_blocks = 256;
+        cases.push_back({"cw auto", s, 2, 49152});
+    }
+    {
+        rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+        s.problem = wp(16, 32);
+        s.acc2 = true;
+        s.slab = true;
+        s.cw = true;
+        s.target_blocks = 32;
+        s.rows_per_seg = 6;
+        s.unfold_n = 2;
+        cases.push_back({"cw un2", s, 6, 49152});
+    }
+    {
+        rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+        s.problem = wp(16, 32);
+        s.lds_acc = true;
+        s.q_groups = 4;
+        s.waves_k = 2;
+        s.waves_c = 1;
+        s.wave_k16 = 1;
+        cases.push_back({"lds_acc qg4", s, 1, 110592});
+    }
+    {
+        rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+        s.problem = wp(8, 8);
+        s.ndy = true;
+        s.ndyw = 8;
+        s.rows_per_seg = 0;
+        s.unfold_n = 4;
+        cases.push_back({"ndyw", s, 1, 106496});
+        s.q_groups = 2;
+        s.pingpong = true;
+        s.waves_k = 2;
+        s.wave_k16 = 1;
+        s.prefetch = 3;
+        cases.push_back({"ndyw qg2", s, 1, 122880});
+    }
+    for(const Case& c : cases)
+    {
+        char reason[ERR_CAP];
+        reason[0] = '\0';
+        CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&c.s, "gfx950", reason, sizeof(reason)),
+              "wgrad_tiled %s refused: %s",
+              c.what,
+              reason);
+        int splits = rocke_direct_wgrad_tiled_n_splits(&c.s);
+        CHECK(splits == c.splits, "wgrad_tiled %s: %d splits (want %d)", c.what, splits, c.splits);
+        long lds = rocke_direct_wgrad_tiled_lds_bytes(&c.s);
+        CHECK(lds == c.lds, "wgrad_tiled %s: LDS %ld (want %ld)", c.what, lds, c.lds);
+    }
+    struct Cw
+    {
+        int tiles, seg_iters;
+        long dw_elems;
+        int slots, want;
+    };
+    const Cw cws[4] = {{8, 100, 1L << 20, 256, 15},
+                       {3, 7, 1L << 24, 64, 2},
+                       {1, 40, 1L << 26, 256, 1},
+                       {17, 33, 4096, 64, 11}};
+    for(const Cw& w : cws)
+    {
+        int got
+            = rocke_direct_wgrad_tiled_cell_walk_splits(w.tiles, w.seg_iters, w.dw_elems, w.slots);
+        CHECK(got == w.want,
+              "cell_walk_splits(%d, %d, %ld, %d) = %d (want %d)",
+              w.tiles,
+              w.seg_iters,
+              w.dw_elems,
+              w.slots,
+              got,
+              w.want);
+    }
+}
+
 /* Every validator whose builder keeps a channel total in an int refuses
  * groups * cpg or groups * kpg past INT32_MAX first, with Python's
  * channel_totals_reason text (test_conv_direct_grouped_backend_parity.py pins
@@ -2537,6 +2645,7 @@ int main(void)
     test_nchw_lds_fits_is_64_bit();
     test_reg_knobs_spatial_and_stream();
     test_depthwise_spatial_block_h_bounds();
+    test_wgrad_tiled_later_knob_geometry();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

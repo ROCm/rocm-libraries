@@ -88,7 +88,7 @@ _BUILDERS = {
 }
 
 #: Fields annotated bool that also take other values: FwdFlexMfmaSpec.xcd is
-#: 2 or 3 as well (ABI 27); fwd_flex_mfma_reason and engine_bridge._xcd_int
+#: 2 or 3 as well (ABI 28); fwd_flex_mfma_reason and engine_bridge._xcd_int
 #: check it instead.
 _NOT_BOOL_ONLY = {(FwdFlexMfmaSpec, "xcd")}
 
@@ -106,7 +106,7 @@ def test_the_new_flags_are_covered():
     assert {"xcd", "wt", "sw", "xt8"} <= flags[FwdFlexMfmaSpec]
     assert {"unfold", "xcd", "grp"} <= flags[FwdRrMfmaSpec]
     assert flags[FwdTap1dMfmaSpec] == {"one"}
-    assert flags[FwdRrWfmtSpec] == {"dg"}
+    assert flags[FwdRrWfmtSpec] == {"dg", "t8"}
     assert {"one_split", "dw16", "pk16", "gpack", "slab", "l64"} <= flags[
         DirectWgradTiledSpec
     ]

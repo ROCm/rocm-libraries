@@ -450,11 +450,11 @@ def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
 
 
 def test_reserved_parity_indices_are_refusals(monkeypatch):
-    """Parity configs 467..496 and 506..526 of conv_direct_grouped_emit.py are
-    unassigned: the emitter refuses them with ValueError (a builder-style
-    refusal the gates accept), not the "unknown config" exit that ends the
-    family, so the pp_sched block from 497 and the flex helpers from 527 stay
-    reachable."""
+    """Parity configs 467..496 of conv_direct_grouped_emit.py are unassigned:
+    the emitter refuses them with ValueError (a builder-style refusal the gates
+    accept), not the "unknown config" exit that ends the family, so the
+    pp_sched block from 497, the tiled-wgrad knob block from 506, the flex
+    helpers from 527 and the second knob block from 535 stay reachable."""
     import importlib.util
     from pathlib import Path
 
@@ -479,12 +479,19 @@ def test_reserved_parity_indices_are_refusals(monkeypatch):
     assert emit._SPATIAL_DOT2_CFG_BASE == 464
     assert emit._spec(464)[0] == "spatial"
     assert emit._spec(466)[0] == "spatial"
-    # 467..496 and 506..526 are unassigned: refused, so the pp_sched block
-    # (497..505) and the flex helper block from 527 stay reachable.
+    # 467..496 are unassigned: refused, so the pp_sched block (497..505), the
+    # tiled-wgrad knob blocks (506..526, 535..547) and the flex helper block
+    # (527..534) stay reachable.
     assert emit._WGRAD_PPS_CFG_BASE == 497
     assert emit._spec(497)[0] == "wgrad_tiled"
     assert emit._spec(505)[0] == "wgrad_tiled"
-    for idx in (467, 496, 506, 526):
+    for idx in (467, 496):
         with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
             emit._spec(idx)
+    assert emit._WGRAD_KNOB_CFG_BASE == 506
+    assert emit._spec(506)[0] == "wgrad_tiled"
+    assert emit._spec(526)[0] == "wgrad_tiled"
     assert emit._spec(527) is not None
+    assert emit._WGRAD_KNOB2_CFG_BASE == 535
+    assert emit._spec(535)[0] == "wgrad_tiled"
+    assert emit._spec(547)[0] == "wgrad_tiled"

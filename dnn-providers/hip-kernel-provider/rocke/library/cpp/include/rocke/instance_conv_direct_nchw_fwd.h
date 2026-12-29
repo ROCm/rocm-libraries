@@ -83,6 +83,8 @@ extern "C" {
  *      c_mask: bool = False
  *      grouped: bool = False
  *      row_bands: bool = False
+ *      w_flip: bool = False
+ *      w_kcyx: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_fwd_spec
 {
@@ -141,6 +143,15 @@ typedef struct rocke_direct_nchw_fwd_spec
     /* Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i rows
      * the filter rows read instead of the whole dilated row span. */
     bool row_bands; /* default false */
+    /* The stride-1 dgrad through this kernel (problem = the dgrad's transposed
+     * problem): W read with the taps reversed (the 180 degree rotation), from
+     * the dgrad's CYXK repack. Only the W source offsets change. Appended. */
+    bool w_flip; /* default false */
+    /* W read in the graph's KCYX layout (no per-call repack): per lane runs of
+     * FRAG channels over every tap (c_mask: element by element); with w_flip
+     * the dgrad's KCYX filter by reduction rows, transposed in registers.
+     * Appended. */
+    bool w_kcyx; /* default false */
 } rocke_direct_nchw_fwd_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -157,7 +168,8 @@ rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void);
  * f"ls{load_spread}" (if nonzero), f"ps{persist}" (if nonzero),
  * f"pe{persist_ep}" (if nonzero), f"nc{num_cus}" (if persist and num_cus is
  * not 256), "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if
- * grouped), "rb" (if row_bands), "bf16" (if bf16)). */
+ * grouped), "rb" (if row_bands), "wf" (if w_flip), "wk" (if w_kcyx), "bf16"
+ * (if bf16)). */
 rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);

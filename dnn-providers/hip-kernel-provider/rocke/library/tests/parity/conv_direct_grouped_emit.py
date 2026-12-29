@@ -38,8 +38,10 @@
 # index 450 the DwWgradFoldSpec block shapes, from index 461 the
 # DwWgradMfmaSpec adir form, from index 464 the depthwise spatial dot2 configs,
 # indices 467..496 are unassigned, from index 497 the tiled wgrad pp_sched and
-# pk16 split cap configs, indices 506..526 are unassigned, and from index 527
-# the helpers of the flex kernels), builds the kernel via the matching
+# pk16 split cap configs, from index 506 the later tiled wgrad knobs (seg_tail,
+# kpad, cw, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot, sf_per), from index
+# 527 the helpers of the flex kernels, and from index 535 more tiled wgrad knob
+# configs, mostly ones both engines must reject), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -3234,7 +3236,7 @@ def _rowblock_spec(idx: int):
     return None
 
 
-# Indices 467..496 and 506..526 are unassigned. Both engines refuse them (a
+# Indices 467..496 are unassigned. Both engines refuse them (a
 # ValueError here, a builder refusal in the C twin; not the "unknown config"
 # that ends the family), so the configs past them stay reachable.
 # ---------------------------------------------------------------------------
@@ -3373,8 +3375,145 @@ def _spatial_dot2_spec(idx: int):
 # must reject. Follows the unassigned indices 467..496.
 # ---------------------------------------------------------------------------
 _WGRAD_PPS_CFG_BASE = 497
-#: First index past the tiled wgrad pp_sched block (497..505).
-_WGRAD_PPS_END = 506
+
+
+# ---------------------------------------------------------------------------
+# Later tiled wgrad knobs, indices 506..526: seg_tail on one group and on the
+# two-group ping-pong, kpad (kpg below the wave tile), cw on a fixed and on the
+# auto launch, acc2, lds_acc on two and four groups, sflush on one and two
+# groups, ndy (NCHW dY) on one group and with unfold_n 2 on two, ndyw on one
+# and two groups, q2t, sf_rot on the ping-pong in halves, sf_rot + sf_per on
+# two groups, sf_rot over every quad (one rotation group) on the auto launch
+# and sf_rot + sf_per with seg_tail; then q2t with pp_sched and an sf_rot that
+# does not divide the quads, which both engines must reject. Follows the
+# pp_sched block (497..505).
+# ---------------------------------------------------------------------------
+_WGRAD_KNOB_CFG_BASE = 506
+
+
+def _wgrad_knob_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_KNOB_CFG_BASE + idx``, or None."""
+    ts = DirectWgradTiledSpec
+    q2 = dict(q_groups=2, pingpong=True, waves_k=2, wave_k16=1, prefetch=3)
+    auto = dict(row_tail=True, rows_per_seg=0)
+    table = {
+        0: ts(problem=_wp(H=20), rows_per_seg=12, seg_tail=True),
+        1: ts(problem=_wp(H=30), rows_per_seg=12, seg_tail=True, **q2),
+        2: ts(problem=_wp(kpg=20), kpad=True, waves_k=1, waves_c=4),
+        3: ts(problem=_wp(), slab=True, cw=True, rows_per_seg=3, target_blocks=64),
+        4: ts(problem=_wp(H=13), slab=True, cw=True, **auto),
+        5: ts(problem=_wp(), acc2=True),
+        6: ts(
+            problem=_wp(),
+            lds_acc=True,
+            rows_per_seg=12,
+            waves_c=2,
+            wave_c16=1,
+            **q2,
+        ),
+        7: ts(
+            problem=_wp(), lds_acc=True, q_groups=4, waves_k=2, waves_c=1, wave_k16=1
+        ),
+        8: ts(problem=_wp(), slab=True, sflush=True, rows_per_seg=6),
+        9: ts(problem=_wp(), slab=True, sflush=True, rows_per_seg=12, **q2),
+        10: ts(problem=_wp(), ndy=True),
+        11: ts(problem=_wp(W=16), ndy=True, unfold_n=2, rows_per_seg=12, **q2),
+        12: ts(problem=_wp(H=8, W=8), ndy=True, ndyw=8, rows_per_seg=0, unfold_n=4),
+        13: ts(
+            problem=_wp(H=8, W=8), ndy=True, ndyw=8, rows_per_seg=0, unfold_n=4, **q2
+        ),
+        14: ts(problem=_wp(), q2t=True, rows_per_seg=12, **q2),
+        15: ts(problem=_wp(), slab=True, pingpong=True, sf_rot=4, rows_per_seg=12),
+        16: ts(problem=_wp(), slab=True, sf_rot=3, sf_per=2, rows_per_seg=12, **q2),
+        17: ts(
+            problem=_wp(H=13),
+            slab=True,
+            pingpong=True,
+            wave_k16=1,
+            wave_c16=1,
+            sf_rot=9,
+            **auto,
+        ),
+        18: ts(
+            problem=_wp(H=20),
+            slab=True,
+            pingpong=True,
+            sf_rot=4,
+            sf_per=3,
+            rows_per_seg=12,
+            seg_tail=True,
+        ),
+        # Must reject: q2t with pp_sched; sf_rot 5 does not divide 36 quads.
+        19: ts(problem=_wp(), q2t=True, pp_sched=True, rows_per_seg=12, **q2),
+        20: ts(problem=_wp(), slab=True, pingpong=True, sf_rot=5, rows_per_seg=12),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("wgrad_tiled", sel, "gfx950")
+
+
+# ---------------------------------------------------------------------------
+# More tiled wgrad knob configs, indices 535..547: nhw_cap / nhw_floor (launch
+# only: the plain kernel), ndyw with sf_rot + sf_per on two groups (fp16), kpad
+# with pk16 and cw with acc2 and unfold_n 2; then the refusals both engines
+# must agree on: nhw_floor not below nhw_cap, ndyw without ndy, lds_acc on one
+# group, kpad grouped, cw without slab, seg_tail on the auto launch, ndy with
+# l64, sflush without slab and q2t with lds_acc. Follows the flex helpers
+# (527..534).
+# ---------------------------------------------------------------------------
+_WGRAD_KNOB2_CFG_BASE = 535
+
+
+def _wgrad_knob2_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_KNOB2_CFG_BASE + idx``, or None."""
+    ts = DirectWgradTiledSpec
+    q2 = dict(q_groups=2, pingpong=True, waves_k=2, wave_k16=1, prefetch=3)
+    table = {
+        0: ts(problem=_wp(), nhw_cap=4096, nhw_floor=1024),
+        1: ts(
+            problem=_wp(H=8, W=8, dtype="fp16"),
+            ndy=True,
+            ndyw=8,
+            rows_per_seg=0,
+            unfold_n=4,
+            slab=True,
+            sf_rot=3,
+            sf_per=2,
+            **q2,
+        ),
+        2: ts(
+            problem=_wp(kpg=16, dtype="fp16"),
+            kpad=True,
+            waves_k=1,
+            waves_c=4,
+            pk16=True,
+            rows_per_seg=6,
+        ),
+        3: ts(
+            problem=_wp(),
+            acc2=True,
+            slab=True,
+            cw=True,
+            target_blocks=32,
+            rows_per_seg=6,
+            unfold_n=2,
+        ),
+        # Must reject.
+        4: ts(problem=_wp(), nhw_cap=1024, nhw_floor=1024),
+        5: ts(problem=_wp(), ndyw=8, rows_per_seg=0),
+        6: ts(problem=_wp(), lds_acc=True),
+        7: ts(problem=_wp(groups=2, kpg=20), kpad=True, waves_k=1, waves_c=4),
+        8: ts(problem=_wp(), cw=True),
+        9: ts(problem=_wp(), seg_tail=True, rows_per_seg=0),
+        10: ts(problem=_wp(), ndy=True, l64=True),
+        11: ts(problem=_wp(), sflush=True),
+        12: ts(problem=_wp(), q2t=True, lds_acc=True, rows_per_seg=12, **q2),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("wgrad_tiled", sel, "gfx950")
 
 
 def _wgrad_pps_spec(idx: int):
@@ -3460,13 +3599,21 @@ def _flex_helper_spec(idx: int):
 
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _WGRAD_KNOB2_CFG_BASE:
+        sel = _wgrad_knob2_spec(idx - _WGRAD_KNOB2_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _FLEX_HELPER_CFG_BASE:
         sel = _flex_helper_spec(idx - _FLEX_HELPER_CFG_BASE)
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
-    if idx >= _WGRAD_PPS_END:
-        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _WGRAD_KNOB_CFG_BASE:
+        sel = _wgrad_knob_spec(idx - _WGRAD_KNOB_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_PPS_CFG_BASE:
         sel = _wgrad_pps_spec(idx - _WGRAD_PPS_CFG_BASE)
         if sel is not None:

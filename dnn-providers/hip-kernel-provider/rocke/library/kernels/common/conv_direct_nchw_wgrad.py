@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Native-NCHW direct-style backward-weight (wgrad) convolution (gfx950).
+"""Native-NCHW direct-style backward-weight (wgrad) convolution (gfx950, gfx942).
 
 A C++-mirrored kernel family: the C++ twin lives at
 ``library/cpp/instances/common/conv_direct_nchw_wgrad.cpp`` and is gated by
@@ -19,10 +19,11 @@ every shape its knobs fit (:func:`is_valid_direct_nchw_wgrad_spec` on the real
 problem, :func:`check_direct_nchw_wgrad_launch` on its launch values).
 ``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise,
 every group's k tiles in the grid, one trailing ``groups`` kernarg), fp16 /
-bf16, ``gfx950``. A dilated filter (``problem.dil_h`` / ``dil_w``, baked like
-the filter; stride 1 only) puts tap ``(y, x)`` at window offset ``(y*dil_h,
-x*dil_w)``: the window spans the dilated filter extent and only build-time
-LDS offsets change (a dilation-1 binary is emitted exactly as before). The
+bf16, ``gfx950`` and ``gfx942`` (see *gfx942* below). A dilated filter
+(``problem.dil_h`` / ``dil_w``, baked like the filter; stride 1 only) puts tap
+``(y, x)`` at window offset ``(y*dil_h, x*dil_w)``: the window spans the
+dilated filter extent and only build-time LDS offsets change (a dilation-1
+binary is emitted exactly as before). The
 column padding may differ from the row padding (``problem.PAD_W``, the 1 x R
 filters of 1-D signals): the halos are its columns. A halo wider than 8
 columns (up to ``_MAX_HALO``; the large dilations) is staged as
@@ -66,6 +67,14 @@ MFMA feed (``v_mfma_f32_16x16x32_{f16,bf16}``, ``dY`` = A, ``X`` = B):
   fragment is two ``ds_read_b64_tr_b16`` transpose reads (the
   ``conv_direct_wgrad_tiled`` access pattern) whose per-lane row is
   ``position * S + tap`` -- 8-byte aligned at any tap and any stride.
+
+gfx942 has neither the 16x16x32 16-bit MFMA nor ``ds_read_b64_tr_b16``: the
+same kernel (same LDS layout, staging and epilogue, the knobs mean the same)
+issues each MFMA as two ``v_mfma_f32_16x16x16`` over the fragment halves
+(:class:`kernels.common.conv_direct_nchw_common.K32Mfma`) and reads each B
+fragment as eight 16-bit LDS reads, lane ``l`` element ``j`` at position
+``group start + j`` and channel ``l % 16`` (16 lanes read one 32-byte channel
+run); its 64 KiB of LDS drops the larger windows (``target.fits_lds``).
 
 Moving ``c`` innermost is a register transpose of the NCHW staging loads:
 each staging thread loads ``stage_group`` (``G``) channels' runs and writes
@@ -115,7 +124,7 @@ import contextlib
 from dataclasses import dataclass
 from typing import List, Tuple
 
-from rocke.core.ir import BF16, F16, I32, IRBuilder, KernelDef, PtrType, Value
+from rocke.core.ir import BF16, F16, F32, I32, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.magic_division import (
     calculate_magic_numbers,
     do_magic_division_dynamic,
@@ -130,8 +139,11 @@ from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
 from kernels.common.conv_direct_nchw_common import check_nchw_problem, check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
 from kernels.common.conv_direct_nchw_common import (
+    K32Mfma,
     WideHalo,
+    k32_mfma_reason,
     max_operand_bytes,
+    nchw_wgrad_arch_reason,
     tail_end_load,
     tail_has,
 )
@@ -140,7 +152,9 @@ _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
 _RUN = 8  # 16-bit elements in one dwordx4
 _WAVE = 64
-_XCDS = 8  # gfx950 XCDs per device (block ids are dealt round-robin over them)
+# The ``num_xcds`` kernarg a host passes when it does not know the device's
+# XCD count: the 8 of gfx950 and the 304-CU gfx942 part.
+DEFAULT_NUM_XCDS = 8
 _DY_PAD = 8  # dY row stride = tile_h*tile_w + 8: conflict-free ds_read_b128
 # Widest halo (columns per side) the multi-run halo staging takes.
 _MAX_HALO = 64
@@ -226,6 +240,23 @@ class DirectNchwWgradSpec(WideHalo):
     # a trailing ``groups`` kernarg gives the per-group counts; dY / X / dW
     # offset by the group (dW is [groups * kpg][cpg][KH][KW]).
     grouped: bool = False
+    # Row-pipelined mode (dense "same" 3x3 stride 1 only): the LDS-DMA row
+    # ring of :mod:`kernels.common.conv_direct_wgrad_tiled` with NCHW
+    # operands (:mod:`kernels.common.conv_direct_nchw_wgrad_pp`). ``tile_m`` /
+    # ``tile_c`` / ``waves_m`` / ``waves_c`` as above, ``tile_w`` the strip
+    # (32, or 64 with the dY rows kept in LDS), ``tile_h`` the input rows per
+    # segment (0: picked at run time);
+    # ``pp_depth`` rows in flight, ``pp_pong`` the two-half ping-pong. The
+    # knobs it does not read stay at their defaults (``PP_IGNORED_KNOBS``).
+    pp: bool = False
+    pp_depth: int = 2
+    pp_pong: bool = True
+    # Two-stage mode (Stage 1 of a two-stage launch): ``dW`` is an fp32
+    # KCYX workspace the host zeroes, every partial is added with an f32
+    # atomic (no 16-bit rounding of partials, so the result does not depend on
+    # the split's order beyond fp32 rounding), and Stage 2 -- rocKE's
+    # ``direct_wgrad_reduce`` at one replica -- casts it into the 16-bit dW.
+    two_stage: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -308,10 +339,12 @@ class DirectNchwWgradSpec(WideHalo):
 
     @property
     def epi_elems(self) -> int:
-        """LDS elements of one "lds" epilogue slab (it reuses the X buffer)."""
+        """LDS elements (16-bit) of one "lds" epilogue slab (it reuses the X
+        buffer); a two-stage slab holds f32 values, two elements each."""
         if self.epilogue != "lds":
             return 0
-        return self.waves_m * _ATOM * self.waves_c * _ATOM * self.wg_taps
+        n = self.waves_m * _ATOM * self.waves_c * _ATOM * self.wg_taps
+        return 2 * n if self.two_stage else n
 
     @property
     def x_buf_elems(self) -> int:
@@ -328,6 +361,10 @@ class DirectNchwWgradSpec(WideHalo):
 
     @property
     def lds_bytes(self) -> int:
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_lds_bytes
+
+            return pp_lds_bytes(self)
         nb = self.lds_buffers
         return 2 * (
             max(nb * self.x_buf_stride, self.epi_elems) + nb * self.dy_buf_stride
@@ -342,6 +379,10 @@ class DirectNchwWgradSpec(WideHalo):
         return self.mt_w * self.ct_w * self.taps_per_wave * 4
 
     def n_tiles_hw(self) -> Tuple[int, int]:
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_n_tiles_hw
+
+            return pp_n_tiles_hw(self)
         p = self.problem
         return ceil_div(p.Ho, self.tile_h), ceil_div(p.Wo, self.tile_w)
 
@@ -370,7 +411,7 @@ class DirectNchwWgradSpec(WideHalo):
                 ceil_div(kg, self.tile_m) * p.groups,
                 split,
             )
-        if self.c_tail or self.c_mask:
+        if self.c_tail or self.c_mask or self.pp:
             return (
                 ceil_div(p.total_c, self.tile_c) * self.y_groups,
                 ceil_div(p.total_k, self.tile_m),
@@ -409,15 +450,22 @@ class DirectNchwWgradSpec(WideHalo):
             f"wp{self.lds_wpad}" if self.lds_wpad else "",
             "db" if self.lds_buffers == 2 else "",
             "" if self.atomic else "st",
+            "ts" if self.two_stage else "",
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
+            (f"pp{self.pp_depth}" + ("h" if self.pp_pong else "")) if self.pp else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.pp:
+            from kernels.common.conv_direct_nchw_wgrad_pp import pp_validate
+
+            pp_validate(self)
+            return
         check_nchw_problem(p, grouped=self.grouped)
         if p.PAD_W < 0:
             raise ValueError("negative column padding")
@@ -520,6 +568,8 @@ class DirectNchwWgradSpec(WideHalo):
             raise ValueError("lds_buffers must be 1, or 2 with prefetch")
         if not self.atomic and self.epilogue != "lds":
             raise ValueError("atomic=False needs the lds epilogue")
+        if self.two_stage and not self.atomic:
+            raise ValueError("two_stage adds into the fp32 workspace: needs atomic")
         if self.lds_wpad < 0:
             raise ValueError("lds_wpad must be >= 0")
         if self.mfma_order not in ("row", "ks"):
@@ -555,7 +605,8 @@ def kstep_group_pos(spec: DirectNchwWgradSpec, ks: int, g: int) -> Tuple[int, in
 
 
 def x_read_conflict_ways(spec: DirectNchwWgradSpec, banks: int = 64) -> int:
-    """Worst LDS bank-conflict degree of the X transpose reads (model).
+    """Worst LDS bank-conflict degree of the X transpose reads (model; gfx950:
+    gfx942 reads its B fragments without the transpose).
 
     ``ds_read_b64_tr_b16`` is serviced a 32-lane half-wave per pass over
     ``banks`` 4-byte banks; returns the largest number of distinct dwords
@@ -617,13 +668,17 @@ def is_valid_direct_nchw_wgrad_spec(
     try:
         target = ArchTarget.from_gfx(arch)
         spec.validate()
-        ab = "bf16" if spec.problem.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32
-        ):
-            return False, f"missing mfma_f32_16x16x32_{ab} on {arch}"
-        if target.wave_size != _WAVE or not target.memory.has_ds_read_tr:
-            return False, f"needs wave64 + ds_read_b64_tr_b16 (absent on {arch})"
+        # The 16x16x32 MFMA, or (gfx942) two 16x16x16 per K=32 step.
+        why = k32_mfma_reason(target, arch, spec.problem.dtype)
+        if why:
+            return False, why
+        if target.wave_size != _WAVE:
+            return False, f"needs wave64 (absent on {arch})"
+        why = nchw_wgrad_arch_reason(arch)
+        if why:
+            return False, why
+        if spec.pp and 1 not in target.async_lds_dwords:
+            return False, f"pp needs buffer_load ... lds (absent on {arch})"
         if spec.threads > target.max_threads_per_block:
             return False, f"{spec.threads} threads exceed the arch limit"
         if not target.fits_lds(spec.lds_bytes):
@@ -637,12 +692,14 @@ def is_valid_direct_nchw_wgrad_spec(
 
 
 def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
+    """The kernel's arguments. ``dW`` is the fp32 KCYX workspace of a ``two_stage``
+    binary (Stage 1 adds every split's partials there; a cast writes the 16-bit dW)."""
     dt = "bf16" if spec.problem.dtype == "bf16" else "f16"
     sig = (
         SignatureBuilder()
         .ptr("dY", dt)
         .ptr("X", dt)
-        .ptr("dW", dt)
+        .ptr("dW", "f32" if spec.two_stage else dt)
         .scalar("dY_bytes", "i32")
         .scalar("X_bytes", "i32")
         .scalar("split", "i32")
@@ -657,6 +714,7 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
         .scalar("nwt_shift", "i32")
         .scalar("nht_magic", "i32")
         .scalar("nht_shift", "i32")
+        .scalar("num_xcds", "i32")
     )
     if spec.grouped:
         # Grouped binaries only: C / K are the totals, this the group count.
@@ -693,28 +751,29 @@ class _IntOps:
         return min(a, b)
 
 
-def xcd_remap(ops, lin, n_blocks):
+def xcd_remap(ops, lin, n_blocks, xcds):
     """The logical block id of dispatch id ``lin`` in an ``n_blocks`` grid.
 
-    Dispatch deals block ids round-robin over the :data:`_XCDS` XCDs; XCD
-    ``x`` gets ``n_blocks // XCDS`` ids plus one of the ``n_blocks % XCDS``
-    tail ids when ``x`` is below the tail, and the remap hands it the
-    contiguous logical run that starts after the runs of XCDs ``0..x-1``.
+    Dispatch deals block ids round-robin over the device's ``xcds`` XCDs
+    (the ``num_xcds`` kernarg); XCD ``x`` gets ``n_blocks // xcds`` ids plus
+    one of the ``n_blocks % xcds`` tail ids when ``x`` is below the tail, and
+    the remap hands it the contiguous logical run that starts after the runs
+    of XCDs ``0..x-1``.
     Those runs tile ``[0, n_blocks)`` exactly for any ``n_blocks``, tail
     included: a bijection, so no tile is skipped or accumulated twice.
 
     ``ops`` is the kernel's ``IRBuilder`` (the emitted IR) or :class:`_IntOps`
     (the same arithmetic on host ints, which the tests enumerate)."""
-    xcd = ops.mod(lin, ops.const_i32(_XCDS))
-    pos = ops.div(lin, ops.const_i32(_XCDS))
-    per_x = ops.div(n_blocks, ops.const_i32(_XCDS))
-    rem = ops.mod(n_blocks, ops.const_i32(_XCDS))
+    xcd = ops.mod(lin, xcds)
+    pos = ops.div(lin, xcds)
+    per_x = ops.div(n_blocks, xcds)
+    rem = ops.mod(n_blocks, xcds)
     return ops.add(ops.add(ops.mul(xcd, per_x), ops.smin(xcd, rem)), pos)
 
 
-def xcd_remap_host(lin: int, n_blocks: int) -> int:
+def xcd_remap_host(lin: int, n_blocks: int, xcds: int = DEFAULT_NUM_XCDS) -> int:
     """:func:`xcd_remap` on host ints."""
-    return xcd_remap(_IntOps, lin, n_blocks)
+    return xcd_remap(_IntOps, lin, n_blocks, xcds)
 
 
 def check_direct_nchw_wgrad_launch(
@@ -765,15 +824,19 @@ def direct_nchw_wgrad_launch_values(
     dY_bytes: int,
     X_bytes: int,
     split: int,
+    num_xcds: int = DEFAULT_NUM_XCDS,
 ) -> dict:
     """The launch values of a binary built from ``spec``, after
     :func:`check_direct_nchw_wgrad_launch`; ``spec.problem`` supplies the
-    runtime extents.
+    runtime extents and ``num_xcds`` is the device's XCD count (the block
+    remap's; any count >= 1 is correct, the device's keeps a slice on one L2).
 
     The spatial-tile decode divides by the tile counts along ``Wo`` and
     ``Ho`` once per tile; their magic-division pairs come from the host.
     """
     check_direct_nchw_wgrad_launch(spec, dY_bytes, X_bytes, split)
+    if isinstance(num_xcds, bool) or not isinstance(num_xcds, int) or num_xcds < 1:
+        raise ValueError(f"num_xcds {num_xcds!r} must be an int >= 1")
     p = spec.problem
     nht, nwt = spec.n_tiles_hw()
     nwt_m, nwt_s = calculate_magic_numbers(nwt)
@@ -797,6 +860,7 @@ def direct_nchw_wgrad_launch_values(
         "nwt_shift": nwt_s,
         "nht_magic": nht_m - (1 << 32) if nht_m >= 1 << 31 else nht_m,
         "nht_shift": nht_s,
+        "num_xcds": int(num_xcds),
     }
     if spec.grouped:
         out["groups"] = int(p.groups)
@@ -814,6 +878,14 @@ def build_direct_conv_nchw_wgrad(
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwWgradSpec for {arch}: {why}")
+    if spec.pp:
+        from kernels.common.conv_direct_nchw_wgrad_pp import (
+            build_direct_conv_nchw_wgrad_pp,
+        )
+
+        return build_direct_conv_nchw_wgrad_pp(spec, arch)
+
+    from rocke.core.arch import ArchTarget
 
     p = spec.problem
     dtype = p.dtype
@@ -847,7 +919,9 @@ def build_direct_conv_nchw_wgrad(
 
     dY = b.param("dY", PtrType(io, "global"), noalias=True, readonly=True, align=16)
     X = b.param("X", PtrType(io, "global"), noalias=True, readonly=True, align=16)
-    dW = b.param("dW", PtrType(io, "global"), noalias=True, align=4)
+    TS = spec.two_stage
+    # two_stage: dW is the fp32 KCYX workspace (Stage 1 of a two-stage launch).
+    dW = b.param("dW", PtrType(F32 if TS else io, "global"), noalias=True, align=4)
     dY_bytes = b.param("dY_bytes", I32)
     X_bytes = b.param("X_bytes", I32)
     split = b.param("split", I32)
@@ -860,6 +934,8 @@ def build_direct_conv_nchw_wgrad(
     nwt_m, nwt_s, nht_m, nht_s = (
         b.param(n, I32) for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift")
     )
+    # The device's XCD count, for the block remap (xcd_remap).
+    num_xcds = b.param("num_xcds", I32)
     # Image strides span every group; C / K below are per group (grouped).
     C_img, K_img = C, K
     if GR:
@@ -913,7 +989,7 @@ def build_direct_conv_nchw_wgrad(
         n_xy = b.mul(GX, GY)
         lin = b.block_id_x()
         n_blocks = b.mul(split, n_xy)
-        lin = xcd_remap(b, lin, n_blocks)
+        lin = xcd_remap(b, lin, n_blocks, num_xcds)
         bx = b.mod(lin, GX)
         rest = b.div(lin, GX)
         by = b.mod(rest, GY)
@@ -1208,7 +1284,10 @@ def build_direct_conv_nchw_wgrad(
         b.mul(b.add(b.mul(wave_m, ci(MT_W * _ATOM)), lane_lo), ci(DYS)),
         b.add(b.mul(rowg, ci(TW)), colg),
     )
-    # B (X): lane reads position (group start + rd*4 + q), channels c4*4 .. +3.
+    # B (X), transpose reads: lane reads position (group start + rd*4 + q),
+    # channels c4*4 .. +3. Without them (gfx942): position group start + j
+    # (j in the read's build-time offset), channel lane % 16.
+    TR = ArchTarget.from_gfx(arch).memory.has_ds_read_tr
     tap0 = b.mul(wave_t, ci(TPW))
     y_w = b.div(tap0, ci(KW))
     x_w = b.mod(tap0, ci(KW))
@@ -1222,11 +1301,11 @@ def build_direct_conv_nchw_wgrad(
             b.mul(
                 b.add(
                     b.mul(b.add(b.mul(rowg, ci(S)), y_wo), ci(LDS_W)),
-                    b.add(b.mul(b.add(colg, lane_q), ci(S)), x_wo),
+                    b.add(b.mul(b.add(colg, lane_q) if TR else colg, ci(S)), x_wo),
                 ),
                 ci(CS),
             ),
-            b.mul(lane_c4, ci(4)),
+            b.mul(lane_c4, ci(4)) if TR else lane_lo,
         ),
         b.mul(wave_c, ci(CT_W * _ATOM)),
     )
@@ -1234,7 +1313,8 @@ def build_direct_conv_nchw_wgrad(
     def ks_pos(ks: int) -> Tuple[int, int]:
         return kstep_origin(spec, ks)
 
-    mfma = getattr(b, f"mfma_f32_16x16x32_{'bf16' if dtype == 'bf16' else 'f16'}")
+    # 16x16x32, or (gfx942) two 16x16x16 over the fragment halves.
+    mfma = K32Mfma(b, arch, dtype)
 
     def acc_i(mt: int, t: int, ct: int) -> int:
         return (mt * TPW + t) * CT_W + ct
@@ -1245,7 +1325,7 @@ def build_direct_conv_nchw_wgrad(
     if "no_b_reads" in _MUTATIONS:
         # A lane-varying stand-in operand so the MFMAs cannot be folded.
         lane_h = _trunc(b.sitofp_f32(lane))
-        lane_vec = b.vec_pack([lane_h] * _RUN, io)
+        lane_vec = mfma.pack([lane_h] * _RUN)
 
     # Fragment-read bases of the buffer the MFMAs of this tile read.
     cur = {"a": a_base, "b": None}
@@ -1253,18 +1333,28 @@ def build_direct_conv_nchw_wgrad(
     def read_a(ks: int, mt: int) -> Value:
         rk, ck = ks_pos(ks)
         off = mt * _ATOM * DYS + rk * TW + ck
-        return b.smem_load_vN(dy_lds, c0, b.add(cur["a"], ci(off)), dtype=io, n=_RUN)
+        return mfma.operand(
+            b.smem_load_vN(dy_lds, c0, b.add(cur["a"], ci(off)), dtype=io, n=_RUN)
+        )
 
     def read_b(wrow: int, ck: int, xx: int, ct: int) -> Value:
         if "no_b_reads" in _MUTATIONS:  # profiling only
             return lane_vec
+        if not TR:
+            # Eight 16-bit reads: element j at position group start + j.
+            elems = []
+            for j in range(_RUN):
+                off = (wrow * LDS_W + (ck + j) * S + xx) * CS + ct * _ATOM
+                v = b.smem_load_vN(x_lds, c0, b.add(cur["b"], ci(off)), dtype=io, n=1)
+                elems.append(b.vec_extract(v, 0))
+            return mfma.pack(elems)
         frs = []
         for rd in range(2):
             off = (wrow * LDS_W + (ck + rd * 4) * S + xx) * CS + ct * _ATOM
             frs.append(
                 b.ds_read_tr16_b64(x_lds, c0, b.add(cur["b"], ci(off)), dtype=io)
             )
-        return b.vec_concat(frs[0], frs[1])
+        return mfma.operand(b.vec_concat(frs[0], frs[1]))
 
     def emit_mfmas(accs: List[Value]) -> None:
         if "no_mfma" in _MUTATIONS:  # profiling only
@@ -1441,6 +1531,10 @@ def build_direct_conv_nchw_wgrad(
                     else:
                         b.buffer_store_f16(dw_rsrc, o, c0, out)
                     continue
+                if TS:
+                    with b.scf_if(ok):
+                        b.global_atomic_add(dW, e, val)
+                    continue
                 with b.scf_if(ok):
                     odd = b.cmp_ne(b.land(e, c1), c0)
                     v16 = _trunc(val)
@@ -1593,6 +1687,16 @@ def build_direct_conv_nchw_wgrad(
                             tap0,
                         )
                         for t in range(TPW):
+                            if TS:
+                                # f32 slab: element j at 16-bit index 2j.
+                                v = b.vec_extract(accs_out[acc_i(mt, t, ct)], i)
+                                b.smem_store_vN_f32(
+                                    x_lds,
+                                    [c0, b.mul(b.add(base_i, ci(t)), ci(2))],
+                                    v,
+                                    1,
+                                )
+                                continue
                             v = _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             b.smem_store_vN(x_lds, [c0, b.add(base_i, ci(t))], v, 1)
                     b.sync(fence="workgroup")
@@ -1635,15 +1739,26 @@ def build_direct_conv_nchw_wgrad(
                                 ),
                             )
                             ok = ct_ok if ok is None else b.land(ok, ct_ok)
-                        if ok is not None:
-                            with b.scf_if(ok):
-                                _atomic(
-                                    idx, b.smem_load_vN(x_lds, c0, lds_i, dtype=io, n=2)
+
+                        def _emit_run() -> None:
+                            if TS:
+                                pr = b.smem_load_vN_f32(
+                                    x_lds, c0, b.mul(lds_i, ci(2)), n=2
                                 )
-                        else:
+                                b.global_atomic_add(dW, idx, b.vec_extract(pr, 0))
+                                b.global_atomic_add(
+                                    dW, b.add(idx, c1), b.vec_extract(pr, 1)
+                                )
+                                return
                             _atomic(
                                 idx, b.smem_load_vN(x_lds, c0, lds_i, dtype=io, n=2)
                             )
+
+                        if ok is not None:
+                            with b.scf_if(ok):
+                                _emit_run()
+                        else:
+                            _emit_run()
         else:
             for ct in range(CT_W):
                 c = b.add(
@@ -1660,6 +1775,21 @@ def build_direct_conv_nchw_wgrad(
                         )
                         k_row = b.add(g_k0, k) if GR else k
                         flat0 = b.add(b.mul(k_row, b.mul(C, ci(T))), ctap)
+                        if TS:
+                            # One f32 atomic per tap (no pairing).
+                            live = (
+                                b.scf_if(b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
+                                if CM
+                                else contextlib.nullcontext()
+                            )
+                            with live:
+                                for t in range(TPW):
+                                    b.global_atomic_add(
+                                        dW,
+                                        b.add(flat0, ci(t)) if t else flat0,
+                                        b.vec_extract(accs_out[acc_i(mt, t, ct)], i),
+                                    )
+                            continue
                         vals = [
                             _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             for t in range(TPW)
@@ -1682,6 +1812,7 @@ def build_direct_conv_nchw_wgrad(
 
 
 __all__ = [
+    "DEFAULT_NUM_XCDS",
     "DirectNchwWgradSpec",
     "conflict_free_pads",
     "kstep_group_pos",

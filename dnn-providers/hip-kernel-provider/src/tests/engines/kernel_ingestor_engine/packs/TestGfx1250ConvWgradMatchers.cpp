@@ -73,6 +73,46 @@ TEST(TestGfx1250ConvWgradGraphMatcher, RefusesTensorsThatDisagreeWithTheProblem)
         GFX1250_CONV_WGRAD_AOT, gfx1250Properties(), NODE_NAME);
 }
 
+// Its bundle ships no NCHW transposes and its catalog is measured on NHWC graphs alone, so
+// any packed NCHW operand is refused at the graph -- also the full-window filter, which the
+// gfx950 engine views as a 1x1 conv.
+TEST(TestGfx1250ConvWgradGraphMatcher, RefusesPackedNchwOperands)
+{
+    const auto toNchw = [](TensorSpec& tensor) {
+        const auto& d = tensor.dims;
+        tensor.strides = {d[1] * d[2] * d[3], d[2] * d[3], d[3], 1};
+    };
+    for(size_t operand = 0; operand < 3; ++operand)
+    {
+        SCOPED_TRACE(operand);
+        GraphSpec spec;
+        toNchw(spec.tensors[operand]);
+        const GraphFixture fixture(buildGraph(spec, NODE_NAME), gfx1250Properties());
+        EXPECT_FALSE(matchesGraph(GFX1250_CONV_WGRAD_AOT, fixture.context()));
+    }
+    GraphSpec fullWindow;
+    fullWindow.tensors = {nhwc(2, 64, 1, 1), nhwc(2, 16, 5, 5), nhwc(64, 16, 5, 5)};
+    fullWindow.prePadding = fullWindow.postPadding = {0, 0};
+    {
+        const GraphFixture fixture(buildGraph(fullWindow, NODE_NAME), gfx1250Properties());
+        EXPECT_TRUE(matchesGraph(GFX1250_CONV_WGRAD_AOT, fixture.context()));
+    }
+    toNchw(fullWindow.tensors[1]);
+    toNchw(fullWindow.tensors[2]);
+    const GraphFixture fixture(buildGraph(fullWindow, NODE_NAME), gfx1250Properties());
+    EXPECT_FALSE(matchesGraph(GFX1250_CONV_WGRAD_AOT, fixture.context()));
+}
+
+// A batch whose dY and X pass the i32 kernel ABI while one image fits: the gfx950 engine runs
+// it as batch slices, this one refuses the graph.
+TEST(TestGfx1250ConvWgradGraphMatcher, RefusesBatchesPastTheI32Abi)
+{
+    GraphSpec spec;
+    spec.tensors = {nhwc(32, 64, 768, 768), nhwc(32, 64, 768, 768), nhwc(64, 64, 3, 3)};
+    const GraphFixture fixture(buildGraph(spec, NODE_NAME), gfx1250Properties());
+    EXPECT_FALSE(matchesGraph(GFX1250_CONV_WGRAD_AOT, fixture.context()));
+}
+
 // The engine of one architecture at its wave size: a gfx950 device, or a gfx1250 one
 // reporting wave64, is not this engine's, so the matcher refuses it whatever the tensors.
 TEST(TestGfx1250ConvWgradGraphMatcher, RefusesAnotherArchitectureOrWaveSize)
@@ -117,7 +157,10 @@ void expectServedWithHelpers(const catalog::Entry& main,
                              uint8_t pack,
                              bool served)
 {
-    const std::string archive = "test_gfx1250_conv_wgrad_helpers.kpack";
+    // An archive per pack: a helper missing from the pack is also looked up in the archive's
+    // other packs.
+    const std::string archive
+        = "test_gfx1250_conv_wgrad_helpers_" + std::to_string(pack) + ".kpack";
     std::vector<KernelDefinition> kernels{kernelOf(main, pack, KERNEL_PREFIX, archive)};
     for(const auto& helper : helpers)
     {

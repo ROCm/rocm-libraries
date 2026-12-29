@@ -14,10 +14,15 @@
  * at least 3x3, the "same" padding on both axes, the channel granules, the
  * block_k set, the LDS budget and the i32 limits of the buffer descriptors
  * and the byte-count kernargs.
+ *
+ * It also pins the shared gates of the gfx950 small-C MFMA dgrad's validator
+ * (rocke_dgrad_smallc_mfma_is_valid_spec, library/tests/test_dgrad_smallc_mfma.py):
+ * every extent at least 1 and the LDS-DMA MFMA arch gate.
  */
 #include <stdio.h>
 #include <string.h>
 
+#include "rocke/instance_conv_dgrad_smallc_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 
 #define ERR_CAP 1024
@@ -139,12 +144,75 @@ static void test_knob_refusals(void)
     expect_refused("5x5 block_k 256", &s, "gfx950", "LDS 167936 B > 163840");
 }
 
+/* The small-C dgrad of the Python test's _problem(): fp16, N 2, 32 x 40, C 4,
+ * K 128, 3x3, PAD 1. */
+static rocke_dgrad_smallc_mfma_spec_t smallc_spec(void)
+{
+    rocke_dgrad_smallc_mfma_spec_t s = rocke_dgrad_smallc_mfma_spec_default();
+    s.problem.N = 2;
+    s.problem.H = 32;
+    s.problem.W = 40;
+    s.problem.groups = 1;
+    s.problem.cpg = 4;
+    s.problem.kpg = 128;
+    s.problem.KH = 3;
+    s.problem.KW = 3;
+    s.problem.PAD = 1;
+    s.problem.dtype = "fp16";
+    return s;
+}
+
+static void expect_smallc_refused(const char* what,
+                                  const rocke_dgrad_smallc_mfma_spec_t* s,
+                                  const char* arch,
+                                  const char* expected)
+{
+    char reason[ERR_CAP];
+    reason[0] = '\0';
+    CHECK(!rocke_dgrad_smallc_mfma_is_valid_spec(s, arch, reason, sizeof reason),
+          "%s accepted",
+          what);
+    CHECK(strcmp(reason, expected) == 0, "%s reason: got '%s', want '%s'", what, reason, expected);
+}
+
+static void test_smallc_shared_gates(void)
+{
+    const char* wave64 = "dgrad_smallc_mfma is a wave64 MFMA kernel";
+    char reason[ERR_CAP];
+    rocke_dgrad_smallc_mfma_spec_t s = smallc_spec();
+    CHECK(rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx950", reason, sizeof reason),
+          "small-C base refused: %s",
+          reason);
+    s.problem.dtype = "bf16";
+    CHECK(rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx950", reason, sizeof reason),
+          "small-C bf16 base refused: %s",
+          reason);
+    s = smallc_spec();
+    s.problem.N = 0;
+    expect_smallc_refused("small-C N 0", &s, "gfx950", "N must be >= 1 (got 0)");
+    s = smallc_spec();
+    s.problem.H = 0;
+    expect_smallc_refused("small-C H 0", &s, "gfx950", "H must be >= 1 (got 0)");
+    s = smallc_spec();
+    s.problem.W = -3;
+    expect_smallc_refused("small-C W -3", &s, "gfx950", "W must be >= 1 (got -3)");
+    s = smallc_spec();
+    expect_smallc_refused("small-C gfx1250", &s, "gfx1250", wave64);
+    s.wave_size = 32;
+    expect_smallc_refused("small-C wave_size 32", &s, "gfx950", wave64);
+    s = smallc_spec();
+    CHECK(!rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx942", reason, sizeof reason),
+          "small-C gfx942 accepted");
+    CHECK(strstr(reason, "gfx942") != NULL, "small-C gfx942 reason lacks the arch: '%s'", reason);
+}
+
 int main(void)
 {
     test_accepted();
     test_arch_and_dtype_refusals();
     test_problem_reaches_the_pp_gate();
     test_knob_refusals();
+    test_smallc_shared_gates();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

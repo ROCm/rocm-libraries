@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
@@ -306,7 +307,103 @@ struct AotInstance
     /// Conv groups one workgroup owns: > 1 for a group-merged depthwise kernel, whose
     /// widths the builder derives and the identity records as 0.
     int64_t groupMerge = 1;
+    /// A label-carried split-K instance (convolution_implicit_label.py): its tile_k and
+    /// the launch degree (ks_count). 1 launches the plain single-pass kernel.
+    int64_t tileK = 0;
+    int64_t splitK = 1;
+    /// A label-carried forward patch-embedding GEMM (ImplicitGemmConvSpec.patch): launched
+    /// on the width-folded problem (patchFoldedProblem), B along Y * C.
+    bool patch = false;
 };
+
+/// Stage 1 / Stage 2 of a label-carried split-K forward instance on top of its base launch
+/// @p base: grid z = groups * degree, the slice width ks (a multiple of tile_k covering
+/// K_gemm in degree slices), the fp32 [degree][M][K] workspace, and Stage 2's grid of
+/// SPLIT_REDUCE_VEC elements per thread. Mirrors ConvArgs._split_values, _grid_for and
+/// _extras_and_grid in rocKE (conv_args.py, benchmark_implicit_gemm_conv.py).
+struct SplitKValues
+{
+    LaunchGeometry stage1;
+    LaunchGeometry stage2;
+    int64_t ks;
+    int64_t ksCount;
+    int64_t elems;
+    int64_t wsBytes;
+};
+constexpr int64_t SPLIT_REDUCE_VEC = 4;
+constexpr int64_t SPLIT_REDUCE_BLOCK = 256;
+
+inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
+                                                const Geometry& geometry,
+                                                int64_t tileK,
+                                                int64_t degree,
+                                                const LaunchGeometry& base)
+{
+    if(degree < 2 || tileK < 1 || problem.groups <= 0 || problem.c % problem.groups != 0)
+    {
+        return std::nullopt;
+    }
+    const auto kGemm = problem.y * problem.x * (problem.c / problem.groups);
+    const auto elems = geometry.gemmM * problem.k;
+    const auto wsBytes = 4 * degree * elems;
+    const auto gridZ = static_cast<int64_t>(base.gridZ) * degree;
+    if(kGemm <= 0 || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0 || wsBytes > INT32_MAX
+       || gridZ > 65535)
+    {
+        return std::nullopt;
+    }
+    // The slice width the launch passes (ConvArgs._split_values: K_gemm over the degree,
+    // rounded up to tile_k). A degree whose last slice starts at or past K_gemm leaves
+    // trailing slices empty: refused, as no such launch is meant to run.
+    const auto ks = ceilDiv(kGemm, tileK * degree) * tileK;
+    if((degree - 1) * ks >= kGemm)
+    {
+        return std::nullopt;
+    }
+    auto stage1 = base;
+    stage1.gridZ = static_cast<unsigned int>(gridZ);
+    const auto perBlock = SPLIT_REDUCE_VEC * SPLIT_REDUCE_BLOCK;
+    return SplitKValues{stage1,
+                        LaunchGeometry{static_cast<unsigned int>((elems + perBlock - 1) / perBlock),
+                                       1u,
+                                       1u,
+                                       static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
+                        ks,
+                        degree,
+                        elems,
+                        wsBytes};
+}
+
+/// The problem a forward patch kernel launches on: @p problem with its width folded into
+/// the channels (fold_width / width_fold in rocKE's conv_implicit_gemm_dgrad.py, as the
+/// dispatcher launches every foldable forward problem), when the fold is a patch problem
+/// (is_fwd_patch_problem: 2-D, ungrouped, X == 1, no padding or dilation, sH >= Y, not
+/// pointwise); std::nullopt otherwise. The NHWC tensors are the same bytes either way.
+inline std::optional<Problem> patchFoldedProblem(const Problem& problem)
+{
+    if(problem.groups != 1 || problem.dilationH != 1 || problem.dilationW != 1 || problem.x <= 0
+       || problem.strideW <= 0 || problem.wi <= 0 || problem.padW < 0)
+    {
+        return std::nullopt;
+    }
+    const auto f
+        = std::gcd(std::gcd(problem.x, problem.strideW), std::gcd(problem.wi, problem.padW));
+    auto folded = problem;
+    if(f > 1)
+    {
+        folded.wi /= f;
+        folded.c *= f;
+        folded.x /= f;
+        folded.strideW /= f;
+        folded.padW /= f;
+    }
+    if(folded.x != 1 || folded.padH != 0 || folded.padW != 0 || folded.strideH < folded.y
+       || isPointwise(folded))
+    {
+        return std::nullopt;
+    }
+    return folded;
+}
 
 /// The launch of a group-merged @p instance on @p problem. Mirrors the merged rules of
 /// rocKE's identity_supports_problem (_group_merge_fits and _grid_fits in
@@ -342,6 +439,17 @@ inline std::optional<LaunchGeometry> mergedInstanceLaunch(const Problem& problem
                           static_cast<unsigned int>(instance.warpM * instance.warpN * 64)};
 }
 
+/// Whether @p instance's async chunks fit a contiguous run of @p runElements (C / groups,
+/// or the folded C of a patch): both async loaders' chunks are positive and divide it, as
+/// the chunk would otherwise read across filter positions. True without asyncDma.
+inline bool asyncChunksServe(const AotInstance& instance, int64_t runElements)
+{
+    return !instance.asyncDma
+           || (instance.asyncChunkA > 0 && instance.asyncChunkB > 0
+               && runElements % instance.asyncChunkA == 0
+               && runElements % instance.asyncChunkB == 0);
+}
+
 /// The launch of @p instance on @p problem, or std::nullopt when the binary cannot
 /// compute it. Mirrors conv_fwd_aot_serves in convolution_forward.py, the forward
 /// subset of rocKE's KernelCache.supports_problem: implicitGemmServes, on the width-folded
@@ -370,9 +478,7 @@ inline std::optional<LaunchGeometry>
         return std::nullopt;
     }
     const auto cpg = launched.c / launched.groups;
-    if(instance.asyncDma
-       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0 || cpg % instance.asyncChunkA != 0
-           || cpg % instance.asyncChunkB != 0))
+    if(!asyncChunksServe(instance, cpg))
     {
         return std::nullopt;
     }
@@ -380,25 +486,60 @@ inline std::optional<LaunchGeometry>
         problem, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
 }
 
+/// The launch of a patch @p instance (AotInstance::patch) on @p problem: the width-folded
+/// problem it runs (patchFoldedProblem) and its grid, or std::nullopt when the binary
+/// cannot compute it. Mirrors the patch rules of rocKE's identity_supports_problem: A
+/// loads along C, B along Y * C and D stores along K, and an async chunk divides the
+/// folded C, the contiguous run of both async loaders (it would otherwise read across
+/// filter rows).
+inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
+    const Problem& problem, const Geometry& geometry, const AotInstance& instance)
+{
+    const auto folded = patchFoldedProblem(problem);
+    if(!folded || instance.vectorA <= 0 || instance.vectorB <= 0 || instance.vectorC <= 0
+       || folded->c % instance.vectorA != 0 || (folded->y * folded->c) % instance.vectorB != 0
+       || folded->k % instance.vectorC != 0)
+    {
+        return std::nullopt;
+    }
+    if(!asyncChunksServe(instance, folded->c))
+    {
+        return std::nullopt;
+    }
+    const auto launch = launchGeometry(
+        *folded, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(*folded, *launch);
+}
+
 /// Deterministic order among the AOT instances that serve one problem, used only when
 /// nothing is benchmarked or recorded. Higher is better: the fraction of the launched
 /// tile area that is real output (padding waste costs work), times how well the grid
 /// fills a device of CU_COUNT compute units, with wider vectors breaking ties. A
 /// placeholder until rocKE's dispatcher ranks instances; BenchmarkPlan replaces it.
+/// @p launch is the launch the instance runs (a split-K instance's Stage 1, whose z holds
+/// groups x degree K slices that each cover the whole output tile grid; a patch instance's
+/// grid over the width-folded problem, whose GEMM M and N are the problem's own).
 inline double aotInstanceScore(const Problem& problem,
                                const Geometry& geometry,
                                const AotInstance& instance,
                                const LaunchGeometry& launch)
 {
     constexpr double CU_COUNT = 256.0;
-    // Over every z slice: a merged instance's slice covers groupMerge groups.
+    // Over every z slice: a merged instance's slice covers groupMerge groups. The padding
+    // is the output tile grid's: a split-K launch's K slices tile the same output.
     const int64_t kPerGroup = problem.k / problem.groups;
     const auto kpg = static_cast<double>(kPerGroup);
     const auto useful
         = static_cast<double>(geometry.gemmM) * kpg * static_cast<double>(problem.groups);
+    const auto outputSlices = static_cast<double>(launch.gridZ)
+                              / static_cast<double>(instance.splitK > 1 ? instance.splitK : 1);
     const auto launched = static_cast<double>(launch.gridY) * static_cast<double>(instance.tileM)
                           * static_cast<double>(launch.gridX) * static_cast<double>(instance.tileN)
-                          * static_cast<double>(launch.gridZ);
+                          * outputSlices;
     const auto tiles = static_cast<double>(launch.gridX) * static_cast<double>(launch.gridY)
                        * static_cast<double>(launch.gridZ);
     const auto fill = tiles >= CU_COUNT ? 1.0 : tiles / CU_COUNT;
