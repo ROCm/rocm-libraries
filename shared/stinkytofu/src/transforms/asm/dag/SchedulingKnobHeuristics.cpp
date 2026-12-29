@@ -50,6 +50,10 @@ SchedulingIRStats countMainLoopSchedulingIRStats(const StinkyAsmModule& module) 
         if (isMatrixInstruction(*inst)) {
             ++stats.wmmaCount;
             stats.sumWmmaLatencyCycles += inst->latencyCycles;
+            const HwInstDesc* desc = inst->getHwInstDesc();
+            if (desc != nullptr && desc->mnemonic != nullptr &&
+                std::string_view(desc->mnemonic).starts_with("v_wmma_scale"))
+                stats.hasScaledWmma = true;
         } else if (isDSRead(*inst)) {
             ++stats.dsLoadCount;
         }
@@ -74,6 +78,7 @@ SchedulingKnobOverrides schedulingKnobOverridesFromModuleOptions(
         out.wmmaHiPrecPhaseHoistXors = opts.WmmaHiPrecPhaseHoistXors;
     if (opts.DsLoadForRegionValuFirst >= 0)
         out.dsLoadForRegionValuFirst = opts.DsLoadForRegionValuFirst != 0;
+    if (opts.DsSpread >= 0) out.dsSpread = opts.DsSpread != 0;
     return out;
 }
 
@@ -130,11 +135,13 @@ ResolvedSchedulingKnobs HeuristicSchedulingKnobPolicy::propose(const SchedulingF
     out.tensorLoadDsLoadGapCycles = kPolicyTensorLoadDsLoadGapCycles;
     out.tensorLoadDsLoadGapCyclesSource = SchedulingKnobSource::Policy;
 
-    // WmmaHiPrec FlipNegate on large wave tiles (>= 128 WMMAs, e.g. MIWT 8x8)
-    // without a no-load loop: hoist 64 coin-1 flip XORs into the previous stage,
-    // prioritize their ds_loads, and disable DsSpread so they arrive in time.
-    const bool hoistHiPrecXors =
-        features.hasHiPrecPhaseClone && !features.hasNoLoadLoop && features.stats.wmmaCount >= 128;
+    // WmmaHiPrec FlipNegate on large main loops without a no-load loop: hoist 64
+    // coin-1 flip XORs into the previous stage, prioritize their ds_loads, and
+    // disable DsSpread so they arrive in time. Measured at MIWT 8x8 (F8, MXF8) and
+    // 4x4: MXF8 (96 WMMAs) gains there, F8 (64 WMMAs) loses.
+    const int minHoistWmmas = features.stats.hasScaledWmma ? 96 : 128;
+    const bool hoistHiPrecXors = features.hasHiPrecPhaseClone && !features.hasNoLoadLoop &&
+                                 features.stats.wmmaCount >= minHoistWmmas;
     out.wmmaHiPrecPhaseHoistXors = hoistHiPrecXors ? 64 : 0;
     out.wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::Policy;
     out.dsLoadForRegionValuFirst = hoistHiPrecXors;
@@ -232,7 +239,10 @@ ResolvedSchedulingKnobs resolveSchedulingKnobs(const SchedulingFeatures& feature
         out.dsLoadForRegionValuFirstSource = SchedulingKnobSource::StaticDefault;
     }
 
-    if (!features.stats.degenerate()) {
+    if (overrides.dsSpread.has_value()) {
+        out.dsSpread = *overrides.dsSpread;
+        out.dsSpreadSource = SchedulingKnobSource::User;
+    } else if (!features.stats.degenerate()) {
         out.dsSpread = proposed.dsSpread;
         out.dsSpreadSource = SchedulingKnobSource::Policy;
     } else {

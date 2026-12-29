@@ -72,6 +72,8 @@ struct SchedulingIRStats {
     int dsLoadCount = 0;
     /// Sum of `latencyCycles` over main-loop matrix instructions.
     int sumWmmaLatencyCycles = 0;
+    /// The main loop uses v_wmma_scale_* (MX kernels, which also load scales).
+    bool hasScaledWmma = false;
 
     bool degenerate() const {
         return wmmaCount <= 0 || dsLoadCount <= 0;
@@ -81,7 +83,7 @@ struct SchedulingIRStats {
 /// Stable feature schema for heuristic / future NN policies (bump version when
 /// the layout of fields that models train on changes).
 struct SchedulingFeatures {
-    int featureVersion = 7;
+    int featureVersion = 8;
     std::array<int, 3> arch{};
     SchedulingIRStats stats{};
     /// Optional tile/wave shape from ModuleOptions (0 = unknown / unset).
@@ -119,7 +121,7 @@ struct ResolvedSchedulingKnobs {
     /// Issue undated ds_loads read by a VALU in the current region first.
     bool dsLoadForRegionValuFirst = false;
     SchedulingKnobSource dsLoadForRegionValuFirstSource = SchedulingKnobSource::StaticDefault;
-    /// Policy recommendation for DsSpread (false when hoisting XORs).
+    /// Spread the ds_loads evenly over the WMMAs. The policy turns it off when it hoists XORs.
     bool dsSpread = true;
     SchedulingKnobSource dsSpreadSource = SchedulingKnobSource::StaticDefault;
 };
@@ -131,6 +133,7 @@ struct SchedulingKnobOverrides {
     std::optional<int> tensorLoadWmmaSpace;
     std::optional<int> tensorLoadDsLoadGapCycles;
     std::optional<int> wmmaHiPrecPhaseHoistXors;
+    std::optional<bool> dsSpread;
     std::optional<bool> dsLoadForRegionValuFirst;
 };
 
@@ -161,6 +164,7 @@ STINKYTOFU_EXPORT SchedulingIRStats countMainLoopSchedulingIRStats(const StinkyA
 ///   ReduceClusterBarrierPerLoop < 0                  → unset (0 off, >0 on)
 ///   TensorLoadWmmaSpace < 0                          → unset (0 off, >0 space)
 ///   TensorLoadDsLoadGapCycles < 0                    → unset (0 off, >0 cycles)
+///   DsSpread < 0                                     → unset (0 off, >0 on)
 STINKYTOFU_EXPORT SchedulingKnobOverrides
 schedulingKnobOverridesFromModuleOptions(const StinkyAsmModule::ModuleOptions& opts);
 

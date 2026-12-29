@@ -264,8 +264,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                     moduleOptions.WmmaParentValuFirst;
                 passFeatureConfig.dagFeatures.dsLoadForRegionValuFirst =
                     resolvedKnobs.dsLoadForRegionValuFirst;
-                passFeatureConfig.dagFeatures.dsSpread =
-                    moduleOptions.DsSpread && resolvedKnobs.dsSpread;
+                passFeatureConfig.dagFeatures.dsSpread = resolvedKnobs.dsSpread;
                 passFeatureConfig.dagFeatures.dsCatchUpMode =
                     static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;

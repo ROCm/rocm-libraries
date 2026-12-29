@@ -172,7 +172,7 @@
     X(PrefetchLeadCycles, int, 0)         /* > 0: lead in cycles, replaces PrefetchLeadWmmas */    \
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
     X(WmmaDToValuMinSlots, int, 0)        /* > 0: slots from a WMMA to a VALU on its D */          \
-    X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
+    X(DsSpread, int, -1)                  /* <0 unset; 0 off; >0 even ds_load spread over WMMAs */ \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
     X(DsCatchUpMode, int, 0)              /* 0 Manual, 1 Auto */                                   \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
