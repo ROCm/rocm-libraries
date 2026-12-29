@@ -1191,6 +1191,15 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (24, 24),
             ),
             (
+                "fmha_batch_prefill_d64_fp16_group_ps64_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
+                3 if guard_val == "1" else 0,
+                336 if guard_val == "1" else 1024,
+                False,
+                guard_val,
+                (24, 24),
+            ),
+            (
                 "fmha_batch_prefill_d64_bf16_group_ps64_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm",
                 2,
                 3 if guard_val == "1" else 0,
@@ -1206,7 +1215,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 256,
                 False,
                 guard_val,
-                None,
+                (0, 96) if guard_val == "1" else None,
             ),
             (
                 "fmha_batch_prefill_d64_bf16_group_ps64_b64x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
@@ -1357,6 +1366,44 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 (0, 204) if guard_val == "1" else (36, 24),
             ),
             (
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_sink_linear_vllm",
+                1,
+                2 if guard_val == "1" else 0,
+                512 if guard_val == "1" else 1024,
+                False if guard_val == "1" else True,
+                guard_val,
+                (0, 68) if guard_val == "1" else None,
+            ),
+            (
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_alibi_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
+                2 if guard_val == "1" else 0,
+                512 if guard_val == "1" else 1024,
+                False if guard_val == "1" else True,
+                guard_val,
+                (0, 68) if guard_val == "1" else None,
+            ),
+            (
+                # ROCm 10.3 = 488 VGPRs (Occ=2), ROCm 10.2 = 526 VGPRs (Occ=1); 0 B scratch on both.
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_alibi_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
+                0,
+                1024,
+                False if guard_val == "1" else True,
+                guard_val,
+                (0, 68) if guard_val == "1" else None,
+            ),
+            (
+                # ROCm 10.3 = 514 VGPRs (Occ=1), ROCm 10.2 = 482 VGPRs (Occ=2); 0 B scratch on both.
+                "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                1,
+                0,
+                1024,
+                False,
+                guard_val,
+                (0, 68),
+            ),
+            (
                 "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_vectorized_vllm",
                 1,
                 2,
@@ -1377,11 +1424,20 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             (
                 "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_nlogits_alibi_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
                 1,
-                0,
-                1024,
-                True,
+                2 if guard_val == "1" else 0,
+                512 if guard_val == "1" else 1024,
+                False if guard_val == "1" else True,
                 guard_val,
-                None,
+                (0, 68) if guard_val == "1" else None,
+            ),
+            (
+                "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_sink_linear_vllm",
+                1,
+                2 if guard_val == "1" else 0,
+                512 if guard_val == "1" else 1024,
+                False if guard_val == "1" else True,
+                guard_val,
+                (0, 68) if guard_val == "1" else None,
             ),
             (
                 "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
@@ -1901,23 +1957,38 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         f"{fname}: guard=0 failed to emit software WMMA guard inline-asm blocks",
                     )
             elif g_override == "1":
-                if "_logits_" in fname and "_linear_" in fname:
-                    # Linear soft-cap tiles omit KeepOperandLive (v0-v255 tanh budget) and retain
-                    # WmmaFirstPlacement RAW fences under guard=1 to force depctr_va_vdst(0).
-                    self.assertEqual(
-                        (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
-                        sw_expected,
-                        f"{fname}: linear soft-cap guard=1 must retain expected RAW fences",
+                is_linear_d128_spills = (
+                    "_qr_tdm_sched_" in fname
+                    and "_d128_" in fname
+                    and "_b128x128" in fname
+                    and "_linear_" in fname
+                    and ("_ps16_" in fname or "_sink_" in fname or "_alibi_" in fname)
+                )
+                is_unmasked_linear_d64_explicit = (
+                    "_qr_tdm_sched_" in fname
+                    and "_d64_" in fname
+                    and "_nmask_" in fname
+                    and "_linear_" in fname
+                    and (
+                        ("_b128x128" in fname and "_ps128_" not in fname)
+                        or "_b64x128" in fname
                     )
-                elif "_ps16_" in fname and sw_expected is not None:
-                    # All P16 tiles retain explicit depctr_va_vdst(0) waits under guard=1:
-                    # P16 D64 (GroupedDrain/RAW fences), vectorized P16 D128 (GroupedDrain via
-                    # fmha_page_tile_d128_m128_spills_v), and linear P16 D128 (WmmaFirstPlacement
-                    # RAW fences via fmha_page_tile_p16_d128_linear_raw_fences_v).
+                )
+                if (
+                    ("_logits_" in fname and "_linear_" in fname)
+                    or "_ps16_" in fname
+                    or is_linear_d128_spills
+                    or is_unmasked_linear_d64_explicit
+                ) and sw_expected is not None:
+                    # Explicit depctr_va_vdst(0) classes under guard=1: linear soft-cap, all P16
+                    # tiles, all linear spilling D128 M128 tiles (P16 + P>=64 sink/ALiBi via
+                    # fmha_page_tile_linear_d128_spills_raw_fences_v), unmasked linear D64 M128
+                    # (P!=128 via fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v), and
+                    # unmasked linear D64 M64 (via fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v).
                     self.assertEqual(
                         (len(sw_drain_blocks), len(sw_raw_fence_blocks)),
                         sw_expected,
-                        f"{fname}: P16 guard=1 must retain expected explicit drain/RAW-fence counts",
+                        f"{fname}: explicit-wait guard=1 class must retain expected (drain, raw_fence) counts",
                     )
                 elif not allow_scratch:
                     self.assertEqual(
@@ -1949,10 +2020,32 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     )
 
             # 2. WMMA operand-WAR scan: every ds_load refill overlapping a prior v_wmma A/B
-            #    source register is preceded by a sufficient depctr_va_vdst wait. On P16 and
-            #    linear soft-cap tiles (explicit full-drain / RAW-fence classes), enforce strict
-            #    depctr_va_vdst(0)-only retirement so counted depctr_va_vdst(N>0) refills fail.
-            strict_va0 = "_ps16_" in fname or ("_logits_" in fname and "_linear_" in fname)
+            #    source register is preceded by a sufficient depctr_va_vdst wait. On every
+            #    explicit full-drain / RAW-fence class (all P16 tiles, linear soft-cap, linear
+            #    spilling D128 M128 [P16 + P>=64 sink/ALiBi], unmasked linear D64 M128 [P!=128],
+            #    and unmasked linear D64 M64), enforce strict depctr_va_vdst(0)-only retirement
+            #    so counted depctr_va_vdst(N>0) refills fail.
+            strict_va0 = (
+                "_ps16_" in fname
+                or ("_logits_" in fname and "_linear_" in fname)
+                or (
+                    "_qr_tdm_sched_" in fname
+                    and "_d128_" in fname
+                    and "_b128x128" in fname
+                    and "_linear_" in fname
+                    and ("_ps16_" in fname or "_sink_" in fname or "_alibi_" in fname)
+                )
+                or (
+                    "_qr_tdm_sched_" in fname
+                    and "_d64_" in fname
+                    and "_nmask_" in fname
+                    and "_linear_" in fname
+                    and (
+                        ("_b128x128" in fname and "_ps128_" not in fname)
+                        or "_b64x128" in fname
+                    )
+                )
+            )
             wmma_cnt, protected_cnt, hazards = scan_wmma_operand_war_hazards(
                 isa,
                 require_protected_per_func=True,

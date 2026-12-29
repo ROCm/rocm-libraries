@@ -90,23 +90,25 @@ inline constexpr bool fmha_page_tile_linear_m128_tuned_v =
     (Geometry::kM == 128 || Geometry::kM == 256) && !Problem::kHasLogitsSoftCap &&
     !fmha_page_tile_d128_m128_spills_v<Problem, Geometry>;
 
-// Linear M128 tiles of fmha_page_tile_linear_m128_tuned_v that also take the WMMA operand guard
-// (KeepOperandLive and the quad D64 read schedule): all except the unmasked D64 tiles of page
-// sizes >= 64 other than 128 (P64/P256/P1024), where clang 24's hoisted kPadSeqLenK column
-// comparisons hold 332 VGPRs and KeepOperandLive crosses the 336-VGPR limit of occupancy 3; those
-// keep the tuned options at occupancy 3. P16 unmasked D64 is already Occ=2 (397 VGPRs without the
-// guard, 422 VGPRs with it, 0 spills, and LDS-capped to 2 WGs/WGP by GetLaunchDynamicSmemSize()),
-// so excluding P16 gave no occupancy benefit while leaving it unguarded at Occ=2.
+// Unmasked linear D64 M128 page tiles at P >= 64 other than P128 (P64/P256/P1024): previously
+// excluded from kWmmaOperandGuard under COMPILER_GUARDS_WMMA_OPERANDS == 1 on earlier clang 24
+// snapshots, which left them without KeepOperandLive or explicit waits (168-246 counted
+// depctr_va_vdst(N > 0) ds_load refills). Enabling kWmmaOperandGuard with explicit GroupedDrain
+// waits (depctr_va_vdst(0)) eliminates all counted refills across all 12 generated P64 TUs plus
+// P256/P1024 direct instantiations with 0 B scratch while holding 317-330 VGPRs (Occ=3, <=336
+// VGPRs) on all non-ALiBi BF16/FP16 variants (improving ROCm 10.3 FP16 from 346/Occ=2 to
+// 330/Occ=3) and Occ=2 on ALiBi (369-380 VGPRs, matching baseline 364-374/Occ=2) on ROCm 10.2
+// (amdclang++ 10.2.0a20261013) and ROCm 10.3 (amdclang++ 10.3.0a20261117+bkc.20261214).
 template <typename Problem, typename Geometry>
-inline constexpr bool fmha_page_tile_linear_m128_guarded_v =
-    fmha_page_tile_linear_m128_tuned_v<Problem, Geometry> &&
-    !(Geometry::kHeadDimQK == 64 && !Problem::FmhaMask::IsMasking &&
-      Problem::kPageBlockSize >= 64 && Problem::kPageBlockSize != 128);
+inline constexpr bool fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v =
+    fmha_page_tile_linear_m128_tuned_v<Problem, Geometry> && Geometry::kM == 128 &&
+    Geometry::kHeadDimQK == 64 && !Problem::FmhaMask::IsMasking &&
+    Problem::kPageBlockSize >= 64 && Problem::kPageBlockSize != 128;
 
 // Unsplit D64 M64 linear page tiles (P64/P128, no sink, bias or soft cap): they mirror the
 // vectorized D64 M64 options (LDS drain before TDM issue, v_maximum3 and scalar row clamp 2 on
-// P128, and the WMMA operand guard on masked tiles; unmasked D64 M64 drops KeepOperandLive to stay
-// within the 256-VGPR occupancy-4 limit under clang 24's hoisted kPadSeqLenK comparisons).
+// P128, and the WMMA operand guard on all tiles; unmasked D64 M64 uses WmmaFirstPlacement RAW
+// fences under COMPILER_GUARDS_WMMA_OPERANDS == 1 to stay within Bank 0 / Occ=4).
 template <typename Problem, typename Geometry>
 inline constexpr bool fmha_page_tile_linear_d64_m64_v =
     !fmha_tdm_is_vectorized_kv<Problem>::value && !fmha_tdm_is_split_partial_v<Problem> &&
@@ -114,8 +116,19 @@ inline constexpr bool fmha_page_tile_linear_d64_m64_v =
     (Problem::kPageBlockSize == 64 || Problem::kPageBlockSize == 128) && !Problem::kHasSink &&
     Problem::BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !Problem::kHasLogitsSoftCap;
 
+// Unmasked linear D64 M64 page tiles (P64/P128, part of fmha_page_tile_linear_d64_m64_v):
+// GroupedDrain + KeepOperandLive would cross the 256-VGPR Bank-0 occupancy-4 ceiling under
+// clang 24's hoisted kPadSeqLenK comparisons, whereas omitting kWmmaOperandGuard left 27-30
+// counted depctr_va_vdst(N > 0) refills. Retaining WmmaFirstPlacement with explicit
+// WaitWmmaOperandsRead RAW fences (depctr_va_vdst(0)) under COMPILER_GUARDS_WMMA_OPERANDS == 1
+// eliminates all counted refills while staying strictly inside Bank 0 (226 VGPRs on ROCm 10.2,
+// 230 VGPRs on ROCm 10.3; Occ=4, 0 s_set_vgpr_msb, 0 B scratch) on both generated TUs.
+template <typename Problem, typename Geometry>
+inline constexpr bool fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v =
+    fmha_page_tile_linear_d64_m64_v<Problem, Geometry> && !Problem::FmhaMask::IsMasking;
+
 // Unmasked linear P128 D64 M128 tiles sit right at the 336-VGPR occupancy-3 ceiling on clang 24
-// once KeepOperandLive is enabled (fmha_page_tile_linear_m128_guarded_v): keep their prologue
+// once KeepOperandLive is enabled (fmha_page_tile_linear_m128_tuned_v): keep their prologue
 // scalar live ranges, 64-bit page-id batch form, and epilogue register allocation unchanged.
 template <typename Problem, typename Geometry>
 inline constexpr bool fmha_page_tile_tight_unmasked_linear_p128_d64_m128_v =
@@ -147,19 +160,27 @@ template <typename Problem, typename Geometry>
 inline constexpr bool fmha_page_tile_p16_d64_guard_waits_v =
     Problem::kPageBlockSize == 16 && Geometry::kHeadDimQK == 64;
 
-// Linear P16 D128 page tiles (part of fmha_page_tile_d128_m128_spills_v because prepared tile
-// bases require page_block_size >= 64) run at Occ=2 on gfx1250. Under
-// COMPILER_GUARDS_WMMA_OPERANDS == 1, omitting kWmmaOperandGuard left them with 114-390
-// compiler-counted s_wait_alu depctr_va_vdst(1/5/9) ds_load refills per TU, whereas enabling
+// Linear spilling D128 M128 page tiles (all linear tiles in fmha_page_tile_d128_m128_spills_v:
+// the 40 generated linear P16 D128 TUs plus the 32 generated linear P64/P128 D128 sink and ALiBi
+// TUs, as well as direct linear D128 M128 SplitPartial or ELEMENTWISE_BIAS instantiations). Under
+// COMPILER_GUARDS_WMMA_OPERANDS == 1, omitting kWmmaOperandGuard left 100-390 compiler-counted
+// s_wait_alu depctr_va_vdst(1/5/9) ds_load refills per TU (mostly at Occ=2), whereas enabling
 // GroupedDrain + KeepOperandLive (the guard=0 path) pushed non-softcap linear P16 D128 past
-// 512 VGPRs (534-574 VGPRs, Occ=1, 36-68 B scratch). Keeping WmmaFirstPlacement with explicit
+// 512 VGPRs (534-574 VGPRs, Occ=1, 36-68 B scratch). Retaining WmmaFirstPlacement with explicit
 // WaitWmmaOperandsRead RAW fences (matching fmha_page_tile_linear_softcap_v) eliminates all
-// counted ds_load WARs across every generated linear P16 D128 TU (depctr_va_vdst(0) only) with
-// 0 B scratch spill and Occ=2 (471-512 VGPRs) on all non-softcap variants.
+// counted ds_load WARs (depctr_va_vdst(0) only) with 0 B scratch across all 72 generated linear
+// spilling D128 M128 TUs measured on ROCm 10.2 (amdclang++ 10.2.0a20261013) and ROCm 10.3
+// (amdclang++ 10.3.0a20261117+bkc.20261214):
+//  - P16 D128 (40 TUs): ROCm 10.3 = 471-512 VGPRs (Occ=2) on all 28 non-softcap TUs and 504-514
+//    VGPRs on soft-cap (Occ=2 except 514/Occ=1 on mask+nsink); ROCm 10.2 = 450-487 VGPRs (Occ=2)
+//    on 36 TUs and 526 VGPRs (Occ=1) on ALiBi+mask (4 TUs).
+//  - P64/P128 D128 sink & ALiBi (32 TUs): ROCm 10.3 = 487-512 VGPRs (Occ=2) on all 16 P64 TUs
+//    and 8 P128 ALiBi TUs, 513 VGPRs (Occ=1, unchanged from baseline) on 8 P128 sink TUs; ROCm
+//    10.2 = 473-488 VGPRs (Occ=2) on all 32 TUs (improving P64 ALiBi mask from 530 to 487 VGPRs).
 template <typename Problem, typename Geometry>
-inline constexpr bool fmha_page_tile_p16_d128_linear_raw_fences_v =
-    !fmha_tdm_is_vectorized_kv<Problem>::value && Problem::kPageBlockSize == 16 &&
-    Geometry::kHeadDimQK == 128;
+inline constexpr bool fmha_page_tile_linear_d128_spills_raw_fences_v =
+    !fmha_tdm_is_vectorized_kv<Problem>::value &&
+    fmha_page_tile_d128_m128_spills_v<Problem, Geometry>;
 
 // 8-wave D128 M256xN128 3-slot 1-barrier anti-phase page tiles: use WmmaFirstPlacement with
 // depth-3 sliding KeepFragmentAlive under compiler guards (guard=1, matching PR #17530) and
@@ -1469,7 +1490,8 @@ inline constexpr bool kFmhaBatchPrefillPageTileGuardWaitsFor =
     detail::fmha_page_tile_d128_m128_spills_v<Problem, Geometry> ||
     detail::fmha_page_tile_linear_softcap_v<Problem, Geometry> ||
     detail::fmha_page_tile_p16_d64_guard_waits_v<Problem, Geometry> ||
-    detail::fmha_page_tile_p16_d128_linear_raw_fences_v<Problem, Geometry>;
+    detail::fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v<Problem, Geometry> ||
+    detail::fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v<Problem, Geometry>;
 
 template <typename Problem, typename Geometry = FmhaBatchPrefillPageTileGeometryFor<Problem>>
 using FmhaBatchPrefillPageTileOptionsFor = std::conditional_t<
@@ -1491,8 +1513,7 @@ using FmhaBatchPrefillPageTileOptionsFor = std::conditional_t<
                 true,
                 true,
                 1,
-                detail::fmha_page_tile_linear_m128_guarded_v<Problem, Geometry> ||
-                    kFmhaBatchPrefillPageTileGuardWaits,
+                true,
                 true,
                 kFmhaBatchPrefillPageTileGuardWaitsFor<Problem, Geometry>>,
             std::conditional_t<
@@ -1502,7 +1523,7 @@ using FmhaBatchPrefillPageTileOptionsFor = std::conditional_t<
                     false,
                     Problem::kPageBlockSize == 128,
                     Problem::kPageBlockSize == 128 ? 2 : 0,
-                    Problem::FmhaMask::IsMasking || kFmhaBatchPrefillPageTileGuardWaits,
+                    true,
                     true,
                     kFmhaBatchPrefillPageTileGuardWaitsFor<Problem, Geometry>>,
                 FmhaTdmSchedTuningOptions<
@@ -1513,7 +1534,7 @@ using FmhaBatchPrefillPageTileOptionsFor = std::conditional_t<
                     kFmhaBatchPrefillPageTileGuardWaits ||
                         detail::fmha_page_tile_linear_softcap_v<Problem, Geometry> ||
                         detail::fmha_page_tile_p16_d64_guard_waits_v<Problem, Geometry> ||
-                        detail::fmha_page_tile_p16_d128_linear_raw_fences_v<Problem, Geometry>,
+                        detail::fmha_page_tile_linear_d128_spills_raw_fences_v<Problem, Geometry>,
                     true,
                     kFmhaBatchPrefillPageTileGuardWaitsFor<Problem, Geometry>>>>,
         std::conditional_t<
@@ -1758,7 +1779,8 @@ using FmhaBatchPrefillPageTileScheduleFor = std::conditional_t<
         !detail::fmha_page_tile_d128_m256_3slot_v<Problem, Geometry> &&
         !detail::fmha_page_tile_linear_softcap_v<Problem, Geometry> &&
         !(!kFmhaBatchPrefillPageTileGuardWaits &&
-          detail::fmha_page_tile_p16_d128_linear_raw_fences_v<Problem, Geometry>) &&
+          (detail::fmha_page_tile_linear_d128_spills_raw_fences_v<Problem, Geometry> ||
+           detail::fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v<Problem, Geometry>)) &&
         std::is_same_v<
             typename FmhaBatchPrefillPageTileDefaultScheduleFor<Geometry>::LocalPlacement,
             FmhaTdmSchedWmmaFirstPlacement<FmhaBatchPrefillPageTileReadScheduleFor<Geometry>>>,
