@@ -7,15 +7,20 @@
                      <name>_WHPDS.yaml  (DoubleStep)
 
 The new files start with the kernels of the Default file, so that a type works before
-it is tuned. Replace them with tuned files of the same name. Files that exist are
-kept unless --overwrite is given; files of other types and of gfx1250-strict are ignored.
-Every kernel gets a new SolutionUID. --overwrite also replaces files that were tuned.
+it is tuned. Replace them with tuned files of the same name. Files of other types and of
+gfx1250-strict are ignored. Every new file gets new SolutionUIDs.
+
+Files that exist are kept. After a Default file was tuned again, --update replaces its
+copies. It keeps the files that were tuned or edited: only a copy that is as this script
+wrote it has a matching last line. A change that another tool makes to a copy, such as a
+new key, therefore makes it count as tuned. --overwrite replaces tuned files too.
 
 A kernel that the variant does not support is left out: wave tiles above 16 build only
 if A and B are both F8. Only libraries without a size table may lose a kernel.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -39,7 +44,29 @@ FLOAT8 = 15
 FP8_TYPES = (15, 16, 17, 18)  # F8, BF8, F8B8, B8F8
 MAX_WAVE_TILE = 16
 
+MARKER = re.compile(r"# Copied by seed_fast_accum_logic\.py from \S+ \(source (\w+), copy (\w+)\)\r?\n?\Z")
+
 Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def digest(text):
+    """Of all lines but the SolutionUIDs, which change without a new tuning."""
+    lines = [line for line in text.splitlines() if "SolutionUID:" not in line]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+def mark(text, name, source):
+    """``text`` with a last line that says it is a copy of the file ``name`` with the text ``source``."""
+    end = "" if text.endswith("\n") else "\n"
+    return f"{text}{end}# Copied by seed_fast_accum_logic.py from {name} (source {digest(source)}, copy {digest(text)})\n"
+
+
+def state(text, source):
+    """"current" or "stale" for a copy of a Default file, now ``source``; "tuned" for any other text."""
+    marker = MARKER.search(text)
+    if not marker or marker[2] != digest(text[:marker.start()]):
+        return "tuned"
+    return "current" if marker[1] == digest(source) else "stale"
 
 
 def isEligible(text):
@@ -139,26 +166,32 @@ def seedText(text, variant, drop, uids):
     return "".join(out)
 
 
-def seedFile(path, overwrite=False):
-    """Returns (files written, solutions dropped per file), or None for other types."""
+def read(path):
+    with open(path, newline="") as f:
+        return f.read()
+
+
+def seedFile(path, replace=("missing",)):
+    """Writes the files whose state is in ``replace``. Returns (files written, solutions dropped per
+    file, state of each file before), or None for other types."""
     path = Path(path)
     if re.search(r"_WHP[A-Z]+$", path.stem):
         return None
-    with open(path, newline="") as f:
-        text = f.read()
+    text = read(path)
     if not isEligible(text):
         return None
     targets = [(v, path.with_name(f"{path.stem}{placeholderSuffix(v)}{path.suffix}")) for v in VARIANTS]
-    targets = [(v, t) for v, t in targets if overwrite or not t.exists()]
+    states = {str(t): state(read(t), text) if t.exists() else "missing" for _, t in targets}
+    targets = [(v, t) for v, t in targets if states[str(t)] in replace]
     if not targets:
-        return [], 0
+        return [], 0, states
     try:
         data = yaml.load(text, Loader)  # nosec B506
         drop = unsupported(data)
         count = len(parts(data)[1]) - len(drop)
         for variant, target in targets:
             uids = [encode_solution_uid(generate_solution_id()) for _ in range(count)]
-            new = seedText(text, variant, drop, uids)
+            new = mark(seedText(text, variant, drop, uids), path.name, text)
             edited = yaml.load(new, Loader)  # nosec B506
             original = yaml.load(text, Loader)  # nosec B506
             if edited != expected(original, variant, drop, uids):
@@ -169,26 +202,38 @@ def seedFile(path, overwrite=False):
             os.replace(temporary, target)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
-    return [str(t) for _, t in targets], len(drop)
+    return [str(t) for _, t in targets], len(drop), states
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="+", type=Path, help="Default logic files, or directories to search")
-    parser.add_argument("--overwrite", action="store_true", help="replace files that exist, tuned ones included")
+    existing = parser.add_mutually_exclusive_group()
+    existing.add_argument("--update", action="store_true", help="replace copies whose Default file changed")
+    existing.add_argument("--overwrite", action="store_true", help="replace files that exist, tuned ones included")
     parser.add_argument("--jobs", type=int, default=min(32, os.cpu_count() or 1))
     args = parser.parse_args()
 
     files = sorted({f for p in args.paths for f in (p.rglob("*.yaml") if p.is_dir() else [p])})
-    written, eligible = [], 0
+    replace = ("missing",) + ("stale",) * args.update
+    if args.overwrite:
+        replace = ("missing", "stale", "current", "tuned")
+    written, eligible, kept = [], 0, {"stale": [], "tuned": []}
     with ProcessPoolExecutor(args.jobs) as pool:
-        for path, result in zip(files, pool.map(seedFile, files, [args.overwrite] * len(files))):
+        for path, result in zip(files, pool.map(seedFile, files, [replace] * len(files))):
             if result is None:
                 continue
             eligible += 1
             written += map(Path, result[0])
             if result[1]:
                 print(f"{path.name}: left out {result[1]} unsupported kernel(s) per variant")
+            for target, was in result[2].items():
+                if was in kept and target not in result[0]:
+                    kept[was].append(target)
+    for target in kept["tuned"]:
+        print(f"kept, tuned or edited: {target}")
+    for target in kept["stale"]:
+        print(f"kept, but its Default file changed (see --update): {target}")
     # The processes draw their UIDs independently. The files that existed come first, so they keep theirs.
     new = set(written)
     replaced = rewrite_colliding_solution_uids([f for f in files if f not in new] + written)
