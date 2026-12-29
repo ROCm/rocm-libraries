@@ -38,6 +38,15 @@ def test_records_list_every_lds_instruction_and_every_tokened_one_in_program_ord
     ]
 
 
+def test_records_can_come_from_another_source_than_the_token():
+    named = {"DSStoreB32": (3,), "SNop": ()}
+    assert tokenRecords(_body(), lambda inst: named.get(type(inst).__name__)) == [
+        (("loop body",), "DSLoadB64", True, None),
+        (("loop body",), "DSStoreB32", True, (3,)),
+        ((), "SNop", False, ()),
+    ]
+
+
 def test_rendered_dump_counts_the_lds_instructions_without_a_token():
     assert renderTokenDump(tokenRecords(_body()), "k") == (
         "gir-memtoken-dump kernel=k\n"

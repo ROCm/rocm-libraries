@@ -83,8 +83,8 @@ from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSw
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
-from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
-                                            LdsTokenState, recorderOf)
+from .Components.GirFrame.Recorder import (LOCAL_WRITES, NOTE, WRITE, ActionLog, LdsStorageMap,
+                                            LdsTokenState, dropNotes, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
@@ -226,13 +226,17 @@ def applyStinkyTofuOverrides(options, *overrideSets):
   return options
 
 
-def stripGirFencedBarriers(rootModule):
+def stripGirFencedBarriers(rootModule, records):
   """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
   how many: those between its first and last action. A barrier before the first one orders LDS
   accesses the frame contract does not describe; one after the last action (the tail loop, the
-  epilogue), a cluster-scope barrier and a scaffold-owned sync stay as well."""
-  actions = [index for index, item in enumerate(rootModule.flatitems())
-             if sched_is_instruction(item) and item.getGirActionData() is not None]
+  epilogue), a cluster-scope barrier and a scaffold-owned sync stay as well. `records` is the
+  kernel's `ActionLog.records`; an instruction it only notes the buffers of is no action."""
+  def isAction(item):
+    data = item.getGirActionData() if sched_is_instruction(item) else None
+    return data is not None and records[data["action_id"]].kind != NOTE
+
+  actions = [index for index, item in enumerate(rootModule.flatitems()) if isAction(item)]
   first = actions[0] if actions else -1
   last = actions[-1] if actions else -1
   position = 0
@@ -765,6 +769,7 @@ class StateValues:
   IncLdsBufSwitch: bool                  = False
   ldsTokens: LdsTokenState               = field(default_factory=LdsTokenState)
   girRecording: bool                     = False
+  girNoting: bool                        = False
   girRegionOpen: bool                    = False
   oneBufferScheduling: bool              = False
   doPackPreSchedulingThisLoop: bool      = False
@@ -8073,7 +8078,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
     if GirFrameMode.ownsLegacyLds(kernel):
-      removedCount = stripGirFencedBarriers(module)
+      removedCount = stripGirFencedBarriers(module, self.girActions.records)
       print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
              f"{removedCount} barrier(s) between its first and last action")
 
@@ -9106,10 +9111,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       girFrameDump = frameDumpPaths(kernel, self.debugConfig.splitGSU, stinky_module_options)
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
-        writeTokenDump(memTokenDump, moduleKernelBody.body)
+        # The records are named by provisional ids, which `nameActions` replaces.
+        writeTokenDump(memTokenDump, moduleKernelBody.body,
+                       *([recorderOf(self).buffersOf] if self.states.girNoting else []))
       # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
+      if legacyFrame is None and self.states.girNoting:
+        dropNotes(moduleKernelBody.body, self.girActions.records)
       if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
         handOver(legacyFrame)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
@@ -13798,8 +13807,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def postMainLoopBarrierCheckAndReset(self, kernel, rootModule):
     """
-    Rebuild SBarrier placement from dynamic memory-token usage:
-      - Token count is discovered from instruction token API at runtime
+    Rebuild SBarrier placement from the LDS buffers each instruction names, which the GIR frame
+    recorder noted as it was written (`buffersOf`). A token below is the number of such a buffer:
       - tensor_load / ds_write => write access
       - ds_read => read access
       - Writing -> Read transition: insert barrier, state=Reading
@@ -13916,13 +13925,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         return "read"
       return None
 
+    recorder = recorderOf(self)
+
     def _getTokenList(inst: Instruction):
-      # This pass only relies on the existing mem-token API.
-      if hasattr(inst, "getMemToken"):
-        memTokenObj = inst.getMemToken()
-        if memTokenObj is not None and hasattr(memTokenObj, "tokens"):
-          return list(memTokenObj.tokens)
-      return []
+      return list(recorder.buffersOf(inst) or ())
 
     def _accessPhase(access):
       return "writing" if access == "write" else "reading"
@@ -14119,7 +14125,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # exactly that linear pass. Rotating tokens are the exception at any PGR: the
     # back edge renames them, so the linear walk reads each token's phase off the
     # wrong buffer and misses every loop-carried hazard.
-    ldsTokenBackEdgeMap = recorderOf(self).cursor.backEdgeMap()
+    ldsTokenBackEdgeMap = recorder.cursor.backEdgeMap()
     loopEntryOverride = {}
     loopPendingTokens = set()
     loopHeadInfo = _detectLoopHeadInfo() \
@@ -14322,7 +14328,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.setOverflowedResources(kernel, 10)
       return
 
-    recorder = recorderOf(self)
     barrierRegion = (logical_region("postMainLoopBarrier")
                      if not kernel.get("UseSubtileImpl", False) else contextlib.nullcontext())
     with barrierRegion:

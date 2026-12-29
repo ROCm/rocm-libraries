@@ -78,20 +78,26 @@ _PROBE = next(entry for entry in MANIFEST
 
 
 def _skip_stamp():
-    from tensilelite.Components.GirFrame import Finalize, Recorder
+    """The first ds access of the kernel described to nobody: its action data goes just before
+    `Finalize` names the actions, once the barrier planner has read its buffers from it."""
+    from rocisa.instruction import GirActionKind
+    from tensilelite.Components.GirFrame import Finalize
+    from tensilelite.ir import sched_is_instruction
 
-    original = Recorder._attachTokens
-    skipped = []
+    original = Finalize.dropNotes
 
-    def attach(inst, tokens, data=None):
-        if data is not None and data.kind == "Ds" and not skipped:
-            skipped.append(data.action)
-            data = None
-        return original(inst, tokens, data)
+    def dropNotes(body, records):
+        original(body, records)
+        stamped = [(item, item.getGirActionData()) for item in body.flatitems()
+                   if sched_is_instruction(item) and item.getGirActionData() is not None]
+        action = next(data["action_id"] for _, data in stamped
+                      if data["kind"] == GirActionKind.Ds.value)
+        for item, data in stamped:
+            if data["action_id"] == action:
+                item.clearGirActionData()
 
-    Recorder._attachTokens = attach
+    Finalize.dropNotes = dropNotes
     Finalize.checkCoverage = lambda *args, **kwargs: None
-    Finalize.checkFences = lambda *args, **kwargs: None
     return _PROBE.config, _PROBE.problem
 
 

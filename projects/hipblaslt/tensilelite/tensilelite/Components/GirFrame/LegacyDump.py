@@ -4,10 +4,10 @@
 render the `LegacyFrame` that `Finalize.nameActions` derived from the finished kernel body.
 
 - `frontendDump`, the frontend half of the GIR frame differential (`StinkyTofuGirFrameDumpDir`):
-  `DumpFormat` records with `mode=legacy` in the header and each action's tokens. Its frames are
-  the ones a walk of the region's CFG reaches when every marked swap moves its generations on by
-  one, which is what the hardware addresses do. StinkyTofu derives its own from the contract, so
-  `FrameDiff` checks that the contract says what the swaps do.
+  `DumpFormat` records with `mode=legacy` in the header and the LDS buffers each action names. Its
+  frames are the ones a walk of the region's CFG reaches when every marked swap moves its
+  generations on by one, which is what the hardware addresses do. StinkyTofu derives its own from
+  the contract, so `FrameDiff` checks that the contract says what the swaps do.
 - `girText`, the frame as a GIR program (`OutputLoopIR`), rendered by the `gir_text` that writes a
   loop-model kernel's `.gir`: a block per basic block, an access as a move of buffers named by
   generation and delta, a swap as a mark, and a block's swaps as a phase bind on every edge that
@@ -16,7 +16,7 @@ render the `LegacyFrame` that `Finalize.nameActions` derived from the finished k
 """
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ...Lowering import gir_text
 from ...Lowering.gir import nodes
@@ -53,12 +53,11 @@ def reachableFrames(frame):
 
 @dataclass
 class _Facts:
-    """An action as its instructions carry it: the GIR action data and the first of them, how many
-    carry it, and the tokens they hold."""
+    """An action as its instructions carry it: the GIR action data and the first of them, and how
+    many carry it."""
     data: dict
     first: object
     count: int = 0
-    tokens: set = field(default_factory=set)
 
 
 def _actionFacts(frame):
@@ -71,8 +70,6 @@ def _actionFacts(frame):
                 continue
             facts = out.setdefault(int(data["action_id"]), _Facts(data, inst))
             facts.count += 1
-            memToken = inst.getMemToken()
-            facts.tokens.update(memToken.tokens if memToken is not None else ())
     return out
 
 
@@ -96,7 +93,7 @@ def _actionRecords(frame, facts):
         yield ("action id=%d kind=%s block=%s anchor=%d accesses=%d insts=%d tokens=%s"
                % (action, kind, frame.names[block.index], block.anchor,
                   len(facts[action].data["accesses"]), facts[action].count,
-                  join(sorted(facts[action].tokens))))
+                  join(sorted(frame.buffers[action]))))
 
 
 def _frameRecords(frame):

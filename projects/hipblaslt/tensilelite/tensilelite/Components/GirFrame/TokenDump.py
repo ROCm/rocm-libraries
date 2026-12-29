@@ -4,7 +4,8 @@
 
 Every LDS instruction, with or without a token, and every other instruction that carries one, in
 program order and with the names of the modules enclosing it. A change that only moves where
-tokens are written must leave this stream unchanged, so it is compared before and after.
+tokens are written must leave this stream unchanged, so it is compared before and after. For a
+kernel whose LDS buffers the GIR frame recorder notes, the stream comes from those records.
 """
 
 import os
@@ -21,8 +22,14 @@ def _ldsInstructionClasses():
     return (LocalReadInstruction, LocalWriteInstruction, TensorLoadToLds, TensorStoreFromLds)
 
 
-def tokenRecords(body):
-    """`[(module path, class name, is LDS, tokens or None)]` for `body`, in program order."""
+def _tokensOf(inst):
+    token = inst.getMemToken()
+    return None if token is None else tuple(int(t) for t in token.tokens)
+
+
+def tokenRecords(body, buffersOf=_tokensOf):
+    """`[(module path, class name, is LDS, tokens or None)]` for `body`, in program order.
+    `buffersOf` gives the tokens of an instruction, those on it by default."""
     from rocisa.code import Module
     from ...ir import sched_is_instruction, sched_rocisa_view
     lds = _ldsInstructionClasses()
@@ -33,13 +40,12 @@ def tokenRecords(body):
             if isinstance(item, Module):
                 walk(item, path + (str(item.name) or "-",))
             elif sched_is_instruction(item):
-                token = item.getMemToken()
+                tokens = buffersOf(item)
                 view = sched_rocisa_view(item)
                 isLds = isinstance(view, lds)
-                if token is None and not isLds:
+                if tokens is None and not isLds:
                     continue
-                records.append((path, type(view).__name__, isLds,
-                                None if token is None else tuple(int(t) for t in token.tokens)))
+                records.append((path, type(view).__name__, isLds, tokens))
 
     walk(body, ())
     return records
@@ -86,8 +92,9 @@ def tokenDumpPath(kernel, splitGSU):
     return os.path.join(directory, getKernelFileBase(splitGSU, kernel) + DUMP_SUFFIX)
 
 
-def writeTokenDump(path, body):
-    """Write the token stream of `body` to `path`, replacing any earlier dump of this kernel."""
+def writeTokenDump(path, body, buffersOf=_tokensOf):
+    """Write the token stream of `body` (`tokenRecords`) to `path`, replacing any earlier dump of
+    this kernel."""
     kernelName = os.path.basename(path)[:-len(DUMP_SUFFIX)]
     with open(path, "w", encoding="utf-8") as dump:
-        dump.write(renderTokenDump(tokenRecords(body), kernelName))
+        dump.write(renderTokenDump(tokenRecords(body, buffersOf), kernelName))

@@ -253,7 +253,8 @@ def test_a_barrier_guards_the_buffers_of_the_accesses_that_need_it():
     data = fence.getGirActionData()
     record = recorder.actions.records[data["action_id"]]
     assert record == Recorder.ActionRecord(Recorder.FENCE,
-                                           guards=(Recorder.READ_STREAM, Recorder.READ_STREAM))
+                                           guards=(Recorder.READ_STREAM, Recorder.READ_STREAM),
+                                           buffers=(0,))
     assert [(a["operand"], a["absolute"]) for a in data["accesses"]] == [(0, 0), (1, 0)]
     assert list(fence.getMemToken().tokens) == [0]
 
@@ -415,8 +416,10 @@ def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_ope
     assert [(a["operand"], a["absolute"], a["is_write"]) for a in store.getGirActionData()["accesses"]] \
         == [(0, 0, True), (1, 0, True)]
     assert recorder.actions.records == {
-        0: Recorder.ActionRecord(Recorder.ACCESS, "read", True, storage=Recorder.OPERAND),
-        1: Recorder.ActionRecord(Recorder.ACCESS, "write", False, storage=Recorder.EPILOGUE)}
+        0: Recorder.ActionRecord(Recorder.ACCESS, "read", True, storage=Recorder.OPERAND,
+                                 buffers=(1,)),
+        1: Recorder.ActionRecord(Recorder.ACCESS, "write", False, storage=Recorder.EPILOGUE,
+                                 buffers=(0,))}
 
 
 def test_a_read_notes_how_far_ahead_it_reaches_and_a_detour_marks_the_swaps_of_its_arm():
@@ -475,6 +478,80 @@ def test_an_access_naming_no_tokens_keeps_none_and_a_permute_describes_no_access
     permute = DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))
     recorder.ldsAccess(permute, Recorder.EPILOGUE_LDS, Recorder.READ)
     assert list(permute.getMemToken().tokens) == [0] and permute.getGirActionData() is None
+
+
+def _noting(recording=True, **overrides):
+    """A recorder whose kernel the barrier planner runs on, described to StinkyTofu or not."""
+    states, recorder = recorded(**overrides)
+    states.girNoting = True
+    states.girRecording = states.girFencing = states.girRegionOpen = recording
+    return states, recorder
+
+
+def _write():
+    return DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+
+
+@pytest.mark.parametrize("recording", [True, False], ids=["recorded", "off"])
+def test_the_recorder_says_which_buffers_each_instruction_names(recording, monkeypatch):
+    """What the barrier planner asks for, inside and outside the region StinkyTofu analyses and in
+    a kernel that stays Off. It names what no access of the contract does: the lanes of a
+    ds_bpermute and the epilogue's own buffer. An access that names none is not seen."""
+    monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+    use_isa("gfx1250", 32)
+    states, recorder = _noting(recording, _SeparateEpilogueLds=True)
+    recorder.cursor.swapRead()
+    epilogue = states.ldsTokens.epilogue
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [1])
+    permute = recorder.ldsAccess(DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2)),
+                                 Recorder.MAILBOX_LDS, Recorder.READ)
+    unnamed = recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, ())
+    guard = recorder.barrier(SBarrier(comment=""), storage=Recorder.EPILOGUE_LDS)
+    local = recorder.barrier(SBarrier(comment=""), storage=Recorder.LOCAL_WRITES)
+    states.girRegionOpen = False
+    store = recorder.ldsAccess(_write(), Recorder.EPILOGUE_LDS, Recorder.WRITE)
+    noop = recorder.ldsAccess(_write(), None, Recorder.WRITE, [0, 1])
+    assert epilogue >= states.numLDSBlk
+    assert [recorder.buffersOf(inst) for inst in
+            (read, permute, unnamed, guard, local, store, noop, SNop(0, ""))] \
+        == [(1,), (0,), None, (epilogue,), (0,), (epilogue,), (0, 1), None]
+    kinds = [None if inst.getGirActionData() is None
+             else recorder.actions.records[inst.getGirActionData()["action_id"]].kind
+             for inst in (read, permute, unnamed, guard, local, store, noop)]
+    note = Recorder.NOTE
+    assert kinds == ([Recorder.ACCESS, note, Recorder.ACCESS, note, Recorder.FENCE, note, note]
+                     if recording else [note, note, None, note, note, note, note])
+
+    body = Module("body")
+    for inst in (read, permute, unnamed, guard, local, store, noop):
+        body.add(inst)
+    body.add(TextBlock("// comment\n"))
+    Recorder.dropNotes(body, recorder.actions.records)
+    assert [inst.getGirActionData() is not None for inst in (read, permute, unnamed, guard, local,
+                                                             store, noop)] \
+        == [kind not in (None, note) for kind in kinds]
+
+
+def test_a_write_retagged_outside_the_region_notes_its_new_buffer():
+    states, recorder = _noting(recording=False)
+    write = recorder.ldsAccess(_write(), Recorder.operand("A"), Recorder.WRITE)
+    recorder.cursor.swapWrite()
+    recorder.retagWrite(write)
+    assert recorder.buffersOf(write) == (1,)
+
+
+@pytest.mark.parametrize("fault", ["wrong", "missing"])
+def test_buffers_that_differ_from_the_token_are_refused(fault, monkeypatch):
+    monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+    _, recorder = _noting()
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    assert recorder.buffersOf(read) == (0,)
+    if fault == "wrong":
+        recorder.actions.records[0] = recorder.actions.records[0]._replace(buffers=(1,))
+    else:
+        read.clearGirActionData()
+    with pytest.raises(Recorder.GirFrameCheckError, match="is recorded with buffers"):
+        recorder.buffersOf(read)
 
 
 def test_the_tdm_components_put_the_action_data_on_what_they_issue():
