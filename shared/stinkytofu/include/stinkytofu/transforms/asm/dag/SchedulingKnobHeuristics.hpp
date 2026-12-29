@@ -91,6 +91,8 @@ struct SchedulingFeatures {
     int waveGroup1 = 0;
     int prefetchGlobalRead = 0;
     int prefetchLocalRead = 0;
+    bool hasHiPrecPhaseClone = false;
+    bool hasNoLoadLoop = false;
 };
 
 struct ResolvedSchedulingKnobs {
@@ -110,6 +112,15 @@ struct ResolvedSchedulingKnobs {
     /// Extra cycles between an after-barrier and the before-side ds_loads. 0 disables.
     int tensorLoadDsLoadGapCycles = kStaticDefaultTensorLoadDsLoadGapCycles;
     SchedulingKnobSource tensorLoadDsLoadGapCyclesSource = SchedulingKnobSource::StaticDefault;
+    /// Flip XORs hoisted per coin-1 block in WmmaHiPrecPhase. 0 disables.
+    int wmmaHiPrecPhaseHoistXors = 0;
+    SchedulingKnobSource wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::StaticDefault;
+    /// Issue undated ds_loads read by a VALU in the current region first.
+    bool dsLoadForRegionValuFirst = false;
+    SchedulingKnobSource dsLoadForRegionValuFirstSource = SchedulingKnobSource::StaticDefault;
+    /// Policy recommendation for DsSpread (false when hoisting XORs).
+    bool dsSpread = true;
+    SchedulingKnobSource dsSpreadSource = SchedulingKnobSource::StaticDefault;
 };
 
 /// Per-knob user overrides. nullopt = unset (eligible for policy / static).
@@ -118,6 +129,8 @@ struct SchedulingKnobOverrides {
     std::optional<bool> reduceClusterBarrierPerLoop;
     std::optional<int> tensorLoadWmmaSpace;
     std::optional<int> tensorLoadDsLoadGapCycles;
+    std::optional<int> wmmaHiPrecPhaseHoistXors;
+    std::optional<bool> dsLoadForRegionValuFirst;
 };
 
 struct SchedulingKnobPolicy {

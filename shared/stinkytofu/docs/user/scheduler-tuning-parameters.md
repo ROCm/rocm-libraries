@@ -183,8 +183,8 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 |---|---|---|---|
 | `WmmaParentValuLeadWindows` | 2 | – | How many WMMA windows before its first consumer a VALU that feeds a WMMA may issue. The ds pacer moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount. `WmmaHiPrec` kernels set 48 for large wave tiles. |
 | `WmmaParentValuFirst` | false | – | A ready VALU that feeds a WMMA goes before ds_loads and other fillers, past the fill quota, while a VALU slot is free. Use it with a larger lead. `WmmaHiPrec` DoubleStep kernels set it for large wave tiles. |
-| `WmmaHiPrecPhaseHoistXors` | 0 (off) | `--RegionClonePass=hiPrecPhase,hoistXors` (pass, 64) | In the coin 1 loop of `WmmaHiPrec` FlipNegate, move up to N operand-flip XORs from the start of each block into the blocks that run before it. A moved XOR also runs when the loop exits, so do not set it for a kernel whose no-load loop reads the operands. Not set by TensileLite. |
-| `DsLoadForRegionValuFirst` | false | – | Among the ds_loads without a WMMA consumer in the region, issue those that a VALU of the region reads first. For use with `WmmaHiPrecPhaseHoistXors`. |
+| `WmmaHiPrecPhaseHoistXors` | -1 → heuristic | `--RegionClonePass=hiPrecPhase,hoistXors` (pass, 64) | In the coin 1 loop of `WmmaHiPrec` FlipNegate, move up to N operand-flip XORs from the start of each block into the blocks that run before it. Unset turns on 64 for large `WmmaHiPrecPhase` loops (`wmmaCount >= 128`) without a no-load loop. |
+| `DsLoadForRegionValuFirst` | -1 → heuristic | – | Among the ds_loads without a WMMA consumer in the region, issue those that a VALU of the region reads first. Unset follows `WmmaHiPrecPhaseHoistXors`. |
 
 ## Hazards and barriers
 

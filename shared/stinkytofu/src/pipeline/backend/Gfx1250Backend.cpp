@@ -102,7 +102,7 @@ bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt
 void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptLevel optLevel,
                             bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval,
                             std::vector<CloneSpec> earlyPhaseClones = {},
-                            int hiPrecParitySgpr = -1) {
+                            int hiPrecParitySgpr = -1, int hiPrecHoistXors = 0) {
     // Verify IR integrity before running any passes
     // This catches IR corruption early before it propagates through optimization
     pm.addPass(createStinkyIRVerifierPass());
@@ -112,7 +112,7 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
         // bodies are each scheduled with their actual (post-deletion) v_xor set.
         pm.addPass(createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr,
-                                         module.getModuleOptions().WmmaHiPrecPhaseHoistXors));
+                                         hiPrecHoistXors));
     }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
@@ -255,8 +255,9 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.wmmaParentValuFirst =
                     moduleOptions.WmmaParentValuFirst;
                 passFeatureConfig.dagFeatures.dsLoadForRegionValuFirst =
-                    moduleOptions.DsLoadForRegionValuFirst;
-                passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
+                    resolvedKnobs.dsLoadForRegionValuFirst;
+                passFeatureConfig.dagFeatures.dsSpread =
+                    moduleOptions.DsSpread && resolvedKnobs.dsSpread;
                 passFeatureConfig.dagFeatures.dsCatchUpMode =
                     static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
@@ -289,7 +290,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 shouldInsertGirFrameWaits(module, moduleOptions.EnableWaitCntInsertion);
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
                                    runScheduler, moduleOptions.DisableWaitCntRemoval,
-                                   std::move(earlyPhaseClones), hiPrecParitySgpr);
+                                   std::move(earlyPhaseClones), hiPrecParitySgpr,
+                                   resolvedKnobs.wmmaHiPrecPhaseHoistXors);
             PB.applyExtensionPoint(PipelineExtensionPoint::InnerRegionEnd, innerPM, module);
             if (moduleOptions.EnableWaitCntInsertion) {
                 WaitCntInsertionOptions waitCntOptions;

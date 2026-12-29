@@ -70,6 +70,10 @@ SchedulingKnobOverrides schedulingKnobOverridesFromModuleOptions(
     if (opts.TensorLoadWmmaSpace >= 0) out.tensorLoadWmmaSpace = opts.TensorLoadWmmaSpace;
     if (opts.TensorLoadDsLoadGapCycles >= 0)
         out.tensorLoadDsLoadGapCycles = opts.TensorLoadDsLoadGapCycles;
+    if (opts.WmmaHiPrecPhaseHoistXors >= 0)
+        out.wmmaHiPrecPhaseHoistXors = opts.WmmaHiPrecPhaseHoistXors;
+    if (opts.DsLoadForRegionValuFirst >= 0)
+        out.dsLoadForRegionValuFirst = opts.DsLoadForRegionValuFirst != 0;
     return out;
 }
 
@@ -84,6 +88,13 @@ SchedulingFeatures schedulingFeaturesFromModule(const StinkyAsmModule& module) {
     features.waveGroup1 = opts.WaveGroup1;
     features.prefetchGlobalRead = opts.PrefetchGlobalRead;
     features.prefetchLocalRead = opts.PrefetchLocalRead;
+    for (const CloneSpec& spec : opts.CloneList) {
+        if (spec.name == "WmmaHiPrecPhase") {
+            features.hasHiPrecPhaseClone = true;
+            break;
+        }
+    }
+    features.hasNoLoadLoop = module.findGroupRange("noLoadLoopBody").has_value();
     return features;
 }
 
@@ -114,6 +125,18 @@ ResolvedSchedulingKnobs HeuristicSchedulingKnobPolicy::propose(const SchedulingF
     out.tensorLoadWmmaSpaceSource = SchedulingKnobSource::Policy;
     out.tensorLoadDsLoadGapCycles = kPolicyTensorLoadDsLoadGapCycles;
     out.tensorLoadDsLoadGapCyclesSource = SchedulingKnobSource::Policy;
+
+    // WmmaHiPrec FlipNegate on large wave tiles (>= 128 WMMAs, e.g. MIWT 8x8)
+    // without a no-load loop: hoist 64 coin-1 flip XORs into the previous stage,
+    // prioritize their ds_loads, and disable DsSpread so they arrive in time.
+    const bool hoistHiPrecXors =
+        features.hasHiPrecPhaseClone && !features.hasNoLoadLoop && features.stats.wmmaCount >= 128;
+    out.wmmaHiPrecPhaseHoistXors = hoistHiPrecXors ? 64 : 0;
+    out.wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::Policy;
+    out.dsLoadForRegionValuFirst = hoistHiPrecXors;
+    out.dsLoadForRegionValuFirstSource = SchedulingKnobSource::Policy;
+    out.dsSpread = !hoistHiPrecXors;
+    out.dsSpreadSource = SchedulingKnobSource::Policy;
 
     return out;
 }
@@ -183,6 +206,36 @@ ResolvedSchedulingKnobs resolveSchedulingKnobs(const SchedulingFeatures& feature
         out.tensorLoadDsLoadGapCyclesSource = SchedulingKnobSource::StaticDefault;
     }
 
+    if (overrides.wmmaHiPrecPhaseHoistXors.has_value()) {
+        out.wmmaHiPrecPhaseHoistXors = *overrides.wmmaHiPrecPhaseHoistXors;
+        out.wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::User;
+    } else if (!features.stats.degenerate()) {
+        out.wmmaHiPrecPhaseHoistXors = proposed.wmmaHiPrecPhaseHoistXors;
+        out.wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::Policy;
+    } else {
+        out.wmmaHiPrecPhaseHoistXors = defaults.wmmaHiPrecPhaseHoistXors;
+        out.wmmaHiPrecPhaseHoistXorsSource = SchedulingKnobSource::StaticDefault;
+    }
+
+    if (overrides.dsLoadForRegionValuFirst.has_value()) {
+        out.dsLoadForRegionValuFirst = *overrides.dsLoadForRegionValuFirst;
+        out.dsLoadForRegionValuFirstSource = SchedulingKnobSource::User;
+    } else if (!features.stats.degenerate()) {
+        out.dsLoadForRegionValuFirst = proposed.dsLoadForRegionValuFirst;
+        out.dsLoadForRegionValuFirstSource = SchedulingKnobSource::Policy;
+    } else {
+        out.dsLoadForRegionValuFirst = defaults.dsLoadForRegionValuFirst;
+        out.dsLoadForRegionValuFirstSource = SchedulingKnobSource::StaticDefault;
+    }
+
+    if (!features.stats.degenerate()) {
+        out.dsSpread = proposed.dsSpread;
+        out.dsSpreadSource = SchedulingKnobSource::Policy;
+    } else {
+        out.dsSpread = defaults.dsSpread;
+        out.dsSpreadSource = SchedulingKnobSource::StaticDefault;
+    }
+
     return out;
 }
 
@@ -225,7 +278,13 @@ void logResolvedSchedulingKnobs(std::ostream& os, std::string_view moduleName,
        << " tensorLoadWmmaSpace=" << resolved.tensorLoadWmmaSpace << "("
        << schedulingKnobSourceName(resolved.tensorLoadWmmaSpaceSource) << ")"
        << " tensorLoadDsLoadGapCycles=" << resolved.tensorLoadDsLoadGapCycles << "("
-       << schedulingKnobSourceName(resolved.tensorLoadDsLoadGapCyclesSource) << ")";
+       << schedulingKnobSourceName(resolved.tensorLoadDsLoadGapCyclesSource) << ")"
+       << " wmmaHiPrecPhaseHoistXors=" << resolved.wmmaHiPrecPhaseHoistXors << "("
+       << schedulingKnobSourceName(resolved.wmmaHiPrecPhaseHoistXorsSource) << ")"
+       << " dsLoadForRegionValuFirst=" << resolved.dsLoadForRegionValuFirst << "("
+       << schedulingKnobSourceName(resolved.dsLoadForRegionValuFirstSource) << ")"
+       << " dsSpread=" << resolved.dsSpread << "("
+       << schedulingKnobSourceName(resolved.dsSpreadSource) << ")";
     os << "\n";
 }
 

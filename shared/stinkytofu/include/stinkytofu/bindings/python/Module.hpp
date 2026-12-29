@@ -162,10 +162,10 @@
 #define MODULE_OPTIONS_WITH_DEFAULTS_LIST(X)                                                       \
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
-    X(DsLoadForRegionValuFirst, bool, false)                                                       \
+    X(DsLoadForRegionValuFirst, int, -1)  /* <0 unset; 0 off; >0 next-stage ds_loads for VALU */   \
     X(WmmaParentValuLeadWindows, int, 2)  /* VALU feeding a WMMA: earliest window before it */     \
     X(WmmaParentValuFirst, bool, false)   /* VALU feeding a WMMA outranks ds_loads and fillers */  \
-    X(WmmaHiPrecPhaseHoistXors, int, 0)   /* coin 1 loop: flip XORs moved up per block */          \
+    X(WmmaHiPrecPhaseHoistXors, int, -1)  /* <0 unset; 0 off; >0 coin 1 XORs moved up per block */ \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
