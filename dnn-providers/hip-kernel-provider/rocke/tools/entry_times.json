@@ -141,7 +141,6 @@
         "rocke_library_mla_pytest",
         "rocke_native_golden_ll",
         "rocke_optimization_barrier_hip_pair",
-        "rocke_pytest_runtime_tools",
         "rocke_reference_common_pytest"
       ],
       "five gfx942 runs of the four standard shards at b10fe865e92 in the CI container": [
@@ -213,6 +212,9 @@
       "Linux gfx94X TheRock Multi-Arch CI run 52196456998 at 206f57c9036, 2026-12-28: all four standard hipkernelprovider shards": [
         "rocke_library_attention_bwd_cpu_pytest",
         "rocke_library_gdn_pytest"
+      ],
+      "Linux: the recorded seconds of each entry scaled by its test-count growth to the tests it selects at d41ae019f1b, 2026-12-29 (an estimate, not a measurement; replace it from the first CI run of these tests)": [
+        "rocke_pytest_runtime_tools"
       ]
     },
     "seconds": {
@@ -342,7 +344,7 @@
       "rocke_pytest_core": 51.59,
       "rocke_pytest_instances_dispatch": 27.94,
       "rocke_pytest_other": 58.36,
-      "rocke_pytest_runtime_tools": 16.82,
+      "rocke_pytest_runtime_tools": 17.59,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
       "rocke_reference_common_pytest": 12.47,
@@ -1058,7 +1060,7 @@
       "rocke_pytest_core": 13402,
       "rocke_pytest_instances_dispatch": 980,
       "rocke_pytest_other": 1795,
-      "rocke_pytest_runtime_tools": 1155,
+      "rocke_pytest_runtime_tools": 1208,
       "rocke_reference_common_pytest": 483,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
       "rocke_sdpa_reference_unit_pytest": 129,
@@ -1088,7 +1090,6 @@
       "rocke_library_sdpa_pytest",
       "rocke_pytest_instances_dispatch",
       "rocke_pytest_other",
-      "rocke_pytest_runtime_tools",
       "rocke_reference_common_pytest"
     ]
   },
