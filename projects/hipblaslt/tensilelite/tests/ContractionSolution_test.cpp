@@ -1675,6 +1675,74 @@ TEST(SolutionHeuristics, FixedWgmAndStaggerOverrides)
     EXPECT_EQ(sh2, 0u);
 }
 
+// gfx1170 staggers TN solutions tuned without a stagger when a row stride hits the same one or two
+// memory channels: a multiple of 512 B. Half: 768 elements = 1536 B, 1536 = 3072 B, 1600 = 3200 B.
+TEST(SolutionHeuristics, AliasedStrideStagger)
+{
+    using Stagger = std::tuple<size_t, size_t, size_t>; // mapping, StaggerU, stride shift
+    const Stagger none{0, 0, 0};
+
+    struct Case
+    {
+        size_t            lda, ldb;
+        size_t            n         = 4096;
+        size_t            depthU    = 64;
+        AMDGPU::Processor processor = AMDGPU::Processor::gfx1170;
+        rocisa::DataType  type      = rocisa::DataType::Half;
+        bool              transA    = true;
+        int               uso       = 0;
+        size_t            tuned     = 0;
+        bool              supported = true;
+    };
+    auto stagger = [&](Case const& c) {
+        ContractionSolution s;
+        configure(s, makeProblem());
+        s.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::None;
+        s.sizeMapping.macroTile              = TensileLite::dim3(96, 128, 1);
+        s.sizeMapping.depthU                 = c.depthU;
+        s.sizeMapping.staggerU               = c.tuned;
+        s.sizeMapping.staggerUMapping        = 0;
+        s.sizeMapping.staggerStrideShift     = 0;
+        s.internalArgsSupport.staggerU       = c.supported;
+        auto hw                              = gpu();
+        hw.processor                         = c.processor;
+        auto problem = ContractionProblemGemm::GEMM_Strides(c.transA, false, c.type, c.type, c.type,
+            c.type, 768, c.n, 768, 1, c.lda, 0, c.ldb, 0, 768, 0, 768, 0, 1.0);
+        problem.setParams().setUniformSummationOrder(c.uso);
+        return s.calculateAutoStaggerU(problem, &hw, 0, 4);
+    };
+
+    // 1024 B strides: 256 B steps, for any DepthU.
+    EXPECT_EQ(stagger({1536, 1536}), (Stagger{1, 16, 1}));
+    EXPECT_EQ(stagger({1536, 1536, 4096, 32}), (Stagger{1, 16, 2}));
+    EXPECT_EQ(stagger({1536, 1536, 4096, 128}), (Stagger{1, 16, 0}));
+    // 512 B strides: 128 B steps.
+    EXPECT_EQ(stagger({768, 768}), (Stagger{1, 16, 0}));
+    EXPECT_EQ(stagger({768, 768, 4096, 32}), (Stagger{1, 16, 1}));
+    // Only B: offset by N tile. Only A: offset by M tile. Neither: no stagger.
+    EXPECT_EQ(stagger({1600, 1536}), (Stagger{1, 16, 1}));
+    EXPECT_EQ(stagger({1536, 1600}), (Stagger{0, 16, 1}));
+    EXPECT_EQ(stagger({1600, 1600}), none);
+    // Fewer N tiles than channels: offset by M tile. 385 is four tiles of 128.
+    EXPECT_EQ(stagger({1536, 1536, 384}), (Stagger{0, 16, 1}));
+    EXPECT_EQ(stagger({1536, 1536, 385}), (Stagger{1, 16, 1}));
+
+    EXPECT_EQ(stagger({1536, 1536, 4096, 64, AMDGPU::Processor::gfx1151}), none);
+    EXPECT_EQ(stagger({1536, 1536, 4096, 64, AMDGPU::Processor::gfx1170, rocisa::DataType::Float}), none);
+    auto other   = Case{1536, 1536};
+    other.transA = false;
+    EXPECT_EQ(stagger(other), none);
+    other     = Case{1536, 1536};
+    other.uso = 1;
+    EXPECT_EQ(stagger(other), none);
+    other           = Case{1536, 1536};
+    other.supported = false;
+    EXPECT_EQ(stagger(other), none);
+    other       = Case{1536, 1536};
+    other.tuned = 32; // a solution tuned with its own stagger keeps it
+    EXPECT_EQ(stagger(other), (Stagger{0, 32, 0}));
+}
+
 // ---------------------------------------------------------------------------
 // Miscellaneous queries
 // ---------------------------------------------------------------------------

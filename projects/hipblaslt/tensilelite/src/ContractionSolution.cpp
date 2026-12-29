@@ -1471,6 +1471,60 @@ namespace TensileLite
         return numWorkGroupsX * numWorkGroupsY * numWorkGroupsZ;
     }
 
+    // Memory channel layout per target: consecutive interleaveBytes go to consecutive channels
+    // and the pattern repeats every periodBytes. Targets not listed keep the tuned stagger.
+    struct ChannelLayout
+    {
+        size_t interleaveBytes;
+        size_t periodBytes;
+    };
+
+    static const std::unordered_map<AMDGPU::Processor, ChannelLayout> kChannelLayout
+        = {{AMDGPU::Processor::gfx1170, {256, 1024}}};
+
+    // Stagger (mapping, StaggerU, stride shift) for TN solutions tuned without one, or nullopt to
+    // keep the solution's own. When a leading dimension is a multiple of half the channel period,
+    // every row starts on the same one or two channels. Starting workgroups at different K offsets
+    // spreads the reads out. On other strides no stagger is faster.
+    static std::optional<std::tuple<size_t, size_t, size_t>>
+        aliasedStrideStagger(ContractionProblemGemm const& problem,
+                             AMDGPU const*                 hardware,
+                             SizeMapping const&            sizeMapping,
+                             bool                          supportsStaggerU)
+    {
+        constexpr size_t elementBytes = 2; // only measured on fp16 and bf16
+        constexpr size_t staggerU     = 16;
+
+        auto it = kChannelLayout.find(hardware->processor);
+        if(it == kChannelLayout.end() || !supportsStaggerU || sizeMapping.isPersistent()
+           || sizeMapping.staggerU != 0 || !problem.transA() || problem.transB()
+           || problem.a().elementBytes() != elementBytes
+           || problem.b().elementBytes() != elementBytes)
+            return std::nullopt;
+
+        auto const [interleave, period] = it->second;
+        auto rowsRepeatEvery = [](TensorDescriptor const& t, size_t bytes) {
+            return t.sizes()[1] > 1 && t.strides()[1] * elementBytes % bytes == 0;
+        };
+        const bool aliasedB = rowsRepeatEvery(problem.b(), period / 2);
+        if(!aliasedB && !rowsRepeatEvery(problem.a(), period / 2))
+            return std::nullopt;
+
+        // Mapping 1 offsets by N tile and spreads the reads of B; mapping 0 offsets by M tile and
+        // spreads those of A. B gains more, but needs one N tile per channel.
+        const size_t nTiles  = CeilDivide(problem.freeSizeB(0), size_t(sizeMapping.macroTile.y));
+        const size_t mapping = aliasedB && nTiles >= period / interleave ? 1 : 0;
+
+        // The kernel offsets by DepthU << shift. Rows that already alternate between two channels
+        // need only half an interleave step.
+        const bool   twoChannels = mapping == 1 && !rowsRepeatEvery(problem.b(), period);
+        const size_t step        = twoChannels ? interleave / 2 : interleave;
+        size_t       shift       = 0;
+        while((sizeMapping.depthU * elementBytes << shift) < step)
+            ++shift;
+        return std::make_tuple(mapping, staggerU, shift);
+    }
+
     std::tuple<int32_t, size_t, size_t, size_t> ContractionSolution::calculateAutoWGM(
         Problem const& problem, Hardware const* hardware, uint32_t const skgrid) const
     {
@@ -1695,6 +1749,11 @@ namespace TensileLite
             defaultStaggerUMapping     = sizeMapping.staggerUMapping;
             defaultStaggerU            = sizeMapping.staggerU;
             defaultStaggerUStrideShift = sizeMapping.staggerStrideShift;
+
+            if(auto stagger = aliasedStrideStagger(
+                   problem, pAMDGPU, sizeMapping, internalArgsSupport.staggerU))
+                std::tie(defaultStaggerUMapping, defaultStaggerU, defaultStaggerUStrideShift)
+                    = *stagger;
         }
 
         // If values are explicitly specified at runtime, they override predictions and default values
