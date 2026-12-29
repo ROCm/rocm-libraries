@@ -2714,3 +2714,115 @@ TEST(GirFrameAnalysisTest, APrunedStateIsNeverNamedAsASuccessor) {
         }
     }
 }
+
+TEST(GirFrameAnalysisTest, RawMarkersSplitDisjointLoopGaps) {
+    Function function("split_disjoint_loop_gaps");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* prologue = function.createBasicBlock("prologue");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(prologue, loop);
+    function.addEdge(loop, loop);
+
+    StinkyInstruction* p0 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 0, 8);
+    p0->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* p1 = createTensorLoadInBlock(prologue, GfxArchID::Gfx1250, 16, 24);
+    p1->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 1, -1, true}}});
+    StinkyInstruction* pRead0 = createDsReadB128InBlock(prologue, GfxArchID::Gfx1250, 0, 20);
+    pRead0->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+
+    StinkyInstruction* readCurrent = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    readCurrent->addModifier<GirActionData>(
+        GirActionData{3, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    StinkyInstruction* loopCopy = createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8);
+    loopCopy->addModifier<GirActionData>(
+        GirActionData{4, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 2, 0, 2, -1, true}}});
+    StinkyInstruction* readNext = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24);
+    readNext->addModifier<GirActionData>(
+        GirActionData{5, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 1, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    const bool hasGap2 = std::any_of(
+        hazards.hazards.begin(), hazards.hazards.end(), [&](const GirFrameHazard& hazard) {
+            return hazard.kind == GirHazardKind::RAW && hazard.producer == loopCopy &&
+                   hazard.consumer == readCurrent && hazard.gap == 2;
+        });
+    const bool hasGap1 = std::any_of(
+        hazards.hazards.begin(), hazards.hazards.end(), [&](const GirFrameHazard& hazard) {
+            return hazard.kind == GirHazardKind::RAW && hazard.producer == loopCopy &&
+                   hazard.consumer == readNext && hazard.gap == 1;
+        });
+    ASSERT_TRUE(hasGap2);
+    ASSERT_TRUE(hasGap1);
+
+    const GirRawPlacementPlan placements = computeGirRawPlacementPlan(function, frames, hazards);
+    EXPECT_TRUE(placements.markers.contains(readCurrent));
+    EXPECT_TRUE(placements.markers.contains(readNext))
+        << "disjoint loop gaps from one static producer must not fold the live gap=1 RAW onto "
+           "the already-drained gap=2 deadline";
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    createGirFencePlacementPass()->run(function, context, analyses);
+    insertGirFrameWaits(function, context, analyses);
+
+    std::vector<StinkyInstruction*> instructions;
+    for (IRBase& node : *loop)
+        if (auto* inst = dyn_cast<StinkyInstruction>(&node)) instructions.push_back(inst);
+    const auto pos = [&](const StinkyInstruction* inst) {
+        return static_cast<size_t>(std::find(instructions.begin(), instructions.end(), inst) -
+                                   instructions.begin());
+    };
+    const size_t currentPos = pos(readCurrent);
+    const size_t nextPos = pos(readNext);
+    bool sawTensorWaitBeforeCurrent = false;
+    bool sawTensorWaitBeforeNext = false;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+        if (!instructions[i]->getModifier<SWaitTensorCntData>()) continue;
+        if (i < currentPos) sawTensorWaitBeforeCurrent = true;
+        if (i > currentPos && i < nextPos) sawTensorWaitBeforeNext = true;
+    }
+    EXPECT_FALSE(sawTensorWaitBeforeCurrent);
+    EXPECT_TRUE(sawTensorWaitBeforeNext);
+}
+
+TEST(GirFrameAnalysisTest, RawMarkersKeepSameGapFusedProducerTogether) {
+    Function function("fused_producer_same_gap");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* block = function.createBasicBlock("entry");
+
+    StinkyInstruction* fusedCopy = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 0, 8);
+    fusedCopy->addModifier<GirActionData>(GirActionData{
+        0,
+        0,
+        GirActionKind::Tensor,
+        {GirAccessData{true, 0, 1, -1, 0, 0, true}, GirAccessData{true, 1, 1, -1, 0, 0, true}}});
+    StinkyInstruction* readA = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
+    readA->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    StinkyInstruction* otherCopy = createTensorLoadInBlock(block, GfxArchID::Gfx1250, 16, 24);
+    otherCopy->addModifier<GirActionData>(
+        GirActionData{2, 0, GirActionKind::Tensor, {GirAccessData{true, 2, 1, -1, 0, 0, true}}});
+    StinkyInstruction* readB = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 4, 24);
+    readB->addModifier<GirActionData>(
+        GirActionData{3, 0, GirActionKind::Ds, {GirAccessData{false, 1, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    const GirRawPlacementPlan placements = computeGirRawPlacementPlan(function, frames, hazards);
+
+    EXPECT_TRUE(placements.markers.contains(readA));
+    EXPECT_FALSE(placements.markers.contains(readB))
+        << "same-gap consumers of one fused producer instruction still share one RAW marker";
+}

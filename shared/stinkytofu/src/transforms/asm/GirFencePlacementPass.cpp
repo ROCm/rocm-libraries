@@ -341,9 +341,11 @@ bool countsFor(const StinkyInstruction& inst, Counter counter) {
 
 /// Give every tensor/DS RAW its own latest physical publication point. RAWs from one logical
 /// producer action may share the earliest of their deadlines when that slot is legal for every
-/// edge and either no issue on the producer's counter lies between them -- so each edge's FIFO
-/// rank is unchanged -- or every edge names one producer INSTRUCTION, which one wait discharges
-/// whole. Different groups that land on the same instruction naturally share one marker.
+/// edge, both sides share at least one frame-graph distance (`gap`) -- so distinct dynamic
+/// instances of a loop producer stay separate -- and either no issue on the producer's counter
+/// lies between them -- so each edge's FIFO rank is unchanged -- or every edge names one producer
+/// INSTRUCTION, which one wait discharges whole. Different groups that land on the same
+/// instruction naturally share one marker.
 GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
                                int wmmaLead, FenceDischarge* discharge = nullptr) {
     using Group = std::tuple<BasicBlock*, uint64_t, Counter>;
@@ -424,6 +426,19 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
             return std::all_of(held.begin(), held.end(), same) &&
                    std::all_of(joining.begin(), joining.end(), same);
         };
+        // One static producer in a software-pipelined loop has several dynamic instances in
+        // flight, told apart by frame-graph distance (`gap`): a consumer block can read one that
+        // an earlier trip already drained and, further down, one still being copied. Sharing a
+        // marker between them would pull the live wait up to the first reader, where wait-aware
+        // retirement can no longer drop it. A consumer reached over paths of different lengths
+        // carries several gaps, so this asks for one in common rather than for a single value.
+        const auto sharesGap = [](const std::vector<const GirFrameHazard*>& held,
+                                  const std::vector<const GirFrameHazard*>& joining) {
+            return std::any_of(joining.begin(), joining.end(), [&](const GirFrameHazard* j) {
+                return std::any_of(held.begin(), held.end(),
+                                   [&](const GirFrameHazard* h) { return h->gap == j->gap; });
+            });
+        };
         for (++deadline; deadline != byDeadline.rend(); ++deadline) {
             const size_t candidate = deadline->first;
             bool crossedIssue =
@@ -445,7 +460,8 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
                 std::all_of(
                     deadline->second.begin(), deadline->second.end(),
                     [&](const GirFrameHazard* hazard) { return legalAt(*hazard, candidate); });
-            if ((crossedIssue && !sharesOneProducer(cluster, deadline->second)) || !legal) {
+            if ((crossedIssue && !sharesOneProducer(cluster, deadline->second)) || !legal ||
+                !sharesGap(cluster, deadline->second)) {
                 flush();
                 clusterHigh = candidate;
                 cluster = deadline->second;

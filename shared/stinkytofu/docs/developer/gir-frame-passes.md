@@ -364,9 +364,14 @@ what leaves a hazard undischarged.
 
 Before the general cut, `rawMarkers` gives each cross-agent RAW a latest
 physical publication point. RAWs from the same logical producer action and
-counter may share an earlier deadline when that slot is legal for every edge
-and no same-counter issue, existing wait or barrier lies between their
-deadlines. This preserves each producer's FIFO rank.
+counter may share an earlier deadline when that slot is legal for every edge,
+both sides share at least one frame-graph distance (`gap`), and no same-counter
+issue, existing wait or barrier lies between their deadlines. Requiring a
+shared `gap` keeps distinct dynamic instances of a loop-carried producer (for
+example `gap=2` from two trips ago, already drained on the prior iteration, vs
+`gap=1` from the previous trip, still in flight) on separate markers while still
+merging multi-path consumers of the same dynamic write. Crossing no issue is
+what keeps each edge's FIFO rank.
 
 A crossed issue is not disqualifying when **every** hazard on both sides names
 one producer *instruction* (`sharesOneProducer`). A fused unit writes several
