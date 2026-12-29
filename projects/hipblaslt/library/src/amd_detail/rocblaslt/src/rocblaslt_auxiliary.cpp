@@ -1957,6 +1957,16 @@ rocblaslt_compute_type _matmul_desc_determine_compute_type(rocblaslt_matmul_desc
     return matmulDesc->compute_type_original;
 }
 
+// The first four bytes of an attribute, for the API log. An attribute can be shorter: FAST_ACCUM
+// is one byte.
+static const void* loggedAttributeValue(const void* buf, size_t sizeInBytes)
+{
+    uint32_t value = 0;
+    if(sizeInBytes != 0) // a size query may pass no buffer
+        memcpy(&value, buf, std::min(sizeInBytes, sizeof(value)));
+    return reinterpret_cast<const void*>(static_cast<uintptr_t>(value));
+}
+
 /********************************************************************************
  * \brief sets the value of the specified attribute belonging to matrix
  *multiplication descriptor.
@@ -2538,7 +2548,7 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData",
-                    (void*)(uintptr_t)(*(uint32_t*)buf));
+                    loggedAttributeValue(buf, sizeInBytes));
         }
         catch(const rocblaslt_status& status)
         {
@@ -3164,7 +3174,7 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData[out]",
-                    sizeInBytes == 0 ? nullptr : (void*)(uintptr_t)(*(uint32_t*)buf));
+                    loggedAttributeValue(buf, sizeInBytes));
         }
         catch(const rocblaslt_status& status)
         {
