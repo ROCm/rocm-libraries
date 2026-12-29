@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
@@ -371,6 +372,18 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     const auto matched = matchProblem(E, context);
     if(!matched)
     {
+        if constexpr(&E == &GFX950_ENGINE)
+        {
+            // A true 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
+            const auto match3d
+                = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
+                                        data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+                    context, E.target.arch, E.target.waveSize);
+            if(match3d && conv_aot::trueConv3dServed(*match3d))
+            {
+                return conv_aot::bindConv3d(*match3d, {E.dxToken, E.wToken, E.dyToken});
+            }
+        }
         return std::nullopt;
     }
     return BoundTokens{{std::string(E.dyToken), matched->binding.dy},
