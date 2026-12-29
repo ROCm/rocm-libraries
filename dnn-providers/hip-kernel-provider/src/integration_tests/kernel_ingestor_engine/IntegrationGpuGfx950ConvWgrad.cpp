@@ -844,10 +844,10 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedGatherFoldMatchesCpuReference)
 TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedMfmaFoldMatchesCpuReference)
 {
     // direct_wgrad_grouped_mfma on cpg=kpg=8, the other folded family whose fold taps scale
-    // with cpg.
+    // with cpg (pinned by its wave_q4 knob, 2 being the value the catalog ships at cpg 8).
     verifyPinned(
         grouped8Problem(),
-        {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), KnobSetting(WAVE_Q4_KNOB, int64_t{1})},
+        {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), KnobSetting(WAVE_Q4_KNOB, int64_t{2})},
         /*seed=*/11);
 }
 
@@ -956,15 +956,38 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, TiledWideDwCastMatchesCpuReferenceOverAPoi
                  /*seed=*/9);
 }
 
-TEST_P(IntegrationGpuGfx950ConvWgrad, TiledOneSplitWideDwCastMatchesCpuReference)
+// dw16=0, one_split=1 (the kernel stores fp32 into the workspace in one split, then the
+// one-replica reduce casts it into dW): the reduced catalog ships no such tiled instance, so
+// a request pinning one finds no plan. Positive control first: the dw16 one_split instance
+// the catalog ships builds a plan on the same graph, so the refusal is the catalog's.
+TEST_P(IntegrationGpuGfx950ConvWgrad, CatalogShipsNoOneSplitWideDwTiledInstance)
 {
-    // dw16=0, one_split=1: the kernel stores (rather than adds) fp32 into the workspace in
-    // one split, then the one-replica reduce casts it into dW.
-    verifyPinned(denseTiledProblem(),
-                 {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
-                  KnobSetting(DW16_KNOB, int64_t{0}),
-                  KnobSetting(ONE_SPLIT_KNOB, int64_t{1})},
-                 /*seed=*/13);
+    const auto plan = [&](int64_t dw16) {
+        const auto graph = buildWgradGraph(dtype(), denseTiledProblem());
+        auto result = graph->build_operation_graph(_handle);
+        if(result.code != ErrorCode::OK)
+        {
+            return result;
+        }
+        result = graph->create_execution_plan_ext(engineId(),
+                                                  {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                                                   KnobSetting(DW16_KNOB, dw16),
+                                                   KnobSetting(ONE_SPLIT_KNOB, int64_t{1})});
+        if(result.code == ErrorCode::OK)
+        {
+            result = graph->check_support();
+        }
+        if(result.code == ErrorCode::OK)
+        {
+            result = graph->build_plans();
+        }
+        return result;
+    };
+    const auto dw16 = plan(1);
+    ASSERT_EQ(dw16.code, ErrorCode::OK) << "control: no dw16 one_split plan: " << dw16.err_msg;
+    EXPECT_NE(plan(0).code, ErrorCode::OK)
+        << "a one_split wide-dW tiled instance is back in the catalog; test it against the "
+           "CPU reference";
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
@@ -1340,7 +1363,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReferenc
     unsigned int seed = 90;
     {
         SCOPED_TRACE("slab");
-        const int64_t slab = bf16 ? 263 : 23;
+        const int64_t slab = bf16 ? 74 : 23;
         ASSERT_NO_FATAL_FAILURE(carries(slab, {"-slab=true-"}));
         ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
         ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
