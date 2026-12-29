@@ -20,6 +20,7 @@ TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_Stink
         "DirectToVgprA": False, "DirectToVgprB": False,
         "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0}}
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
+FUSED_A2A = dict(TDM3["ProblemType"], FusedA2A="A2AGemm")
 
 
 #: What a kernel of a recorded family does that the recorder does not describe yet.
@@ -27,8 +28,6 @@ NOT_YET_RECORDED = [
     {"ISA": (9, 5, 0)},
     # The reuse copy of the compute section moves the resident operand's LDS address differently.
     {"ReuseAcrossPersistent": 1},
-    # The fused all-to-all election passes its ticket through LDS without the recorder.
-    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ]
 
 
@@ -60,6 +59,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
         assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=pgr)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ExpandPointerSwap=True)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ProblemType=FUSED_A2A)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
@@ -115,6 +115,8 @@ def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
     {"_StinkyTofuOptLevel": 0},
     # The accesses of the staged D tile name one of the buffers it can lie over.
     {"TDMStoreInst": True},
+    # Those of the election ticket name no buffer.
+    {"ProblemType": FUSED_A2A},
     {"PrefetchGlobalRead": 1},
     {"NumThreads": 32},
     {"WaveSplitK": True},
