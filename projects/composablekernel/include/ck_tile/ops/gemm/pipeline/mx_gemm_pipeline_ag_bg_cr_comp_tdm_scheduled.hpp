@@ -331,6 +331,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         Policy::kWarSafeReads && kSplitBLdsRead && !kSourceOrder && kReadWindow > 0;
     /// ReuseB: matrix_b_reuse on a WarSafeReads WMMA whose successor reads its B fragment.
     static constexpr bool kReuseB = Policy::kReuseB && kWarSafeReads;
+    /// PeelBuffers: peel the first 2 tiles ahead of a 2-buffer loop on TailNumber::Two.
+    static constexpr bool kPeelBuffers = Policy::kPeelBuffers && kLdsBuffers == 2;
     /// WarSafeReads: a half's WMMAs before its tail.
     static constexpr index_t kHalfBody = kRm * kHalf - kHalfTail;
     /// TwoStepRefill (two_step_refill): the last four K steps hold the fragments of the current
@@ -2096,12 +2098,13 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             // loop from tile 0: their WMMA fragments are larger (a lane's 16x16x128 A or B fragment
             // is 16 VGPRs, against 12 for FP6 and 8 for FP4), and the pair before the loop adds a
             // loop spill to more kernels than it removes one from.
-            constexpr bool kPeelBuffers = kLdsBuffers == 3
-                                              ? TailNum == TailNumber::Three
-                                              : kGroupLdsReads &&
-                                                    Policy::template GetElemBits<ADataType>() < 8 &&
-                                                    TailNum == TailNumber::Two;
-            if constexpr(kPeelBuffers && Traits::kHasTail)
+            constexpr bool kPeelFirstPeriod =
+                kLdsBuffers == 3
+                    ? TailNum == TailNumber::Three
+                    : (Policy::kPeelBuffers ||
+                       (kGroupLdsReads && Policy::template GetElemBits<ADataType>() < 8)) &&
+                          TailNum == TailNumber::Two;
+            if constexpr(kPeelFirstPeriod && Traits::kHasTail)
             {
                 if(full_tiles == 0)
                 {
@@ -2118,19 +2121,19 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             // the whole-tile count's remainder modulo kLdsBuffers (TailNumber::One: tile 0; Two
             // with 3 buffers: tiles 0 and 1), so that nothing but the K tail follows a loop that
             // may run no period (a tile after it, reached around the loop too, costs about 130
-            // VGPRs in example 56's maf instance); with kPeelBuffers, whose remainder is 0, a whole
-            // period (Three with 3 buffers; Two with 2 buffers, GroupLdsReads and FP4 or FP6),
-            // whose WMMAs start the accumulators from a zero C: zeroed accumulators live into the
-            // loop would take registers of v0-v255, where the WMMA fragments and scales must be,
-            // and the compiler would spill the loop's next-tile scale words. TailNumber::Full runs
-            // the periods from buffer 0 and then the remainder, which with a K tail feeds it and
-            // without one ends in tail_tile.
+            // VGPRs in example 56's maf instance); with kPeelFirstPeriod, whose remainder is 0, a whole
+            // period (Three with 3 buffers; Two with 2 buffers, PeelBuffers or GroupLdsReads with
+            // FP4/FP6), whose WMMAs start the accumulators from a zero C: zeroed accumulators live
+            // into the loop would take registers of v0-v255, where the WMMA fragments and scales
+            // must be, and the compiler would spill the loop's next-tile scale words.
+            // TailNumber::Full runs the periods from buffer 0 and then the remainder, which with a
+            // K tail feeds it and without one ends in tail_tile.
             constexpr bool kFull         = TailNum == TailNumber::Full;
             constexpr index_t kRemainder = TailNum == TailNumber::One     ? 1
                                            : TailNum == TailNumber::Two   ? 2 % kLdsBuffers
                                            : TailNum == TailNumber::Three ? 3 % kLdsBuffers
                                                                           : 0;
-            constexpr index_t kPeel      = kRemainder + (kPeelBuffers ? kLdsBuffers : 0);
+            constexpr index_t kPeel      = kRemainder + (kPeelFirstPeriod ? kLdsBuffers : 0);
             // Protects the tiles written out below: at most three before the loop, a third tile
             // per period and a second remaining tile only with 3 buffers.
             static_assert(kLdsBuffers == 2 || kLdsBuffers == 3,

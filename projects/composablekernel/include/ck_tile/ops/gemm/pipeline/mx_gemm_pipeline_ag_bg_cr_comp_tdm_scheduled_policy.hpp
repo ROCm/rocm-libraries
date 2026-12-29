@@ -297,6 +297,9 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              should the compiler reorder the WMMAs, a hinted WMMA can precede one
  *                              with other B registers, and the result is wrong. Check the built
  *                              kernel's WMMA order before using it.
+ * @tparam PeelBuffers          With 2 LDS buffers and an even tile count (TailNumber::Two), peel
+ *                              the first 2 K tiles ahead of the loop even without GroupLdsReads,
+ *                              keeping zero-initialized accumulators out of loop-preheader PHIs.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -309,7 +312,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool TwoStepRefill          = false,
           bool Gl2Pointers            = false,
           bool DisableWmmaArbStall    = false,
-          bool ReuseB                 = false>
+          bool ReuseB                 = false,
+          bool PeelBuffers            = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -324,6 +328,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kGl2Pointers            = Gl2Pointers;
     static constexpr bool kDisableWmmaArbStall    = DisableWmmaArbStall;
     static constexpr bool kReuseB                 = ReuseB;
+    static constexpr bool kPeelBuffers            = PeelBuffers;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1157,6 +1162,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_noarb";
         if(kReuseB)
             name += "_rb";
+        if(kPeelBuffers)
+            name += "_peel";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;

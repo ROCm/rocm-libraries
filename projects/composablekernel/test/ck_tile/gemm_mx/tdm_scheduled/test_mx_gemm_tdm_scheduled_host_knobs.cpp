@@ -632,4 +632,28 @@ TEST(MxGemmTdmScheduledHost, ReuseB)
     EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_rb");
 }
 
+// PeelBuffers: with 2 LDS buffers, peels the first two K tiles on TailNumber::Two; _peel.
+TEST(MxGemmTdmScheduledHost, PeelBuffers)
+{
+    using On  = SchedulePolicy<true, false, false, false, false, true>;
+    using Lb3 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4,
+                                                                    true,
+                                                                    true,
+                                                                    true,
+                                                                    3,
+                                                                    false,
+                                                                    false,
+                                                                    true,
+                                                                    false,
+                                                                    false,
+                                                                    false,
+                                                                    false,
+                                                                    true>;
+    using Med = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 128, 256, 512, 2, 2, 32>;
+    EXPECT_FALSE((PipelineOf<Maf, SchedulePolicy<>>::kPeelBuffers));
+    EXPECT_TRUE((PipelineOf<Maf, On>::kPeelBuffers));
+    EXPECT_FALSE((PipelineOf<Med, Lb3>::kPeelBuffers));
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_peel");
+}
+
 } // namespace
