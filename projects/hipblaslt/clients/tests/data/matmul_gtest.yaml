@@ -140,6 +140,25 @@ Tests:
   batch_mode: [0, 1]
   batch_count: 1
 
+# One and two tokens on gfx942 with 80 CUs go to vLLM's wvSplitK too, which has a
+# 64 KB LDS stage there: K past it (32768 elements for one token, 16384 for each
+# of two), odd m, and padding.
+- name: matmul_skinny_bf16_tn_lds64k
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 1025, N: 1, K: 32776, lda: 32776, ldb: 32780, ldc: 1025, ldd: 1027 }
+    - { M: 4097, N: 1, K: 1032, lda: 1040, ldb: 1036, ldc: 4100, ldd: 4097 }
+    - { M: 4099, N: 2, K: 1032, lda: 1040, ldb: 1036, ldc: 4102, ldd: 4100 }
+    - { M: 1025, N: 2, K: 16392, lda: 16392, ldb: 16392, ldc: 1025, ldd: 1025 }
+  alpha: 1
+  beta: [0, 2]
+  batch_mode: [0, 1]
+  batch_count: 1
+
 - name: matmul_skinny_f16_tn
   category: pre_checkin
   function:

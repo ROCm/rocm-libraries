@@ -709,3 +709,47 @@ gfx1200 only: `custom_vllm_wvsplitk_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`
 and `custom_vllm_wvsplitkq_f8_{bf16,f16}_tn[_bias]_n<N>_gfx1200.yaml`. Each
 `.s` embeds the `custom.config` that `AddCustomConfig` generates from its
 `_bias` YAML, with `SupportsBias: true`, as for gfx1201.
+
+## gfx942
+
+`wvSplitK_vllm_bf16_tn_n<N>_y2u2_gfx942` is the BF16 wvSplitK for gfx942,
+`n = 1` and `2`, without a bias epilogue, with row tile 2 and `UNRL` 2. The source is
+`csrc/rocm/skinny_gemms.cuh` at commit
+`7e8f855cd08588859790d3ba0ae602149aad6999` (Apache-2.0), the K loop, the
+`v_mfma_f32_4x4x4_16b_bf16` dot products and the DPP reduction of
+`wvSplitK_hf_sml_` and `wvSplitK_hf_big_`. Block `(64, 16)`, grid = device CU
+count, 64 KB of LDS per workgroup. Changes from vLLM, besides the epilogue, the
+leading dimensions and the device-side `mindiv` of the gfx950 kernels:
+
+- the tokens pass through VGPRs into LDS, since gfx942 has no LDS DMA, and only
+  the K valid elements of each token are read;
+- the last partial step of K is a separate step whose lanes past K multiply
+  zero by zero, so that an Inf or NaN weight reaches only its own row, and the
+  other steps need no bounds checks;
+- rows past `m` read the last row and are not written, so `m` needs no bound.
+
+Predicated in `custom.config`: `batch == 1`, `n == N`, `K % 8 == 0`, and unit
+strides on all four tensors. Each row of D is reduced by one wave, with the same
+split of K and the same reduction wherever it falls, so the kernels declare
+`uniformSummationOrder: true`. They take the gfx950 kernels' 72 bytes of
+arguments, with the same preload.
+
+hipBLASLt picks them on devices with 80 CUs (MI308X) through
+`aquavanjaram/gfx942_80cu/Range/aquavanjaram_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml`.
+It has the header of the plain-GEMM `Equality` file beside it, so both share a
+placeholder. `Equality` is searched first, so the 10 sizes with one or two
+tokens that were tuned there are taken out of it; tuning a size there again is
+how to move it off these kernels. The rows cover `m >= 1024` and `K >= 1024`,
+with no upper bound.
+
+On one MI308X, `hipblaslt-bench` was timed with and without these rows at 54
+sizes: `m` from 1024 to 124,160, `K` from 1024 to 20,728, the weights read from
+memory. The median time is lower at all of them, by 5% (`8192 x 2 x 1024`) to
+56%, leaving out two sizes where the previous pick was unusually slow. 24 of the
+sizes are random and were not used to choose the bounds. Smaller `m` and `K`
+were not timed. For `n = 2` vLLM uses row tile 4 at the larger sizes; with both
+tiles timed in turn at 30 sizes with `m >= 4096`, tile 4 took from 4% less to 9%
+more time than tile 2, 2% more in the geometric mean, so only tile 2 is here.
+
+Each `.s` embeds the `custom.config` that `AddCustomConfig` generates from
+`custom_vllm_wvsplitk_bf16_tn_n<N>_gfx942.yaml`.

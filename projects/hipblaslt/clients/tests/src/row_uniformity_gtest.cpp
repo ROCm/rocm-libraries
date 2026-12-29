@@ -1721,13 +1721,14 @@ namespace
             }
         }
 
-        // For the gfx12 skinny kernels, whose logic (asm_full/<arch>/Range/) is for
+        // For the gfx12 and gfx942 skinny kernels, whose logic (Range/ files) is for
         // devices of that architecture that report logicCUCount CUs: 16 on gfx1200,
-        // the RX 9060 XT, and 32 on gfx1201, the RX 9070 XT. There the default pick
+        // the RX 9060 XT, 32 on gfx1201, the RX 9070 XT, and 80 on gfx942, the
+        // MI308X. There the default pick
         // with the mode on must be the named kernel, and the default picks must
         // keep rows uniform. Other devices and CU counts skip: the shapes reach
         // other kernels there.
-        void checkGfx12PickUniform(const Problem& problem,
+        void checkNamedPickUniform(const Problem& problem,
                                    const char*    kernelPrefix,
                                    const char*    arch,
                                    int            logicCUCount)
@@ -1779,7 +1780,7 @@ namespace
     // of D's type with alpha 0.7: alpha * dot rounds before the bias is added.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1201Bf16_4096x1x4096)
     {
-        checkGfx12PickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+        checkNamedPickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
                               "wvSplitK_vllm_bf16_tn_n1_y1u4_gfx1201",
                               "gfx1201",
                               32);
@@ -1791,7 +1792,7 @@ namespace
         Problem problem{4097, 3, 10248, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1201", "gfx1201", 32);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1800,7 +1801,7 @@ namespace
         Problem problem{3075, 5, 4096, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1201", "gfx1201", 32);
     }
 
     // n * K past the 32K-element LDS stage: K is staged in chunks; m odd, so
@@ -1810,7 +1811,7 @@ namespace
         Problem problem{2049, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1201", "gfx1201", 32);
     }
 
     // FP8 A and B with scalar scales: the wvSplitKQ kernels, here with FP16 D.
@@ -1818,7 +1819,7 @@ namespace
     {
         Problem problem{1031, 2, 20480, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1201", "gfx1201", 32);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1826,7 +1827,7 @@ namespace
     {
         Problem problem{1031, 3, 20496, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1201", "gfx1201", 32);
     }
 
     // n * K is past the 64 KB LDS stage, so the last tokens' tails come from
@@ -1837,14 +1838,42 @@ namespace
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
         problem.scaleAB  = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y1u4_gfx1201", "gfx1201", 32);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y1u4_gfx1201", "gfx1201", 32);
+    }
+
+    // The gfx942 wvSplitK kernels, on devices with 80 CUs. m is odd in the first two,
+    // so the last row tile is partial, and n * K is past the 64 KB LDS stage in the
+    // second one, so K is staged in chunks. The Equality file for 80 CUs, which is
+    // searched before the Range file, tunes other n of the third one's m and K.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx942Bf16Tail_4097x1x4096)
+    {
+        checkNamedPickUniform({4097, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+                              "wvSplitK_vllm_bf16_tn_n1_y2u2_gfx942",
+                              "gfx942",
+                              80);
+    }
+
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx942Bf16LdsChunked_2049x2x20488)
+    {
+        checkNamedPickUniform({2049, 2, 20488, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+                              "wvSplitK_vllm_bf16_tn_n2_y2u2_gfx942",
+                              "gfx942",
+                              80);
+    }
+
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx942Bf16_8192x2x3584)
+    {
+        checkNamedPickUniform({8192, 2, 3584, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+                              "wvSplitK_vllm_bf16_tn_n2_y2u2_gfx942",
+                              "gfx942",
+                              80);
     }
 
     // The same kernels built for gfx1200, which its logic files route these shapes
     // to on devices that report 16 CUs; each case names its kernel.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200Bf16_4096x1x4096)
     {
-        checkGfx12PickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+        checkNamedPickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
                               "wvSplitK_vllm_bf16_tn_n1_y1u4_gfx1200",
                               "gfx1200",
                               16);
@@ -1856,7 +1885,7 @@ namespace
         Problem problem{4097, 3, 10248, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1200", "gfx1200", 16);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1865,7 +1894,7 @@ namespace
         Problem problem{3071, 5, 5128, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1200", "gfx1200", 16);
     }
 
     // n * K past the 32K-element LDS stage: K is staged in chunks; m odd, so
@@ -1875,7 +1904,7 @@ namespace
         Problem problem{1535, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1200", "gfx1200", 16);
     }
 
     // FP8 A and B with scalar scales: the wvSplitKQ kernels, here with FP16 D.
@@ -1883,7 +1912,7 @@ namespace
     {
         Problem problem{1031, 2, 20480, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1200", "gfx1200", 16);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1891,7 +1920,7 @@ namespace
     {
         Problem problem{1031, 3, 20496, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1200", "gfx1200", 16);
     }
 
     // n * K is past the 64 KB LDS stage, so the last tokens' tails come from
@@ -1902,7 +1931,7 @@ namespace
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
         problem.scaleAB  = true;
-        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y2u4_gfx1200", "gfx1200", 16);
+        checkNamedPickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y2u4_gfx1200", "gfx1200", 16);
     }
 
     // Few tiles and a long K with Hybrid's dynamic mode requested: the host
