@@ -647,6 +647,19 @@ class WgradConvSpec:
     # Default False: strictly additive, so every existing config emits
     # byte-identical IR and keeps its kernel name.
     prefetch_global_regs: bool = False
+    # Transpose-pack width of the M-outer LDS tile's store (0 = off, the
+    # scatter of one narrow store per free-axis element). The M-outer tile
+    # keeps K contiguous, but wgrad's global reads run along the free axis, so
+    # each thread's ``load_vec`` free-axis elements land in ``load_vec`` rows.
+    # With ``kgroup = g`` a thread owns ``g`` adjacent K columns of a row
+    # chunk, transposes the ``g`` vectors in registers and writes every row as
+    # one ``g``-wide store (g = 2: 32-bit, g = 4: 64-bit), cutting the LDS
+    # write instructions ``g``-fold on arches without the transpose read
+    # (``lds_k_outer``). Same LDS contents, so the MMA consumer is unchanged.
+    # Sync loaders on the plain M-outer tile only; a (tile, threads) that
+    # cannot spread the groups evenly is refused. Default 0: strictly
+    # additive, existing configs emit byte-identical IR and keep their name.
+    kgroup: int = 0
 
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
@@ -889,6 +902,8 @@ class WgradConvSpec:
                 "rpf": self.register_prefetch,
                 # A different K-loop body; only tagged when set.
                 "pgr": self.prefetch_global_regs,
+                # A different LDS store; only tagged when set.
+                f"kg{self.kgroup}": self.kgroup > 1,
                 # Stream-K changes the grid decode, the K ranges and the
                 # epilogue, and the launch mode and the reduction both change
                 # the emitted body. The CTA pool does not: like the split-K
@@ -1103,6 +1118,13 @@ class WgradConvSpec:
         _pgr_why = _prefetch_global_regs_conflict(self)
         if _pgr_why:
             raise ValueError(_pgr_why)
+        if self.kgroup not in (0, 2, 4):
+            raise ValueError(f"kgroup must be 0, 2 or 4, got {self.kgroup!r}")
+        if self.kgroup and (self.lds_k_outer or self.async_dma):
+            raise ValueError(
+                "kgroup packs the M-outer LDS store; lds_k_outer and async_dma "
+                "have their own stores"
+            )
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1437,6 +1459,24 @@ def _register_prefetch_conflict(spec: "WgradConvSpec") -> str:
             f"pipeline={spec.pipeline!r}"
         )
     return ""
+
+
+def _kgroup_for(
+    tile_rows: int, tile_cols: int, threads: int, load_vec: int, kgroup: int
+) -> int:
+    """``kgroup`` if the M-outer loader of a ``tile_rows x tile_cols`` operand
+    tile admits that transpose-pack width (``WgradConvSpec.kgroup``) at
+    ``load_vec`` free-axis elements per chunk, else 1 (the scatter store).
+
+    A group is ``g`` adjacent K columns of one row chunk, so ``g`` must divide
+    the K tile and the groups must spread evenly over the block's threads. The
+    width is never narrowed: a kernel that gets a narrower group than it names
+    would duplicate the narrower one.
+    """
+    if load_vec < 2 or tile_cols % kgroup:
+        return 1
+    groups = (tile_rows // load_vec) * tile_cols // kgroup
+    return kgroup if groups >= threads and groups % threads == 0 else 1
 
 
 def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
@@ -2440,6 +2480,33 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
             f"> {target.lds_capacity_bytes} cap on {arch}"
         )
 
+    if spec.kgroup:
+        if family != "mma":
+            return False, "kgroup is an MFMA wgrad store"
+        _kg_any = False
+        for _rows, _vmax in (
+            (spec.tile_m, spec.vector_size_a),
+            (spec.tile_n, spec.vector_size_b),
+        ):
+            try:
+                _v = CoalescedTileLoader.choose_vec(
+                    tile_rows=_rows,
+                    tile_cols=spec.tile_k,
+                    block_size=spec.block_size,
+                    max_vec=max(int(_vmax or 1), 1),
+                    vector_axis="row",
+                )
+            except ValueError:
+                continue
+            _kg_any |= (
+                _kgroup_for(_rows, spec.tile_k, spec.block_size, _v, spec.kgroup) > 1
+            )
+        if not _kg_any:
+            return False, (
+                "kgroup: neither operand tile admits a transpose-pack group at "
+                f"{spec.block_size} threads"
+            )
+
     if family == "wmma":
         # 16x16x16 is the RDNA WMMA hero (gfx1151/gfx1201); 16x16x32 is the
         # gfx1250 hero (its only fp16/bf16 WMMA atom -- there is no 16x16x16 on
@@ -2915,6 +2982,7 @@ def build_implicit_gemm_conv_wgrad(
     axis_a = axis_b = "col"
     load_vec_a = 1
     load_vec_b = 1
+    kg_a = kg_b = 1
     # gfx1250 async: the per-lane global_load_async_to_lds K loop. It reuses the
     # synchronous K-outer loaders for the slot partition and the descriptors,
     # and only swaps the global->register->LDS hop for one async copy.
@@ -2943,6 +3011,9 @@ def build_implicit_gemm_conv_wgrad(
             load_vec_a, axis_a = va, "row"
         if vb > 1:
             load_vec_b, axis_b = vb, "row"
+        if spec.kgroup and not spec.lds_k_outer:
+            kg_a = _kgroup_for(block_m, block_k, threads, load_vec_a, spec.kgroup)
+            kg_b = _kgroup_for(block_n, block_k, threads, load_vec_b, spec.kgroup)
 
     # For pointwise (Y=X=1, stride 1, pad 0) all descriptors collapse to flat
     # 2-D address arithmetic — no unmerge/embed/pad, just multiply+add:
@@ -3100,6 +3171,7 @@ def build_implicit_gemm_conv_wgrad(
             load_vec=a_vec,
             elem_dtype=ir_dtype_a,
             vector_axis=a_axis,
+            k_group=1 if spec.lds_k_outer else kg_a,
         )
         b_sync_loader = CoalescedTileLoader(
             tile_rows=b_tile_rows,
@@ -3108,6 +3180,7 @@ def build_implicit_gemm_conv_wgrad(
             load_vec=b_vec,
             elem_dtype=ir_dtype_b,
             vector_axis=b_axis,
+            k_group=1 if spec.lds_k_outer else kg_b,
         )
 
     # The gfx1250 async loop keeps the plain pipeline's (hint-free) policy; the

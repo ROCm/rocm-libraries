@@ -369,7 +369,14 @@ class TestAotPrefetchGlobalRegsGrid(unittest.TestCase):
         cover = aj.CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES[0]
         jobs = self._jobs("gfx942", [_geometry(*cover, "mem", "cshuffle")])
         self.assertTrue(jobs)
-        self.assertFalse([j for j in jobs if j.identity.prefetch_global_regs])
+        # gfx942 builds it only beside its transpose-pack (kgroup) kernels.
+        self.assertFalse(
+            [
+                j
+                for j in jobs
+                if j.identity.prefetch_global_regs and not j.identity.kgroup
+            ]
+        )
 
     def test_jobs_validate_and_rebuild_from_their_identity(self):
         from kernels.conv import aot_jobs as aj
