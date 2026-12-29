@@ -59,13 +59,6 @@ std::optional<Plan> planOf(const BoundTokens& bound, const KernelDefinition& ker
     return instance ? plan(*instance, *match) : std::nullopt;
 }
 
-bool kernelMatches(const MatchContext& /*context*/,
-                   const BoundTokens& bound,
-                   const KernelDefinition& kernel)
-{
-    return planOf(bound, kernel).has_value();
-}
-
 class PreparedConvDw3d : public PreparedDispatch
 {
 public:
@@ -188,7 +181,6 @@ const ConvDw3dDispatchHandler& dispatchHandler()
 template <compilation::KpackModuleCache& (*Cache)()>
 void registerSymbols(SymbolScope<Handle>& scope, const std::string& engine)
 {
-    scope.add("hipkernel." + engine + ".ncdhw_dw_kernel_match", &kernelMatches);
     scope.add("hipkernel." + engine + ".ncdhw_dw_dispatch", &dispatchHandler<Cache>());
 }
 
@@ -212,6 +204,16 @@ void registerDgradSymbols(SymbolScope<Handle>& scope)
 void registerWgradSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<&gfx950ConvWgradAotKpackModuleCache>(scope, "gfx950_conv_wgrad_aot");
+}
+
+bool owns(const KernelDefinition& kernel)
+{
+    return instanceOf(kernel).has_value();
+}
+
+std::optional<bool> admission(const BoundTokens& bound, const KernelDefinition& kernel)
+{
+    return owns(kernel) ? std::optional<bool>(planOf(bound, kernel).has_value()) : std::nullopt;
 }
 
 std::optional<double> fallbackScore(const BoundTokens& bound, const KernelDefinition& kernel)

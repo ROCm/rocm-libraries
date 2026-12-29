@@ -466,6 +466,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
+        if(conv_dw3d::owns(kernel))
+        {
+            return std::make_shared<const AotPrepared>();
+        }
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel));
         const auto& instance = prepared->instance;
         if(instance && instance->isHelper() && instance->direct
@@ -634,6 +638,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto admitted = conv_dw3d::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {
