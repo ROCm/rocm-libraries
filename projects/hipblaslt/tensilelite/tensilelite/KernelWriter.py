@@ -82,7 +82,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.LoopModel.Emit import (
-    loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
+    loopModelDrainIter, loopModelFirstLoad, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
 from .Components.LoopModel.Program import (
     attachFrameContract, early_exit_label)
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
@@ -3258,15 +3258,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     tile (once per work-group without a persistent loop) and ValuC is still in
     the VGPR pool, as it was where the setup used to run. A persistent kernel
     recomputes the setup for every tile at either place. PrefetchAcrossPersistent
-    issues the next tile's first loads in the previous tile, and UseLoopModel
-    issues them in the GIR prologue after ShadowInitStart, so there is nothing
-    to hide there and the setup keeps the original order.
+    issues the next tile's first loads in the previous tile, so there is nothing
+    to hide there and the setup keeps the original order. UseLoopModel issues
+    its first load set at the same place (loopModelFirstLoad), so it follows the
+    same rule.
     """
     prefetchAcrossPersistent = isPersistent(kernel) and \
         bool(kernel["PrefetchAcrossPersistent"] or self.isPrefetchAcrossPersistentEnabled(kernel))
     return bool(kernel["enableTDMA"] and kernel["enableTDMB"]) \
         and not kernel["UseSubtileImpl"] and not prefetchAcrossPersistent \
-        and not kernel.get("UseLoopModel", False) \
         and kernel["PrefetchGlobalRead"] >= 1 and self.states.doShadowInit == 2
 
   def deferGL2PrefetchCalcAddr(self, kernel) -> bool:
@@ -3821,15 +3821,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if usePrimedSkip:
           module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="tail prefetch already issued first PGR group?"))
           module.add(SCBranchSCC1(labelName=lbl_primedEntry.getLabelName(), comment="skip first PGR group if primed"))
-        # PREFETCH 0.  Under the loop model this whole first-PGR group is GIR's: its prologue block
-        # carries a copy Move for chunk 0 of every operand (and the swap / gr_increment Marks its
-        # dataflows placed), and the prologue fork realizes each one through the copy leaf.  The
-        # `for idxPgr in range(1, PGR)` loop below is gated the same way — gating only that loop
-        # left THIS group emitting chunk 0 a second time, into the same LDS buffer and the same
-        # g2l range, with only one of the two accounted in the address dataflow: a double load and
-        # an out-of-bounds descriptor.  Prefetch 0 is not a separate concept from prefetch 1..N-1;
-        # it only looks like one because the scaffold emits it from a different place.
-        if not kernel.get("UseLoopModel", False):
+        # PREFETCH 0.  Under the loop model this whole first-PGR group is GIR's: its PROLOGUE block
+        # is exactly chunk 0 of every operand plus the swap / gr_increment Marks its dataflows
+        # placed, so the scaffold's own loads and increment below stay off -- emitting both would
+        # load chunk 0 twice and advance the descriptor twice.  The site is the same for both, so
+        # the shadow init that follows runs while the first loads are in flight either way.
+        if kernel.get("UseLoopModel", False):
+          module.add(loopModelFirstLoad(self, kernel, tensorParametersA, tensorParametersB))
+        else:
           moduleTmp = self.directToLdsM0Update(kernel, 0, tensorParameters1st)
           module.add(replaceHolder(moduleTmp, 0))
 
@@ -6779,11 +6778,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # prefetch-local
       # GATE ON the loop model, NOT on numItersPLR.  GIR now owns the global prefetch (the scaffold's
-      # prefetch-0 and PGR-peel sites are both off under the loop model), and the prologue block is
-      # what emits it.  `numItersPLR` is `PrefetchLocalRead % LoopIters`, so PLR=0 — and PLR=1 with
-      # LoopIters==1 — made it 0 and skipped the fork entirely: no copies before the loop at all,
-      # and the steady body then reads uninitialised LDS.  The read-fill this replaces is PLR-shaped;
-      # the COPIES are not, and they must be emitted for every PLR.
+      # prefetch-0 and PGR-peel loads are both off under the loop model), and the prologue blocks
+      # are what emit it: the first load set in setupNewTile, everything after it here.
+      # `numItersPLR` is `PrefetchLocalRead % LoopIters`, so PLR=0 — and PLR=1 with LoopIters==1 —
+      # make it 0, and gating on it would skip the PGR peel and leave the steady body reading
+      # uninitialised LDS.  The read-fill this replaces is PLR-shaped; the COPIES are not, and
+      # they must be emitted for every PLR.
       if kernel.get("UseLoopModel", False):
         loopModelPrologue(self, kernel, tensorParametersA, tensorParametersB, module, pack, packPre,
                           self.openPrefetchGlobalRead2orMore, self.closePrefetchGlobalRead2orMore,
