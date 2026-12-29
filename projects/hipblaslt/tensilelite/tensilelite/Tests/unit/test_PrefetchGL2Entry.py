@@ -53,6 +53,16 @@ def _rejectState(isa=(12, 5, 0), **overrides):
     return isa, state
 
 
+@pytest.mark.parametrize("overrides, where", [
+    ({}, "Entry"), ({"ClusterAIDMapping": 0}, "AfterTile"), ({"SpaceFillingAlgo": [1]}, "AfterTile"),
+    ({"GroupedGemm": True}, "AfterTile"), ({"FusedA2A": "GemmA2A"}, "AfterTile"), ({"FusedA2A": "GemmRS"}, "AfterTile"),
+])
+def test_block_follows_what_sets_the_work_group_ids(overrides, where):
+    """At entry only where the work-group ids are final there, else behind the tile setup."""
+    _, kernel = _rejectState(**dict({"PrefetchGL2Entry": 1, "ClusterAIDMapping": -1, "SpaceFillingAlgo": []}, **overrides))
+    assert GL2EntryPrefetch.placement(kernel, entryAllowed=True) == where
+
+
 @pytest.mark.parametrize("isa, overrides, reason", [
     ((12, 5, 0), {}, None),
     ((12, 5, 1), {}, "requires gfx1250"),

@@ -117,11 +117,11 @@ def resolve(state, isa):
 
 
 def idsFinalAtEntry(kernel):
-    """The work-group ids of a kernel with the block are final after the cluster_id s_getreg unless the cluster remap or
-    a space-filling order sets them later, so a block at entry can derive them from ttmp. A grouped GEMM finds its GEMM
-    and its arguments later."""
+    """The work-group ids of a kernel with the block are final after the cluster_id s_getreg unless the cluster remap, a
+    space-filling order or a fused communication sets them later, so a block at entry can derive them from ttmp. A
+    grouped GEMM finds its GEMM and its arguments later."""
     return not clusterRemapEnabled(kernel) and not len(kernel["SpaceFillingAlgo"]) \
-        and kernel["ProblemType"]["FusedA2A"] != "GemmA2A" and not kernel["ProblemType"]["GroupedGemm"]
+        and kernel["ProblemType"]["FusedA2A"] == "Disabled" and not kernel["ProblemType"]["GroupedGemm"]
 
 
 def placement(kernel, entryAllowed):
