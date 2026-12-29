@@ -62,8 +62,19 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
 
 
 def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens():
-    for overrides in ({"PrefetchAcrossPersistent": True}, {"PrefetchGlobalReadA": 1}):
-        assert Mode.girFrameMode(dict(TDM2_PGR2, **overrides)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalReadA=1)) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides, mode", [
+    ({}, Mode.LOWER),
+    # The fill of the next tile carries the token of a buffer it does not write.
+    ({"HalfPLR": True}, Mode.OFF),
+    ({"ClusterDim": [2, 1]}, Mode.OFF),
+])
+def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(overrides, mode):
+    kernel = dict(TDM2_PGR2, PrefetchAcrossPersistent=True, TileProcessingStrategy="DataParallel",
+                  WorkAssignment="StaticGrid", ClusterDim=[1, 1])
+    assert Mode.girFrameMode(dict(kernel, **overrides)) == mode
 
 
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
@@ -88,6 +99,7 @@ def test_a_solution_gets_the_mode_it_asks_for(kernel, mode):
     (TDM3, Mode.OFF, "three LDS buffers"), (TDM3, Mode.LOWER, "three LDS buffers"),
     (TDM2_PGR2, Mode.OWN, "tdm2_pgr2"),
     (dict(TDM2_PGR2, PrefetchGlobalReadA=1), Mode.LOWER, "dcp"),
+    (dict(TDM2_PGR2, PrefetchAcrossPersistent=True, HalfPLR=True), Mode.LOWER, "token"),
     (dict(TDM2_PGR2, _ScheduleIterAlg=3), Mode.LOWER, "O3"),
     (dict(TDM2_PGR2, _StinkyTofuOptLevel=0), Mode.OWN, "O3"),
     (dict(TDM2_PGR2, ISA=(9, 5, 0)), Mode.LOWER, "ISA"),

@@ -3,8 +3,9 @@
 # PrefetchAcrossPersistent variant, three LDS buffers, decoupled PGR, ExpandPointerSwap, a kernel
 # without TDM, PGR1 with the StreamK tile loop, three LDS buffers with MX scales, at
 # PrefetchLocalRead 2, and with LocalSplitU 2 on four and on two waves, ExpandPointerSwap with the
-# StreamK tile loop. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX
-# scales) with the production defaults otherwise (TDM on A and B, four waves, ScheduleIterAlg 4).
+# StreamK tile loop, and PrefetchAcrossPersistent at PrefetchLocalRead 0 with PrefetchGL2. One
+# problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX scales) with the production
+# defaults otherwise (TDM on A and B, four waves, ScheduleIterAlg 4).
 # Read by legacy_gir_corpus.py.
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -333,6 +334,33 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [1]
         - ExpandPointerSwap: [True]
         - TileProcessingStrategy: ["StreamK"]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm2_pap at PrefetchLocalRead 0 and with PrefetchGL2, as in the Origami production logic.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [0]
+        - PrefetchGlobalRead: [2]
+        - StaggerU: [0]
+        - TileProcessingStrategy: ["StreamK"]
+        - PrefetchAcrossPersistent: [1]
+        - PrefetchGL2: [1]
         - 1LDSBuffer: [0]
         - WorkGroupMapping: [1]
       BenchmarkForkParameters:
