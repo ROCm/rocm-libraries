@@ -901,14 +901,6 @@ def identity_supports_problem(
 #: reads (directly, or through ``_grid_fits`` / ``_group_merge_fits`` /
 #: :func:`dgrad_sub_gemms`). ``is_direct`` is a property over ``algorithm``
 #: and stands in for it.
-#:
-#: ``wave_size`` was added to cover the split-K wgrad and dgrad atomic-epilogue
-#: gates (wave32 wgrad uses the WMMA atomic that calls
-#: ``wgrad_atomic_epilogue_available``; wave64 dgrad split-K is similarly
-#: gated). Cache records written before ``wave_size`` was tracked carry the
-#: field's default (``0``) when re-loaded via :meth:`KernelIdentity.from_dict`,
-#: which yields a different stable hash and so they simply never match the
-#: identity of the binary on disk -- they are invalidated, not misused.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
     # NCHW output: serves only problems whose output H*W the store width divides.

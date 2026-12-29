@@ -69,6 +69,8 @@ class _CrossEngine(unittest.TestCase):
         d["problem"] = {
             k: v for k, v in dataclasses.asdict(spec.problem).items() if v is not None
         }
+        # A property, so asdict leaves it out; the binding reads it.
+        d["problem"]["is_3d"] = spec.problem.is_3d
         d["dtype_a"] = spec.data.dtype_a
         d["dtype_b"] = spec.data.dtype_b
         d["dtype_d"] = spec.data.dtype_d

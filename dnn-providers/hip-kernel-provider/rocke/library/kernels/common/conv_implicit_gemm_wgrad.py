@@ -1233,17 +1233,9 @@ class WgradConvSpec:
                 "needs split_k > 1 (not two-stage, not stream-K), wave32, the "
                 "default epilogue and an fp16 / bf16 dW"
             )
-        if self.x_run and (
-            self.async_dma
-            or self.lds_k_outer
-            or self.group_merge != 1
-            or self.streamk != "off"
-            or self.problem.is_3d
-        ):
-            raise ValueError(
-                "x_run widens the sync X loader's free-axis run; it does not "
-                "combine with async_dma, lds_k_outer, group_merge, stream-K or 3-D"
-            )
+        _why = _x_run_conflict(self)
+        if _why:
+            raise ValueError(_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1625,6 +1617,23 @@ _REGT_PREFETCH_MODES = (0, 3)
 # Target families whose register-prefetch loop has been measured; the
 # LDS-only barrier of mode 3 is written for them (see the field).
 _REGT_PREFETCH_TARGET_FAMILIES = ("gfx12_rdna",)
+
+
+def _x_run_conflict(spec: "WgradConvSpec") -> str:
+    """Why ``spec.x_run`` does not combine with the spec's other fields, or
+    ``""``. Shared by ``validate`` and ``is_valid_wgrad_spec``."""
+    if spec.x_run and (
+        spec.async_dma
+        or spec.lds_k_outer
+        or spec.group_merge != 1
+        or spec.streamk != "off"
+        or spec.problem.is_3d
+    ):
+        return (
+            "x_run widens the sync X loader's free-axis run; it does not "
+            "combine with async_dma, lds_k_outer, group_merge, stream-K or 3-D"
+        )
+    return ""
 
 
 def _reg_transpose_conflict(spec: "WgradConvSpec") -> str:
@@ -2422,7 +2431,7 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     except KeyError as e:
         return False, str(e)
     if spec.x_run:
-        _xr = wgrad_x_run_problem_reason(spec.problem)
+        _xr = _x_run_conflict(spec) or wgrad_x_run_problem_reason(spec.problem)
         if _xr:
             return False, _xr
 

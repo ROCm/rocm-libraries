@@ -316,14 +316,18 @@ class TestWmmaAtomicPair(unittest.TestCase):
         )
         ident = KernelIdentity.from_label(lab)
         self.assertEqual(ident.split_k, 2)
-        ok, why = identity_supports_problem(ident, odd_wg_n)
+        ok, why = identity_supports_problem(
+            ident, odd_wg_n, llvm_flavor=ident.llvm_flavor
+        )
         self.assertFalse(ok, f"expected refusal, got ok (why={why!r})")
         self.assertIn("even dW row", why)
 
         # Verify that an even-wg_N grouped problem is accepted.
         # C=12, groups=3 -> cpg=4, K=24 -> kpg=8; wg_N = 1*1*4 = 4 (even).
         even_wg_n = ConvProblem(N=1, Hi=4, Wi=4, C=12, K=24, Y=1, X=1, groups=3)
-        ok_even, _ = identity_supports_problem(ident, even_wg_n)
+        ok_even, _ = identity_supports_problem(
+            ident, even_wg_n, llvm_flavor=ident.llvm_flavor
+        )
         self.assertTrue(ok_even, "even-wg_N grouped split-K should be accepted")
 
 

@@ -554,13 +554,6 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     flag_on[n_flags] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
     n_flags++;
 
-    /* Guard: WGRAD_NAME_MAX_FLAGS is the capacity of flag_names[]/flag_on[].
-     * If a new flag is ever added without bumping the constant, n_flags exceeds
-     * the array bound before we reach this point. Fail loudly rather than
-     * silently overwriting the stack. */
-    if(n_flags > WGRAD_NAME_MAX_FLAGS)
-        return ROCKE_ERR_VALUE;
-
     return rocke_kernel_name_join(
         s->name, parts, 5, flag_names, flag_on, n_flags, out, out_cap, NULL);
 }
@@ -1121,6 +1114,19 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     {
         rocke_implicit_gemm_conv_spec_t probe = rocke_implicit_gemm_conv_spec_default();
         return rocke_implicit_gemm_conv_is_valid_spec(&probe, arch, reason, reason_cap);
+    }
+    /* x_run: the sync X loader's filter-row run. Mirrors Python
+     * _x_run_conflict, which both of its validators check before the problem. */
+    if(s->x_run
+       && (s->async_dma || s->lds_k_outer || s->group_merge != 1 || wgrad_streamk_on(s)
+           || s->problem.is_3d))
+    {
+        if(reason && reason_cap)
+            snprintf(reason,
+                     reason_cap,
+                     "x_run widens the sync X loader's free-axis run; it does not combine with "
+                     "async_dma, lds_k_outer, group_merge, stream-K or 3-D");
+        return false;
     }
     if(s->x_run && wgrad_x_run_problem_reason(&s->problem, reason, reason_cap))
         return false;
@@ -1704,19 +1710,6 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
                          "and an fp16 / bf16 dW");
             return false;
         }
-    }
-    /* x_run: the sync X loader's filter-row run. Mirrors the
-     * WgradConvSpec.validate() gate. */
-    if(s->x_run
-       && (s->async_dma || s->lds_k_outer || s->group_merge != 1 || wgrad_streamk_on(s)
-           || s->problem.is_3d))
-    {
-        if(reason && reason_cap)
-            snprintf(reason,
-                     reason_cap,
-                     "x_run widens the sync X loader's free-axis run; it does not combine with "
-                     "async_dma, lds_k_outer, group_merge, stream-K or 3-D");
-        return false;
     }
 
     /* The wgrad builder has no load/math wave split, so "wavelet" would build
