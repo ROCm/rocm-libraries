@@ -2516,6 +2516,60 @@ TEST_F(DAGSchedulerPassTest, EvenSpreadFillersPlacesOneSaluPerWmmaWindow) {
         << "each WMMA window must get exactly its quota of 1 SALU";
 }
 
+// wmmaParentValuFirst is a WmmaQueue rule (dag/AGENTS.md): in a WMMA window the VALU that feeds a
+// later WMMA goes ahead of ds_loads, but not ahead of a tensor_load.
+TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstOutranksDsLoadsButNotTensorLoads) {
+    struct Order {
+        int valu, tensorLoad, dsBeforeValu;
+    };
+    auto schedule = [&](bool parentValuFirst) {
+        am.clear();
+        func = std::make_unique<Function>("parent_valu_first");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+
+        for (int i = 0; i < 4; ++i)
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16);
+        StinkyInstruction* ds[3];
+        for (int i = 0; i < 3; ++i)
+            ds[i] =
+                createMovableDsLoad(/*destReg=*/100 + i * 8, /*addrReg=*/800 + i, /*ldsToken=*/9);
+        StinkyInstruction* tensorLoad =
+            createMovableTensorLoad(bb, /*src0Reg=*/220, /*src1Reg=*/224, /*ldsToken=*/2);
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* valu = builder.create(getMCIDByUOp(GFX::v_xor_b32, arch));
+        valu->addDestReg(StinkyRegister("v", 5000, 1));
+        valu->addSrcReg(StinkyRegister("v", 5000, 1));
+        valu->addSrcReg(StinkyRegister("v", 5100, 1));
+        createWmmaScaleF8(/*destStart=*/2000, /*src0Start=*/5000);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.wmmaParentValuLeadWindows = 48;
+        pfc.dagFeatures.wmmaParentValuFirst = parentValuFirst;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        const int valuPos = positionOf(*bb, valu);
+        const int dsBeforeValu = static_cast<int>(std::count_if(
+            std::begin(ds), std::end(ds),
+            [&](const StinkyInstruction* d) { return positionOf(*bb, d) < valuPos; }));
+        return Order{valuPos, positionOf(*bb, tensorLoad), dsBeforeValu};
+    };
+
+    const Order off = schedule(false);
+    EXPECT_EQ(off.dsBeforeValu, 3) << scheduleOrder(*bb);
+    // One ds_load still goes first, in a cycle of the window without a VALU slot.
+    const Order on = schedule(true);
+    EXPECT_EQ(on.dsBeforeValu, 1) << scheduleOrder(*bb);
+    EXPECT_LT(on.tensorLoad, on.valu) << scheduleOrder(*bb);
+}
+
 // ---------------------------------------------------------------------------
 // tensor_load_to_lds bounded in-flight credit pool
 // (dagFeatures.globalReadQueueDepth / globalReadDrainLatency). The throttle is

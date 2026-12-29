@@ -192,7 +192,7 @@ struct PassFeatureConfig {
         int wmmaParentValuLeadWindows = 2;
         /// Mirrors ModuleOptions::WmmaParentValuFirst. A ready, RAW-free VALU feeding a WMMA is
         /// picked before ds_loads and other fillers, past the window fill quota, whenever a VALU
-        /// co-issue slot is free.
+        /// co-issue slot is free. Barriers, prefetches and tensor_loads still go first.
         bool wmmaParentValuFirst = false;
         /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
         /// consumer in the region, those read by a VALU of the region are ordered first.

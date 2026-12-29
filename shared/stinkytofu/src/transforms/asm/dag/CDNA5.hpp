@@ -1112,6 +1112,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool promotePrefetchAddressValu();
     bool promotePrefetchAtWindow();
     bool promoteWmmaQueueFill();
+    bool promoteWmmaParentValu();
     void decideWmmaQueueFill();
     bool loopHeadQueueFillPolicyAllowsBurst();
     bool issuableNow(DAGNode* node) const;
@@ -1860,19 +1861,6 @@ bool CDNA5ReadyQueue::findSmallestPickableNonWmma(DAGNode* pickedDS, DAGNode** o
             }
         }
     }
-    // wmmaParentValuFirst: a ready, RAW-free VALU feeding a WMMA outranks every other free
-    // candidate (ds_loads included) and ignores the fill quota, while a VALU slot is free.
-    if (wmmaParentValuFirst() && isValuPickable()) {
-        for (DAGNode* n : valuQueue) {
-            if (!n->feedsWmma || !issuableNow(n) || destOverlapsActiveWmmaSrc(n)) continue;
-            if (getMaxSrcDataWait(n) > 0) continue;
-            if (considerBest(n, std::make_tuple(0, -1, (int)n->id), best, bestKey)) {
-                kind = kValu;
-                bestWait = 0;
-            }
-            break;
-        }
-    }
     // A released prefetch issues on its own schedule (the lead); the filler quota does not apply.
     for (DAGNode* n : prefetchQueue) {
         if (heldBackForLead(n) || prefetchHeldForLead(n)) continue;
@@ -1989,6 +1977,7 @@ void CDNA5ReadyQueue::decidePromote() {
         {PlacementLevel::Prefetch, &CDNA5ReadyQueue::promotePrefetchAddressValu},
         {PlacementLevel::Prefetch, &CDNA5ReadyQueue::promotePrefetchAtWindow},
         {PlacementLevel::WmmaQueue, &CDNA5ReadyQueue::promoteWmmaQueueFill},
+        {PlacementLevel::WmmaQueue, &CDNA5ReadyQueue::promoteWmmaParentValu},
     };
     static_assert(std::is_sorted(std::begin(kRules), std::end(kRules),
                                  [](const auto& a, const auto& b) { return a.first < b.first; }),
@@ -2082,9 +2071,10 @@ bool CDNA5ReadyQueue::issuableNow(DAGNode* node) const {
 // is above the WMMA queue, so the load issues through the non-WMMA phase instead of waiting out
 // a queue fill. The best dsReadPriority wins, matching the load the phases would pick.
 bool CDNA5ReadyQueue::promoteDueLastDs() {
-    // This L2 rule accompanies an enabled loop queue-fill policy. It remains above the L4 fill
-    // across the loop, including after the initial burst has completed.
-    if (!loopQueueFillPolicy_.value_or(false)) return false;
+    // This L2 rule accompanies the L4 rules: an enabled loop queue-fill policy, or
+    // wmmaParentValuFirst. It remains above the L4 fill across the loop, including after the
+    // initial burst has completed.
+    if (!loopQueueFillPolicy_.value_or(false) && !wmmaParentValuFirst()) return false;
     DAGNode* due = nullptr;
     for (DAGNode* n : localReadQueue) {
         if (!dsSpread_.due(n->id, wmmaIssuedCountThisRegion_)) continue;
@@ -2184,6 +2174,28 @@ bool CDNA5ReadyQueue::promoteWmmaQueueFill() {
     if (loopHeadBalanceHoldsWmma() || coexecSpacingHoldsWmma(best, hasPickableNonWmma))
         return false;
     promote(PromotePhase::Wmma, best);
+    return true;
+}
+
+// wmmaParentValuFirst: a WMMA cannot issue before the VALU that prepares its operand, so holding
+// that VALU back empties the WMMA queue. Inside a WMMA window with a free VALU slot it goes ahead
+// of ds_loads and fillers. A tensor_load or prefetch that is the next pickable non-WMMA keeps its
+// own schedule, as in promoteWmmaQueueFill().
+bool CDNA5ReadyQueue::promoteWmmaParentValu() {
+    if (!wmmaParentValuFirst() || coIssueCyclePos_ >= activeWmmaLatency_ || !isValuPickable())
+        return false;
+    DAGNode* due = nullptr;
+    for (DAGNode* n : valuQueue) {
+        if (!n->feedsWmma || !issuableNow(n)) continue;
+        due = n;
+        break;
+    }
+    if (!due) return false;
+    DAGNode* smallest = nullptr;
+    int kind = -1;
+    findSmallestPickableNonWmma(bestDsRead(), &smallest, &kind);
+    if (kind == kGlobalRead || kind == kPrefetch) return false;
+    promote(PromotePhase::NonWmmaFill, due, kValu);
     return true;
 }
 

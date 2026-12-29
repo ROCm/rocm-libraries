@@ -126,8 +126,9 @@ the wave tile has at least 64 blocks, and for DoubleStep when both sides are at 
 
 ### `WmmaParentValuFirst` (bool, default false)
 
-A ready VALU that feeds a WMMA goes before ds_loads and other fillers. It is only useful together
-with a larger lead. KernelWriter sets it for DoubleStep, with the lead of 48.
+A ready VALU that feeds a WMMA goes before ds_loads and other fillers, but not before barriers,
+prefetches and tensor_loads. It is only useful together with a larger lead. KernelWriter sets it for
+DoubleStep, with the lead of 48.
 
 ### `WmmaDToValuMinSlots` (int, default 0 = off)
 

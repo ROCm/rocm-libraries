@@ -45,12 +45,6 @@ Consequences:
 
 - A lower level never vetoes a higher one. The ds pacer (L5) must not delay the last ds
   before a barrier (L2). A filler (L6) must not take a prefetch's window (L3).
-- One option breaks this order on purpose. With `WmmaParentValuFirst` (off by default), a
-  ready VALU that feeds a WMMA goes before ds loads (L5), global loads (L3) and the fill
-  quota while a VALU slot is free. A WMMA cannot issue before the VALU that prepares its
-  operand, so holding that VALU back empties the WMMA queue (L4). Barriers (L1) are not
-  affected. Only `WmmaHiPrec` DoubleStep kernels set it: they flip an operand for every
-  second WMMA.
 - A prefetch goes before the refill. Refill first measured 1.8% slower on `mxf8_tn_medium`,
   the only perf yaml it changes.
 - A barrier issues when its WMMA threshold is met. Do not hold it for an extra tail of

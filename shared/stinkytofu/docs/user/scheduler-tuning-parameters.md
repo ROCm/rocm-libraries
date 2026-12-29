@@ -182,7 +182,7 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 | Module option | Default | CLI | Meaning |
 |---|---|---|---|
 | `WmmaParentValuLeadWindows` | 2 | – | How many WMMA windows before its first consumer a VALU that feeds a WMMA may issue. The ds pacer moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount. `WmmaHiPrec` kernels set 48 for large wave tiles. |
-| `WmmaParentValuFirst` | false | – | A ready VALU that feeds a WMMA goes before ds_loads and other fillers, past the fill quota, while a VALU slot is free. Use it with a larger lead. `WmmaHiPrec` DoubleStep kernels set it for large wave tiles. |
+| `WmmaParentValuFirst` | false | – | A ready VALU that feeds a WMMA goes before ds_loads and other fillers, past the fill quota, while a VALU slot is free. Barriers, prefetches and tensor_loads still go first. Use it with a larger lead. `WmmaHiPrec` DoubleStep kernels set it for large wave tiles. |
 | `WmmaHiPrecPhaseHoistXors` | -1 → heuristic | `--RegionClonePass=hiPrecPhase,hoistXors` (pass, 64) | In the coin 1 loop of `WmmaHiPrec` FlipNegate, move up to N operand-flip XORs from the start of each block into the blocks that run before it. Unset turns on 64 for large `WmmaHiPrecPhase` loops (`wmmaCount >= 128`) without a no-load loop. Always off without `EnableWaitCntInsertion` or with `ClusterBarrierSplitWaveLoop`. |
 | `DsLoadForRegionValuFirst` | -1 → heuristic | – | Among the ds_loads without a WMMA consumer in the region, issue those that a VALU of the region reads first. Unset follows `WmmaHiPrecPhaseHoistXors`. |
 
