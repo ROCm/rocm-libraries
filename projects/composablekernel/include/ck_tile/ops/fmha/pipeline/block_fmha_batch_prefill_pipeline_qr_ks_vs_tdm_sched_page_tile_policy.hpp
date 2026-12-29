@@ -57,9 +57,12 @@ inline constexpr bool fmha_page_tile_fenced_barriers_v =
 // generated 16-bit page-tile TUs), most instances spill VGPRs and spill further if the stage-end
 // drain of FmhaBatchPrefillPageTileGroupedDrainPlacement is added, whereas no guarded instance
 // outside this class spills. A type-level rule cannot isolate the non-spilling subset, so the whole
-// class is excluded from FmhaBatchPrefillPageTileGroupedDrainPlacement and uses the shared
-// grouped-drain placement whenever kWmmaOperandGuard is active, relying on expert scheduling
-// (enforced by CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING) for stage-end operand release.
+// class is excluded from FmhaBatchPrefillPageTileGroupedDrainPlacement: vectorized tiles (and
+// linear tiles under COMPILER_GUARDS_WMMA_OPERANDS == 0) use the shared grouped-drain placement
+// whenever kWmmaOperandGuard is active, while linear tiles under COMPILER_GUARDS_WMMA_OPERANDS == 1
+// retain WmmaFirstPlacement with explicit WaitWmmaOperandsRead RAW fences
+// (fmha_page_tile_linear_d128_spills_raw_fences_v), relying on expert scheduling (enforced by
+// CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING) for stage-end operand release.
 template <typename Problem, typename Geometry>
 inline constexpr bool fmha_page_tile_d128_m128_spills_v =
     Geometry::kHeadDimQK == 128 && Geometry::kM == 128 &&
@@ -152,10 +155,13 @@ inline constexpr bool fmha_page_tile_linear_softcap_v =
 // fmha_page_tile_linear_softcap_v). Retaining explicit GroupedDrain / WaitWmmaOperandsRead full
 // drains (depctr_va_vdst(0)) eliminates all counted ds_load WARs across P16 D64 (unmasked,
 // masked, soft-cap, sink, and ALiBi; linear and vectorized) with 0 VGPR spills and unchanged
-// occupancy. Linear P16 D128 tiles are guarded separately by
-// fmha_page_tile_p16_d128_linear_raw_fences_v (vectorized P16 D128 already retains explicit
-// drains via fmha_page_tile_d128_m128_spills_v); P >= 64 non-softcap non-spilling tiles stay on
-// compiler-managed guard=1 waits.
+// occupancy. Linear spilling D128 M128 tiles (P16 and P >= 64 sink/ALiBi) are guarded separately
+// by fmha_page_tile_linear_d128_spills_raw_fences_v (vectorized spilling D128 M128 tiles retain
+// explicit GroupedDrain waits via fmha_page_tile_d128_m128_spills_v), and unmasked linear D64
+// tiles at P >= 64 (P != 128 for M128; P64/P128 for M64) retain explicit waits via
+// fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v and
+// fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v; remaining P >= 64 non-softcap non-spilling
+// tiles stay on compiler-managed guard=1 waits with KeepOperandLive.
 template <typename Problem, typename Geometry>
 inline constexpr bool fmha_page_tile_p16_d64_guard_waits_v =
     Problem::kPageBlockSize == 16 && Geometry::kHeadDimQK == 64;
@@ -1459,31 +1465,34 @@ using FmhaBatchPrefillPageTileGeometryFor =
 //    kKReadKMajor, kRowMaxMaximum and scalar row clamp 1; unsplit P128 D64 M64 takes kRowMaxMaximum
 //    and scalar row clamp 2; every D64 M64 tile (KV-split partials included) keeps
 //    kDrainLdsBeforeTdmIssue;
-//  - linear KV: unsplit non-softcap non-spilling M128 (fmha_page_tile_linear_m128_tuned_v) mirrors
-//    the M128 tuning above and enables kWmmaOperandGuard except on unmasked D64 at P != 128 where
-//    P >= 64, compiler operand guards are active, and KeepOperandLive would cross the 336-VGPR
-//    occupancy-3 boundary (fmha_page_tile_linear_m128_guarded_v ||
-//    kFmhaBatchPrefillPageTileGuardWaits); unsplit D64 M64 at P64/P128
+//  - linear KV: unsplit non-softcap non-spilling M128/M256 (fmha_page_tile_linear_m128_tuned_v)
+//    mirrors the M128 tuning above and enables kWmmaOperandGuard on all tiles, retaining explicit
+//    GroupedDrain waits (depctr_va_vdst(0)) on unmasked D64 M128 at P >= 64, P != 128
+//    (fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v); unsplit D64 M64 at P64/P128
 //    (fmha_page_tile_linear_d64_m64_v) mirrors vectorized D64 M64 and enables kWmmaOperandGuard on
-//    masked tiles (or whenever software guard waits are active); among the remaining fallback linear
-//    tiles (soft-cap, spilling D128 M128, and SplitPartial), under COMPILER_GUARDS_WMMA_OPERANDS ==
-//    1, non-softcap P16 D64 fallback tiles (including P16 D64 SplitPartial) enable
-//    kWmmaOperandGuard with GroupedDrain (KeepOperandLive + explicit drains), linear soft-cap and
-//    linear P16 D128 tiles enable kWmmaOperandGuard with WmmaFirstPlacement RAW fences (omitting
-//    KeepOperandLive), and the remaining P >= 64 non-softcap spilling D128 M128 / SplitPartial
-//    fallback tiles omit kWmmaOperandGuard; when COMPILER_GUARDS_WMMA_OPERANDS == 0, all fallback
-//    linear tiles enable both kWmmaOperandGuard and explicit waits; all linear tiles keep
-//    kDrainLdsBeforeTdmIssue;
+//    all tiles (compiler-managed KeepOperandLive on masked tiles, and WmmaFirstPlacement RAW fences
+//    under guard=1 via fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v on unmasked tiles);
+//    among the remaining fallback linear tiles (soft-cap, spilling D128 M128, and SplitPartial),
+//    under COMPILER_GUARDS_WMMA_OPERANDS == 1, non-softcap P16 D64 fallback tiles (including P16
+//    D64 SplitPartial) enable kWmmaOperandGuard with GroupedDrain, linear soft-cap and all linear
+//    spilling D128 M128 tiles (P16 plus P >= 64 sink/ALiBi and linear D128 M128 SplitPartial)
+//    enable kWmmaOperandGuard with WmmaFirstPlacement RAW fences (omitting KeepOperandLive), and
+//    no generated linear TU reaches this fallback with kWmmaOperandGuard == false (only
+//    ungenerated direct-template fallbacks such as linear P >= 64 D64 SplitPartial or D64 M64 with
+//    sink/bias); when COMPILER_GUARDS_WMMA_OPERANDS == 0, all fallback linear tiles enable
+//    both kWmmaOperandGuard and explicit waits; all linear tiles keep kDrainLdsBeforeTdmIssue;
 //  - software drains/fences (kFmhaBatchPrefillPageTileGuardWaitsFor): omitted only when the build
-//    explicitly enables CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS, except on the
-//    spilling D128 M128 class (fmha_page_tile_d128_m128_spills_v), where guarded instances
-//    (vectorized KV across compilers, linear P16 D128 under guard=1 via RAW fences, and linear KV
-//    under guard=0) retain explicit waits because their reload schedule was validated with explicit
-//    drains/fences, on linear soft-cap tiles (fmha_page_tile_linear_softcap_v) and linear P16 D128
-//    tiles (fmha_page_tile_p16_d128_linear_raw_fences_v), which omit KeepOperandLive under guard=1
-//    and retain WmmaFirstPlacement RAW fences (depctr_va_vdst(0)), and on P16 D64 tiles
-//    (fmha_page_tile_p16_d64_guard_waits_v), which run at Occ=2 and retain GroupedDrain /
-//    WaitWmmaOperandsRead full drains (depctr_va_vdst(0)) with 0 VGPR spills.
+//    explicitly enables CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS, except on:
+//      * all spilling D128 M128 tiles (fmha_page_tile_d128_m128_spills_v: vectorized KV via
+//        GroupedDrain across compilers, linear KV via WmmaFirstPlacement RAW fences under guard=1
+//        [fmha_page_tile_linear_d128_spills_raw_fences_v] and via GroupedDrain under guard=0),
+//      * linear soft-cap tiles (fmha_page_tile_linear_softcap_v: WmmaFirstPlacement RAW fences),
+//      * P16 D64 tiles (fmha_page_tile_p16_d64_guard_waits_v: GroupedDrain / RAW fences at Occ=2),
+//      * unmasked linear D64 M128 at P >= 64, P != 128
+//        (fmha_page_tile_unmasked_linear_d64_m128_guard_waits_v: GroupedDrain), and
+//      * unmasked linear D64 M64 at P64/P128
+//        (fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v: WmmaFirstPlacement RAW fences under
+//        guard=1 at Bank-0 Occ=4).
 template <typename Problem, typename Geometry>
 inline constexpr bool kFmhaBatchPrefillPageTileGuardWaitsFor =
     kFmhaBatchPrefillPageTileGuardWaits ||
@@ -1734,9 +1743,13 @@ inline constexpr bool
 // stage 0's V in the softmax, so their QK tail stage refills nothing and one drain covers a whole
 // stage (D128 P64: 20 instead of 27 full drains per KV tile). With V0 read in the QK tail stage it
 // stays alive across that stage and the softmax, and whole-stage groups spill it (32 VGPRs): the
-// kept operands take the low 256 registers. The D64 M128 tiles read in groups of four. The spilling
-// D128 M128 tiles keep the shared placement (fmha_page_tile_d128_m128_spills_v), the P16
-// elementwise-bias ones in groups of two (fmha_page_tile_d128_p16_bias_pair_drains_v).
+// kept operands take the low 256 registers. The D64 M128 tiles read in groups of four. When
+// FmhaBatchPrefillPageTileScheduleFor selects grouped drains, spilling D128 M128 tiles (vectorized
+// tiles across guard modes and linear tiles under COMPILER_GUARDS_WMMA_OPERANDS == 0) keep the
+// shared placement (fmha_page_tile_d128_m128_spills_v), with P16 elementwise-bias tiles in groups
+// of two (fmha_page_tile_d128_p16_bias_pair_drains_v); under COMPILER_GUARDS_WMMA_OPERANDS == 1,
+// linear spilling D128 M128 tiles bypass grouped drains for WmmaFirstPlacement RAW fences
+// (fmha_page_tile_linear_d128_spills_raw_fences_v).
 template <typename Problem, typename Geometry = FmhaBatchPrefillPageTileGeometryFor<Problem>>
 using FmhaBatchPrefillPageTileGroupedDrainFor = std::conditional_t<
     detail::fmha_page_tile_d128_prepared_bases_v<Problem, Geometry> && Geometry::kM == 256,
@@ -1765,13 +1778,16 @@ using FmhaBatchPrefillPageTileGroupedDrainFor = std::conditional_t<
                 FmhaBatchPrefillPageTileGroupedDrainPlacement<Geometry>>>>>;
 
 // Schedule of a page-tile problem: whenever FmhaBatchPrefillPageTileOptionsFor enables
-// kWmmaOperandGuard (all vectorized-KV tiles, guarded linear-KV M128 / masked D64 M64 tiles, P16
-// D64 linear fallback tiles including P16 D64 SplitPartial, linear soft-cap tiles, linear P16 D128
-// tiles, and all linear-KV tiles when COMPILER_GUARDS_WMMA_OPERANDS == 0), the WMMA-first rows run
-// with grouped drains -- except linear soft-cap tiles (all guard modes) and linear P16 D128 tiles
-// under COMPILER_GUARDS_WMMA_OPERANDS == 1, which retain WmmaFirstPlacement so kGuardWaits emits
-// per-last-reader RAW fences without pinning KeepOperandLive slices (avoiding v0-v255 tanh overflow
-// on soft-cap tiles and >512-VGPR Occ=1 / scratch spills on linear P16 D128).
+// kWmmaOperandGuard (all vectorized-KV tiles, all tuned linear-KV M128/M256 and D64 M64 tiles, P16
+// D64 linear fallback tiles including P16 D64 SplitPartial, linear soft-cap tiles, all linear
+// spilling D128 M128 tiles, and all linear-KV tiles when COMPILER_GUARDS_WMMA_OPERANDS == 0), the
+// WMMA-first rows run with grouped drains -- except linear soft-cap tiles (all guard modes) and,
+// under COMPILER_GUARDS_WMMA_OPERANDS == 1, linear spilling D128 M128 tiles
+// (fmha_page_tile_linear_d128_spills_raw_fences_v) and unmasked linear D64 M64 tiles
+// (fmha_page_tile_unmasked_linear_d64_m64_raw_fences_v), which retain WmmaFirstPlacement so
+// kGuardWaits emits per-last-reader RAW fences without pinning KeepOperandLive slices (avoiding
+// v0-v255 tanh overflow on soft-cap tiles, >512-VGPR / scratch spills on linear spilling D128 M128,
+// and >256-VGPR Bank-0 overflow on unmasked linear D64 M64).
 template <typename Problem, typename Geometry = FmhaBatchPrefillPageTileGeometryFor<Problem>>
 using FmhaBatchPrefillPageTileScheduleFor = std::conditional_t<
     FmhaBatchPrefillPageTileOptionsFor<Problem>::kWmmaOperandGuard &&

@@ -125,9 +125,10 @@ CK_TILE_DEVICE void fmha_page_tile_tensorcnt_barrier()
 
 // Baseline software-wait mode for the WMMA operand guard (full drains, RAW fences): true when the
 // compiler does not protect the hazard (!CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS).
-// Specific tile classes (spilling D128 M128, linear soft-cap, P16 D64, and linear P16 D128) still
-// retain explicit waits under COMPILER_GUARDS_WMMA_OPERANDS == 1 via
-// kFmhaBatchPrefillPageTileGuardWaitsFor.
+// Specific tile classes (all spilling D128 M128 tiles -- vectorized via GroupedDrain and linear
+// via WmmaFirstPlacement RAW fences -- plus linear soft-cap, P16 D64, unmasked linear D64 M128
+// at P >= 64 / P != 128, and unmasked linear D64 M64) still retain explicit depctr_va_vdst(0)
+// waits under COMPILER_GUARDS_WMMA_OPERANDS == 1 via kFmhaBatchPrefillPageTileGuardWaitsFor.
 inline constexpr bool kFmhaBatchPrefillPageTileGuardWaits =
     !CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS;
 
@@ -383,7 +384,8 @@ struct FmhaBatchPrefillLinearPageTileWriter
             // kVPrefetchTensorCount == 1). Separate from (a) the P16 3-workgroup/WGP residency cap
             // in GetLaunchDynamicSmemSize() (mechanism likewise not established) and (b) the
             // identified-cause Occ=2 depctr_va_vdst(0) WMMA operand-guard drains/fences in
-            // fmha_page_tile_p16_d64_guard_waits_v and fmha_page_tile_p16_d128_linear_raw_fences_v
+            // fmha_page_tile_p16_d64_guard_waits_v and
+            // fmha_page_tile_linear_d128_spills_raw_fences_v
             // (preventing compiler-counted depctr_va_vdst(N > 0) ds_load refills from racing with
             // out-of-order gfx1250 WMMA retirement under COMPILER_GUARDS_WMMA_OPERANDS == 1).
             // P >= 64 has kFragmentsPerWave == 1 so this fragment serialization compiles out.

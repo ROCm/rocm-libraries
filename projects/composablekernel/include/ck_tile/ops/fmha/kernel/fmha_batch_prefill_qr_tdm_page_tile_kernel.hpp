@@ -1476,7 +1476,7 @@ struct FmhaBatchPrefillQrTdmPageTileKernel
     // (P16) launches without changing GetSmemSize(). Separate from fragment-0 serialization in
     // fmha_batch_prefill_page_tile.hpp (mechanism likewise not established) and from the
     // identified-cause Occ=2 depctr_va_vdst(0) WMMA operand-guard drains/fences
-    // (fmha_page_tile_p16_d64_guard_waits_v and fmha_page_tile_p16_d128_linear_raw_fences_v in
+    // (fmha_page_tile_p16_d64_guard_waits_v and fmha_page_tile_linear_d128_spills_raw_fences_v in
     // block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_page_tile_policy.hpp, which prevent
     // compiler-counted depctr_va_vdst(N > 0) ds_load operand refills from racing with
     // out-of-order gfx1250 WMMA retirement under COMPILER_GUARDS_WMMA_OPERANDS == 1).
