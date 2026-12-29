@@ -371,6 +371,10 @@ The precise kernels cancel the systematic rounding error when the products of a 
 similar magnitudes. Sums of same-sign products that span many powers of two keep a one-sided error.
 It reached a few hundred parts per million in our tests, and can be larger than the Default kernel's.
 
+DoubleStep accumulates twice the sum. A partial sum of 2^127 or more in magnitude, half the FP32 range,
+therefore overflows to infinity, even if later products would cancel it. Default and FlipNegate are still
+finite there. Only MXFP8 and MXBF8 with very large block scales reach this.
+
 The ``gfx1250-strict`` device library, and one built with ``TENSILELITE_FAST_ACCUM_VARIANTS``
 set to ``OFF``, have no precise kernels. Such a library runs the Default kernel for every request, and
 reports that once in the error log. The C++ API calls that take sizes and types instead of a matmul

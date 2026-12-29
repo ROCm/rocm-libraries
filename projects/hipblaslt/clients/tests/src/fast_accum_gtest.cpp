@@ -602,6 +602,47 @@ namespace
         }
     }
 
+    // DoubleStep holds twice the sum until the end, so it has half the range of the other kernels: a
+    // partial sum of 2^127 overflows. The documentation of the attribute states this limit.
+    TEST_P(FastAccum, smoke_DoubleStepOverflowsAtHalfTheRange)
+    {
+        const Operands& types = GetParam();
+        if(!types.mx)
+            GTEST_SKIP() << "products without block scales are too small";
+        constexpr int64_t m = 16, n = 16, k = 256;
+        for(const bool cancel : {false, true})
+            for(const int exponent : {126, 127})
+            {
+                SCOPED_TRACE("partial sum 2^" + std::to_string(exponent)
+                             + (cancel ? ", cancelled by the next K step" : ""));
+                Gemm                 gemm(types, m, n, k);
+                std::vector<uint8_t> a(m * k, encode(types.a, 0)), b(n * k, encode(types.b, 0));
+                a[0] = encode(types.a, 1);
+                b[0] = b[128] = encode(types.b, 1);
+                if(cancel)
+                    a[128] = encode(types.a, -1);
+                gemm.upload(a, b);
+                gemm.uploadScales(
+                    std::vector<uint8_t>(m * k / 32, static_cast<uint8_t>(127 + 63)),
+                    std::vector<uint8_t>(n * k / 32, static_cast<uint8_t>(127 + exponent - 63)));
+                for(const Setting& s : kSettings)
+                {
+                    SCOPED_TRACE(describe(s));
+                    hipblasLtMatmulAlgo_t algo;
+                    ASSERT_NO_FATAL_FAILURE(find(gemm, s, algo));
+                    ASSERT_EQ(gemm.launch(algo), HIPBLAS_STATUS_SUCCESS);
+                    const auto d          = gemm.download();
+                    const bool doubleStep = !s.fastAccum && s.uniformOrder;
+                    if(doubleStep && exponent == 127)
+                        EXPECT_FALSE(std::isfinite(d[0])) << d[0];
+                    else
+                        EXPECT_EQ(d[0], cancel ? 0.0f : std::ldexp(1.0f, exponent));
+                    for(size_t i = 1; i < d.size(); ++i)
+                        ASSERT_EQ(d[i], 0) << "element " << i;
+                }
+            }
+    }
+
     // DoubleStep leaves -2 * A * B in the accumulator, so alpha and beta must see it corrected.
     TEST_P(FastAccum, smoke_ExactProductWithAlphaAndBeta)
     {
