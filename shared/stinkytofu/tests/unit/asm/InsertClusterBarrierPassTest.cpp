@@ -3459,6 +3459,37 @@ TEST_F(InsertClusterBarrierPassTest, ReducedLoopSpacesItsSecondHandshakeAwayFrom
     EXPECT_EQ(blockListing(*bb), once) << "the cycle-spaced reduction must be idempotent";
 }
 
+// Waves of one workgroup run a WmmaHiPrecPhase clone and its original side by side, so both
+// must handshake at the same triggers even when their schedules differ. The clone comes first
+// here, as in a real kernel, and on its own it would pick the later trigger.
+TEST_F(InsertClusterBarrierPassTest, ReducedPhaseCloneReusesTheOriginalLoopsPicks) {
+    auto appendLoop = [&](const char* head, int leadIn, int between) {
+        createLabel(head);
+        for (int i = 0; i < leadIn; ++i) createWMMA(80, 8, 16);
+        StinkyInstruction* early = appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        for (int i = 0; i < between; ++i) createWMMA(88, 16, 24);
+        StinkyInstruction* late = appendHandshake(/*loadS0=*/48, /*loadS1=*/52);
+        createWMMA(96, 24, 32);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/91, "label_TestLoopEnd");
+        createGuardedBranch(GFX::s_cbranch_scc0, /*sgpr=*/92, head);
+        return std::make_pair(early, late);
+    };
+    appendGsu1Preheader();
+    const auto clone =
+        appendLoop("label_WmmaHiPrecPhase_0_label_TestLoop", /*leadIn=*/0, /*between=*/100);
+    const auto original = appendLoop("label_TestLoop", /*leadIn=*/100, /*between=*/0);
+    createLabel("label_TestLoopEnd");
+    createWMMA(8, 0, 8);
+
+    runPass(/*rule3SignalLeadCycles=*/100, /*splitWaveLoop=*/false,
+            /*streamKMulticast=*/false, /*pgrValue=*/1,
+            /*reduceClusterBarrierPerLoop=*/true);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(original.first)) << blockListing(*bb);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(original.second)) << blockListing(*bb);
+    EXPECT_TRUE(isImmediatelyPrecededByClusterBarrierWait(clone.first)) << blockListing(*bb);
+    EXPECT_FALSE(isImmediatelyPrecededByClusterBarrierWait(clone.second)) << blockListing(*bb);
+}
+
 TEST_F(InsertClusterBarrierPassTest, LaterUnrollLoopCopiesEachGetClusterHandshakeWhenKnobOff) {
     const LaterUnrollCopies copies = buildLaterUnrollCopies();
     runPass();

@@ -2257,8 +2257,10 @@ class InsertClusterBarrierPassImpl : public Pass {
                 }
 
                 // Wave-divergent phase clones (e.g. WmmaHiPrecPhase) execute concurrently
-                // within the same cluster, so paired versions of a loop must emit the exact
-                // same number of cluster handshakes per iteration.
+                // within the same cluster, so paired versions of a loop must handshake in the
+                // same segments. An equal count per trip is not enough: with the handshakes in
+                // different segments, one wave parks on the cluster wait while its wave 0 parks
+                // on the next workgroup barrier. The original loop picks, its clones reuse.
                 auto canonicalLoopLabel = [](const std::string& label) -> std::string {
                     constexpr std::string_view kPrefix = "label_WmmaHiPrecPhase_";
                     if (label.rfind(kPrefix, 0) != 0) return label;
@@ -2274,6 +2276,17 @@ class InsertClusterBarrierPassImpl : public Pass {
                     auto& cur = sharedPeriod[canonicalLoopLabel(ld->label)];
                     cur = cur ? std::max(*cur, *p) : *p;
                 }
+
+                // A clone may precede its original in program order; visit originals first.
+                std::stable_partition(heads.begin(), heads.end(), [&](StinkyInstruction* head) {
+                    const auto* ld = head->getModifier<LabelData>();
+                    return ld == nullptr || canonicalLoopLabel(ld->label) == ld->label;
+                });
+                struct SharedPicks {
+                    size_t candidates = 0;
+                    std::vector<size_t> picks;
+                };
+                std::unordered_map<std::string, SharedPicks> sharedPicks;
 
                 std::vector<bool> chosen(reduceCandidates.size(), false);
                 for (StinkyInstruction* head : heads) {
@@ -2304,8 +2317,20 @@ class InsertClusterBarrierPassImpl : public Pass {
                         auto it = sharedPeriod.find(canonicalLoopLabel(ld->label));
                         if (it != sharedPeriod.end() && it->second) period = it->second;
                     }
-                    const std::vector<size_t> picks = selectReducedHandshakeTriggers(
+                    std::vector<size_t> picks = selectReducedHandshakeTriggers(
                         leads, cycles, period, kReducedClusterBarrierIntervalCycles);
+                    if (const auto* ld = head->getModifier<LabelData>()) {
+                        const auto [shared, isFirst] = sharedPicks.try_emplace(
+                            canonicalLoopLabel(ld->label), SharedPicks{group.size(), picks});
+                        if (!isFirst) {
+                            // Unpairable triggers would hang the cluster at run time.
+                            if (shared->second.candidates != group.size())
+                                STINKY_UNREACHABLE(
+                                    "Cluster barrier: phase clone and its original loop have "
+                                    "different handshake trigger counts");
+                            picks = shared->second.picks;
+                        }
+                    }
                     PASS_DEBUG(std::cerr << "[InsertClusterBarrier] reduce head=" << head
                                          << " candidates=" << group.size() << " period="
                                          << (period ? std::to_string(*period) : "none")
