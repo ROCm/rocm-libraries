@@ -21,7 +21,9 @@ undefined stores nothing, and asks nothing):
 * ``ok``: no such read;
 * ``miscompiled``: the slot, the lanes and the instructions that read them;
 * ``not_checkable``: why (the compiler prints no machine code, a dump the
-  parser does not fully account for, a kernel that does not compile).
+  parser does not fully account for, a read that is right only if a store the
+  compiler dropped was meant for that slot, which the dump does not say, a
+  kernel that does not compile).
 
 It judges that one property. It says nothing about any other way a compiler
 can be wrong, and nothing about vector registers.
@@ -347,9 +349,11 @@ def parse_dump(
 # A lane's state is a tuple: ("def", origins) for a defined lane, origins
 # being the (slot, slot lane) pairs it may have been reloaded from (none for
 # a lane computed in place); ("undef", no origins) for a lane the program
-# leaves undefined (IMPLICIT_DEF), which any bits satisfy; or ("lost", slot,
-# slot lane) for a lane reloaded from a slot that lane was not stored to. An
-# absent lane is undefined for another reason, which this check does not judge.
+# leaves undefined (IMPLICIT_DEF), which any bits satisfy; ("lost", slot, slot
+# lane) for a lane reloaded from a slot that lane was not stored to; or
+# ("doubt", slot, slot lane) for one that is lost unless a store the compiler
+# dropped as undefined was that slot's (see ``KILL`` below). An absent lane is
+# undefined for another reason, which this check does not judge.
 _NO_ORIGIN: frozenset = frozenset()
 _DEFINED = ("def", _NO_ORIGIN)
 _UNDEFINED = ("undef", _NO_ORIGIN)
@@ -391,9 +395,10 @@ class FunctionVerdict:
 
 
 def _join_lane(states: Sequence[tuple | None]) -> tuple | None:
-    lost = [s for s in states if s is not None and s[0] == "lost"]
-    if lost:
-        return min(lost)
+    for kind in ("lost", "doubt"):
+        found = [s for s in states if s is not None and s[0] == kind]
+        if found:
+            return min(found)
     if any(s is None for s in states):
         return None
     # A way in on which the program leaves the lane undefined asks nothing.
@@ -407,8 +412,9 @@ def _join_lane(states: Sequence[tuple | None]) -> tuple | None:
 
 def _join(states: Sequence[dict]) -> dict:
     """The state where control flow meets: a lane is lost if it is lost on
-    any way in, else defined if every way in defines it or leaves it to the
-    program's undefined; a slot holds the lanes stored on every way in."""
+    any way in, else in doubt if it is on any, else defined if every way in
+    defines it or leaves it to the program's undefined; a slot holds the lanes
+    stored on every way in."""
     if len(states) == 1:
         return {"lanes": dict(states[0]["lanes"]), "slots": dict(states[0]["slots"])}
     lanes: dict = {}
@@ -421,8 +427,10 @@ def _join(states: Sequence[dict]) -> dict:
         stored: dict = {}
         contents = [s["slots"][slot] for s in states]
         for lane in set().union(*contents):
-            joined = _join_lane([c.get(lane) for c in contents])
-            if joined is not None:
+            ways = [c.get(lane) for c in contents]
+            joined = _join_lane(ways)
+            # Not stored on some way in is lost, whatever another leaves open.
+            if joined is not None and not (joined[0] == "doubt" and None in ways):
                 stored[lane] = joined
         slots[slot] = stored
     return {"lanes": lanes, "slots": slots}
@@ -492,6 +500,7 @@ def check_function(fn: Function) -> FunctionVerdict:
                         stores.setdefault(slot, [0, 0])[reg.vreg is None] += 1
 
     lost: dict[tuple, LostRead] = {}
+    doubtful: dict[str, set[int]] = {}
     read_lanes: dict[str, set[int]] = {}
     slots_seen: set[str] = set()
     parsed_spills = 0
@@ -504,8 +513,11 @@ def check_function(fn: Function) -> FunctionVerdict:
 
         def account(status: tuple | None, inst: Instruction) -> None:
             """Count a read of a lane in ``status`` against the slot lanes it
-            may come from, and record it when the lane is lost."""
+            may come from, and record it when the lane is lost or in doubt."""
             if status is None:
+                return
+            if status[0] == "doubt":
+                doubtful.setdefault(status[1], set()).add(status[2])
                 return
             if status[0] != "lost":
                 for slot, lane in status[1]:
@@ -585,13 +597,29 @@ def check_function(fn: Function) -> FunctionVerdict:
                 and scalars[0].vreg is not None
             ):
                 # What the spiller prints in place of a store when the value
-                # is undefined: every slot of that width holds "anything" here.
+                # is undefined. It does not name the slot. Where one slot has
+                # that width it is that one, which holds "anything" here. Of
+                # several, one does and the others hold what they held: a lane
+                # stored before is good either way, and one that was not is in
+                # doubt. Taking every slot as "anything" would pass a store
+                # missing from another of them; taking none would report
+                # correct code as miscompiled.
                 reg = scalars[0]
                 states = [lanes.get((reg.vreg, lane)) for lane in reg.lanes or ()]
                 if states and all(s == _UNDEFINED for s in states):
-                    for slot, width in slot_lanes.items():
-                        if width == len(states):
-                            slots[slot] = {n: _UNDEFINED for n in range(width)}
+                    width = len(states)
+                    owners = [s for s, n in slot_lanes.items() if n == width]
+                    if len(owners) == 1:
+                        slots[owners[0]] = {n: _UNDEFINED for n in range(width)}
+                        continue
+                    for slot in owners:
+                        good = {
+                            n: s
+                            for n, s in slots.get(slot, {}).items()
+                            if s[0] in ("def", "undef")
+                        }
+                        doubt = {n: ("doubt", slot, n) for n in range(width)}
+                        slots[slot] = {**doubt, **good}
                 continue
             if inst.opcode == "IMPLICIT_DEF":
                 for op in inst.defs:
@@ -664,6 +692,17 @@ def check_function(fn: Function) -> FunctionVerdict:
             NOT_CHECKABLE,
             f"the dump names {fn.scalar_spills_in_text} scalar spill instructions, "
             f"of which the parser read {parsed_spills}",
+        )
+    if doubtful and not lost:
+        return FunctionVerdict(
+            fn.name,
+            NOT_CHECKABLE,
+            "; ".join(
+                f"{slot} is reloaded and read in lanes {sorted(lanes)} it was not "
+                "stored with, unless the store the compiler dropped as undefined "
+                "(KILL) was to it and not to another slot of its width"
+                for slot, lanes in sorted(doubtful.items())
+            ),
         )
     verdict = FunctionVerdict(
         fn.name,

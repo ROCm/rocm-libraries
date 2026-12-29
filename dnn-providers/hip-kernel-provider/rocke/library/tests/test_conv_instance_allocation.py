@@ -14,8 +14,11 @@ launch, and on an arch no runner has nothing else would say so.
 The check parses a compiler's debugging output, so the items run only under a
 compiler build listed in ``conv_instance_allocation_validated.json``; under
 any other they skip, waiting for the build-variant lane, and say which command
-validates a build. An instance the loaded compiler is recorded as unable to
-build skips as it does in the health check.
+validates a build. Under a build the health budgets know and that list does
+not they fail: whoever blessed the budgets for it owes the validation too.
+An instance the budgets record as one the loaded compiler cannot build is
+compiled all the same: it skips when its compile fails, as in the health
+check, and fails when it builds, because the entry is stale.
 
 ``ROCKE_CONV_HEALTH_IDS=<file>`` (one instance id per line) selects instances,
 as for ``test_conv_instance_health.py``. The rest of the file tests the check
@@ -58,34 +61,83 @@ def _loaded_compiler() -> dict:
     return compiler
 
 
+def _require_validated(compiler: dict, budgets_doc: dict, validated_doc: dict) -> None:
+    """Return when the check is validated on ``compiler``. Otherwise fail when
+    the health budgets hold for it (the health check passes there, so nothing
+    else would say this one never ran), and skip when they do not (the health
+    check fails there until someone blesses them)."""
+    if allocation.validated_for(compiler, validated_doc) is not None:
+        return
+    message = allocation.not_validated_message(compiler)
+    budgets = rules.budgets_for(budgets_doc, compiler)
+    if budgets.known:
+        pytest.fail(
+            f"conv_instance_health_budgets.json has budgets for this compiler "
+            f"({budgets.key}), but {message}",
+            pytrace=False,
+        )
+    skip_until(BUILD_VARIANT, reason=message)
+
+
 @pytest.fixture(scope="module")
 def validated_compiler() -> dict:
-    """The loaded compiler, when the check is validated on it; a skip that
-    waits for the build-variant lane otherwise."""
+    """The loaded compiler, when the check is validated on it; see
+    :func:`_require_validated` for what happens otherwise."""
     compiler = _loaded_compiler()
-    if allocation.validated_for(compiler) is None:
-        skip_until(BUILD_VARIANT, reason=allocation.not_validated_message(compiler))
+    _require_validated(compiler, rules.load_budgets(), allocation.load_validated())
     return compiler
 
 
 @pytest.fixture(scope="module")
-def cannot_build(validated_compiler) -> dict:
-    """The instances the health budgets record this compiler cannot build."""
-    return dict(
-        rules.budgets_for(rules.load_budgets(), validated_compiler).cannot_build
-    )
+def budgets(validated_compiler) -> rules.CompilerBudgets:
+    """The health budgets of the loaded compiler, for the instances they
+    record it cannot build."""
+    return rules.budgets_for(rules.load_budgets(), validated_compiler)
+
+
+def _known_cannot_build(
+    ref: collect.InstanceRef, record: dict, budgets: rules.CompilerBudgets
+) -> str | None:
+    """The recorded reason when ``record`` is the compile failure the budgets'
+    ``cannot_build`` entry of ``ref`` excuses, by the health check's own rule;
+    None when it is anything else. Fails when the instance has an entry and
+    its kernels compile."""
+    unjudged = [k for k in record["kernels"] if k["status"] == allocation.NOT_CHECKABLE]
+    uncompiled = [k for k in unjudged if k["stage"] == "compile"]
+    if ref.id in budgets.cannot_build and record["kernels"] and not uncompiled:
+        pytest.fail(
+            f"{ref.id} ({ref.label}) builds under the loaded compiler, but "
+            f"conv_instance_health_budgets.json lists it under cannot_build of "
+            f"{budgets.key} ({budgets.cannot_build[ref.id]}): a stale entry. Drop "
+            f"it: {rules.BLESS_COMMAND}",
+            pytrace=False,
+        )
+    if (
+        not uncompiled
+        or len(uncompiled) != len(unjudged)
+        or record["status"] == allocation.MISCOMPILED
+        or not collect._compiler_cannot_build(ref.llvm_flavor)
+    ):
+        return None
+    failed = {
+        "status": collect.COMPILER_CANNOT_BUILD,
+        "llvm_flavor": ref.llvm_flavor,
+        "error": record.get("why"),
+    }
+    return rules.check(ref.id, failed, budgets).known_cannot_build
 
 
 @pytest.mark.parametrize("ref", _SELECTED, ids=[r.id for r in _SELECTED])
-def test_instance_reloads_what_it_stored(ref: collect.InstanceRef, cannot_build):
+def test_instance_reloads_what_it_stored(ref: collect.InstanceRef, budgets):
     require_comgr_target(ref.arch)
-    if ref.id in cannot_build:
+    record = allocation.check_instance(ref.id)
+    known = _known_cannot_build(ref, record, budgets)
+    if known is not None:
         skip_until(
             BUILD_VARIANT,
-            reason=f"the loaded compiler cannot build {ref.id}, as recorded in "
-            f"conv_instance_health_budgets.json: {cannot_build[ref.id]}",
+            reason=f"the loaded compiler ({budgets.key}) cannot build {ref.id}, as "
+            f"recorded in conv_instance_health_budgets.json: {known}",
         )
-    record = allocation.check_instance(ref.id)
     assert (
         record["status"] == allocation.OK
     ), f"{ref.id} ({ref.label}) is {record['status']}: {record.get('why')}. " + (
@@ -288,6 +340,39 @@ def test_a_path_that_leaves_the_value_undefined_needs_no_store():
         _diamond(undefined.replace("204", "104"), undefined), "k"
     )
     assert both.status == allocation.OK  # undefined on every way in: nothing to lose
+
+
+def test_a_dropped_store_is_taken_for_one_slot_only():
+    """``KILL`` does not name its slot. With two slots of its width it may be
+    the other's, and the reload's store is then missing: no verdict, never
+    ``ok``. A slot stored before it is good whichever slot it was."""
+    whole = _save("%2:sgpr_256")
+    undefined = "2040B\t  %6:sgpr_256 = IMPLICIT_DEF\n2044B\t  KILL %6:sgpr_256"
+
+    def judged(text: str, other_slot_bytes: int) -> allocation.FunctionVerdict:
+        frame = "Frame Objects:\n  fi#0: id=1 size=32, align=4, at location [SP]\n"
+        frame += f"  fi#1: id=1 size={other_slot_bytes}, align=4, at location [SP]\n"
+        return allocation.check_dump(
+            text.replace("Function Live Ins", frame + "Function Live Ins"), "k"
+        )
+
+    unrelated = judged(_diamond(whole, undefined), 32)
+    assert unrelated.status == allocation.NOT_CHECKABLE
+    assert "%stack.0 is reloaded and read in lanes [4]" in unrelated.why
+    assert "not to another slot of its width" in unrelated.why
+    # Of another width, the other slot cannot be the one.
+    assert judged(_diamond(whole, undefined), 16).status == allocation.OK
+    # Stored on every way in, once before the dropped store.
+    stored_first = _diamond(whole, whole + "\n" + undefined)
+    assert judged(stored_first, 32).status == allocation.OK
+    # A lane the other way in does not store is lost whichever slot it was.
+    piece = (
+        "1040B\t  undef %7.sub0:sgpr_256 = lr-split COPY %2.sub0:sgpr_256\n"
+        + _save("%7:sgpr_256")
+    )
+    partial = judged(_diamond(piece, undefined), 32)
+    assert partial.status == allocation.MISCOMPILED
+    assert partial.lost_lanes() == {"%stack.0": [4]}
 
 
 def test_a_lost_lane_stays_lost_through_copies_and_a_second_spill():
@@ -679,6 +764,49 @@ def test_a_compiler_is_validated_by_its_exact_build_only(tmp_path):
     with pytest.raises(ValueError, match="schema"):
         allocation.load_validated(bad)
     assert allocation.load_validated(tmp_path / "none.json")["compilers"] == {}
+
+
+def test_a_build_with_budgets_and_no_validation_fails_and_an_unknown_one_skips():
+    build = {"llvm_major": 24, "llvm_commit": "ab" * 20}
+    exact = {"compilers": {"llvm24-abababababab": {}}}
+    other = {"compilers": {"llvm24-cdcdcdcdcdcd": {}}}
+    _require_validated(build, exact, exact)
+    _require_validated(build, other, exact)
+    with pytest.raises(pytest.skip.Exception, match="waits for build-variant"):
+        _require_validated(build, other, other)
+    # Budgets of the exact build, or of every build of its major.
+    for budgets in (exact, {"compilers": {"llvm24": {}}}):
+        with pytest.raises(pytest.fail.Exception, match="alloc-check --validate"):
+            _require_validated(build, budgets, other)
+
+
+def test_a_cannot_build_entry_excuses_a_compile_failure_only(monkeypatch):
+    ref = collect.InstanceRef("i", "label", "gfx950", "fwd", "a", "fp16", "llvm24")
+    listed = rules.CompilerBudgets("k", known=True, cannot_build={"i": "too new"})
+    unlisted = rules.CompilerBudgets("k", known=True)
+    older = {"llvm24": True}
+    monkeypatch.setattr(collect, "_compiler_cannot_build", lambda f: older[f])
+    uncompiled = _kernel("k", status="not_checkable", stage="compile", why="x")
+    failed = _instance(uncompiled)
+    assert _known_cannot_build(ref, failed, listed) == "too new"
+    assert _known_cannot_build(ref, failed, unlisted) is None
+    # It builds: the entry is stale, and says so instead of hiding the instance.
+    for built in (
+        _instance(_kernel("k")),
+        _instance(_kernel("k", status="miscompiled")),
+        _instance(_kernel("k", status="not_checkable", stage="dump", why="x")),
+    ):
+        with pytest.raises(pytest.fail.Exception, match="a stale entry"):
+            _known_cannot_build(ref, built, listed)
+        assert _known_cannot_build(ref, built, unlisted) is None
+    # Not the compiler's failure alone, so not excused: a miscompiled kernel
+    # beside it, IR that does not build, a compiler new enough for the IR.
+    beside = _instance(uncompiled, _kernel("k2", status="miscompiled"))
+    assert _known_cannot_build(ref, beside, listed) is None
+    no_ir = {"status": "not_checkable", "stage": "build", "why": "x", "kernels": []}
+    assert _known_cannot_build(ref, no_ir, listed) is None
+    older["llvm24"] = False
+    assert _known_cannot_build(ref, failed, listed) is None
 
 
 def test_the_validated_file_names_compiler_builds_and_fixtures():
