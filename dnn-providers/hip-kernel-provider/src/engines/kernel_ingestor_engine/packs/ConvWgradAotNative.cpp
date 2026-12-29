@@ -634,6 +634,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto served = conv3d_grouped::kernelMatches(bound, kernel))
+    {
+        return *served;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {

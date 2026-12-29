@@ -117,7 +117,8 @@ def main() -> None:
             "version": "1.0",
             "id": str(uuid.uuid5(namespace, name)),
             "name": name,
-            "matchers": [load("conv3d_grouped_kernel_match.umd.json")["id"]],
+            # The engine's own matcher: a new one would unbind its trained rankers.
+            "matchers": [load("kernel_dtype_matches_graph.umd.json")["id"]],
             "engine": engine,
             "dispatch": load(f"{bundle.name}_3d_grouped.udd.json")["id"],
             "provenance": {

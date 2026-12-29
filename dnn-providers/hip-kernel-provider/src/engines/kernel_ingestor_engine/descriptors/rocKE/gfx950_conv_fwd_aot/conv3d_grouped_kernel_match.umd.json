@@ -1,7 +1,0 @@
-{
-  "version": "1.0",
-  "id": "5175e226-6aa2-5773-9139-d8c4c36cf61a",
-  "name": "3-D grouped fwd kernel plans the graph's problem",
-  "scope": "kernel",
-  "match_symbol": "hipkernel.gfx950_conv3d_grouped_fwd.kernel_match"
-}

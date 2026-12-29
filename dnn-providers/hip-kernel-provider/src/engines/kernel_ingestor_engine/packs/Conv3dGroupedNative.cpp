@@ -89,14 +89,6 @@ std::optional<Plan> kernelPlan(const Match3d& match, const KernelDefinition& ker
     return copies ? std::move(plan) : std::nullopt;
 }
 
-bool kernelMatches(const MatchContext& /*context*/,
-                   const BoundTokens& bound,
-                   const KernelDefinition& kernel)
-{
-    const auto match = servedMatch(bound);
-    return match && kernelPlan(*match, kernel).has_value();
-}
-
 /// The forward direct kernels' signature, plus the two depths (dgrad runs the same kernels).
 const std::vector<KernelArgument>& forwardSignature()
 {
@@ -281,9 +273,7 @@ const DispatchHandler& dispatchHandler(compilation::KpackModuleCache& cache)
 void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope, Direction direction)
 {
     const auto add = [&scope](std::string_view name, const DispatchHandler& handler) {
-        const auto prefix = "hipkernel.gfx950_conv3d_grouped_" + std::string(name);
-        scope.add(prefix + ".kernel_match", &kernelMatches);
-        scope.add(prefix + ".dispatch", &handler);
+        scope.add("hipkernel.gfx950_conv3d_grouped_" + std::string(name) + ".dispatch", &handler);
     };
     switch(direction)
     {
@@ -298,6 +288,16 @@ void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope, Di
         add("wgrad", dispatchHandler<Direction::WGRAD>(gfx950ConvWgradAotKpackModuleCache()));
         break;
     }
+}
+
+std::optional<bool> kernelMatches(const BoundTokens& bound, const KernelDefinition& kernel)
+{
+    if(!instanceOf(kernel))
+    {
+        return std::nullopt;
+    }
+    const auto match = servedMatch(bound);
+    return match && kernelPlan(*match, kernel).has_value();
 }
 
 std::optional<double> fallbackScore(const BoundTokens& bound, const KernelDefinition& kernel)
