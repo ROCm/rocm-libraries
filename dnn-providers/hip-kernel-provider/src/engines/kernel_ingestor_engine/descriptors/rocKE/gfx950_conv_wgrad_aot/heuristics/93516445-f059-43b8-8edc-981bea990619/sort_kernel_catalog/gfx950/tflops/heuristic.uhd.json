@@ -1,16 +1,13 @@
 {
   "version": "1.0",
-  "id": "b1a72829-8c1b-4fac-b589-1d22870c1c9a",
-  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 64 contribution(s))",
+  "id": "a6881651-aace-4c70-819f-53ed2965097a",
+  "name": "Generated UHD",
   "adapter": "tree_data",
   "features_signature": [
-    "$device.memory_clock_rate",
-    "$device.peak_memory_bandwidth",
     "$kernel.direct_variant",
     "$kernel.dw16",
     "$kernel.epilogue",
     "$kernel.gather_grouped",
-    "$kernel.gpack",
     "$kernel.group_merge",
     "$kernel.grouped",
     "$kernel.kernel_family",
@@ -18,6 +15,7 @@
     "$kernel.lanes_c",
     "$kernel.lanes_w",
     "$kernel.lds_k_outer",
+    "$kernel.lds_layout",
     "$kernel.one_split",
     "$kernel.pingpong",
     "$kernel.pipeline",
@@ -32,8 +30,8 @@
     "$kernel.rows_per_chunk",
     "$kernel.rows_per_seg",
     "$kernel.split_k",
-    "$kernel.swz",
     "$kernel.target_blocks",
+    "$kernel.threads",
     "$kernel.tile_k",
     "$kernel.tile_m",
     "$kernel.tile_n",
@@ -54,7 +52,6 @@
     "$kernel.waves_k",
     "$kernel.waves_q",
     "$kernel.ws_replicas",
-    "$kernel.xcd_pair",
     "$graph.arithmetic_intensity",
     "$graph.flops",
     "$graph.flops_by_type.ConvolutionWrwAttributes",
@@ -136,7 +133,7 @@
     "$graph.nodes[0].x.strides[2]",
     "$graph.nodes[0].x.strides[3]"
   ],
-  "features_hash": "sha256:23c6c95213cd795b",
+  "features_hash": "sha256:14483708775ad348",
   "trained_against": {
     "ued": {
       "id": "93516445-f059-43b8-8edc-981bea990619",
@@ -162,7 +159,7 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "a06c789beef221db108825c3d1e0bd291862a280b07062b575efada223feddfc"
+    "hash": "635ecf4bd9245ea83338457edd627083e7d579e4e417027666f15f37da479f30"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {
@@ -177,6 +174,10 @@
       "cshuffle": 0,
       "default": 1,
       "direct": 2
+    },
+    "$kernel.lds_layout": {
+      "": 0,
+      "default": 1
     },
     "$kernel.pipeline": {
       "compv3": 0,
