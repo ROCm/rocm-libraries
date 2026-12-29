@@ -20,7 +20,7 @@ Prerequisites
 =============
 
 rocBLAS requires a ROCm-enabled platform. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 Static library
 --------------
