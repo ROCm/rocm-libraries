@@ -65,8 +65,16 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
 
-def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens():
-    assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchAcrossPersistent=True)) == Mode.OFF
+@pytest.mark.parametrize("overrides, mode", [
+    ({}, Mode.LOWER),
+    # The fill of the next tile carries the token of a buffer it does not write.
+    ({"HalfPLR": True}, Mode.OFF),
+    ({"ClusterDim": [2, 1]}, Mode.OFF),
+])
+def test_a_prefetch_across_persistent_whose_token_names_its_buffer_is_lowered(overrides, mode):
+    kernel = dict(TDM2_PGR2, PrefetchAcrossPersistent=True, TileProcessingStrategy="DataParallel",
+                  WorkAssignment="StaticGrid", ClusterDim=[1, 1])
+    assert Mode.girFrameMode(dict(kernel, **overrides)) == mode
 
 
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [

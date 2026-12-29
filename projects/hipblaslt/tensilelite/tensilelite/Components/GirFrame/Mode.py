@@ -9,7 +9,7 @@ places the fences and waits. `girFrameMode` alone decides which one a kernel get
 """
 
 from ...Common.GlobalParameters import globalParameters
-from ...Common.Utilities import printWarning
+from ...Common.Utilities import persistentSpatialCluster, printWarning
 from ..DecouplePGR import pgrLevelsForTensors
 from . import Families
 
@@ -36,9 +36,10 @@ def forcedMode():
 #: `StinkyTofuGirFrameOwnFamilies` may list only these. None is open yet.
 OWNABLE_FAMILIES = frozenset()
 
-#: The families whose contract describes their memory tokens, less `notYetRecorded`'s kernels. The
-#: rest stay Off until the recorder describes them.
-LOWERED_FAMILIES = frozenset({Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM2_EPS})
+#: The families whose contract describes their memory tokens, less the kernels of
+#: `notYetRecorded` and `_tokensMisname`. The rest stay Off until the recorder describes them.
+LOWERED_FAMILIES = frozenset({Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM2_EPS,
+                              Families.TDM2_PAP})
 
 
 def ownedFamilies():
@@ -58,6 +59,16 @@ def _isStinkyTofuO3(kernel):
     """Whether StinkyTofu's O3 pipeline (ScheduleIterAlg 4) schedules `kernel`. Nothing else reads
     a memory token or a contract."""
     return kernel.get("_ScheduleIterAlg") == 0 and kernel.get("_StinkyTofuOptLevel") == 3
+
+
+def _tokensMisname(kernel):
+    """Whether a fill of `kernel` carries the token of a buffer it does not write, so that a contract
+    that tells the truth cannot give the token back. PrefetchAcrossPersistent fills the next tile's
+    first buffer: in a spatial cluster its token names another one, which keeps the token planner
+    from adding a barrier to the handshake ahead of it (`_papWriteToken`), and HalfPLR emits it once
+    for all copies of the loop body, though the buffer depends on the copy that jumps there."""
+    return bool(kernel.get("PrefetchAcrossPersistent")) \
+        and (bool(kernel.get("HalfPLR")) or persistentSpatialCluster(kernel))
 
 
 def notYetRecorded(kernel):
@@ -91,7 +102,7 @@ def girFrameMode(kernel):
     if (kernel.get("NumLdsBlk") or 0) >= 3:
         return OWN
     family, owned = Families.classify(kernel), ownedFamilies()
-    if family not in LOWERED_FAMILIES or notYetRecorded(kernel):
+    if family not in LOWERED_FAMILIES or notYetRecorded(kernel) or _tokensMisname(kernel):
         return OFF
     return OWN if forced is None and family in owned else LOWER
 
