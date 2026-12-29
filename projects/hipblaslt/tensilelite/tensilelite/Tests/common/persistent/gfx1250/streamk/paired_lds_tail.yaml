@@ -1,5 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# StreamK half of a pair of configs. The DataParallel half is ../data_parallel/paired_lds_tail.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 #
 # Paired LDS tails for StreamK and Persistent DataParallel, PGR1/PGR2.
 # BF16, FP8, and MXFP8 use contiguous B with both operands split. Every fork
@@ -52,7 +54,7 @@ BenchmarkProblems:
     - DepthU: [256]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [0]
     - PrefetchGlobalRead: [1, 2]
@@ -102,7 +104,7 @@ BenchmarkProblems:
     - DepthU: [512]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [0]
     - PrefetchGlobalRead: [1, 2]
@@ -156,7 +158,7 @@ BenchmarkProblems:
     - DepthU: [512]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [0]
     - PrefetchGlobalRead: [1, 2]

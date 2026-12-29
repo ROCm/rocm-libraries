@@ -1,5 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# StreamK half of a pair of configs. The DataParallel half is ../data_parallel/paired_lds_pap.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 #
 # Paired LDS buffers with PrefetchAcrossPersistent: the paired_lds_tail.yaml
 # kernels with the next tile's first PGR group prefetched across the tile
@@ -55,7 +57,7 @@ BenchmarkProblems:
     - DepthU: [256]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [1]
     - PrefetchGlobalRead: [1, 2]
@@ -105,7 +107,7 @@ BenchmarkProblems:
     - DepthU: [512]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [1]
     - PrefetchGlobalRead: [1, 2]
@@ -159,7 +161,7 @@ BenchmarkProblems:
     - DepthU: [512]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - TileProcessingStrategy: [StreamK, DataParallel]
+    - TileProcessingStrategy: [StreamK]
     - WorkAssignment: [StaticGrid]
     - PrefetchAcrossPersistent: [1]
     - PrefetchGlobalRead: [1, 2]

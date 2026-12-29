@@ -730,8 +730,10 @@ def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monk
     assert not forced["Valid"] and "LDSSegmentInterleave=2 requires paired LDS placement" in out
 
 
+@pytest.mark.parametrize("strategy,mode_dir", [("StreamK", "streamk"), ("DataParallel", "data_parallel")],
+                         ids=["streamk", "data_parallel"])
 @pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8", "mxfp8"])
-def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
+def test_persistent_yaml_reaches_paired_tail_reset(problem_index, strategy, mode_dir, monkeypatch):
     import importlib
     from pathlib import Path
     from config_harness import solutions_from_config, emit_kernels_from_config
@@ -742,14 +744,15 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
     # derive in this process: pool workers would not see the patch
     monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
 
+    # The config is a pair of files, one per mode, with two forks each.
     config = (Path(__file__).resolve().parents[1] / "common" / "persistent" /
-              "gfx1250" / "paired_lds_tail.yaml")
+              "gfx1250" / mode_dir / "paired_lds_tail.yaml")
     solutions = solutions_from_config(config, arch="gfx1250", problem_index=problem_index,
-                                     expected_fork_count=4)
+                                     expected_fork_count=2)
     # A supported YAML fork must not disappear or silently use the old layout.
-    assert len(solutions) == 4
+    assert len(solutions) == 2
     assert {(s["TileProcessingStrategy"], s["PrefetchGlobalRead"]) for s in solutions} == {
-        (strategy, pgr) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2)
+        (strategy, pgr) for pgr in (1, 2)
     }
     for sol in solutions:
         assert sol["_WaveTileContiguousB"] is True
@@ -760,8 +763,8 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
         assert sol["AssertSummationElementMultiple"] < sol["DepthU"]
 
     emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
-                                       problem_index=problem_index, expected_fork_count=4)
-    assert len(emitted) == 4
+                                       problem_index=problem_index, expected_fork_count=2)
+    assert len(emitted) == 2
     for name, source, error in emitted:
         assert error == 0, name
         instructions = [line.split("//", 1)[0].replace(",", " ").split()
@@ -781,7 +784,9 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
             assert any(reset[1].startswith("s[sgprtdmMXS") for _, reset in resets), name
 
 
-_PAIRED_PAP_YAML = ("common", "persistent", "gfx1250", "paired_lds_pap.yaml")
+# The config is a pair of files, one per mode, with two forks each.
+_PAIRED_PAP_YAML = {strategy: ("common", "persistent", "gfx1250", mode_dir, "paired_lds_pap.yaml")
+                    for strategy, mode_dir in (("StreamK", "streamk"), ("DataParallel", "data_parallel"))}
 _MX_TCS = ("A", "B", "MXSA", "MXSB")
 
 
@@ -807,32 +812,34 @@ def _paired_strides(config, **kwargs):
     return {tc: s.pop() for tc, s in strides.items()}
 
 
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
 @pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8-shared-B", "mxfp8"])
-def test_pap_yaml_pairs_every_fork(problem_index):
+def test_pap_yaml_pairs_every_fork(problem_index, strategy):
     """Every fork of every problem in paired_lds_pap.yaml pairs its buffers under PAP."""
     from pathlib import Path
     from config_harness import solutions_from_config
 
-    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML)
+    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML[strategy])
     solutions = solutions_from_config(config, arch="gfx1250", problem_index=problem_index,
-                                      expected_fork_count=4)
+                                      expected_fork_count=2)
     assert {(s["TileProcessingStrategy"], s["PrefetchGlobalRead"]) for s in solutions} == {
-        (strategy, pgr) for strategy in ("StreamK", "DataParallel") for pgr in (1, 2)
+        (strategy, pgr) for pgr in (1, 2)
     }
     assert all(s["PrefetchAcrossPersistent"] == 1 for s in solutions)
-    strides = _paired_strides(config, problem_index=problem_index, expected_fork_count=4)
+    strides = _paired_strides(config, problem_index=problem_index, expected_fork_count=2)
     assert set(strides) == (set(_MX_TCS) if problem_index == 2 else set("AB")), strides
 
 
-def test_pap_yaml_moves_primed_tiles_with_the_paired_swap():
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+def test_pap_yaml_moves_primed_tiles_with_the_paired_swap(strategy):
     from pathlib import Path
     from config_harness import emit_kernels_from_config
 
-    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML)
-    strides = _paired_strides(config, problem_index=2, expected_fork_count=4)
+    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML[strategy])
+    strides = _paired_strides(config, problem_index=2, expected_fork_count=2)
     emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
-                                       problem_index=2, expected_fork_count=4)
-    assert len(emitted) == 4
+                                       problem_index=2, expected_fork_count=2)
+    assert len(emitted) == 2
     for name, source, error in emitted:
         assert error == 0, name
         lines = [inst for inst, _ in _instructions(source)]
@@ -854,10 +861,10 @@ def test_pap_yaml_moves_primed_tiles_with_the_paired_swap():
 
 
 @pytest.mark.parametrize("strategy", ["DataParallel", "StreamK"])
-def test_pap_yaml_tail_writes_and_reads_opposite_pap_by_the_paired_swap(monkeypatch, tmp_path, strategy):
+def test_pap_yaml_tail_writes_and_reads_opposite_pap_by_the_paired_swap(monkeypatch, strategy):
     """A PAP kernel that cannot tail-fold keeps the tail loop. Its TDM writes move to the paired buffer
     opposite PAP through each set's own swap mask, and its local reads by each tensor's buffer stride.
-    The YAML kernels fold, so folding is turned off here to reach the tail, on each strategy's fork."""
+    The YAML kernels fold, so folding is turned off here to reach the tail, in each mode's file."""
     import importlib
     from pathlib import Path
     from config_harness import emit_kernels_from_config
@@ -866,11 +873,7 @@ def test_pap_yaml_tail_writes_and_reads_opposite_pap_by_the_paired_swap(monkeypa
                         lambda state: False)
     # derive in this process: pool workers would not see the patch
     monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
-    source = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML).read_text()
-    fork = "    - TileProcessingStrategy: [StreamK, DataParallel]\n"
-    assert fork in source
-    config = tmp_path / "paired_lds_pap_one_strategy.yaml"
-    config.write_text(source.replace(fork, "    - TileProcessingStrategy: [%s]\n" % strategy))
+    config = Path(__file__).resolve().parents[1].joinpath(*_PAIRED_PAP_YAML[strategy])
     strides = _paired_strides(config, problem_index=2, limit_solutions=1)
     (name, source, error), = emit_kernels_from_config(config, arch="gfx1250", limit=1, canonical=False,
                                                       problem_index=2)

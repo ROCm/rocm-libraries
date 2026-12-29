@@ -1,5 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# DataParallel half of a pair of configs. The StreamK half is ../streamk/bf16_vector_epilogue.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 
 # PAP1 must keep bias/SAV scratch outside both live compute banks.
 # PAP0 must synchronize vector reads before compute reuses their LDS.
@@ -93,12 +95,6 @@ BenchmarkProblems:
         - TileProcessingStrategy: DataParallel
           PrefetchAcrossPersistent: 0
           HalfPLR: 2
-        - TileProcessingStrategy: StreamK
-          PrefetchAcrossPersistent: 0
-          HalfPLR: 0
-        - TileProcessingStrategy: StreamK
-          PrefetchAcrossPersistent: 0
-          HalfPLR: 2
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
@@ -142,9 +138,6 @@ BenchmarkProblems:
         - TileProcessingStrategy: DataParallel
           PrefetchAcrossPersistent: 1
           HalfPLR: 2
-        - TileProcessingStrategy: StreamK
-          PrefetchAcrossPersistent: 1
-          HalfPLR: 0
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null

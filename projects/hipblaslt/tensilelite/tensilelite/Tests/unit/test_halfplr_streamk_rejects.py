@@ -484,3 +484,60 @@ def test_halfplr_rejects_inner_unroll(_gp_gfx1250, gfx1250_iim, assembler, capsy
     sol, out = _derive(gfx1250_iim, assembler, capsys, InnerUnroll=2, DepthU=512)
     assert sol.get("Valid") is False
     assert "Currently HalfPLR only supports InnerUnroll = 1" in out
+
+
+# ---------------------------------------------------------------------------
+# DataParallel. These replace the former GPU config
+# Tests/common/gemm/gfx12/streamk_hplr_xfail.yaml, a DataParallel config that
+# was expected to fail because none of its solutions is valid: every fork is
+# refused by one of the two guards below. A config that generates no kernel
+# tests nothing on hardware, so the refusals are pinned here instead.
+# ---------------------------------------------------------------------------
+def _derive_data_parallel(gfx1250_iim, assembler, capsys, **overrides):
+    return _derive(gfx1250_iim, assembler, capsys, StreamKForceDPOnly=1, **overrides)
+
+
+def test_halfplr_data_parallel_base_is_accepted(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """The base the two refusals below start from is a valid DataParallel solution."""
+    sol, out = _derive_data_parallel(gfx1250_iim, assembler, capsys)
+    assert sol.get("Valid") is True, out
+    assert sol["TileProcessingStrategy"] == "DataParallel"
+
+
+@pytest.mark.parametrize("half_plr", [1, 2])
+def test_halfplr_data_parallel_rejects_unsupported_schedule_iter_alg(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, half_plr
+):
+    sol, out = _derive_data_parallel(gfx1250_iim, assembler, capsys, HalfPLR=half_plr, ScheduleIterAlg=3)
+    assert sol.get("Valid") is False
+    assert "Currently HalfPLR only supports SIA = 0 or 4" in out
+
+
+@pytest.mark.parametrize(
+    "half_plr, mi",
+    [
+        (1, [16, 16, 128, 1, 1, 1, 2, 2, 2]),  # odd MIWaveTileA
+        (2, [16, 16, 128, 1, 1, 2, 1, 2, 2]),  # odd MIWaveTileB, as in the former config
+    ],
+)
+def test_halfplr_data_parallel_rejects_odd_wave_tile(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, half_plr, mi
+):
+    sol, out = _derive_data_parallel(gfx1250_iim, assembler, capsys, HalfPLR=half_plr, mi=mi)
+    assert sol.get("Valid") is False
+    assert "HalfPLR does not support odd WaveTile" in out
+
+
+@pytest.mark.parametrize("half_plr", [1, 2])
+def test_former_hplr_xfail_config_solution_is_rejected(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys, half_plr
+):
+    """The solution the former config asked for: fp16 NN, MIWaveTile [2, 1], ScheduleIterAlg 3."""
+    sol, out = _derive_data_parallel(
+        gfx1250_iim, assembler, capsys,
+        ProblemType={"DataType": "h", "DestDataType": "h", "TransposeA": False},
+        mi=[16, 16, 32, 1, 1, 2, 1, 1, 2], DepthU=64, LDSTrInst=True,
+        HalfPLR=half_plr, ScheduleIterAlg=3)
+    assert sol.get("Valid") is False
+    assert ("Currently HalfPLR only supports SIA = 0 or 4" in out
+            or "HalfPLR does not support odd WaveTile" in out), out

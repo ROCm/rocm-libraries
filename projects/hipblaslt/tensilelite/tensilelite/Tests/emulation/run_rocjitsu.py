@@ -63,7 +63,7 @@ MEMORY_PER_WORKER = 10 * 2**30
 SLOW_CONFIG_THRESHOLD = 45 * 60
 # The per-test limit sits 5 min above that threshold, so an unmarked config
 # close to it does not time out: mxf6b8gemm_tdm_pap.yaml took about 42 min in
-# one full-set run.
+# one full-set run, before it was split into its DataParallel and StreamK halves.
 DEFAULT_TEST_TIMEOUT = 50 * 60
 # A ~35-min shard plus one test hung to its timeout, inside TheRock's 100-min
 # step with time left to reap and exit.

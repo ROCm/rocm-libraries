@@ -1,5 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# StreamK half of a pair of configs. The DataParallel half is ../data_parallel/mxf6b8gemm_tdm_pap.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
 GlobalParameters:
@@ -20,7 +22,7 @@ GlobalParameters:
   PrintSolutionRejectionReason: True
   ForceGenerateKernel: True
   UniformSummationOrder: 0
-
+  
 BenchmarkProblems:
   #######################################
   # TN - TDM + PrefetchAcrossPersistent
@@ -28,9 +30,9 @@ BenchmarkProblems:
   -
     - # ProblemType, TN
       OperationType: GEMM
-      MacDataTypeA: F8
-      MacDataTypeB: F4
-      DataType: F8
+      MacDataTypeA: F6
+      MacDataTypeB: B8
+      DataType: B8
       DestDataType: s
       ComputeDataType: s
       HighPrecisionAccumulate: True
@@ -87,7 +89,7 @@ BenchmarkProblems:
         - 1LDSBuffer: [0]
         - DirectToVgprSparseMetadata: [false]
         - StoreVectorWidth: [-1]
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - DirectToVgprA: [False]

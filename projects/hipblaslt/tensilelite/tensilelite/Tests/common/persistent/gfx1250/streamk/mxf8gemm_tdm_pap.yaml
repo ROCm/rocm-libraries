@@ -1,5 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
+# StreamK half of a pair of configs. The DataParallel half is ../data_parallel/mxf8gemm_tdm_pap.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
 GlobalParameters:
@@ -28,7 +30,7 @@ BenchmarkProblems:
   -
     - # ProblemType, TN
       OperationType: GEMM
-      DataType: F4
+      DataType: F8
       DestDataType: s
       ComputeDataType: s
       HighPrecisionAccumulate: True
@@ -53,9 +55,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1,  1, 1,  2, 2]
           - [16, 16, 128, 1,  1,  2, 2,  2, 2]
           - [16, 16, 128, 1,  1,  4, 4,  2, 2]
-          - [16, 16, 128, 1,  1,  8, 8,  2, 2]
         - DepthU: [256]
-        - AssertSummationElementMultiple: [1, 256]
         - ClusterLocalRead: [0]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -85,7 +85,7 @@ BenchmarkProblems:
         - 1LDSBuffer: [0]
         - DirectToVgprSparseMetadata: [false]
         - StoreVectorWidth: [-1]
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - DirectToVgprA: [False]
@@ -215,30 +215,7 @@ BenchmarkProblems:
         - ActivationArgs:
           - [Enum: none]
 
-  #######################################
-  # TN - TDM + PAP, non-empty epilogue (bias + activation + scaleAlphaVec)
-  #######################################
-  -
-    - # ProblemType, TN
-      OperationType: GEMM
-      DataType: F4
-      DestDataType: s
-      ComputeDataType: s
-      HighPrecisionAccumulate: True
-      TransposeA: True
-      TransposeB: False
-      UseBeta: True
-      Batched: True
-      Activation: True
-      ActivationType: all
-      SupportUserArgs: True
-      UseBias: 1
-      BiasDataTypeList: [s]
-      UseScaleAlphaVec: 1
-      MXBlockA: 32
-      MXBlockB: 32
-
-    - # BenchmarkProblemSizeGroup - epilogue
+    - # Tree fixup, K-tail, large tile
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
@@ -246,7 +223,7 @@ BenchmarkProblems:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [true]
         - MatrixInstruction:
-          - [16, 16, 128, 1,  1,  1, 1,  2, 2]
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]
         - DepthU: [256]
         - ClusterLocalRead: [0]
         - TransposeLDS: [-1]
@@ -277,8 +254,9 @@ BenchmarkProblems:
         - 1LDSBuffer: [0]
         - DirectToVgprSparseMetadata: [false]
         - StoreVectorWidth: [-1]
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
+        - StreamKFixupTreeReduction: [1]
         - StaggerU: [0]
         - DirectToVgprA: [False]
         - DirectToVgprB: [False]
@@ -289,8 +267,6 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [512, 512, 1, 512]
-          - Exact: [520, 520, 1, 512]
-        - BiasTypeArgs: ['s']
+          - Exact: [2056, 2056, 1, 2112]
         - ActivationArgs:
-          - [Enum: relu]
+          - [Enum: none]

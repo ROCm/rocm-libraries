@@ -1,3 +1,7 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# StreamK half of a pair of configs. The DataParallel half is ../data_parallel/sgemm_pap.yaml.
+# Tests/unit/test_persistent_config_layout.py checks that the two differ only in the mode.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
 
@@ -34,7 +38,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
         - PrefetchLocalRead: [1]
       ForkParameters:
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
         - GlobalSplitU: [0]
         - WavefrontSize: [32]
@@ -76,7 +80,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
         - PrefetchLocalRead: [1]
       ForkParameters:
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
         - GlobalSplitU: [0]
         - WavefrontSize: [32]
@@ -133,7 +137,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
         - PrefetchLocalRead: [1]
       ForkParameters:
-        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TileProcessingStrategy: [StreamK]
         - WorkAssignment: [StaticGrid]
         - GlobalSplitU: [0]
         - WavefrontSize: [32]
