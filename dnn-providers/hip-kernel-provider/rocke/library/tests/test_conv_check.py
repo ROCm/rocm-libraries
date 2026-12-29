@@ -956,6 +956,55 @@ def test_an_interrupt_stops_the_test_processes_and_starts_no_other(
     assert "not started" in later.log.read_text()
 
 
+def test_an_interrupt_during_a_spawn_stops_that_child_and_does_not_hang(
+    tmp_path, monkeypatch
+):
+    # The signal is handled on the thread that is inside ``Popen`` holding
+    # the lock the handler takes: the handler must neither wait for it for
+    # ever nor leave the child that was just started (not yet registered).
+    monkeypatch.setattr(conv_check, "_STOPPING", threading.Event())
+    monkeypatch.setattr(conv_check, "_CHILDREN", set())
+    spawned = []
+    real_popen = subprocess.Popen
+
+    def popen_then_interrupt(*arguments, **options):
+        child = real_popen(*arguments, **options)
+        spawned.append(child)
+        signal.raise_signal(signal.SIGINT)
+        return child
+
+    monkeypatch.setattr(conv_check.subprocess, "Popen", popen_then_interrupt)
+    hung = threading.Event()
+
+    def give_up():  # a handler that waits for its own thread's lock
+        hung.set()
+        conv_check._CHILDREN_LOCK.release()
+
+    watchdog = threading.Timer(5, give_up)
+    process = conv_check._Process(
+        "spawning",
+        [sys.executable, "-c", "import time; time.sleep(600)"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "spawning.log",
+    )
+    previous = signal.signal(signal.SIGINT, conv_check._stop_children)
+    watchdog.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            conv_check._run(process)
+    finally:
+        watchdog.cancel()
+        signal.signal(signal.SIGINT, previous)
+        running = [child for child in spawned if child.poll() is None]
+        for child in running:
+            conv_check._signal_group(child, conv_check._KILL)
+            child.wait()
+        assert not hung.is_set(), "the handler waited for the lock its thread holds"
+        assert spawned and not running, "the child started at the signal was left"
+    assert conv_check._STOPPING.is_set()
+
+
 def test_the_test_a_process_ended_in_is_named(tmp_path):
     # One process ran a, then ended (a time limit, a crash) while b ran; c
     # never started. Another process ran d.
