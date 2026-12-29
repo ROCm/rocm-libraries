@@ -11,6 +11,9 @@
 // one-sided rounding error the precise modes remove, run-to-run repeatability, uniform rows, that
 // an algo is refused under settings other than its own, and that other types ignore the attribute.
 
+#include "scoped_env.hpp"
+
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -23,7 +26,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1111,6 +1116,48 @@ namespace
             EXPECT_EQ(tagOf(name), "") << name;
             EXPECT_EQ(gemm.launch(algo), HIPBLAS_STATUS_SUCCESS) << describe(s);
         }
+    }
+
+    // The launch still works there, so one line in the log tells that the setting has no effect. A
+    // gfx1250 library that was built without the precise kernels gives the same report.
+    TEST_P(FastAccumStrict, smoke_ReportsOnceThatTheSettingHasNoEffect)
+    {
+        Gemm                  gemm(GetParam(), 96, 80, 256);
+        hipblasLtMatmulAlgo_t precise;
+        gemm.apply(kDoubleStep);
+        if(!deviceIs("gfx1250-strict")
+           && !(onGfx1250() && gemm.query(precise) && tagOf(gemm.kernelName(precise)).empty()))
+            GTEST_SKIP() << "the library has the precise kernels, or the device never has them";
+
+        // The logger reads its environment once per process and the report comes once per process,
+        // so the launches run in a new copy of this binary.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        const test_env::ScopedEnv level("HIPBLASLT_LOG_LEVEL", "1");
+        const test_env::ScopedEnv mask("HIPBLASLT_LOG_MASK", nullptr);
+        const test_env::ScopedEnv file("HIPBLASLT_LOG_FILE", nullptr);
+
+        const std::string marker   = "FAST_ACCUM 0 starts here";
+        const std::string report   = "FAST_ACCUM 0 has no effect";
+        const auto        launches = [&] {
+            bool good = true;
+            for(const Setting& s : {kFast, kDoubleStep, kFlipNegate, kDoubleStep})
+            {
+                if(s.fastAccum == 0 && good)
+                    std::cerr << marker << std::endl;
+                hipblasLtMatmulAlgo_t algo;
+                gemm.apply(s);
+                good = good && gemm.query(algo) && gemm.launch(algo) == HIPBLAS_STATUS_SUCCESS;
+            }
+            std::exit(good ? 0 : 1);
+        };
+        const auto reportedOnceAfterTheMarker = [&](const std::string& log) {
+            const auto first = log.find(report);
+            return first != std::string::npos && log.find(marker) < first
+                   && log.find(report, first + 1) == std::string::npos;
+        };
+        EXPECT_EXIT(launches(),
+                    ::testing::ExitedWithCode(0),
+                    ::testing::Truly(reportedOnceAfterTheMarker));
     }
 
     INSTANTIATE_TEST_SUITE_P(EightBitFloats,
