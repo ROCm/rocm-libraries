@@ -414,6 +414,11 @@ namespace rocisa
 
         auto module = std::make_shared<Module>("scalarStaticDivideAndRemainder");
 
+        if(divisor <= 0)
+        {
+            throw std::runtime_error("Invalid divisor, must be positive");
+        }
+
         if((divisor & (divisor - 1)) == 0)
         { // power of 2
             int divisor_log2 = static_cast<int>(std::log2(divisor));
@@ -439,10 +444,6 @@ namespace rocisa
             if(!tmpSgprRes || tmpSgprRes->size < 2)
             {
                 throw std::runtime_error("Invalid tmpSgprRes, must be at least 2");
-            }
-            if(divisor < 0)
-            {
-                throw std::runtime_error("Invalid divisor, must be positive");
             }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
@@ -526,6 +527,11 @@ namespace rocisa
 
         auto module = std::make_shared<Module>("scalarStaticCeilDivide");
 
+        if(divisor <= 0)
+        {
+            throw std::runtime_error("Invalid divisor, must be positive");
+        }
+
         if((divisor & (divisor - 1)) == 0)
         { // power of 2
             int divisor_log2 = static_cast<int>(std::log2(divisor));
@@ -547,10 +553,6 @@ namespace rocisa
             if(!tmpSgprRes || tmpSgprRes->size < 2)
             {
                 throw std::runtime_error("Invalid tmpSgprRes, must be at least 2");
-            }
-            if(divisor < 0)
-            {
-                throw std::runtime_error("Invalid divisor, must be positive");
             }
             int  tmpSgprIdx = tmpSgprRes->idx;
             auto tmpSgpr    = sgpr(tmpSgprIdx);
