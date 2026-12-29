@@ -1758,7 +1758,8 @@ template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
-    if(const auto score = conv3d_dense::fallbackScore(bound, kernel))
+    if(const auto score = std::max(
+           {conv3d_dense::fallbackScore(bound, kernel), conv_dw3d::fallbackScore(bound, kernel)}))
     {
         return *score;
     }
@@ -1779,10 +1780,6 @@ double
     // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
     // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
     // order rocKE's own dispatcher tries them in.
-    if(const auto score = conv_dw3d::fallbackScore(bound, kernel))
-    {
-        return *score;
-    }
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
