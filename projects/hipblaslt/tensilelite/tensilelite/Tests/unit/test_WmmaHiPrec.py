@@ -480,6 +480,7 @@ def test_supported_configurations_pass(changes):
   (dict(DirectToVgprA=True), "no DirectToVgpr"),
   (dict(DirectToVgprB=True), "no DirectToVgpr"),
   (dict(UseSubtileImpl=True), "no UseSubtileImpl"),
+  (dict(UseLoopModel=True), "no UseLoopModel"),
   (dict(numSubTiles=2), "each operand fragment must be loaded once per K step"),
   (dict(ForceUnrollSubIter=True), "each operand fragment must be loaded once per K step"),
   (dict(InnerUnroll=2), "each operand fragment must be loaded once per K step"),

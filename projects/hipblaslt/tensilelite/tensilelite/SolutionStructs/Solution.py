@@ -703,6 +703,8 @@ def _wmmaHiPrecRejectReason(state):
     return "no DirectToVgpr"
   if state.get("UseSubtileImpl"):
     return "no UseSubtileImpl"
+  if state.get("UseLoopModel"):
+    return "no UseLoopModel"
   if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
     return "each operand fragment must be loaded once per K step"
   if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
