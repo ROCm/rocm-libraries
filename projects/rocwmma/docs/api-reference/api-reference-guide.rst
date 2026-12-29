@@ -117,6 +117,14 @@ rocWMMA supports up to four wavefronts per thread block. The X dimension should 
 
     WaveSize (CDNA) = 64
 
+The cooperative fragment schedulers (``coop_row_major_2d``, ``coop_col_major_2d``, ``coop_row_slice_2d``, ``coop_col_slice_2d``
+and ``single``) take the thread block size as the template parameters ``TBlockX`` and ``TBlockY``. ``TBlockX`` must be a
+multiple of the wave size, otherwise the device code fails to compile. The kernel must be launched with
+``blockDim = (TBlockX, TBlockY)``. Other launch sizes are undefined behavior, for example extra waves can access memory
+outside of the fragment. To check the launch size at run time, define ``ROCWMMA_DEVICE_ASSERTS`` as ``1``: the device
+code then checks it with ``assert``, which also needs ``NDEBUG`` to be undefined. The check is off by default, because
+it adds code to every cooperative load and store, and it is not available with hipRTC.
+
 
 Using rocWMMA API
 -----------------

@@ -84,3 +84,8 @@ if(GPU_TARGETS MATCHES "gfx950")
                                   ${CMAKE_CURRENT_SOURCE_DIR}/fragment_fp8_fnuz_gfx950.cpp
                                   "${ROCWMMA_UNSUPPORTED_FP8_MESSAGE}")
 endif()
+
+# A cooperative scheduler TBlockX that is not a multiple of the wave size fails on every target.
+add_rocwmma_compile_fail_test(coop_tblock_x_not_wave_multiple_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/coop_tblock_x_not_wave_multiple.cpp
+                              "rocWMMA: TBlockX of a cooperative fragment scheduler must be a multiple")
