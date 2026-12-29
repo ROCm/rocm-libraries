@@ -15,6 +15,11 @@
  * Python builder emits it; see the byte-identity contract at the top of
  * rocke/instance_conv_direct_wgrad_internal.hpp (the `Em` helpers: at most
  * one emitting argument per call).
+ *
+ * gfx942 runs the same kernel with two changes, as the Python one does: each
+ * MFMA is two 16x16x16 over the fragment halves (rocke_dnchw::K32Mfma), and
+ * each 16-byte DMA is four one-dword ones that leave the same LDS layout (its
+ * vmcnt waits saturate at the count's field).
  */
 #include "rocke/instance_conv_direct_nchw_wgrad_pp_internal.hpp"
 
@@ -32,6 +37,7 @@
 
 using rocke_dwg::Em;
 using rocke_dwg::V;
+using Frag = rocke_dnchw::K32Mfma::Frag;
 
 namespace
 {
@@ -41,7 +47,6 @@ constexpr int kVec = 8; /* 16-bit elements per 16-byte chunk */
 /* PP_MAX_DEPTH: the largest pp_depth (rows in flight). */
 constexpr int kPpMaxDepth = 8;
 constexpr int kWave = 64;
-constexpr int kXcds = 8;
 constexpr int kAk = 32; /* MFMA reduction depth */
 /* v_perm_b32 selector: result = src1[31:16] | src0[15:0] << 16. */
 constexpr int kSelShift16 = 0x05040302;
@@ -297,6 +302,8 @@ struct Ctx
     bool bf16;
     int KH, KW, PAD;
     int NW, WK16, WC16, BK, BC, D, NB, NBY, U, KS, CHY, CHX, SWY_SH, IK, IX, N_INSTR;
+    /* 16-byte DMA lanes (DMA_DW 4), or four one-dword DMAs per 16-byte lane. */
+    int DMA_DW, DMA_SUB, VMCNT;
     bool LR, PONG;
     int T_PRO;
     V c0, c1, c2, oob;
@@ -311,6 +318,11 @@ struct Ctx
     const rocke_type_t *v4i, *v1i, *vio;
     V zero_frag;
     V pp_grp;
+    /* Per one-dword sub-load d: its byte offset in the 16-byte chunk (NULL:
+     * the 16-byte form). */
+    std::vector<V> dma_bytes;
+    /* 16x16x32, or (gfx942) two 16x16x16 over the fragment halves. */
+    const rocke_dnchw::K32Mfma* mf = NULL;
 
     V ci(long long v) const
     {
@@ -330,9 +342,9 @@ struct Ctx
         return e.land(t, c1);
     }
 
-    V mfma(V a, V bb, V acc) const
+    V mfma(const Frag& a, const Frag& bb, V acc) const
     {
-        return e.mfma16x16x32(bf16, a, bb, acc);
+        return (*mf)(a, bb, acc);
     }
 
     void wait_rows(bool lead) const
@@ -345,12 +357,12 @@ struct Ctx
             }
             else
             {
-                rocke_b_s_waitcnt(e.b, (D - 1) * N_INSTR, -1, -1);
+                rocke_b_s_waitcnt(e.b, VMCNT, -1, -1);
             }
         }
         else if(lead)
         {
-            rocke_b_s_waitcnt(e.b, (D - 1) * N_INSTR, 0, -1);
+            rocke_b_s_waitcnt(e.b, VMCNT, 0, -1);
         }
         else
         {
@@ -380,9 +392,9 @@ struct Ctx
     }
 
     /* Per tap column s and c atom: the B fragment shifted by s - 1. */
-    std::vector<std::vector<V>> read_x(int buf, int ks) const
+    std::vector<std::vector<Frag>> read_x(int buf, int ks) const
     {
-        std::vector<std::vector<V>> out(KW, std::vector<V>(WC16, (V)NULL));
+        std::vector<std::vector<Frag>> out(KW, std::vector<Frag>(WC16));
         for(int ni = 0; ni < WC16; ++ni)
         {
             const std::vector<V>& ix = x_idx[ks][ni];
@@ -406,10 +418,10 @@ struct Ctx
                 ev.push_back(rocke_b_perm_b32(e.b, d[i + 1], d[i], sel));
             }
             V p0 = rocke_b_vec_pack(e.b, ev.data(), 4, rocke_i32());
-            out[0][ni] = rocke_b_vec_bitcast(e.b, p0, vio);
-            out[1][ni] = cen;
+            out[0][ni] = mf->operand(rocke_b_vec_bitcast(e.b, p0, vio));
+            out[1][ni] = mf->operand(cen);
             V p2 = rocke_b_vec_pack(e.b, ev.data() + 1, 4, rocke_i32());
-            out[2][ni] = rocke_b_vec_bitcast(e.b, p2, vio);
+            out[2][ni] = mf->operand(rocke_b_vec_bitcast(e.b, p2, vio));
         }
         return out;
     }
@@ -420,16 +432,19 @@ struct Ctx
     }
 };
 
-/* One DMA lane of a segment: (element offset, in-range predicate). */
+/* One DMA lane of a segment: (element offset, in-range predicate), and its
+ * instruction i and one-dword sub-load d. */
 struct LaneOff
 {
     V off, ok;
+    int i, d;
 };
 
-/* Segment-invariant DMA lane: (offset, column, predicate). */
+/* Segment-invariant DMA lane: (offset, column, predicate, i, d). */
 struct Lane
 {
     V off, col, ok;
+    int i, d;
 };
 
 struct SegLanes
@@ -456,31 +471,32 @@ void issue_row(Ctx& c, int pos, V t, V h0, V h_end, const SegLanes& lo)
     V x_ok = e.land(x_1, x_4);
     V dy_row = e.mul(ho, c.Wo);
     V x_row = e.mul(hi, c.W);
-    for(size_t i = 0; i < lo.dy.size(); ++i)
+    auto dma = [&](V rsrc, V addr, int n_i, const LaneOff& l, V row, V row_ok) {
+        V ok = e.land(l.ok, row_ok);
+        V v_1 = e.add(l.off, row);
+        V e2 = e.mul(v_1, c.c2);
+        if(c.dma_bytes[(size_t)l.d] != NULL)
+        {
+            e2 = e.add(e2, c.dma_bytes[(size_t)l.d]);
+        }
+        V voff = e.select(ok, e2, c.oob);
+        V l_1 = e.muli(c.wave, n_i);
+        V l_2 = e.addi(l_1, (long long)l.i);
+        V slot = e.muli(l_2, kWave * 16);
+        if(l.d)
+        {
+            slot = e.addi(slot, (long long)l.d * kWave * 4);
+        }
+        V lds = rocke_b_smem_ptr_add(e.b, addr, e.zext64(slot));
+        rocke_b_async_buffer_load_lds(e.b, rsrc, lds, voff, c.c0, c.DMA_DW, 0);
+    };
+    for(const LaneOff& l : lo.dy)
     {
-        V ok = e.land(lo.dy[i].ok, dy_ok);
-        V v_1 = e.add(lo.dy[i].off, dy_row);
-        V v_2 = e.mul(v_1, c.c2);
-        V voff = e.select(ok, v_2, c.oob);
-        V l_1 = e.muli(c.wave, c.IK);
-        V l_2 = e.addi(l_1, (long long)i);
-        V l_3 = e.muli(l_2, kWave * 16);
-        V l_4 = e.zext64(l_3);
-        V lds = rocke_b_smem_ptr_add(e.b, c.dy_addr[yb], l_4);
-        rocke_b_async_buffer_load_lds(e.b, c.dy_rsrc, lds, voff, c.c0, 4, 0);
+        dma(c.dy_rsrc, c.dy_addr[yb], c.IK, l, dy_row, dy_ok);
     }
-    for(size_t i = 0; i < lo.xs.size(); ++i)
+    for(const LaneOff& l : lo.xs)
     {
-        V ok = e.land(lo.xs[i].ok, x_ok);
-        V v_1 = e.add(lo.xs[i].off, x_row);
-        V v_2 = e.mul(v_1, c.c2);
-        V voff = e.select(ok, v_2, c.oob);
-        V l_1 = e.muli(c.wave, c.IX);
-        V l_2 = e.addi(l_1, (long long)i);
-        V l_3 = e.muli(l_2, kWave * 16);
-        V l_4 = e.zext64(l_3);
-        V lds = rocke_b_smem_ptr_add(e.b, c.x_addr[xb], l_4);
-        rocke_b_async_buffer_load_lds(e.b, c.x_rsrc, lds, voff, c.c0, 4, 0);
+        dma(c.x_rsrc, c.x_addr[xb], c.IX, l, x_row, x_ok);
     }
 }
 
@@ -505,7 +521,7 @@ void step(Ctx& c, int pos, V t, Ring& ring, std::vector<V>& accs, bool compute, 
         nr.push_back(c.read_dy(buf));
         ring = nr;
     }
-    std::vector<std::vector<V>> xf;
+    std::vector<std::vector<Frag>> xf;
     if(compute)
     {
         xf = c.read_x(buf, 0);
@@ -537,20 +553,25 @@ void step(Ctx& c, int pos, V t, Ring& ring, std::vector<V>& accs, bool compute, 
         }
         for(int r = 0; r < c.KH; ++r)
         {
-            std::vector<V> dyf;
+            std::vector<V> dyv;
             if(c.LR)
             {
                 /* dY row t - r is still in its slot (NBY = NB + KH - 1). */
                 int yb = ((pos - r) % c.NBY + c.NBY) % c.NBY;
                 for(int mi = 0; mi < c.WK16; ++mi)
                 {
-                    dyf.push_back(e.smem_load(c.dy_bufs[yb], c.c0, c.dy_idx[ks][mi], c.io, kVec));
+                    dyv.push_back(e.smem_load(c.dy_bufs[yb], c.c0, c.dy_idx[ks][mi], c.io, kVec));
                 }
             }
             else
             {
                 const std::vector<V>& row = ring[c.KH - 1 - r];
-                dyf.assign(row.begin() + ks * c.WK16, row.begin() + (ks + 1) * c.WK16);
+                dyv.assign(row.begin() + ks * c.WK16, row.begin() + (ks + 1) * c.WK16);
+            }
+            std::vector<Frag> dyf;
+            for(V v : dyv)
+            {
+                dyf.push_back(c.mf->operand(v));
             }
             for(int sx = 0; sx < c.KW; ++sx)
             {
@@ -574,7 +595,9 @@ void step(Ctx& c, int pos, V t, Ring& ring, std::vector<V>& accs, bool compute, 
 
 } // namespace
 
-rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_spec_t* spec)
+rocke_kernel_def_t* build(rocke_ir_builder_t* b,
+                          const rocke_direct_nchw_wgrad_spec_t* spec,
+                          const rocke_arch_target_t* target)
 {
     const rocke_direct_conv_problem_t* p = &spec->problem;
     Ctx c{Em{b}};
@@ -586,6 +609,9 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
     c.KH = p->KH;
     c.KW = p->KW;
     c.PAD = p->PAD;
+    /* 16-byte DMA lanes (gfx950), or four one-dword DMAs per 16-byte lane. */
+    c.DMA_DW = rocke_dnchw::async_lds_has_dwords(target, 4) ? 4 : 1;
+    c.DMA_SUB = 4 / c.DMA_DW;
     c.NW = n_waves(spec);
     c.WK16 = spec->tile_m / (spec->waves_m * kAtom);
     c.WC16 = spec->tile_c / (spec->waves_c * kAtom);
@@ -615,7 +641,13 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
         c.SWY_SH = bl - 1;
     }
     dma_instrs(spec, &c.IK, &c.IX);
-    c.N_INSTR = c.IK + c.IX;
+    c.N_INSTR = (c.IK + c.IX) * c.DMA_SUB;
+    /* vmcnt saturates: a deeper wait than the count's field waits for more. */
+    {
+        const int vm_max = (1 << target->vmcnt_bits) - 1;
+        const int vm = (c.D - 1) * c.N_INSTR;
+        c.VMCNT = vm < vm_max ? vm : vm_max;
+    }
     const int DY_ELEMS = c.NW * c.IK * kWave * kVec;
     const int X_ELEMS = c.NW * c.IX * kWave * kVec;
 
@@ -657,6 +689,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
     {
         rocke_b_param(b, n, rocke_i32(), NULL);
     }
+    V num_xcds = rocke_b_param(b, "num_xcds", rocke_i32(), NULL);
     c.Ho = Ho;
     c.Wo = Wo;
     c.W = W;
@@ -683,16 +716,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
     V n_ch = e.mul(n_c_tiles, n_k_tiles);
     V lin = rocke_b_block_id_x(b);
     V n_blocks = e.mul(n_ch, split);
-    V xcd = e.modi(lin, kXcds);
-    V pos = e.divi(lin, kXcds);
-    V per = e.divi(n_blocks, kXcds);
-    V rem = e.modi(n_blocks, kXcds);
-    {
-        V l_1 = e.mul(xcd, per);
-        V l_2 = e.smin(xcd, rem);
-        V l_3 = e.add(l_1, l_2);
-        lin = e.add(l_3, pos);
-    }
+    lin = rocke_dnchw::xcd_remap(b, lin, n_blocks, num_xcds);
     V ch_tile = e.mod(lin, n_ch);
     V z = e.div(lin, n_ch);
     V c_tile = e.mod(ch_tile, n_c_tiles);
@@ -772,46 +796,71 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
 
     /* ---- DMA lanes (segment invariant) ------------------------------------ */
     /* Slot L = (wave * I + i) * 64 + lane: row = L / CH, physical chunk L % CH,
-     * logical chunk = physical ^ swizzle(row). */
+     * logical chunk = physical ^ swizzle(row). One-dword DMA (gfx942): the
+     * sub-load d of instruction i takes the 16-byte lanes 16d .. 16d + 15,
+     * four lanes each (dword lane % 4 of chunk lane 16d + lane / 4). */
+    std::vector<V> dma_lanes;
+    if(c.DMA_SUB == 1)
+    {
+        dma_lanes.push_back(lane);
+        c.dma_bytes.push_back(NULL);
+    }
+    else
+    {
+        V q4 = e.divi(lane, c.DMA_SUB);
+        for(int d = 0; d < c.DMA_SUB; ++d)
+        {
+            dma_lanes.push_back(d ? e.addi(q4, 16 * d) : q4);
+        }
+        V by_1 = e.modi(lane, c.DMA_SUB);
+        V by = e.muli(by_1, 4);
+        c.dma_bytes.assign((size_t)c.DMA_SUB, by);
+    }
     std::vector<Lane> dy_lanes, x_lanes;
     for(int i = 0; i < c.IK; ++i)
     {
-        V s_1 = e.muli(wave, c.IK);
-        V s_2 = e.addi(s_1, i);
-        V s_3 = e.muli(s_2, kWave);
-        V slot = e.add(s_3, lane);
-        V row = e.divi(slot, c.CHY);
-        V j_1 = e.modi(slot, c.CHY);
-        V j_2 = c.swz_y(row);
-        V j = e.bxor(j_1, j_2);
-        V k = e.add(k_blk0, row);
-        V ok_1 = e.lti(slot, (long long)c.BK * c.CHY);
-        V ok_2 = e.lt(k, K);
-        V ok = e.land(ok_1, ok_2);
-        V col = e.muli(j, kVec);
-        V o_1 = e.mul(k, HoWo);
-        V off = e.add(o_1, col);
-        dy_lanes.push_back({off, col, ok});
+        for(int d = 0; d < c.DMA_SUB; ++d)
+        {
+            V s_1 = e.muli(wave, c.IK);
+            V s_2 = e.addi(s_1, i);
+            V s_3 = e.muli(s_2, kWave);
+            V slot = e.add(s_3, dma_lanes[(size_t)d]);
+            V row = e.divi(slot, c.CHY);
+            V j_1 = e.modi(slot, c.CHY);
+            V j_2 = c.swz_y(row);
+            V j = e.bxor(j_1, j_2);
+            V k = e.add(k_blk0, row);
+            V ok_1 = e.lti(slot, (long long)c.BK * c.CHY);
+            V ok_2 = e.lt(k, K);
+            V ok = e.land(ok_1, ok_2);
+            V col = e.muli(j, kVec);
+            V o_1 = e.mul(k, HoWo);
+            V off = e.add(o_1, col);
+            dy_lanes.push_back({off, col, ok, i, d});
+        }
     }
     for(int i = 0; i < c.IX; ++i)
     {
-        V s_1 = e.muli(wave, c.IX);
-        V s_2 = e.addi(s_1, i);
-        V s_3 = e.muli(s_2, kWave);
-        V slot = e.add(s_3, lane);
-        V row = e.divi(slot, c.CHX);
-        V j_1 = e.modi(slot, c.CHX);
-        V j_2 = c.swz_x(row);
-        V j = e.bxor(j_1, j_2);
-        V cc = e.add(c_blk0, row);
-        V ok_1 = e.lti(slot, (long long)c.BC * c.CHX);
-        V ok_2 = e.lt(cc, C);
-        V ok = e.land(ok_1, ok_2);
-        V col_1 = e.muli(j, kVec);
-        V col = e.subi(col_1, kVec);
-        V o_1 = e.mul(cc, HW);
-        V off = e.add(o_1, col);
-        x_lanes.push_back({off, col, ok});
+        for(int d = 0; d < c.DMA_SUB; ++d)
+        {
+            V s_1 = e.muli(wave, c.IX);
+            V s_2 = e.addi(s_1, i);
+            V s_3 = e.muli(s_2, kWave);
+            V slot = e.add(s_3, dma_lanes[(size_t)d]);
+            V row = e.divi(slot, c.CHX);
+            V j_1 = e.modi(slot, c.CHX);
+            V j_2 = c.swz_x(row);
+            V j = e.bxor(j_1, j_2);
+            V cc = e.add(c_blk0, row);
+            V ok_1 = e.lti(slot, (long long)c.BC * c.CHX);
+            V ok_2 = e.lt(cc, C);
+            V ok = e.land(ok_1, ok_2);
+            V col_1 = e.muli(j, kVec);
+            V col = e.subi(col_1, kVec);
+            V o_1 = e.mul(cc, HW);
+            V off = e.add(o_1, col);
+            x_lanes.push_back({off, col, ok, i, d});
+        }
     }
 
     auto seg_lane_offsets = [&](V n0, V q0) {
@@ -825,7 +874,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
             V off = e.add(o_3, l.off);
             V ok_1 = e.lt(wo, Wo);
             V ok = e.land(l.ok, ok_1);
-            out.dy.push_back({off, ok});
+            out.dy.push_back({off, ok, l.i, l.d});
         }
         for(const Lane& l : x_lanes)
         {
@@ -838,7 +887,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
             V ok_2 = e.lt(wi, W);
             V ok_3 = e.land(ok_1, ok_2);
             V ok = e.land(l.ok, ok_3);
-            out.xs.push_back({off, ok});
+            out.xs.push_back({off, ok, l.i, l.d});
         }
         return out;
     };
@@ -897,6 +946,8 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
 
     V zero_acc = rocke_b_zero_vec_f32(b, 4);
     c.zero_frag = rocke_b_zero_vec(b, io, kVec);
+    const rocke_dnchw::K32Mfma mf(b, target, c.bf16, io);
+    c.mf = &mf;
     const int n_acc = c.KH * c.KW * c.WK16 * c.WC16;
 
     c.pp_grp = c.PONG ? e.divi(wave, c.NW / 2) : NULL;
@@ -911,7 +962,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
         }
         if(c.PONG)
         {
-            rocke_b_s_waitcnt(b, (c.D - 1) * c.N_INSTR, -1, -1);
+            rocke_b_s_waitcnt(b, c.VMCNT, -1, -1);
             e.if_(e.eq(c.pp_grp, c1), [&]() { rocke_b_s_barrier_bare(b); });
         }
         Ring ring(c.KH, std::vector<V>(c.KS * c.WK16, c.zero_frag));

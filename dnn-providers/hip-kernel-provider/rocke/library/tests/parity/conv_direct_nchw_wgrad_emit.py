@@ -5,7 +5,7 @@
 # tests/parity/conv_direct_nchw_wgrad_emit.py -- Python reference emitter for the
 # native-NCHW direct wgrad convolution parity harness. Selects one of N
 # sampled spec configs by argv[1], builds the DirectNchwWgradSpec, calls
-# build_direct_conv_nchw_wgrad(spec, arch="gfx950") and prints
+# build_direct_conv_nchw_wgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm to stdout so it can be byte-compared with the C
 # emitter conv_direct_nchw_wgrad_emit.c. Keep the config table in lockstep with
 # that file's make_cfg().
@@ -1572,16 +1572,63 @@ _CONFIGS = [
         pp_depth=9,
         pp_pong=False,
     ),
+    # 102: fp16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile, 64-column strip, no
+    # ping-pong (gfx942's one-dword DMAs: the row wait saturates vmcnt).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        W=64,
+        pp=True,
+        pp_depth=5,
+        pp_pong=False,
+        tile_h=0,
+        tile_m=16,
+        tile_c=32,
+        waves_m=1,
+        waves_c=1,
+        tile_w=64,
+    ),
+    # 103: bf16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile on 1x2 waves,
+    # ping-pong (gfx942: the row wait saturates vmcnt).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="bf16",
+        W=64,
+        pp=True,
+        pp_depth=5,
+        tile_h=0,
+        tile_m=16,
+        tile_c=32,
+        waves_m=1,
+        waves_c=2,
+        tile_w=64,
+    ),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (two 16x16x16 MFMAs per K=32 step, X
+#: fragments without the transpose read, pp's one-dword DMAs, 64 KiB of LDS).
+#: Every knob family once, the pp rows, and refusals (4 and 87: LDS past
+#: 64 KiB on gfx942 only). Keep in lockstep with k_gfx942 in the C emitter.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13, 15, 16, 17, 34, 36, 38, 39, 40)
+_GFX942 += (74, 75, 80, 81, 85, 86, 87, 88, 90, 96, 97, 98, 100, 102, 103)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
     cfg = dict(_CONFIGS[idx])
     if "P" in cfg:
         p = DirectConvProblem(**cfg.pop("P"))
-        return DirectNchwWgradSpec(problem=p, **cfg), "gfx950"
+        return DirectNchwWgradSpec(problem=p, **cfg), arch
     KH = cfg.pop("KH")
     KW = cfg.pop("KW")
     stride = cfg.pop("stride")
@@ -1589,7 +1636,7 @@ def _spec(idx: int):
     dtype = cfg.pop("dtype")
     over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
     p = _p(KH, KW, stride, PAD, dtype, **over)
-    return DirectNchwWgradSpec(problem=p, **cfg), "gfx950"
+    return DirectNchwWgradSpec(problem=p, **cfg), arch
 
 
 def main() -> int:

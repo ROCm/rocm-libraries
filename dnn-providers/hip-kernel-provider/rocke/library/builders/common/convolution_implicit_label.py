@@ -18,6 +18,11 @@ fields reset (the *base* identity), except that
 
 The engine launches it exactly as the base instance; the code is the label's.
 
+One field changes the launch only in where the output goes: ``out_nchw`` (:data:`OUTPUT_NCHW`,
+tagged ``onchw<v>``) stores Y (fwd) / dX (dgrad) NCHW with the base's kernel arguments. The
+engine reads the width from the label: it serves the instance only on an NCHW output whose
+H*W is a multiple of it (dgrad: stride 1) and binds the graph's output tensor in place of
+its NHWC copy, so the output transpose is not run.
 A forward ``patch`` label (the width-folded patch-embedding GEMM) is no launch-neutral
 field either: its base also resets ``patch``; the engine launches it on the width-folded
 problem (``fold_width``, as rocKE's dispatcher does) and serves only the problems
@@ -54,6 +59,9 @@ LAUNCH_NEUTRAL = {
     "dtl": False,
 }
 
+#: The output-layout field and the value the base holds (NHWC output).
+OUTPUT_NCHW = {"out_nchw": 0}
+
 #: The instance_id prefix of a label-carried instance, per direction.
 LABEL_PREFIX = {"fwd": "fwd-implicit_gemm-", "dgrad": "dgrad-implicit_gemm-"}
 
@@ -80,7 +88,7 @@ def label_identities(label: str, direction: str):
         )
     if not full.dtype_a == full.dtype_b == full.dtype_d:
         raise ValueError("mixed operand dtypes are not packaged")
-    base = replace(full, **LAUNCH_NEUTRAL)
+    base = replace(full, **LAUNCH_NEUTRAL, **OUTPUT_NCHW)
     if direction == "fwd" and full.split_k > 1:
         if not full.two_stage or full.split_k_cluster:
             raise ValueError(

@@ -5,7 +5,7 @@
 
 Input: label files (first token per line, '#' comments) of rocKE implicit-GEMM identities;
 a forward split-K label is written ``label @split_k=N`` (its launch degree). All labels of
-one run share a dtype. Per direction:
+one run share a dtype. Per direction (``ig`` is the default --tag):
   fwd / dgrad  -> <bundle>_ig_<dtype>.kdp.json, one label-carried instance per label
                   (builders/common/convolution_implicit_label.py: instance_id = the label,
                   fields = the engine's spec of the base identity, block_q = ordinal >= 1);
@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -86,12 +87,28 @@ def kernel_key(desc):
     return md.get("instance_id"), int(md.get("split_c", 1) or 1)
 
 
-def bundle_kernels(bundle: Path):
+#: A --tag: lower-case letters and digits only (same as make_conv_nchw_native_kdp.TAG_PATTERN;
+#: it is part of a file name, and "sk" would name the split-K pack).
+TAG_PATTERN = re.compile(r"[a-z0-9]+")
+
+
+def bundle_kernels(bundle: Path, own=()):
+    """The kernels of the bundle's KDPs except those of the packs this run writes
+    (``own``: their exact file names)."""
     for f in sorted(bundle.rglob("*.kdp.json")):
-        if "_ig_" in f.name:
+        if f.name in own:
             continue
         for k in json.loads(f.read_text()).get("kernelDescriptors", []):
             yield k
+
+
+def knob_tuple(fields: dict, knobs) -> tuple:
+    """A wgrad kernel's enrolled knob tuple: its dtype, then its ``knobs`` (the UED's)
+    values. Keyed by dtype as conv_label_kdp_common.bundle_tuples keys them: the engine
+    matches a kernel's dtype to the graph's first, so another dtype's pack (this bundle's
+    other ig pack, whose mirrored labels share every knob) takes no tuple of this run.
+    """
+    return (fields.get("dtype"),) + tuple(fields.get(n) for n in knobs)
 
 
 def ints(spec):
@@ -132,6 +149,19 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--report", help="json report")
     ap.add_argument(
+        "--tag",
+        default="ig",
+        help="catalog tag in the KDP file and kernel names (<bundle>_<tag>_<dtype>, "
+        "<bundle>_<tag>_sk_<dtype>)",
+    )
+    ap.add_argument(
+        "--ordinal-base",
+        type=int,
+        default=0,
+        help="lowest block_q ordinal - 1 a new label takes (keeps two label catalogs' "
+        "ordinals apart)",
+    )
+    ap.add_argument(
         "--split-udd",
         help="the split-C UDD of the bundle (dispatch of the split-K KDP)",
     )
@@ -146,6 +176,12 @@ def main(argv=None) -> int:
 
     d = a.direction
     bundle = Path(a.bundle)
+    if not TAG_PATTERN.fullmatch(a.tag) or a.tag == "sk":
+        ap.error(f"--tag {a.tag!r} must be lower-case letters and digits (not 'sk')")
+    if d == "wgrad" and a.ordinal_base:
+        ap.error(
+            "--ordinal-base does not apply to --direction wgrad (it has no block_q)"
+        )
     try:
         entries = read_labels(a.labels)
     except ValueError as exc:
@@ -169,12 +205,6 @@ def main(argv=None) -> int:
     bindings = head["provenance"]["specialization_contract"]["consumers"][0]["bindings"]
     if d != "wgrad" and "block_q" not in bindings:
         sys.exit(f"{d}: the KDP contract binds no block_q")
-    shipped = {k["metadata"].get("instance_id") for k in bundle_kernels(bundle)}
-    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
-    his_tuples = {
-        tuple(k["metadata"].get(n) for n in ued) for k in bundle_kernels(bundle)
-    }
-
     dtype = None
     for label, _ in entries:
         try:
@@ -184,10 +214,17 @@ def main(argv=None) -> int:
             continue
     if dtype is None:
         ap.error("no label parses")
-    path = _native.pack_path(bundle, f"{bundle.name}_ig_{dtype}.kdp.json", a.out_dir)
-    sk_path = _native.pack_path(
-        bundle, f"{bundle.name}_ig_sk_{dtype}.kdp.json", a.out_dir
+    path = _native.pack_path(
+        bundle, f"{bundle.name}_{a.tag}_{dtype}.kdp.json", a.out_dir
     )
+    sk_path = _native.pack_path(
+        bundle, f"{bundle.name}_{a.tag}_sk_{dtype}.kdp.json", a.out_dir
+    )
+    own = {path.name, sk_path.name}
+    others = list(bundle_kernels(bundle, own))
+    shipped = {k["metadata"].get("instance_id") for k in others}
+    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
+    his_tuples = {knob_tuple(k["metadata"], ued) for k in others}
     kept = _native.Kept(
         [path, sk_path], "block_q", renumber=a.renumber or d == "wgrad", key=kernel_key
     )
@@ -195,9 +232,7 @@ def main(argv=None) -> int:
     if d != "wgrad":
         # Another pack's tagged instance (a label, fx or flex pack) may share the rest of
         # the knob tuple: take an ordinal past every one the bundle uses.
-        used |= {k["metadata"].get("block_q") or 0 for k in bundle_kernels(bundle)} | {
-            0
-        }
+        used |= {k["metadata"].get("block_q") or 0 for k in others} | {a.ordinal_base}
 
     kernels, split_kernels, dropped = [], [], []
     for label, degree in entries:
@@ -233,7 +268,7 @@ def main(argv=None) -> int:
             if spec.instance_id in shipped:
                 dropped.append((label, "shipped already"))
                 continue
-            tup = tuple(sd.get(n) for n in ued)
+            tup = knob_tuple(sd, ued)
             if tup in his_tuples:
                 dropped.append((label, "enrolled knob tuple taken"))
                 continue
@@ -307,9 +342,11 @@ def main(argv=None) -> int:
                     {
                         "version": "1.1",
                         "id": str(
-                            uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "ig:" + key)
+                            uuid.uuid5(
+                                _common.INSTANCE_UUID_NAMESPACE, f"{a.tag}:" + key
+                            )
                         ),
-                        "name": f"{bundle.name}_{dtype}_ig_sk_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
+                        "name": f"{bundle.name}_{dtype}_{a.tag}_sk_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
                         "sources": {
                             "conv": {
                                 "kind": "rocke",
@@ -329,12 +366,14 @@ def main(argv=None) -> int:
                     }
                 )
                 continue
-        name = f"{bundle.name}_{dtype}_ig_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
+        name = f"{bundle.name}_{dtype}_{a.tag}_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
         src, builder = SOURCE[d]
         kernels.append(
             {
                 "version": "1.0",
-                "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "ig:" + label)),
+                "id": str(
+                    uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, f"{a.tag}:" + label)
+                ),
                 "name": name,
                 "kernel_source": {
                     "kind": "rocke",

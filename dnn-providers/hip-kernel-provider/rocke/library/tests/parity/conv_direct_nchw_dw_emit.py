@@ -289,6 +289,12 @@ _CONFIGS = [
         dict(tile_h=8, tile_w=16, rows=1, vec=4, planes=4, dot2=True),
     ),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (its VALU, dot2 and Toeplitz paths; 26 and 31 are refused there: no bf16 dot2, no Toeplitz MFMA).
+#: Keep in lockstep with k_gfx942 in conv_direct_nchw_dw_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 4, 8, 9, 13, 15, 16, 19, 21, 25, 26, 31, 40)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _cfg(idx: int):
@@ -300,7 +306,7 @@ def _cfg(idx: int):
 
 
 def _spec(idx: int):
-    return _cfg(idx)[0], "gfx950"
+    return _cfg(idx)[0], "gfx950" if idx < _N_GFX950 else "gfx942"
 
 
 def _build(spec, arch="gfx950"):

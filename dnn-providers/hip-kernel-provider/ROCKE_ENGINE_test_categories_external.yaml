@@ -146,6 +146,8 @@ test_categories:
       - "rocke_yield_rules"
       - "rocke_buffer_load_hip"
       - "rocke_attention_dense_gfx950_spec"
+      - "rocke_attention_dense_helpers"
+      - "rocke_attention_dense_gfx942_spec"
       - "rocke_sha256"
       - "rocke_tiled_attention_2d_reentrancy"
       - "rocke_tiled_attention_2d_gfx950_fp8_k_read"
@@ -213,6 +215,7 @@ test_categories:
     test_patterns:
       - "rocke_gfx950_attention_dense_builder_host"
       - "rocke_conv_implicit_gemm_dgrad_spec_guards"
+      - "rocke_gfx942_attention_dense_builder_host"
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"
       - "rocke_gfx950_gdn_decode_safety"
@@ -232,18 +235,9 @@ test_categories:
       - "rocke_tiling_pytest"
       - "rocke_library_conv_pytest"
       - "rocke_library_host_pytest"
-      - "rocke_library_conv_ir_pytest"
-      - "rocke_library_conv_tf32_pytest"
-      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
-      # parser ignores a listed name that has no registered test.
-      - "rocke_library_conv_tf32_lowering_pytest"
-      - "rocke_library_conv_fwd_aot_packaging_pytest"
-      - "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       - "rocke_library_attention_cpu_pytest"
       - "rocke_library_gfx950_dense_builder_pytest"
-      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
-      # parser ignores a listed name that has no registered test.
-      - "rocke_library_attention_bwd_cpu_pytest"
+      - "rocke_library_gfx942_dense_builder_pytest"
       - "rocke_library_attention_bwd_hipdnn_pytest"
       - "rocke_library_attention_cache_key_pytest"
       - "rocke_library_attention_pytest"
@@ -256,7 +250,6 @@ test_categories:
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
       # parser ignores a listed name that has no registered test.
       - "rocke_library_attention_builds_pytest"
-      - "rocke_library_gdn_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
       # parser ignores a listed name that has no registered test.
       - "rocke_library_engine_parity_pytest"
@@ -416,6 +409,22 @@ test_categories:
       # Needs the packages of rocke/heuristics/tests/requirements.txt; skips without them.
       - "rocke_heuristics_pytest"
       - "rocke_library_conv_exhaustive_pytest"
+      # The conv IR, TF32 and forward AOT-packaging checks: with the conv engines'
+      # tests the standard shards were over rocKE's 540 s share (TESTING.md S4).
+      # rocke_library_conv_pytest keeps the conv host checks in standard.
+      - "rocke_library_conv_ir_pytest"
+      - "rocke_library_conv_tf32_pytest"
+      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
+      # parser ignores a listed name that has no registered test.
+      - "rocke_library_conv_tf32_lowering_pytest"
+      - "rocke_library_conv_fwd_aot_packaging_pytest"
+      - "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
+      # The attention backward and GDN host checks: with their tests re-timed the
+      # standard shards were again over rocKE's 540 s share (TESTING.md S4).
+      # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
+      # parser ignores a listed name that has no registered test.
+      - "rocke_library_attention_bwd_cpu_pytest"
+      - "rocke_library_gdn_pytest"
       - "rocke_library_attention_cache_key_sweep_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake).
       - "rocke_library_engine_parity_exhaustive_pytest"

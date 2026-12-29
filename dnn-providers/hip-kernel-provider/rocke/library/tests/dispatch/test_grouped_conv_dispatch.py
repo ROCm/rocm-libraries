@@ -229,7 +229,7 @@ _GFX942_WGRAD_SHAPES = {
         pad_h=1,
         pad_w=1,
     ),
-    # The cases_wgrad.txt stem the shipped direct_wgrad_dw_cols instances serve.
+    # The cases_wgrad.txt stem the shipped direct_wgrad_dw_cols instance serves.
     "stem_n42_c3_11x11_bf16": dict(
         N=42,
         C=3,
@@ -1384,6 +1384,16 @@ def test_launch_plan_of_the_patch_dgrad():
     assert table == tuple(pack_sub_gemm_buffer([sg], identity.tile_m, identity.tile_n))
 
 
+def test_dispatch_refuses_an_out_nchw_twin():
+    """An NCHW-output twin (out_nchw) stores channels-first; dispatch runs
+    NHWC requests only, so it is never admitted, though its base is."""
+    identity = KernelIdentity.from_label(_PATCH_DGRAD)
+    req = _case_req("gfx950", "dgrad", "patch16_stem_folds_bf16")
+    assert gc._admits(identity, req)[0]
+    ok, why = gc._admits(dataclasses.replace(identity, out_nchw=2), req)
+    assert (ok, why) == (False, "out_nchw kernels store NCHW; dispatch is NHWC only")
+
+
 # ---------------------------------------------------------------------------
 # Selection and pins
 # ---------------------------------------------------------------------------
@@ -2051,15 +2061,16 @@ def test_instance_list_tool_keeps_a_dgrad_list_sorted(tmp_path, capsys):
 
 
 def test_wgrad_catalog_is_the_pruned_gfx942_list():
-    """gfx942_wgrad.json: the instances of cases_wgrad.txt's fast-rank sweep
-    that keep every case within 1% of its best non-packed-atomic instance (248:
-    246 implicit GEMM, 201 of them two-stage, and 2 direct_wgrad_dw_cols), nothing
-    silently dropped. The one pin of that census: the packaging tests and the
-    IngestorGenerator lists derive theirs from this list. A re-pruned catalog
-    updates it."""
+    """gfx942_wgrad.json: the instances the hipkernel:Gfx942ConvWgradAot catalog
+    keeps after its dnn-benchmark reduction on the brad corpus (every graph within
+    5% of the full catalog's best, fp16/bf16 twins kept together, one instance per
+    family left; 70: 69 implicit GEMM, 53 of them two-stage, and 1
+    direct_wgrad_dw_cols), nothing silently dropped. The one pin of that census: the
+    packaging tests and the IngestorGenerator lists derive theirs from this list. A
+    re-pruned catalog updates it."""
     insts = gc.registered_conv_grouped_instances(_GFX942_WGRAD_ARCH, direction="wgrad")
-    assert len(insts) == 248
-    assert sum(1 for i in insts if i.identity.two_stage) == 201
+    assert len(insts) == 70
+    assert sum(1 for i in insts if i.identity.two_stage) == 53
     assert {i.identity.algorithm for i in insts} == _GFX942_WGRAD_FAMILIES
 
 
@@ -2079,7 +2090,7 @@ def test_a_wgrad_request_resolves_for_each_registered_family():
 
 def test_wgrad_algorithm_and_spec_id_pins_on_gfx942():
     """The gfx942 wgrad catalog honours both pins: an algorithm pin keeps only
-    that family (the stem's two direct_wgrad_dw_cols instances, and no
+    that family (the stem's direct_wgrad_dw_cols instance, and no
     implicit-GEMM one on the stem nor a direct one on a dense shape), a
     spec_id pin selects exactly that instance, and a pin to an instance the
     shape cannot run is refused."""
@@ -2094,7 +2105,7 @@ def test_wgrad_algorithm_and_spec_id_pins_on_gfx942():
     pinned = gc.dispatch_conv_grouped_all(
         _req(**stem, algorithm="direct_wgrad_dw_cols")
     )
-    assert len(pinned) == 2
+    assert len(pinned) == 1
     assert {r.spec.algorithm for r in pinned} == {"direct_wgrad_dw_cols"}
     assert gc.dispatch_conv_grouped_all(_req(**dense))
     for shape, family in ((stem, "implicit_gemm"), (dense, "direct_wgrad_dw_cols")):

@@ -48,8 +48,10 @@
 #include "rocke/arena.h"
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_*, has_shape, op_for_shape */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom */
+#include "rocke/helper_rocke.helpers.epilogues.h" /* ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, rocke_choose_load_vec */
 #include "rocke/helper_rocke.helpers.transforms.h" /* descriptor DAG + transforms */
+#include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 /* Reproduce str(KeyError(_build_target message)) for an unknown gfx target:
  *
@@ -324,6 +326,7 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.prefetch_global_regs = false; /* default: the plain synchronous K loop */
     s.patch = false; /* default: the generic (y, x, c) addressing */
     s.dtl = false; /* default: the register-staged K loops */
+    s.out_nchw = 0; /* default: NHWC Y */
 
     s.num_load_waves = 2; /* wavelet pipeline: default 2 load waves */
     return s;
@@ -396,7 +399,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
      *            f"gm{group_merge}": group_merge > 1,
      *            "splitk": split_k > 1,
      *            f"skc{split_k_cluster}": split_k_cluster > 0,
-     *            "tf32": self.data.is_tf32}) */
+     *            "tf32": self.data.is_tf32,
+     *            f"onchw{out_nchw}": out_nchw > 0}) */
     char short_buf[128];
     char t_buf[48];
     char w_buf[32];
@@ -405,9 +409,10 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char tag_buf[256];
     char gm_buf[24];
     char skc_buf[24];
+    char onchw_buf[24];
     const char* parts[6];
-    const char* flag_names[10];
-    int flag_on[10];
+    const char* flag_names[11];
+    int flag_on[11];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -476,8 +481,12 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
      * so every existing name is unchanged. */
     flag_names[9] = "tf32";
     flag_on[9] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    /* NCHW output: a different epilogue under the same name otherwise. */
+    snprintf(onchw_buf, sizeof(onchw_buf), "onchw%d", s->out_nchw);
+    flag_names[10] = onchw_buf;
+    flag_on[10] = s->out_nchw > 0 ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 10, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 11, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1145,6 +1154,40 @@ bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
     return true;
 }
 
+/* Python _fwd_out_nchw_reason(spec, arch): true (reason filled, verbatim)
+ * when spec->out_nchw cannot be built. */
+bool rocke_conv_fwd_out_nchw_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                    const char* family,
+                                    char* reason,
+                                    size_t reason_cap)
+{
+    const int v = s->out_nchw;
+    const char* why = NULL;
+    if(!(v == 1 || v == 2 || v == 4 || v == 8))
+    {
+        rocke_spec_set_reasonf(reason, reason_cap, "out_nchw must be 1, 2, 4 or 8 (got %d)", v);
+        return true;
+    }
+    if(s->epilogue == NULL || strcmp(s->epilogue, "cshuffle") != 0)
+        why = "out_nchw needs the cshuffle epilogue";
+    else if(s->split_k > 1 || s->split_k_cluster)
+        why = "out_nchw: the split-K binary stores fp32 slabs";
+    else if(s->patch || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+            || rocke_conv_problem_is_pointwise(&s->problem))
+        why = "out_nchw: patch / wavelet / pointwise kernels are not supported";
+    else if(s->dtype_d == NULL
+            || (strcmp(s->dtype_d, "fp16") != 0 && strcmp(s->dtype_d, "bf16") != 0))
+        why = "out_nchw needs a 16-bit output";
+    else if(family != NULL && strcmp(family, "mma") != 0)
+        why = "out_nchw is MFMA-only";
+    else if(rocke_conv_problem_is_3d(&s->problem))
+        why = "out_nchw: 2-D only";
+    if(why == NULL)
+        return false;
+    rocke_spec_set_reasonf(reason, reason_cap, "%s", why);
+    return true;
+}
+
 bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                                 char* reason,
                                                 size_t reason_cap)
@@ -1517,6 +1560,10 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
             int c_dtype_bytes
                 = ((s->dtype_d && strcmp(s->dtype_d, "fp32") == 0) || s->split_k > 1) ? 4 : 2;
             c_lds = is_cshuffle ? (s->tile_m * s->tile_n * c_dtype_bytes) : 0;
+            /* out_nchw: the transposed staging tile, tile_n rows of
+             * tile_m + pad elements. */
+            if(s->out_nchw && is_cshuffle)
+                c_lds = s->tile_n * (s->tile_m + ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD) * c_dtype_bytes;
         }
         {
             /* wavelet keeps A/B live across the whole scf_if_else, so the LDS
@@ -1632,6 +1679,12 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
         {
             return false;
         }
+    }
+
+    /* if spec.out_nchw: why = _fwd_out_nchw_reason(spec, arch) */
+    if(s->out_nchw && rocke_conv_fwd_out_nchw_reason(s, family, reason, reason_cap))
+    {
+        return false;
     }
 
     /* The tile loaders (Python: the async_tile_loaders / _sync_load_vecs block
@@ -2694,6 +2747,55 @@ struct rocke_dynamic_tensor_descriptor*
     opts.channel_c.mult = ctx->p_magic_k_cpg_mult;
     opts.channel_c.shift = ctx->p_magic_k_cpg_shift;
     return rocke_conv_make_b_descriptor_dynamic_opts(b, ctx, "k_gemm", &opts);
+}
+
+struct rocke_dynamic_tensor_descriptor*
+    rocke_conv_make_d_nchw_descriptor_dynamic(rocke_ir_builder_t* b,
+                                              const rocke_conv_build_ctx_t* ctx)
+{
+    /* Mirrors Python's `if spec.out_nchw:` D descriptor:
+     *   _hw = b.mul(p_Ho, p_Wo)
+     *   DynamicTensorDescriptor.create("D_nkhw",
+     *       coord_names=["n","ho","wo","k_out"],
+     *       strides=[p_D_stride_n, p_Wo, const_i32(1), _hw])
+     *   .transform(spatial_unmerge_dynamic(params, upper="m", prefix="m_"))
+     */
+    const char* coord_names[4] = {"n", "ho", "wo", "k_out"};
+    const char* into_m[3] = {"n", "ho", "wo"};
+    rocke_value_t* strides[4];
+    rocke_dynamic_tensor_descriptor_t* desc;
+    rocke_magic_triple_t trips[2];
+    const rocke_transform_t* xforms[1];
+    rocke_tensor_descriptor_t* chained;
+    rocke_value_t* hw;
+
+    if(ctx->params_is_3d)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "out_nchw: 2-D only");
+        return NULL;
+    }
+    hw = rocke_b_mul(b, ctx->p_Ho, ctx->p_Wo);
+    strides[0] = ctx->p_D_stride_n;
+    strides[1] = ctx->p_Wo;
+    strides[2] = rocke_b_const_i32(b, 1);
+    strides[3] = hw;
+    desc = rocke_tensor_descriptor_naive_dynamic(b, "D_nkhw", coord_names, 4, strides);
+    if(!desc)
+        return NULL;
+    trips[0].mult = ctx->p_magic_m_Ho_mult;
+    trips[0].shift = ctx->p_magic_m_Ho_shift;
+    trips[0].dim = ctx->p_Ho;
+    trips[1].mult = ctx->p_magic_m_Wo_mult;
+    trips[1].shift = ctx->p_magic_m_Wo_shift;
+    trips[1].dim = ctx->p_Wo;
+    xforms[0] = rocke_unmerge_magic_dynamic(b, "m", into_m, 3, trips);
+    if(!xforms[0])
+        return NULL;
+    chained = rocke_tensor_descriptor_transform(b, &desc->base, xforms, 1);
+    if(!chained)
+        return NULL;
+    desc->base = *chained;
+    return desc;
 }
 
 struct rocke_dynamic_tensor_descriptor*

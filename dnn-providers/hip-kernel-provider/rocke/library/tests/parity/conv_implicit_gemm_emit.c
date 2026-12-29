@@ -1036,6 +1036,94 @@ static int make_cfg_patch(rocke_implicit_gemm_conv_spec_t* spec, const char** ar
     return 0;
 }
 
+/* NCHW output (out_nchw) on gfx950 MFMA, a 3x3 pad-1 problem. Keep in
+ * lockstep with _out_nchw_spec() in conv_implicit_gemm_emit.py (which lists
+ * what each index covers). */
+static int make_cfg_out_nchw(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(idx == 119)
+    {
+        if(make_cfg_split_k(41, spec, arch) != 0)
+            return -1;
+        spec->split_k = 1;
+        spec->out_nchw = 8;
+        return 0;
+    }
+    *spec = rocke_implicit_gemm_conv_spec_default();
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 64;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 32;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 8;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 8;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 8;
+    spec->out_nchw = 8;
+    *arch = "gfx950";
+    if(idx == 111 || idx == 112)
+    {
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+    }
+    switch(idx)
+    {
+    case 110:
+        return 0;
+    case 111:
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->problem = rocke_conv_problem_make(1, 16, 16, 128, 128, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 2;
+        spec->pipeline = "compv3";
+        spec->out_nchw = 4;
+        return 0;
+    case 112:
+        spec->tile_m = 128;
+        spec->warp_m = 4;
+        spec->pipeline = "compv4";
+        spec->out_nchw = 2;
+        return 0;
+    case 113:
+        spec->out_nchw = 1;
+        return 0;
+    case 114:
+        spec->tile_m = 32;
+        spec->tile_n = 32;
+        return 0;
+    case 115:
+        spec->out_nchw = 3;
+        return 0;
+    case 116:
+        spec->epilogue = "default";
+        spec->vector_size_c = 1;
+        return 0;
+    case 117:
+        spec->split_k = 2;
+        return 0;
+    case 118:
+        spec->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
+        spec->patch = true;
+        return 0;
+    case 120:
+        spec->problem
+            = rocke_conv_problem_make_3d(2, 4, 16, 16, 64, 64, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -1081,6 +1169,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx == 109)
     {
         if(make_cfg_patch(spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 110 && idx <= 120)
+    {
+        if(make_cfg_out_nchw(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)

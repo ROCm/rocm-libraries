@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNumericsRefusal.hpp"
@@ -62,13 +63,17 @@
 ///
 /// The bundle also ships the NCHW transposes, the merged prep launch and the fused tail of
 /// ConvNchwTranspose.hpp: an operand the graph holds packed NCHW (dW as KCYX) runs through
-/// an NHWC copy in the caller's workspace.
+/// an NHWC copy in the caller's workspace. Its native-NCHW packs (layout NCHW,
+/// kernel_family 2: rocKE's direct_nchw_* wgrad kernels built for gfx942) read dY and X
+/// and write a 16-bit KCYX dW as the graph holds them, through the dispatch both wgrad
+/// engines share (ConvNchwNativeWgradDispatch.hpp).
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
 using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace wgrad = gfx942_conv_wgrad;
+namespace native = conv_nchw_native;
 
 namespace
 {
@@ -86,6 +91,8 @@ constexpr std::string_view DW_TOKEN = "gfx942_conv_wgrad.dw.uid";
 constexpr std::string_view PROBLEM_TOKEN = "_gfx942_conv_wgrad.problem";
 constexpr size_t PROBLEM_TOKEN_SIZE = 22;
 constexpr std::string_view ENGINE_NAME = "hipkernel:Gfx942ConvWgradAot";
+/// The arch of the native-NCHW labels this engine launches.
+constexpr std::string_view ARCH = conv_aot::GFX942.arch;
 
 struct Binding
 {
@@ -411,10 +418,18 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
 struct AotPrepared
 {
     std::optional<wgrad::AotInstance> instance;
+    /// A native-NCHW instance (make_conv_nchw_native_kdp.py): layout NCHW and
+    /// kernel_family 2, which no instance above takes.
+    std::optional<native::WgradInstance> native = std::nullopt;
 };
 
 AotPrepared decodeAot(const KernelDefinition& kernel)
 {
+    if(native::isNativeWgradDescriptor(kernel))
+    {
+        return AotPrepared{std::nullopt,
+                           native::decodeWgradInstance(kernel, ARCH, "Gfx942ConvWgradAot")};
+    }
     return AotPrepared{aotInstance(kernel)};
 }
 
@@ -441,7 +456,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
                                  kernel,
                                  prepared);
         }
-        if(!instance)
+        else if(!instance && !prepared->native)
         {
             conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
         }
@@ -545,12 +560,32 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     return StagedPlan{std::move(*plan), std::move(staging)};
 }
 
+/// The plan of native-NCHW @p kernel on @p matched (native::nativeKernelPlan); nullopt
+/// for every other kernel. The matcher admits an fp32 dW for the direct pipelines; no
+/// native kernel writes one, so it is refused here.
+std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
+                                                  const KernelDefinition& kernel)
+{
+    return native::nativeKernelPlan<&preparedOf,
+                                    &wgrad::deriveGeometry,
+                                    native::NativeFloatDw::REFUSE>(matched, kernel);
+}
+
 bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound(context, bound);
-    return matched && aotKernelPlan(*matched, kernel).has_value();
+    if(!matched)
+    {
+        return false;
+    }
+    if(const auto admission
+       = native::nativeAdmission<&nativeKernelPlan, &preparedOf>(*matched, kernel))
+    {
+        return admission->admitted;
+    }
+    return aotKernelPlan(*matched, kernel).has_value();
 }
 
 double
@@ -562,6 +597,11 @@ double
     if(!matched)
     {
         return -1.0;
+    }
+    if(const auto admission
+       = native::nativeAdmission<&nativeKernelPlan, &preparedOf>(*matched, kernel))
+    {
+        return admission->score;
     }
     const auto plan = aotKernelPlan(*matched, kernel);
     if(!plan)
@@ -1081,6 +1121,22 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     return keep;
 }
 
+/// The native packs' dispatch symbols (the bundle's gfx942_conv_wgrad_aot_nchw_*.udd.json)
+/// and their handlers.
+void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
+{
+    static const native::NativeWgradEngine s_engine{
+        ENGINE_NAME,
+        "gfx942_conv_wgrad",
+        &native::matchWgrad<&matchProblem, &nativeKernelPlan, &preparedOf>,
+        DY_TOKEN,
+        X_TOKEN,
+        DW_TOKEN};
+    static const compilation::KpackKernelLoader s_loader(gfx942ConvWgradAotKpackModuleCache());
+    static const native::WgradDispatchHandlers s_handlers(s_engine, s_loader);
+    s_handlers.registerSymbols(scope, "hipkernel.gfx942_conv_wgrad_aot");
+}
+
 const ConvWgradDispatchHandler& dispatchHandler()
 {
     // The registries retain non-owning pointers; both dependencies live for the process,
@@ -1106,6 +1162,7 @@ void registerGfx942ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotPrepare);
     scope.add(std::string(SCORE_SYMBOL), &aotScore);
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
+    registerNativeWgradSymbols(scope);
 }
 
 void resetGfx942ConvWgradAotModuleCache()

@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Polyphase native-NCHW wgrad for the small-channel stride-2 stems (gfx950).
+"""Polyphase native-NCHW wgrad for the small-channel stride-2 stems (gfx950, gfx942).
 
 A stride-2 stem (``C`` <= 4 input channels, an odd ``R x R`` filter, padding
 ``P``) runs badly through :mod:`kernels.common.conv_direct_nchw_wgrad`: the
@@ -19,8 +19,9 @@ stride-1 wgrad over 12 channels: 16 instead of 49 taps per channel tile and
 12 of 16 MFMA columns used.
 
 The plan (the ``stem:`` recipe of
-:mod:`builders.common.convolution_nchw_native`, launched by the gfx950 wgrad
-engine's ``ConvNchwNativeWgradGeometry.hpp``) has three launches:
+:mod:`builders.common.convolution_nchw_native`, launched by the gfx950 and
+gfx942 wgrad engines through ``ConvNchwNativeWgradGeometry.hpp``) has three
+launches:
 
 1. :func:`build_stem_phase_split` -- one pass over ``X`` writing the phase
    image ``Xp [N][4C][H/2][W/2]`` (16-byte loads and stores) and zeroing the
@@ -39,8 +40,8 @@ into ``C * F * F`` channels in KCYX order), the first launch of a patch wgrad
 over the ``H/F x W/F`` image. That factor is kernel-only: the parity emitter
 checks both engines build it, but no recipe, catalog or engine plan uses it.
 
-The ``stem:`` recipe is packaged (two-stage only) in the gfx950 wgrad engine's
-``nchw_native_stemts`` catalogs; the phase binaries' cells are listed by
+The ``stem:`` recipe is packaged (two-stage only) in the gfx950 and gfx942 wgrad
+engines' ``nchw_native_stemts`` catalogs; the phase binaries' cells are listed by
 :func:`stem_wgrad_cells`, the split degrees served by :func:`stem_splits`.
 """
 

@@ -278,6 +278,29 @@ struct dispatch<_THRUST_STD::true_type, _THRUST_STD::greater<KeyOrVoid>>
   }
 }; // struct dispatch -- sort pairs in descending order;
 
+// __smart_sort::can_use_primitive_sort also selects radix sort for the ::std
+// comparators. Those are distinct types from the _THRUST_STD ones whenever
+// _THRUST_STD is not ::std (e.g. ::cuda::std with libhipcxx), so map them to the
+// _THRUST_STD comparators that dispatch is specialized for. When _THRUST_STD is
+// ::std, this maps each comparator to itself.
+template <class CompareOp>
+struct dispatch_compare
+{
+  using type = CompareOp;
+};
+
+template <class KeyOrVoid>
+struct dispatch_compare<::std::less<KeyOrVoid>>
+{
+  using type = _THRUST_STD::less<KeyOrVoid>;
+};
+
+template <class KeyOrVoid>
+struct dispatch_compare<::std::greater<KeyOrVoid>>
+{
+  using type = _THRUST_STD::greater<KeyOrVoid>;
+};
+
 template <typename SORT_ITEMS, typename Derived, typename KeysIt, typename ItemsIt, typename CompareOp>
 THRUST_HIP_RUNTIME_FUNCTION void
 radix_sort(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_last, ItemsIt items_first, CompareOp)
@@ -295,17 +318,18 @@ radix_sort(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_las
   hipStream_t stream  = hip_rocprim::stream(policy);
   bool debug_sync     = THRUST_HIP_DEBUG_SYNC_FLAG;
 
+  using dispatch_t = dispatch<SORT_ITEMS, typename dispatch_compare<CompareOp>::type>;
+
   hipError_t status;
 
-  status =
-    dispatch<SORT_ITEMS, CompareOp>::doit(nullptr, storage_size, keys_first, items_first, count, stream, debug_sync);
+  status = dispatch_t::doit(nullptr, storage_size, keys_first, items_first, count, stream, debug_sync);
   hip_rocprim::throw_on_error(status, "radix_sort: failed on 1st step");
 
   // Allocate temporary storage.
   thrust::detail::temporary_array<std::uint8_t, Derived> tmp(policy, storage_size);
   void* ptr = static_cast<void*>(tmp.data().get());
 
-  status = dispatch<SORT_ITEMS, CompareOp>::doit(ptr, storage_size, keys_first, items_first, count, stream, debug_sync);
+  status = dispatch_t::doit(ptr, storage_size, keys_first, items_first, count, stream, debug_sync);
   hip_rocprim::throw_on_error(status, "radix_sort: failed on 2nd step");
   hip_rocprim::throw_on_error(hip_rocprim::synchronize_optional(policy), "radix sort: failed to synchronize");
 }

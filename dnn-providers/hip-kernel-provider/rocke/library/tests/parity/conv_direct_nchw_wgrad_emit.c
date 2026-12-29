@@ -7,7 +7,7 @@
  * rocke_direct_nchw_wgrad_spec_t identically to the Python emitter
  * conv_direct_nchw_wgrad_emit.py, builds the kernel via
  * rocke_build_direct_nchw_wgrad_new and lowers via rocke_lower_kernel_to_llvm
- * (gfx950, flavor AUTO), printing the .ll to stdout so the two outputs can be
+ * (per-config arch, flavor AUTO), printing the .ll to stdout so the two outputs can be
  * byte-compared. Keep in lockstep with _CONFIGS in
  * conv_direct_nchw_wgrad_emit.py (same numbering, same coverage).
  */
@@ -826,10 +826,61 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->pp_depth = 9;
         spec->pp_pong = false;
         break;
+    case 102: /* fp16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile, 64-column strip, no
+               * ping-pong (gfx942's one-dword DMAs: the row wait saturates vmcnt). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->pp = true;
+        spec->pp_depth = 5;
+        spec->pp_pong = false;
+        spec->tile_h = 0;
+        spec->tile_m = 16;
+        spec->tile_c = 32;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->tile_w = 64;
+        break;
+    case 103: /* bf16 3x3 s1 p1 W64, pp depth 5 on a 16x32 tile on 1x2 waves,
+               * ping-pong (gfx942: the row wait saturates vmcnt). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->pp = true;
+        spec->pp_depth = 5;
+        spec->tile_h = 0;
+        spec->tile_m = 16;
+        spec->tile_c = 32;
+        spec->waves_m = 1;
+        spec->waves_c = 2;
+        spec->tile_w = 64;
+        break;
     default:
         return -1;
     }
     return 0;
+}
+
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in
+ * conv_direct_nchw_wgrad_emit.py. */
+#define N_GFX950 104
+static const int k_gfx942[]
+    = {0,  1,  2,  3,  4,  5,  6,  7,  9,  10, 11, 13, 15, 16, 17,  34,  36, 38,
+       39, 40, 74, 75, 80, 81, 85, 86, 87, 88, 90, 96, 97, 98, 100, 102, 103};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
 }
 
 int main(int argc, char** argv)
@@ -840,14 +891,14 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: conv_direct_nchw_wgrad_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_direct_nchw_wgrad_spec_t spec;
     if(make_cfg(idx, &spec) != 0)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
     }
 

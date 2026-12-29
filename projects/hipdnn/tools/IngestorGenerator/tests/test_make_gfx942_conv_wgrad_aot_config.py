@@ -162,7 +162,7 @@ def test_every_direct_instance_has_its_cast_in_the_catalog(specs):
             fields = gfx942_conv_wgrad_aot_cast_fields(spec)
             assert (fields["dtype"], fields["ws_replicas"]) in shipped
             checked += 1
-    assert checked == 2
+    assert checked == 1
 
 
 def test_instance_id_is_the_identity_stable_hash(identities):

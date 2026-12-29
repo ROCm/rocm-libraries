@@ -25,8 +25,10 @@ Run as a module from ``library/`` if pytest reports "No HIP GPUs are available":
 
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 from rocke.numeric import storage
@@ -35,6 +37,10 @@ from rocke.runtime.hip_module import get_device_arch
 
 from kernels.common import conv_direct_nchw_wgrad as wgrad_mod
 from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import (
+    NCHW_ARCH_ATOMS,
+    nchw_wgrad_arch_reason,
+)
 from kernels.common.conv_direct_nchw_wgrad import (
     DirectNchwWgradSpec,
     build_direct_conv_nchw_wgrad,
@@ -58,12 +64,22 @@ GPU_ARCH = get_device_arch(0)
 def _gpu_skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if GPU_ARCH != "gfx950":
-        return f"this family targets gfx950 (got {GPU_ARCH!r})"
+    if GPU_ARCH not in ("gfx950", "gfx942"):
+        return f"this family targets gfx950 and gfx942 (got {GPU_ARCH!r})"
     return ""
 
 
 _GPU_SKIP = _gpu_skip_reason()
+
+
+def _lds_only_on_gfx950(spec: DirectNchwWgradSpec) -> str:
+    """The reason ``spec`` runs on gfx950 but not on the GPU's arch when that
+    is its LDS budget alone (gfx942: 64 KiB), else "" (run it, so any other
+    refusal still fails the test)."""
+    if GPU_ARCH == "gfx950" or not is_valid_direct_nchw_wgrad_spec(spec)[0]:
+        return ""
+    ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=GPU_ARCH)
+    return "" if ok or not why.startswith("LDS ") else why
 
 
 def _problem(N, C, K, H, W, stride=1, k=3, dtype="fp16"):
@@ -88,13 +104,16 @@ def run_direct_nchw_wgrad(
     split: int = 1,
     poison: bool = False,
     art=None,
+    num_xcds: int = 8,
 ):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``.
 
     ``poison`` fills dW with NaN instead of zero (plain-store epilogue only:
     an element the kernel misses then fails the check). ``art``: launch this
     already-compiled binary (built for another shape) instead of compiling
-    ``spec``.
+    ``spec``. ``num_xcds``: the XCD count the block remap assumes. A
+    ``two_stage`` spec adds into a zeroed fp32 dW (its workspace); the check
+    reads that.
     """
     from rocke import compile_kernel
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
@@ -113,12 +132,13 @@ def run_direct_nchw_wgrad(
         p, storage.decode(X, p.dtype), storage.decode(dY, p.dtype)
     )
     dW_shape = (p.total_k, p.cpg, p.KH, p.KW)
+    dW_dtype = "fp32" if spec.two_stage else p.dtype
     # The atomic epilogue accumulates into zero; the store one overwrites.
-    dW_init = poisoned(dW_shape, p.dtype, 0xFF if poison else 0x00)
+    dW_init = poisoned(dW_shape, dW_dtype, 0xFF if poison else 0x00)
 
     dY_dev = DeviceArray(dY, p.dtype)
     X_dev = DeviceArray(X, p.dtype)
-    dW_dev = DeviceArray(dW_init, p.dtype)
+    dW_dev = DeviceArray(dW_init, dW_dtype)
     launcher = KernelLauncher(
         hsaco=art.hsaco,
         kernel_name=art.kernel_name,
@@ -133,12 +153,13 @@ def run_direct_nchw_wgrad(
             dY_dev.nbytes,
             X_dev.nbytes,
             split,
+            num_xcds,
         ),
         config=LaunchConfig(
             grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
         ),
     )
-    rel = peak_error(dW_dev.read(), ref, p.dtype)
+    rel = peak_error(dW_dev.read(), ref, dW_dtype)
     return rel < _TOL[p.dtype], rel
 
 
@@ -220,6 +241,124 @@ class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
                     r2 = div(t, v["nwt_magic"], v["nwt_shift"])
                     self.assertEqual(r2, t // nwt)
                     self.assertEqual(div(r2, v["nht_magic"], v["nht_shift"]), r2 // nht)
+
+
+class TestDirectNchwWgradGfx942Host(unittest.TestCase):
+    """CPU only: gfx942 has neither the 16x16x32 16-bit MFMA nor
+    ``ds_read_b64_tr_b16`` and moves at most one dword per lane into LDS. Its
+    binary runs every 16x16x32 step as two 16x16x16 MFMAs, reads its X
+    fragments without the transpose, and the ``pp`` mode DMAs one dword at a
+    time; 64 KiB of LDS drops the larger windows."""
+
+    @staticmethod
+    def _calls(ir, name):
+        return sum(name in line and "declare" not in line for line in ir.splitlines())
+
+    @staticmethod
+    def _ir(spec, arch):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        return lower_kernel_to_llvm(
+            build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch
+        )
+
+    def test_each_k32_step_is_two_k16_mfmas_and_no_transpose_read(self):
+        for dtype, k16, k32 in (
+            ("fp16", "mfma.f32.16x16x16f16(", "mfma.f32.16x16x32.f16("),
+            ("bf16", "mfma.f32.16x16x16bf16.1k(", "mfma.f32.16x16x32.bf16("),
+        ):
+            for kw in (
+                {},
+                dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            ):
+                spec = DirectNchwWgradSpec(
+                    problem=_problem(2, 64, 64, 32, 32, dtype=dtype), **kw
+                )
+                ir950, ir942 = self._ir(spec, "gfx950"), self._ir(spec, "gfx942")
+                with self.subTest(dtype=dtype, knobs=kw):
+                    self.assertNotIn(k32, ir942)
+                    self.assertNotIn("ds.read.tr", ir942)
+                    self.assertGreater(self._calls(ir950, k32), 0)
+                    self.assertEqual(
+                        self._calls(ir942, k16), 2 * self._calls(ir950, k32)
+                    )
+
+    def test_pp_dmas_one_dword_per_lane(self):
+        spec = DirectNchwWgradSpec(
+            problem=_problem(2, 64, 64, 32, 32), pp=True, tile_h=0
+        )
+        ir950, ir942 = self._ir(spec, "gfx950"), self._ir(spec, "gfx942")
+        dma = "llvm.amdgcn.raw.ptr.buffer.load.lds(ptr addrspace(8)"
+
+        def sizes(ir):
+            return [
+                line.split(dma)[1].split(", ")[2]
+                for line in ir.splitlines()
+                if dma in line and "declare" not in line
+            ]
+
+        self.assertEqual(set(sizes(ir950)), {"i32 16"})
+        self.assertEqual(set(sizes(ir942)), {"i32 4"})
+        self.assertEqual(len(sizes(ir942)), 4 * len(sizes(ir950)))
+
+    def test_lds_budget_and_arch_refusals(self):
+        s1 = DirectNchwWgradSpec(problem=_problem(2, 64, 64, 32, 32))
+        self.assertEqual(is_valid_direct_nchw_wgrad_spec(s1, "gfx942"), (True, "ok"))
+        # Stride 2 doubles the default window: past gfx942's 64 KiB.
+        s2 = DirectNchwWgradSpec(problem=_problem(2, 64, 64, 32, 32, stride=2))
+        self.assertTrue(is_valid_direct_nchw_wgrad_spec(s2)[0])
+        ok, why = is_valid_direct_nchw_wgrad_spec(s2, "gfx942")
+        self.assertFalse(ok)
+        self.assertRegex(why, r"^LDS \d+ B exceeds 65536 B$")
+        self.assertTrue(
+            is_valid_direct_nchw_wgrad_spec(replace(s2, tile_w=16), "gfx942")[0]
+        )
+        # No MFMA at all (RDNA): neither atom of K32Mfma.
+        ok, why = is_valid_direct_nchw_wgrad_spec(s1, "gfx1201")
+        self.assertFalse(ok)
+        self.assertEqual(
+            why, "missing mfma_f32_16x16x32_f16 and mfma_f32_16x16x16_f16 on gfx1201"
+        )
+        # MFMAs and wave64, but not validated on device: refused until it is.
+        ok, why = is_valid_direct_nchw_wgrad_spec(s1, "gfx90a")
+        self.assertFalse(ok)
+        self.assertEqual(
+            why, "native NCHW wgrad is validated on gfx950 and gfx942 only (not gfx90a)"
+        )
+
+
+class TestDirectNchwWgradArchGate(unittest.TestCase):
+    """CPU only: the C++ arch gate (nchw_wgrad_arch_check over
+    NCHW_WGRAD_ARCHS) and Python's (nchw_wgrad_arch_reason: gfx950 and
+    NCHW_ARCH_ATOMS) take the same archs, so an arch added to NCHW_ARCH_ATOMS
+    for fwd / dgrad does not enable native wgrad in one engine only."""
+
+    _HEADER = (
+        Path(__file__).resolve().parents[1]
+        / "cpp"
+        / "include"
+        / "rocke"
+        / "instance_conv_direct_nchw_common_internal.hpp"
+    )
+
+    def _cpp_archs(self) -> list:
+        if not self._HEADER.is_file():
+            self.skipTest(f"the C++ mirror is not beside this test: {self._HEADER}")
+        match = re.search(
+            r"NCHW_WGRAD_ARCHS\[\]\s*=\s*\{([^}]*)\}", self._HEADER.read_text()
+        )
+        self.assertIsNotNone(match, f"no NCHW_WGRAD_ARCHS table in {self._HEADER}")
+        return re.findall(r'"(\w+)"', match.group(1))
+
+    def test_the_cpp_gate_lists_the_python_archs(self):
+        from rocke.core.arch import known_arches
+
+        cpp = self._cpp_archs()
+        # The same order too: it spells the refusal both engines print.
+        self.assertEqual(cpp, ["gfx950", *sorted(NCHW_ARCH_ATOMS)])
+        for arch in known_arches():
+            with self.subTest(arch=arch):
+                self.assertEqual(nchw_wgrad_arch_reason(arch) is None, arch in cpp)
 
 
 class TestDirectNchwWgradWTailHost(unittest.TestCase):
@@ -555,12 +694,75 @@ class TestDirectNchwWgradHost(unittest.TestCase):
         self.assertTrue(ok)
 
 
+#: A ``pp`` spec both archs build at every depth (run-time row blocking; a
+#: 32x32 tile on 1x2 waves keeps the depth-5 ring in gfx942's 64 KiB).
+_PP = dict(pp=True, tile_h=0, tile_m=32, tile_c=32, waves_m=1, waves_c=2)
+
+
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
         with self.subTest(spec=spec.kernel_name(), split=split):
+            why = _lds_only_on_gfx950(spec)
+            if why:
+                self.skipTest(why)
             ok, rel = run_direct_nchw_wgrad(GPU_ARCH, spec, split, poison=poison)
             self.assertTrue(ok, f"{spec.kernel_name()} split{split}: rel_err={rel:.3e}")
+
+    def test_any_xcd_count_computes_dw(self):
+        """The ``num_xcds`` kernarg only permutes the blocks: a count other
+        than the device's (one XCD, the 228-CU gfx942 part's six, a count
+        above the grid) still visits every tile once, atomic splits
+        included."""
+        p = _problem(2, 64, 64, 32, 32)
+        spec = DirectNchwWgradSpec(
+            problem=p, tile_m=32, tile_c=32, waves_m=1, waves_c=1
+        )
+        for xcds in (1, 6, 64):
+            for split in (1, 3):
+                with self.subTest(num_xcds=xcds, split=split):
+                    ok, rel = run_direct_nchw_wgrad(
+                        GPU_ARCH, spec, split, num_xcds=xcds
+                    )
+                    self.assertTrue(ok, f"num_xcds={xcds} split{split}: {rel:.3e}")
+
+    def test_pp_any_xcd_count_computes_dw(self):
+        """The ``pp`` kernel's remap is the same ``xcd_remap``: one XCD and six
+        still visit every (channel tile, split) block once."""
+        spec = DirectNchwWgradSpec(problem=_problem(2, 64, 64, 32, 32), **_PP)
+        for xcds in (1, 6):
+            for split in (1, 3):
+                with self.subTest(num_xcds=xcds, split=split):
+                    ok, rel = run_direct_nchw_wgrad(
+                        GPU_ARCH, spec, split, num_xcds=xcds
+                    )
+                    self.assertTrue(ok, f"num_xcds={xcds} split{split}: {rel:.3e}")
+
+    def test_fp16_pp(self):
+        """The row-pipelined ``pp`` kernel (3x3 s1 p1) on device: rows in flight
+        2 and 5, the ping-pong on and off, the 64-column strip, a W that leaves
+        a partial strip and C / K that leave partial channel tiles (masked in
+        the kernel), and the fp32 two-stage accumulator."""
+        shapes = (
+            (2, 64, 64, 32, 32),
+            # W 40: a partial 32-column strip; C 48, K 40: partial channel tiles.
+            (2, 48, 40, 13, 40),
+            # W 72 over 64-column strips; C 24 below one channel tile.
+            (1, 24, 96, 9, 72),
+        )
+        for shape in shapes:
+            p = _problem(*shape)
+            for depth in (2, 5):
+                for pong in (True, False):
+                    spec = DirectNchwWgradSpec(
+                        problem=p, pp_depth=depth, pp_pong=pong, **_PP
+                    )
+                    self._check(spec, split=3)
+            for kw in (dict(tile_w=64), dict(two_stage=True)):
+                self._check(DirectNchwWgradSpec(problem=p, **{**_PP, **kw}), split=2)
+        # The default 64x64 tile: gfx950 only at depth 5 (LDS).
+        p = _problem(2, 64, 64, 16, 64)
+        self._check(DirectNchwWgradSpec(problem=p, pp=True, tile_h=0, pp_depth=5), 1)
 
     def test_fp16_3x3_shapes(self):
         """Default knobs over stride, batch, channel counts and image size."""
@@ -583,7 +785,12 @@ class TestDirectNchwWgrad(unittest.TestCase):
                 DirectNchwWgradSpec(problem=_problem(*s, stride=stride))
                 for s in _SHAPES
             ]
-            art = compile_kernel(build_direct_conv_nchw_wgrad(specs[0]), arch=GPU_ARCH)
+            if _lds_only_on_gfx950(specs[0]):
+                # gfx942: the stride-2 window of the default tile outgrows LDS.
+                specs = [replace(s, tile_w=16) for s in specs]
+            art = compile_kernel(
+                build_direct_conv_nchw_wgrad(specs[0], arch=GPU_ARCH), arch=GPU_ARCH
+            )
             for spec in specs:
                 p = spec.problem
                 with self.subTest(stride=stride, shape=p.short()):

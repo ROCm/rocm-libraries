@@ -278,6 +278,12 @@ def test_the_wgrad_launch_guard_accepts_the_implied_sizes():
     assert {k: vals[k] for k in ("dY", "X", "dW", "dY_bytes", "X_bytes", "split")} == (
         dict(dY=1, X=2, dW=3, dY_bytes=dy, X_bytes=x, split=2)
     )
+    # The device's XCD count is the last kernarg before groups (8 by default).
+    assert list(vals)[-1] == "num_xcds" and vals["num_xcds"] == 8
+    assert direct_nchw_wgrad_launch_values(spec, 1, 2, 3, dy, x, 2, 6)["num_xcds"] == 6
+    for bad in (0, -1, True, 6.0):
+        with pytest.raises(ValueError, match="num_xcds"):
+            direct_nchw_wgrad_launch_values(spec, 1, 2, 3, dy, x, 2, bad)
     p = spec.problem
     assert [vals[k] for k in ("N", "C", "K", "H", "W", "Ho", "Wo")] == [
         p.N,
@@ -337,11 +343,13 @@ def test_the_wgrad_launch_guard_bounds_the_i32_tile_partition():
             check_direct_nchw_wgrad_launch(spec, *_wgrad_bytes(spec), split)
 
 
+@pytest.mark.parametrize("xcds", [1, 6, 8])
 @pytest.mark.parametrize("n_blocks", range(1, 130))
-def test_the_xcd_remap_is_a_bijection_on_any_grid(n_blocks):
-    # Every grid size, the 8-XCD tail included (n_blocks % 8 != 0): each
-    # logical tile is visited exactly once.
-    ids = sorted(xcd_remap_host(lin, n_blocks) for lin in range(n_blocks))
+def test_the_xcd_remap_is_a_bijection_on_any_grid(n_blocks, xcds):
+    # Every grid size and XCD count (the num_xcds kernarg: 8 on gfx950 and the
+    # 304-CU gfx942 part, 6 on the 228-CU one), the tail included
+    # (n_blocks % xcds != 0): each logical tile is visited exactly once.
+    ids = sorted(xcd_remap_host(lin, n_blocks, xcds) for lin in range(n_blocks))
     assert ids == list(range(n_blocks))
 
 
@@ -361,3 +369,78 @@ def test_the_xcd_remap_is_a_bijection_on_the_launched_grids(split):
     n = spec.launch_grid(split)[0]
     assert n == 3 * 5 * split and n % 8
     assert sorted(xcd_remap_host(lin, n) for lin in range(n)) == list(range(n))
+
+
+def _tapgemm_spec(**knobs):
+    """Parity config 78: the tap-GEMM dgrad, fp16 3x3 s2 p1 C3 K32 W64."""
+    base = dict(
+        atom="16x16x32", waves_m=1, waves_n=4, ck=32, tap_gemm=3, tile_i=4, tile_j=64
+    )
+    base.update(knobs)
+    return DirectNchwDgradSpec(
+        problem=_problem(H=64, W=64, cpg=3, kpg=32, stride=2), **base
+    )
+
+
+@pytest.mark.parametrize(
+    "knobs, why",
+    [
+        (dict(), "ok"),
+        (dict(tile_j=0), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=-16), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=8), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=24), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_i=0), "tap_gemm: tile_i >= 1"),
+        (dict(ck=0), "tap_gemm: ck 32, K % ck"),
+        (dict(ck=-32), "tap_gemm: ck 32, K % ck"),
+        (dict(ck=48), "tap_gemm: ck 32, K % ck"),
+        # Outside the envelope the parity configs and GPU cases cover: two
+        # k-atoms per chunk, two overlap-add passes, 2 waves.
+        (dict(ck=64), "tap_gemm: ck 32, K % ck"),
+        (dict(tile_i=8), "tap_gemm: tile_i * tile_j <= 64 * waves_n"),
+        (dict(tile_i=8, waves_n=8), "ok"),
+        (dict(waves_n=2, tile_i=2), "tap_gemm: waves_n 4/8"),
+    ],
+)
+def test_the_tap_gemm_tile_and_chunk_rules(knobs, why):
+    # The reasons conv_direct_nchw_host.cpp holds the C++ mirror to; a zero or
+    # negative tile / chunk is a reason, not a ZeroDivisionError or a build.
+    spec = _tapgemm_spec(**knobs)
+    assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
+    assert validate_direct_spec(DIRECT_NCHW_DGRAD, spec, _ARCH) == (why == "ok", why)
+
+
+@pytest.mark.parametrize(
+    "KH, KW, PAD, why",
+    [
+        (3, 3, 1, "ok"),
+        (5, 5, 2, "ok"),
+        (7, 7, 3, "ok"),
+        (1, 1, 0, "tap_gemm: KH, KW odd and >= 3"),
+        (2, 2, 0, "tap_gemm: KH, KW odd and >= 3"),
+        (4, 4, 1, "tap_gemm: KH, KW odd and >= 3"),
+        (3, 4, 1, "tap_gemm: KH, KW odd and >= 3"),
+    ],
+)
+def test_the_tap_gemm_takes_odd_filters(KH, KW, PAD, why):
+    # A 1x1 or even filter leaves a stride phase without taps; no parity
+    # config or GPU case covers that. conv_direct_nchw_host.cpp holds the C++
+    # mirror to the same reason.
+    p = _problem(H=64, W=64, cpg=3, kpg=32, stride=2, KH=KH, KW=KW, PAD=PAD)
+    spec = replace(_tapgemm_spec(tg_ng=1), problem=p)
+    assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
+
+
+@pytest.mark.parametrize("tap", [False, True])
+def test_tg_kchunks_zero_is_one_chunk(tap):
+    # The C++ normalized() reads a zero-filled tg_kchunks as 1; Python agrees:
+    # the same spec, verdict and kernel name, with and without tap_gemm.
+    if tap:
+        zero, one = _tapgemm_spec(tg_kchunks=0), _tapgemm_spec()
+    else:
+        p = _problem(H=16, W=16, cpg=64, kpg=64)
+        zero = DirectNchwDgradSpec(problem=p, tg_kchunks=0)
+        one = DirectNchwDgradSpec(problem=p)
+    assert zero == one and zero.tg_kchunks == 1
+    assert zero.kernel_name() == one.kernel_name()
+    assert is_valid_direct_nchw_dgrad_spec(zero, _ARCH) == (True, "ok")

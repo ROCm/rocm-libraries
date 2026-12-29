@@ -88,11 +88,18 @@ _CONFIGS = [
     # 25: rejected -- wgrad K 6 is not a multiple of 4.
     ("wgrad", _S4, "fp16", 3, 6, dict()),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (its 32x32x8 atom is gfx942's too).
+#: Keep in lockstep with k_gfx942 in conv_direct_nchw_patch_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 6, 8, 9, 14, 16, 17, 20, 21, 22, 25)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
     direction, (KH, KW, S, PAD, pad_w, H, W), dtype, C, K, knobs = _CONFIGS[idx]
     p = DirectConvProblem(
         N=2,
@@ -108,7 +115,7 @@ def _spec(idx: int):
         dtype=dtype,
         pad_w=pad_w,
     )
-    return _SPECS[direction](problem=p, **knobs), "gfx950"
+    return _SPECS[direction](problem=p, **knobs), arch
 
 
 def _build(spec, arch="gfx950"):

@@ -217,6 +217,29 @@ static rocke_kernel_def_t* build_cfg(int idx, rocke_ir_builder_t* b, const char*
     return rocke_build_direct_nchw_dw_wgrad_new(b, &s, arch);
 }
 
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in conv_direct_nchw_dw_emit.py. */
+#define N_GFX950 48
+static const int k_gfx942[] = {0, 1, 4, 8, 9, 13, 15, 16, 19, 21, 25, 26, 31, 40};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -225,16 +248,16 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: conv_direct_nchw_dw_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_ir_builder_t b;
     int known = 0;
     rocke_kernel_def_t* kernel = build_cfg(idx, &b, arch, &known);
     if(!known)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
     }
     if(kernel == NULL)

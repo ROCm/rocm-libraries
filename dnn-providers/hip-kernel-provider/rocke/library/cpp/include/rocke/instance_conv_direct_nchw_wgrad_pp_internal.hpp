@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "rocke/arch_target.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
 #include "rocke/ir.h"
 
@@ -25,9 +26,12 @@ bool validate(const rocke_direct_nchw_wgrad_spec_t* s, char* reason, size_t reas
 /* pp_lds_bytes(spec); call after validate() succeeded. */
 long long lds_bytes(const rocke_direct_nchw_wgrad_spec_t* s);
 
-/* build_direct_conv_nchw_wgrad_pp(spec) into an initialised builder; call
- * after the spec passed rocke_direct_nchw_wgrad_is_valid_spec. */
-rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_spec_t* s);
+/* build_direct_conv_nchw_wgrad_pp(spec, arch) into an initialised builder;
+ * call after the spec passed rocke_direct_nchw_wgrad_is_valid_spec for the
+ * arch of `target`. */
+rocke_kernel_def_t* build(rocke_ir_builder_t* b,
+                          const rocke_direct_nchw_wgrad_spec_t* s,
+                          const rocke_arch_target_t* target);
 
 } // namespace rocke_dnwpp
 

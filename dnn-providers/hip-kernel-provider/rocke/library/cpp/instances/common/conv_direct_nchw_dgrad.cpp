@@ -24,6 +24,7 @@
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
 #include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
+#include "rocke/instance_conv_direct_nchw_dgrad_internal.hpp" /* rocke_dnd:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
 using rocke_dnchw::Atom;
@@ -44,60 +45,8 @@ namespace
 /* Widest halo (columns per side) the multi-run halo staging takes. */
 constexpr int kMaxHalo = 64;
 
-/* phase_taps(n_taps, pad, stride, dil): per stride phase, the (tap, d) pairs
- * that reach it (tap t at filter offset t*dil). Since every pair here has an
- * exact ((ph + pad - t*dil) % stride == 0) division, C++'s truncating `/`
- * agrees with Python's floor `//`. */
-std::vector<std::vector<std::pair<int, int>>> phase_taps(int n_taps, int pad, int stride, int dil)
-{
-    std::vector<std::vector<std::pair<int, int>>> out;
-    for(int ph = 0; ph < stride; ++ph)
-    {
-        std::vector<std::pair<int, int>> row;
-        for(int t = 0; t < n_taps; ++t)
-        {
-            int num = ph + pad - t * dil;
-            if(num % stride == 0)
-            {
-                row.push_back({t, num / stride});
-            }
-        }
-        out.push_back(row);
-    }
-    return out;
-}
-
-/* _span(taps): (min, max) of every d over every phase; (0, 0) if empty. */
-void span(const std::vector<std::vector<std::pair<int, int>>>& taps, int* lo, int* hi)
-{
-    bool any = false;
-    int mn = 0, mx = 0;
-    for(const auto& ph : taps)
-    {
-        for(const auto& td : ph)
-        {
-            int d = td.second;
-            if(!any)
-            {
-                mn = mx = d;
-                any = true;
-            }
-            else
-            {
-                if(d < mn)
-                {
-                    mn = d;
-                }
-                if(d > mx)
-                {
-                    mx = d;
-                }
-            }
-        }
-    }
-    *lo = mn;
-    *hi = mx;
-}
+using rocke_dnd::phase_taps;
+using rocke_dnd::span;
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwDgradSpec's @property methods, computed once the atom is
@@ -126,7 +75,7 @@ struct Derived
     long long lds_bytes;
     int n_phases;
     long long acc_vgprs;
-    std::vector<std::vector<std::pair<int, int>>> taps_h, taps_w;
+    rocke_dnd::Taps taps_h, taps_w;
 };
 
 Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
@@ -171,6 +120,19 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     return d;
 }
 
+/* tg_kchunks 0 is 1: a zero-filled spec (no ..._spec_default()) predates the
+ * field, which counts the dY chunks of the tg_ng form, and means one chunk
+ * (DirectNchwDgradSpec.__post_init__ reads 0 the same way). */
+rocke_direct_nchw_dgrad_spec_t normalized(const rocke_direct_nchw_dgrad_spec_t* s)
+{
+    rocke_direct_nchw_dgrad_spec_t n = *s;
+    if(n.tg_kchunks == 0)
+    {
+        n.tg_kchunks = 1;
+    }
+    return n;
+}
+
 /* spec.validate(): host-only checks (raises ValueError in Python); returns
  * false + reason on the first that fails, in Python's order. On success fills
  * *atom and *derived. */
@@ -181,6 +143,50 @@ bool validate_host(const rocke_direct_nchw_dgrad_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
+    if((s->tg_ng || s->tg_kchunks != 1) && !s->tap_gemm)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "tg_ng / tg_kchunks take tap_gemm");
+        return false;
+    }
+    if(s->tap_gemm)
+    {
+        /* The tap-GEMM kernel (conv_direct_nchw_dgrad_tapgemm.cpp). */
+        if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap, s->grouped))
+        {
+            return false;
+        }
+        if(s->w_kcyx)
+        {
+            rocke_spec_set_reason(reason, reason_cap, "w_kcyx: no tap_gemm");
+            return false;
+        }
+        if(!rocke_dnd::tapgemm_ok(s, reason, reason_cap))
+        {
+            return false;
+        }
+        const long long eb = 2;
+        if(rocke_dnchw::max_operand_bytes(p, eb)
+               + eb * s->ck * rocke_direct_conv_problem_Ho(p) * rocke_direct_conv_problem_Wo(p)
+           > kOobBase)
+        {
+            rocke_spec_set_reason(
+                reason, reason_cap, "tensors must fit below the masked-access offset");
+            return false;
+        }
+        Atom a;
+        if(!atom_lookup(s->atom, &a)) /* 16x16x32: checked by tapgemm_ok */
+        {
+            rocke_spec_set_reasonf(
+                reason, reason_cap, "unknown atom %s", s->atom ? s->atom : "(null)");
+            return false;
+        }
+        *atom = a;
+        Derived d{};
+        d.threads_per_block = rocke_dnchw::geom_mul(s->waves_m, s->waves_n, s->wave_size);
+        d.lds_bytes = rocke_dnd::tapgemm_lds_bytes(s);
+        *derived = d;
+        return true;
+    }
     if(s->row_bands && (p->stride != 1 || p->KH < 2 || p->dil_h < 2))
     {
         rocke_spec_set_reason(
@@ -353,6 +359,9 @@ extern "C" rocke_direct_nchw_dgrad_spec_t rocke_direct_nchw_dgrad_spec_default(v
     s.grouped = false;
     s.row_bands = false;
     s.w_kcyx = false;
+    s.tap_gemm = 0;
+    s.tg_ng = 0;
+    s.tg_kchunks = 1;
     return s;
 }
 
@@ -363,8 +372,10 @@ extern "C" rocke_status_t rocke_direct_nchw_dgrad_kernel_name(
     {
         return ROCKE_ERR_VALUE;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(s);
+    s = &sn;
     const rocke_direct_conv_problem_t* p = &s->problem;
-    char f[64], dil[32], t[64], ck[32], w[32], a[48], g[32], lp[32];
+    char f[64], dil[32], t[64], ck[32], w[32], a[48], g[32], lp[32], tg[32], ng[32], kc[32];
     snprintf(f, sizeof f, "f%dx%ds%dp%d", p->KH, p->KW, p->stride, p->PAD);
     dil[0] = '\0';
     if(p->dil_h != 1 || p->dil_w != 1)
@@ -377,6 +388,19 @@ extern "C" rocke_status_t rocke_direct_nchw_dgrad_kernel_name(
     snprintf(a, sizeof a, "a%s", s->atom ? s->atom : "");
     snprintf(g, sizeof g, "g%d", s->stage_group);
     snprintf(lp, sizeof lp, "lp%d", s->lds_pad);
+    tg[0] = ng[0] = kc[0] = '\0';
+    if(s->tap_gemm)
+    {
+        snprintf(tg, sizeof tg, "tg%d", s->tap_gemm);
+    }
+    if(s->tg_ng)
+    {
+        snprintf(ng, sizeof ng, "ng%d", s->tg_ng);
+    }
+    if(s->tg_kchunks != 1)
+    {
+        snprintf(kc, sizeof kc, "kc%d", s->tg_kchunks);
+    }
     const char* parts[] = {
         f,
         dil,
@@ -392,6 +416,9 @@ extern "C" rocke_status_t rocke_direct_nchw_dgrad_kernel_name(
         s->grouped ? "gr" : "",
         s->row_bands ? "rb" : "",
         s->w_kcyx ? "wk" : "",
+        tg,
+        ng,
+        kc,
         problem_is_bf16(p) ? "bf16" : "",
     };
     return rocke_kernel_name_join(
@@ -408,6 +435,8 @@ extern "C" bool rocke_direct_nchw_dgrad_is_valid_spec(const rocke_direct_nchw_dg
         rocke_spec_set_reason(reason, reason_cap, "null spec");
         return false;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(s);
+    s = &sn;
     if(arch == NULL)
     {
         arch = "gfx950";
@@ -1200,6 +1229,8 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(
     {
         return NULL;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(spec);
+    spec = &sn;
     if(arch == NULL)
     {
         arch = "gfx950";
@@ -1219,6 +1250,10 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(
         return NULL;
     }
     (void)atom;
+    if(spec->tap_gemm)
+    {
+        return rocke_dnd::build_tapgemm(b, spec);
+    }
     return build_kernel(b, spec, d);
 }
 

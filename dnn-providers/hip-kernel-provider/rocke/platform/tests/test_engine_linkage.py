@@ -1201,10 +1201,10 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
     parts, rocke_tiling_gpu_pytest like the library's GPU entry, and
     rocke_tiling_visualization_pytest in the comprehensive tier only, which
     pull-request and push CI (quick and standard) do not select.
-    rocke_ctest_shard_pytest, rocke_tiling_backend_width_pytest,
-    rocke_library_gdn_pytest, rocke_library_conv_fwd_aot_packaging_pytest and
-    the GPU entries run in the standard, comprehensive and full tiers and not in
-    the quick tier."""
+    rocke_ctest_shard_pytest, rocke_tiling_backend_width_pytest and the GPU
+    entries run in the standard, comprehensive and full tiers and not in the
+    quick tier; the forward AOT-packaging entries and rocke_library_gdn_pytest
+    in the comprehensive and full tiers only."""
     _, ctest_dir = configure_installed_ctest(tmp_path)
     names = [test["name"] for test in list_installed_ctest_entries(ctest_dir, tmp_path)]
     parts = [name for name in names if name.startswith("rocke_pytest_")]
@@ -1241,12 +1241,20 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
     assert library_gpu_labels
     assert labels.get("rocke_tiling_gpu_pytest") == library_gpu_labels
     assert labels.get("rocke_tiling_visualization_pytest") == {"comprehensive", "full"}
+    for name in (
+        "rocke_library_conv_fwd_aot_packaging_pytest",
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
+        "rocke_library_gdn_pytest",
+    ):
+        packaging_labels = labels.get(name, set())
+        assert "comprehensive" in packaging_labels, (name, packaging_labels)
+        assert not {"quick", "ffm-quick", "standard"} & packaging_labels, (
+            name,
+            packaging_labels,
+        )
     standard_entries = [
         "rocke_ctest_shard_pytest",
         "rocke_tiling_backend_width_pytest",
-        "rocke_library_gdn_pytest",
-        "rocke_library_conv_fwd_aot_packaging_pytest",
-        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
         "rocke_library_gpu_pytest",
         "rocke_tiling_gpu_pytest",
     ]

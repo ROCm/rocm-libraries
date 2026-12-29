@@ -32,15 +32,22 @@ _CONFIGS = [
     ("split", "fp16", 3),
     ("gather", "fp32", 7, 3),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (the stem copies are arch-neutral; 8 is refused on both).
+#: Keep in lockstep with k_gfx942 in conv_nchw_stem_wgrad_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 3, 5, 6, 8)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
     cfg = _CONFIGS[idx]
     if cfg[0] == "split":
-        return StemPhaseSplitSpec(dtype=cfg[1], factor=cfg[2]), "gfx950"
-    return StemGatherSpec(R=cfg[2], P=cfg[3], dtype=cfg[1]), "gfx950"
+        return StemPhaseSplitSpec(dtype=cfg[1], factor=cfg[2]), arch
+    return StemGatherSpec(R=cfg[2], P=cfg[3], dtype=cfg[1]), arch
 
 
 def _build(spec, arch: str = "gfx950"):

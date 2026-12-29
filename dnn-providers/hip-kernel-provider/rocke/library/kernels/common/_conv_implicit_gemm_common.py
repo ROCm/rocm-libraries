@@ -28,7 +28,7 @@ What lives here
 from __future__ import annotations
 
 import numbers
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.dtypes import normalize_dtype
@@ -210,6 +210,12 @@ class ConvProblem:
     sD: Optional[int] = None
     pD: Optional[int] = None
     dD: Optional[int] = None
+    # The factor ``fold_width`` folded this problem's width into its channels
+    # by (1: none). A folded problem's NHWC tensors are the original's bytes,
+    # its NCHW ones are not, so an NCHW-output kernel reads it to tell a
+    # folded problem from a genuine one (identity_supports_problem). Left out
+    # of equality and the repr: the folded convolution is the same shape.
+    width_fold_factor: int = field(default=1, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         depth = (self.Di, self.Z, self.sD, self.pD, self.dD)
@@ -225,6 +231,10 @@ class ConvProblem:
             raise ValueError(f"C={self.C} is not divisible by groups={self.groups}")
         if self.K % self.groups != 0:
             raise ValueError(f"K={self.K} is not divisible by groups={self.groups}")
+        if self.width_fold_factor < 1:
+            raise ValueError(
+                f"width_fold_factor must be >= 1, got {self.width_fold_factor}"
+            )
 
     @property
     def is_3d(self) -> bool:

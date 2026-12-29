@@ -1292,7 +1292,7 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     // A ws-store plan launched at exactly its R slabs writes every slab whole and the reduce
     // folds exactly those, so the workspace needs no zero fill; fewer slices leave slabs the
     // reduce would read stale (the fused NCHW tail folds only the launched ones, prepare()).
-    plan.zeroWs = !(instance.wsStore && splitK == wsReplicas);
+    plan.zeroWs = !instance.wsStore || splitK != wsReplicas;
     plan.splitK = splitK;
     plan.wsStoreSlabs = instance.wsStore ? splitK : 0;
     return plan;

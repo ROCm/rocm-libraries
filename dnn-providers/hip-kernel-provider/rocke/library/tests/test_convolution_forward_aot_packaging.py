@@ -67,12 +67,13 @@ _SEED = 2026
 #: The packaged dtypes. Tests over the whole sweep take one as a parameter, so each
 #: dtype's tests share a CI shard and the sweep is enumerated once per dtype.
 _DTYPES = ("fp16", "bf16")
-#: The dtypes whose whole-sweep cases are exhaustive: they run in the comprehensive
-#: tier (rocke_library_conv_exhaustive_pytest), and fp16's run in the standard tier,
-#: except the three scans of the whole catalog marked ``exhaustive`` below (the
-#: costliest cases of this entry): the standard shards that hold it have no time left
-#: for them. Each has a standard-tier twin over a seeded sample of the catalog
-#: (``_seeded_sample``), so every property stays checked on every pull request.
+#: The dtypes whose whole-sweep cases are exhaustive: they run in
+#: rocke_library_conv_exhaustive_pytest, and fp16's in this file's own entry
+#: (rocke_library_conv_fwd_aot_packaging_pytest), except the three scans of the whole
+#: catalog marked ``exhaustive`` below (the costliest cases of this entry). Each has a
+#: twin over a seeded sample of the catalog (``_seeded_sample``) in the entry. Both
+#: entries run in the comprehensive tier: with the conv engines' tests the standard
+#: shards had no time left for them (TESTING.md S4).
 _EXHAUSTIVE_SWEEP_DTYPES = frozenset({"bf16"})
 
 
@@ -131,9 +132,9 @@ def _unmerged(identity: KernelIdentity) -> bool:
     """A packaged implicit-GEMM identity whose widths are its own (no group merge):
     the width classes and rocKE's width selection below are about these.
 
-    Also excludes the register-prefetch, LDS K pad and patch-embedding identities
-    (``prefetch_global_regs`` / ``lds_k_pad`` / ``patch`` / ``chiplet_swizzle`` /
-    ``dtl``) and split-K identities (``split_k`` / ``split_k_cluster`` off their
+    Also excludes the register-prefetch, LDS K pad, patch-embedding and
+    NCHW-output identities (``prefetch_global_regs`` / ``lds_k_pad`` / ``patch`` /
+    ``chiplet_swizzle`` / ``dtl`` / ``out_nchw``) and split-K identities (``split_k`` / ``split_k_cluster`` off their
     default): the packaged contract does not carry those fields, so
     :func:`gfx950_conv_fwd_aot_spec_for_identity` refuses them with their own
     reason, and a sample built for ``supports_gfx950_conv_fwd_aot`` must not pick
@@ -153,6 +154,7 @@ def _unmerged(identity: KernelIdentity) -> bool:
             or identity.patch
             or identity.chiplet_swizzle
             or identity.dtl
+            or identity.out_nchw
         )
     )
 

@@ -186,7 +186,11 @@ extern "C" {
  *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
  *     rocke_attention_dense_check_kv_segments takes the additive bias.
- * 24: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs and patch in
+ * 24: rocke_gfx950_dense_fields_t, rocke_gfx950_dense_runtime_arg_t and
+ *     rocke_gfx950_dense_runtime_args_t are renamed to the corresponding
+ *     rocke_attention_dense_* types; ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS
+ *     is renamed ROCKE_DENSE_MAX_RUNTIME_FIELDS. Clean cutover, no aliases.
+ * 25: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs and patch in
  *     its old tail padding: size unchanged (336 bytes on x86-64), but an old
  *     caller leaves those bytes unset; rocke_direct_depthwise_spatial_spec_t
  *     gained block_h at its end, which changes its size (80 to 88 bytes on
@@ -207,58 +211,64 @@ extern "C" {
  *     rocke_direct_depthwise_dgrad_stream_spec_t gained prune_zero_slots,
  *     has_waves_per_eu and waves_per_eu at their ends, which changes their
  *     sizes.
- * 25: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained dtl
+ * 26: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained dtl
  *     at their end: the offsets of the earlier fields are unchanged, but an
  *     old caller leaves the new one unset.
- * 26: rocke_direct_depthwise_dgrad_win_spec_t gained dma and wdma, and
+ * 27: rocke_direct_depthwise_dgrad_win_spec_t gained dma and wdma, and
  *     rocke_dw_wgrad_mfma_spec_t gained adir, at their ends (after xcd_tiles
  *     and swz), which changes their size or fills their old tail padding; an
  *     old caller leaves the new fields unset.
- * 27: rocke_fwd_flex_mfma_spec_t holds xcd as an int (0 off, 1 on, 2 or 3; it
+ * 28: rocke_fwd_flex_mfma_spec_t holds xcd as an int (0 off, 1 on, 2 or 3; it
  *     was a bool) and gained zl (int) after zf, which changes its size and the
  *     offsets of every later field.
- * 28: rocke_direct_dgrad_wmma_spec_t gained pingpong, pp_group, row_ring and
+ * 29: rocke_direct_dgrad_wmma_spec_t gained pingpong, pp_group, row_ring and
  *     tap_ring at its end, which changes its size.
- * 29: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
+ * 30: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
  *     (after out), which changes its size (24 -> 40 bytes on a 64-bit host)
  *     and the struct-return of rocke_dw_wgrad_fold_spec_default().
- * 30: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
+ * 31: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
  *     its old tail padding: size unchanged, but an old caller leaves that
  *     field unset.
- * 31: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
+ * 32: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
  *     which fills its old tail padding; an old caller leaves it unset.
- * 32: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
+ * 33: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
  *     swizzle_wgm, chiplet_chunk, num_xcds, commit_skew, load_spread, persist,
  *     num_cus and persist_ep (plus split_c and whole_halo) at its end, which
  *     changes its size.
- * 33: rocke_direct_depthwise_spec_t gained stride_skip (bool) and block_h (int)
+ * 34: rocke_direct_depthwise_spec_t gained stride_skip (bool) and block_h (int)
  *     at its end, and rocke_direct_depthwise_spatial_spec_t gained dgrad (int)
  *     and row_tile (int) at its end (after dot2), which changes both sizes.
- * 34: rocke_direct_nchw_fwd_spec_t and rocke_direct_nchw_dgrad_spec_t gained
+ * 35: rocke_direct_nchw_fwd_spec_t and rocke_direct_nchw_dgrad_spec_t gained
  *     w_tail, c_tail, c_mask, grouped and row_bands at their end, which
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
  *     an old caller leaves those bytes unset).
- * 35: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx,
+ * 36: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx,
  *     rocke_direct_nchw_dgrad_spec_t gained w_kcyx, and
  *     rocke_direct_nchw_dw_fwd_spec_t / rocke_direct_nchw_dw_dgrad_spec_t
  *     gained dot2 and mfma, at their ends, in their old tail padding: sizes
  *     unchanged, but an old caller leaves those bytes unset.
- * 36: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
+ * 37: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
  *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
  *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
  *     gained ws_store at its end (after prefetch_global_regs), which changes
  *     their sizes.
- * 37: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
+ * 38: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
  *     pp_depth at its end (after grouped), which changes its size; new
  *     entry points rocke_build_nchw_stem_phase_split / _gather and
  *     rocke_build_nchw_subsample / _scatter (and their _new / _kernel_name /
  *     _spec_default forms).
- * 38: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
+ * 39: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
  *     rocke_fwd_rr_mfma_spec_t gained wt8, rocke_fwd_rr_wfmt_spec_t gained t8
  *     and rocke_fwd_smallc_mfma_spec_t gained patch, nt and quad, all at their
- *     ends, which changes their sizes; rocke_dgrad_smallc_mfma_spec_t is new. */
-#define ROCKE_ABI_VERSION 38
+ *     ends, which changes their sizes; rocke_dgrad_smallc_mfma_spec_t is new.
+ * 40: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained
+ *     out_nchw at their end (after dtl), and rocke_cshuffle_epilogue_t gained
+ *     m_major_vec and m_major_x at its end (after no_alias), which changes
+ *     their sizes.
+ * 41: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
+ *     its end (after w_kcyx), which changes its size. */
+#define ROCKE_ABI_VERSION 41
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

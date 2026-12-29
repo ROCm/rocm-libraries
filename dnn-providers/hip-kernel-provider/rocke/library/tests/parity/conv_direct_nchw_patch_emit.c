@@ -194,6 +194,29 @@ static int make_cfg(int idx, rocke_direct_nchw_patch_spec_t* spec)
     }
 }
 
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in conv_direct_nchw_patch_emit.py. */
+#define N_GFX950 26
+static const int k_gfx942[] = {0, 1, 6, 8, 9, 14, 16, 17, 20, 21, 22, 25};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -202,15 +225,15 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: conv_direct_nchw_patch_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_direct_nchw_patch_spec_t spec;
     int dir = make_cfg(idx, &spec);
     if(dir < 0)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
     }
 

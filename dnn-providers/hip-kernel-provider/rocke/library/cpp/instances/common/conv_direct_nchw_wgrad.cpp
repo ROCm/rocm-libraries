@@ -14,6 +14,10 @@
  * test/profiling-only `_MUTATIONS` fault injection is always empty in a real
  * build (and in the byte-identity gate), so this port only emits the
  * unmutated path.
+ *
+ * gfx942 (no 16x16x32 16-bit MFMA, no ds_read_b64_tr_b16) runs the same kernel
+ * as the Python one does: each MFMA is two 16x16x16 over the fragment halves
+ * (rocke_dnchw::K32Mfma) and each X fragment is eight 16-bit LDS reads.
  */
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
 
@@ -48,7 +52,6 @@ constexpr int kAtom = 16; /* mfma 16x16x32 */
 constexpr int kAk = 32; /* reduction depth of one MFMA */
 constexpr int kRun = 8; /* 16-bit elements in one dwordx4 */
 constexpr int kWave = 64;
-constexpr int kXcds = 8; /* gfx950 XCDs per device */
 constexpr int kDyPad = 8; /* dY row stride pad: conflict-free ds_read_b128 */
 /* Widest halo (columns per side) the multi-run halo staging takes. */
 constexpr int kMaxHalo = 64;
@@ -561,16 +564,24 @@ extern "C" bool rocke_direct_nchw_wgrad_is_valid_spec(const rocke_direct_nchw_wg
     {
         return false;
     }
-    const char* ab = problem_is_bf16(&s->problem) ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 32))
+    /* The 16x16x32 MFMA, or (gfx942) two 16x16x16 per K=32 step. */
+    if(!rocke_dnchw::k32_mfma_check(target, arch, problem_is_bf16(&s->problem), reason, reason_cap))
     {
-        rocke_spec_set_reasonf(reason, reason_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
         return false;
     }
-    if(target->wave_size != kWave || !target->memory.has_ds_read_tr)
+    if(target->wave_size != kWave)
+    {
+        rocke_spec_set_reasonf(reason, reason_cap, "needs wave64 (absent on %s)", arch);
+        return false;
+    }
+    if(!rocke_dnchw::nchw_wgrad_arch_check(arch, reason, reason_cap))
+    {
+        return false;
+    }
+    if(s->pp && !rocke_dnchw::async_lds_has_dwords(target, 1))
     {
         rocke_spec_set_reasonf(
-            reason, reason_cap, "needs wave64 + ds_read_b64_tr_b16 (absent on %s)", arch);
+            reason, reason_cap, "pp needs buffer_load ... lds (absent on %s)", arch);
         return false;
     }
     if(d.threads > rocke_arch_max_threads_per_block(target))
@@ -631,7 +642,8 @@ struct XUnit
 
 rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                                  const rocke_direct_nchw_wgrad_spec_t* spec,
-                                 const Derived& d)
+                                 const Derived& d,
+                                 const rocke_arch_target_t* target)
 {
     Em e{b};
     const rocke_direct_conv_problem_t* p = &spec->problem;
@@ -702,6 +714,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V nwt_s = rocke_b_param(b, "nwt_shift", rocke_i32(), NULL);
     V nht_m = rocke_b_param(b, "nht_magic", rocke_i32(), NULL);
     V nht_s = rocke_b_param(b, "nht_shift", rocke_i32(), NULL);
+    /* The device's XCD count, for the block remap. */
+    V num_xcds = rocke_b_param(b, "num_xcds", rocke_i32(), NULL);
     /* Image strides span every group; C / K below are per group (grouped). */
     V C_img = C, K_img = K;
     V n_groups = NULL;
@@ -773,14 +787,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         V n_xy = e.mul(GX, GY);
         V lin = rocke_b_block_id_x(b);
         V n_blocks = e.mul(split, n_xy);
-        V xcd = e.mod(lin, e.ci(kXcds));
-        V pos = e.div(lin, e.ci(kXcds));
-        V per_x = e.div(n_blocks, e.ci(kXcds));
-        V rem = e.mod(n_blocks, e.ci(kXcds));
-        V lin1 = e.mul(xcd, per_x);
-        V lin2 = e.smin(xcd, rem);
-        V lin3 = e.add(lin1, lin2);
-        lin = e.add(lin3, pos);
+        lin = rocke_dnchw::xcd_remap(b, lin, n_blocks, num_xcds);
         bx = e.mod(lin, GX);
         V rest = e.div(lin, GX);
         by = e.mod(rest, GY);
@@ -1300,21 +1307,26 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     {
         x_wo = e.addi(x_wo, d.col_lead);
     }
+    /* B (X), transpose reads: lane reads position (group start + rd*4 + q),
+     * channels c4*4 .. +3. Without them (gfx942): position group start + j
+     * (j in the read's build-time offset), channel lane % 16. */
+    const bool TR = target->memory.has_ds_read_tr;
     V bC1 = e.muli(rowg, S);
     V bC2 = e.add(bC1, y_wo);
     V bC3 = e.muli(bC2, LDS_W);
-    V bC4 = e.add(colg, lane_q);
+    V bC4 = TR ? e.add(colg, lane_q) : colg;
     V bC5 = e.muli(bC4, S);
     V bC6 = e.add(bC5, x_wo);
     V bC7 = e.add(bC3, bC6);
     V bC8 = e.muli(bC7, CS);
-    V bC9 = e.muli(lane_c4, 4);
+    V bC9 = TR ? e.muli(lane_c4, 4) : lane_lo;
     V bC10 = e.add(bC8, bC9);
     V bC11 = e.muli(wave_c, CT_W * kAtom);
     V b_base = e.add(bC10, bC11);
 
-    const rocke_dconv_nongrouped_mfma_fn mfma_fn = rocke_dnchw::atom_mfma("16x16x32", bf16);
-    auto mfma = [&](V a, V bb, V acc) -> V { return mfma_fn(b, a, bb, acc); };
+    /* 16x16x32, or (gfx942) two 16x16x16 over the fragment halves. */
+    const rocke_dnchw::K32Mfma mfma(b, target, bf16, io);
+    using Frag = rocke_dnchw::K32Mfma::Frag;
     auto acc_i = [&](int mt, int t, int ct) { return (mt * TPW + t) * CT_W + ct; };
     auto trunc = [&](V v) -> V {
         return bf16 ? rocke_b_trunc_f32_to_bf16(b, v) : rocke_b_trunc_f32_to_f16(b, v);
@@ -1324,19 +1336,31 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V cur_a = a_base;
     V cur_b = NULL; /* set to b_base below */
 
-    auto read_a = [&](int ks, int mt) -> V {
+    auto read_a = [&](int ks, int mt) -> Frag {
         auto rc = kstep_origin(spec, ks);
         int off = mt * kAtom * DYS + rc.first * TW + rc.second;
-        return e.smem_load(dy_lds, c0, e.addi(cur_a, off), io, kRun);
+        return mfma.operand(e.smem_load(dy_lds, c0, e.addi(cur_a, off), io, kRun));
     };
-    auto read_b = [&](int wrow, int ck, int xx, int ct) -> V {
+    auto read_b = [&](int wrow, int ck, int xx, int ct) -> Frag {
+        if(!TR)
+        {
+            /* Eight 16-bit reads: element j at position group start + j. */
+            V elems[kRun];
+            for(int j = 0; j < kRun; ++j)
+            {
+                int off = (wrow * LDS_W + (ck + j) * S + xx) * CS + ct * kAtom;
+                V v = e.smem_load(x_lds, c0, e.addi(cur_b, off), io, 1);
+                elems[j] = rocke_b_vec_extract(b, v, 0);
+            }
+            return mfma.pack(elems);
+        }
         V frs[2];
         for(int rd = 0; rd < 2; ++rd)
         {
             int off = (wrow * LDS_W + (ck + rd * 4) * S + xx) * CS + ct * kAtom;
             frs[rd] = e.ds_read_tr(x_lds, c0, e.addi(cur_b, off), io);
         }
-        return rocke_b_vec_concat(b, frs[0], frs[1]);
+        return mfma.operand(rocke_b_vec_concat(b, frs[0], frs[1]));
     };
 
     auto emit_mfmas = [&](std::vector<V>& accs) {
@@ -1344,7 +1368,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         {
             for(int ks = 0; ks < KSTEPS; ++ks)
             {
-                std::vector<V> a_fr;
+                std::vector<Frag> a_fr;
                 for(int mt = 0; mt < MT_W; ++mt)
                 {
                     a_fr.push_back(read_a(ks, mt));
@@ -1355,7 +1379,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                 {
                     for(int ct = 0; ct < CT_W; ++ct)
                     {
-                        V b_fr = read_b(rk * S + t / KW * DH, ck, t % KW * DW, ct);
+                        Frag b_fr = read_b(rk * S + t / KW * DH, ck, t % KW * DW, ct);
                         for(int mt = 0; mt < MT_W; ++mt)
                         {
                             int i = acc_i(mt, t, ct);
@@ -1368,7 +1392,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         }
         /* "row": one X fragment per (window row, column phase, tap column, c
          * atom), shared by every (k step, filter row) pair that lands on it. */
-        std::map<std::pair<int, int>, V> a_fr;
+        std::map<std::pair<int, int>, Frag> a_fr;
         std::map<std::tuple<int, int, int>, std::vector<std::pair<int, int>>> uses;
         for(int ks = 0; ks < KSTEPS; ++ks)
         {
@@ -1385,7 +1409,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                 xx = std::get<2>(kv.first);
             for(int ct = 0; ct < CT_W; ++ct)
             {
-                V b_fr = read_b(wrow, ck, xx, ct);
+                Frag b_fr = read_b(wrow, ck, xx, ct);
                 for(const auto& kst : kv.second)
                 {
                     int ks = kst.first, t = kst.second;
@@ -2089,11 +2113,12 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad(
     {
         return NULL;
     }
+    const rocke_arch_target_t* target = rocke_arch_target_from_gfx(arch); /* validated */
     if(spec->pp)
     {
-        return rocke_dnwpp::build(b, spec);
+        return rocke_dnwpp::build(b, spec, target);
     }
-    return build_kernel(b, spec, d);
+    return build_kernel(b, spec, d, target);
 }
 
 extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad_new(

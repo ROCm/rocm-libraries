@@ -623,7 +623,7 @@ def _dense_wgrad_step(
     direct_spec_for_problem = rocke[3]
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     spec, _ = direct_spec_for_problem(
-        identity.algorithm, problem, knobs, "gfx950", identity.wave_size
+        identity.algorithm, problem, knobs, identity.arch, identity.wave_size
     )
     if spec is None:
         return None
@@ -889,7 +889,7 @@ def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str
         Path("k"),
         {"kernel_name": "k"},
         p,
-        "gfx950",
+        identity.arch,
         PlanOptions(wgrad_fold16=True),
     )
     if plan is None:

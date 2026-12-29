@@ -16,14 +16,7 @@ from __future__ import annotations
 
 import operator
 
-__all__ = [
-    "WAVE_LANES",
-    "BlockValues",
-    "IntegerThread",
-    "base_pointer",
-    "path_walk",
-    "walk_ops",
-]
+__all__ = ["WAVE_LANES", "IntegerThread", "base_pointer", "path_walk", "walk_ops"]
 
 WAVE_LANES = 64
 _U32 = 0xFFFFFFFF
@@ -77,80 +70,40 @@ _PREDICATES = {
 }
 
 
-class BlockValues:
-    """What the threads of one workgroup share while they are walked one by one:
-    the Values none of them computes from its thread id (kernel parameters, block
-    ids, induction variables and the ops between them), each kept per value of the
-    induction variables it reads. Pass one to every :class:`IntegerThread` of a
-    workgroup, and only of that workgroup, to compute those values once for it."""
-
-    def __init__(self):
-        # (id(Value), induction variable values) -> value
-        self.values = {}
-        # id(Value) -> (reads a thread id, ids of the loops whose induction
-        # variables it reads); a property of the IR, so of every thread.
-        self.reads = {}
-
-
 class IntegerThread:
     """The integer Values of one thread of one workgroup: kernel parameters, block
     and thread ids, the induction variables of the loops being walked, and the
     integer ops between them. Anything else on an address path fails the test with
-    its op name, so the walk never guesses.
+    its op name, so the walk never guesses."""
 
-    With ``shared``, the :class:`BlockValues` of the thread's workgroup, a value is
-    kept with the induction variable values it was computed at, so a loop's next
-    iteration recomputes only what reads its induction variable, and the values
-    that read no thread id are computed once for the workgroup. Without it, every
-    value is recomputed after an induction variable changes."""
-
-    def __init__(self, params, block, tid, shared=None):
+    def __init__(self, params, block, tid):
         self._params, self._block, self._tid = params, block, tid
         self._ivs = {}
         self._memo = {}
-        self._shared = shared
+        self._other_memo = {}
 
     def set_iv(self, loop, value):
         self._ivs[id(loop)] = value
-        if self._shared is None:
-            self._memo.clear()
+        self._memo.clear()
+        if self._other_memo:
+            self._other_memo.clear()
 
     def value(self, v, tid=None):
-        tid = self._tid if tid is None else tid
-        if self._shared is None:
-            memo, key = self._memo, (id(v), tid)
-        else:
-            reads_tid, loops = self._reads(v)
-            ivs = tuple(self._ivs[loop] for loop in loops)
-            if reads_tid:
-                memo, key = self._memo, (id(v), tid, ivs)
-            else:
-                memo, key = self._shared.values, (id(v), ivs)
-        if key not in memo:
-            memo[key] = self._compute(v, tid)
-        return memo[key]
-
-    def _reads(self, v):
-        """Whether ``v`` reads a thread id, and the ids of the loops whose induction
-        variables it reads, in a fixed order: the inputs :meth:`_compute` takes."""
-        reads = self._shared.reads.get(id(v))
-        if reads is None:
-            op = v.op
-            if op is None or op.name in ("arith.constant", "gpu.block_id"):
-                reads = (False, ())
-            elif op.name in ("gpu.thread_id", "tile.lane_id"):
-                reads = (True, ())
-            elif op.name == "scf.for":
-                reads = (False, (id(op),))
-            else:
-                tid, loops = op.name == "tile.readfirstlane", {}
-                for operand in op.operands:
-                    operand_tid, operand_loops = self._reads(operand)
-                    tid = tid or operand_tid
-                    loops.update(dict.fromkeys(operand_loops))
-                reads = (tid, tuple(loops))
-            self._shared.reads[id(v)] = reads
-        return reads
+        if tid is None or tid == self._tid:
+            key = id(v)
+            memo = self._memo
+            res = memo.get(key)
+            if res is None:
+                res = self._compute(v, self._tid)
+                memo[key] = res
+            return res
+        key = (id(v), tid)
+        memo = self._other_memo
+        res = memo.get(key)
+        if res is None:
+            res = self._compute(v, tid)
+            memo[key] = res
+        return res
 
     def _compute(self, v, tid):
         op = v.op
@@ -158,12 +111,21 @@ class IntegerThread:
             assert v.name in self._params, f"address reads parameter {v.name}"
             return self._params[v.name]
         name = op.name
+        if name == "arith.constant":
+            return op.attrs["value"]
         operands = op.operands
+        if name == "arith.add":
+            return self.value(operands[0], tid) + self.value(operands[1], tid)
+        if name == "arith.mul":
+            return self.value(operands[0], tid) * self.value(operands[1], tid)
+        if name == "arith.zext":
+            return self.value(operands[0], tid) & _U32
+        fn = _INT_OPS.get(name)
+        if fn is not None:
+            return fn(self.value(operands[0], tid), self.value(operands[1], tid))
         if name == "scf.for":
             assert v.name == op.attrs["iv"], f"address reads loop-carried {v.name}"
             return self._ivs[id(op)]
-        if name == "arith.constant":
-            return op.attrs["value"]
         if name == "gpu.thread_id":
             return tid
         if name == "gpu.block_id":
@@ -175,17 +137,17 @@ class IntegerThread:
             return self.value(operands[0], tid - tid % WAVE_LANES)
         if name == "tile.pin_sgpr":
             return self.value(operands[0], tid)
-        if name == "arith.zext":
-            return self.value(operands[0], tid) & _U32
         if name == "arith.cmp":
-            a, b = (self.value(o, tid) for o in operands)
-            return _PREDICATES[op.attrs["pred"]](a, b)
+            return _PREDICATES[op.attrs["pred"]](
+                self.value(operands[0], tid), self.value(operands[1], tid)
+            )
         if name == "arith.select":
-            cond, a, b = (self.value(o, tid) for o in operands)
-            return a if cond else b
-        assert name in _INT_OPS, f"address computes {name} ({v.name})"
-        a, b = (self.value(o, tid) for o in operands)
-        return _INT_OPS[name](a, b)
+            return (
+                self.value(operands[1], tid)
+                if self.value(operands[0], tid)
+                else self.value(operands[2], tid)
+            )
+        raise AssertionError(f"address computes {name} ({v.name})")
 
 
 def path_walk(wanted, what):
@@ -198,24 +160,33 @@ def path_walk(wanted, what):
     on_path = {}
 
     def ops_to_walk(region):
-        """The ops of ``region`` that ``wanted`` accepts or that hold one."""
-        if id(region) not in on_path:
-            on_path[id(region)] = [
-                op
-                for op in region.ops
-                if wanted(op) or any(ops_to_walk(r) for r in op.regions)
-            ]
-        return on_path[id(region)]
+        """``(op, is_wanted)`` pairs of ``region`` that ``wanted`` accepts or that hold one."""
+        rid = id(region)
+        cached = on_path.get(rid)
+        if cached is None:
+            cached = []
+            for op in region.ops:
+                if wanted(op):
+                    cached.append((op, True))
+                elif any(ops_to_walk(r) for r in op.regions):
+                    cached.append((op, False))
+            on_path[rid] = cached
+        return cached
 
     def walk(region, thread, visit, loops=()):
-        for op in ops_to_walk(region):
-            if wanted(op):
+        for op, is_wanted in ops_to_walk(region):
+            if is_wanted:
                 visit(op, thread, loops)
             elif op.name == "scf.for":
-                lo, hi, step = (thread.value(o) for o in op.operands[:3])
+                ops = op.operands
+                lo = thread.value(ops[0])
+                hi = thread.value(ops[1])
+                step = thread.value(ops[2])
+                body = op.regions[0]
+                oid = id(op)
                 for i in range(lo, hi, step):
                     thread.set_iv(op, i)
-                    walk(op.regions[0], thread, visit, (*loops, (id(op), i)))
+                    walk(body, thread, visit, (*loops, (oid, i)))
             elif op.name == "scf.if":
                 if thread.value(op.operands[0]):
                     walk(op.regions[0], thread, visit, loops)

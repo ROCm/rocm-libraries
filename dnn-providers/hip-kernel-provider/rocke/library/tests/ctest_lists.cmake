@@ -173,6 +173,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"
+    "test_conv_out_nchw.py"
     "test_conv_dgrad_uniform_k_decode.py"
     "test_conv_reg_knobs.py"
     "test_conv_fwd_group_merge_gate.py"
@@ -183,6 +184,11 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_aot_zero_dw.py"
     "test_conv_wgrad_aot_ws_store.py"
     "test_conv_wgrad_grid_reason.py"
+    # gfx950 wgrad (#18258, #18269): the ws_store binding (skips without the
+    # C++ engine), the label-carried packaging predicate and the patch view.
+    "test_conv_wgrad_ws_store_binding.py"
+    "test_convolution_wgrad_label.py"
+    "test_convolution_wgrad_patch_view.py"
     "test_direct_depthwise_col_validate.py"
     "test_direct_wgrad_small_k.py"
     "test_fwd_merge_window.py"
@@ -283,7 +289,7 @@ rocke_library_pytest_entry(rocke_library_conv_blocks_tooling_pytest
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
   ARGUMENTS -m "not exhaustive" -v -rs --timeout=600 --durations=0 --durations-min=0
-  LABELS ckc python conv host
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # The gfx942 forward AOT-packaging check (hipkernel:Gfx942ConvFwdAot) builds and
@@ -293,7 +299,7 @@ rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_gfx942_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging_gfx942.py
   ARGUMENTS -v -rs --timeout=600
-  LABELS ckc python conv host
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv IR golden, platform-regression, split-K planner, ceil_div and
@@ -313,7 +319,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TESTS
 rocke_library_pytest_entry(rocke_library_conv_ir_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_IR_TESTS}
   ARGUMENTS -v -rs --timeout=30
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv TF32 tests (no GPU required), as two entries:
@@ -340,9 +346,9 @@ rocke_library_pytest_entry(rocke_library_conv_ir_pytest
 # test_conv_direct_grouped_backend_parity.py runs in
 # rocke_library_conv_pytest, not here. Their own entries rather than part
 # of rocke_library_conv_pytest: the build-and-lower matrices take tens of
-# seconds, past that entry's per-test timeout. Both run in the standard tier
-# (ROCKE_ENGINE_test_categories_external.yaml), and both bake in the standard
-# label so `ctest -L standard` finds them without that file's labelling.
+# seconds, past that entry's per-test timeout. Both run in the comprehensive
+# tier (ROCKE_ENGINE_test_categories_external.yaml), and both bake in its labels
+# so `ctest -L comprehensive` finds them without that file's labelling.
 set(_ROCKE_LIBRARY_CONV_TF32_TESTS
     "test_conv_fwd_tf32.py"
     "test_conv_dgrad_tf32.py"
@@ -362,7 +368,7 @@ rocke_library_pytest_entry(rocke_library_conv_tf32_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
   ARGUMENTS -m "not gpu" -k "not Gpu and not (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
             -v -rs --timeout=60
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 if(WIN32)
   message(STATUS "rocKE: rocke_library_conv_tf32_lowering_pytest not registered on Windows (CI shard time; see comment above)")
@@ -371,7 +377,7 @@ else()
     TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
     ARGUMENTS -m "not gpu" -k "not Gpu and (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
               -v -rs --timeout=120
-    LABELS ckc python conv host standard
+    LABELS ckc python conv host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -608,7 +614,7 @@ else()
     ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
               -v -rs --timeout=60
-    LABELS ckc python attention host standard
+    LABELS ckc python attention host comprehensive full
     ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
@@ -624,6 +630,16 @@ if(TARGET rocke_gfx950_dense_parity_emit)
     ARGUMENTS -v -rs --timeout=30
     LABELS ckc python attention host standard
     ENVIRONMENT "ROCKE_GFX950_DENSE_EMITTER=${_dense_emit_path}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
+if(TARGET rocke_gfx942_dense_parity_emit)
+  rocke_cxx_test_installed_name(_dense_942_emit_name rocke_gfx942_dense_parity_emit)
+  set(_dense_942_emit_path "${ROCKE_CXX_TEST_CTEST_REL}${_dense_942_emit_name}${CMAKE_EXECUTABLE_SUFFIX}")
+  rocke_library_pytest_entry(rocke_library_gfx942_dense_builder_pytest WORKERS
+    TESTS test_attention_dense_gfx942_builder.py
+    ARGUMENTS -v -rs --timeout=30
+    LABELS ckc python attention host standard
+    ENVIRONMENT "ROCKE_GFX942_DENSE_EMITTER=${_dense_942_emit_path}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -1018,7 +1034,7 @@ else()
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
     ARGUMENTS -m "not gpu" -v -rs --timeout=120
-    LABELS ckc python gdn host standard
+    LABELS ckc python gdn host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -1026,16 +1042,16 @@ endif()
 # C++ paths:
 #
 #   test_attention_ir_cpp_parity.py and test_gdn_decode_ir_cpp_parity.py lower
-#   the attention, lightning-indexer, MLA prefill and GDN/KDA decode kernels
-#   with both engines and compare the LLVM IR byte for byte. Their C++ side is
-#   the shared engine (librocke, through rocke.core.native_engine), which a
-#   Linux provider build installs beside the rocke package, so they run in CI.
+#   attention, lightning-indexer, MLA prefill and GDN/KDA kernels through the
+#   shared engine (librocke) and compare LLVM bytes. The additional gfx942 dense
+#   builder check needs the optional rocke_library_engine pybind module too;
+#   it is not a librocke-only CI check.
 #
 #   test_selector_cpp_parity.py checks the gfx950 tiled-2D selector through
-#   rocke_engine. test_attention_dense_gfx950_binding.py checks the dense
-#   builder and its input refusals through rocke_library_engine. So do the
-#   unified-attention selector, routing, spec and 4-warp GQA twins, the
-#   binding's spec fields, and the backward kernels' IR
+#   rocke_engine. Both gfx950 and gfx942 dense binding tests exercise native
+#   builders and refusals through rocke_library_engine. The unified selector,
+#   routing, spec and 4-warp GQA twins, binding spec fields and backward IR
+#   checks similarly need their optional engine modules
 #   (test_attention_*_cpp_parity.py, test_attention_binding_spec_fields.py)
 #   through rocke_engine. Only a build with ROCKE_BUILD_PYBIND=ON provides these
 #   modules; otherwise the cases skip.
@@ -1052,6 +1068,7 @@ endif()
 set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_selector_cpp_parity.py"
     "test_attention_dense_gfx950_binding.py"
+    "test_attention_dense_gfx942_binding.py"
     "test_attention_selector_cpp_parity.py"
     "test_attention_routing_cpp_parity.py"
     "test_attention_spec_cpp_parity.py"
@@ -1206,6 +1223,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nchw_tails.py"
     "test_conv_direct_nchw_patch.py"
     "test_conv_direct_nchw_kcyx.py::TestKcyxGpu"
+    "test_conv_direct_nchw_stem_pw_gpu.py"
     "test_direct_dw_fwd_wmma.py::TestDwFwdWmmaGpu"
     "test_direct_fwd_gstream_wmma.py::TestFwdGstreamGpu"
     "test_direct_fwd_tapouter_wmma.py::TestTapOuterGpu"

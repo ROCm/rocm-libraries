@@ -142,7 +142,11 @@ def _igemm_problem(s: Shape):
 
 
 def _nhwc_jobs(shapes: List[Shape]) -> list:
-    """Production AOT dgrad jobs (widest vectors) serving any of ``shapes``."""
+    """Production AOT dgrad jobs (widest vectors) serving any of ``shapes``.
+
+    Not the NCHW-output twins (``out_nchw``): this arm times NHWC tensors
+    against an NHWC reference, a layout a twin does not store.
+    """
     import kernels.conv.aot_jobs as aj
     from kernels.conv.kernel_identity import identity_supports_problem
     from rocke.core.arch import ArchTarget
@@ -170,6 +174,7 @@ def _nhwc_jobs(shapes: List[Shape]) -> list:
             k.get("vector_size_a") != 8
             or k.get("vector_size_b") != 8
             or j.caps.get("patch")
+            or j.identity.out_nchw
         ):
             continue
         if not any(identity_supports_problem(j.identity, p)[0] for p in probs):

@@ -58,8 +58,9 @@ def _rocke():
             os.environ["ROCKE_LLVM_FLAVOR"] = flavor
 
 
-#: The bundle's DVC output (``artifacts.dvc``, nfiles: 12): the catalog packs
-#: (direct and implicit per dtype) plus every supplementary pack.
+#: The bundle's DVC output (``artifacts.dvc``, nfiles: 24): the catalog packs
+#: (direct and implicit per dtype), every supplementary pack, and the native NCHW
+#: packs of make_conv_nchw_native_kdp.py (single and one per recipe).
 _EXPECTED_PACKS = frozenset(
     f"{_BUNDLE.name}_{part}.kdp.json"
     for dt in _DTYPES
@@ -70,6 +71,11 @@ _EXPECTED_PACKS = frozenset(
         f"ig_{dt}",
         f"fx_{dt}",
         f"c2b_{dt}",
+        f"nchw_native_{dt}",
+        *(
+            f"nchw_native_{recipe}_{dt}"
+            for recipe in ("fold", "ts", "stemts", "pwts", "pwfts")
+        ),
     )
 )
 
@@ -124,6 +130,23 @@ def test_every_shipped_supplementary_kernel_is_listed():
             kdp = json.loads(_artifact(tool.pack_file(_BUNDLE, pack, dt)).read_text())
             entries, _ = tool.read_label_file(_LABELS / f"{pack}_{dt}.labels")
             assert len(entries) == len(kdp["kernelDescriptors"]), (pack, dt)
+
+
+def test_every_ws_replica_count_has_its_reduce_helper():
+    """A ws-store kernel of ``ws_replicas`` N launches the reduce helper of N, which the
+    engine looks up across the bundle; without one it refuses N as a knob value."""
+    for dt in _DTYPES:
+        used, helpers = set(), set()
+        for path in sorted(_artifact(f"{_BUNDLE.name}_{dt}_implicit.kdp.json").parent.glob("*.kdp.json")):
+            for k in json.loads(path.read_text())["kernelDescriptors"]:
+                meta = k["metadata"]
+                if meta.get("dtype") != dt:
+                    continue
+                if meta.get("reduce_ws_replicas"):
+                    helpers.add(meta["reduce_ws_replicas"])
+                elif meta.get("ws_replicas"):
+                    used.add(meta["ws_replicas"])
+        assert used <= helpers, (dt, sorted(used - helpers))
 
 
 def test_every_shipped_c2b_kernel_is_listed():

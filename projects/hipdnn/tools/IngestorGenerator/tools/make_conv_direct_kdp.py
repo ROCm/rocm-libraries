@@ -266,7 +266,10 @@ def main(argv=None) -> int:
             tup = enrolled(spec_out)
             # An instance the packs already ship tagged stays tagged (its ordinal is
             # kept below), whatever the order of this run's labels.
-            if tup in tuples or kept.ordinals.get(spec.instance_id):
+            # (A variant whose own spec sets block_q, grouped_dgrad_4c / _fused, is no
+            # tagged instance: Kept reads that block_q as an ordinal of the pack.)
+            tagged = kept.ordinals.get(spec.instance_id) and not full.get("block_q", 0)
+            if tup in tuples or tagged:
                 # Another instance (his or ours) enrolls the same knob tuple (they
                 # differ only in baked capabilities): tag this one with an ordinal in
                 # block_q, a knob its variant does not read; the engine resets it to 0

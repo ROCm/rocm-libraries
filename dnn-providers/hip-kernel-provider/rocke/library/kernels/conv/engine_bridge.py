@@ -122,6 +122,9 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         # dropped, the engine would build the generic kernel under their name.
         patch=spec.patch,
         dtl=spec.dtl,
+        # The NCHW-output cshuffle store; dropped, the engine would build the
+        # NHWC store under the spec's (onchw-tagged) name.
+        out_nchw=spec.out_nchw,
         chiplet_swizzle=spec.chiplet_swizzle,
         chiplet_wgm=spec.chiplet_wgm,
         chiplet_num_xcds=spec.chiplet_num_xcds,
