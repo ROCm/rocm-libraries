@@ -153,13 +153,15 @@ def seedFile(path, overwrite=False):
     if not targets:
         return [], 0
     try:
-        data = yaml.load(text, Loader)
+        data = yaml.load(text, Loader)  # nosec B506
         drop = unsupported(data)
         count = len(parts(data)[1]) - len(drop)
         for variant, target in targets:
             uids = [encode_solution_uid(generate_solution_id()) for _ in range(count)]
             new = seedText(text, variant, drop, uids)
-            if yaml.load(new, Loader) != expected(yaml.load(text, Loader), variant, drop, uids):
+            edited = yaml.load(new, Loader)  # nosec B506
+            original = yaml.load(text, Loader)  # nosec B506
+            if edited != expected(original, variant, drop, uids):
                 raise ValueError("the text edit and the data edit differ")
             temporary = target.with_name(target.name + ".tmp")
             with open(temporary, "w", newline="") as f:
