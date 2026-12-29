@@ -3650,8 +3650,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     // the reference LSE of the scores the WMMA computes (fp8_wmma_dot); the fp32
                     // reference scores give only the mask, their sums may lose small products
                     ck_tile::HostTensor<SMPLComputeDataType> lse_wmma_ref({nhead, real_seqlen_q});
-                    lse_wmma_ref.ForEach([&](auto& self, auto idx) {
-                        const auto i_h = idx[0], i_q = idx[1];
+                    const auto f = [&](auto i_h, auto i_q) {
                         const double scale =
                             scale_s_host *
                             (dynamic_q ? q_scale_host(b_idx, i_h, i_q + query_offset) : 1.f);
@@ -3683,8 +3682,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                     k_host_ref(i_h, i_k, i_d));
                                             }));
                         }
-                        self(idx) = max_s + std::log(sum);
-                    });
+                        lse_wmma_ref(i_h, i_q) = max_s + std::log(sum);
+                    };
+                    ck_tile::make_ParallelTensorFunctor(f, nhead, real_seqlen_q)(
+                        std::thread::hardware_concurrency());
                     cur_pass = ck_tile::check_err(lse_host_result,
                                                   lse_wmma_ref,
                                                   "LSE Error: Incorrect results!",
