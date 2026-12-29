@@ -1693,6 +1693,7 @@ TEST(SolutionHeuristics, AliasedStrideStagger)
         int               uso       = 0;
         size_t            tuned     = 0;
         bool              supported = true;
+        size_t            k         = 768;
     };
     auto stagger = [&](Case const& c) {
         ContractionSolution s;
@@ -1707,7 +1708,7 @@ TEST(SolutionHeuristics, AliasedStrideStagger)
         auto hw                              = gpu();
         hw.processor                         = c.processor;
         auto problem = ContractionProblemGemm::GEMM_Strides(c.transA, false, c.type, c.type, c.type,
-            c.type, 768, c.n, 768, 1, c.lda, 0, c.ldb, 0, 768, 0, 768, 0, 1.0);
+            c.type, 768, c.n, c.k, 1, c.lda, 0, c.ldb, 0, 768, 0, 768, 0, 1.0);
         problem.setParams().setUniformSummationOrder(c.uso);
         return s.calculateAutoStaggerU(problem, &hw, 0, 4);
     };
@@ -1726,6 +1727,16 @@ TEST(SolutionHeuristics, AliasedStrideStagger)
     // Fewer N tiles than channels: offset by M tile. 385 is four tiles of 128.
     EXPECT_EQ(stagger({1536, 1536, 384}), (Stagger{0, 16, 1}));
     EXPECT_EQ(stagger({1536, 1536, 385}), (Stagger{1, 16, 1}));
+    // Few N tiles and K >= 5120: 128 B steps on 1024 B strides, none on 512 B strides.
+    auto deep = [&](size_t ld, size_t n, size_t k) {
+        Case c{ld, ld, n};
+        c.k = k;
+        return stagger(c);
+    };
+    EXPECT_EQ(deep(5120, 128, 5120), (Stagger{0, 16, 0}));
+    EXPECT_EQ(deep(5120, 128, 5119), (Stagger{0, 16, 1}));
+    EXPECT_EQ(deep(5376, 128, 5376), none);
+    EXPECT_EQ(deep(5376, 4096, 5376), (Stagger{1, 16, 0}));
 
     EXPECT_EQ(stagger({1536, 1536, 4096, 64, AMDGPU::Processor::gfx1151}), none);
     EXPECT_EQ(stagger({1536, 1536, 4096, 64, AMDGPU::Processor::gfx1170, rocisa::DataType::Float}), none);

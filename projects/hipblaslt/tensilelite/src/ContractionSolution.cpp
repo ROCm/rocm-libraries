@@ -1512,14 +1512,22 @@ namespace TensileLite
 
         // Mapping 1 offsets by N tile and spreads the reads of B; mapping 0 offsets by M tile and
         // spreads those of A. B gains more, but needs one N tile per channel.
-        const size_t nTiles  = CeilDivide(problem.freeSizeB(0), size_t(sizeMapping.macroTile.y));
-        const size_t mapping = aliasedB && nTiles >= period / interleave ? 1 : 0;
+        const size_t nTiles     = CeilDivide(problem.freeSizeB(0), size_t(sizeMapping.macroTile.y));
+        const bool   fewNTiles  = nTiles < period / interleave;
+        const size_t mapping    = aliasedB && !fewNTiles ? 1 : 0;
+        const bool   oneChannel = rowsRepeatEvery(aliasedB ? problem.b() : problem.a(), period);
 
-        // The kernel offsets by DepthU << shift. Rows that already alternate between two channels
-        // need only half an interleave step.
-        const bool   twoChannels = mapping == 1 && !rowsRepeatEvery(problem.b(), period);
-        const size_t step        = twoChannels ? interleave / 2 : interleave;
-        size_t       shift       = 0;
+        // Few N tiles and a deep K: rows that alternate between two channels gain nothing.
+        constexpr size_t deepK = 5120;
+        const bool       deep  = fewNTiles && problem.boundSize(0) >= deepK;
+        if(deep && !oneChannel)
+            return std::nullopt;
+
+        // The kernel offsets by DepthU << shift. Half an interleave step is faster for deep K, and
+        // enough for mapping 1 when rows already alternate between two channels.
+        const bool   halfStep = deep || (mapping == 1 && !oneChannel);
+        const size_t step     = halfStep ? interleave / 2 : interleave;
+        size_t       shift    = 0;
         while((sizeMapping.depthU * elementBytes << shift) < step)
             ++shift;
         return std::make_tuple(mapping, staggerU, shift);
