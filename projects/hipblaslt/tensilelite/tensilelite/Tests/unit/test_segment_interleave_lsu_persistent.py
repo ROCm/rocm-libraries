@@ -5,6 +5,8 @@
 DataParallel and StreamK kernels take the layouts of the non-persistent kernel. What a
 persistent kernel adds is checked here on derived solutions and emitted assembly:
 
+- the read addresses and TDM component bases are the code of the non-persistent kernel,
+  whose addresses test_segment_interleave_lsu.py checks, with this kernel's layout;
 - every tile rebuilds the TDM component bases and each LSU group's read addresses;
 - the LocalSplitU reduction scratch and the epilogue vectors start at LDS offset 0, over
   the interleaved components, so their use has to be ordered: last local read, reduction,
@@ -22,8 +24,7 @@ import pytest
 from tensilelite.SolutionStructs.segment_interleave import (
     _footprint, _tensor_footprint, paired_buffer_layout_reason)
 from test_segment_interleave_lsu import (
-    _BF16, _LSU_CONFIGS, _MX_CONFIGS, _MXF8, _emit_read_addresses, _interleaved_address,
-    _unpadded)
+    _BF16, _LSU_CONFIGS, _MX_CONFIGS, _MXF8)
 from test_segment_interleave_policy import _lds_configuration, derive  # noqa: F401
 from test_halfplr_streamk_rejects import _gp_gfx1250  # noqa: F401
 
@@ -183,120 +184,92 @@ def test_lds_regions_fit_and_components_do_not_overlap(derive, mode, name, vecto
     assert sol["LdsOffsetBias"] == 0 and not sol["_SeparateEpilogueLds"]
 
 
-# ---- read side: every LSU group reads the interleaved element, as rebuilt per tile ----
+# ---- addresses: the non-persistent code, with this kernel's layout ----
 
-@pytest.mark.parametrize("mode,name", _GENERATED)
-def test_local_reads_hit_the_interleaved_element(derive, assembler, monkeypatch, mode, name):
-    base, out = _derive(derive, mode, 0, name)
-    assert base["Valid"] and base["LDSSegmentInterleave"] == 0, out
-    sol, out = _derive(derive, mode, 1, name)
-    assert sol["Valid"] and sol["LDSSegmentInterleave"] == 1, out
+def _address_code(sol, assembler, monkeypatch):
+    """{(tensor, stage): [code of each emission]} for the LDS addresses of a kernel.
 
-    baseReads = _emit_read_addresses(base, assembler, monkeypatch)
-    monkeypatch.undo()
-    # _run_lanes starts from the lane id alone, so an address that depended on the previous
-    # tile's register contents would not evaluate.
-    reads = _emit_read_addresses(sol, assembler, monkeypatch)
-    monkeypatch.undo()
-    assert reads and len(reads) == len(baseReads)
-    for (tc, dest, lanes), (baseTc, baseDest, baseLanes) in zip(reads, baseReads):
-        assert (tc, dest) == (baseTc, baseDest)
-        assert lanes == [_interleaved_address(base, sol, tc, a) for a in baseLanes], (tc, dest)
-    # LSU groups differ by their K slice.
-    waves = sol["MIWaveGroup"][0] * sol["MIWaveGroup"][1]
-    kSlice = sol["DepthU"] // sol["LocalSplitU"] * int(sol["ProblemType"]["DataType"].numBytes())
-    tc, _, lanes = baseReads[0]
-    first, other = (_unpadded(base, tc, lanes[w * 32] - base["LdsOffset%s" % tc]) for w in (0, waves))
-    assert other - first == kSlice
-
-    # Same parameters, non-persistent: identical addresses wherever the layouts are the same.
-    reference, out = _derive(derive, None, 1, name)
-    assert reference["Valid"], out
-    if _lds_configuration(reference) == _lds_configuration(sol):
-        assert reads == _emit_read_addresses(reference, assembler, monkeypatch)
-    else:
-        assert name.startswith("mx_") and _is_paired(reference) and not _is_paired(sol)
-
-
-@pytest.mark.parametrize("mode,name", [case for case in _GENERATED if case[1] in _MX_CONFIGS])
-def test_mx_scale_reads_keep_their_offset_from_the_scale_base(derive, assembler, monkeypatch,
-                                                              mode, name):
-    base, out = _derive(derive, mode, 0, name)
-    assert base["Valid"], out
-    sol, out = _derive(derive, mode, 1, name)
-    assert sol["Valid"] and sol["LDSSegmentInterleave"] == 1, out
-    scales = ("MXSA", "MXSB")
-    baseReads = _emit_read_addresses(base, assembler, monkeypatch, scales)
-    monkeypatch.undo()
-    reads = _emit_read_addresses(sol, assembler, monkeypatch, scales)
-    assert {tc for tc, _, _ in reads} == set(scales) and len(reads) == len(baseReads)
-    o = sol["LDSSegInterleaveOffsets"]
-    for (tc, dest, lanes), (baseTc, baseDest, baseLanes) in zip(reads, baseReads):
-        assert (tc, dest) == (baseTc, baseDest)
-        assert ([a - o["ldsBase" + tc] for a in lanes]
-                == [a - base["LdsOffset" + tc] for a in baseLanes]), (tc, dest)
-
-
-# ---- write side: the TDM component bases ----
-
-def _tdm_component_addresses(sol, assembler, monkeypatch):
-    """{tensor: [LDS address of component 0, component 1]} from the emitted TDM base code."""
+    The stages are the three steps of the read-address setup, the local reads and the TDM
+    component bases. Scratch registers are numbered in order of appearance and the layout's
+    bases and strides are named, so the code of two kernels compares equal when they compute
+    the same addresses from their layouts, whatever registers were free.
+    """
+    from tensilelite.Components.LocalRead import LocalReadMFMA
+    from tensilelite.Components.LraTileAssignment import LraTileAssignmentMFMA
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
+    o = sol["LDSSegInterleaveOffsets"]
+    layout = {o[key]: "<%s>" % key for key in (
+        "ldsBaseA", "ldsBaseB", "ldsBaseMXSA", "ldsBaseMXSB", "writeStrideBytes",
+        "readStrideBytesA", "readStrideBytesB") if o.get(key)}
+
+    def normalized(module):
+        lines = (line.partition("//")[0].strip() for line in str(module).splitlines())
+        scratch = {}
+        code = []
+        for line in lines:
+            if not line or line.startswith("/*"):
+                continue
+            line = re.sub(r"\b[sv]\d+\b", lambda m: scratch.setdefault(m[0], "%s<%u>" % (m[0][0], len(scratch))), line)
+            code.append(re.sub(r"(?<= )(0x[0-9a-f]+|\d+)\b",
+                               lambda m: layout.get(int(m[0], 0), m[0]), line))
+        return code
+
     recorded = {}
-    original = KernelWriterAssembly.tdmWaveLdsAddr
 
-    def record(self, kernel, tc, numComp, pieceBytes, ldsConstOffset, blockSize, padSize,
-               offsetIdx, tmpIdx):
-        module = original(self, kernel, tc, numComp, pieceBytes, ldsConstOffset, blockSize,
-                          padSize, offsetIdx, tmpIdx)
-        recorded.setdefault(tc, (numComp, "s%u" % offsetIdx, str(module)))
-        return module
+    def hook(cls, method, stage):
+        original = getattr(cls, method)
 
-    monkeypatch.setattr(KernelWriterAssembly, "tdmWaveLdsAddr", record)
+        def wrapped(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            tensor = next((a["tensorChar"] for a in args if isinstance(a, dict) and "tensorChar" in a),
+                          next((a for a in args if isinstance(a, str)), None))
+            module = result[0] if stage == "read" else result
+            recorded.setdefault((tensor, stage), []).append(normalized(module))
+            return result
+        monkeypatch.setattr(cls, method, wrapped)
+
+    hook(LraTileAssignmentMFMA, "__call__", "tile")
+    hook(KernelWriterAssembly, "lraFinalOffset", "final offset")
+    hook(KernelWriterAssembly, "lraDeclareAddresses", "base")
+    hook(LocalReadMFMA, "__call__", "read")
+    hook(KernelWriterAssembly, "tdmWaveLdsAddr", "tdm")
     _, _, error = _emit(sol, assembler)
     monkeypatch.undo()
     assert error == 0
-    ops = {"s_mul_i32": lambda a, b: a * b, "s_add_u32": lambda a, b: a + b,
-           "s_lshr_b32": lambda a, b: a >> b, "s_and_b32": lambda a, b: a & b}
-    addresses = {}
-    for tc, (numComp, offsetReg, text) in recorded.items():
-        addresses[tc] = []
-        for component in range(numComp):
-            registers = {offsetReg: component}
-            for line in text.splitlines():
-                code = line.partition("//")[0].strip()
-                if not code or code.startswith("/*"):
-                    continue
-                op, dst, *args = code.replace(",", " ").split()
-                assert op in ops, line
-                registers[dst] = ops[op](*(registers[a] if a in registers else int(a, 0)
-                                           for a in args))
-            addresses[tc].append(registers[offsetReg])
-    return addresses
+    return recorded
+
+
+_STAGES = ("tile", "final offset", "base", "read", "tdm")
 
 
 @pytest.mark.parametrize("mode,name", _GENERATED)
-def test_tdm_writes_each_component_where_the_reads_expect_it(derive, assembler, monkeypatch,
-                                                             mode, name):
+def test_addresses_are_computed_as_in_the_non_persistent_kernel(derive, assembler, monkeypatch,
+                                                                mode, name):
+    reference, out = _derive(derive, None, 1, name)
+    assert reference["Valid"], out
+    sol, out = _derive(derive, mode, 1, name)
+    assert sol["Valid"] and sol["LDSSegmentInterleave"] == 1, out
+    code = _address_code(sol, assembler, monkeypatch)
+    tensors = ("A", "B", "MXSA", "MXSB") if name in _MX_CONFIGS else ("A", "B")
+    assert {(tc, stage) for tc in tensors for stage in _STAGES} <= set(code)
+    assert code == _address_code(reference, assembler, monkeypatch)
+
+
+@pytest.mark.parametrize("mode,name", _GENERATED)
+def test_tdm_writes_each_component_at_its_layout_base(derive, assembler, monkeypatch, mode, name):
     sol, out = _derive(derive, mode, 1, name)
     assert sol["Valid"], out
     o = sol["LDSSegInterleaveOffsets"]
-    written = _tdm_component_addresses(sol, assembler, monkeypatch)
-    assert {"A", "B"} <= set(written)
-    for tc in ("A", "B"):
+    code = _address_code(sol, assembler, monkeypatch)
+    for tc in ("A", "B") + (("MXSA", "MXSB") if name in _MX_CONFIGS else ()):
         base = o.get("ldsBase" + tc, sol["LdsOffset" + tc])
-        assert written[tc][0] == base, tc
-        if not o.get("aBaseline" if tc == "A" else "bBaseline"):
-            assert written[tc] == [base, base + o["writeStrideBytes"]], tc
-    for tc in ("MXSA", "MXSB"):
-        if tc in written:
-            assert written[tc][0] == o["ldsBase" + tc], tc
-
-    reference, out = _derive(derive, None, 1, name)
-    assert reference["Valid"], out
-    if _lds_configuration(reference) == _lds_configuration(sol):
-        assert written == _tdm_component_addresses(reference, assembler, monkeypatch)
+        named = "<ldsBase%s>" % tc if base and "ldsBase" + tc in o else base
+        for scale, *_, add in code[tc, "tdm"]:
+            # address = component * stride + base
+            assert add == "s_add_u32 s<0>, s<0>, %s" % named, tc
+            if tc in ("A", "B") and not o.get("aBaseline" if tc == "A" else "bBaseline"):
+                assert scale == "s_mul_i32 s<0>, s<0>, <writeStrideBytes>", tc
 
 
 # ---- emitted kernel: per-tile rebuild and LDS hand-offs ----
@@ -433,9 +406,7 @@ def test_tail_loop_resets_every_lds_pointer(derive, assembler, monkeypatch, mode
     asem = 32 if name.startswith("mx_") else 1
     sol, out = _derive(derive, mode, 1, name, AssertSummationElementMultiple=asem)
     assert sol["Valid"] and not sol.get("_TailFolding") and not sol["NoTailLoop"], out
-    reads = _emit_read_addresses(sol, assembler, monkeypatch)
-    monkeypatch.undo()
-    writer, lines, error = _emit(sol, assembler)
+    _, lines, error = _emit(sol, assembler)
     assert error == 0
     start, close = _first(lines, _LOOP_START), _first(lines, _LOOP_CLOSE)
     mainLoopEnd = _first(lines, r"^label_LoopEndL:")
@@ -468,7 +439,6 @@ def test_tail_loop_resets_every_lds_pointer(derive, assembler, monkeypatch, mode
         for site in inTail(r"^s_sub_u32 s\[sgprtdm\w+\+1\], s\[sgprtdm\w+\+1\], %u\b" % block):
             assert re.search(r"^s_cbranch_scc1 ", lines[site - 1])
             assert re.search(r"^s_cmp_lt_u32 s\[sgprtdm\w+\+1\], %u\b" % block, lines[site - 2])
-        assert all(0 <= address < block for _, _, lanes in reads for address in lanes)
         for tc in "AB":
             whole = o.get("aBaseline" if tc == "A" else "bBaseline", False)
             state = dict(sol._state)
@@ -614,11 +584,10 @@ def test_rotated_reads_match_the_non_persistent_kernel(derive, assembler, monkey
     assert reference["Valid"], out
     sol, out = _derive_rotate(derive, mode, name)
     assert sol["Valid"], out
-    tensors = ("A", "B", "MXSA", "MXSB") if name.startswith("mx_") else ("A", "B")
-    # The lanes run the tile's read-address setup, rotate deltas and pair offsets included.
-    reads = _emit_read_addresses(sol, assembler, monkeypatch, tensors)
-    monkeypatch.undo()
-    assert reads == _emit_read_addresses(reference, assembler, monkeypatch, tensors)
+    # The rotate deltas and the pair offsets are part of the read-address setup.
+    code = _address_code(sol, assembler, monkeypatch)
+    assert {(tc, stage) for tc in ("A", "B") for stage in _STAGES} <= set(code)
+    assert code == _address_code(reference, assembler, monkeypatch)
 
 
 @pytest.mark.parametrize("name", _ROTATE_NAMES)
