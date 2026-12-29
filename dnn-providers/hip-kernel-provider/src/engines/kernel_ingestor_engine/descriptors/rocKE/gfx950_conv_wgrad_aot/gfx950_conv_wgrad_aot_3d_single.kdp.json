@@ -3,7 +3,7 @@
   "id": "88bc1820-a0ee-5f98-aa36-7b93e8095c0f",
   "name": "hipkernel:gfx950_conv_wgrad_aot_3d_single",
   "matchers": [
-    "0f7f7a5e-6a0f-5a7b-9a35-7d5b8f3c1e01"
+    "5c973622-ab6f-45a3-ad95-9cd1171e2335"
   ],
   "engine": "93516445-f059-43b8-8edc-981bea990619",
   "dispatch": "0f7f7a5e-6a0f-5a7b-9a35-7d5b8f3c1e02",
