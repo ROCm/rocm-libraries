@@ -120,6 +120,8 @@ namespace rocwmma
         // Since we cannot natively accumulate in the desired type,
         // we must convert to native accum type, perform mfma and convert
         // the accum result back to the desired type.
+        // The accum is rounded to the desired type after every mfma block,
+        // so results depend on BlockK and on how K is split.
         // Warning: This can be very slow!
         template <typename InputTA,
                   typename InputTB,

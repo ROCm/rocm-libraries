@@ -140,7 +140,7 @@ Supported data types:
 |                              |            |           | 32+           |           gfx950           |        \-          |
 +------------------------------+------------+-----------+---------------+----------------------------+--------------------+
 |                              |            |           | 16            |      gfx1250, gfx1251      |        \-          |
-|     f8(bf8) / f16 / f16      |     16     |    16     +---------------+----------------------------+--------------------+
+|     f8(bf8) / f16 / f16**    |     16     |    16     +---------------+----------------------------+--------------------+
 |                              |            |           | 32            |      gfx1250, gfx1251      |        \-          |
 |                              |            |           +---------------+----------------------------+--------------------+
 |                              |            |           | 64            |      gfx1250, gfx1251      |        \-          |
@@ -238,7 +238,7 @@ Supported data types:
 
     \* BlockK range specifies the minimum recommended value. Below this value padding is used which may impact performance. Above this value powers of 2 are acceptable. In practice, BlockK values are typically 32 or less.
 
-    \*\* On CDNA architectures, matrix unit accumulation is performed in natively 32-bit precision and then converted to the target data type.
+    \*\* A 16-bit compute (accumulator) type is rounded to its data type after every MMA block, not once per ``mma_sync`` call. On CDNA architectures, each MFMA block converts the accumulator to 32-bit precision, accumulates in 32-bit precision and converts the result back to the 16-bit type. On RDNA architectures, the native WMMA instructions with a 16-bit accumulator round each block result in the same way. A fragment whose K is larger than the block K of the target is computed as several blocks, so its result depends on the block K of the target (for example, K=16 for f16 on gfx942 and K=32 on gfx950) and on how K is split across ``mma_sync`` calls. Use an f32 accumulator, for example f16 / f32 / f32 or f16 / f16 / f32, when this precision matters.
 
 .. note::
     rocWMMA supports partial fragment sizes where ``FragMNK`` may be smaller than the ``BlockMNK`` sizes listed in the table above. These fragments are internally padded to nearest supported ``BlockMNK`` sizes.
