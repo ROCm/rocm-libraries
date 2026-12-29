@@ -184,9 +184,12 @@ int UlpIndex(float value)
     return (bits & 0x8000) ? -(bits & 0x7fff) : bits;
 }
 
-// Dense and paged kernels do the same arithmetic on the same values, except that the compiler
-// may fuse the last multiply with the conversion to Data in one of them only. Rounding once
-// instead of twice moves a rare element to the neighbouring value.
+// Dense and paged kernels do the same arithmetic on the same values. On the 64-row tiles the
+// compiler fuses the last multiply with the conversion to Data in one of them only. Rounding
+// once instead of twice moves a rare element to the neighbouring value.
+constexpr int kMaxUlps                 = kTileM == 64 ? 1 : 0;
+constexpr std::size_t kElemsPerRounded = 5000; // at most one rounded element per this many
+
 void ExpectSameOutput(const FwdResult& dense, const FwdResult& paged, const std::string& what)
 {
     AssertNotAllZero(dense.out, "dense.out");
@@ -195,11 +198,11 @@ void ExpectSameOutput(const FwdResult& dense, const FwdResult& paged, const std:
     std::size_t num_different = 0;
     for(std::size_t i = 0; i < dense.out.size(); ++i)
     {
-        ASSERT_LE(std::abs(UlpIndex(dense.out[i]) - UlpIndex(paged.out[i])), 1)
+        ASSERT_LE(std::abs(UlpIndex(dense.out[i]) - UlpIndex(paged.out[i])), kMaxUlps)
             << what << " elem=" << i << " dense=" << dense.out[i] << " paged=" << paged.out[i];
         num_different += dense.out[i] != paged.out[i];
     }
-    EXPECT_LE(num_different, dense.out.size() / 1000) << what;
+    EXPECT_LE(num_different, dense.out.size() / kElemsPerRounded + 1) << what;
 }
 
 using Epilogue =

@@ -3485,6 +3485,147 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertNotIn("-wwm-regalloc=fast", line)
 
 
+# Types for the generated paged-KV API. The conditions come from the renderer, and
+# fmha_fwd_pagedkv_tdm_sched_applicable from fmha_fwd.hpp.
+_HOST_PAGED_STUB = """#pragma once
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <utility>
+namespace ck_tile {
+using index_t = int;
+struct stream_config { void* stream_id_ = nullptr; };
+struct gfx125_t {};
+inline int& stub_num_cus() { static int num_cus = 256; return num_cus; }
+inline std::string get_device_name() { return "gfx1250"; }
+inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(void*) {
+    return {static_cast<std::uint32_t>(stub_num_cus()), 8u};
+}
+constexpr int integer_divide_ceil(int x, int y) { return (x + y - 1) / y; }
+template <bool> struct SimplifiedGenericAttentionMask {};
+enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM_SCHED };
+enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
+}
+enum class mask_enum { no_mask, mask_top_left, mask_bottom_right, window_generic };
+enum class bias_enum { no_bias, elementwise_bias, alibi };
+struct FmhaFwdBf16 {};
+struct FmhaFwdFp16 {};
+template <int HDim, typename, bool, int M0, int N0, int, int, int, int, bool, auto Pipeline, bool,
+          typename, auto, bool, bool, bool, bool, bool, bool, bool, bool, bool Sink, int>
+struct fmha_fwd_pagedkv_traits_ {
+    static std::string name() {
+        const bool sched = Pipeline == ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED;
+        return std::string(sched ? "sched " : "qr ") + std::to_string(M0) + " " +
+               std::to_string(N0) + " " + std::to_string(Sink);
+    }
+};
+struct fmha_fwd_pagedkv_traits {
+    int hdim_q, hdim_v;
+    std::string data_type;
+    bool is_group_mode = false, is_v_rowmajor = true, has_logits_soft_cap = false;
+    mask_enum mask_type = mask_enum::no_mask;
+    bias_enum bias_type = bias_enum::no_bias;
+    bool has_lse = false, use_pagedkv = true, do_fp8_static_quant = false;
+    bool skip_min_seqlen_q = false, has_sink = false;
+};
+struct fmha_fwd_pagedkv_args {
+    int batch, nhead_q, hdim_q, hdim_v, seqlen_q, max_seqlen_q, seqlen_k, page_block_size;
+    int window_size_left, window_size_right, sink_size;
+    bool is_gappy;
+    const void* seqlen_k_ptr = nullptr;
+    const void* sink_ptr = nullptr;
+};
+template <typename Trait, typename Arch>
+float fmha_fwd_pagedkv_(const ck_tile::stream_config&, const fmha_fwd_pagedkv_args&) {
+    std::cout << Trait::name();
+    return 0;
+}
+"""
+
+_HOST_PAGED_MAIN = """
+int main() {
+    fmha_fwd_pagedkv_traits t;
+    fmha_fwd_pagedkv_args a;
+    int mask, bias, sink_ptr;
+    if(!(std::cin >> t.data_type >> t.hdim_q >> t.is_group_mode >> mask >> bias >> t.has_lse
+         >> t.has_sink >> sink_ptr >> a.sink_size >> a.batch >> a.nhead_q >> a.seqlen_q
+         >> a.max_seqlen_q >> a.seqlen_k >> a.page_block_size >> a.is_gappy
+         >> a.window_size_left >> a.window_size_right >> ck_tile::stub_num_cus())) return 2;
+    t.hdim_v = a.hdim_q = a.hdim_v = t.hdim_q;
+    t.mask_type = static_cast<mask_enum>(mask);
+    t.bias_type = static_cast<bias_enum>(bias);
+    a.sink_ptr = sink_ptr ? &a : nullptr;
+    fmha_fwd_pagedkv(t, a, ck_tile::stream_config{});
+}
+"""
+
+
+class _CompiledPagedDispatcher:
+    def __init__(self, test, api):
+        directory = tempfile.TemporaryDirectory(prefix="fmha-paged-dispatch-host-")
+        test.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        header = (_FMHA_EXAMPLE_DIR / "fmha_fwd.hpp").read_text()
+        (applicable,) = re.findall(
+            r"^inline bool fmha_fwd_pagedkv_tdm_sched_applicable\(.*?^}\n",
+            header,
+            re.M | re.S,
+        )
+        block = root / "ck_tile" / "ops" / "fmha" / "block"
+        block.mkdir(parents=True)
+        (block / "variants.hpp").write_text("#pragma once\n")
+        (root / "fmha_fwd.hpp").write_text(_HOST_PAGED_STUB + applicable)
+        source = root / "api.cpp"
+        source.write_text(api + _HOST_PAGED_MAIN)
+        self.binary = root / "dispatcher"
+        result = subprocess.run(
+            [_HOST_CXX, "-std=c++17", "-O0", "-Wsign-compare", "-Werror"]
+            + ["-I", str(root), str(source), "-o", str(self.binary)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        test.assertEqual(result.returncode, 0, result.stderr)
+
+    def run(self, **changes):
+        """(pipeline, M, N, sink) of the selected instance, None if there is none."""
+        case = dict(
+            dtype="bf16",
+            hdim=64,
+            group=0,
+            mask=0,
+            bias=0,
+            lse=0,
+            has_sink=0,
+            sink_ptr=0,
+            sink_size=0,
+            batch=1,
+            nhead_q=16,
+            seqlen_q=128,
+            max_seqlen_q=None,
+            seqlen_k=16384,
+            page=128,
+            gappy=0,
+            window_size_left=-1,
+            window_size_right=-1,
+            num_cus=256,
+        )
+        if changes.keys() - case.keys():
+            raise ValueError(f"unknown fields: {changes.keys() - case.keys()}")
+        case.update(changes)
+        if case["max_seqlen_q"] is None:
+            case["max_seqlen_q"] = case["seqlen_q"]
+        out = subprocess.run(
+            [str(self.binary)],
+            input=" ".join(map(str, case.values())) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        ).stdout.split()
+        return (out[0], int(out[1]), int(out[2]), int(out[3])) if out else None
+
+
 class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
     """Every QRKSVS_TDM_SCHED dispatch branch carries exactly one
     fmha_fwd_pagedkv_tdm_sched_applicable call with the expected arguments."""
@@ -3594,6 +3735,65 @@ class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
         self.assertEqual(
             api.count("a.sink_ptr != nullptr && a.sink_size == 0" + gate), sinks["t"]
         )
+
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_compiled_dispatch(self):
+        api_pool, _ = get_pagedkv_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="",
+            receipt=0,
+            optdim_list=[64, 128],
+            mask_impl="simplified",
+        )
+        dispatch = _CompiledPagedDispatcher(self, api_pool.api)
+        causal = dict(mask=1, window_size_left=-1, window_size_right=0)
+        sink = dict(has_sink=1, sink_ptr=1)
+        d128 = dict(hdim=128)
+        # Expected: (pipeline, M, N, sink), None: no instance, and the caller uses split-KV.
+        for changes, expected in (
+            # The page holds whole N tiles.
+            (dict(), ("sched", 64, 128, 0)),
+            (dict(page=256), ("sched", 64, 256, 0)),
+            (dict(page=512), ("sched", 64, 256, 0)),
+            (dict(page=192), None),
+            (dict(page=64), None),
+            (dict(page=0), None),
+            # M64 up to one M128 workgroup per CU.
+            (dict(page=256, nhead_q=256), ("sched", 64, 256, 0)),
+            (dict(page=256, nhead_q=257), ("sched", 128, 128, 0)),
+            # N256 needs keys to iterate over.
+            (dict(page=256, seqlen_k=1024), ("sched", 64, 256, 0)),
+            (dict(page=256, seqlen_k=1023), ("sched", 64, 128, 0)),
+            (dict(page=256, seqlen_k=2047, nhead_q=129), ("sched", 64, 128, 0)),
+            (dict(causal, page=256), ("sched", 64, 128, 0)),
+            (dict(causal, page=256, seqlen_q=1024), ("sched", 64, 256, 0)),
+            (dict(seqlen_k=0), ("sched", 64, 128, 0)),
+            (dict(seqlen_q=1), ("sched", 64, 128, 0)),
+            # is_gappy has no meaning in batch mode.
+            (dict(gappy=1), ("sched", 64, 128, 0)),
+            (dict(group=1), ("sched", 64, 128, 0)),
+            (dict(group=1, gappy=1), None),
+            # A sink logit needs both has_sink and sink_ptr, and no mask sink tokens.
+            (sink, ("sched", 64, 128, 1)),
+            (dict(sink, page=256), ("sched", 64, 256, 1)),
+            (dict(sink, group=1), ("sched", 64, 128, 1)),
+            (dict(sink_ptr=1), None),
+            (dict(has_sink=1), None),
+            (dict(sink, sink_size=2), None),
+            (dict(lse=1), None),
+            (dict(bias=1), None),
+            # D128 has generic instances for what qr_pagedkv_tdm_sched declines.
+            (d128, ("sched", 128, 128, 0)),
+            (dict(d128, page=64), ("qr", 64, 64, 0)),
+            (dict(d128, group=1, gappy=1), ("qr", 64, 64, 0)),
+            (dict(d128, bias=1), ("qr", 64, 64, 0)),
+            (dict(d128, **sink), ("sched", 128, 128, 1)),
+            (dict(d128, group=1, **sink), ("sched", 128, 128, 1)),
+            (dict(d128, sink_size=2, **sink), ("qr", 64, 64, 1)),
+        ):
+            for dtype in ("bf16", "fp16"):
+                with self.subTest(dtype=dtype, **changes):
+                    self.assertEqual(dispatch.run(dtype=dtype, **changes), expected)
 
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
@@ -5023,8 +5223,64 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 if expected[1] is not None:
                     self.assertEqual(tile.F_bn0, expected[1])
 
-    def test_v128_async_o_span_uses_tile_bm0_minus_one(self):
-        for hdim in (128, 192):
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_batch_m64_calls_on_the_complete_chain(self):
+        # One call that takes an M64 tile, and changes that keep it, take the sink instance or
+        # leave qr_tdm_sched. (pipeline, M, LSE, sink) of the selected instance.
+        m64 = ("qr_tdm_sched", 64, "f", "f")
+        fallback = ("qr_tdm", 128, "f", "f")
+        for hdim in (64, 128, 192):
+            # The asynchronous O store of D128 / D192 needs an aligned O.
+            unaligned = m64 if hdim == 64 else fallback
+            pool, kernels = get_fwd_blobs(
+                targets=["gfx1250"],
+                kernel_filter="*_bf16_*",
+                receipt=600,
+                optdim_list=[hdim],
+                mask_impl="simplified",
+            )
+            dispatch = _CompiledDispatcher(self, pool, kernels)
+            by_id = {idx: k for k, idx in dispatch.kernel_ids}
+            sink = dict(sink=1, has_sink_ptr=1)
+            for changes, expected in (
+                (dict(), m64),
+                (dict(seqlen_k=0), m64),
+                (dict(has_cu_sk=1), m64),
+                (dict(has_cu_sq=1), m64),
+                (dict(lse=1), ("qr_tdm_sched", 64, "t", "f")),
+                (sink, ("qr_tdm_sched", 64, "f", "t")),
+                (dict(sink, lse=1), ("qr_tdm", 128, "t", "t")),
+                (dict(o_offset=8), unaligned),
+                (dict(stride_o=1028), unaligned),
+                (dict(stride_o=1 << 26), unaligned),
+                (dict(seqlen_q=127), ("qr_tdm", 64, "f", "f")),
+            ):
+                args = dict(
+                    num_cus=256,
+                    batch=1,
+                    nhead_q=64,
+                    nhead_k=64,
+                    hdim_q=hdim,
+                    hdim_v=min(hdim, 128),
+                    seqlen_q=128,
+                    seqlen_k=4096,
+                )
+                args.update(changes)
+                with self.subTest(hdim=hdim, **changes):
+                    k = by_id[dispatch.run(**args)[0]]
+                    self.assertEqual(
+                        (
+                            k.F_pipeline.tag,
+                            k.F_tile.F_bm0,
+                            k.F_pipeline.F_lse,
+                            k.F_pipeline.F_sink,
+                        ),
+                        expected,
+                    )
+
+    def test_async_o_span_uses_tile_bm0_minus_one(self):
+        # The last row holds hdim_v 2-byte elements.
+        for hdim, row_bytes in ((128, 256), (192, 256), (256, 512)):
             _, kernels = get_fwd_blobs(
                 targets=["gfx1250"],
                 kernel_filter="*qr_tdm_sched*",
@@ -5038,7 +5294,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 cond = str(trait.constraint)
                 expected_max_row = k.F_tile.F_bm0 - 1
                 self.assertIn(
-                    f"{expected_max_row} * static_cast<uint64_t>(a.stride_o) * 2 + 256",
+                    f"{expected_max_row} * static_cast<uint64_t>(a.stride_o) * 2 "
+                    f"+ {row_bytes} <= ",
                     cond,
                 )
 
