@@ -292,7 +292,18 @@ namespace
         }
     };
 
+#if defined(__powerpc64__) || defined(__PPC64__)
+    // The _Float16 ABI for ppc64le is not yet finalized: amd-clang has added
+    // support for the type, but GCC has not, so the GCC-built libstdc++ runtime
+    // provides no RTTI (typeinfo) for _Float16. gtest names typed suites via
+    // typeid(T).name(), so including it here fails to link. Drop FP16 on ppc64le.
+    // Tracked by ROCm/TheRock#11015: re-enable once the ABI is finalized
+    // and libstdc++ ships the typeinfo. amd-clang has provisional support
+    // (ROCm/llvm-project#3810).
+    using InputTypes = ::testing::Types<float32_t, bfloat16_t, int8_t>;
+#else
     using InputTypes = ::testing::Types<float32_t, float16_t, bfloat16_t, int8_t>;
+#endif
     TYPED_TEST_SUITE(LdsRFRoundtrip, InputTypes);
 
     TYPED_TEST(LdsRFRoundtrip, SquareK16)
