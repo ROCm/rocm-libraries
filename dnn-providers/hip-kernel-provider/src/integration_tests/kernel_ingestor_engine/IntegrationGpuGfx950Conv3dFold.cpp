@@ -82,7 +82,7 @@ const std::array<Problem3d, 5>& problems()
         {"DepthFilterStrided", 2, 64, 64, {8, 14, 14}, {3, 1, 1}, {2, 1, 1}, {1, 0, 0}},
         {"ImageFilter", 2, 64, 64, {4, 28, 28}, {1, 3, 3}, {1, 1, 1}, {0, 1, 1}},
         // No channel count the vectorized cells address, and a strided image stem.
-        {"ImageStem", 2, 3, 45, {4, 56, 56}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}},
+        {"ImageStem", 2, 3, 45, {8, 112, 112}, {1, 7, 7}, {1, 2, 2}, {0, 3, 3}},
         // An odd extent on each axis: the last samples are not the last elements.
         {"StridedPointwise", 2, 64, 128, {7, 28, 27}, {1, 1, 1}, {2, 2, 2}, {0, 0, 0}},
     }};
