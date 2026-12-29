@@ -636,16 +636,27 @@ def tdmWaveComponents(ks, tc):
     component, so WaveIdx is unused. The offset is nonzero only for a run of
     waves that starts above wave 0, which no shift alone reaches. A scale on more
     waves than it has K-groups (tdmScaleKGroups) gives each K-group 1 << shift waves.
+    On an evenly spaced run of waves (a power-of-two stride, e.g. the even waves 0,2,4,6)
+    the shift also drops the stride bits, so the first wave of each K-group's run is
+    component (WaveIdx - offset) >> shift.
     """
     numComp, waves = tdmWavePartition(ks, tc)
     kGroups = tdmScaleKGroups(ks, tc)
-    if (kGroups and numComp > kGroups and numComp % kGroups == 0
-            and waves == tuple(range(waves[0], waves[0] + numComp))):
+    if kGroups and numComp > kGroups and numComp % kGroups == 0:
+        stride = waves[1] - waves[0]
         repeat = numComp // kGroups
-        if repeat & (repeat - 1) == 0:
+        # A strided run carries MXSA/MXSB on every other wave under TDMFuse 0 and 1 (the two
+        # groupings checked on hardware); TDMFuse 2/3 keep the row split, which
+        # _validateMXScaleKGroupSplit rejects. It needs at least two K-groups: with one there is
+        # no K-group axis for the row split to misplace.
+        if (stride > 0 and stride & (stride - 1) == 0
+                and (stride == 1 or (kGroups >= 2 and ks.get("TDMFuse", 0) in (0, 1)))
+                and waves == tuple(range(waves[0], waves[0] + stride * numComp, stride))
+                and repeat & (repeat - 1) == 0):
             # The writer's row split of a scale tile (numMxKGroups < numComp) is wrong wherever the
-            # K tail or a partial tile cuts a piece, so the extra waves repeat a K-group instead.
-            return kGroups, repeat.bit_length() - 1, waves[0]
+            # K tail or a partial tile cuts a piece, and its LDS layout is per-component rather than
+            # the K-group-major layout the reader assumes. The extra waves repeat a K-group instead.
+            return kGroups, (repeat.bit_length() - 1) + (stride.bit_length() - 1), waves[0]
     if numComp == 1:
         return numComp, None, 0
     if waves == tuple(range(numComp)):

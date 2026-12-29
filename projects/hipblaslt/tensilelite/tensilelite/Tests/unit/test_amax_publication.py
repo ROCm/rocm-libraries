@@ -9,7 +9,6 @@ are not GPU execution or native-assembly validation.
 from contextlib import contextmanager
 from types import SimpleNamespace
 import re
-import shutil
 
 import pytest
 import rocisa
@@ -20,6 +19,7 @@ from tensilelite.Common.DataType import DataType
 from tensilelite.Common.ValidParameters import makeValidWorkGroups
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 from rocisa_test_state import preserve_rocisa_kernel_state
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -70,7 +70,7 @@ class _Writer:
                         (IsaVersion(12, 5, 0), 32, "gfx1250-strict")])
 def target(request):
     isa, wave, arch = request.param
-    compiler = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
+    compiler = cxx_compiler()
     with preserve_rocisa_kernel_state():
         infos = makeIsaInfoMap([isa], compiler)
         applyArchCapOverrides(infos, [arch])

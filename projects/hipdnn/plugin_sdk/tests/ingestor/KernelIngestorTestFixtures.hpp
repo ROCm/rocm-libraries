@@ -1430,7 +1430,9 @@ public:
                                   BenchmarkPlan<StubHandle>::Timer timer = {},
                                   const std::map<size_t, std::set<std::string>>& launchesBySlot
                                   = {},
-                                  EngineIdentity identity = {})
+                                  EngineIdentity identity = {},
+                                  std::vector<int32_t> behaviorNotes = {},
+                                  bool retainGraphForSlotSerialization = false)
     {
         graphMatchConfig() = GraphMatchConfig{};
         GraphMatchRegistry::registerSymbol(GRAPH_MATCH, &slottedGraphMatch);
@@ -1439,7 +1441,8 @@ public:
         engine.name = "test:slotted";
         engine.graphMatchNativeSymbol = GRAPH_MATCH;
         engine.sharedWorkspaceToken = SHARED_TOKEN;
-
+        engine.behaviorNotes = std::move(behaviorNotes);
+        engine.retainGraphForSlotSerialization = retainGraphForSlotSerialization;
         std::vector<KernelSlotInput> inputs;
         std::vector<DispatchDescriptor> dispatches;
         const auto& names = slotNames();

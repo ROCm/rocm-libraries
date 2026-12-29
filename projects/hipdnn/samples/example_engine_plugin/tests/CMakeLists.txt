@@ -93,7 +93,15 @@ target_include_directories(
         ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
 
+set_target_properties(
+    hipdnn_example_provider_unit_tests
+    PROPERTIES
+        INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+        BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}
+)
+
 include(GoogleTest)
+
 if(TEST_ENVIRONMENT)
     gtest_discover_tests(hipdnn_example_provider_unit_tests
         DISCOVERY_MODE PRE_TEST

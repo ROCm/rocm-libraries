@@ -27,11 +27,11 @@ struct ProblemDescriptionTag
 {
 };
 
-struct ProblemDescription : ProblemDescriptionBase,
-                            ProblemDescriptionTag
+struct MIOPEN_INTERNALS_EXPORT ProblemDescription : ProblemDescriptionBase,
+                                                    ProblemDescriptionTag
 #if MIOPEN_ENABLE_SQLITE
     ,
-                            SQLiteSerializable<ProblemDescription>
+                                                    SQLiteSerializable<ProblemDescription>
 #endif
 {
     // Forward
@@ -138,8 +138,8 @@ struct ProblemDescription : ProblemDescriptionBase,
     // This declaration marks pooling as a primitive with tuning enabled.
     // Any tunable solver would be able pick it and fetch a db instance in ExecutePrimitive.
     // It has to be discoverable via ADL from problem description.
-    friend auto GetDb(const ExecutionContext& context,
-                      const ProblemDescriptionTag&) -> PerformanceDb;
+    MIOPEN_INTERNALS_EXPORT friend auto GetDb(const ExecutionContext& context,
+                                              const ProblemDescriptionTag&) -> PerformanceDb;
 
 private:
     Direction direction;
