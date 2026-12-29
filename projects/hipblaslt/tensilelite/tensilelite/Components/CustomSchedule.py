@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import rocisa
 from dataclasses import dataclass, field, asdict
 from rocisa.code import KernelBody, Label, Macro, Module, RegSet, SrdUpperValue, \
                         StructuredModule, TextBlock, ValueEndif, ValueIf, ValueElseIf, ValueSet, SignatureBase
@@ -526,7 +527,7 @@ def hasCustomSchedule(kernel):
         return False, None
     if not kernel["EnableMatrixInstruction"]:
         return False, None
-    if not kernel["ISA"] == IsaVersion(9,5,0):
+    if not rocisa.archCapsForIsa(tuple(kernel["ISA"])).get("HasCustomMainLoopSchedule"):
         return False, None
     if isMixed(kernel):
         return False, None

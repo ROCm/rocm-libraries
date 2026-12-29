@@ -33,10 +33,9 @@ import contextlib
 import copy
 import functools
 import re
-import shutil
 
 from rocisa_test_state import preserve_rocisa_kernel_state
-from toolchain_test_helpers import shared_assembler, shared_full_isa_info_map
+from toolchain_test_helpers import cxx_compiler, shared_assembler, shared_full_isa_info_map
 
 # --- assembly canonicalization ---------------------------------------------
 
@@ -155,7 +154,7 @@ def _init_rocisa_for(kernel):
 
     isa = tuple(kernel["ISA"])
     wavefront = kernel["WavefrontSize"]
-    asmpath = shutil.which("amdclang++") or "/usr/bin/amdclang++"
+    asmpath = cxx_compiler()
     ri = rocisa.rocIsa.getInstance()
     ri.init(isa, asmpath)
     ri.setKernel(isa, wavefront)
