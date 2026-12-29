@@ -125,8 +125,8 @@ pack's native score (`heuristics/<ued id>/sort_kernel_catalog/default/tflops/`, 
 in DVC through `heuristics.dvc`). It is a gradient-boosted tree ranker on measured TFLOPS,
 trained on gfx1250 measurements of every instance each graph admits (`uhd_gen generate
 --collect-only`) over the 1102-shape selection corpus, a `hipdnn_corpus_gen` set of the engine's served
-shapes and a set of grouped shapes, with a fixed fifth of each held out and validated on the device
-before it was bound. Retrain it after any change to the catalog's families or knobs, or to
+shapes and a set of grouped shapes, with a fixed fifth of the first two and a tenth of the grouped
+set held out, and validated on the device before it was bound. Retrain it after any change to the catalog's families or knobs, or to
 the split-K policy (the degree changes what a kernel's timing means), as the gfx950 page
 describes.
 
