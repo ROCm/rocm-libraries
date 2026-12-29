@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,15 +25,6 @@
 #define TESTING_CSC2DENSE_HPP
 
 #include "testing_csx2dense.hpp"
-
-template <typename T>
-void testing_csc2dense_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-    static constexpr hipsparseDirection_t DIRA = HIPSPARSE_DIRECTION_COLUMN;
-    testing_csx2dense_bad_arg<DIRA, T>(hipsparseXcsc2dense<T>);
-#endif
-}
 
 template <typename T>
 void testing_csc2dense(Arguments argus)
