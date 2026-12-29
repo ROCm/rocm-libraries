@@ -37,6 +37,9 @@ call, naming the slot each token names as an absolute phase, and an `ActionRecor
 marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
 program order and derives the frame contract from the marked swaps.
 
+A kernel whose tokens nothing reads gets none (`Mode.writesTokens`): its entry points put only the
+action data on their instructions, and `checkNoTokens` refuses one that has a token anyway.
+
 The barrier planner runs on the finished kernel and asks which LDS buffers each instruction names
 (`buffersOf`). The record of an instruction's action says it; an instruction StinkyTofu is told
 nothing about, such as one outside that region or in a kernel that stays Off, takes a `NOTE` record
@@ -241,6 +244,19 @@ def _attachTokens(inst, tokens, data=None):
     return inst
 
 
+def checkNoTokens(body, kernelName=""):
+    """Refuse a token on any instruction of `body`, a kernel written without them. Tokens on some
+    of its LDS accesses alone would order those against nothing."""
+    from ...ir import sched_is_instruction
+    left = [item for item in body.flatitems()
+            if sched_is_instruction(item) and item.getMemToken() is not None]
+    if left:
+        raise GirFrameCheckError("%s is written without memory tokens, but %d instruction(s) carry "
+                                 "one, such as %s"
+                                 % (kernelName or "kernel", len(left),
+                                    [type(item).__name__ for item in left[:3]]))
+
+
 def liveOperands(kernel):
     """The main-loop operands `kernel` carries."""
     operands = ["A", "B"] + [tc for tc in ("MXSA", "MXSB") if tdmMemberIsLive(kernel, tc)]
@@ -365,6 +381,7 @@ class LdsStorageMap:
             if t.dcpTokenGate:
                 usedTokens.update(token for row in t.dcp.values() for token in row)
             t.epilogue = max(usedTokens) + 1
+        states.girTagging = GirFrameMode.writesTokens(kernel)
         states.girRecording = recordsKernel(kernel)
         states.girNoting = notesBuffers(kernel)
         states.girRegionOpen = False
@@ -613,6 +630,17 @@ class GirFrameRecorder:
     def _newAction(self, record):
         return self.actions.add(record)
 
+    def _tagging(self):
+        """Whether the kernel's instructions carry tokens (`Mode.writesTokens`)."""
+        return bool(getattr(self.states, "girTagging", True))
+
+    def _tag(self, inst, tokens, data=None):
+        """Put `tokens` on `inst` in a kernel written with them, and the provisional GIR action data
+        `data` when there is one."""
+        if self._tagging():
+            return _attachTokens(inst, tokens, data)
+        return inst if data is None else _stamp(inst, data)
+
     def _note(self, tokens):
         """The provisional data of an instruction that names the buffers `tokens` and is no action
         of the contract, or None when the kernel's buffers are not noted."""
@@ -622,14 +650,14 @@ class GirFrameRecorder:
                      "Other")
 
     def buffersOf(self, inst):
-        """The buffers `inst` names, or None. While it carries a token as well, the two must agree
-        when the storage check runs."""
+        """The buffers `inst` names, or None. When the storage check runs, its token must say the
+        same, or be missing in a kernel written without tokens."""
         data = inst.getGirActionData()
         buffers = self.actions.records[data["action_id"]].buffers if data is not None else None
         if checking():
             memToken = inst.getMemToken()
             tokens = None if memToken is None else tuple(int(t) for t in memToken.tokens)
-            if tokens != buffers:
+            if tokens != (buffers if self._tagging() else None):
                 raise GirFrameCheckError("%s: a %s carries tokens %s but is recorded with buffers %s"
                                          % (getattr(self.states, "kernelName", "") or "kernel",
                                             type(inst).__name__, tokens, buffers))
@@ -699,7 +727,7 @@ class GirFrameRecorder:
                 if data is not None and not permute:
                     _stamp(inst, data)
             else:
-                _attachTokens(inst, tokens, self._note(tokens) if permute and not gir else data)
+                self._tag(inst, tokens, self._note(tokens) if permute and not gir else data)
         return item
 
     def retagWrite(self, write):
@@ -708,7 +736,7 @@ class GirFrameRecorder:
         data = write.getGirActionData()
         if data is None or self.actions.records[data["action_id"]].kind == NOTE:
             tokens = self.storages.only(LOCAL_WRITES, WRITE)
-            _attachTokens(write, tokens, self._note(tokens))
+            self._tag(write, tokens, self._note(tokens))
             return write
         operands = [OPERANDS[access["operand"]] for access in data["accesses"]]
         return self.ldsAccess(write, operand(*operands), WRITE,
@@ -731,7 +759,7 @@ class GirFrameRecorder:
 
         def tagOnce(inst):
             comp._tagLoad = None
-            _attachTokens(inst, named, action)
+            self._tag(inst, named, action)
 
         comp.mem_token = named
         comp._tagLoad = tagOnce
@@ -750,8 +778,8 @@ class GirFrameRecorder:
         girLoad = self._accessStamp(STAGED_TILE_LDS, FILL, tokens)
         girStore = self._accessStamp(STAGED_TILE_LDS, DRAIN, tokens)
         store.mem_token = named
-        store._tagStore = lambda inst, t=named, a=girStore: _attachTokens(inst, t, a)
-        store._tagLoad = lambda inst, t=named, a=girLoad: _attachTokens(inst, t, a)
+        store._tagStore = lambda inst, t=named, a=girStore: self._tag(inst, t, a)
+        store._tagLoad = lambda inst, t=named, a=girLoad: self._tag(inst, t, a)
         return store
 
     def swap(self, item, tc, stream):
@@ -879,7 +907,7 @@ class GirFrameRecorder:
             self._check(storage, WRITE, tokens)
         fence = self._fenceStamp(storage, tokens, guards)
         for inst in _instructions(item, (SBarrier,)):
-            _attachTokens(inst, tokens, fence)
+            self._tag(inst, tokens, fence)
         return item
 
 
