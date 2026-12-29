@@ -634,6 +634,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
+    if(const auto admitted = conv3d_wgrad::admission(bound, kernel))
+    {
+        return *admitted;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {

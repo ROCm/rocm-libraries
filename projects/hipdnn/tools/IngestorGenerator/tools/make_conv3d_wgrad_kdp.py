@@ -43,7 +43,7 @@ def main() -> None:
     load = lambda name: json.loads((bundle / name).read_text())  # noqa: E731
     kmd = load(f"{bundle.name}.kmd.json")
     engine = load(f"{bundle.name}.ued.json")["id"]
-    matcher = load("conv3d_wgrad_kernel_match.umd.json")["id"]
+    matcher = load("kernel_dtype_matches_graph.umd.json")["id"]
     # A direct instance's metadata: the fields the 3-D instances leave at a neutral value.
     direct = json.loads(
         (bundle / "artifacts" / f"{bundle.name}_c2b_bf16.kdp.json").read_text()

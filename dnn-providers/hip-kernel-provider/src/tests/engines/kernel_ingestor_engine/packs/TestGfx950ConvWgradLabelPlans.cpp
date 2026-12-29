@@ -609,6 +609,10 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
         {
             continue; // the NCHW prep, tail and transpose kernels are not instances
         }
+        if(kernel.pack.find("_wgrad_aot_3d_") != std::string::npos)
+        {
+            continue; // the 3-D pack plans its own kernels and packages their folds as sources
+        }
         auto values = kernel.metadata;
         values.insert(loaded.defaults.begin(), loaded.defaults.end()); // KMD defaults
         const ShippedMetadata metadata{values};

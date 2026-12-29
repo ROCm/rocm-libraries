@@ -39,6 +39,8 @@ using hipdnn_plugin_sdk::ingestor::PreparedDispatch;
 
 constexpr std::string_view ENGINE_NAME = "hipkernel:Gfx950ConvWgradAot";
 constexpr std::string_view SYMBOL_PREFIX = "hipkernel.gfx950_conv3d_wgrad";
+/// The instance_id prefix of the pack's kernels, which no 2-D instance carries.
+constexpr std::string_view INSTANCE_PREFIX = "wgrad3d-";
 constexpr uintptr_t ALIGNMENT = 16;
 
 [[noreturn]] void refuse(std::string_view message)
@@ -72,14 +74,6 @@ std::optional<Plan> kernelPlan(const conv_aot::Match3d& match, const KernelDefin
         return std::nullopt;
     }
     return plan;
-}
-
-bool kernelMatches(const MatchContext& /*context*/,
-                   const BoundTokens& bound,
-                   const KernelDefinition& kernel)
-{
-    const auto match = servedMatch(bound);
-    return match && kernelPlan(*match, kernel).has_value();
 }
 
 /// The two launches' signatures (conv_direct_arg_names for wgrad with `kd`'s p_Do, and
@@ -263,9 +257,20 @@ void registerSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope)
     static const DispatchHandler s_single(s_loader, false);
     static const DispatchHandler s_fold(s_loader, true);
     const std::string prefix(SYMBOL_PREFIX);
-    scope.add(prefix + ".kernel_match", &kernelMatches);
     scope.add(prefix + ".single_dispatch", &s_single);
     scope.add(prefix + ".fold_dispatch", &s_fold);
+}
+
+std::optional<bool> admission(const BoundTokens& bound, const KernelDefinition& kernel)
+{
+    const auto* label = conv_aot::KernelMetadata{kernel}.stringField("instance_id");
+    const bool packKernel = label != nullptr && label->rfind(INSTANCE_PREFIX, 0) == 0;
+    const auto match = servedMatch(bound);
+    if(!packKernel && !match)
+    {
+        return std::nullopt;
+    }
+    return packKernel && match && kernelPlan(*match, kernel).has_value();
 }
 
 std::optional<double> fallbackScore(const BoundTokens& bound, const KernelDefinition& kernel)
