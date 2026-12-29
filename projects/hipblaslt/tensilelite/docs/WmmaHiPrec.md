@@ -77,11 +77,12 @@ a random coin.
 | C negate | rocisa `MFMAInstruction.negAcc`, `MXMFMAInstruction.negAcc` | Prints `neg_lo:[0,0,1]`, after the matrix reuse hints as the assembler requires. |
 | C negate in StinkyTofu | `LogicalInstructionData.hpp`, `ToStinkyTofuUtils.cpp`, `ToStinkyAsmPass.cpp` | `negAcc` of the MFMA and MX MFMA data becomes `negLo = {0, 0, 1}`. |
 
-Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; A and B both FP4;
-an accumulator other than FP32; sparse; complex; WMMA shapes other than 16x16; DirectToVgpr;
-`UseSubtileImpl`; `UseLoopModel`; `numSubTiles > 1`, `ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation;
-ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8 without MX blocks or with MX block 32
-on both sides.
+Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; A and B both FP4; an
+accumulator other than FP32; sparse; complex; WMMA shapes other than 16x16; DirectToVgpr; `UseSubtileImpl`;
+`UseLoopModel`; `numSubTiles > 1`, `ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation;
+ReuseAcrossPersistent; a third LDS buffer (`TDMPlusLdsBuf: 1`) with FlipNegate, because the frame contract
+that orders it needs a single main loop (`-1` keeps two buffers); `MIWaveTile` above 16, except for FP8
+without MX blocks or with MX block 32 on both sides.
 
 StreamK is supported. A tile split along K is safe: each
 part sets its signs up at its own start and restores them before it stores its partial sum.

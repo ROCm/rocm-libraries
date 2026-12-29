@@ -709,6 +709,10 @@ def _wmmaHiPrecRejectReason(state):
     return "each operand fragment must be loaded once per K step"
   if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):
     return "no F32X emulation or ReuseAcrossPersistent"
+  # FlipNegate emits one main loop per wave coin, and the frame contract that orders a third LDS
+  # buffer needs a single loop. An auto TDMPlusLdsBuf (-1) has already fallen back to two buffers.
+  if state.get("WmmaHiPrec") == "FlipNegate" and state.get("TDMPlusLdsBuf", 0) == 1:
+    return "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"
   # Wider wave tiles are validated for FP8 only: unscaled, or with MX block 32 on both sides.
   if max(state["MIWaveTile"]) > 16 and not (
       all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
@@ -9064,6 +9068,9 @@ class Solution(collections.abc.Mapping):
       # kernel keeps 2 buffers, as library logic that selected a triple kernel expects. -1 is
       # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
       if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
+        state["TDMPlusLdsBuf"] = 0
+      # FlipNegate cannot use the third buffer (_wmmaHiPrecRejectReason): auto keeps two.
+      if state["TDMPlusLdsBuf"] == -1 and state["WmmaHiPrec"] == "FlipNegate":
         state["TDMPlusLdsBuf"] = 0
       # Keep two buffers for explicit interleave and the auto WTCA trial.
       autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)

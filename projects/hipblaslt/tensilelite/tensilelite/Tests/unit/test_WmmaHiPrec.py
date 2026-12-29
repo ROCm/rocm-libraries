@@ -457,6 +457,18 @@ def test_streamk_mapping_borrows_the_gl2_prefetch_base(tmp_path, types):
     assert name in line or not writes & base, "overwrites the live base: " + line
 
 
+@pytest.mark.parametrize("value,autoBuffers", [("FlipNegate", 2), ("DoubleStep", 3)])
+def test_auto_third_lds_buffer(tmp_path, value, autoBuffers):
+  """TDMPlusLdsBuf=-1 takes the third LDS buffer with DoubleStep and keeps two with FlipNegate."""
+  emit = lambda extra: _emitVariant(tmp_path, 0, value,
+                                    {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2], "DepthU": 256,
+                                     "HalfPLR": 0}, LDSSegmentInterleave=0, TDMPlusLdsBuf=extra)
+  auto, two = emit(-1), emit(0)
+  assert (auto == two) == (autoBuffers == 2)
+  if autoBuffers == 3:
+    assert auto == emit(1)
+
+
 # ---- Rejected configurations --------------------------------------------------------------------
 
 def _state(**changes):
@@ -477,6 +489,8 @@ def _state(**changes):
   dict(DataTypeA=DataType("F4")),
   dict(MIWaveTile=[32, 8]),
   dict(MIWaveTile=[32, 8], MXBlockA=32, MXBlockB=32),
+  dict(WmmaHiPrec="FlipNegate", TDMPlusLdsBuf=0),
+  dict(WmmaHiPrec="DoubleStep", TDMPlusLdsBuf=1),
 ], ids=str)
 def test_supported_configurations_pass(changes):
   assert _wmmaHiPrecRejectReason(_state(**changes)) is None
@@ -505,6 +519,7 @@ def test_supported_configurations_pass(changes):
   (dict(InnerUnroll=2), "each operand fragment must be loaded once per K step"),
   (dict(UseF32XEmulation=True), "no F32X emulation or ReuseAcrossPersistent"),
   (dict(ReuseAcrossPersistent=1), "no F32X emulation or ReuseAcrossPersistent"),
+  (dict(WmmaHiPrec="FlipNegate", TDMPlusLdsBuf=1), "no third LDS buffer (TDMPlusLdsBuf=1) with FlipNegate"),
   (dict(MIWaveTile=[32, 8], DataTypeB=DataType("B8")), "MIWaveTile <= 16"),
   (dict(MIWaveTile=[8, 32], MXBlockA=32), "MIWaveTile <= 16"),
   (dict(MIWaveTile=[32, 8], MXBlockA=32, MXBlockB=32, MXBlockFreeA=32), "MIWaveTile <= 16"),
