@@ -156,7 +156,7 @@ norm check failed for the bias gradient of gemm 0: batch 0 has norm_error 2.4490
 
 With `norm_check_assert`, which YAML input enables by default and the command line and `--verify_strict` disable, the first failing norm check of D, E, the bias gradient or amaxD prints its line and then ends the run with exit code 1, before the line naming the solution.
 
-By default the exit code is 0 whether or not a check fails. With `--verify_strict`, the bench exits with code 2 when any check of D failed. It counts the checks of D only: the checks of E, the bias gradient and amaxD, and `--ulp`, don't affect this exit code.
+By default the exit code is 0 whether or not a check fails. With `--verify_strict`, the bench exits with code 2 when any check of D failed. It counts the checks of D only: the checks of E, the bias gradient and amaxD, and `--ulp`, don't affect this exit code. A case the bench rejects before running, for example because of invalid validation options, makes it exit with code 1 after the remaining cases have run.
 
 Verification computes one CPU reference per problem. For each solution, the bench compares the result of each validation launch with that reference. `--validation-iters` selects how many such launches to run and defaults to one. The bench also saves and checks the first cold launch, even with `--cold_iters 0`. The reported GEMM time covers the hot launches. The host comparisons add to total runtime for every selected datafile record and every solution in an `--algo_method all` sweep.
 

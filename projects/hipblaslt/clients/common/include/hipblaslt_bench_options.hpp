@@ -40,6 +40,10 @@ struct Arguments;
 // extra_check_failures counts the failed norm checks of E, the bias gradient and amaxD,
 // which do not affect the exit code; reported_failures is the sum of both.
 //
+// rejected_cases counts the cases HIPBLASLT_FAIL ended before running, such as invalid
+// validation options. The remaining cases still run, and verification_exit_code turns a run
+// that would exit 0 into exit code 1 when any case was rejected.
+//
 // post_bench_verify_iters is the number of untimed relaunches of each solution after timing
 // (0 turns them off); every relaunch must give the same D, bit for bit, as the first launch.
 // apply_to enables the CPU reference checks for that first launch in every selected case.
@@ -72,6 +76,7 @@ namespace hipblaslt_bench_options
     int64_t&     verification_failures();
     int64_t&     extra_check_failures();
     int64_t      reported_failures();
+    int64_t&     rejected_cases();
     int          verification_exit_code(int ret);
     // Defined in hipblaslt_arguments.cpp because tensilelite-tests compiles
     // hipblaslt_bench_options.cpp without the headers required by Arguments.

@@ -149,7 +149,10 @@ int hipblaslt_bench_datafile(const std::string& filter, bool any_stride, hipDevi
 int verification_exit(int ret)
 {
     const int code = hipblaslt_bench_options::verification_exit_code(ret);
-    if(code != ret)
+    if(code != ret && hipblaslt_bench_options::rejected_cases() > 0)
+        hipblaslt_cerr << "hipblaslt-bench: " << hipblaslt_bench_options::rejected_cases()
+                       << " case(s) rejected; exiting with code " << code << std::endl;
+    else if(code != ret)
         hipblaslt_cerr << "hipblaslt-bench: " << hipblaslt_bench_options::verification_failures()
                        << " --verify check(s) failed; exiting with code " << code
                        << " (--verify_strict)" << std::endl;
