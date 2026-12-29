@@ -46,6 +46,7 @@ namespace rpp {
 // x + k * kWidth; the result goes in v[0]. V is vfloat8 on HOST and float4 on HIP. x is a multiple
 // of the group size: 8 pixels on HIP, at least Op::kGroup on HOST (lanes past the row are
 // discarded).
+// Ops index v with static_for: a loop variable makes the compilers keep v in memory.
 // The ROI centre is truncated to whole pixels.
 struct CentreGaussian {
     int cx, cy;
@@ -65,10 +66,10 @@ struct Vignette {
 
     template <typename V, int C, int R>
     RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
-        for (int k = 0; k < R; k++) {
+        static_for<R>([&](auto k) {
             const V g = gain(Lanes<V>::x(x + k * Lanes<V>::kWidth), y);
-            for (int c = 0; c < C; c++) v[0][c][k] = v[0][c][k] * g;
-        }
+            static_for<C>([&](auto c) { v[0][c][k] = v[0][c][k] * g; });
+        });
     }
 };
 
@@ -88,10 +89,12 @@ struct NonLinearBlend {
 
     template <typename V, int C, int R>
     RPP_HOST_DEVICE void operator()(V (&v)[2][C][R], int x, int y) const {
-        for (int k = 0; k < R; k++) {
+        static_for<R>([&](auto k) {
             const V g = gain(Lanes<V>::x(x + k * Lanes<V>::kWidth), y);
-            for (int c = 0; c < C; c++) v[0][c][k] = (v[0][c][k] - v[1][c][k]) * g + v[1][c][k];
-        }
+            static_for<C>([&](auto c) {
+                v[0][c][k] = (v[0][c][k] - v[1][c][k]) * g + v[1][c][k];
+            });
+        });
     }
 };
 

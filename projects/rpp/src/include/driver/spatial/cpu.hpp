@@ -52,8 +52,8 @@ template <int C, typename T, int N, int R>
 void spatial_host_load(Srcs<T, N> src, PlaneSteps s, int x, vfloat8 (&v)[N][C][R]) {
     using IO = HostPixelIO<T>;
     constexpr int M = kHostIoPixels<T, C> / 8;
-    for (int i = 0; i < N; i++) {
-        for (int q = 0; q < R / M; q++) {
+    static_for<N>([&](auto i) {
+        static_for<R / M>([&](auto q) {
             T* p = src.p[i] + (x + q * kHostIoPixels<T, C>)*s.w;
             __m256 t[C * M];
             if constexpr (C == 1)
@@ -62,28 +62,30 @@ void spatial_host_load(Srcs<T, N> src, PlaneSteps s, int x, vfloat8 (&v)[N][C][R
                 IO::load_pkd3(p, t);
             else
                 IO::load_pln3(p, p + s.c, p + 2 * s.c, t);
-            for (int c = 0; c < C; c++)
-                for (int j = 0; j < M; j++) v[i][c][q * M + j] = {t[c * M + j]};
-        }
-    }
+            static_for<C>([&](auto c) {
+                static_for<M>([&](auto j) { v[i][c][q * M + j] = {t[c * M + j]}; });
+            });
+        });
+    });
 }
 
 template <bool Clamp, int C, typename T, int R>
 void spatial_host_store(const vfloat8 (&v)[C][R], T* dst, PlaneSteps d) {
     using IO = HostPixelIO<T>;
     constexpr int M = kHostIoPixels<T, C> / 8;
-    for (int q = 0; q < R / M; q++) {
+    static_for<R / M>([&](auto q) {
         T* out = dst + q * kHostIoPixels<T, C> * d.w;
         __m256 t[C * M];
-        for (int c = 0; c < C; c++)
-            for (int j = 0; j < M; j++) t[c * M + j] = v[c][q * M + j].v;
+        static_for<C>([&](auto c) {
+            static_for<M>([&](auto j) { t[c * M + j] = v[c][q * M + j].v; });
+        });
         if constexpr (C == 1)
             IO::template store<Clamp>(out, t);
         else if (d.w == 3)
             IO::template store_pkd3<Clamp>(out, t);
         else
             IO::template store_pln3<Clamp>(out, out + d.c, out + 2 * d.c, t);
-    }
+    });
 }
 
 // Optional native 8-bit path for a one-source op whose U8/I8 result depends only on the input

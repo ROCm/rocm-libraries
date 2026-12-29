@@ -59,49 +59,54 @@ __device__ __forceinline__ void spatial_hip_block(Srcs<T, N> in, HipPlaneSteps s
                                                   const Op& op) {
     with_row_end(n, [&](auto full) {
         float4 v[N][C][2];
-        auto keep = [&](int i, int c, const d_float8& t) {
+        auto keep = [&](auto i, auto c, const d_float8& t) {
             v[i][c][0] = t.f4[0];
             v[i][c][1] = t.f4[1];
         };
-        for (int i = 0; i < N; i++) {
+        // Constant indices keep v in registers rather than in scratch memory.
+        static_for<N>([&](auto i) {
             if (C == 3 && s.w == 3) {
                 load_row8<3, true>(full, in.p[i], 0, n, [&](T* p, uint) {
                     d_float24 rgb;
                     rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(p, &rgb);
-                    for (int c = 0; c < C; c++) keep(i, c, rgb.f8[c]);
+                    static_for<C>([&](auto c) { keep(i, c, rgb.f8[c]); });
                 });
             } else {
-                for (int c = 0; c < C; c++)
+                static_for<C>([&](auto c) {
                     load_row8<1, false>(full, in.p[i] + c * s.c, 0, n, [&](T* p, uint) {
                         d_float8 t;
                         rpp_hip_load8_and_unpack_to_float8(p, &t);
                         keep(i, c, t);
                     });
+                });
             }
-        }
+        });
         constexpr float offset = PixelTraits<T>::kOffset;
-        for (int i = 0; i < N; i++)
-            for (int c = 0; c < C; c++)
-                for (int k = 0; k < 2; k++) v[i][c][k] = v[i][c][k] + offset;
+        static_for<N>([&](auto i) {
+            static_for<C>([&](auto c) {
+                static_for<2>([&](auto k) { v[i][c][k] = v[i][c][k] + offset; });
+            });
+        });
         op(v, x, y);
-        auto result = [&](int c) {
+        auto result = [&](auto c) {
             d_float8 t;
-            for (int k = 0; k < 2; k++)
+            static_for<2>([&](auto k) {
                 t.f4[k] = from_working<T, !StoresUnclamped<Op>::value>(v[0][c][k]);
+            });
             return t;
         };
         if (C == 3 && d.w == 3) {
             d_float24 rgb;
-            for (int c = 0; c < C; c++) rgb.f8[c] = result(c);
+            static_for<C>([&](auto c) { rgb.f8[c] = result(c); });
             store_row8<3, true>(full, out, 0, n, [&](T* p, uint) {
                 rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &rgb);
             });
         } else {
-            for (int c = 0; c < C; c++) {
+            static_for<C>([&](auto c) {
                 d_float8 t = result(c);
                 store_row8<1, false>(full, out + c * d.c, 0, n,
                                      [&](T* p, uint) { rpp_hip_pack_float8_and_store8(p, &t); });
-            }
+            });
         }
     });
 }
