@@ -352,7 +352,8 @@ validParameters = { # we need to make sure this matches develop
     # True: a 64-bit sgpr pair base per tensor (GL2PrefetchBase{A,B,...}) plus a
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
-    # from the base (within one prefetch tile) must fit in 32 bits.
+    # from the base (within one prefetch tile) is signed and must fit in 31 bits
+    # (GL2PrefetchSAddrOffsetLimitCheck).
     # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
@@ -455,7 +456,7 @@ validParameters = { # we need to make sure this matches develop
     # two halves and is read unrotated through a third B (and MXSB) local-read address.
     # Odd nV, full-wave MXSB tiles and MX with nV > 2 on [4,1] need MIWaveGroup [2,2].
     #   0 = off (default), 1 = on.
-    "LDSSegmentBRotate": [0, 1],
+    "LDSSegmentBRotate": [-1, 0, 1],
     # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
     # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
     #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
@@ -465,6 +466,7 @@ validParameters = { # we need to make sure this matches develop
     #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
     #        where the conflict-free layout already fits the default span (the kernel would be identical).
     "MXScaleVgprInterleaveExtraVgpr": [False, True],
+    "LDSSegmentARotate": [-1, 0, 1],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed

@@ -22,6 +22,7 @@
 #
 ################################################################################
 
+from rocisa import rocIsa
 from rocisa.instruction import DSStoreB8, DSStoreB8HID16, ReadWriteInstruction, \
                         DSLoadD16HIU16, DSLoadD16HIU8, \
                         DSLoadU8, DSLoadU16, DSStoreD16HIB16, \
@@ -52,6 +53,15 @@ class MemoryInstruction:
         self.issueLatency = self.inst.issueLatency()
 
     def getInst(self, highBits=0):
+        # A d16_hi *load* does not preserve the destination register's low 16
+        # bits on DSLow16NotPreserve arches, so that variant is unusable there:
+        # the caller reads into the low half and packs with a shift instead (see
+        # EPackHiHalfB32). Clamp only the load request so callers pass just their
+        # intent; d16_hi *stores* read the high half out to memory and are
+        # unaffected by this cap.
+        if highBits and self.inst in (DSLoadU8, DSLoadU16) \
+                and rocIsa.getInstance().getArchCaps()["DSLow16NotPreserve"]:
+            highBits = 0
         if highBits:
             if self.inst is DSLoadU8:
                 return DSLoadD16HIU8

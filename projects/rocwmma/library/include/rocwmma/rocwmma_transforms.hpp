@@ -23,10 +23,15 @@
  * SOFTWARE.
  *
  *******************************************************************************/
+
+// Include rocwmma.hpp before the include guard. If this header is included
+// first, rocwmma.hpp includes rocwmma_impl.hpp, which needs the declarations
+// below. With the guard already defined, that nested include would be skipped.
+#include "rocwmma.hpp"
+
 #ifndef ROCWMMA_TRANSFORMS_API_HPP
 #define ROCWMMA_TRANSFORMS_API_HPP
 
-#include "rocwmma.hpp"
 #include "rocwmma_transforms_impl.hpp"
 
 namespace rocwmma
