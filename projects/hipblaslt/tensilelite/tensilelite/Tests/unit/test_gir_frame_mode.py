@@ -60,6 +60,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.keepsLegacyTripleBuffer(TDM3)
     for pgr in (0, 1, 2):
         assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=pgr)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ExpandPointerSwap=True)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 

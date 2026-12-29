@@ -97,7 +97,7 @@ OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
 #: Action record kinds.
 ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"        # the instructions of one LDS-address swap
-REBUILD = "rebuild"  # the LDS-address writes of a TDM descriptor rebuild that keeps their buffer
+REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM descriptor rebuild's
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
 OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
 FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
@@ -108,13 +108,18 @@ class ActionRecord(NamedTuple):
     """What the recorder notes about one action, by its provisional id: the stream an access
     belongs to, the kind of storage it touches and whether that rotates, the stream and operands a
     swap moves, or the stream of each buffer a fence guards ("" for one that does not rotate), in
-    the order of its accesses."""
+    the order of its accesses. `ahead` is how many buffers past the one its LDS address points at an
+    access goes, by its own offset: ExpandPointerSwap's second loop copy reads the other buffer that
+    way instead of swapping the address. `detour` marks a swap on an arm the tokens do not follow
+    (`GirFrameRecorder.detour`)."""
     kind: str
     stream: str = ""
     rotating: bool = False
     members: tuple = ()
     storage: str = ""
     guards: tuple = ()
+    ahead: int = 0
+    detour: bool = False
 
     def streamOf(self, index):
         """The stream the action's access number `index` rotates in, or "" when it does not."""
@@ -573,7 +578,7 @@ class GirFrameRecorder:
     def _newAction(self, record):
         return self.actions.add(record)
 
-    def _accessStamp(self, storage, role, tokens):
+    def _accessStamp(self, storage, role, tokens, ahead=0):
         """The provisional action data of a `role` access of `storage` carrying `tokens`, or None.
 
         It states the slot each token names as an absolute phase; `Finalize` turns that into a
@@ -605,7 +610,7 @@ class GirFrameRecorder:
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
                          for member in members for token in tokens)
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
-                                              storage=storage.kind))
+                                              storage=storage.kind, ahead=ahead))
         return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
 
     def _otherStamp(self):
@@ -613,12 +618,13 @@ class GirFrameRecorder:
             return None
         return Stamp(self._newAction(ActionRecord(OTHER)), "Other")
 
-    def ldsAccess(self, item, storage, role, tokens=None, gir=False):
+    def ldsAccess(self, item, storage, role, tokens=None, gir=False, ahead=0):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
         a `role` access of `storage`. Without `tokens`, the one list the storage can carry
         (`LdsStorageMap.only`). `tokens=()` names none: the access keeps no token, and when it is
         recorded StinkyTofu learns of it without the storage it touches. `gir` says GIR chose the
-        tokens, in its own numbering, so the storage check does not apply. A ds_bpermute moves
+        tokens, in its own numbering, so the storage check does not apply. `ahead` is the access's
+        `ActionRecord.ahead`. A ds_bpermute moves
         data between lanes without touching LDS memory, so it carries the tokens but describes no
         access. An `item` with no LDS instruction is refused: its access would go out without a
         token. Returns `item`."""
@@ -635,7 +641,7 @@ class GirFrameRecorder:
             tokens = self.storages.only(storage, role)
         elif not (gir or unnamed):
             self._check(storage, role, tokens)
-        data = None if gir else self._accessStamp(storage, role, tokens)
+        data = None if gir else self._accessStamp(storage, role, tokens, ahead)
         for inst in accesses:
             permute = isinstance(sched_rocisa_view(inst), DSBPermuteB32)
             if unnamed:
@@ -701,6 +707,32 @@ class GirFrameRecorder:
         data = Stamp(self._newAction(ActionRecord(SWAP, stream, True, members)), "Other")
         for inst in instructions:
             _stamp(inst, data)
+        return item
+
+    def detour(self, item):
+        """Mark the swaps in `item` as lying on an arm the tokens do not follow: it swaps addresses
+        without moving the cursors, so the tokens past the join name buffers as the other arm leaves
+        them, and `Finalize` takes its reference path down that one. Returns `item`."""
+        if not self.recording():
+            return item
+        records = self.actions.records
+        for inst in _flatItems(item):
+            data = getattr(inst, "getGirActionData", lambda: None)()
+            if data is not None and records[data["action_id"]].kind == SWAP:
+                records[data["action_id"]] = records[data["action_id"]]._replace(detour=True)
+        return item
+
+    def rewrite(self, item, tc, stream):
+        """Mark the instructions of `item` as one action that writes the `stream` LDS address of `tc`
+        with the value it holds and so moves no stream. Returns `item`."""
+        from ...ir import sched_is_instruction
+        if not self.recording():
+            return item
+        instructions = [inst for inst in _flatItems(item) if sched_is_instruction(inst)]
+        if instructions:
+            data = Stamp(self._newAction(ActionRecord(REBUILD, stream, members=(tc,))), "Other")
+            for inst in instructions:
+                _stamp(inst, data)
         return item
 
     def rebuild(self, item, keeps):

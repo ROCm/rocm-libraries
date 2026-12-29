@@ -27,6 +27,8 @@ _LOWERED = {
     "tdm2_pgr2": (corpus.CORPUS_CONFIG, 0, 1),
     "tdm2_pgr1": ("tensilelite/Tests/common/gsu/store_remap_accumulation_gfx1250.yaml", 0, 1),
     "tdm2_pgr1_one_wave": ("tensilelite/Tests/common/gemm/gfx12/cgemm_gfx1250.yaml", 1, 1),
+    "tdm2_eps": (corpus.CORPUS_CONFIG, 4, 1),
+    "tdm2_eps_streamk": (corpus.CORPUS_CONFIG, 8, 1),
     # StreamK with HalfPLR, at PGR1 and at PGR2.
     "half_plr": (_STREAMK + "sk_mxf8gemm_tdm_split.yaml", 1, 3),
 }
