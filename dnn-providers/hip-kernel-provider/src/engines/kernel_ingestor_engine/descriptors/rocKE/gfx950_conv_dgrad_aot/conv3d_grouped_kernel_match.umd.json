@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "044632ee-212a-5013-b6e9-06b1f31c7bf3",
+  "name": "3-D grouped dgrad kernel plans the graph's problem",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx950_conv3d_grouped_dgrad.kernel_match"
+}

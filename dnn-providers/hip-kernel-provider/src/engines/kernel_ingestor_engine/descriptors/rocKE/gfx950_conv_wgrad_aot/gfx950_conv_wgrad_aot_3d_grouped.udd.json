@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "0b2e11c3-ceba-53e6-8f72-64ec39821dbb",
+  "name": "Gfx950ConvWgradAot 3-D grouped dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv3d_grouped_wgrad.dispatch"
+}

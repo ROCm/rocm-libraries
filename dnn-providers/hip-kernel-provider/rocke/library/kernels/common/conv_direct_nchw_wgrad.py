@@ -1288,7 +1288,9 @@ def build_direct_conv_nchw_wgrad(
             """dY unit ``ui`` is the last row of the last channel and plane."""
             row = dy_units[ui][1]
             k = b.add(m_base, b.div(b.div(_unit_id(ui), ci(NVY)), ci(TH)))
-            at = b.land(b.cmp_eq(k, b.sub(K, c1)), b.cmp_eq(b.add(ho0, row), b.sub(Ho, c1)))
+            at = b.land(
+                b.cmp_eq(k, b.sub(K, c1)), b.cmp_eq(b.add(ho0, row), b.sub(Ho, c1))
+            )
             return b.land(
                 b.land(at, last_grp), b.land(last_img, b.cmp_eq(do1, b.sub(Do, c1)))
             )
@@ -1348,7 +1350,9 @@ def build_direct_conv_nchw_wgrad(
                 rem = b.sub(Wo, b.add(wo0, b.mul(v, ci(_RUN))))
                 vals = [b.vec_extract(val, e) for e in range(_RUN)]
                 if D3:
-                    vals = _ends(enumerate(vals), rem, _dy_last(ui, last_img, do1, _h), dy_end)
+                    vals = _ends(
+                        enumerate(vals), rem, _dy_last(ui, last_img, do1, _h), dy_end
+                    )
                 val = b.vec_pack(_masked(vals, rem), io)
             b.smem_store_vN(dy_lds, [c0, d], val, _RUN)
         i = 0

@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
@@ -1332,6 +1333,10 @@ double
 {
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
+    if(const auto score = conv3d_grouped::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound(E, context, bound);
     if(!matched)
     {
@@ -2575,6 +2580,7 @@ compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache()
 void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
+    conv3d_grouped::registerSymbols(scope, conv_aot::Direction::DGRAD);
 }
 
 void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)

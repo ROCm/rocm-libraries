@@ -37,6 +37,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
@@ -1764,6 +1765,10 @@ double
     // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
     // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
     // order rocKE's own dispatcher tries them in.
+    if(const auto score = conv3d_grouped::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
@@ -3141,6 +3146,7 @@ compilation::KpackModuleCache& gfx1250ConvFwdAotKpackModuleCache()
 void registerGfx950ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
+    conv3d_grouped::registerSymbols(scope, conv_aot::Direction::FWD);
 }
 
 void resetGfx950ConvFwdAotModuleCache()

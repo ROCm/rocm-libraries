@@ -966,9 +966,7 @@ class _DepthStream:
         b, p, params = self.b, self.p, self.params
         pad = b.const_i32(p.PAD)
         d, d_ok = self._undilate(b.add(self.d0, z), self.p_Di)
-        h, h_ok = self._undilate(
-            b.sub(b.add(y_iter, self.y0), pad), params["p_Hi"]
-        )
+        h, h_ok = self._undilate(b.sub(b.add(y_iter, self.y0), pad), params["p_Hi"])
         w, w_ok = self._undilate(
             b.sub(b.add(b.mul(q_pos, b.const_i32(p.stride)), W_lds_pos), pad),
             params["p_Wi"],
@@ -1488,9 +1486,7 @@ def build_direct_conv_16c(
     fp16x8_zero = b.zero_vec(io_type, 8)
     if spec.fold_k32:
         s_main = (
-            s_lane_k32
-            if not _upsample(p)
-            else b.sub(b.const_i32(p.KW - 1), s_lane_k32)
+            s_lane_k32 if not _upsample(p) else b.sub(b.const_i32(p.KW - 1), s_lane_k32)
         )
         for _, _, tap_row in _tap_rows(p):
             r_i = b.const_i32(tap_row)
@@ -2180,7 +2176,10 @@ def is_valid_spec_4c(spec: DirectConv4cSpec, arch: str = "gfx950") -> Tuple[bool
     if _depth(p) > 1 and (
         p.stride != 1 or _upsample(p) > 1 or spec.dgrad_fused_weights or spec.stage_rows
     ):
-        return False, "the 3-D 4c kernel computes stride 1 with neither weight nor row staging"
+        return (
+            False,
+            "the 3-D 4c kernel computes stride 1 with neither weight nor row staging",
+        )
     if p.cpg != 4 or p.kpg != 4:
         return False, f"DirectConv4cSpec expects cpg=kpg=4 (got {p.cpg}, {p.kpg})"
     if spec.block_groups % 16 != 0:
@@ -3418,7 +3417,8 @@ class DirectConv32cSpec:
             self.name,
             p.short(),
             f"bq{self.block_q}",
-            f"bg{self.block_groups}" + (f"_th{self.tile_h}" if self.tile_h else "")
+            f"bg{self.block_groups}"
+            + (f"_th{self.tile_h}" if self.tile_h else "")
             + ("_nq" if self.narrow_q else ""),
             "db" if self.double_buffer else "sb",
             flags={"bf16": p.dtype == "bf16", **_mfma_dtype_flags(p.dtype)},
@@ -3627,7 +3627,9 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
                     c=ch_off,
                 )
                 weights_rs.append(
-                    _load_elems(b, p.dtype, b_rsrc, b.mul(w_off, c_half_bytes), c0, FRAG)
+                    _load_elems(
+                        b, p.dtype, b_rsrc, b.mul(w_off, c_half_bytes), c0, FRAG
+                    )
                 )
             weights_r.append(weights_rs)
         weights.append(weights_r)
@@ -3718,7 +3720,8 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
         ch_start = atom_idx * 8
         W_lds_idx = b.add(
             b.mul(
-                b.add(q_in_lane, b.const_i32(q_subtile * Q_ATOM)), b.const_i32(c_stride_32c)
+                b.add(q_in_lane, b.const_i32(q_subtile * Q_ATOM)),
+                b.const_i32(c_stride_32c),
             ),
             b.const_i32(z * LDS_W + s_const),
         )
@@ -3858,9 +3861,7 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
                     safe_d_off = b.select(
                         store_ok, b.mul(d_base, c_half_bytes), oob_sentinel
                     )
-                    _store_from_f32(
-                        b, p.dtype, d_rsrc, safe_d_off, c0, acc_to_flush, 4
-                    )
+                    _store_from_f32(b, p.dtype, d_rsrc, safe_d_off, c0, acc_to_flush, 4)
                     accs_flat[flat] = zero_acc
                     continue
                 for octant in range(4):
