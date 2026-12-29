@@ -189,6 +189,180 @@ __device__ void tileUTask(const uint16_t* __restrict__ src,
     }
 }
 
+/// The tile path of FLIP_SWAP / PAD_TRANSPOSE pays off from this many elements of a filter, from
+/// this many padded channels and from this many pixels per channel of an input (a 64 x 64 tile
+/// with few channels or few pixels is mostly idle); the smaller tasks keep the element-wise loop.
+constexpr int64_t TILE_MIN_ELEMENTS = 65536;
+constexpr int32_t TILE_MIN_PADDED = 32;
+constexpr int32_t TILE_MIN_COLS = 24;
+
+/// What tileMapTask moves: PAD (a 16-bit input zero-padded along its channels, then transposed:
+/// src [batch][srcRows][cols] into dst [batch][cols][rows], the rows from srcRows up zero),
+/// FLIP_KCYX / FLIP_KYXC (a filter, K = rows, its C * taps = cols columns; the output line of
+/// column m is the flipped, channel-swapped one of Kind::FLIP_SWAP).
+enum class MapMode : int32_t
+{
+    PAD = 0,
+    FLIP_KCYX = 1,
+    FLIP_KYXC = 2,
+};
+
+/// The output line of source column @p col of a flip: dst[(c * taps + t) * K + k].
+template <MapMode MODE>
+__device__ int32_t mappedLine(int32_t col, int32_t cols, int32_t taps)
+{
+    if constexpr(MODE == MapMode::PAD)
+    {
+        return col;
+    }
+    else if constexpr(MODE == MapMode::FLIP_KCYX)
+    {
+        // col = c * taps + (taps - 1 - t)
+        const int32_t c = col / taps;
+        return c * taps + (taps - 1 - (col - c * taps));
+    }
+    else
+    {
+        // col = (taps - 1 - t) * channels + c, channels = cols / taps
+        const int32_t channels = cols / taps;
+        const int32_t tt = col / channels;
+        return (col - tt * channels) * taps + (taps - 1 - tt);
+    }
+}
+
+/// The 16-byte tile of tileUTask for the tasks of one range of @p blocks workgroups (this one
+/// is @p local): the tiles of the whole (batch, rows, cols) problem, grid-strided. The input
+/// matrix has srcRows (<= rows) rows of cols elements, the rest of the output's lines is zero.
+/// A 16-byte access stays inside its tensor (srcTotal elements of src); a slot that sticks out
+/// of it, or any slot on pointers that are not 16-byte aligned, is moved element by element.
+/// Forced inline: a call would make the compiler append the hidden kernel arguments (see ConvNchwPrep).
+template <MapMode MODE>
+__device__ __attribute__((always_inline)) void tileMapTask(const uint16_t* __restrict__ src,
+                            uint16_t* __restrict__ dst,
+                            int32_t batch,
+                            int32_t srcRows,
+                            int32_t rows,
+                            int32_t cols,
+                            int32_t taps,
+                            int32_t local,
+                            int32_t blocks,
+                            uint16_t* lds)
+{
+    constexpr int32_t TR = TILE;
+    auto tile = reinterpret_cast<uint16_t(*)[TILE + 2]>(lds);
+    constexpr int32_t SLOTS = prep::SLOTS_PER_LINE;
+    constexpr int32_t OUT_SLOTS = TR / 8 + 1;
+    const int32_t tilesRows = (rows + TR - 1) / TR;
+    const int32_t tilesCols = (cols + TILE - 1) / TILE;
+    const int64_t perImage = static_cast<int64_t>(tilesRows) * tilesCols;
+    const int64_t srcMatrix = static_cast<int64_t>(srcRows) * cols;
+    const int64_t dstMatrix = static_cast<int64_t>(rows) * cols;
+    const int64_t srcTotal = srcMatrix * batch;
+    const bool aligned
+        = ((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst)) & 15) == 0;
+    for(int64_t t = local; t < perImage * batch; t += blocks)
+    {
+        const int64_t b = t / perImage;
+        const int32_t rest = static_cast<int32_t>(t - b * perImage);
+        const int32_t row0 = rest / tilesCols * TR;
+        const int32_t col0 = rest % tilesCols * TILE;
+        const int32_t nr = min(TR, rows - row0);
+        const int32_t nc = min(TILE, cols - col0);
+        for(int32_t s = static_cast<int32_t>(threadIdx.x); s < TR * SLOTS; s += BLOCK_THREADS)
+        {
+            const int32_t r = s / SLOTS;
+            const int32_t k = s - r * SLOTS;
+            if(r >= nr)
+            {
+                continue;
+            }
+            // Element indices from src: the line [g, g + nc), the slot [a, a + 8).
+            const bool real = row0 + r < srcRows;
+            const int64_t g = b * srcMatrix + static_cast<int64_t>(row0 + r) * cols + col0;
+            const int64_t a = (g & ~int64_t{7}) + 8 * k;
+            if(a >= g + nc)
+            {
+                continue;
+            }
+            const int32_t lo = static_cast<int32_t>(a - g);
+            if(!real)
+            {
+                for(int32_t i = 0; i < 8; ++i)
+                {
+                    const int32_t e = lo + i;
+                    if(e >= 0 && e < nc)
+                    {
+                        tile[r][e] = 0;
+                    }
+                }
+            }
+            else if(aligned && a + 8 <= srcTotal)
+            {
+                const auto pack = *reinterpret_cast<const Pack<8>*>(src + a);
+                for(int32_t i = 0; i < 8; ++i)
+                {
+                    const int32_t e = lo + i;
+                    if(e >= 0 && e < nc)
+                    {
+                        tile[r][e] = pack.v[i];
+                    }
+                }
+            }
+            else
+            {
+                for(int32_t i = 0; i < 8; ++i)
+                {
+                    const int32_t e = lo + i;
+                    if(e >= 0 && e < nc)
+                    {
+                        tile[r][e] = src[a + i];
+                    }
+                }
+            }
+        }
+        __syncthreads();
+        for(int32_t s = static_cast<int32_t>(threadIdx.x); s < TILE * OUT_SLOTS; s += BLOCK_THREADS)
+        {
+            const int32_t c = s / OUT_SLOTS;
+            const int32_t k = s - c * OUT_SLOTS;
+            if(c >= nc)
+            {
+                continue;
+            }
+            // Element indices from dst: the output line [h, h + nr), the slot [a, a + 8).
+            const int32_t line = mappedLine<MODE>(col0 + c, cols, taps);
+            const int64_t h = b * dstMatrix + static_cast<int64_t>(line) * rows + row0;
+            const int64_t a = (h & ~int64_t{7}) + 8 * k;
+            if(a >= h + nr)
+            {
+                continue;
+            }
+            const int32_t lo = static_cast<int32_t>(a - h);
+            if(aligned && lo >= 0 && lo + 8 <= nr)
+            {
+                Pack<8> pack;
+                for(int32_t i = 0; i < 8; ++i)
+                {
+                    pack.v[i] = tile[lo + i][c];
+                }
+                *reinterpret_cast<Pack<8>*>(dst + a) = pack;
+            }
+            else
+            {
+                for(int32_t i = 0; i < 8; ++i)
+                {
+                    const int32_t e = lo + i;
+                    if(e >= 0 && e < nr)
+                    {
+                        dst[a + i] = tile[e][c];
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+
 /// ConvNchwTranspose16NarrowColsV<WIDTH>, block x of its grid.
 template <int32_t WIDTH>
 __device__ void narrowColsTask(const uint16_t* __restrict__ src,
@@ -455,6 +629,38 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
         const int64_t c = task.rows;
         const int64_t taps = task.cols;
         const int64_t total = k * c * taps;
+        if(total >= TILE_MIN_ELEMENTS)
+        {
+            // K = batch, C = rows, taps = cols; the K rows from blocksX up (blocksX > 0) are zero.
+            const int32_t srcRows = task.blocksX > 0 ? task.blocksX : task.batch;
+            if(task.variant == 0)
+            {
+                tileMapTask<MapMode::FLIP_KCYX>(src,
+                                                dst,
+                                                1,
+                                                srcRows,
+                                                task.batch,
+                                                task.rows * task.cols,
+                                                task.cols,
+                                                local,
+                                                blocks,
+                                                lds);
+            }
+            else
+            {
+                tileMapTask<MapMode::FLIP_KYXC>(src,
+                                                dst,
+                                                1,
+                                                srcRows,
+                                                task.batch,
+                                                task.rows * task.cols,
+                                                task.cols,
+                                                local,
+                                                blocks,
+                                                lds);
+            }
+            break;
+        }
         for(int64_t i = static_cast<int64_t>(local) * prep::BLOCK_THREADS + tid; i < total;
             i += static_cast<int64_t>(blocks) * prep::BLOCK_THREADS)
         {
@@ -479,6 +685,12 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
         const int32_t real = task.rows;
         const int32_t cols = task.cols;
         const int32_t padded = task.variant;
+        if(padded >= TILE_MIN_PADDED && cols >= TILE_MIN_COLS)
+        {
+            // src [batch][rows][cols] into dst [batch][cols][variant], the channels from rows up zero.
+            tileMapTask<MapMode::PAD>(src, dst, task.batch, real, padded, cols, 1, local, blocks, lds);
+            break;
+        }
         const int32_t total = task.batch * cols * padded;
         for(int32_t i = local * prep::BLOCK_THREADS + tid; i < total;
             i += blocks * prep::BLOCK_THREADS)
