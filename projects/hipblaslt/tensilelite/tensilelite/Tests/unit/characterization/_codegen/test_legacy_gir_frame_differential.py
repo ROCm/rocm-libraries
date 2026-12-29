@@ -7,7 +7,8 @@ In GIR frame modes Lower and Own a kernel carries the frame contract `Finalize` 
 swaps the recorder marked, and both GIR frame dumps are written: TensileLite's from that frame,
 StinkyTofu's from the contract it imported. `FrameDiff` compares them (structure, action
 coverage, frames, and the tokens of each hazard StinkyTofu finds). The mutation tests break
-one link of the chain each and expect the comparator to name it, or StinkyTofu to refuse the kernel.
+one link of the chain each and expect the comparator to name it, or TensileLite or StinkyTofu to
+refuse the kernel.
 CPU-only: gfx1250 assembly is emitted, nothing runs on a GPU.
 """
 
@@ -149,37 +150,33 @@ def _unmarked_swap(problem):
     return CORPUS_CONFIG, problem
 
 
+# The first entry that records a tdm2_pgr2 kernel, which is lowered.
+_LOWERED = next(entry for entry in MANIFEST
+                if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
+
+
+def _changeOne(body, change):
+    """`change(instruction, its action data, GirActionKind)` on `body` until it returns true."""
+    from rocisa.instruction import GirActionKind
+
+    assert any(item.getGirActionData() is not None and change(item, item.getGirActionData(),
+                                                              GirActionKind)
+               for item in body.flatitems() if hasattr(item, "getGirActionData"))
+
+
 def _lowered(change):
     """`change(instruction, its action data, GirActionKind)` alters the action data of a lowered
     kernel after `Finalize`, until it returns true for one instruction."""
     import rocisa
-    from rocisa.instruction import GirActionKind
 
     original = rocisa.toStinkyTofuModule
 
     def convert(body, *args, **kwargs):
-        assert any(item.getGirActionData() is not None and change(
-            item, item.getGirActionData(), GirActionKind)
-            for item in body.flatitems() if hasattr(item, "getGirActionData"))
+        _changeOne(body, change)
         return original(body, *args, **kwargs)
 
     rocisa.toStinkyTofuModule = convert
-    entry = next(entry for entry in MANIFEST
-                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
-    return entry.config, entry.problem
-
-
-def _wrong_gdelta(kind):
-    def change(inst, data, kinds):
-        accesses = data["accesses"]
-        if data["kind"] != getattr(kinds, kind).value or not accesses or accesses[0]["gen"] < 0:
-            return False
-        accesses[0]["gdelta"] += 1
-        inst.setGirActionData(data["action_id"], data["anchor_action"], getattr(kinds, kind),
-                              accesses)
-        return True
-
-    return _lowered(change)
+    return _LOWERED.config, _LOWERED.problem
 
 
 def _missing_fence():
@@ -203,8 +200,6 @@ def _forgotten_back_edge():
 
 _MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
               "unmarked_swap_three_buffers": lambda: _unmarked_swap(2),
-              "wrong_access": lambda: _wrong_gdelta("Ds"),
-              "wrong_barrier": lambda: _wrong_gdelta("Fence"),
               "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
 
 
@@ -268,9 +263,6 @@ def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp
 
 
 @pytest.mark.parametrize("mutation, reason", [
-    # A lowered kernel keeps its writer's tokens, which the contract has to explain one by one.
-    ("wrong_access", r"contract gives tokens \{\d\} but the producer \{\d\}: .*st\.ds_load"),
-    ("wrong_barrier", r"contract gives tokens \{\d\} but the producer \{\d\}: .*kind = fence"),
     ("missing_fence", r"a workgroup barrier names no buffer it guards"),
     # The loop model states its own contract.
     ("forgotten_back_edge", r"does not declare: \d+->\d+"),
@@ -278,3 +270,35 @@ def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp
 def test_stinkytofu_refuses_a_kernel_its_contract_does_not_describe(mutation, reason, tmp_path):
     code, output = _emit_in_child(mutation, str(tmp_path))
     assert code != 0 and re.search(reason, output), output[-4000:]
+
+
+@pytest.mark.parametrize("kind", ["Ds", "Fence"])
+def test_a_contract_that_names_another_buffer_than_the_recorder_noted_is_refused(
+        kind, monkeypatch, capsys):
+    """StinkyTofu takes the tokens of a lowered kernel from the contract alone, so a wrong delta
+    would order an access, or place a barrier, by the other buffer without a word."""
+    from tensilelite import KernelWriter
+
+    nameActions = KernelWriter.nameActions
+
+    def wrong(inst, data, kinds):
+        accesses = data["accesses"]
+        if data["kind"] != getattr(kinds, kind).value or not accesses or accesses[0]["gen"] < 0:
+            return False
+        accesses[0]["gdelta"] += 1
+        inst.setGirActionData(data["action_id"], data["anchor_action"], getattr(kinds, kind),
+                              accesses)
+        return True
+
+    def misname(writer, body):
+        frame = nameActions(writer, body)
+        _changeOne(body, wrong)
+        return frame
+
+    monkeypatch.setattr(KernelWriter, "nameActions", misname)
+    [(_base, _src, err)] = emit_kernels_from_config(_LOWERED.config, limit=1, arch="gfx1250",
+                                                    problem_index=_LOWERED.problem)
+    # The writer turns the refusal into a warning and an error code.
+    assert err != 0
+    assert re.search(r"1 instruction.*the contract gives tokens \[\d\] but the recorder \[\d\]",
+                     capsys.readouterr().out)
