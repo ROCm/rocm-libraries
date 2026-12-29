@@ -72,6 +72,17 @@ namespace rocwmma
     //! Transforms the input fragment to the target fragment type. This could include changing matrix context
     //! and/or changing data layout, as long as there is a path from the source register layout to the
     //! destination register layout.
+    //! The source and destination fragments must hold the same data. They must have:
+    //! - the same data type
+    //! - the same BlockDim and KDim. BlockDim is BlockM for matrix_a and BlockN for matrix_b and
+    //!   accumulator. KDim is BlockK for matrix_a and matrix_b, and BlockM for accumulator.
+    //! - the same scheduler
+    //! - the same size
+    //!
+    //! Fragments that do not meet these requirements fail to compile.
+    //! A change of matrix context keeps BlockDim and KDim, like apply_transpose(). E.g. the BlockDim and KDim of
+    //! fragment<matrix_a, M, N, K, ...> match fragment<matrix_b, N, M, K, ...>. A matrix_a <-> accumulator
+    //! transform requires accumulator BlockN == matrix_a BlockM and accumulator BlockM == matrix_a BlockK.
     //! @param frag Source fragment of type MatrixT with its associated block sizes, data type and layout
     //! @tparam DstFragT The target fragment type to transform to
     //! @tparam FragT The source incoming fragment type

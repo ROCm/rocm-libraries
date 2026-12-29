@@ -29,12 +29,15 @@
 # Each source becomes an object library that is not part of the default build.
 # Its test builds it and passes only if the build fails and the build output contains
 # the expected message (see check_compile_fail.cmake). These tests run from the build
-# tree only and are not installed.
+# tree only and are not installed. Arguments after EXPECTED_REGEX are compile definitions.
 
 function(add_rocwmma_compile_fail_test TEST_NAME SOURCE EXPECTED_REGEX)
     add_library(${TEST_NAME} OBJECT EXCLUDE_FROM_ALL ${SOURCE})
     target_link_libraries(${TEST_NAME} PRIVATE rocwmma)
     target_include_directories(${TEST_NAME} PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
+    if(ARGN)
+        target_compile_definitions(${TEST_NAME} PRIVATE ${ARGN})
+    endif()
     add_test(NAME ${TEST_NAME}
              COMMAND ${CMAKE_COMMAND}
                      -DBUILD_DIR=${CMAKE_BINARY_DIR}
@@ -91,3 +94,20 @@ if(GPU_TARGETS MATCHES "gfx11|gfx12")
                                   ${CMAKE_CURRENT_SOURCE_DIR}/wmma_builtin_unavailable.cpp
                                   "rocWMMA: the compiler does not provide __builtin_amdgcn_wmma_")
 endif()
+
+# apply_fragment between fragments that do not hold the same data.
+set(ROCWMMA_APPLY_FRAGMENT_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/apply_fragment_mismatch.cpp)
+set(ROCWMMA_APPLY_FRAGMENT_GEOMETRY_MESSAGE
+    "apply_fragment: the source and destination fragments must have the same BlockDim and KDim")
+add_rocwmma_compile_fail_test(apply_fragment_size_mismatch_fails
+                              ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
+                              "${ROCWMMA_APPLY_FRAGMENT_GEOMETRY_MESSAGE}"
+                              ROCWMMA_TEST_SIZE_MISMATCH)
+add_rocwmma_compile_fail_test(apply_fragment_context_mismatch_fails
+                              ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
+                              "${ROCWMMA_APPLY_FRAGMENT_GEOMETRY_MESSAGE}"
+                              ROCWMMA_TEST_CONTEXT_MISMATCH)
+add_rocwmma_compile_fail_test(apply_fragment_scheduler_mismatch_fails
+                              ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
+                              "apply_fragment: the source and destination fragments must have the same scheduler"
+                              ROCWMMA_TEST_SCHEDULER_MISMATCH)

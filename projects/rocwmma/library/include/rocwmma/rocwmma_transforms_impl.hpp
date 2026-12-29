@@ -35,12 +35,44 @@ namespace rocwmma
 {
     namespace detail
     {
+        // Transforms a fragment to another fragment type that holds the same data.
+        // Assumptions:
+        // - DataT and Scheduler are identical
+        // - BlockDim and KDim are identical (see IOShape). The matrix context and the
+        //   data layout may change.
+        // Fragment register layouts do not encode the whole fragment geometry. E.g., the
+        // accumulator register layout only depends on MmaDim and DataT. A matching register
+        // layout alone does not mean that the fragments hold the same data.
         template <typename SrcFragT, typename DstFragT>
         struct ApplyFragmentTransform
         {
         private:
             using SrcFragLayout = typename GetIOConfig_t<SrcFragT>::IOLayout::FragmentLayout;
             using DstFragLayout = typename GetIOConfig_t<DstFragT>::IOLayout::FragmentLayout;
+
+            using SrcFragTraits = fragment_traits<SrcFragT>;
+            using DstFragTraits = fragment_traits<DstFragT>;
+
+            using SrcIOShape = GetIOShape_t<SrcFragT>;
+            using DstIOShape = GetIOShape_t<DstFragT>;
+
+            static_assert(is_same_v<typename SrcFragTraits::DataT, typename DstFragTraits::DataT>,
+                          "apply_fragment: the source and destination fragments must have the "
+                          "same data type");
+
+            static_assert((SrcIOShape::BlockDim == DstIOShape::BlockDim)
+                              && (SrcIOShape::KDim == DstIOShape::KDim),
+                          "apply_fragment: the source and destination fragments must have the "
+                          "same BlockDim and KDim");
+
+            static_assert(
+                is_same_v<typename SrcFragTraits::Scheduler, typename DstFragTraits::Scheduler>,
+                "apply_fragment: the source and destination fragments must have the "
+                "same scheduler");
+
+            static_assert(SrcFragT::size() == DstFragT::size(),
+                          "apply_fragment: the source and destination fragments must have the "
+                          "same size");
 
         public:
             // Result type
@@ -61,15 +93,6 @@ namespace rocwmma
                 // Apply register transform
                 else
                 {
-                    using SrcFragTraits = fragment_traits<SrcFragT>;
-                    using DstFragTraits = fragment_traits<DstFragT>;
-
-                    using SrcSchedulerTraits = scheduler_traits<typename SrcFragTraits::Scheduler>;
-                    using DstSchedulerTraits = scheduler_traits<typename DstFragTraits::Scheduler>;
-
-                    static_assert(SrcSchedulerTraits::WaveCount == DstSchedulerTraits::WaveCount,
-                                  "WaveCounts for Src and Dst frags don't match");
-
                     auto result    = DstFragT{};
                     result.mAccess = register_layout_transform<SrcFragLayout, DstFragLayout>::exec(
                         frag.mAccess);
