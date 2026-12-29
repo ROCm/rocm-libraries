@@ -136,7 +136,7 @@ class Rr3dSpec:
     split: int = 1  # pieces of a tile's reduction (> 1: fp32 partials)
     c32: bool = False  # C an odd multiple of 32 (chunks straddle planes)
     # K <= 16 output channels, any count: element stores of the first K tile,
-    # masked by K (the weight format zero-pads the rest)
+    # masked by K (the weight format zero-pads the rest); K = 16 with split
     k_small: bool = False
 
     def __post_init__(self) -> None:
@@ -189,11 +189,7 @@ class Rr3dSpec:
             else packs * ceil_div(p.Wo, _TQ)
         )
         return (
-            rest
-            * cols
-            * ceil_div(p.Ho, self.tp)
-            * ceil_div(p.K, self.tk)
-            * self.split
+            rest * cols * ceil_div(p.Ho, self.tp) * ceil_div(p.K, self.tk) * self.split
         )
 
     def launch_geometry(self):
@@ -225,8 +221,8 @@ def rr3d_reason(spec: Rr3dSpec, arch: str = "gfx950") -> "str | None":
         return "pad must be 0 or 2"
     if p.kz not in (1, 3):
         return "kz must be 3, or 1 (stacked depth taps)"
-    if spec.k_small and (p.K > 16 or spec.split > 1):
-        return "k_small: K <= 16, no split"
+    if spec.k_small and (p.K > 16 or (spec.split > 1 and p.K != 16)):
+        return "k_small: K <= 16, exactly 16 with split"
     if spec.kw16 not in ((1,) if spec.k_small else (2, 3)):
         return "kw16 must be 2 or 3 (exactly 1 with k_small)"
     if not 4 <= spec.wp <= (8 if spec.kw16 == 3 else 11):
@@ -442,8 +438,7 @@ class Rr3dZstackSpec:
 
 def rr3d_zstack_arg_names() -> List[Tuple[str, str]]:
     return [("A", "a"), ("D", "d")] + [
-        (n, "i32")
-        for n in "A_bytes D_bytes p_N p_Di p_Do p_Hi p_Wi p_total_c".split()
+        (n, "i32") for n in "A_bytes D_bytes p_N p_Di p_Do p_Hi p_Wi p_total_c".split()
     ]
 
 
@@ -451,9 +446,7 @@ def build_rr3d_zstack(spec: Rr3dZstackSpec, *, arch: str = "gfx950") -> KernelDe
     dtype, io_type = spec.dtype, _io_type(spec.dtype)
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = spec.threads
-    src = b.param(
-        "A", PtrType(io_type, "global"), noalias=True, readonly=True, align=2
-    )
+    src = b.param("A", PtrType(io_type, "global"), noalias=True, readonly=True, align=2)
     dst = b.param(
         "D", PtrType(io_type, "global"), noalias=True, writeonly=True, align=16
     )
@@ -529,7 +522,7 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
     SIDE_B = 1024 if CHK else 256
     STEP_B = NWK * 3 * KW * _TILE_B
     HALF_B = 3 * STEP_B
-    STORES = WP * (4 if KS else KW if SPL > 1 else (2 if KW == 3 else 1))
+    STORES = WP * (KW if SPL > 1 else 4 if KS else 2 if KW == 3 else 1)
     ST_AUX = 0 if KW == 3 or KS else _ST_NT
     LANE_VEC = VectorType(BF16 if dtype == "bf16" else F16, 8)
     I32X4 = VectorType(I32, 4)
@@ -633,9 +626,7 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
             # centre first: outside-in order 0, Do-1, 1, Do-2, .. reversed
             j = b.sub(b.sub(p_Do, c1), b.div(t, n_ht))
             jh = b.lshr(j, c1)
-            d = b.select(
-                b.cmp_ne(b.land(j, c1), c0), b.sub(b.sub(p_Do, c1), jh), jh
-            )
+            d = b.select(b.cmp_ne(b.land(j, c1), c0), b.sub(b.sub(p_Do, c1), jh), jh)
             z0 = b.smax(b.sub(ci(PAD), d), c0)
             z1 = b.smin(b.sub(b.add(p_Di, ci(PAD)), d), ci(3))
             dp = b.sub(d, ci(PAD))  # input plane of tap 0 (z0 brings it >= 0)
@@ -741,9 +732,7 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
             h1 = b.add(h, c1)
             q["cut"] = b.cmp_ge(h1, ctx["he"])  # no second half
             q["str"] = asm_s(  # the second half is the next plane's first
-                b.select(
-                    b.cmp_eq(h1, b.mul(b.add(z, c1), hpp)), b.sub(pln_a, px_a), c0
-                )
+                b.select(b.cmp_eq(h1, b.mul(b.add(z, c1), hpp)), b.sub(pln_a, px_a), c0)
             )
         return q
 
@@ -945,9 +934,10 @@ def build_rr3d(spec: Rr3dSpec, *, arch: str = "gfx950") -> KernelDef:
             def store_part(accs, pr: int):
                 for k in range(KW):
                     el = b.add(kbase, b.add(k4, ci(16 * k)))
-                    b.buffer_store_vN_f32(
-                        d_rsrc, rowoff(pr, el, 4), slab, accs[pr * KW + k], 4
-                    )
+                    off = rowoff(pr, el, 4)
+                    if KS:  # K = 16: the tile's second K wave stores nothing
+                        off = b.select(b.cmp_lt(el, K), off, oob)
+                    b.buffer_store_vN_f32(d_rsrc, off, slab, accs[pr * KW + k], 4)
 
             return store_part
         if KS:

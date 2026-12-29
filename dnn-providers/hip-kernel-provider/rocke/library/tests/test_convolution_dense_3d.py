@@ -86,6 +86,7 @@ PLANS = {
         (1296, 1990656, 0),
         None,
         None,
+        None,
     ],
     ("dgrad", 2, 2, 80, 80, 384, 384): [
         None,
@@ -95,9 +96,11 @@ PLANS = {
         (864, 7962624, 0),
         (1728, 7962624, 165249024),
         None,
+        None,
     ],
     ("dgrad", 1, 4, 320, 320, 96, 96): [
         (1518, 552960, 0),
+        None,
         None,
         None,
         None,
@@ -113,6 +116,17 @@ PLANS = {
         None,
         None,
         (1518, 110592, 0),
+        None,
+    ],
+    ("dgrad", 1, 1, 40, 40, 384, 16): [
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        (90, 663552, 1016064),
     ],
 }
 
@@ -185,6 +199,8 @@ def test_foreign_labels_are_refused(old, new):
         ((1, 6, 34, 34, 64, 96), {"kw16": 3, "wp": 8}),  # registers
         ((1, 6, 34, 34, 64, 128), {"kw16": 2, "k4w": True, "split": 6}),
         ((8, 40, 2002, 2002, 64, 128), {"kw16": 2, "k4w": True}),  # i32 bytes
+        # partials of fewer than 16 channels
+        ((1, 6, 34, 34, 384, 12), {"kw16": 1, "k_small": True, "split": 3}),
     ],
 )
 def test_kernel_refusals(shape, knobs):

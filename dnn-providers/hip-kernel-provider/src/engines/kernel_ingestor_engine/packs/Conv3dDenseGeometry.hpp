@@ -124,8 +124,8 @@ inline std::optional<Instance> parseInstance(std::string_view label)
         }
     }
     // The shapes rr3d_reason admits whatever the problem.
-    const bool tile = instance.kSmall ? instance.kw16 == 1 && instance.split == 1
-                                      : instance.kw16 == 2 || instance.kw16 == 3;
+    const bool tile
+        = instance.kSmall ? instance.kw16 == 1 : instance.kw16 == 2 || instance.kw16 == 3;
     const bool rows
         = instance.wp >= 4 && instance.wp <= (instance.kw16 == 3 ? 8 : 11)
           && !(instance.kw16 == 3 && instance.wp == 8 && (instance.chunk || !instance.k4w));
@@ -216,7 +216,11 @@ inline std::optional<Plan> makePlan(const Instance& instance, const conv_aot::Pr
     const auto ho = dgrad ? p.hi : p.ho;
     const auto wo = dgrad ? p.wi : p.wo;
     const auto tileK = instance.tileK();
-    if(!ldsFits(instance) || (instance.kSmall ? outK > 16 : outK % tileK != 0))
+    // A small K is masked by element, but the partials' four-channel stores need all 16.
+    const bool channels = !instance.kSmall     ? outK % tileK == 0
+                          : instance.split > 1 ? outK == 16
+                                               : outK <= 16;
+    if(!ldsFits(instance) || !channels)
     {
         return std::nullopt;
     }
