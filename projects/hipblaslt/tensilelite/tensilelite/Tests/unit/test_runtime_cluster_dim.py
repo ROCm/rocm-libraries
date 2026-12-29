@@ -180,6 +180,7 @@ def test_gl2_prefetch_runtime_cluster_derives(tmp_path, prefetchGL2):
     for state in states:
         assert list(state["ClusterDim"]) == _RUNTIME
         assert state["PrefetchGL2"] == prefetchGL2
+        assert state["PrefetchGL2PadGuard"] == 0
         assert state["InternalSupportParams"]["SupportUserGSU"] is False
 
 
@@ -197,6 +198,19 @@ def test_gl2_prefetch_persistent_runtime_cluster_derives(tmp_path, policy, prefe
         assert list(state["ClusterDim"]) == _RUNTIME
         assert state["PrefetchGL2"] == prefetchGL2
         assert state["GlobalSplitU"] == 0
+
+
+def test_gl2_prefetch_pad_guard(tmp_path):
+    """PrefetchGL2PadGuard only means something for a runtime ClusterDim with PrefetchGL2."""
+    runtime = _derive_states(_write_variant(tmp_path, _BF16_TN, "runtime.yaml", {
+        "ClusterDim": [_RUNTIME], "PrefetchGL2": [1], "PrefetchGL2PadGuard": [1]}))
+    fixed = _derive_states(_write_variant(tmp_path, _BF16_TN, "fixed.yaml", {
+        "ClusterDim": [[2, 2]], "PrefetchGL2": [1], "PrefetchGL2PadGuard": [1]}))
+    off = _derive_states(_write_variant(tmp_path, _BF16_TN, "off.yaml", {
+        "ClusterDim": [_RUNTIME], "PrefetchGL2": [0], "PrefetchGL2PadGuard": [1]}))
+    assert runtime and fixed and off
+    assert all(s["PrefetchGL2PadGuard"] == 1 for s in runtime)
+    assert all(s["PrefetchGL2PadGuard"] == 0 for s in fixed + off)
 
 
 def test_gl2_prefetch_runtime_cluster_needs_gsu1(tmp_path, rejections):

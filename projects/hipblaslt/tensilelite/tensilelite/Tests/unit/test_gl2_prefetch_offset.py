@@ -233,6 +233,8 @@ class GL2Config:
                               # The grid is one cluster, so the prologue builds the
                               # TTMP6 the hardware would report (position and extents
                               # minus 1) and the kernel reads that sgpr instead.
+    pad_guard: int = 0        # PrefetchGL2PadGuard (runtime_cd only): also exports
+                              # GL2PrefetchSlots{tc} for the host to check.
     persistent: bool = False  # persistent DataParallel (StreamK with k_start): a peer
                               # past the tile edge is clamped to the edge tile, as
                               # ClusterTileMapping.clampPhantomTile does, and still
@@ -801,6 +803,7 @@ def _make_kernel(cfg):
         "PrefetchGL2": cfg.pgl,
         "PrefetchGL2Inc64Bit": cfg.inc64,
         "PrefetchGL2SAddr": cfg.saddr,
+        "PrefetchGL2PadGuard": cfg.pad_guard,
         "GlobalSplitU": cfg.gsu,
     }
     if cfg.runtime_cd:
@@ -993,12 +996,17 @@ def build_kernel(cfg, with_prefetch=False):
         for i in range(tp["gl2nl"]):
             name = f"GL2PrefetchAddr{t.tc}_{i}"
             vgpr_sets[name] = w.vgprPool.checkOutAligned(n_addr, n_addr, name, preventOverflow=False)
+        if GL2PrefetchLoad.runtimeSlotGuard(kernel, tp):
+            w.sgprs[f"GL2PrefetchSlots{t.tc}"] = w.sgprPool.checkOut(
+                1, f"GL2PrefetchSlots{t.tc}", preventOverflow=False)
         tps.append((t, tp))
+    guarded = [(t, tp) for t, tp in tps if f"GL2PrefetchSlots{t.tc}" in w.sgprs]
 
     # output elements written by one workgroup (used to shift per-wg regions);
     # each of the n_stages re-exports every tensor's loads.
     n_stages = cfg.n_inc + 1
     n_out_per_wg = n_stages * sum(cfg.num_threads * tp["gl2nl"] for _, tp in tps)
+    n_out_per_wg += len(guarded)   # one GL2PrefetchSlots{tc} word per guarded tensor
 
     # ---- body: setIncrement (all), then calculateStartAddr (each), then the
     # guarded skipPGR. calculateStartAddr folds in the base Address{tc} and the
@@ -1201,6 +1209,19 @@ def build_kernel(cfg, with_prefetch=False):
             export_tensor(t, tp, region)
             layout.append((t, num_loads, stage, region))
             region += cfg.num_threads * num_loads
+    if guarded:
+        for t, tp in guarded:
+            epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (val, w.sgprs[f"GL2PrefetchSlots{t.tc}"])))
+            epi.add(TextBlock("  v_mov_b32 v%d, %d\n" % (off, region)))
+            if cfg.n_regions > 1:
+                epi.add(TextBlock("  v_add_nc_u32 v%d, s%d, v%d\n" % (off, w.sgprs["WGOUT"], off)))
+            epi.add(TextBlock("  v_lshlrev_b32 v%d, 2, v%d\n" % (off, off)))
+            epi.add(TextBlock("  v_add_co_u32 v%d, vcc_lo, s%d, v%d\n" % (a_lo, w.sgprs["OutPtr"], off)))
+            epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (a_hi, w.sgprs["OutPtr"] + 1)))
+            epi.add(TextBlock("  v_add_co_ci_u32 v%d, vcc_lo, v%d, 0, vcc_lo\n" % (a_hi, a_hi)))
+            epi.add(TextBlock("  flat_store_b32 v[%d:%d], v%d\n" % (a_lo, a_hi, val)))
+            layout.append((t, 0, "slots", region))
+            region += 1
     if with_prefetch:
         for t, tp in tps:
             epi.add(comp.clearIncrement(w, kernel, tp))
@@ -1522,9 +1543,12 @@ def run_config(cfg, tmp_dir, debug=False):
     # cooperate, each owns a different K chunk and is checked against it. Batches
     # and groups share the z axis as batch * n_groups + group, so divmod splits
     # them back apart.
+    slots = [(t, region) for t, _, stage, region in layout if stage == "slots"]
+    layout = [entry for entry in layout if entry[2] != "slots"]
     per = {(t.tc, stage, b, g): []
            for t, _, stage, _ in layout
            for b in range(cfg.num_batches) for g in range(n_groups)}
+    errors = []
     for lin in range(n_regions):
         b, g = divmod(lin // n_wg, n_groups)
         lin_base = lin * n_out
@@ -1535,8 +1559,11 @@ def run_config(cfg, tmp_dir, debug=False):
                 shift = ptr_array_base(t.tc, b) & 0xFFFF_FFFF
                 chunk = [(v - shift) & 0xFFFF_FFFF for v in chunk]
             per[(t.tc, stage, b, g)].extend(chunk)
+        for t, region in slots:
+            if vals[lin_base + region] != tensor_gl2nl(t, cfg):
+                errors.append(f"{t.tc}: GL2PrefetchSlots {vals[lin_base + region]} in region {lin}, "
+                              f"expected {tensor_gl2nl(t, cfg)}")
 
-    errors = []
     for t, _, stage, _ in layout:
         for b in range(cfg.num_batches):
             for g in range(n_groups):
@@ -1653,6 +1680,8 @@ def _cover_kwa_gl2_hooks(cfg):
     sw.states.mxsa = SimpleNamespace(numSgprGlobalReadIncs=0)
     sw.states.mxsb = SimpleNamespace(numSgprGlobalReadIncs=0)
     sw.states.m = SimpleNamespace(numSgprGlobalReadIncs=0)
+    for obj in (sw.states.a, sw.states.b, sw.states.mxsa, sw.states.mxsb, sw.states.m):
+        obj.gl2SlotGuard = False
     for name in ("defineSgpr", "defineSgprIdx", "defineVariableSgprs",
                  "setSgprToInUseState", "setSgprToFreeState"):
         setattr(sw, name, types.MethodType(getattr(KWA, name), sw))

@@ -54,6 +54,8 @@ CONFIGS = [
     # MT1024 x 128 threads: 8 instructions at a 1-wide share axis, 1 from 8 peers on
     GL2Config("rt_ab_ntlu_dense", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
               depth_u=64, num_threads=128, gsu=1),
+    GL2Config("rt_ab_ntlu_dense_guard", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
+              depth_u=64, num_threads=128, gsu=1, pad_guard=1),
     GL2Config("rt_ab_ntlu_ncc2", [_A(False, 384), _B(False, 384)], depth_u=512, gsu=1),
     GL2Config("rt_ab_ntlu_edge", [_A(False, 256), _B(False, 256)], depth_u=128, gsu=1,
               size_i=200, size_j=130),
@@ -91,6 +93,8 @@ CONFIGS = [
               size_i=300, size_j=130),
     GL2Config("rt_dp_ntlu_dense_edge", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
               depth_u=64, num_threads=128, persistent=True, size_i=2100, size_j=130),
+    GL2Config("rt_dp_ntlu_dense_edge_guard", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
+              depth_u=64, num_threads=128, persistent=True, pad_guard=1, size_i=2100, size_j=130),
     GL2Config("rt_dp_ntlu_edge_saddr", [_A(False, 512, bpe=2), _B(False, 256, bpe=2)],
               depth_u=64, num_threads=128, persistent=True, saddr=True, inc64=True, size_i=520, size_j=700),
     GL2Config("rt_dp_swizzled_tdm_edge", [_A(True, 64, swizzled_tdm=True), _B(False, 64, swizzled_tdm=True)],
@@ -110,6 +114,8 @@ CONFIGS = [
               size_i=300, size_j=130),
     GL2Config("rt_sk_kstart_dense_edge", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
               depth_u=64, num_threads=128, persistent=True, k_start=5, size_i=2100, size_j=130),
+    GL2Config("rt_sk_kstart_dense_edge_guard", [_A(False, 1024, bpe=2), _B(False, 128, bpe=2)],
+              depth_u=64, num_threads=128, persistent=True, k_start=5, pad_guard=1, size_i=2100, size_j=130),
 ]
 
 
@@ -230,11 +236,12 @@ def test_runtime_geometry_matches_static(cfg):
 
 
 def test_dense_config_has_padding():
-    """The dense config is the one that exercises slot padding."""
-    cfg = next(c for c in CONFIGS if c.name == "rt_ab_ntlu_dense")
-    _, tps = _init(_runtime(cfg, (2, 2)))
-    a = dict((t.tc, tp) for t, tp in tps)["A"]
-    assert a["gl2nl"] > a["gl2nlMin"]
+    """The dense config is the one that exercises slot padding and the guard."""
+    for name in ("rt_ab_ntlu_dense", "rt_ab_ntlu_dense_guard"):
+        cfg = next(c for c in CONFIGS if c.name == name)
+        _, tps = _init(_runtime(cfg, (2, 2)))
+        a = dict((t.tc, tp) for t, tp in tps)["A"]
+        assert a["gl2nl"] > a["gl2nlMin"]
 
 
 @pytest.mark.parametrize("cfg", CONFIGS, ids=lambda c: c.name)
@@ -242,6 +249,8 @@ def test_runtime_codegen(cfg, tmp_path):
     """Generate and assemble the runtime kernel, issueLoad included (CPU)."""
     asm, _, _ = harness.build_kernel(_runtime(cfg, (2, 4)), with_prefetch=True)
     harness._assemble_for_target(asm, str(tmp_path / f"{cfg.name}.o"))
+    if cfg.pad_guard:
+        assert "s_cselect_b32 exec_lo, -1, 0" in asm and "s_mov_b32 exec_lo, -1" in asm
 
 
 @pytest.mark.gfx1250

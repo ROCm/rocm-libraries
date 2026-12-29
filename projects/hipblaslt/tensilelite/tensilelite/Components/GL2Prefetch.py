@@ -6,9 +6,9 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SAddI32, SBfeU32, SCmpGeU32, \
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SAddI32, SBfeU32, SCmpGeU32, SCmpGtU32, \
     SCSelectB32, SLShiftRightB64, SOrB32, VLShiftRightB64, VSubU32
-from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
+from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, EXEC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
@@ -295,7 +295,8 @@ class GL2PrefetchLoad(GL2Prefetch):
         block (calculateStartAddr), shared evenly by the cluster's workgroups. A runtime
         ClusterDim kernel needs the launched clusterDim. It steps by tileStep
         (runtimeClusterSlotIdx), and its instructions past what that shape needs
-        prefetch the last chunk again (one chunk per workgroup).
+        prefetch the last chunk again (one chunk per workgroup), or nothing under
+        PrefetchGL2PadGuard.
         """
         if clusterDim is None:
             numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
@@ -308,7 +309,7 @@ class GL2PrefetchLoad(GL2Prefetch):
             numCooperativeWGs = clusterDim[0] * clusterDim[1]
             nc, nl = g["nc"], g["nl"]
             ncPerInst = GL2PrefetchLoad.runtimeStep(tp, clusterDim)
-            padding = [1] * (tp["gl2nl"] - nl)
+            padding = [0 if kernel["PrefetchGL2PadGuard"] else 1] * (tp["gl2nl"] - nl)
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)] + padding
 
     @classmethod
@@ -512,6 +513,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                 values["step"] = {cd: ceil(g["nc"] / g["nl"]) for cd, g in shapes.items()}
         if any(g["shiftBits"] for g in shapes.values()):
             values["shiftBits"] = {cd: g["shiftBits"] for cd, g in shapes.items()}
+        if GL2PrefetchLoad.runtimeSlotGuard(kernel, tp):
+            values["slots"] = {cd: g["nl"] for cd, g in shapes.items()}
         if tp["gl2RuntimeNcc"]:
             values["ncc"] = {cd: g["ncc"] for cd, g in shapes.items()}
             values["nccMagic"] = {cd: GL2PrefetchLoad.nccMagic(g["ncc"], g["nc"]) for cd, g in shapes.items()}
@@ -546,6 +549,12 @@ class GL2PrefetchLoad(GL2Prefetch):
             tileWGs: int = clusterDim[tp["idx"]]
             return tileWGs * ceil(g["nc"] // tileWGs / g["nl"])
         return ceil(g["nc"] / g["nl"])
+
+    @staticmethod
+    def runtimeSlotGuard(kernel: Mapping, tp: Mapping) -> bool:
+        """True if issueLoad runs the instructions some shapes do not need under an EXEC guard."""
+        return isRuntimeClusterDim(kernel["ClusterDim"]) and bool(kernel["PrefetchGL2PadGuard"]) \
+            and tp["gl2nl"] > tp["gl2nlMin"]
 
     @staticmethod
     def persistentTileIdx(kernel: Mapping, dstSgpr: int, tIdx: int, extentMinus1) -> Module:
@@ -629,6 +638,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                 mod.add(VCndMaskB32(addr, addr, sgpr(t1), VCC()))
             if isPersistent(kernel):
                 mod.add(self.persistentTileIdx(kernel, t3, tIdx, sgpr(u[tIdx])))
+            if "slots" in plans:
+                mod.add(emit("slots", f"GL2PrefetchSlots{tc}"))
             if "ncc" in plans:
                 mod.add(emit("ncc", tmpSgprRes.idx + 4))
                 mod.add(emit("nccMagic", tmpSgprRes.idx + 5))
@@ -1054,8 +1065,18 @@ class GL2PrefetchLoad(GL2Prefetch):
         else:
             vaddrs = [vgpr(f"GL2PrefetchAddr{tc}_{i}", 2) for i in range(tp["gl2nl"])]
             saddr = sgpr("off", isOff=True)
-        for vaddr in vaddrs:
+        guardFrom: int = tp["gl2nlMin"] if self.runtimeSlotGuard(kernel, tp) else len(vaddrs)
+        if guardFrom < len(vaddrs):
+            assert kernel["WavefrontSize"] == 32, "PrefetchGL2PadGuard writes a wave32 EXEC"
+        for i, vaddr in enumerate(vaddrs):
+            if i < guardFrom:
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                continue
+            mod.add(SCmpGtU32(src0=sgpr(f"GL2PrefetchSlots{tc}"), src1=i, \
+                comment=f"launched cluster shape needs {tc} prefetch {i}?"))
+            mod.add(SCSelectB32(dst=EXEC(), src0=-1, src1=0))
             mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+            mod.add(SMovB32(dst=EXEC(), src=-1, comment="restore EXEC"))
         return mod
 
     def addOffset(self, kernel: Mapping, tp: Mapping, offsetSgpr: str | int, is64: bool) -> Module:

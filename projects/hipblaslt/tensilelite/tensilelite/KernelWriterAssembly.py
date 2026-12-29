@@ -1956,6 +1956,12 @@ class KernelWriterAssembly(KernelWriter):
       if GL2PrefetchLoad.useSAddr(kernel):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
+      # Prefetch instructions the launched cluster shape needs (GL2PrefetchLoad.issueLoad).
+      gl2States = {"A": self.states.a, "B": self.states.b, "MXSA": self.states.mxsa,
+                   "MXSB": self.states.mxsb, "Metadata": self.states.m}
+      for tc in gl2Tensors:
+        if gl2States[tc].gl2SlotGuard:
+          module.add(self.defineSgpr(f"GL2PrefetchSlots{tc}", 1))
 
     if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
       print ("warning: Number of defined SGPRS (%d) overflowed max SGPRS (%d)." \
@@ -31012,6 +31018,7 @@ class KernelWriterAssembly(KernelWriter):
       tpList.append((self.states.m, tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]))
     for stateObj, tP in tpList:
       stateObj.startVgprGL2PrefetchAddr = vgprIdx
+      stateObj.gl2SlotGuard = GL2PrefetchLoad.runtimeSlotGuard(kernel, tP)
       vgprIdx += tP["gl2nl"] * numAddrVgpr
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and self.a2aGL2(kernel):
       self.states.b.startVgprGL2PrefetchRow = vgprIdx
