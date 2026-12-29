@@ -8,6 +8,8 @@ unit tests of the tool (``tests/conv_coverage.py``) and of the kernel recorder
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -605,9 +607,117 @@ def test_the_report_prints_its_legend_under_the_table():
     assert observed.splitlines()[-1] == cov.RECORDS_LEGEND
 
 
-def test_check_says_what_it_checked_when_the_map_holds(capsys):
-    assert cov.main(["check"]) == 0
+def test_check_says_what_it_checked_when_the_map_holds(capsys, declared_files):
+    assert cov.main(["check", "--no-ctest"]) == 0
     (line,) = capsys.readouterr().out.splitlines()
     assert line.startswith("conv coverage check: OK: ")
     assert f"{len(DECLARATIONS)} declarations valid" in line
     assert f"(floor {HOLE_FLOOR})" in line
+    assert line.endswith("; not compared: ctest: names, holes and floor with a base")
+
+
+@pytest.fixture
+def declared_files(monkeypatch):
+    """``check`` over the committed declarations and only the conv test files
+    they declare, so these tests do not depend on a file still to be declared."""
+    files = cov.conv_test_files()
+    declared = {f for c in cov.resolve_claims(DECLARATIONS, files) for f in c.files}
+    monkeypatch.setattr(
+        cov, "conv_test_files", lambda: [f for f in files if f in declared]
+    )
+
+
+def test_a_ctest_declaration_must_name_a_registered_entry():
+    declared = (
+        *_DECLARED,
+        Covers("ctest:rocke_conv_host", 0, "fwd", "-", "*", "refusal"),
+    )
+    registered = {"ctest:rocke_conv_host", "ctest:rocke_other"}
+    assert _problems(declared=declared) == []  # no registration: not checked
+    assert cov.ratchet_problems(_ROWS, _FILES, declared, (_HOLE,), 1, registered) == []
+    typo = (*_DECLARED, Covers("ctest:rocke_conv_hots", 0, "fwd", "-", "*", "refusal"))
+    [problem] = cov.ratchet_problems(_ROWS, _FILES, typo, (_HOLE,), 1, registered)
+    assert "names no registered CTest entry" in problem
+    assert "did you mean 'ctest:rocke_conv_host'" in problem
+
+
+def test_check_validates_ctest_names_against_a_listing(
+    tmp_path, capsys, declared_files
+):
+    names = [d.tests for d in DECLARATIONS if d.tests.startswith("ctest:")]
+    assert names, "the committed map declares at least one ctest: entry"
+    listing = tmp_path / "listing.json"
+
+    def listed(entries):
+        listing.write_text(
+            json.dumps({"tests": [{"name": n[len("ctest:") :]} for n in entries]}),
+            encoding="utf-8",
+        )
+        return cov.main(["check", "--listing", str(listing)])
+
+    assert listed(names) == 0
+    capsys.readouterr()
+    assert listed(names[1:]) == 1
+    assert f"declaration {names[0]!r} names no registered CTest entry" in (
+        capsys.readouterr().out
+    )
+
+
+_BASE = "HOLES = (Hole('a', 'fwd', 'x', 'why'), Hole('a', 'dgrad', 'x', 'why'))\nHOLE_FLOOR = 2\n"
+
+
+def test_the_holes_and_the_floor_may_not_exceed_the_base():
+    assert cov.declared_ratchet(_BASE) == (2, 2)
+    assert cov.declared_ratchet("HOLES = ()\nHOLE_FLOOR = 0\n") == (0, 0)
+    assert cov.declared_ratchet("X = 1\n") is None
+    assert cov.base_problems(2, 2, _BASE, "base") == []
+    assert cov.base_problems(1, 1, _BASE, "base") == []  # closing is fine
+    # one edit adds a hole and raises the floor with it: each is caught
+    [floor, holes] = cov.base_problems(3, 3, _BASE, "base")
+    assert "HOLE_FLOOR is 3, above 2 at base" in floor
+    assert "3 holes, more than the 2 at base" in holes
+    assert cov.base_problems(3, 2, _BASE, "base")  # a hole over an unchanged floor
+    assert cov.base_problems(3, 3, "X = 1\n", "base") == []  # nothing to compare
+
+
+def test_the_base_declarations_are_read_from_git(tmp_path, monkeypatch):
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    run = lambda *a: subprocess.run(  # noqa: E731
+        [git, "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+        check=True,
+        capture_output=True,
+    )
+    run("init", "-q")
+    declarations = tmp_path / cov.DECLARATIONS_FILE
+    declarations.write_text(_BASE, encoding="utf-8")
+    run("add", ".")
+    run("commit", "-qm", "base")
+    monkeypatch.setattr(cov, "TESTS", tmp_path)
+    assert cov.declarations_at("HEAD") == _BASE
+    assert cov.declarations_at("no-such-ref") is None
+    monkeypatch.setattr(cov, "TESTS", tmp_path / "elsewhere")
+    assert cov.declarations_at("HEAD") is None  # not a directory: nothing compared
+
+
+def test_check_against_a_base_it_cannot_read_says_so(capsys, declared_files):
+    assert cov.main(["check", "--no-ctest", "--base", "no-such-ref"]) == 0
+    captured = capsys.readouterr()
+    assert "not compared with no-such-ref" in captured.err
+    assert "holes and floor with a base" in captured.out
+
+
+def test_check_fails_when_the_working_tree_adds_holes_over_the_base(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        cov, "declarations_at", lambda base: "HOLES = ()\nHOLE_FLOOR = 0\n"
+    )
+    monkeypatch.setattr(cov, "HOLES", (_HOLE,))
+    monkeypatch.setattr(cov, "HOLE_FLOOR", 1)
+    monkeypatch.setattr(cov, "ratchet_problems", lambda *a, **k: [])
+    assert cov.main(["check", "--no-ctest", "--base", "origin/develop"]) == 1
+    out = capsys.readouterr().out
+    assert "HOLE_FLOOR is 1, above 0 at origin/develop" in out
+    assert "1 holes, more than the 0" in out

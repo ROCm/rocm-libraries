@@ -10,7 +10,9 @@ are uncached), and at the end prints the requests all of them logged::
 
     hsaco-cache: requests=... hits=... misses=... compile_s=... processes=... entries=... dir=...
 
-then removes the session's log. Without the variable it does nothing.
+then removes the session's log. Without the variable it does nothing. Under
+pytest-xdist only the controller does this; the workers log under the id they
+inherit.
 
 With ``ROCKE_HSACO_CACHE_STATS_DIR=<dir>`` as well, the same sum is also
 written to ``<dir>/<session id>.json`` (the fields of
@@ -45,7 +47,9 @@ _SESSION_KEY = pytest.StashKey[tuple]()
 
 def pytest_configure(config: pytest.Config) -> None:
     root = hsaco_cache.cache_dir()
-    if root is None:
+    if root is None or hasattr(config, "workerinput"):
+        # An xdist worker inherits the controller's id and logs under it; the
+        # controller sums and removes the log.
         return
     previous = os.environ.get(hsaco_cache.SESSION_ENV)
     session = uuid.uuid4().hex

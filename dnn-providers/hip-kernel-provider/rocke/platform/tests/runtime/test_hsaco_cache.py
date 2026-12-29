@@ -150,6 +150,27 @@ def test_linked_modules_have_their_own_key(cache, compiler):
     assert len(compiler.calls) == 3
 
 
+IGLP_IR = "call void @llvm.amdgcn.iglp.opt(i32 1)"
+
+
+def test_in_process_iglp_opt_ir_is_never_cached(cache, compiler):
+    # Its code depends on earlier compiles of the process, which the key cannot name.
+    build(IGLP_IR)
+    build(IGLP_IR)
+    comgr.build_hsaco_from_llvm_modules([IGLP_IR, "B"], isa=ISA)
+    comgr.build_hsaco_from_llvm_modules([IGLP_IR, "B"], isa=ISA)
+    assert len(compiler.calls) == 4
+    assert hsaco_cache.entries(cache) == []
+    assert hsaco_cache.stats().requests == 0
+
+
+def test_a_fresh_process_iglp_opt_compile_is_cached(cache, compiler):
+    build(IGLP_IR, fresh_process=True)
+    build(IGLP_IR, fresh_process=True)
+    assert len(compiler.calls) == 1
+    assert len(hsaco_cache.entries(cache)) == 1
+
+
 def _identity_with(monkeypatch, tmp_path, *, size: int, version=(22, 0, 0)) -> str:
     lib_file = tmp_path / "libamd_comgr.so"
     if not lib_file.exists() or lib_file.read_bytes() != b"x" * size:
@@ -287,6 +308,29 @@ def test_the_report_plugin_writes_its_session_sum(cache, compiler, monkeypatch):
     total = json.loads(written.read_text(encoding="utf-8"))
     assert (total["requests"], total["hits"], total["misses"]) == (2, 1, 1)
     assert not hsaco_cache.session_log(cache, session).exists()
+
+
+def test_an_xdist_worker_logs_under_the_controllers_session(
+    cache, compiler, monkeypatch
+):
+    from rocke.tests import hsaco_cache_report as report
+
+    controller = SimpleNamespace(stash=pytest.Stash())
+    report.pytest_configure(controller)
+    session = os.environ[hsaco_cache.SESSION_ENV]
+    # An xdist worker inherits the id; its configure and unconfigure must keep it
+    # and leave the log for the controller to read.
+    worker = SimpleNamespace(stash=pytest.Stash(), workerinput={})
+    report.pytest_configure(worker)
+    assert os.environ[hsaco_cache.SESSION_ENV] == session
+    build()
+    build()
+    report.pytest_unconfigure(worker)
+    assert os.environ[hsaco_cache.SESSION_ENV] == session
+    assert "requests=2 hits=1 misses=1" in report.summary_line(cache, session)
+    report.pytest_unconfigure(controller)
+    assert not hsaco_cache.session_log(cache, session).exists()
+    assert hsaco_cache.SESSION_ENV not in os.environ
 
 
 def test_the_fresh_compile_child_runs_uncached(tmp_path, monkeypatch):
