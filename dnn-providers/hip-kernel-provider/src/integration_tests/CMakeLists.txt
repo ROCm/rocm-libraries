@@ -276,6 +276,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX950_CONV_WGRAD_AOT=1
         )
     endif()
+    # The 3-D convolutions the three gfx950 engines run as 2-D ones.
+    if(_hkp_conv_fwd_aot_bundle AND _hkp_conv_dgrad_aot_bundle AND _hkp_conv_wgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx950Conv3dFold.cpp
+        )
+    endif()
     # The hipkernel:AttentionGeneralBwd device suites: compiled whenever the product carries
     # the bundle and the hipDNN GPU SDPA reference is a target of this configure,
     # GTEST_SKIP on a device of the other arch (see the dense block above). hipdnn_gpu_ref

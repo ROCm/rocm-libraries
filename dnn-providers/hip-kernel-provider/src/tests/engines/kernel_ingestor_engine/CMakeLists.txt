@@ -64,6 +64,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwNativeDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwNativeWgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwTranspose.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvAot3dFold.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvLabelGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConv3dGroupedGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvKernelRefusal.cpp

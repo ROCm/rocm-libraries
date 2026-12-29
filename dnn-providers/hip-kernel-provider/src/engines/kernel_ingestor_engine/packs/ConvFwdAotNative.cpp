@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/Conv3dDenseNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/Conv3dGroupedNative.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3dFold.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
@@ -204,7 +205,41 @@ struct MatchedProblem
     /// How the graph stores X, W and Y.
     std::array<conv_aot::Layout, 3> layouts{
         conv_aot::Layout::NHWC, conv_aot::Layout::NHWC, conv_aot::Layout::NHWC};
+    /// How the operands of a folded 3-D graph are stored (conv_aot::foldTo2d); the default
+    /// for a 2-D graph.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_aot::DepthFold depth = {};
+    /// The graph's channel count when @c problem was lifted to a zero-padded one
+    /// (liftedChannels), else 0: X and W then reach the kernels as padded NHWC copies.
+    int64_t realC = 0;
 };
+
+/// The channel count an NCHW graph of @p p runs at: C rounded up to a multiple of 32 when
+/// it is not a multiple of 8 (every vectorised implicit-GEMM load refuses such a C), from
+/// 224 channels up. nullopt: the problem runs as it is. NHWC and grouped graphs never lift.
+std::optional<int64_t> liftedChannels(const conv::Problem& p,
+                                      const std::array<conv_aot::Layout, 3>& layouts)
+{
+    constexpr int64_t MIN_C = 224;
+    constexpr int64_t MULTIPLE = 32;
+    if(layouts[0] != conv_aot::Layout::NCHW || layouts[1] != conv_aot::Layout::NCHW || p.groups != 1
+       || p.c < MIN_C || p.c % 8 == 0)
+    {
+        return std::nullopt;
+    }
+    return (p.c + MULTIPLE - 1) / MULTIPLE * MULTIPLE;
+}
+
+/// @p matched's problem as the graph states it (channels not padded).
+conv::Problem realProblem(const MatchedProblem& matched)
+{
+    auto p = matched.problem;
+    if(matched.realC > 0)
+    {
+        p.c = matched.realC;
+    }
+    return p;
+}
 
 /// The AOT problem block of one family's ABI, the arguments after the leading six.
 using ConvKernargs = std::variant<conv::ImplicitGemmKernargs, conv::DirectKernargs>;
@@ -267,6 +302,8 @@ struct ConvLaunch
     /// A native pw: kernel's first launch (direct_nchw_subsample2: Xs at workspace offset
     /// 0, which the conv then reads as its input).
     std::optional<conv::LaunchGeometry> subsample = std::nullopt;
+    /// The launch runs the lifted problem (liftedOf) instead of the graph's.
+    bool lifted = false;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -281,6 +318,15 @@ using conv_aot::packedLayout;
 /// isn't packed instead of matching it and failing later in prepare().
 bool outputMatches(const data_objects::TensorAttributes* output, const MatchedProblem& matched)
 {
+    if(output != nullptr && output->dims() != nullptr && output->dims()->size() == 5)
+    {
+        // A folded 3-D graph: [N, K, Do, Ho, Wo], checked against the graph by matchConv3d.
+        const auto* dims = output->dims();
+        return conv_aot::hasPackedStrides3d(output, matched.layouts[2])
+               && dims->Get(0) * dims->Get(2) * dims->Get(3) * dims->Get(4)
+                      == matched.problem.n * matched.geometry.ho * matched.geometry.wo
+               && dims->Get(1) == matched.problem.k;
+    }
     return conv_aot::hasPackedStrides(output, matched.layouts[2])
            && output->dims()->Get(0) == matched.problem.n
            && output->dims()->Get(1) == matched.problem.k
@@ -294,12 +340,15 @@ bool outputMatches(const data_objects::TensorAttributes* output, const MatchedPr
 std::optional<MatchedProblem> matchedOf(const Binding& binding,
                                         const conv::Problem& problem,
                                         data_objects::DataType dtype,
-                                        const std::array<conv_aot::Layout, 3>& layouts)
+                                        const std::array<conv_aot::Layout, 3>& layouts,
+                                        const conv_aot::DepthFold& depth = {},
+                                        int64_t realC = 0)
 {
     auto chunks = conv::nongroupedBatchChunks(problem);
     if(const auto geometry = conv::deriveGeometry(problem))
     {
-        return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), true, layouts};
+        return MatchedProblem{
+            binding, problem, *geometry, dtype, std::move(chunks), true, layouts, depth, realC};
     }
     if(chunks.empty())
     {
@@ -312,12 +361,72 @@ std::optional<MatchedProblem> matchedOf(const Binding& binding,
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dtype, std::move(chunks), false, layouts};
+    return MatchedProblem{
+        binding, problem, *geometry, dtype, std::move(chunks), false, layouts, depth, realC};
+}
+
+/// @p matched with its channels lifted (liftedChannels); nullopt when there is nothing to lift.
+/// A strided NCDHW X (DepthFold::samples) has no zero-padded copy.
+std::optional<MatchedProblem> liftedOf(const MatchedProblem& matched)
+{
+    const auto channels = matched.realC > 0 || matched.depth.samples
+                              ? std::nullopt
+                              : liftedChannels(matched.problem, matched.layouts);
+    if(!channels)
+    {
+        return std::nullopt;
+    }
+    auto problem = matched.problem;
+    problem.c = *channels;
+    return matchedOf(
+        matched.binding, problem, matched.dtype, matched.layouts, matched.depth, matched.problem.c);
+}
+
+/// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
+/// every other graph.
+template <const Engine& E>
+std::optional<MatchedProblem> matchFolded(const MatchContext& context)
+{
+    const auto match3d
+        = conv_aot::matchConv3d<data_objects::ConvolutionFwdAttributes,
+                                data_objects::NodeAttributes::ConvolutionFwdAttributes>(
+            context, E.arch, E.waveSize);
+    const auto fold = match3d ? conv_aot::foldTo2d(*match3d) : std::nullopt;
+    if(!fold)
+    {
+        return std::nullopt;
+    }
+    const conv::Problem problem{fold->n,
+                                fold->c,
+                                fold->k,
+                                fold->hi,
+                                fold->wi,
+                                fold->y,
+                                fold->x,
+                                fold->strideH,
+                                fold->strideW,
+                                fold->padH,
+                                fold->padW,
+                                1,
+                                1,
+                                1};
+    return matchedOf(Binding{match3d->uids[0], match3d->uids[1], match3d->uids[2]},
+                     problem,
+                     match3d->dtype,
+                     fold->layouts,
+                     fold->depth);
 }
 
 template <const Engine& E>
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(auto folded = matchFolded<E>(context))
+        {
+            return folded;
+        }
+    }
     if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
        || !hipdnn_plugin_sdk::archMatches(
            context.deviceProperties.gcnArchName, E.arch, hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
@@ -439,32 +548,34 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 }
 
 /// PROBLEM_TOKEN's value: the binding, the problem in conv::Problem's field order, the
-/// dtype, then the layouts of X, W and Y. The geometry is derived from the problem again
-/// on reading.
+/// dtype, the layouts of X, W and Y, then a folded 3-D graph's depth fold. The geometry
+/// is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
-    const auto& p = matched.problem;
-    return {matched.binding.x,
-            matched.binding.w,
-            matched.binding.y,
-            p.n,
-            p.c,
-            p.k,
-            p.hi,
-            p.wi,
-            p.y,
-            p.x,
-            p.strideH,
-            p.strideW,
-            p.padH,
-            p.padW,
-            p.dilationH,
-            p.dilationW,
-            p.groups,
-            static_cast<int64_t>(matched.dtype),
-            static_cast<int64_t>(matched.layouts[0]),
-            static_cast<int64_t>(matched.layouts[1]),
-            static_cast<int64_t>(matched.layouts[2])};
+    const auto p = realProblem(matched);
+    std::vector<int64_t> values{matched.binding.x,
+                                matched.binding.w,
+                                matched.binding.y,
+                                p.n,
+                                p.c,
+                                p.k,
+                                p.hi,
+                                p.wi,
+                                p.y,
+                                p.x,
+                                p.strideH,
+                                p.strideW,
+                                p.padH,
+                                p.padW,
+                                p.dilationH,
+                                p.dilationW,
+                                p.groups,
+                                static_cast<int64_t>(matched.dtype),
+                                static_cast<int64_t>(matched.layouts[0]),
+                                static_cast<int64_t>(matched.layouts[1]),
+                                static_cast<int64_t>(matched.layouts[2])};
+    conv_aot::appendDepthFold(values, matched.depth);
+    return values;
 }
 
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
@@ -478,7 +589,7 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto it = bound.find(s_problemToken);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
+    if(!conv_aot::isProblemToken(values, PROBLEM_TOKEN_SIZE))
     {
         return matchProblem<E>(context);
     }
@@ -489,7 +600,8 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
         Binding{v[0], v[1], v[2]},
         problem,
         static_cast<data_objects::DataType>(v[17]),
-        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])});
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])},
+        conv_aot::depthFoldOf(v, PROBLEM_TOKEN_SIZE));
 }
 
 template <const Engine& E>
@@ -1485,13 +1597,13 @@ std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
 std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
                                        const native::FwdInstance& instance)
 {
-    const auto& p = matched.problem;
+    const auto p = realProblem(matched);
     const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
         return matched.layouts[operand] == conv_aot::Layout::NCHW
                || native::nhwcIsAlsoNchw(channels, pixels);
     };
-    if(!matched.wholeGeometry || !matched.batchChunks.empty() || !readsNchw(0, p.c, p.hi * p.wi)
-       || !readsNchw(1, p.c / p.groups, p.y * p.x)
+    if(matched.depth.samples || !matched.wholeGeometry || !matched.batchChunks.empty()
+       || !readsNchw(0, p.c, p.hi * p.wi) || !readsNchw(1, p.c / p.groups, p.y * p.x)
        || !readsNchw(2, p.k, matched.geometry.ho * matched.geometry.wo))
     {
         return std::nullopt;
@@ -1532,6 +1644,17 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
              staged.transposeBytes});
     }
     launch.staging.workspaceBytes = staged.workspaceBytes;
+    // A folded 3-D graph's planes, as the packed images the kernel addresses.
+    conv_aot::stagePlaneCopy(
+        launch.staging, matched.depth, matched.layouts[0], 0, true, p.n, p.c, p.hi * p.wi);
+    conv_aot::stagePlaneCopy(launch.staging,
+                             matched.depth,
+                             matched.layouts[2],
+                             2,
+                             false,
+                             p.n,
+                             p.k,
+                             matched.geometry.ho * matched.geometry.wo);
     launch.nativePlan = plan;
     return launch;
 }
@@ -1673,27 +1796,39 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool y
     const auto& g = matched.geometry;
     return conv_nchw::stage(
         base,
-        {conv_nchw::Operand{
-             matched.layouts[0], true, p.n, p.c, p.hi * p.wi, 2 * p.n * p.c * p.hi * p.wi},
+        {conv_nchw::Operand{matched.layouts[0],
+                            true,
+                            p.n / matched.depth.planes,
+                            p.c,
+                            p.hi * p.wi * matched.depth.planes,
+                            2 * p.n * p.c * p.hi * p.wi,
+                            false,
+                            false,
+                            matched.realC,
+                            false,
+                            matched.depth.samples},
          conv_nchw::Operand{matched.layouts[1],
                             true,
                             p.k,
                             p.c / p.groups,
                             p.y * p.x,
-                            2 * p.k * (p.c / p.groups) * p.y * p.x},
+                            2 * p.k * (p.c / p.groups) * p.y * p.x,
+                            false,
+                            false,
+                            matched.realC},
          conv_nchw::Operand{yInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
-                            p.n,
+                            p.n / matched.depth.planes,
                             p.k,
-                            g.ho * g.wo,
+                            g.ho * g.wo * matched.depth.planes,
                             2 * p.n * p.k * g.ho * g.wo}});
 }
 
-/// The launch of @p kernel on @p matched: its instance's (aotInstanceLaunch), with a
+/// The launch of @p kernel on @p matched as it is: its instance's (aotInstanceLaunch), with a
 /// transpose in the engine for every NCHW operand.
 template <const Engine& E>
-std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
-                                        const KernelDefinition& kernel)
+std::optional<ConvLaunch> aotKernelFitsAs(const MatchedProblem& matched,
+                                          const KernelDefinition& kernel)
 {
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
@@ -1718,7 +1853,7 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     const auto outNchw = prepared.outNchw;
     if(outNchw > 0
        && (launch->nativePlan || !std::holds_alternative<conv::AotInstance>(*prepared.instance)
-           || matched.layouts[2] != conv_aot::Layout::NCHW
+           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.depth.planes != 1
            || (matched.geometry.ho * matched.geometry.wo) % outNchw != 0))
     {
         return std::nullopt;
@@ -1733,6 +1868,25 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
        && !conv_nchw::stagingVariants(E.name, conv_nchw::archiveOf(kernel), launch->staging))
     {
         return std::nullopt;
+    }
+    return launch;
+}
+
+/// The launch of @p kernel on the graph as it is, else on gfx950 on its lifted problem
+/// (liftedOf): the other engines' kernels and rankers are not tuned for one.
+template <const Engine& E>
+std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
+                                        const KernelDefinition& kernel)
+{
+    auto launch = aotKernelFitsAs<E>(matched, kernel);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        const auto lifted = launch ? std::nullopt : liftedOf(matched);
+        launch = lifted ? aotKernelFitsAs<E>(*lifted, kernel) : std::move(launch);
+        if(lifted && launch)
+        {
+            launch->lifted = true;
+        }
     }
     return launch;
 }
@@ -1783,13 +1937,20 @@ double
     // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
     // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
     // order rocKE's own dispatcher tries them in.
-    const auto matched = matchedFromBound<E>(context, bound);
+    auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
     const auto& instance = prepared.instance;
-    const auto launch = matched && instance && prepared.outNchw >= 0
-                            ? aotInstanceLaunch(*matched, *instance)
-                            : std::nullopt;
+    const bool scored = matched && instance && prepared.outNchw >= 0;
+    auto launch = scored ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(auto lifted = scored && !launch ? liftedOf(*matched) : std::nullopt)
+        {
+            launch = aotInstanceLaunch(*lifted, *instance);
+            matched = std::move(lifted);
+        }
+    }
     if(!launch)
     {
         return -1.0;
@@ -2404,8 +2565,12 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
-        const auto matched = matchProblem<E>(context);
+        auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
+        if(launch && launch->lifted)
+        {
+            matched = liftedOf(*matched);
+        }
         // A split-C kernel launches through this pack's two-launch handler only, and
         // every kernel of that pack is split-C; likewise an rr label kernel.
         if(!launch || launchNamesOf(*launch) != _launchNames)
@@ -2637,9 +2802,10 @@ public:
         const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(a.ptr),
                                                  reinterpret_cast<uintptr_t>(b.ptr),
                                                  reinterpret_cast<uintptr_t>(d.ptr)};
-        const auto tensorBytes = convPrepared.batchChunks().empty()
-                                     ? wholeBytes(convPrepared.bytes())
-                                     : convPrepared.wholeBytes();
+        const auto tensorBytes = conv_nchw::graphBytes(staging,
+                                                       convPrepared.batchChunks().empty()
+                                                           ? wholeBytes(convPrepared.bytes())
+                                                           : convPrepared.wholeBytes());
         if(!conv::bufferRangesDoNotOverlap(addresses, tensorBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -2748,6 +2914,7 @@ private:
     {
         const auto& plan = *prepared.nativePlan();
         const auto& staging = prepared.nativeStaging();
+        const auto workspaceBytes = prepared.staging().workspaceBytes;
         const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
         if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(tensors[0]),
                                             reinterpret_cast<uintptr_t>(tensors[1]),
@@ -2758,7 +2925,7 @@ private:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 errorPrefix<E>() + " requires nonoverlapping input, filter, and output storage");
         }
-        if(staging.workspaceBytes > 0
+        if(workspaceBytes > 0
            && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -2772,7 +2939,7 @@ private:
                                                  reinterpret_cast<uintptr_t>(tensors[2])},
                                                 plan.graphBytes,
                                                 reinterpret_cast<uintptr_t>(workspace),
-                                                staging.workspaceBytes))
+                                                workspaceBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -2782,7 +2949,9 @@ private:
         auto* bytes = static_cast<char*>(workspace);
         void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];
         conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
-        void* convInput = tensors[0];
+        // X and Y, or their planes as packed images (a folded 3-D graph).
+        const auto images = conv_nchw::planeOperands(prepared.staging(), tensors, workspace);
+        void* convInput = images[0];
         if(auto* subsample = prepared.subsampleKernelForStream(stream))
         {
             // pw: Xs = X[:, :, ::2, ::2] at the start of the workspace. Z is the kernel's
@@ -2791,7 +2960,7 @@ private:
             convInput = workspace;
             const auto& a = plan.subsample->args;
             subsample->launch(stream,
-                              tensors[0],
+                              images[0],
                               convInput,
                               convInput,
                               a[0],
@@ -2827,7 +2996,7 @@ private:
                        "padded filter copy");
         }
         const auto& convBytes = plan.convBytes;
-        void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
+        void* convOut = plan.reduce ? static_cast<void*>(bytes) : images[2];
         launchConvKernel(prepared.kernelForStream(stream),
                          stream,
                          {convInput, filter, convOut},
@@ -2838,10 +3007,11 @@ private:
             const auto& reduceBytes = plan.reduceBytes;
             launchConvKernel(*reduce,
                              stream,
-                             {bytes, filter, tensors[2]},
+                             {bytes, filter, images[2]},
                              {i32(reduceBytes[0]), i32(reduceBytes[1]), i32(reduceBytes[2])},
                              plan.reduceArgs);
         }
+        conv_nchw::launchOutputTransposes(prepared.transposes(), stream, tensors, workspace);
     }
 
     /// The convolution's own launches on @p operands, the tensors in NHWC (the graph's or

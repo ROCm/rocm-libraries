@@ -31,6 +31,7 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 
 /// @file ConvNchwNativeWgradDispatch.hpp
 /// The native-NCHW wgrad dispatch both wgrad AOT engines (hipkernel:Gfx950ConvWgradAot in
@@ -58,6 +59,10 @@ struct WgradMatch
     WgradPlan plan;
     /// The instance's grouped ABI (one trailing `groups` kernarg).
     bool grouped = false;
+    /// The copies of dY and X the kernel reads instead of the graph's tensors: a folded 3-D
+    /// graph's planes as packed images, after the plan's own workspace (which spans them).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_nchw::Staging images = {};
 };
 
 /// What a wgrad AOT engine supplies to the shared native dispatch.
@@ -343,10 +348,16 @@ struct PreparedWgradStep
 class PreparedWgrad : public hipdnn_plugin_sdk::ingestor::PreparedDispatch
 {
 public:
-    PreparedWgrad(WgradBinding binding, WgradPlan plan, std::vector<PreparedWgradStep> steps)
+    PreparedWgrad(WgradBinding binding,
+                  WgradPlan plan,
+                  std::vector<PreparedWgradStep> steps,
+                  conv_nchw::Staging images,
+                  std::vector<conv_nchw::PreparedTranspose> copies)
         : _binding(binding)
         , _plan(std::move(plan))
         , _steps(std::move(steps))
+        , _images(std::move(images))
+        , _copies(std::move(copies))
     {
     }
 
@@ -362,11 +373,22 @@ public:
     {
         return _steps;
     }
+    /// The plane copies of a folded 3-D graph's dY and X (WgradMatch::images).
+    const conv_nchw::Staging& images() const
+    {
+        return _images;
+    }
+    const std::vector<conv_nchw::PreparedTranspose>& copies() const
+    {
+        return _copies;
+    }
 
 private:
     WgradBinding _binding;
     WgradPlan _plan;
     std::vector<PreparedWgradStep> _steps;
+    conv_nchw::Staging _images;
+    std::vector<conv_nchw::PreparedTranspose> _copies;
 };
 
 /// The handler of one native pack: its kernels carry exactly @p launchNames (none for
@@ -445,8 +467,13 @@ public:
             code.setSharedMemBytes(0);
             steps.push_back({std::move(code), step});
         }
-        return std::make_unique<PreparedWgrad>(
-            matched->binding, std::move(matched->plan), std::move(steps));
+        auto copies = conv_nchw::prepareTransposes(
+            _loader, context, _engine.name, conv_aot::archiveOf(kernel), matched->images);
+        return std::make_unique<PreparedWgrad>(matched->binding,
+                                               std::move(matched->plan),
+                                               std::move(steps),
+                                               std::move(matched->images),
+                                               std::move(copies));
     }
 
     void launch(const Handle& handle,
@@ -495,6 +522,15 @@ public:
                 message("native NCHW requires a workspace aligned to 16 bytes"));
         }
         const auto stream = handle.getStream();
+        if(!nativePrepared.copies().empty())
+        {
+            const std::array<void*, 3> tensors{dy, x, dw};
+            conv_nchw::launchInputTransposes(nativePrepared.copies(), stream, tensors, workspace);
+            const auto images
+                = conv_nchw::planeOperands(nativePrepared.images(), tensors, workspace);
+            dy = images[0];
+            x = images[1];
+        }
         if(plan.zeroDw)
         {
             // The atomic dense kernels add every split's partials into dW.

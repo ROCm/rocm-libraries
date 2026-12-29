@@ -606,9 +606,10 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
     std::map<std::string, size_t> parsedPerPack;
     for(const auto& kernel : loaded.kernels)
     {
-        if(kernel.pack.find("_nchw_") != std::string::npos)
+        if(kernel.pack.find("_nchw_") != std::string::npos
+           || kernel.pack.find("_ncdhw_") != std::string::npos)
         {
-            continue; // the NCHW prep, tail and transpose kernels are not instances
+            continue; // the layout copy, prep and tail kernels are not instances
         }
         if(kernel.pack.find("_wgrad_aot_3d_") != std::string::npos)
         {
