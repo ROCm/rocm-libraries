@@ -677,9 +677,9 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
     // The split-C pass into the workspace and its reduce ran at least once.
     EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
     // A declined kernel is skipped, so a new engine refusal would only show as fewer
-    // kernels run: the native forward kernels of a dtype these graphs ran when last raised
-    // (281 of 436).
-    constexpr size_t MINIMUM_KERNELS_RUN = 281;
+    // kernels run: the native forward kernels of a dtype these graphs ran when last set
+    // (79 of 135, on the reduced catalog).
+    constexpr size_t MINIMUM_KERNELS_RUN = 79;
     EXPECT_GE(covered.size(), MINIMUM_KERNELS_RUN)
         << "fewer native NCHW kernels ran than the graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
@@ -913,12 +913,9 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             << "no kernel of the multi-launch family (kernel_family, launches) " << family
             << " operands ran";
     }
-    // The pack kernels of a dtype their own graphs ran when last set: 285 of 348 fp16,
-    // 278 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
-    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran;
-    // the 224-channel rung brought back the degree 16 / 32 split-K kernels (15 per dtype)
-    // the empty-slice refusal had left without a graph, and 7 fp16 / 5 bf16 more.
-    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 285 : 278;
+    // The pack kernels of a dtype their own graphs ran when last set: 87 of 107 fp16,
+    // 91 of 127 bf16 on the reduced catalog (the rest are declined on every rung).
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 87 : 91;
     EXPECT_GE(covered.size(), minimumKernelsRun)
         << "fewer pack kernels ran than their graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
