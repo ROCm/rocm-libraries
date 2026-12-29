@@ -1625,9 +1625,12 @@ struct FmhaBatchPrefillPageTileQuadD64N128ReadSchedule
 // have read their K slices, which the reads after it may refill; the drain does, so the guard
 // does not depend on the waits the compiler adds under expert scheduling. The pairs kept to that
 // point are KeepPending's (those since the previous drain), or the drain's own where the row is a
-// drain row too. Everything else is the shared placement's. The page-tile policy selects it for
-// every guarded problem except the spilling D128 M128 tiles (fmha_page_tile_d128_m128_spills_v),
-// whose stage-end release keeps relying on the waits that expert scheduling adds.
+// drain row too. Everything else is the shared placement's. Among grouped-drain problems (see
+// FmhaBatchPrefillPageTileScheduleFor for classes that bypass grouped drain, such as WmmaFirst
+// RAW-fence classes: linear soft-cap, plus linear spilling D128 M128 and unmasked linear D64 M64
+// under COMPILER_GUARDS_WMMA_OPERANDS == 1), the page-tile policy selects it for every guarded
+// problem except the spilling D128 M128 tiles (fmha_page_tile_d128_m128_spills_v), whose stage-end
+// release keeps relying on the waits that expert scheduling adds.
 template <typename Geometry>
 using FmhaBatchPrefillPageTileReadScheduleFor =
     std::conditional_t<(Geometry::kM == 128 || Geometry::kM == 256) && Geometry::kN == 128 &&

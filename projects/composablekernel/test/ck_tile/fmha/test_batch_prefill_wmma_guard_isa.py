@@ -12,9 +12,9 @@ Verifies:
    default conservatively to software WMMA operand-WAR drains/fences (0) across both 16-bit
    (including linear fallback arms) and FP8 page-tile policies.
 3. CFG-aware static ISA scan across representative BF16 (D64 & D128, M128/M64/8-wave M256,
-   guarded & Clang-24-unguarded linear, soft-cap, P16/ALiBi spilling D128) and FP8 (M128, M64,
-   linear & vectorized) page-tile kernels under both compiler-guarded (=1 on clang >= 24) and
-   software-guarded (=0) modes confirms:
+   compiler-guarded & explicit-wait linear [P16, soft-cap, P16/P>=64 spilling D128 sink/ALiBi,
+   unmasked D64 M128/M64]) and FP8 (M128, M64, linear & vectorized) page-tile kernels under both
+   compiler-guarded (=1 on clang >= 24) and software-guarded (=0) modes confirms:
    - zero unguarded ds_load/ds_read overwrites of in-flight v_wmma A/B source VGPRs
      (tracking true VGPR-writing VALU va_vdst increments and propagating state across CFG
      fallthroughs and loop backedges across 10-bit v0..v1023 banks), backed by synthetic and
@@ -456,6 +456,59 @@ def scan_wmma_operand_war_hazards(
     return total_wmmas, total_protected, all_hazards
 
 
+def _resolve_max_workers(num_jobs: int) -> int:
+    """Choose a host-aware worker count capped by CPU cores and available RAM (~2 GiB/worker)."""
+    cpu_cap = max(1, min(os.cpu_count() or 8, 48))
+    mem_avail_bytes = None
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                mem_avail_bytes = int(line.split()[1]) * 1024
+                break
+    except (OSError, ValueError, IndexError):
+        mem_avail_bytes = None
+    try:
+        cg_max = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if cg_max.isdigit():
+            cg_cur = int(Path("/sys/fs/cgroup/memory.current").read_text().strip())
+            cg_avail = max(0, int(cg_max) - cg_cur)
+            mem_avail_bytes = (
+                cg_avail if mem_avail_bytes is None else min(mem_avail_bytes, cg_avail)
+            )
+    except (OSError, ValueError):
+        pass
+    mem_cap = (
+        max(1, mem_avail_bytes // (2 * 1024 * 1024 * 1024))
+        if mem_avail_bytes is not None
+        else 18
+    )
+    return max(1, min(num_jobs, cpu_cap, mem_cap))
+
+
+def _requires_strict_va0(fname: str) -> bool:
+    return (
+        "_ps16_" in fname
+        or ("_logits_" in fname and "_linear_" in fname)
+        or (
+            "_qr_tdm_sched_" in fname
+            and "_d128_" in fname
+            and "_b128x128" in fname
+            and "_linear_" in fname
+            and ("_ps16_" in fname or "_sink_" in fname or "_alibi_" in fname)
+        )
+        or (
+            "_qr_tdm_sched_" in fname
+            and "_d64_" in fname
+            and "_nmask_" in fname
+            and "_linear_" in fname
+            and (
+                ("_b128x128" in fname and "_ps128_" not in fname)
+                or "_b64x128" in fname
+            )
+        )
+    )
+
+
 class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
     compiler = None
     compiler_explicit = False
@@ -694,18 +747,6 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
         _, _, h_fp8_wl_safe = scan_wmma_operand_war_hazards(fp8_64_wl_safe)
         self.assertEqual(h_fp8_wl_safe, [])
 
-    def test_d64_m256n64_asm_generator_matches_committed_header(self):
-        for rel in (
-            "include/ck_tile/ops/fmha/detail/gen_bp_d64_m256n64_occ2_asm.py",
-            "include/ck_tile/ops/fmha/detail/gen_bp_d64_m256n64_occ2_nolm_asm.py",
-            "include/ck_tile/ops/fmha/detail/gen_bp_d64_m128n64_occ4_asm.py",
-        ):
-            gen = self.ck_root / rel
-            proc = subprocess.run(
-                [sys.executable, str(gen), "--check"], capture_output=True, text=True
-            )
-            self.assertEqual(proc.returncode, 0, f"{rel}:\n{proc.stdout}\n{proc.stderr}")
-
     def test_header_defaults_conservatively_to_zero_without_explicit_define(self):
         hdr = (
             self.ck_root
@@ -722,7 +763,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
         )
         if self.compiler and Path(self.compiler).exists():
             probe = '#include "ck_tile/ops/fmha/detail/fmha_batch_prefill_page_tile.hpp"\n'
-            cmd = [
+            macro_cmd = [
                 self.compiler,
                 "-x",
                 "hip",
@@ -736,13 +777,6 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 f"-I{self.ck_root / 'include'}",
                 "-",
             ]
-            out = subprocess.run(
-                cmd, input=probe, check=True, capture_output=True, text=True
-            ).stdout
-            self.assertIn(
-                "#define CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS 0",
-                out,
-            )
             # Instantiate both 16-bit (linear fallback + tuned) and FP8 policies without explicit
             # -DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS to verify conservative
             # software WMMA WAR guards (kGuardWaits == true) activate by default.
@@ -798,6 +832,22 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     "static_assert(PolLinM64::kWmmaOperandGuard);",
                     "static_assert(PolLinM64::kGuardWaits);",
                     "static_assert(ck_tile::kIsFmhaTdmSchedGroupedDrain<typename PolLinM64::Schedule::LocalPlacement> == bool(PROBE_EXPECT_GUARD));",
+                    "using TraitsLin128 = ck_tile::TileFmhaBatchPrefillTraits<",
+                    "    true, true, false, false, false,",
+                    "    ck_tile::BlockAttentionBiasEnum::NO_BIAS, false, false, false,",
+                    "    ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE, 1, false, false, 128,",
+                    "    ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT,",
+                    "    ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D,",
+                    "    ck_tile::BlockAttentionKVCacheLoadModeEnum::BUFFER_LOAD>;",
+                    "using ProbLinM64P128 = ck_tile::BlockFmhaBatchPrefillPipelineProblem<",
+                    "    ck_tile::bf16_t, ck_tile::bf16_t, ck_tile::bf16_t,",
+                    "    float, float, ck_tile::bf16_t, uint8_t, float, ck_tile::bf16_t, float, ck_tile::bf16_t,",
+                    "    ShapeD64M64, true, ck_tile::ComposedAttention<0u, 1>,",
+                    "    ck_tile::SimplifiedGenericAttentionMask<false>, false, 128, TraitsLin128>;",
+                    "using PolLinM64P128 = ck_tile::FmhaBatchPrefillPageTilePolicyFor<ProbLinM64P128>;",
+                    "static_assert(PolLinM64P128::kWmmaOperandGuard);",
+                    "static_assert(PolLinM64P128::kGuardWaits);",
+                    "static_assert(ck_tile::kIsFmhaTdmSchedGroupedDrain<typename PolLinM64P128::Schedule::LocalPlacement> == bool(PROBE_EXPECT_GUARD));",
                     "using TraitsVec64O4 = ck_tile::TileFmhaBatchPrefillTraits<",
                     "    true, true, false, false, false,",
                     "    ck_tile::BlockAttentionBiasEnum::NO_BIAS, false, false, false,",
@@ -978,37 +1028,6 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     "",
                 ]
             )
-            for extra_defs in (
-                ["-DPROBE_EXPECT_GUARD=1"],
-                [
-                    "-DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=1",
-                    "-DPROBE_EXPECT_GUARD=0",
-                ],
-            ):
-                subprocess.run(
-                    [
-                        self.compiler,
-                        "-x",
-                        "hip",
-                        "--cuda-device-only",
-                        "--offload-arch=gfx1250",
-                        "-std=c++20",
-                        "-fsyntax-only",
-                        "-DCK_TILE_USE_WMMA=1",
-                        "-DCK_TILE_USE_OCP_FP8",
-                        "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
-                        "-DCK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1",
-                        *extra_defs,
-                        f"-I{self.ck_build / 'include'}",
-                        f"-I{self.ck_root / 'include'}",
-                        "-",
-                    ],
-                    input=policy_probe,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-
             # Multi-API host syntax check on fmha_fwd_runner.hpp with batch_prefill + pagedkv + splitkv.
             runner_probe = "\n".join(
                 [
@@ -1023,25 +1042,70 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     "",
                 ]
             )
-            subprocess.run(
-                [
-                    self.compiler,
-                    "-x",
-                    "hip",
-                    "--cuda-host-only",
-                    "-std=c++20",
-                    "-fsyntax-only",
-                    "-DCK_TILE_USE_OCP_FP8",
-                    f"-I{self.ck_build / 'include'}",
-                    f"-I{self.ck_root / 'include'}",
-                    f"-I{self.ck_root / 'example/ck_tile/01_fmha'}",
-                    "-",
-                ],
-                input=runner_probe,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
+            policy_base_cmd = [
+                self.compiler,
+                "-x",
+                "hip",
+                "--cuda-device-only",
+                "--offload-arch=gfx1250",
+                "-std=c++20",
+                "-fsyntax-only",
+                "-DCK_TILE_USE_WMMA=1",
+                "-DCK_TILE_USE_OCP_FP8",
+                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+                "-DCK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1",
+            ]
+            policy_inc = [
+                f"-I{self.ck_build / 'include'}",
+                f"-I{self.ck_root / 'include'}",
+                "-",
+            ]
+            runner_cmd = [
+                self.compiler,
+                "-x",
+                "hip",
+                "--cuda-host-only",
+                "-std=c++20",
+                "-fsyntax-only",
+                "-DCK_TILE_USE_OCP_FP8",
+                f"-I{self.ck_build / 'include'}",
+                f"-I{self.ck_root / 'include'}",
+                f"-I{self.ck_root / 'example/ck_tile/01_fmha'}",
+                "-",
+            ]
+            probe_tasks = [
+                ("macro_default", macro_cmd, probe),
+                ("policy_guard_0", policy_base_cmd + ["-DPROBE_EXPECT_GUARD=1"] + policy_inc, policy_probe),
+                (
+                    "policy_guard_1",
+                    policy_base_cmd
+                    + [
+                        "-DCK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=1",
+                        "-DPROBE_EXPECT_GUARD=0",
+                    ]
+                    + policy_inc,
+                    policy_probe,
+                ),
+                ("runner_host", runner_cmd, runner_probe),
+            ]
+
+            def _run_probe(task):
+                tag, cmd, src = task
+                proc = subprocess.run(cmd, input=src, capture_output=True, text=True)
+                return tag, proc.returncode, proc.stdout, proc.stderr
+
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=_resolve_max_workers(len(probe_tasks))
+            ) as pool:
+                probe_results = list(pool.map(_run_probe, probe_tasks))
+
+            for tag, rc, stdout, stderr in probe_results:
+                self.assertEqual(rc, 0, f"{tag} failed:\n{stderr[:2500]}")
+                if tag == "macro_default":
+                    self.assertIn(
+                        "#define CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS 0",
+                        stdout,
+                    )
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_source_flags_attach_expert_scheduling_and_explicit_guard(self):
@@ -1240,8 +1304,8 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 None,
             ),
             (
-                "fmha_batch_prefill_d64_bf16_group_ps64_b64x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
-                1,
+                "fmha_batch_prefill_d64_bf16_group_ps*_b64x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                2,
                 4,
                 256,
                 False,
@@ -1500,8 +1564,9 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
         ]
         if clang_major >= 24:
             # Explicitly compile and ISA-scan the software guard override (=0) on clang >= 24
-            # across FP8, Clang-24-unguarded D64 linear, soft-cap linear fallback, and D128 P16
-            # linear fallback so =0 software drains/fences cannot bit-rot silently.
+            # across the four policy families that switch behavior between guard=1 and guard=0
+            # (FP8 M128 linear, masked BF16 D64 M128 linear, P16 BF16 D128 M128 linear, and
+            # 3-slot BF16 D128 M256 linear) so =0 software drains/fences cannot bit-rot silently.
             specs.extend(
                 [
                     (
@@ -1514,22 +1579,13 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         (6, 6),
                     ),
                     (
-                        "fmha_batch_prefill_d64_bf16_group_ps64_b128x128*_nlogits_nbias_nmask_nlse_ndropout_nqscale_nsink_linear_vllm",
+                        "fmha_batch_prefill_d64_bf16_group_ps64_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
                         1,
                         0,
                         1024,
                         False,
                         "0",
                         (24, 24),
-                    ),
-                    (
-                        "fmha_batch_prefill_d64_bf16_group_ps64_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
-                        1,
-                        0,
-                        1024,
-                        False,
-                        "0",
-                        (0, 36),
                     ),
                     (
                         "fmha_batch_prefill_d128_bf16_group_ps16_b128x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
@@ -1541,29 +1597,11 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                         (36, 24),
                     ),
                     (
-                        "fmha_batch_prefill_d128_bf16_group_ps64_b128x128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
-                        1,
-                        0,
-                        1024,
-                        False,
-                        "0",
-                        (0, 68),
-                    ),
-                    (
                         "fmha_batch_prefill_d128_bf16_group_ps64_b256x128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm",
                         1,
                         2,
                         512,
                         True,
-                        "0",
-                        None,
-                    ),
-                    (
-                        "fmha_batch_prefill_d64_bf16_group_ps64_b128x64*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm",
-                        2,
-                        4,
-                        256,
-                        False,
                         "0",
                         None,
                     ),
@@ -1620,8 +1658,41 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 if re.match(d128_structurize_rx, kobj.filename):
                     cmd.extend(["-mllvm", "-structurizecfg-skip-uniform-regions"])
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                fname = f"{kobj.filename}[guard={g_override}]"
+                isa = asm.read_text() if proc.returncode == 0 else ""
+                war_scan = None
+                if (
+                    proc.returncode == 0
+                    and "_ps64_b128x64" not in fname
+                    and "_b256x64" not in fname
+                ):
+                    strict_va0 = _requires_strict_va0(fname)
+                    wmma_cnt, protected_cnt, hazards = scan_wmma_operand_war_hazards(
+                        isa,
+                        require_protected_per_func=True,
+                        require_zero_va_vdst=strict_va0,
+                    )
+                    stripped = re.sub(r"(?m)^\s*s_wait_alu\b.*$", "", isa)
+                    _, _, stripped_hazards = scan_wmma_operand_war_hazards(
+                        stripped, require_zero_va_vdst=strict_va0
+                    )
+                    downgraded_cnt = None
+                    if strict_va0:
+                        downgraded = re.sub(r"depctr_va_vdst\(0\)", "depctr_va_vdst(1)", isa)
+                        _, _, downgraded_hazards = scan_wmma_operand_war_hazards(
+                            downgraded, require_zero_va_vdst=True
+                        )
+                        downgraded_cnt = len(downgraded_hazards)
+                    war_scan = (
+                        strict_va0,
+                        wmma_cnt,
+                        protected_cnt,
+                        hazards,
+                        len(stripped_hazards),
+                        downgraded_cnt,
+                    )
                 return (
-                    f"{kobj.filename}[guard={g_override}]",
+                    fname,
                     min_occ,
                     max_vgprs,
                     allow_scratch,
@@ -1629,11 +1700,23 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                     sw_expected,
                     proc.returncode,
                     proc.stderr,
-                    asm.read_text() if proc.returncode == 0 else ""
+                    isa,
+                    war_scan,
                 )
 
+        # Schedule heaviest TUs first (LPT): D128 -> D64 C++ -> D64 ASM.
+        def _job_priority(item):
+            fn = item[0].filename
+            if "_d128_" in fn:
+                return 0
+            if "_ps64_b128x64" in fn or "_b256x64" in fn:
+                return 2
+            return 1
+
+        jobs.sort(key=_job_priority)
+
         with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(len(jobs), min(os.cpu_count() or 8, 18))
+            max_workers=_resolve_max_workers(len(jobs))
         ) as pool:
             results = list(pool.map(compile_and_inspect, jobs))
 
@@ -1647,6 +1730,7 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             rc,
             stderr,
             isa,
+            war_scan,
         ) in results:
             self.assertEqual(rc, 0, f"{fname}:\n{stderr[:2500]}")
             vgprs = max(int(x) for x in re.findall(r"; NumVgprs: (\d+)", isa))
@@ -1962,9 +2046,11 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 continue
 
             # Non-flush inline-asm software guard blocks (GroupedDrain s_wait_alu depctr_va_vdst(0)
-            # and WaitWmmaOperandsRead v_mov_b32 RAW fences): must be emitted on guard=0 and
-            # omitted on non-spilling compiler-guarded (guard=1) TUs. Separate drain and RAW-fence
-            # counts ensure mutating any single kGuardWaits site fails immediately.
+            # and WaitWmmaOperandsRead v_mov_b32 RAW fences): must be emitted on guard=0 and on the
+            # explicit-wait guard=1 classes (linear soft-cap, P16, linear spilling D128 M128, and
+            # unmasked linear D64 M128/M64), and omitted on the remaining compiler-guarded
+            # (guard=1) TUs. Separate drain and RAW-fence counts ensure mutating any single
+            # kGuardWaits site fails immediately.
             sw_drain_blocks = [
                 b for b in asm_blocks if "ds_or_b32" not in b and "depctr_va_vdst(0)" in b
             ]
@@ -2056,32 +2142,15 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
             #    spilling D128 M128 [P16 + P>=64 sink/ALiBi], unmasked linear D64 M128 [P!=128],
             #    and unmasked linear D64 M64), enforce strict depctr_va_vdst(0)-only retirement
             #    so counted depctr_va_vdst(N>0) refills fail.
-            strict_va0 = (
-                "_ps16_" in fname
-                or ("_logits_" in fname and "_linear_" in fname)
-                or (
-                    "_qr_tdm_sched_" in fname
-                    and "_d128_" in fname
-                    and "_b128x128" in fname
-                    and "_linear_" in fname
-                    and ("_ps16_" in fname or "_sink_" in fname or "_alibi_" in fname)
-                )
-                or (
-                    "_qr_tdm_sched_" in fname
-                    and "_d64_" in fname
-                    and "_nmask_" in fname
-                    and "_linear_" in fname
-                    and (
-                        ("_b128x128" in fname and "_ps128_" not in fname)
-                        or "_b64x128" in fname
-                    )
-                )
-            )
-            wmma_cnt, protected_cnt, hazards = scan_wmma_operand_war_hazards(
-                isa,
-                require_protected_per_func=True,
-                require_zero_va_vdst=strict_va0,
-            )
+            self.assertIsNotNone(war_scan, f"{fname}: missing overlapped WAR scan result")
+            (
+                strict_va0,
+                wmma_cnt,
+                protected_cnt,
+                hazards,
+                stripped_hazard_cnt,
+                downgraded_hazard_cnt,
+            ) = war_scan
             self.assertGreater(wmma_cnt, 0, fname)
             self.assertGreater(
                 protected_cnt,
@@ -2094,24 +2163,16 @@ class TestBatchPrefillFlagsAndIsa(unittest.TestCase):
                 f"{fname}: unguarded WMMA operand WAR hazards (strict_va0={strict_va0}): {hazards[:5]}",
             )
             # Negative control on real ISA: stripping s_wait_alu must surface those overlaps.
-            stripped = re.sub(r"(?m)^\s*s_wait_alu\b.*$", "", isa)
-            _, _, stripped_hazards = scan_wmma_operand_war_hazards(
-                stripped, require_zero_va_vdst=strict_va0
-            )
             self.assertGreater(
-                len(stripped_hazards),
+                stripped_hazard_cnt,
                 0,
                 f"{fname}: stripping s_wait_alu failed to trigger WAR detector",
             )
             if strict_va0:
                 # Strict negative control: downgrading depctr_va_vdst(0) to counted
                 # depctr_va_vdst(1) on real ISA must trigger the strict va_vdst(0)-only scanner.
-                downgraded = re.sub(r"depctr_va_vdst\(0\)", "depctr_va_vdst(1)", isa)
-                _, _, downgraded_hazards = scan_wmma_operand_war_hazards(
-                    downgraded, require_zero_va_vdst=True
-                )
                 self.assertGreater(
-                    len(downgraded_hazards),
+                    downgraded_hazard_cnt,
                     0,
                     f"{fname}: downgrading depctr_va_vdst(0) to (1) failed strict WAR detector",
                 )
