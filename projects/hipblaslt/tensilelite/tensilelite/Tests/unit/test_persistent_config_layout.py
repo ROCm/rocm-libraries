@@ -11,9 +11,13 @@ Every config there sits under exactly one mode:
 so that ``-m data_parallel`` and ``-m streamk`` select by what a config runs. A
 config that would fork over both modes is written as two files of the same name
 instead, ``data_parallel/<name>.yaml`` and ``streamk/<name>.yaml``: a name that is in
-both directories is such a pair. The config loader has no include mechanism, so
-nothing shares the parameters of a pair; the pair test below is what keeps the two
-halves from drifting apart.
+both directories is such a pair, and ``_PAIRS`` lists them, so that deleting or renaming
+one half fails here instead of quietly dropping that mode's coverage. The config loader
+has no include mechanism, so nothing shares the parameters of a pair; the pair test below
+is what keeps the two halves from drifting apart.
+
+``Tests/common/streamk`` is where these configs used to be. It keeps the configs of the
+other architectures, and a persistent config there must not run on gfx1250.
 
 What "the same apart from the mode" means for a pair
 -----------------------------------------------------
@@ -40,6 +44,25 @@ pytestmark = pytest.mark.unit
 _ROOT = TESTS_DIR / "common" / "persistent" / "gfx1250"
 _MODE_DIRS = {"data_parallel": "DataParallel", "streamk": "StreamK"}
 _MODE_KEY = "TileProcessingStrategy"
+_FORMER_ROOT = TESTS_DIR / "common" / "streamk"
+
+# The configs that have a DataParallel and a StreamK half.
+_PAIRS = (
+    "bf16_vector_epilogue.yaml",
+    "bgemm_tdm_split_pap.yaml",
+    "mxf4gemm_pap_prefetchgl2.yaml",
+    "mxf4gemm_tdm_pap.yaml",
+    "mxf4gemm_tdm_pap_ext.yaml",
+    "mxf6b8gemm_tdm_pap.yaml",
+    "mxf8b6gemm_tdm_pap.yaml",
+    "mxf8f4gemm_tdm_pap.yaml",
+    "mxf8gemm_pap_prefetchgl2.yaml",
+    "mxf8gemm_tdm_pap.yaml",
+    "mxf8gemm_tdm_split_pap.yaml",
+    "paired_lds_pap.yaml",
+    "paired_lds_tail.yaml",
+    "sgemm_pap.yaml",
+)
 
 
 def _load(path):
@@ -51,10 +74,10 @@ def _relative(path):
     return path.relative_to(TESTS_DIR).as_posix()
 
 
-def _pairs():
-    """The names of the configs that have a file in both mode directories."""
-    names = [{path.name for path in (_ROOT / directory).glob("*.yaml")} for directory in _MODE_DIRS]
-    return sorted(set.intersection(*names))
+def _runs_on_gfx1250(doc):
+    """Whether the marks of a config leave it to run on gfx1250 or gfx1250-strict."""
+    marks = (doc.get("TestParameters") or {}).get("marks") or []
+    return not {"skip-gfx1250", "skip-gfx1250-strict"} <= set(marks)
 
 
 def _key(value):
@@ -154,12 +177,27 @@ def test_every_config_sits_under_one_mode():
     assert not problems, "\n".join(problems)
 
 
-def test_pairs_exist():
-    """The layout has pairs, so the pair test below does not pass by having nothing to check."""
-    assert _pairs()
+def test_no_gfx1250_config_in_the_former_directory():
+    """A gfx1250 persistent config added under common/streamk would escape every check in this file."""
+    docs = {path: _load(path) for path in sorted(_FORMER_ROOT.rglob("*.yaml"))}
+    assert docs, _relative(_FORMER_ROOT)
+    misplaced = [_relative(path) for path, doc in docs.items()
+                 if _runs_on_gfx1250(doc) and persistent_strategies(doc)]
+    assert not misplaced, "move to data_parallel/ or streamk/ under %s, or skip gfx1250: %s" % (
+        _relative(_ROOT), misplaced)
 
 
-@pytest.mark.parametrize("name", _pairs(), ids=lambda name: name[:-len(".yaml")])
+def test_pairs_are_the_listed_ones():
+    """Both halves of every listed pair exist, and every pair is listed."""
+    dp, sk = ({path.name for path in (_ROOT / directory).glob("*.yaml")} for directory in _MODE_DIRS)
+    missing = ["%s/%s" % (directory, name) for directory, names in zip(_MODE_DIRS, (dp, sk))
+               for name in _PAIRS if name not in names]
+    assert not missing, "a pair has lost a half: %s" % missing
+    unlisted = sorted((dp & sk) - set(_PAIRS))
+    assert not unlisted, "add to _PAIRS: %s" % unlisted
+
+
+@pytest.mark.parametrize("name", _PAIRS, ids=lambda name: name[:-len(".yaml")])
 def test_pair_differs_only_in_mode(name):
     dp_path, sk_path = _ROOT / "data_parallel" / name, _ROOT / "streamk" / name
     differences = pair_differences(_load(dp_path), _load(sk_path))
