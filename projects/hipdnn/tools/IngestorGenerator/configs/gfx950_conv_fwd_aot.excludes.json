@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "label": "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm22",
+    "reason": "Not a bug: rocKE's dispatcher keeps it for the gfx950 multi-tile forward reference case (K=96 over two N tiles, the second partial); the reduced AOT catalog does not package it."
+  },
+  {
+    "label": "fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm22",
+    "reason": "Not a bug: rocKE's dispatcher keeps it for the gfx950 multi-tile forward reference case (K=96 over two N tiles, the second partial); the reduced AOT catalog does not package it."
+  }
+]
