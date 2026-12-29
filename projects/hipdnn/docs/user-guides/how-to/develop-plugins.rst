@@ -482,7 +482,7 @@ Example usage
       HIPDNN_PLUGIN_LOADING_ADDITIVE  // Add to existing paths
   );
 
-Plugins are loaded according to the selected path schema during hipDNN handle creation. Changing paths after handle creation has no effect until another handle is created.
+Plugins are loaded according to the selected path schema during hipDNN handle creation. Set the paths before creating a handle. While a handle exists, or an object created from one holds engine plugins (such as an execution plan or an engine descriptor whose details were read), a call that would change the paths or the loading mode fails with ``HIPDNN_STATUS_NOT_SUPPORTED``.
 
 Query loaded plugins
 --------------------

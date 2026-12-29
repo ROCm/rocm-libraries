@@ -287,7 +287,7 @@ public:
     /**
      * @brief Set plugin unloading mode (static, MT-safe).
      *
-     * @param mode EAGER (unload when no handles) or LAZY (keep loaded until path change/exit)
+     * @param mode EAGER (unload when no handle or other object holds them) or LAZY (keep loaded until path change/exit)
      */
     static void setPluginUnloadingMode(hipdnnPluginUnloadingMode_ext_t mode)
     {
@@ -298,7 +298,7 @@ public:
         switch(mode)
         {
         case HIPDNN_PLUGIN_UNLOAD_EAGER:
-            // Clear persistent pointer - if no handles exist, plugins will be unloaded
+            // Clear persistent pointer - if nothing else holds the plugins, they will be unloaded
             Derived::getPersistentPtr().reset();
             break;
 

@@ -338,7 +338,7 @@ Plugin lifecycle
 
 By default, hipDNN keeps plugins loaded after all hipDNN handles are closed.
 This reduces the overhead of reloading plugins when subsequent hipDNN handles are created.
-The ``hipdnnSetPluginUnloadMode_ext()`` backend API function can be used to change this behaviour so that plugins unload immediately once all hipDNN handles are closed.
+The ``hipdnnSetPluginUnloadMode_ext()`` backend API function can be used to change this behaviour so that plugins unload immediately once all hipDNN handles are closed and no object created from one, such as an execution plan, still holds them.
 
 Backend descriptor types
 ========================
