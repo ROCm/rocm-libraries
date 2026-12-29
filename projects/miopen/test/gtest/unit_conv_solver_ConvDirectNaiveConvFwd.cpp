@@ -39,6 +39,9 @@ auto GetConvTestCases(miopenDataType_t datatype)
     return std::vector{
         // clang-format off
         TestCase{{1, 16, 14, 14}, {48, 16, 5, 5}, {2, 2}, {1, 1}, {1, 1}, type_x, type_w, type_y},
+        // Spatial-tiling numerical regressions (#18503): grid_size >= 32 and thread_length > 1024
+        TestCase{{1, 2, 66, 34}, {32, 2, 3, 3}, {0, 0}, {1, 1}, {1, 1}, type_x, type_w, type_y},
+        TestCase{{1, 2, 4, 34, 34}, {32, 2, 3, 3, 3}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, type_x, type_w, type_y},
         // clang-format on
     };
 }
@@ -270,29 +273,19 @@ using CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityFwd_NONE;
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_I8, ConvDirectNaiveConvFwd)
-{
-    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
-};
+{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_FP16, ConvDirectNaiveConvFwd)
-{
-    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
-};
+{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_BFP16, ConvDirectNaiveConvFwd)
-{
-    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
-};
+{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_FP32, ConvDirectNaiveConvFwd)
-{
-    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
-};
+{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
 
 TEST_P(CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE, ConvDirectNaiveConvFwd)
-{
-    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
-};
+{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
 
 class GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16 : public ::testing::TestWithParam<int>
 {

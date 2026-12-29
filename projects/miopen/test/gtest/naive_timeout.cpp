@@ -176,9 +176,7 @@ FoundSolvers RunFindLogged(miopenHandle_t handle,
 
 // EvaluateInvokers() logged that the run time bound alone dropped a naive solver.
 bool LogShowsBoundSkip(const std::string& log)
-{
-    return log.find("run time lower bound") != std::string::npos;
-}
+{ return log.find("run time lower bound") != std::string::npos; }
 
 // EvaluateInvokers() started to evaluate a naive solver, which builds and launches it.
 bool LogShowsNaiveEvaluation(const std::string& log)
@@ -694,9 +692,7 @@ miopen::conv::ProblemDescription MakeFloorProblem(const FloorCase& fc,
 }
 
 float FloorMs(const FloorCase& fc, miopen::conv::Direction direction)
-{
-    return miopen::conv::NaiveTimeFloorMs(get_handle(), MakeFloorProblem(fc, direction));
-}
+{ return miopen::conv::NaiveTimeFloorMs(get_handle(), MakeFloorProblem(fc, direction)); }
 
 // Number of (output position, filter tap) pairs along one dimension whose tap reads inside the
 // input, counted one by one.
@@ -713,9 +709,7 @@ std::size_t TapsInInput(int out, int filter, int in, int pad, int stride, int di
 }
 
 int OutSize(int in, int filter, int pad, int stride, int dilation)
-{
-    return (in + 2 * pad - dilation * (filter - 1) - 1) / stride + 1;
-}
+{ return (in + 2 * pad - dilation * (filter - 1) - 1) / stride + 1; }
 
 } // namespace
 
@@ -852,7 +846,7 @@ TEST_P(GPU_NaiveTimeout_FP32, NaivePrecompiledWhenBoundCannotSkipIt)
 // EvaluateInvokers must not re-launch the naive kernel unguarded on the main stream.
 TEST_P(GPU_NaiveTimeout_FP32, NaiveWarmupExceedingSkipTimeIsNotRelaunched)
 {
-    auto& handle_ref = get_handle();
+    miopen::Handle handle_ref;
 
     ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
     ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, false);
@@ -879,8 +873,9 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveWarmupExceedingSkipTimeIsNotRelaunched)
     sol.solver_id       = "ConvDirectNaiveConvFwd";
     sol.workspace_sz    = 0;
     sol.invoker_factory = [launch_count](const std::vector<miopen::Kernel>&) {
-        return [launch_count](const miopen::Handle&, const miopen::AnyInvokeParams&) {
+        return [launch_count](const miopen::Handle& h, const miopen::AnyInvokeParams&) {
             ++(*launch_count);
+            ASSERT_EQ(hipStreamSynchronize(h.GetStream()), hipSuccess);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         };
     };
@@ -909,7 +904,7 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveWarmupExceedingSkipTimeIsNotRelaunched)
 // bound-skip drops huge naive shapes before launching them.
 TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetCappedForSlowBestTime)
 {
-    auto& handle_ref = get_handle();
+    miopen::Handle handle_ref;
 
     ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
     ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, true);
@@ -965,7 +960,7 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetCappedForSlowBestTime)
 // to best_time * MIOPEN_NAIVE_TIMEOUT_FACTOR / 100.
 TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetUncappedWhenMaxMsIsZero)
 {
-    auto& handle_ref = get_handle();
+    miopen::Handle handle_ref;
 
     ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, true);
     ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, true);
@@ -1013,6 +1008,64 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetUncappedWhenMaxMsIsZero)
                              non_naive_succeeded);
 
     EXPECT_GE(launch_count->load(), 1);
+}
+
+// Verify EvaluateInvokers stops its timing loop once cumulative elapsed time reaches
+// TIME_MS_MAX (5000 ms) and records the per-run mean rather than the cumulative total.
+TEST_P(GPU_NaiveTimeout_FP32, CumulativeTimeLimitStopsTimingLoop)
+{
+    miopen::Handle handle_ref;
+
+    ScopedEnvironment<bool> guard_naive(MIOPEN_NAIVE_TIMEOUT, false);
+    ScopedEnvironment<bool> guard_bound(MIOPEN_NAIVE_BOUND_SKIP, false);
+
+    tensor<float> x{1, 1, 1, 4};
+    tensor<float> w{1, 1, 1, 1};
+    tensor<float> y{1, 1, 1, 4};
+    const miopen::ConvolutionDescriptor conv_desc;
+    const miopen::conv::ProblemDescription problem{
+        x.desc, w.desc, y.desc, conv_desc, miopen::conv::Direction::Forward};
+
+    ConvBuffers buffers;
+    ASSERT_EQ(hipMalloc(&buffers.x, x.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.w, w.desc.GetNumBytes()), hipSuccess);
+    ASSERT_EQ(hipMalloc(&buffers.y, y.desc.GetNumBytes()), hipSuccess);
+
+    const miopen::conv::DataInvokeParams invoke_ctx{
+        {x.desc, buffers.x, w.desc, buffers.w, y.desc, buffers.y}, nullptr, 0, false};
+
+    auto launch_count = std::make_shared<std::atomic<int>>(0);
+    miopen::solver::ConvSolution sol;
+    sol.solver_id       = "ConvDirectNaiveConvFwd";
+    sol.workspace_sz    = 0;
+    sol.invoker_factory = [launch_count](const std::vector<miopen::Kernel>&) {
+        return [launch_count](const miopen::Handle& h, const miopen::AnyInvokeParams&) {
+            ++(*launch_count);
+            ASSERT_EQ(hipStreamSynchronize(h.GetStream()), hipSuccess);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+            h.ResetKernelTime();
+            h.AccumKernelTime(2600.0f);
+        };
+    };
+
+    miopen::FindCoreResult core_result;
+    core_result.find_search_best_time = 10000.0f; // skip_time = 13000 ms > 2600 ms
+    core_result.is_optimal            = true;
+    bool non_naive_succeeded          = false;
+
+    const auto ret =
+        miopen::EvaluateInvokers(handle_ref,
+                                 {sol},
+                                 miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                                 problem.BuildConfKey(),
+                                 invoke_ctx,
+                                 core_result,
+                                 false,
+                                 non_naive_succeeded);
+
+    EXPECT_EQ(launch_count->load(), 2);
+    ASSERT_EQ(ret.size(), 1u);
+    EXPECT_LT(ret[0].GetTime(), 4000.0f);
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_NaiveTimeout_FP32, ::testing::Values(0));

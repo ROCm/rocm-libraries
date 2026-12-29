@@ -36,13 +36,13 @@ inline __device__ void naive_conv_fwd_nchw(const src_data_t* __restrict__ p_in,
      *  gridDim.x = group * n * k_per_group (channel slices)
      *  gridDim.y = ceil(ho * wo / blockDim.x) (spatial tiles)
      */
-    int k             = k_per_group * group;
-    int c             = c_per_group * group;
-    int thread_length = ho * wo;
-    int bid           = blockIdx.x;
-    int ik            = bid % k_per_group;
-    int in            = (bid / k_per_group) % n;
-    int ig            = bid / (n * k_per_group);
+    int k                 = k_per_group * group;
+    int c                 = c_per_group * group;
+    int64_t thread_length = static_cast<int64_t>(ho) * wo;
+    int bid               = blockIdx.x;
+    int ik                = bid % k_per_group;
+    int in                = (bid / k_per_group) % n;
+    int ig                = bid / (n * k_per_group);
 
     if constexpr(ASSUME_PACKED)
     {
@@ -68,13 +68,13 @@ inline __device__ void naive_conv_fwd_nchw(const src_data_t* __restrict__ p_in,
                  static_cast<size_t>(ik) * out_strides[2];
     }
 
-    for(int tid = static_cast<int>(blockIdx.y) * static_cast<int>(blockDim.x) +
-                  static_cast<int>(threadIdx.x);
+    for(int64_t tid = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.x) +
+                      static_cast<int64_t>(threadIdx.x);
         tid < thread_length;
-        tid += static_cast<int>(blockDim.x) * static_cast<int>(gridDim.y))
+        tid += static_cast<int64_t>(blockDim.x) * static_cast<int64_t>(gridDim.y))
     {
-        int iho = tid / wo;
-        int iwo = tid % wo;
+        int iho = static_cast<int>(tid / wo);
+        int iwo = static_cast<int>(tid % wo);
 
         acc_data_t value = 0;
 
@@ -176,13 +176,13 @@ inline __device__ void naive_conv_fwd_ncdhw(const src_data_t* __restrict__ p_in,
      *  gridDim.x = group * n * k_per_group (channel slices)
      *  gridDim.y = ceil(do_ * ho * wo / blockDim.x) (spatial tiles)
      */
-    int k             = k_per_group * group;
-    int c             = c_per_group * group;
-    int thread_length = do_ * ho * wo;
-    int bid           = blockIdx.x;
-    int ik            = bid % k_per_group;
-    int in            = (bid / k_per_group) % n;
-    int ig            = bid / (n * k_per_group);
+    int k                 = k_per_group * group;
+    int c                 = c_per_group * group;
+    int64_t thread_length = static_cast<int64_t>(do_) * ho * wo;
+    int bid               = blockIdx.x;
+    int ik                = bid % k_per_group;
+    int in                = (bid / k_per_group) % n;
+    int ig                = bid / (n * k_per_group);
 
     if constexpr(ASSUME_PACKED)
     {
@@ -208,14 +208,14 @@ inline __device__ void naive_conv_fwd_ncdhw(const src_data_t* __restrict__ p_in,
                  static_cast<size_t>(ik) * out_strides[3];
     }
 
-    for(int tid = static_cast<int>(blockIdx.y) * static_cast<int>(blockDim.x) +
-                  static_cast<int>(threadIdx.x);
+    for(int64_t tid = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.x) +
+                      static_cast<int64_t>(threadIdx.x);
         tid < thread_length;
-        tid += static_cast<int>(blockDim.x) * static_cast<int>(gridDim.y))
+        tid += static_cast<int64_t>(blockDim.x) * static_cast<int64_t>(gridDim.y))
     {
-        int iwo = tid % wo;
-        int iho = (tid / wo) % ho;
-        int ido = tid / (ho * wo);
+        int iwo = static_cast<int>(tid % wo);
+        int iho = static_cast<int>((tid / wo) % ho);
+        int ido = static_cast<int>(tid / (static_cast<int64_t>(ho) * wo));
 
         acc_data_t value = 0;
 
@@ -327,12 +327,12 @@ inline __device__ void naive_conv_fwd_nhwc(const src_data_t* __restrict__ p_in,
      *  gridDim.y = ceil(wo * k / blockDim.x) (spatial tiles)
      */
 
-    int k             = k_per_group * group;
-    int c             = c_per_group * group;
-    int thread_length = wo * k;
-    int bid           = blockIdx.x;
-    int iho           = bid % ho;
-    int in            = (bid / ho) % n;
+    int k                 = k_per_group * group;
+    int c                 = c_per_group * group;
+    int64_t thread_length = static_cast<int64_t>(wo) * k;
+    int bid               = blockIdx.x;
+    int iho               = bid % ho;
+    int in                = (bid / ho) % n;
 
     if constexpr(ASSUME_PACKED)
     {
@@ -348,10 +348,10 @@ inline __device__ void naive_conv_fwd_nhwc(const src_data_t* __restrict__ p_in,
             static_cast<size_t>(in) * out_strides[4] + static_cast<size_t>(iho) * out_strides[3];
     }
 
-    for(int tid = static_cast<int>(blockIdx.y) * static_cast<int>(blockDim.x) +
-                  static_cast<int>(threadIdx.x);
+    for(int64_t tid = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.x) +
+                      static_cast<int64_t>(threadIdx.x);
         tid < thread_length;
-        tid += static_cast<int>(blockDim.x) * static_cast<int>(gridDim.y))
+        tid += static_cast<int64_t>(blockDim.x) * static_cast<int64_t>(gridDim.y))
     {
         // We want to compute
         //      iwo = tid / k
@@ -359,8 +359,8 @@ inline __device__ void naive_conv_fwd_nhwc(const src_data_t* __restrict__ p_in,
         // , but
         //      tid = tid / k * k + tid % k = iwo * k + ik
         // so we can avoid the % operation.
-        int iwo       = tid / k;
-        int global_ik = tid - iwo * k;
+        int iwo       = static_cast<int>(tid / k);
+        int global_ik = static_cast<int>(tid - static_cast<int64_t>(iwo) * k);
         int ig        = global_ik / k_per_group;
         int ik        = global_ik - ig * k_per_group;
 
@@ -473,13 +473,13 @@ inline __device__ void naive_conv_fwd_ndhwc(const src_data_t* __restrict__ p_in,
      *  gridDim.x = group * n * do_ (batch * depth slices)
      *  gridDim.y = ceil(ho * wo * k_per_group / blockDim.x) (spatial tiles)
      */
-    int k             = k_per_group * group;
-    int c             = c_per_group * group;
-    int thread_length = ho * wo * k_per_group;
-    int bid           = blockIdx.x;
-    int ido           = bid % do_;
-    int in            = (bid / do_) % n;
-    int ig            = bid / (n * do_);
+    int k                 = k_per_group * group;
+    int c                 = c_per_group * group;
+    int64_t thread_length = static_cast<int64_t>(ho) * wo * k_per_group;
+    int bid               = blockIdx.x;
+    int ido               = bid % do_;
+    int in                = (bid / do_) % n;
+    int ig                = bid / (n * do_);
 
     if constexpr(ASSUME_PACKED)
     {
@@ -504,14 +504,14 @@ inline __device__ void naive_conv_fwd_ndhwc(const src_data_t* __restrict__ p_in,
                  static_cast<size_t>(ig) * out_strides[1];
     }
 
-    for(int tid = static_cast<int>(blockIdx.y) * static_cast<int>(blockDim.x) +
-                  static_cast<int>(threadIdx.x);
+    for(int64_t tid = static_cast<int64_t>(blockIdx.y) * static_cast<int64_t>(blockDim.x) +
+                      static_cast<int64_t>(threadIdx.x);
         tid < thread_length;
-        tid += static_cast<int>(blockDim.x) * static_cast<int>(gridDim.y))
+        tid += static_cast<int64_t>(blockDim.x) * static_cast<int64_t>(gridDim.y))
     {
-        int ik  = tid % k_per_group;
-        int iwo = (tid / k_per_group) % wo;
-        int iho = tid / (k_per_group * wo);
+        int ik  = static_cast<int>(tid % k_per_group);
+        int iwo = static_cast<int>((tid / k_per_group) % wo);
+        int iho = static_cast<int>(tid / (static_cast<int64_t>(k_per_group) * wo));
 
         acc_data_t value = 0;
 
