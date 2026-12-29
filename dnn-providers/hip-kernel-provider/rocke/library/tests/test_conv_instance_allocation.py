@@ -14,8 +14,8 @@ launch, and on an arch no runner has nothing else would say so.
 The check parses a compiler's debugging output, so the items run only under a
 compiler build listed in ``conv_instance_allocation_validated.json``; under
 any other they skip, waiting for the build-variant lane, and say which command
-validates a build. An instance the loaded compiler is recorded as unable to
-build skips as it does in the health check.
+validates a build. Under a build the health budgets know and that list does
+not they fail: whoever blessed the budgets for it owes the validation too.
 
 ``ROCKE_CONV_HEALTH_IDS=<file>`` (one instance id per line) selects instances,
 as for ``test_conv_instance_health.py``. The rest of the file tests the check
@@ -58,13 +58,30 @@ def _loaded_compiler() -> dict:
     return compiler
 
 
+def _require_validated(compiler: dict, budgets_doc: dict, validated_doc: dict) -> None:
+    """Return when the check is validated on ``compiler``. Otherwise fail when
+    the health budgets hold for it (the health check passes there, so nothing
+    else would say this one never ran), and skip when they do not (the health
+    check fails there until someone blesses them)."""
+    if allocation.validated_for(compiler, validated_doc) is not None:
+        return
+    message = allocation.not_validated_message(compiler)
+    budgets = rules.budgets_for(budgets_doc, compiler)
+    if budgets.known:
+        pytest.fail(
+            f"conv_instance_health_budgets.json has budgets for this compiler "
+            f"({budgets.key}), but {message}",
+            pytrace=False,
+        )
+    skip_until(BUILD_VARIANT, reason=message)
+
+
 @pytest.fixture(scope="module")
 def validated_compiler() -> dict:
-    """The loaded compiler, when the check is validated on it; a skip that
-    waits for the build-variant lane otherwise."""
+    """The loaded compiler, when the check is validated on it; see
+    :func:`_require_validated` for what happens otherwise."""
     compiler = _loaded_compiler()
-    if allocation.validated_for(compiler) is None:
-        skip_until(BUILD_VARIANT, reason=allocation.not_validated_message(compiler))
+    _require_validated(compiler, rules.load_budgets(), allocation.load_validated())
     return compiler
 
 
@@ -712,6 +729,20 @@ def test_a_compiler_is_validated_by_its_exact_build_only(tmp_path):
     with pytest.raises(ValueError, match="schema"):
         allocation.load_validated(bad)
     assert allocation.load_validated(tmp_path / "none.json")["compilers"] == {}
+
+
+def test_a_build_with_budgets_and_no_validation_fails_and_an_unknown_one_skips():
+    build = {"llvm_major": 24, "llvm_commit": "ab" * 20}
+    exact = {"compilers": {"llvm24-abababababab": {}}}
+    other = {"compilers": {"llvm24-cdcdcdcdcdcd": {}}}
+    _require_validated(build, exact, exact)
+    _require_validated(build, other, exact)
+    with pytest.raises(pytest.skip.Exception, match="waits for build-variant"):
+        _require_validated(build, other, other)
+    # Budgets of the exact build, or of every build of its major.
+    for budgets in (exact, {"compilers": {"llvm24": {}}}):
+        with pytest.raises(pytest.fail.Exception, match="alloc-check --validate"):
+            _require_validated(build, budgets, other)
 
 
 def test_the_validated_file_names_compiler_builds_and_fixtures():
