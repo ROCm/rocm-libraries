@@ -107,6 +107,8 @@ DEFAULTS = {
     "ReadCoverage": {},
     "ReadCoverageStride": {},
     "PerRegionCompletion": False,
+    "Persistent": False,
+    "PrefetchAcrossPersistent": False,
 }
 
 
@@ -218,9 +220,15 @@ def _build_ord(fanM, fanN, kernel, substeps, splits):
         for name, extent in axis_values
     })
     axes = {name: Axis(name, extents[name]) for name in AXIS_NAMES}
+    outer = []
+    if bool(kernel.get("Persistent", False)):
+        persist_mode = Axis("persist", 0)
+        axes["persist"] = persist_mode
+        outer.append(persist_mode)
     iter_mode = Axis("iter", 0)
     axes["iter"] = iter_mode
-    ord_ = [iter_mode] + [
+    outer.append(iter_mode)
+    ord_ = outer + [
         axes[str(name)] for name, _extent in axis_values
     ]
     m_inner = extents["Mi"]
@@ -673,8 +681,13 @@ def _build_theta(
 ):
     """The retime matrix `off`, the copy-side wave partition, and the assembled Theta."""
     waves = max(1, int(kernel["NumWaves"]))
+    reduction_axis = next(
+        (axis.name for axis in reversed(nest.ord_)
+         if axis.extent.constant_value == 0),
+        nest.ord_[0].name,
+    )
     read_requests = _read_off_requests(
-        kernel, operands, nest.ord_[0].name, copy_depth, read_depth)
+        kernel, operands, reduction_axis, copy_depth, read_depth)
     if waves > 1:
         assignment = _with_copy_shares(
             assignment, agent_inputs,
@@ -683,7 +696,8 @@ def _build_theta(
                   fused_copy_groups=groups, agent_assignment=assignment, wave_count=waves,
                   per_region_completion=bool(kernel["PerRegionCompletion"]),
                   suppress_no_load_loop=bool(kernel.get("SuppressNoLoadLoop", False)),
-                  tail_loop=not bool(kernel.get("NoTailLoop", False)))
+                  tail_loop=not bool(kernel.get("NoTailLoop", False)),
+                  prefetch_across_persistent=bool(kernel.get("PrefetchAcrossPersistent", False)))
     for operand in theta.operands:
         if operand.movements and operand.fragment:
             operand.fragment.grouping_mode = geometry.grouping_mode_name(theta, operand)

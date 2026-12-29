@@ -3949,14 +3949,153 @@ def test_five_copy_shape_materializes_a_resolvable_residue_switch():
     assert lower_to_gir(decoded.program, decoded.profile).blocks
 
 
-def tile_loop_theta(overrides=None):
+def tile_loop_theta(overrides=None, *, pap=True):
     """BF16 theta with a second runtime loop (a tile loop) around the K loop."""
 
     from dataclasses import replace
 
     point = theta({**BF16_NT_KMN, **(overrides or {})})
     tile = replace(point.ord[0], name="tile")
-    return replace(point, ord=(tile, *point.ord))
+    return replace(
+        point,
+        ord=(tile, *point.ord),
+        prefetch_across_persistent=bool(pap),
+    )
+
+
+def test_plain_persistent_loop_adds_persist_axis_and_keeps_outer_loop_unpipelined():
+    from tensilelite.LoopModel.checks import validate_loopir
+    from tensilelite.LoopModel.loopir import dependences, required_dependences
+
+    plain = _RAW_PARAMS_TO_THETA(calculate_registers({
+        **mi_inputs(BF16_NT_KMN),
+        "Persistent": True,
+    }))
+    assert [axis.name for axis in plain.outer_axes()] == ["persist", "iter"]
+    assert plain.summation_chunk_name() == "iter"
+    assert plain.off_at("A", loopir.TENSOR_LOAD, "iter") == 2
+    assert plain.off_at("A", loopir.TENSOR_LOAD, "persist") == 0
+    assert plain.suppress_no_load_loop is False
+
+    decoded = decode_theta(plain)
+    program = decoded.program
+    assert program.shape == "PersistentLoopShape"
+    assert [param.name for param in program.params] == ["P", "T"]
+    assert [axis.name for axis in program.axes[:2]] == ["persist", "iter"]
+
+    by_name = {operand.name: operand for operand in program.operands}
+    assert tuple(axis.name for axis in by_name["A"].axes[:2]) == ("persist", "iter")
+    assert tuple(axis.name for axis in by_name["B"].axes[:2]) == ("persist", "iter")
+    # Output C is indexed by persist (each tile produces its own output) and
+    # reduced over iter (so iter is absent from C).
+    assert by_name["C"].axes[0].name == "persist"
+    assert "iter" not in {axis.name for axis in by_name["C"].axes}
+
+    # Outer loop is a plain unpipelined Loop over persist, enclosing the
+    # pipelined inner K-loop (no outer peel/drain duplication).
+    (outer,) = program.body
+    assert isinstance(outer, loopir.Loop)
+    assert outer.axis.name == "persist"
+    assert outer.lo.constant_value == 0
+    assert outer.hi.render() == "P"
+    (inner_guard,) = outer.body
+    assert isinstance(inner_guard, loopir.Cond)
+    assert inner_guard.pred.render() == "T >= 2"
+    tags = [
+        node.tag
+        for node in inner_guard.then_body
+        if isinstance(node, loopir.Region)
+    ]
+    assert tags == [loopir.PROLOGUE, loopir.STEADY, loopir.DRAIN]
+    assert any(
+        isinstance(node, loopir.Region) and node.tag is loopir.SHORT
+        for node in inner_guard.else_body
+    )
+
+    assert validate_loopir(program, decoded.profile) == []
+    assert validate_loopir(program) == []
+
+    # Non-conservative symbolic dependences match the non-persistent GEMM
+    # 1-for-1, all at persist distance 0 (no cross-tile logical dependences).
+    base_theta = _RAW_PARAMS_TO_THETA(calculate_registers(mi_inputs(BF16_NT_KMN)))
+    base = decode_theta(base_theta).program
+    base_exact = [
+        dep for dep in dependences(base) if not dep.domain.conservative
+    ]
+    plain_exact = [
+        dep for dep in dependences(program) if not dep.domain.conservative
+    ]
+    assert len(plain_exact) == len(base_exact)
+    assert len(required_dependences(program, tuple(plain_exact))) == len(
+        required_dependences(base, tuple(base_exact))
+    )
+    for dep in plain_exact:
+        persist_ic = [
+            ic.distance
+            for ic in dep.domain.iteration_constraints
+            if ic.axis.name == "persist"
+        ]
+        assert persist_ic == [0]
+
+
+def test_plain_persistent_loop_composes_with_suppress_no_load_loop():
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    suppressed = decode_theta(theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "SuppressNoLoadLoop": True,
+    }))
+    assert suppressed.program.shape == "PersistentLoopShape"
+    (outer,) = suppressed.program.body
+    assert isinstance(outer, loopir.Loop) and outer.axis.name == "persist"
+    tags = [
+        node.tag for node in outer.body if isinstance(node, loopir.Region)
+    ]
+    assert tags == [loopir.PROLOGUE, loopir.STEADY]
+    assert validate_loopir(suppressed.program, suppressed.profile) == []
+    assert validate_loopir(suppressed.program) == []
+
+
+def test_plain_persistent_loop_composes_with_copy_steady_and_multiwave():
+    from tensilelite.LoopModel.checks import validate_loopir
+
+    # Multi-wave + TDMSplit + copy-loop steady (VA=3 -> copies=3).
+    copied = decode_theta(theta({
+        **BF16_NT_KMN,
+        "Persistent": True,
+        "NumWaves": 4,
+        "MIWaveTile": [4, 2],
+        "VgprAllocA": 3,
+        "VgprAllocExplicitA": True,
+    }))
+    assert copied.program.shape == "PersistentLoopShape"
+    (outer,) = copied.program.body
+    assert isinstance(outer, loopir.Loop) and outer.axis.name == "persist"
+    assert validate_loopir(copied.program, copied.profile) == []
+
+
+def test_kernel_to_params_maps_persistent_execution_policy():
+    from tensilelite.Components.LoopModel.Theta import kernel_to_params
+
+    base = {
+        "MatrixInstruction": [16, 16, 64, 1],
+        "DepthU": 128,
+        "MIWaveTile": [2, 2],
+        "LoopOrder": "KMN",
+        "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0},
+    }
+    assert kernel_to_params(base)["Persistent"] is False
+    assert kernel_to_params({
+        **base,
+        "TileProcessingStrategy": "DataParallel",
+        "WorkAssignment": "StaticGrid",
+    })["Persistent"] is True
+    assert kernel_to_params({
+        **base,
+        "TileProcessingStrategy": "StreamK",
+        "WorkAssignment": "StaticGrid",
+    })["Persistent"] is True
 
 
 def test_nested_pap_shape_is_selected_by_an_enclosing_runtime_loop():

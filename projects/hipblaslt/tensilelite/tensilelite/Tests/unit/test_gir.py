@@ -2443,7 +2443,7 @@ def test_nested_pipeline_pattern_wins_over_standard_pipeline():
     entry = lowered.blocks[lowered.entry].term
     assert isinstance(entry, CondGoto)
     assert (entry.pred.lhs, entry.pred.op, entry.pred.rhs.const) \
-        == ("T", ">", 1)
+        == ("tile_extent", ">", 1)
     assert lowered.edge_attrs[("steady", "steady")].transfers
 
 

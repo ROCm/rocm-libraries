@@ -505,6 +505,9 @@ class Theta:
     # A tail loop runs after the modelled region, consuming the chunk past the last one the
     # model fetches.  The emitter's own gate is `if not kernel["NoTailLoop"]`.
     tail_loop: bool = False
+    # Whether an enclosing runtime loop (persist) pipelines across trips (PAP).
+    # False keeps the enclosing loop unpipelined around the inner pipeline.
+    prefetch_across_persistent: bool = False
     _register_timeline_cache: dict = field(
         default_factory=dict,
         init=False,

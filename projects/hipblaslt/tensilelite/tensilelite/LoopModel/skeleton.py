@@ -1669,16 +1669,43 @@ def _runtime_loops(body):
     )
 
 
-class NestedPapShape(CopyLoopShape):
-    """A second runtime loop around the pipelined one, pipelined across trips.
+class PersistentLoopShape(CopyLoopShape):
+    """A second runtime loop around the pipelined one, without cross-trip pipelining.
 
-    Selected from structure: the emitted nest has a runtime loop inside
-    another runtime loop.  The inner loop gets the ordinary (or copied)
-    pipeline; ``nest`` then pipelines the enclosing loop around it.
+    Selected when an enclosing runtime loop (such as ``persist``) wraps the
+    inner pipelined loop and does not pipeline across trips (no PAP).  The
+    inner loop gets the ordinary (or copied) pipeline; the enclosing loop stays
+    a plain dynamic ``Loop`` around it.
     """
 
     @classmethod
     def from_context(cls, context):
+        if context.bundle.theta.prefetch_across_persistent:
+            return None
+        body = context.bundle.body
+        if not any(
+            _runtime_loops(loop.body) for loop in _runtime_loops(body)
+        ):
+            return None
+        return cls(max(
+            1,
+            int(context.bundle.quantities.steady_copy_count()),
+        ))
+
+
+class NestedPapShape(CopyLoopShape):
+    """A second runtime loop around the pipelined one, pipelined across trips.
+
+    Selected when an enclosing runtime loop wraps the inner pipelined loop
+    and ``theta.prefetch_across_persistent`` is enabled.  The inner loop gets
+    the ordinary (or copied) pipeline; ``nest`` then pipelines the enclosing
+    loop around it.
+    """
+
+    @classmethod
+    def from_context(cls, context):
+        if not context.bundle.theta.prefetch_across_persistent:
+            return None
         body = context.bundle.body
         if not any(
             _runtime_loops(loop.body) for loop in _runtime_loops(body)
@@ -1696,6 +1723,10 @@ class NestedPapShape(CopyLoopShape):
 _NESTED_SHAPE_REGISTRATION = LoopShape.register(
     NestedPapShape,
     priority=200,
+)
+_PERSISTENT_SHAPE_REGISTRATION = LoopShape.register(
+    PersistentLoopShape,
+    priority=150,
 )
 _COPY_SHAPE_REGISTRATION = LoopShape.register(
     CopyLoopShape,

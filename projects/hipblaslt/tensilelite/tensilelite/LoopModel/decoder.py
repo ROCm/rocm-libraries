@@ -936,24 +936,30 @@ class ThetaEmitter:
     # --- axes, operands and tiles --------------------------------------------
 
     def _declare_axes(self):
-        runtime = 0
+        reduction = self.theta.reduction_chunk_mode()
         for descriptor in self.theta.ord:
             static_extent = descriptor.extent.constant_value
             if static_extent is not None and int(static_extent) > 0:
                 extent = int(static_extent)
             else:
-                name = "T" if runtime == 0 else f"{descriptor.name}_extent"
+                if descriptor is reduction:
+                    name = "T"
+                elif descriptor.name == "persist":
+                    name = "P"
+                else:
+                    name = f"{descriptor.name}_extent"
                 extent = Param(name)
                 self.params.append(extent)
-                runtime += 1
             axis = Axis(descriptor.name, extent)
             self.axes.append(axis)
             self.axis_by_name[descriptor.name] = axis
 
     def _operand_axis_names(self, descriptor):
         names = []
-        if descriptor.is_input:
-            names.extend(axis.name for axis in self.theta.outer_axes())
+        reduction = self.theta.reduction_chunk_mode()
+        for axis in self.theta.outer_axes():
+            if descriptor.is_input or axis is not reduction:
+                names.append(axis.name)
         names.extend(geometry.presence(self.theta, descriptor))
         return tuple(dict.fromkeys(name for name in names if name in self.axis_by_name))
 
@@ -1623,10 +1629,17 @@ class ThetaEmitter:
         return tuple(head) + (build(0),)
 
     def _emit_iteration_tree(self):
-        body = self.emit_copy_nest() + self._inner_nest() + self._store_nodes()
+        body = self.emit_copy_nest() + self._inner_nest()
+        stores = self._store_nodes()
+        reduction = self.theta.reduction_chunk_mode()
         for descriptor in reversed(self.theta.outer_axes()):
             axis = self.axis_by_name[descriptor.name]
             body = (Loop(axis, 0, axis.extent, body),)
+            if descriptor is reduction and stores:
+                body = body + stores
+                stores = ()
+        if stores:
+            body = body + stores
         return body
 
     # --- emission ------------------------------------------------------------
