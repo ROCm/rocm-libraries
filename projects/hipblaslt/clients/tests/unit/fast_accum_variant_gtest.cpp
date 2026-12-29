@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <iterator>
 #include <string>
 
 namespace
@@ -66,6 +67,42 @@ TEST(HostUnitFastAccumVariant, smoke_EachSettingTakesOnlyItsOwnKernel)
                           built),
                       built == s.variant ? Match::Serves : Match::OtherVariant)
                 << "FAST_ACCUM " << s.fastAccum << ", order " << s.order << ", built " << built;
+}
+
+// One kernel runs the whole group, so it must meet the requests of every member.
+TEST(HostUnitFastAccumVariant, smoke_AGroupSharesTheVariantThatMeetsEveryMember)
+{
+    struct Member
+    {
+        bool fastAccum;
+        int  order;
+    };
+    struct
+    {
+        Member members[3];
+        int    variant;
+    } const groups[] = {{{{true, 0}, {true, 1}, {true, 0}}, WmmaHiPrec::Default},
+                        {{{true, 0}, {false, 0}, {true, 0}}, WmmaHiPrec::FlipNegate},
+                        // The order request may come from a member that accepts fast accumulation.
+                        {{{true, 1}, {false, 0}, {true, 0}}, WmmaHiPrec::DoubleStep}};
+    TensileLite::ContractionProblemGroupedGemm grouped;
+    const auto expectShared = [&grouped](int variant, size_t group) {
+        grouped.shareFastAccum();
+        for(size_t i = 0; i < grouped.gemms.size(); ++i)
+            EXPECT_EQ(grouped.gemms[i].getParams().wmmaHighPrecisionVariant(), variant)
+                << "group " << group << ", member " << i;
+    };
+    for(size_t g = 0; g < std::size(groups); ++g)
+    {
+        grouped.gemms.clear();
+        for(const Member& m : groups[g].members)
+            grouped.gemms.push_back(
+                problemOf(DataType::Float8, DataType::Float8, m.fastAccum, m.order));
+        expectShared(groups[g].variant, g);
+    }
+    // Sharing again follows a changed request rather than the variant shared before.
+    grouped.gemms[0].setParams().setUniformSummationOrder(0);
+    expectShared(WmmaHiPrec::FlipNegate, std::size(groups));
 }
 
 // A library without the precise kernels must not serve FAST_ACCUM 0 silently.

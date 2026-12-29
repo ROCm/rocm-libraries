@@ -474,14 +474,19 @@ namespace
         return out;
     }
 
-    // Not gfx1250-strict: it has only the Default kernels.
-    bool onGfx1250()
+    bool deviceIs(const std::string& arch)
     {
         hipDeviceProp_t props;
         if(hipGetDeviceProperties(&props, 0) != hipSuccess)
             return false;
         const std::string name = props.gcnArchName;
-        return name.substr(0, name.find(':')) == "gfx1250";
+        return name.substr(0, name.find(':')) == arch;
+    }
+
+    // Not gfx1250-strict: it has only the Default kernels.
+    bool onGfx1250()
+    {
+        return deviceIs("gfx1250");
     }
 
     class FastAccum : public ::testing::TestWithParam<Operands>
@@ -914,18 +919,47 @@ namespace
         EXPECT_GT(checked[2], 0);
     }
 
-    INSTANTIATE_TEST_SUITE_P(
-        EightBitFloats,
-        FastAccum,
-        ::testing::Values(Operands{HIP_R_8F_E4M3, HIP_R_8F_E4M3, false, "F8F8"},
-                          Operands{HIP_R_8F_E5M2, HIP_R_8F_E5M2, false, "B8B8"},
-                          Operands{HIP_R_8F_E4M3, HIP_R_8F_E5M2, false, "F8B8"},
-                          Operands{HIP_R_8F_E5M2, HIP_R_8F_E4M3, false, "B8F8"},
-                          Operands{HIP_R_8F_E4M3, HIP_R_8F_E4M3, true, "MXF8F8"},
-                          Operands{HIP_R_8F_E5M2, HIP_R_8F_E5M2, true, "MXB8B8"},
-                          Operands{HIP_R_8F_E4M3, HIP_R_8F_E5M2, true, "MXF8B8"},
-                          Operands{HIP_R_8F_E5M2, HIP_R_8F_E4M3, true, "MXB8F8"}),
-        [](const auto& info) { return std::string(info.param.name); });
+    constexpr Operands kEightBitFloats[] = {
+        {HIP_R_8F_E4M3, HIP_R_8F_E4M3, false, "F8F8"},
+        {HIP_R_8F_E5M2, HIP_R_8F_E5M2, false, "B8B8"},
+        {HIP_R_8F_E4M3, HIP_R_8F_E5M2, false, "F8B8"},
+        {HIP_R_8F_E5M2, HIP_R_8F_E4M3, false, "B8F8"},
+        {HIP_R_8F_E4M3, HIP_R_8F_E4M3, true, "MXF8F8"},
+        {HIP_R_8F_E5M2, HIP_R_8F_E5M2, true, "MXB8B8"},
+        {HIP_R_8F_E4M3, HIP_R_8F_E5M2, true, "MXF8B8"},
+        {HIP_R_8F_E5M2, HIP_R_8F_E4M3, true, "MXB8F8"},
+    };
+
+    INSTANTIATE_TEST_SUITE_P(EightBitFloats, FastAccum, ::testing::ValuesIn(kEightBitFloats), [](const auto& info) {
+        return std::string(info.param.name);
+    });
+
+    // gfx1250-strict has only the Default kernels, and they serve FAST_ACCUM 0 too.
+    class FastAccumStrict : public ::testing::TestWithParam<Operands>
+    {
+    };
+
+    TEST_P(FastAccumStrict, smoke_DefaultKernelServesPreciseRequests)
+    {
+        if(!deviceIs("gfx1250-strict"))
+            GTEST_SKIP() << "only for gfx1250-strict";
+        Gemm gemm(GetParam(), 96, 80, 256);
+        for(const Setting& s : {kFlipNegate, kDoubleStep})
+        {
+            hipblasLtMatmulAlgo_t algo;
+            gemm.apply(s);
+            ASSERT_TRUE(gemm.query(algo)) << "no kernel for " << describe(s);
+            const std::string name = gemm.kernelName(algo);
+            EXPECT_FALSE(name.empty());
+            EXPECT_EQ(tagOf(name), "") << name;
+            EXPECT_EQ(gemm.launch(algo), HIPBLAS_STATUS_SUCCESS) << describe(s);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(EightBitFloats,
+                             FastAccumStrict,
+                             ::testing::ValuesIn(kEightBitFloats),
+                             [](const auto& info) { return std::string(info.param.name); });
 
     // Types without variants: the attribute changes neither the kernel nor what may be launched.
     class FastAccumIgnored : public ::testing::TestWithParam<Operands>
@@ -934,14 +968,15 @@ namespace
 
     TEST_P(FastAccumIgnored, smoke_SameKernelForEverySetting)
     {
-        if(!onGfx1250())
-            GTEST_SKIP() << "FAST_ACCUM has no variants on this device";
         Gemm gemm(GetParam(), 96, 80, 256);
+        int  compared = 0;
         for(int32_t uniformOrder : {0, 1})
         {
             hipblasLtMatmulAlgo_t fast, precise;
             gemm.apply({1, uniformOrder, ""});
-            ASSERT_TRUE(gemm.query(fast)) << "no kernel";
+            if(!gemm.query(fast))
+                continue;
+            ++compared;
             gemm.apply({0, uniformOrder, ""});
             ASSERT_TRUE(gemm.query(precise)) << "no kernel";
             const std::string name = gemm.kernelName(fast);
@@ -949,6 +984,10 @@ namespace
             EXPECT_EQ(name, gemm.kernelName(precise));
             EXPECT_EQ(gemm.launch(fast), HIPBLAS_STATUS_SUCCESS);
         }
+        if(onGfx1250())
+            EXPECT_EQ(compared, 2);
+        else if(!compared)
+            GTEST_SKIP() << "this device has no kernel for these types";
     }
 
     INSTANTIATE_TEST_SUITE_P(OtherTypes,

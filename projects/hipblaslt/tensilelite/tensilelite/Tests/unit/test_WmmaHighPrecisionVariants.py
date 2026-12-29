@@ -69,6 +69,30 @@ def test_a_file_with_an_unclear_variant_stops_the_build(name, values, message):
     variants.fileVariant(values, None, name)
 
 
+@pytest.mark.parametrize("architecture,typeB", [("gfx1250-strict", "Float8"), (GFX1250, "Float4")])
+@pytest.mark.parametrize("name,solutions,defaults,message", [
+  ("f.yaml", [{}], None, None),
+  ("f.yaml", [{"WmmaHiPrec": 0}], {"WmmaHiPrec": 0}, None),
+  ("f_WHPFN.yaml", [{}], None, "is named _WHPFN"),
+  ("f.yaml", [{}, {"WmmaHiPrec": "FlipNegate"}], None, "holds WmmaHiPrec"),
+  ("f.yaml", [{}], {"WmmaHiPrec": "DoubleStep"}, "holds WmmaHiPrec"),
+])
+def test_a_type_without_variants_refuses_precise_kernels(architecture, typeB, name, solutions, defaults, message):
+  from tensilelite import LibraryIO
+  f8, scale = DataTypeEnum.Float8.value, DataTypeEnum.E8.value
+  b = getattr(DataTypeEnum, typeB).value
+  data = {"ArchitectureName": architecture, "Solutions": solutions, "DefaultSolution": defaults,
+          "ProblemType": {"OperationType": "GEMM", "HighPrecisionAccumulate": True,
+                          "DataType": f8, "DataTypeA": f8, "DataTypeB": b, "MacDataTypeA": f8, "MacDataTypeB": b,
+                          "DestDataType": DataTypeEnum.Float.value, "ComputeDataType": DataTypeEnum.Float.value,
+                          "DataTypeMXSA": scale, "DataTypeMXSB": scale, "MXBlockA": 32, "MXBlockB": 32}}
+  if message is None:
+    assert LibraryIO.fastAccumVariant(data, name) is None
+  else:
+    with pytest.raises(ValueError, match=message):
+      LibraryIO.fastAccumVariant(data, name)
+
+
 def test_a_variant_kernel_without_its_tag_stops_the_build():
   variants.checkKernelName("Cijk_kernel_WHPFN", "FlipNegate", "f.yaml")
   with pytest.raises(ValueError, match="_WHPFN"):
