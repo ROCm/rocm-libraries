@@ -497,6 +497,9 @@ struct Step
     /// A batch-slice launch's windows of dY and X (byte offset and bytes of each:
     /// dY offset, dY bytes, X offset, X bytes); std::nullopt binds them whole.
     std::optional<std::array<int64_t, 4>> window = std::nullopt;
+    /// A batch-slice slab launch's window of the workspace (byte offset, bytes): the slabs
+    /// of its own slice (batchSlabPlan); std::nullopt binds the workspace whole.
+    std::optional<std::array<int64_t, 2>> wsWindow = std::nullopt;
 };
 
 struct Workspace
@@ -983,9 +986,6 @@ inline std::optional<int64_t> selectSplitKDegree(int64_t m,
 
 // ---- implicit GEMM plan (gfx950_conv_wgrad_aot_split_k, _implicit_plan, Stage 1/2) ------
 
-/// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
-/// the launch degree an implicit-GEMM wgrad instance runs @p p at. split_k == 1 (no split-
-/// capable epilogue compiled in at all) is held to 1 with no cost-model call, matching the
 /// The numerics floor of a batch slice (batchSplitPlan). A batch past the i32 ABI runs its
 /// slices one after another into one workspace, so every dW element is the sum of a whole
 /// batch's reduction (N * Ho * Wo, millions of rows): one near zero is the difference of fp32
@@ -1006,6 +1006,9 @@ inline int64_t twoStageNumericsFloor(int64_t reduction)
                     std::max<int64_t>(1, ceilDiv(reduction, TWO_STAGE_NUMERICS_CHAIN)));
 }
 
+/// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
+/// the launch degree an implicit-GEMM wgrad instance runs @p p at. split_k == 1 (no split-
+/// capable epilogue compiled in at all) is held to 1 with no cost-model call, matching the
 /// Python resolver exactly. Returns std::nullopt for a single-stage instance with split_k < 1
 /// (the Python resolver raises) and for a two_stage instance the cost model cannot split at
 /// all (see selectSplitKDegree) -- a real "this instance cannot run this problem" refusal,
@@ -2233,11 +2236,84 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
     return images;
 }
 
+/// The batch-slice plan of a slab direct_wgrad_tiled instance (batchSplitPlan): the
+/// instance stores (not adds) one fp32 slab per split, so slices cannot share one
+/// accumulator; each slice's compute step stores the slabs of its own slice into its own
+/// window of the workspace (the slices' slabs back to back), and one slab fold sums every
+/// slab into dW. The fold reads its slab count as a kernarg, so only its parts differ from
+/// a slice plan's fold; it keeps the first slice's slices (helperExtras keys the fold
+/// helper on a slice).
+inline std::optional<Plan>
+    batchSlabPlan(const Problem& p, const AotInstance& instance, int64_t images)
+{
+    std::optional<Plan> out;
+    std::optional<Step> fold;
+    int64_t parts = 0;
+    int64_t nElems = 0;
+    for(int64_t n0 = 0; n0 < p.n; n0 += images)
+    {
+        auto sub = p;
+        sub.n = std::min(images, p.n - n0);
+        auto plan = instancePlan(sub, instance);
+        if(!plan || plan->steps.size() != 2 || plan->steps[0].kernel != PlanKernel::SELF
+           || plan->steps[1].kernel != PlanKernel::HELPER_SLAB_FOLD
+           || plan->steps[1].values.size() != 2 || plan->zeroWs || plan->zeroDw)
+        {
+            return std::nullopt;
+        }
+        const auto g = deriveGeometry(sub);
+        if(!g)
+        {
+            return std::nullopt;
+        }
+        auto conv = plan->steps[0];
+        const int64_t sliceParts = plan->steps[1].values[0];
+        const int64_t sliceElems = plan->steps[1].values[1];
+        if(conv.buffers[0] != Buffer::DY || conv.buffers[1] != Buffer::X
+           || conv.buffers[2] != Buffer::WS || (fold && sliceElems != nElems))
+        {
+            return std::nullopt;
+        }
+        const auto dyImage = g->ho * g->wo * p.k * 2;
+        const auto xImage = p.hi * p.wi * p.c * 2;
+        conv.window
+            = std::array<int64_t, 4>{n0 * dyImage, sub.n * dyImage, n0 * xImage, sub.n * xImage};
+        const auto sliceBytes = wideProduct({4, sliceParts, sliceElems});
+        const auto offset = wideProduct({4, parts, sliceElems});
+        if(!sliceBytes || !offset)
+        {
+            return std::nullopt;
+        }
+        conv.wsWindow = std::array<int64_t, 2>{*offset, *sliceBytes};
+        parts += sliceParts;
+        if(!out)
+        {
+            nElems = sliceElems;
+            fold = plan->steps[1];
+            out = std::move(*plan);
+            out->launched = p;
+            out->geometry = *g;
+            out->steps.clear();
+        }
+        out->steps.push_back(std::move(conv));
+    }
+    const auto wsBytes = wideProduct({4, parts, nElems});
+    if(!out || !fold || !wsBytes || *wsBytes > I32_MAX)
+    {
+        return std::nullopt; // "slab scratch past 2 GiB"
+    }
+    fold->values[0] = static_cast<int32_t>(parts);
+    out->steps.push_back(std::move(*fold));
+    out->workspaces = {Workspace{Buffer::WS, 0, *wsBytes}};
+    return out;
+}
+
 /// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its
 /// plan on each slice of images, as a problem of its own, with the compute steps run once
 /// per slice over windows of dY and X and the helper steps once at the end. Served only
 /// where the slices add into one accumulator: a plan whose compute steps add into a zeroed
-/// workspace that its helper then casts or folds into dW. Every slice must lay out the same
+/// workspace that its helper then casts or folds into dW, or a slab instance, whose slices
+/// store into slabs of their own (batchSlabPlan). Every slice must lay out the same
 /// workspace and helper steps, and no helper step may bind dY or X (helpers launch once,
 /// unwindowed, and a whole dY or X past the i32 ABI cannot be bound).
 inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
@@ -2269,6 +2345,10 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
         {
             return std::nullopt;
         }
+    }
+    if(instance.direct && instance.direct->slab)
+    {
+        return batchSlabPlan(p, instance, *images);
     }
     std::optional<Plan> out;
     size_t helpers = 0;
