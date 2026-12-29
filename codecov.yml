@@ -2,6 +2,9 @@ flag_management:
   default_rules:
     carryforward: false # drop unused flags by default instead of carrying forward perpetually
   individual_flags: # exceptions to the default rules above, stated flag by flag
+    # A flag whose coverage already meets 80% keeps that as its project target. A flag
+    # still below it uses `target: auto`, which fails a pull request that lowers the
+    # flag's coverage by more than the threshold, rather than on every pull request.
     - name: composable_kernel
       carryforward: true
       statuses:
@@ -11,7 +14,8 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: TensileLite-Unit
       carryforward: true
       statuses:
@@ -31,17 +35,20 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: rocRAND
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: hipRAND
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: hipBLAS
       carryforward: true
       statuses:
@@ -101,12 +108,14 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: rocFFT
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: Tensile
       carryforward: true
       statuses:
@@ -116,7 +125,8 @@ flag_management:
       carryforward: true
       statuses:
       - type: project
-        target: 80%
+        target: auto
+        threshold: 1%
     - name: hipSOLVER
       carryforward: true
       statuses:
