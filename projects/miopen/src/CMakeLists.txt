@@ -302,6 +302,7 @@ set( MIOpen_Source
     solver/conv/conv_hip_dir2D11x11.cpp
     solver/conv/conv_hip_dir2Dfwd.cpp
     solver/conv/conv_hip_dir2Dfwd_exhaustive_search.cpp
+    solver/conv/conv_hip_winograd_bf16.cpp
     solver/conv/conv_wino_fury_RxS.cpp
     solver/conv/conv_wino_rage_RxS.cpp
     solver/conv/conv_winoRxS.cpp
@@ -733,6 +734,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/Conv_Winograd_v40_6_0_fp32_f3x2_stride2.s
         kernels/MIOpenBatchNormActivInfer.cpp
         kernels/MIOpenCTCLoss.cpp
+        kernels/MIOpenConvWinogradBf16.cpp
         kernels/MIOpenDropoutHIP.cpp
         kernels/winograd/Conv_Winograd_Fury_v2_4_1_fp16_fp16acc_f2x3_c16_stride1.s
         kernels/winograd/Conv_Winograd_Fury_v2_4_1_fp16_fp16acc_f2x3_c32_stride1.s

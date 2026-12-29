@@ -133,7 +133,8 @@ static auto GetWindogradSolvers()
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<3, 3>,
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<4, 3>,
         miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<5, 3>,
-        miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<6, 3>>{};
+        miopen::solver::conv::TransposedConvMPBidirectWinograd_xdlops<6, 3>,
+        miopen::solver::conv::ConvHipWinogradBf16>{};
 }
 
 static auto GetImplicitGemmWrWSolvers()

@@ -1615,6 +1615,22 @@ struct MIOPEN_INTERNALS_EXPORT ConvBinWinogradRxSf2x3g1 final : ConvSolver
                              const miopen::conv::ProblemDescription&) const override;
 };
 
+/// Winograd F(2x2, 3x3) for BF16 with WMMA instructions, forward and backward-data.
+struct MIOPEN_INTERNALS_EXPORT ConvHipWinogradBf16 final : ConvSolver
+{
+    const std::string& SolverDbId() const override { return GetSolverDbId<ConvHipWinogradBf16>(); }
+
+    bool IsApplicable(const ExecutionContext&,
+                      const miopen::conv::ProblemDescription&) const override;
+    bool IsDynamic() const override { return true; }
+    bool MayNeedWorkspace() const override { return true; }
+    float GetWti(const ExecutionContext&, const miopen::conv::ProblemDescription&) const override;
+    std::size_t GetWorkspaceSize(const ExecutionContext&,
+                                 const miopen::conv::ProblemDescription&) const override;
+    ConvSolution GetSolution(const ExecutionContext&,
+                             const miopen::conv::ProblemDescription&) const override;
+};
+
 template <int WinoDataH, int WinoFilterH, int WinoDataW = WinoDataH, int WinoFilterW = WinoFilterH>
 struct ConvMPBidirectWinograd final : ConvSolver
 {
