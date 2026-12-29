@@ -10499,17 +10499,20 @@ class Solution(collections.abc.Mapping):
     if state["ExtraLatencyForLR"] < 0 and not (state["DirectToVgprA"] or state["DirectToVgprB"]):
       state["ExtraLatencyForLR"] = 0
 
-    # The loop model covers the plain persistent loop: every tile runs the whole pipeline and
-    # starts from reset state. PAP and RAP carry loads or operands from one tile into the next,
-    # which it does not model. StreamK splits a tile in K, and a cluster shares loads between
+    # The loop model covers DataParallel/StaticGrid persistent loops, both plain and with
+    # TDM NLL PrefetchAcrossPersistent. RAP carries A operands across tiles in VGPRs, which
+    # it does not model; StreamK splits a tile in K, and a cluster shares loads between
     # workgroups; neither has been validated with it.
     if isPersistent(state) and state.get("UseLoopModel"):
       _unsupported = \
         "ReuseAcrossPersistent" if state["ReuseAcrossPersistent"] else \
-        "PrefetchAcrossPersistent" if state["PrefetchAcrossPersistent"] else \
         "a persistent kernel other than DataParallel/StaticGrid" \
           if not (isPersistentDataParallel(state) and hasStaticAssignment(state)) else \
-        "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else None
+        "a persistent kernel with ClusterDim" if clusterEnabled(state["ClusterDim"]) else \
+        "PrefetchAcrossPersistent with TDMSplit" \
+          if state["PrefetchAcrossPersistent"] and TDMSplit.any_split(state) else \
+        "PrefetchAcrossPersistent with SuppressNoLoadLoop" \
+          if state["PrefetchAcrossPersistent"] and state["SuppressNoLoadLoop"] else None
       if _unsupported:
         reject(state, printRejectionReason, f"UseLoopModel not supported with {_unsupported}")
         return

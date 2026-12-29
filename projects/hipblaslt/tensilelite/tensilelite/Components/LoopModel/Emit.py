@@ -66,6 +66,16 @@ def _rolePhase(writer, kernel, kind, index=0) -> str:
   ).label
 
 
+def _hasRole(writer, kernel, kind) -> bool:
+  """True when the cached GIR program has at least one block with `kind`."""
+  return bool(blocks_for_role(loopModelGirProgram(writer, kernel), kind))
+
+
+def loopModelHasPap(writer, kernel) -> bool:
+  """True when GIR lowered a PrefetchAcrossPersistent (NestedPapShape) pipeline."""
+  return _hasRole(writer, kernel, BlockRoleKind.PAP_COLD_LOAD)
+
+
 def _roleCount(writer, kernel, kind) -> int:
   """Number encoded by the unique structural role."""
   return int(block_for_role(
@@ -154,13 +164,59 @@ def loopModelFirstLoad(writer, kernel, tensorParametersA, tensorParametersB):
   emits the rest of the prologue.  Without a shadow init no label separates the two sites, and
   the scheduler would move one operand's reads, and the wait they need, ahead of the next
   operand's load; the fence keeps the set back to back.
+
+  When PAP is active (`PAP_COLD_LOAD` exists), only the cold chunk-0 `tensor_load`s sit inside
+  the `usePrimedSkip` branch; the descriptor advance and bank swap live in `TILE_SETUP` and are
+  emitted by `loopModelTileSetup` after `SK_PrefetchPrimedMerge` so primed tiles run them too.
   """
   module = Module("LoopModel first load")
+  if loopModelHasPap(writer, kernel):
+    module.add(girEmitStage(
+        writer, kernel, tensorParametersA, tensorParametersB,
+        _rolePhase(writer, kernel, BlockRoleKind.PAP_COLD_LOAD)))
+  else:
+    module.add(girEmitStage(
+        writer, kernel, tensorParametersA, tensorParametersB,
+        _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS))
+    if not writer.states.doShadowInit:
+      module.add(SSchedulingFence("LoopModel first load set"))
+  return module
+
+
+def loopModelTileSetup(writer, kernel, tensorParametersA, tensorParametersB):
+  """Per-tile post-merge setup for PAP (`gr_inc` / `swap` for chunk 0).
+
+  Emitted after `SK_PrefetchPrimedMerge` so both cold (tile 0) and primed (tile p > 0)
+  entries advance the TDM descriptor and LDS bank past chunk 0 identically.
+  """
+  module = Module("LoopModel PAP tile setup")
+  if not loopModelHasPap(writer, kernel):
+    return module
   module.add(girEmitStage(
       writer, kernel, tensorParametersA, tensorParametersB,
-      _rolePhase(writer, kernel, BlockRoleKind.PROLOGUE), kinds=_FIRST_LOAD_KINDS))
+      _rolePhase(writer, kernel, BlockRoleKind.TILE_SETUP)))
   if not writer.states.doShadowInit:
-    module.add(SSchedulingFence("LoopModel first load set"))
+    module.add(SSchedulingFence("LoopModel PAP tile setup"))
+  return module
+
+
+def loopModelPapGuard(writer, kernel, tensorParametersA, tensorParametersB):
+  """Pre-prefetch actions on `PAP_GUARD` (e.g. tail-handoff `gr_inc` for PGR=1)."""
+  module = Module("LoopModel PAP guard")
+  if not _hasRole(writer, kernel, BlockRoleKind.PAP_GUARD):
+    return module
+  module.add(girEmitStage(
+      writer, kernel, tensorParametersA, tensorParametersB,
+      _rolePhase(writer, kernel, BlockRoleKind.PAP_GUARD)))
+  return module
+
+
+def loopModelPapPrefetch(writer, kernel, tensorParametersA, tensorParametersB):
+  """Emit the PAP next-tile chunk-0 `tensor_load` block inside `setupPrefetchAcrossPersistentLoads`."""
+  module = Module("LoopModel PAP prefetch")
+  module.add(girEmitStage(
+      writer, kernel, tensorParametersA, tensorParametersB,
+      _rolePhase(writer, kernel, BlockRoleKind.PAP_PREFETCH)))
   return module
 
 

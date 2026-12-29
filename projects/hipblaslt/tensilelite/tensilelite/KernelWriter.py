@@ -82,7 +82,9 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.LoopModel.Emit import (
-    loopModelDrainIter, loopModelFirstLoad, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
+    loopModelDrainIter, loopModelFirstLoad, loopModelHasPap,
+    loopModelPapGuard, loopModelPapPrefetch, loopModelPrologue,
+    loopModelSteadyBlocks, loopModelSteadyIter, loopModelTileSetup)
 from .Components.LoopModel.Program import (
     attachFrameContract, early_exit_label)
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
@@ -3891,6 +3893,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if usePrimedSkip:
           module.add(lbl_prefetchPrimedMerge)
           module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="clear after first PGR group merge"))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          module.add(loopModelTileSetup(self, kernel, tensorParametersA, tensorParametersB))
         tPA = tensorParametersA
         tPB = tensorParametersB
         if kernel["PrefetchGlobalRead"] == 2:
@@ -4131,11 +4135,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       previousToken = self.states.ldsTensorTokenIdx
       self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
       try:
-        _emitGlobalReadsSplatFirst(
-          kernel, tensorParameters1st, tensorParameters2nd,
-          lambda: emitTensorLoad(tensorParameters1st),
-          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+        if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+          module.add(loopModelPapPrefetch(self, kernel, tensorParametersA, tensorParametersB))
+        else:
+          _emitGlobalReadsSplatFirst(
+            kernel, tensorParameters1st, tensorParameters2nd,
+            lambda: emitTensorLoad(tensorParameters1st),
+            lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+            lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
       finally:
         self.states.ldsTensorTokenIdx = previousToken
 
@@ -4956,8 +4963,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and self.isPrefetchAcrossPersistentEnabled(kernel))
 
     if isPapNll:
-      module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                               skipBarrier=papPriorSync))
+      if kernel.get("UseLoopModel", False) and loopModelHasPap(self, kernel):
+        module.add(loopModelPapGuard(self, kernel, tensorParametersA, tensorParametersB))
+      module.add(self.prefetchAcrossPersistent(
+          kernel, tensorParametersA, tensorParametersB,
+          skipBarrier=(papPriorSync or kernel.get("UseLoopModel", False))))
 
     # generate no Load Loop Body code
     body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
