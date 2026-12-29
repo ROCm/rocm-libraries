@@ -8,13 +8,13 @@
 
 namespace ck_tile {
 
-template <index_t ColumnGroups>
+template <index_t ColumnGroups, index_t NumMIter = 2>
 struct FmhaTdmSchedOutputFragmentsFor
 {
-    using Mapping  = FmhaTdmSchedScoreFragmentMappingFor<ColumnGroups>;
+    using Mapping  = FmhaTdmSchedScoreFragmentMappingFor<ColumnGroups, NumMIter>;
     using Fragment = fp32x8_t;
 
-    static constexpr index_t kNumDmsb             = 4;
+    static constexpr index_t kNumDmsb             = 2 * NumMIter;
     static constexpr index_t kNumN                = ColumnGroups;
     static constexpr index_t kNumFragments        = kNumDmsb * kNumN;
     static constexpr index_t kElementsPerFragment = 8;
@@ -92,6 +92,10 @@ static_assert(FmhaTdmSchedOutputFragments::kNumFragments *
                   FmhaTdmSchedOutputFragments::kElementsPerFragment ==
               FmhaTdmSchedScoreFragmentMapping::kThreadBufferSize);
 static_assert(FmhaTdmSchedOutputFragments::ValidateMapping());
+static_assert(FmhaTdmSchedOutputFragmentsFor<2, 1>::kNumFragments == 4 &&
+              FmhaTdmSchedOutputFragmentsFor<2, 1>::ValidateMapping());
+static_assert(FmhaTdmSchedOutputFragmentsFor<4, 1>::kNumFragments == 8 &&
+              FmhaTdmSchedOutputFragmentsFor<4, 1>::ValidateMapping());
 
 // Each wave copies only the rows it staged, so no barrier follows the staging. The async store
 // has no bounds check: rows past num_valid_rows are clamped to the wave's last valid row.
@@ -107,8 +111,12 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
     constexpr index_t kVec            = AsyncStoreBytes / sizeof(ODataType);
     constexpr index_t kLdsRowElems    = kN + kVec;
     constexpr index_t kStoresPerBurst = 8;
-    static_assert(kM * kLdsRowElems * sizeof(ODataType) <= FmhaPipeline::Policy::kKFootprintBytes,
-                  "O staging must fit in the K0 slot");
+    static_assert(FmhaPipeline::Policy::kLdsOffsetK1 ==
+                      FmhaPipeline::Policy::kLdsOffsetK0 + FmhaPipeline::Policy::kKFootprintBytes,
+                  "K1 must immediately follow K0 in LDS for contiguous O staging");
+    static_assert(kM * kLdsRowElems * sizeof(ODataType) <=
+                      2 * FmhaPipeline::Policy::kKFootprintBytes,
+                  "O staging must fit in the dead K0+K1 LDS slots");
     static_assert(kLdsRowElems * sizeof(ODataType) % AsyncStoreBytes == 0);
     static_assert(FmhaPipeline::Policy::GetLdsOffsetK0() % AsyncStoreBytes == 0);
 
@@ -128,7 +136,7 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
     static_assert(kMIter * kMWarp * kWarpM == kM && kMWarp * kLanes == FmhaPipeline::kBlockSize);
     static_assert(kLanes % kChunks == 0 && kWarpM % kRowsPerStore == 0);
 
-    // K0 is reused: wait for every wave's TDM writes and LDS reads of it.
+    // K0 and K1 are reused: wait for every wave's TDM writes and LDS reads of them.
     s_wait_tensorcnt<0>();
     block_sync_lds<0>();
 
@@ -144,6 +152,7 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                                          o_acc_tile.get_tile_distribution());
     store_tile(o_lds_window, cast_tile<ODataType>(o_acc_tile));
     s_wait_dscnt<0>();
+    lds_flush(o_lds);
 
     const index_t i_wave = get_warp_id();
     const index_t i_lane = get_lane_id();
@@ -179,7 +188,8 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
             amd_async_global_store_from_lds_b128_x8(o_tile_ptr, global_offset, lds_addr);
         });
     }
-    s_wait_asynccnt<0>();
+    // The workgroup's LDS must not be released while the stores still read it.
+    amd_async_global_store_from_lds_wait();
 }
 
 } // namespace ck_tile

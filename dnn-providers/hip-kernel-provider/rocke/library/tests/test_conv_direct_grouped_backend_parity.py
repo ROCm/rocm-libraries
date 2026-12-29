@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import re
 import unittest
 
 from kernels.common import conv_direct_grouped as G
@@ -51,6 +52,10 @@ from kernels.common.conv_direct_grouped_wgrad_mfma import (
     GroupedWgradMfmaSpec,
     is_valid_grouped_wgrad_mfma_spec,
 )
+from kernels.common.conv_direct_grouped_wgrad_wmma import (
+    GroupedWgradWmmaSpec,
+    is_valid_grouped_wgrad_wmma_spec,
+)
 from kernels.common.conv_direct_nongrouped import (
     DirectNongroupedConvSpec,
     build_direct_conv_nongrouped,
@@ -66,12 +71,19 @@ from kernels.conv.engine_bridge import (
     lower_conv_implicit_gemm,
 )
 from rocke.core import backend as bk
+from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
 _HAS_ENGINE = importlib.util.find_spec("rocke_library_engine") is not None
 
 #: The refusal of groups * cpg = groups * kpg = 2^31 (channel_totals_reason).
 _TOTALS_2_31 = "groups * cpg = 2147483648 and groups * kpg = 2147483648 must fit in i32"
-_SKIP = "" if _HAS_ENGINE else "rocke_library_engine extension not importable"
+_SKIP = (
+    ""
+    if _HAS_ENGINE
+    else skip_until_reason(
+        BUILD_VARIANT, reason="rocke_library_engine extension not importable"
+    )
+)
 
 
 def _p4(dtype, N=2, H=13, W=17, groups=32, K=3):
@@ -227,6 +239,7 @@ class TestChannelTotals(unittest.TestCase):
                 2,
             ),
             (GroupedWgradMfmaSpec, is_valid_grouped_wgrad_mfma_spec, 1 << 28, 8),
+            (GroupedWgradWmmaSpec, is_valid_grouped_wgrad_wmma_spec, 1 << 28, 8),
         ]
         for cls, valid, groups, ch in cases:
             with self.subTest(spec=cls.__name__):
@@ -235,6 +248,80 @@ class TestChannelTotals(unittest.TestCase):
                 # One channel fewer per group fits.
                 ok, why = valid(cls(problem=p(groups, ch - 1)), "gfx950")
                 self.assertNotEqual(why, _TOTALS_2_31)
+
+
+class TestDepthwiseSpatialRowTile(unittest.TestCase):
+    """The spatial depthwise validator refuses a negative block_h and a row
+    tile whose launch grid, ``N * ceil(Ho / block_h)`` along z, passes the
+    65535 cap; the host ctest ``conv_direct_dw_dgrad_host`` pins the C++
+    validator to the same reasons."""
+
+    def _spec(self, N, block_h):
+        p = _pg("fp16", N=N, H=64, W=64, groups=8, cpg=1, kpg=1)
+        return G.DirectDepthwiseSpatialSpec(problem=p, block_h=block_h)
+
+    def test_negative_block_h_refused(self):
+        spec = self._spec(2, -1)
+        self.assertEqual(
+            G.is_valid_depthwise_spatial_spec(spec, "gfx950"),
+            (False, "block_h must be >= 0 (got -1)"),
+        )
+        with self.assertRaisesRegex(ValueError, "block_h must be >= 0"):
+            spec.validate()
+
+    def test_grid_z_cap(self):
+        # Ho = 64: N=4096 with block_h 4 gives 65536 z blocks, block_h 8 32768.
+        for N, block_h, reason in (
+            (4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"),
+            (4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"),
+            (65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"),
+        ):
+            with self.subTest(N=N, block_h=block_h):
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(self._spec(N, block_h), "gfx950"),
+                    (False, reason),
+                )
+        for N, block_h in ((4096, 8), (65535, 0), (1023, 64)):
+            with self.subTest(N=N, block_h=block_h):
+                spec = self._spec(N, block_h)
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(spec, "gfx950"), (True, "ok")
+                )
+                self.assertLessEqual(
+                    G.direct_launch_geometry(spec)[0][2], G.DIRECT_MAX_GRID_DIM
+                )
+
+
+class TestDepthwiseSpatialBlockH(unittest.TestCase):
+    """``DirectDepthwiseSpatialSpec.block_h`` is bounded to
+    ``0..DW_SPATIAL_MAX_BLOCK_H`` and the launch's grid z,
+    ``N * ceil(Ho / block_h)``, to 65535, in the validator and ``validate()``
+    alike; the host ctest ``conv_direct_dw_dgrad_host``
+    (``test_depthwise_spatial_block_h_bounds``) pins the C++ validators to
+    the same literals."""
+
+    def test_bounds(self):
+        cases = [
+            (2, 16, None),
+            (2, 1024, None),
+            (2, -1, "block_h must be >= 0 (got -1)"),
+            (2, 1025, "block_h must be <= 1024 (got 1025)"),
+            (4096, 2, "grid Z 77824 exceeds the hardware cap of 65535"),
+            (65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"),
+        ]
+        for n, block_h, want in cases:
+            with self.subTest(N=n, block_h=block_h):
+                # Ho = 37: block_h 16 leaves a partial last row tile.
+                prob = _pg("fp16", N=n, H=37, W=16, groups=8, cpg=1, kpg=1)
+                spec = G.DirectDepthwiseSpatialSpec(problem=prob, block_h=block_h)
+                ok, why = G.is_valid_depthwise_spatial_spec(spec, "gfx942")
+                if want is None:
+                    self.assertTrue(ok, why)
+                    continue
+                self.assertEqual((ok, why), (False, want))
+                if not 0 <= block_h <= G.DW_SPATIAL_MAX_BLOCK_H:
+                    with self.assertRaisesRegex(ValueError, f"^{re.escape(want)}$"):
+                        spec.validate()
 
 
 class TestSpecToDict(unittest.TestCase):
@@ -655,17 +742,20 @@ class TestF32BuilderParity(unittest.TestCase):
                 self.assertTrue(msgs[1].endswith(msgs[0]), msgs)
 
 
-@unittest.skipIf(bool(_SKIP), _SKIP)
 class TestCppLowererOnF32Ir(unittest.TestCase):
     """The C++ lowerer is family-agnostic, so it must lower the Python-built
     fp32 / tf32 kernels to the same ``.ll`` as the Python lowerer -- the XF32
     MFMAs on gfx942, the BF16x3 split on gfx950 and the exact fp32 atoms.
     Each lowerer is called directly, so a C++ refusal fails here instead of
-    passing as a Python fallback."""
+    passing as a Python fallback. It needs the shared engine, not the library
+    module."""
 
     def test_lowerers_agree(self):
         from rocke.core.ir_serialize import serialize
         from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+        from rocke.tests.engines import native_engine_or_skip
+
+        native_engine_or_skip()  # before the sweep: no case runs without it
 
         cases = []
         for arch, m, k in _TF32_ATOMS:

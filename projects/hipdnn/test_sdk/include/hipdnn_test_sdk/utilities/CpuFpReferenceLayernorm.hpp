@@ -156,7 +156,7 @@ public:
 
         const auto normElementCount = xNormOffsets.size();
 
-        auto layernormFpropFunc = [&](const std::vector<int64_t>& batchIndices) {
+        const auto layernormFpropFunc = [&](const std::vector<int64_t>& batchIndices) {
             const int64_t xBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), xStrides.data(), batchDimCount);
             const int64_t yBatchOffset = hipdnn_test_sdk::detail::flatOffset(
@@ -169,9 +169,9 @@ public:
             // Pass 2: normalize and apply scale/bias
             for(size_t element = 0; element < normElementCount; ++element)
             {
-                auto xVal
+                const auto xVal
                     = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
-                auto xHat = (xVal - batchMean) * invStd;
+                const auto xHat = (xVal - batchMean) * invStd;
 
                 ComputeDataType yVal = xHat;
                 if(scaleBase != nullptr)
@@ -202,7 +202,7 @@ public:
         };
 
         // Parallelize over batch dimensions
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(layernormFpropFunc, batchExtents);
         parallelFunc(std::thread::hardware_concurrency());
 
@@ -227,12 +227,12 @@ public:
     //   - Stage 1 (backward values):
     //       For each batch position b:
     //           For each element dy_b_n, x_b_n, scale_n (n = 1, 2, ..., N):
-    //               sum_dy_scale_x_n = sum_dy_scale_x_{n-1} + dy_b_n * scale_n * x_b_n
+    //               sum_dy_scale_xc_n = sum_dy_scale_xc_{n-1} + dy_b_n * scale_n * (x_b_n - mean_b)
     //               sum_dy_scale_n = sum_dy_scale_{n-1} + dy_b_n * scale_n
-    //           a = rstd_b * rstd_b * rstd_b * (sum_dy_scale_x - sum_dy_scale * mean_b) / N
-    //           b = rstd_b * sum_dy_scale / N - a * mean_b
+    //           a = rstd_b * rstd_b * rstd_b * sum_dy_scale_xc / N
+    //           b = rstd_b * sum_dy_scale / N
     //           For each element dy_b_n, x_b_n, dx_b_n (n = 1, 2, ..., N):
-    //               dx_b_n = rstd_b * dy_b_n * scale_n - a * x_b_n - b
+    //               dx_b_n = rstd_b * dy_b_n * scale_n - a * (x_b_n - mean_b) - b
     //   - Stage 2 (backward weights):
     //       For each normalized position n:
     //           For each element dy_n_b, x_n_b, mean_b, rstd_b (b = 1, 2, ...):
@@ -366,27 +366,13 @@ public:
         const auto batchRowMajorStrides = hipdnn_data_sdk::utilities::generateStrides(batchExtents);
 
         // Pass 1: backward values
-        auto layernormBpropValuesFunc = [&](const std::vector<int64_t>& batchIndices) {
+        const auto layernormBpropValuesFunc = [&](const std::vector<int64_t>& batchIndices) {
             const int64_t dyBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), dyStrides.data(), batchDimCount);
             const int64_t xBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), xStrides.data(), batchDimCount);
             const int64_t dxBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), dxStrides.data(), batchDimCount);
-
-            auto sumDyScaleX = static_cast<ComputeDataType>(0.0);
-            auto sumDyScale = static_cast<ComputeDataType>(0.0);
-            for(size_t element = 0; element < normElementCount; ++element)
-            {
-                auto dyVal
-                    = static_cast<ComputeDataType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
-                auto scaleVal = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
-                auto xVal
-                    = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
-
-                sumDyScaleX += dyVal * scaleVal * xVal;
-                sumDyScale += dyVal * scaleVal;
-            }
 
             ComputeDataType meanVal;
             ComputeDataType rstdVal;
@@ -408,18 +394,33 @@ public:
             batchMean[statIdx] = meanVal;
             batchRstd[statIdx] = rstdVal;
 
-            auto a = rstdVal * rstdVal * rstdVal * (sumDyScaleX - sumDyScale * meanVal)
-                     / static_cast<ComputeDataType>(normalizedDimsSize);
-            auto b = rstdVal * sumDyScale / static_cast<ComputeDataType>(normalizedDimsSize)
-                     - a * meanVal;
+            auto sumDyScaleXc = static_cast<ComputeDataType>(0.0);
+            auto sumDyScale = static_cast<ComputeDataType>(0.0);
             for(size_t element = 0; element < normElementCount; ++element)
             {
-                auto dyVal
+                const auto dyVal
                     = static_cast<ComputeDataType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
-                auto scaleVal = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
-                auto xVal
+                const auto scaleVal
+                    = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
+                const auto xVal
                     = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
-                auto dxVal = rstdVal * dyVal * scaleVal - a * xVal - b;
+
+                sumDyScaleXc += dyVal * scaleVal * (xVal - meanVal);
+                sumDyScale += dyVal * scaleVal;
+            }
+
+            const auto a = rstdVal * rstdVal * rstdVal * sumDyScaleXc
+                           / static_cast<ComputeDataType>(normalizedDimsSize);
+            const auto b = rstdVal * sumDyScale / static_cast<ComputeDataType>(normalizedDimsSize);
+            for(size_t element = 0; element < normElementCount; ++element)
+            {
+                const auto dyVal
+                    = static_cast<ComputeDataType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
+                const auto scaleVal
+                    = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
+                const auto xVal
+                    = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
+                const auto dxVal = rstdVal * dyVal * scaleVal - a * (xVal - meanVal) - b;
                 dxBase[dxBatchOffset + dxNormOffsets[element]] = static_cast<DxDataType>(dxVal);
             }
         };
@@ -427,7 +428,7 @@ public:
         // Pass 2: backward weights
         const int64_t* dscaleStrides = trailingStrides(dscale, normCount);
         const int64_t* dbiasStrides = trailingStrides(dbias, normCount);
-        auto layernormBpropWeightsFunc = [&](const std::vector<int64_t>& normIndices) {
+        const auto layernormBpropWeightsFunc = [&](const std::vector<int64_t>& normIndices) {
             const int64_t dyNormOffset = hipdnn_test_sdk::detail::flatOffset(
                 normIndices.data(), dyStrides.data() + batchDimCount, normCount);
             const int64_t xNormOffset = hipdnn_test_sdk::detail::flatOffset(
@@ -437,9 +438,9 @@ public:
             auto dbiasVal = static_cast<ComputeDataType>(0.0);
             for(size_t element = 0; element < batchElementCount; ++element)
             {
-                auto dyVal
+                const auto dyVal
                     = static_cast<ComputeDataType>(dyBase[dyNormOffset + dyBatchOffsets[element]]);
-                auto xVal
+                const auto xVal
                     = static_cast<ComputeDataType>(xBase[xNormOffset + xBatchOffsets[element]]);
                 dscaleVal += dyVal * (xVal - batchMean[element]) * batchRstd[element];
                 dbiasVal += dyVal;
@@ -454,10 +455,10 @@ public:
         };
 
         // Parallelize pass 1 over the batch and pass 2 over the normalized dimensions
-        auto parallelValuesFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
+        const auto parallelValuesFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
             layernormBpropValuesFunc, batchExtents);
         parallelValuesFunc(std::thread::hardware_concurrency());
-        auto parallelWeightsFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
+        const auto parallelWeightsFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
             layernormBpropWeightsFunc, normExtents);
         parallelWeightsFunc(std::thread::hardware_concurrency());
 
@@ -544,17 +545,17 @@ private:
 
         for(const auto offset : xNormOffsets)
         {
-            auto xVal = static_cast<ComputeDataType>(xBatch[offset]);
+            const auto xVal = static_cast<ComputeDataType>(xBatch[offset]);
 
             count++;
-            auto delta = xVal - mean;
+            const auto delta = xVal - mean;
             mean += delta / static_cast<ComputeDataType>(count);
-            auto delta2 = xVal - mean;
+            const auto delta2 = xVal - mean;
             m2 += delta * delta2;
         }
 
-        auto variance = m2 / static_cast<ComputeDataType>(count);
-        auto rstd
+        const auto variance = m2 / static_cast<ComputeDataType>(count);
+        const auto rstd
             = static_cast<ComputeDataType>(1.0) / hipdnn_data_sdk::types::sqrt(variance + epsilon);
         return {mean, rstd};
     }

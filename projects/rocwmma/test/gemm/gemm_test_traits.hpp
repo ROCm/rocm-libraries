@@ -114,6 +114,7 @@ namespace rocwmma
             IsGfx1200 = (ArchId == Constants::AMDGCN_ARCH_ID_GFX1200),
             IsGfx1201 = (ArchId == Constants::AMDGCN_ARCH_ID_GFX1201),
             IsGfx1250 = (ArchId == Constants::AMDGCN_ARCH_ID_GFX1250),
+            IsGfx1251 = (ArchId == Constants::AMDGCN_ARCH_ID_GFX1251),
 
             // clang-format off
             IsGfx9    =  IsGfx908
@@ -138,6 +139,7 @@ namespace rocwmma
             IsGfx12   =  IsGfx1200
                       || IsGfx1201
                       || IsGfx1250
+                      || IsGfx1251
                       ,
             // clang-format on
         };

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
@@ -25,6 +27,8 @@ struct ScalarBranchFacts {
     std::map<std::pair<uint32_t, uint32_t>, bool> comparisons;
     std::optional<Predicate> predicate;
     std::optional<bool> scc;
+
+    bool operator==(const ScalarBranchFacts&) const = default;
 
     bool merge(const ScalarBranchFacts& other) {
         bool changed = false;
@@ -86,13 +90,13 @@ struct ScalarBranchFacts {
         if (srcs.size() < 2) return;
         const StinkyRegister* reg = &srcs[0];
         const StinkyRegister* value = &srcs[1];
-        if (reg->dataType == StinkyRegister::Type::LiteralInt) std::swap(reg, value);
+        if (!reg->isRegister()) std::swap(reg, value);
+        const std::optional<uint32_t> literal = literalU32(*value);
         if (!reg->isRegister() || reg->isVirtualReg() || reg->reg.type != RegType::S ||
             reg->reg.num != 1 || reg->reg.offset != 0 || reg->reg.isMinus || reg->reg.isAbs ||
-            value->dataType != StinkyRegister::Type::LiteralInt)
+            !literal)
             return;
-        predicate = Predicate{reg->reg.idx, static_cast<uint32_t>(value->getLiteralInt()),
-                              opcode == GFX::s_cmp_eq_u32};
+        predicate = Predicate{reg->reg.idx, *literal, opcode == GFX::s_cmp_eq_u32};
         for (const auto& [key, equal] : comparisons) {
             if (key.first != predicate->reg) continue;
             if (key.second == predicate->value) {
@@ -104,6 +108,22 @@ struct ScalarBranchFacts {
                 break;
             }
         }
+    }
+
+    /// A literal operand's value. The rocisa conversion keeps a hex immediate
+    /// (`0x1`) as its spelling.
+    static std::optional<uint32_t> literalU32(const StinkyRegister& operand) {
+        if (operand.dataType == StinkyRegister::Type::LiteralInt)
+            return static_cast<uint32_t>(operand.getLiteralInt());
+        if (operand.dataType != StinkyRegister::Type::LiteralString) return std::nullopt;
+        const std::string& text = operand.getLiteralString();
+        if (text.size() < 3 || text[0] != '0' || (text[1] != 'x' && text[1] != 'X'))
+            return std::nullopt;
+        uint32_t value = 0;
+        const char* end = text.data() + text.size();
+        const auto [last, error] = std::from_chars(text.data() + 2, end, value, 16);
+        if (error != std::errc() || last != end) return std::nullopt;
+        return value;
     }
 
     bool assumeScc(bool value) {

@@ -2177,8 +2177,8 @@ TEST_P(TestGpuSdpaFwdPagedFp32, MatchesCpuReference)
     seqLenKv.memory().hostData();
     pageTable.memory().hostData();
 
-    auto kDense = CpuFpReferenceSdpa::gatherPagedKv(kCache, pageTable, seqLenKv, MAX_KV);
-    auto vDense = CpuFpReferenceSdpa::gatherPagedKv(vCache, pageTable, seqLenKv, MAX_KV);
+    const auto kDense = CpuFpReferenceSdpa::gatherPagedKv(kCache, pageTable, seqLenKv, MAX_KV);
+    const auto vDense = CpuFpReferenceSdpa::gatherPagedKv(vCache, pageTable, seqLenKv, MAX_KV);
     Tensor<float> oCpu({BATCH, H, SQ, D});
     Tensor<float> oGpu({BATCH, H, SQ, D});
     Tensor<float> lseCpu({BATCH, H, SQ, 1});
@@ -2380,6 +2380,76 @@ TEST(TestGpuSdpaFwdSinkFp32, MatchesCpuReference)
                         gpuRefFwdTolerance<float>());
         }
     }
+}
+
+// ============================================================================
+// Attention sink in the graph's I/O dtype (half / bf16): the GPU kernel reads it in that dtype.
+// The CPU reference gets the same values as a FLOAT sink (the widening is exact).
+// ============================================================================
+
+template <typename T>
+static void expectFwdSinkInIoDtypeMatchesCpu()
+{
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t H = 4;
+    constexpr int64_t HKV = 2;
+    constexpr int64_t SQ = 6;
+    constexpr int64_t SKV = 9;
+    constexpr int64_t D = 16;
+    Tensor<T> q({BATCH, H, SQ, D});
+    Tensor<T> k({BATCH, HKV, SKV, D});
+    Tensor<T> v({BATCH, HKV, SKV, D});
+    Tensor<T> sinkIo({1, H, 1, 1});
+    Tensor<float> sinkFloat({1, H, 1, 1});
+    fillWithRandomValues(q, static_cast<T>(-1.0f), static_cast<T>(1.0f), SEED_Q);
+    fillWithRandomValues(k, static_cast<T>(-1.0f), static_cast<T>(1.0f), SEED_K);
+    fillWithRandomValues(v, static_cast<T>(-1.0f), static_cast<T>(1.0f), SEED_V);
+    for(int64_t h = 0; h < H; ++h)
+    {
+        // Spread over [-2, 2) and held in T, so both references see exactly the same logit.
+        const T logit = static_cast<T>(-2.0f + 4.0f * static_cast<float>(h) / H);
+        sinkIo.setHostValue(logit, 0, h, 0, 0);
+        sinkFloat.setHostValue(static_cast<float>(logit), 0, h, 0, 0);
+    }
+    for(auto* t : {&q, &k, &v, &sinkIo})
+    {
+        t->memory().hostData();
+    }
+
+    Tensor<T> oCpu({BATCH, H, SQ, D});
+    Tensor<T> oGpu({BATCH, H, SQ, D});
+    Tensor<float> lseCpu({BATCH, H, SQ, 1});
+    Tensor<float> lseGpu({BATCH, H, SQ});
+    oGpu.fillWithValue(static_cast<T>(std::numeric_limits<float>::quiet_NaN()));
+    lseGpu.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+    CpuFpReferenceSdpa::forward<T, T, T, T, float, float>(
+        q, k, v, oCpu, SdpaFwdOptions<float>{}.setScale(0.25f).setSink(&sinkFloat).setLse(&lseCpu));
+    GpuFpReferenceSdpa::fprop<T, T, T, T, float, float>(
+        q, k, v, oGpu, GpuSdpaFwdOptions<float>{}.setScale(0.25f).setSink(&sinkIo).setLse(&lseGpu));
+
+    assertAllClose(oCpu, oGpu, gpuRefFwdTolerance<T>());
+    TensorView<float> lseCpuView(lseCpu);
+    TensorView<float> lseGpuView(lseGpu);
+    for(int64_t b = 0; b < BATCH; ++b)
+    {
+        for(int64_t h = 0; h < H; ++h)
+        {
+            for(int64_t s = 0; s < SQ; ++s)
+            {
+                EXPECT_NEAR(lseGpuView.getHostValue(std::vector<int64_t>{b, h, s}),
+                            lseCpuView.getHostValue(std::vector<int64_t>{b, h, s, 0}),
+                            gpuRefFwdTolerance<float>())
+                    << "b=" << b << " h=" << h << " s=" << s;
+            }
+        }
+    }
+}
+
+TEST(TestGpuSdpaFwdSinkQDtype, MatchesCpuReference)
+{
+    SKIP_IF_NO_DEVICES();
+    expectFwdSinkInIoDtypeMatchesCpu<HalfType>();
+    expectFwdSinkInIoDtypeMatchesCpu<BFloat16Type>();
 }
 
 // ============================================================================
@@ -2703,8 +2773,8 @@ TEST(TestGpuSdpaFwdFp8, ScalarDescaleOnPagedKvMatchesCpu)
     lenQ.memory().hostData();
     lenKv.memory().hostData();
 
-    auto kDense = CpuFpReferenceSdpa::gatherPagedKv(kCache, table, lenKv, MAX_KV);
-    auto vDense = CpuFpReferenceSdpa::gatherPagedKv(vCache, table, lenKv, MAX_KV);
+    const auto kDense = CpuFpReferenceSdpa::gatherPagedKv(kCache, table, lenKv, MAX_KV);
+    const auto vDense = CpuFpReferenceSdpa::gatherPagedKv(vCache, table, lenKv, MAX_KV);
     Tensor<float> oCpu({1, H, SQ, D});
     Tensor<float> oGpu({1, H, SQ, D});
     Tensor<float> lseCpu({1, H, SQ, 1});
@@ -3236,5 +3306,284 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                                                         true,
                                                         true,
                                                         false,
+                                                        true},
+                                           // Exercises headDimV > 1024 (outer dvBase loop +
+                                           // MAX_DV_CHUNKS), headDim > 128, and Skv > TILE_K (128)
+                                           // with padded rows zeroed across the full headDimV.
+                                           FwdSweepCase{"WideHeadDimVOuterChunkLoop",
+                                                        2,
+                                                        2,
+                                                        1,
+                                                        40,
+                                                        185,
+                                                        192,
+                                                        1088,
+                                                        -1,
+                                                        0,
+                                                        false,
+                                                        true,
+                                                        true,
+                                                        true,
+                                                        false,
+                                                        false,
                                                         true}),
                          fwdSweepName);
+
+// Multi-tile (Skv > 128) and wide headDimV (> 128) regression coverage for paged KV, dropout,
+// and FP8 amaxS cooperative reductions (standard tier).
+TEST(TestGpuSdpaFwdTiledFp32, PagedKvAcrossTileBoundaryAndWideHeadDimV)
+{
+    SKIP_IF_NO_DEVICES();
+    constexpr int64_t PAGE_BLOCK_SIZE = 16;
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t H = 2;
+    constexpr int64_t SQ = 4;
+    constexpr int64_t MAX_KV = 135;
+    constexpr int64_t D = 16;
+    constexpr int64_t DV = 192;
+    const std::vector<int32_t> lensQ = {4, 2};
+    const std::vector<int32_t> lensKv = {135, 130};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const int64_t tableSize = (MAX_KV + PAGE_BLOCK_SIZE - 1) / PAGE_BLOCK_SIZE;
+    const int64_t numBlocks = 1 + BATCH * tableSize;
+
+    Tensor<float> q({BATCH, H, SQ, D});
+    const std::vector<int64_t> kDims = {numBlocks, H, PAGE_BLOCK_SIZE, D};
+    const std::vector<int64_t> vDims = {numBlocks, H, PAGE_BLOCK_SIZE, DV};
+    const std::vector<int64_t> kStrides = {PAGE_BLOCK_SIZE * H * D, D, H * D, 1};
+    const std::vector<int64_t> vStrides = {PAGE_BLOCK_SIZE * H * DV, DV, H * DV, 1};
+    Tensor<float> kCache(kDims, kStrides);
+    Tensor<float> vCache(vDims, vStrides);
+    Tensor<int32_t> seqLenQ({BATCH, 1, 1, 1});
+    Tensor<int32_t> seqLenKv({BATCH, 1, 1, 1});
+    Tensor<int32_t> pageTable({BATCH, 1, tableSize, 1});
+    q.fillWithRandomValues(-1.0f, 1.0f, SEED_Q + 101);
+    kCache.fillWithValue(nan);
+    vCache.fillWithValue(nan);
+
+    Tensor<float> kSrc({1, 1, 1, D});
+    Tensor<float> vSrc({1, 1, 1, DV});
+    int32_t nextBlock = 0;
+    uint32_t seed = SEED_K + 101;
+    for(int64_t b = 0; b < BATCH; ++b)
+    {
+        seqLenQ.setHostValue(lensQ[static_cast<size_t>(b)], b, 0, 0, 0);
+        seqLenKv.setHostValue(lensKv[static_cast<size_t>(b)], b, 0, 0, 0);
+        const int64_t used
+            = (lensKv[static_cast<size_t>(b)] + PAGE_BLOCK_SIZE - 1) / PAGE_BLOCK_SIZE;
+        for(int64_t t = 0; t < tableSize; ++t)
+        {
+            const auto id = static_cast<int32_t>(
+                t < used ? ((static_cast<int64_t>(nextBlock++) * 7) % (numBlocks - 1)) + 1 : 0);
+            pageTable.setHostValue(id, b, 0, t, 0);
+        }
+        for(int64_t j = 0; j < lensKv[static_cast<size_t>(b)]; ++j)
+        {
+            const int64_t block = pageTable.getHostValue(b, 0, j / PAGE_BLOCK_SIZE, 0);
+            for(int64_t h = 0; h < H; ++h)
+            {
+                kSrc.fillWithRandomValues(-1.0f, 1.0f, seed++);
+                vSrc.fillWithRandomValues(-1.0f, 1.0f, seed++);
+                for(int64_t d = 0; d < D; ++d)
+                {
+                    kCache.setHostValue(
+                        kSrc.getHostValue(0, 0, 0, d), block, h, j % PAGE_BLOCK_SIZE, d);
+                }
+                for(int64_t dv = 0; dv < DV; ++dv)
+                {
+                    vCache.setHostValue(
+                        vSrc.getHostValue(0, 0, 0, dv), block, h, j % PAGE_BLOCK_SIZE, dv);
+                }
+            }
+        }
+    }
+    q.memory().hostData();
+    kCache.memory().hostData();
+    vCache.memory().hostData();
+    seqLenQ.memory().hostData();
+    seqLenKv.memory().hostData();
+    pageTable.memory().hostData();
+
+    const auto kDense = CpuFpReferenceSdpa::gatherPagedKv(kCache, pageTable, seqLenKv, MAX_KV);
+    const auto vDense = CpuFpReferenceSdpa::gatherPagedKv(vCache, pageTable, seqLenKv, MAX_KV);
+    Tensor<float> oCpu({BATCH, H, SQ, DV});
+    Tensor<float> oGpu({BATCH, H, SQ, DV});
+    Tensor<float> lseCpu({BATCH, H, SQ, 1});
+    Tensor<float> lseGpu({BATCH, H, SQ});
+    oGpu.fillWithValue(nan);
+    lseGpu.fillWithValue(nan);
+
+    CpuFpReferenceSdpa::forward(q,
+                                kDense,
+                                vDense,
+                                oCpu,
+                                SdpaFwdOptions<float>{}
+                                    .setScale(0.25f)
+                                    .setBand(-1, 0, false)
+                                    .setSeqLens(&seqLenQ, &seqLenKv)
+                                    .setLse(&lseCpu));
+    GpuFpReferenceSdpa::fprop(q,
+                              kCache,
+                              vCache,
+                              oGpu,
+                              GpuSdpaFwdOptions<float>{}
+                                  .setScale(0.25f)
+                                  .setBand(-1, 0, false)
+                                  .setSeqLens(&seqLenQ, &seqLenKv)
+                                  .setPaged(&pageTable, &pageTable, MAX_KV)
+                                  .setLse(&lseGpu));
+    assertAllClose(oCpu, oGpu, 1e-4f);
+    lseGpu.memory().hostData();
+    for(int64_t b = 0; b < BATCH; ++b)
+    {
+        for(int64_t h = 0; h < H; ++h)
+        {
+            for(int64_t s = 0; s < SQ; ++s)
+            {
+                const float want = lseCpu.getHostValue(b, h, s, 0);
+                const float got = lseGpu.getHostValue(b, h, s);
+                if(std::isinf(want))
+                {
+                    EXPECT_EQ(got, want) << "b=" << b << " h=" << h << " s=" << s;
+                }
+                else
+                {
+                    EXPECT_NEAR(got, want, 1e-4f * std::max(1.0f, std::fabs(want)))
+                        << "b=" << b << " h=" << h << " s=" << s;
+                }
+            }
+        }
+    }
+}
+
+TEST(TestGpuSdpaFwdTiledFp32, DropoutAcrossTileBoundaryAndWideHeadDimV)
+{
+    SKIP_IF_NO_DEVICES();
+    constexpr int64_t BATCH = 1;
+    constexpr int64_t H = 2;
+    constexpr int64_t HKV = 1;
+    constexpr int64_t SQ = 4;
+    constexpr int64_t SKV = 135;
+    constexpr int64_t D = 16;
+    constexpr int64_t DV = 192;
+
+    Tensor<float> q({BATCH, H, SQ, D});
+    Tensor<float> k({BATCH, HKV, SKV, D});
+    Tensor<float> v({BATCH, HKV, SKV, DV});
+    Tensor<float> keepMask({1, H, SQ, SKV});
+    q.fillWithRandomValues(-1.0f, 1.0f, SEED_Q + 201);
+    k.fillWithRandomValues(-1.0f, 1.0f, SEED_K + 201);
+    v.fillWithRandomValues(-1.0f, 1.0f, SEED_V + 201);
+    for(size_t i = 0; i < keepMask.elementCount(); ++i)
+    {
+        keepMask.memory().hostData()[i] = (i * 7 % 5 < 3) ? 1.0f : 0.0f;
+    }
+    for(auto* t : {&q, &k, &v, &keepMask})
+    {
+        t->memory().hostData();
+    }
+
+    Tensor<float> oCpu({BATCH, H, SQ, DV});
+    Tensor<float> oGpu({BATCH, H, SQ, DV});
+    oGpu.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+
+    CpuFpReferenceSdpa::forward(q,
+                                k,
+                                v,
+                                oCpu,
+                                SdpaFwdOptions<float>{}
+                                    .setScale(0.25f)
+                                    .setBand(-1, 0, false)
+                                    .setDropout(&keepMask, 1.0f / 0.6f));
+    GpuFpReferenceSdpa::fprop(q,
+                              k,
+                              v,
+                              oGpu,
+                              GpuSdpaFwdOptions<float>{}
+                                  .setScale(0.25f)
+                                  .setBand(-1, 0, false)
+                                  .setDropout(&keepMask, 1.0f / 0.6f));
+    assertAllClose(oCpu, oGpu, 1e-4f);
+}
+
+TEST(TestGpuSdpaFwdFp8, OcpE4m3AmaxAcrossTileBoundaryAndWideHeadDimV)
+{
+    SKIP_IF_NO_DEVICES();
+    // Single row with a positive sink above every key score and an additive bias peaking strictly
+    // inside the second key tile (skv = 130, base = 128, tid = 2), so amaxS is strictly below 1.0
+    // and thousands of times larger than any base = 0 key. DV = 1088 (> TILE_K * MAX_DV_CHUNKS)
+    // exercises the outer dvBase loop and its dvBase == 0 amaxS guard.
+    constexpr int64_t BATCH = 1;
+    constexpr int64_t H = 1;
+    constexpr int64_t HKV = 1;
+    constexpr int64_t SQ = 1;
+    constexpr int64_t SKV = 135;
+    constexpr int64_t D = 16;
+    constexpr int64_t DV = 1088;
+
+    Tensor<fp8_e4m3> q({BATCH, H, SQ, D});
+    Tensor<fp8_e4m3> k({BATCH, HKV, SKV, D});
+    Tensor<fp8_e4m3> v({BATCH, HKV, SKV, DV});
+    fillFp8(q, SEED_Q + 301);
+    fillFp8(k, SEED_K + 301);
+    fillFp8(v, SEED_V + 301);
+
+    Tensor<float> bias({BATCH, H, SQ, SKV});
+    bias.fillWithValue(-4.0f);
+    bias.setHostValue(4.0f, 0, 0, 0, 130);
+    Tensor<float> sink({1, H, 1, 1});
+    sink.fillWithValue(6.0f);
+
+    Tensor<float> descaleQ({1});
+    Tensor<float> descaleK({1});
+    Tensor<float> descaleV({1});
+    descaleQ.fillWithValue(0.5f);
+    descaleK.fillWithValue(0.75f);
+    descaleV.fillWithValue(1.25f);
+
+    Tensor<float> oCpu({BATCH, H, SQ, DV});
+    Tensor<float> oGpu({BATCH, H, SQ, DV});
+    Tensor<float> amaxSCpu({1});
+    Tensor<float> amaxOCpu({1});
+    Tensor<float> amaxSGpu({1});
+    Tensor<float> amaxOGpu({1});
+    oGpu.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+    amaxSGpu.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+    amaxOGpu.fillWithValue(std::numeric_limits<float>::quiet_NaN());
+
+    constexpr float SCALE_S = 32.0f;
+    CpuFpReferenceSdpa::forward<fp8_e4m3, fp8_e4m3, fp8_e4m3, float>(
+        q,
+        k,
+        v,
+        oCpu,
+        SdpaFwdOptions<float>{}
+            .setScale(0.25f)
+            .setMask(static_cast<const TensorBase<float>*>(&bias))
+            .setSink(&sink)
+            .setDescales(&descaleQ, &descaleK, &descaleV)
+            .setSoftmaxScales(SCALE_S, 1.0f / SCALE_S)
+            .setAmax(&amaxSCpu, &amaxOCpu));
+    GpuFpReferenceSdpa::fprop<fp8_e4m3, fp8_e4m3, fp8_e4m3, float>(
+        q,
+        k,
+        v,
+        oGpu,
+        GpuSdpaFwdOptions<float>{}
+            .setScale(0.25f)
+            .setMask(static_cast<TensorBase<float>*>(&bias))
+            .setSink(&sink)
+            .setDescales(&descaleQ, &descaleK, &descaleV)
+            .setSoftmaxScales(SCALE_S, 1.0f / SCALE_S)
+            .setAmax(&amaxSGpu, &amaxOGpu));
+    amaxSGpu.memory().hostData();
+    amaxOGpu.memory().hostData();
+    // Confirm the peak came from base = 128 below the sink rather than trivially saturating at 1.0.
+    ASSERT_GT(amaxSCpu.getHostValue(0), 0.05f);
+    ASSERT_LT(amaxSCpu.getHostValue(0), 0.9f);
+    EXPECT_NEAR(
+        amaxSGpu.getHostValue(0), amaxSCpu.getHostValue(0), 1e-4f * amaxSCpu.getHostValue(0));
+    EXPECT_NEAR(
+        amaxOGpu.getHostValue(0), amaxOCpu.getHostValue(0), 1e-4f * amaxOCpu.getHostValue(0));
+    assertAllClose(oCpu, oGpu, 1e-4f);
+}

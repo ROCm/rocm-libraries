@@ -39,8 +39,7 @@ enum class Removal
     /// Bottom-right window (left 48, right 0) over more keys than queries: keys 0..208 are in
     /// no row's window, a straddled tile among them.
     WINDOW,
-    /// Padded batches with the second batch's valid key length 301: its keys past it. A window
-    /// beside padding_mask with bottom-right alignment is declined (MW-13), so the two are apart.
+    /// Padded batches with the second batch's valid key length 301: its keys past it.
     TAIL,
     /// Top-left causal with 100 queries over 384 keys: 100 is no tile multiple, so the last
     /// query tile holds padded rows, and keys 100..383 are seen by no row.
@@ -93,6 +92,11 @@ void runRemovedKeys(std::string_view engine,
 {
     for(const int64_t headDim : headDims)
     {
+        if(headDim > 256 && engine == SPLIT_ENGINE
+           && packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) == 0)
+        {
+            continue;
+        }
         for(const float value :
             {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
         {
@@ -121,18 +125,20 @@ protected:
     }
 };
 
-// Standard runs five cases per engine and dtype, at head dim 64: the control and one K-and-V poison
-// per removal mode (NaN and infinity both), which together reach dQ, dK and dV through every
-// removal. Comprehensive runs every case at every head dim, per dtype: the suite name ends in the
-// datatype token, so each dtype is its own sweep suite.
+// Standard runs five cases per engine and dtype (at head dim 64 for 16-bit, and at HEAD_DIMS_FLOAT
+// for fp32): the control and one K-and-V poison per removal mode (NaN and infinity both), which
+// together reach dQ, dK and dV through every removal. Comprehensive runs every case at every head
+// dim, per dtype: the suite name ends in the datatype token, so each dtype is its own sweep suite.
 using TestGpuFlydslSdpaBwdSplitRemovedKeysBfp16 = TestGpuFlydslSdpaBwdSplitRemovedKeys;
 using TestGpuFlydslSdpaBwdSplitRemovedKeysFp32 = TestGpuFlydslSdpaBwdSplitRemovedKeys;
 using TestGpuFlydslSdpaBwdMergedRemovedKeysBfp16 = TestGpuFlydslSdpaBwdMergedRemovedKeys;
 
-const std::vector<int64_t> HEAD_DIMS_16_BIT{64, 128};
-const std::vector<int64_t> HEAD_DIMS_FLOAT{64};
+const std::vector<int64_t> HEAD_DIMS_16_BIT{64, 128, 384};
+const std::vector<int64_t> HEAD_DIMS_MERGED_16_BIT{64, 128};
+const std::vector<int64_t> HEAD_DIMS_FLOAT{64, 128, 256};
+const std::vector<int64_t> HEAD_DIMS_STANDARD_16_BIT{64};
 
-#define FLYDSL_SDPA_BWD_REMOVED_KEYS_STANDARD_CASES(SUITE, ENGINE, DTYPE)                       \
+#define FLYDSL_SDPA_BWD_REMOVED_KEYS_STANDARD_CASES(SUITE, ENGINE, DTYPE, HEAD_DIMS)            \
     TEST_F(SUITE, ControlWithoutPoison)                                                         \
     {                                                                                           \
         for(const auto removal : {Removal::WINDOW,                                              \
@@ -140,32 +146,31 @@ const std::vector<int64_t> HEAD_DIMS_FLOAT{64};
                                   Removal::TOP_LEFT_SHORT_QUERY,                                \
                                   Removal::TAIL_TOP_LEFT})                                      \
         {                                                                                       \
-            expectCase(                                                                         \
-                ENGINE,                                                                         \
-                removedKeysCase(DTYPE, removal, BwdPoison::NONE, 0.0F, HEAD_DIMS_FLOAT[0]));    \
+            expectCase(ENGINE,                                                                  \
+                       removedKeysCase(DTYPE, removal, BwdPoison::NONE, 0.0F, (HEAD_DIMS)[0])); \
         }                                                                                       \
     }                                                                                           \
     TEST_F(SUITE, WindowPoisonKAndV)                                                            \
     {                                                                                           \
-        runRemovedKeys(ENGINE, DTYPE, Removal::WINDOW, BwdPoison::K_AND_V, HEAD_DIMS_FLOAT);    \
+        runRemovedKeys(ENGINE, DTYPE, Removal::WINDOW, BwdPoison::K_AND_V, HEAD_DIMS);          \
     }                                                                                           \
     TEST_F(SUITE, TailPoisonKAndV)                                                              \
     {                                                                                           \
-        runRemovedKeys(ENGINE, DTYPE, Removal::TAIL, BwdPoison::K_AND_V, HEAD_DIMS_FLOAT);      \
+        runRemovedKeys(ENGINE, DTYPE, Removal::TAIL, BwdPoison::K_AND_V, HEAD_DIMS);            \
     }                                                                                           \
     TEST_F(SUITE, TopLeftShortQueryPoisonKAndV)                                                 \
     {                                                                                           \
         runRemovedKeys(                                                                         \
-            ENGINE, DTYPE, Removal::TOP_LEFT_SHORT_QUERY, BwdPoison::K_AND_V, HEAD_DIMS_FLOAT); \
+            ENGINE, DTYPE, Removal::TOP_LEFT_SHORT_QUERY, BwdPoison::K_AND_V, HEAD_DIMS);       \
     }                                                                                           \
     TEST_F(SUITE, TailTopLeftPoisonKAndV)                                                       \
     {                                                                                           \
-        runRemovedKeys(                                                                         \
-            ENGINE, DTYPE, Removal::TAIL_TOP_LEFT, BwdPoison::K_AND_V, HEAD_DIMS_FLOAT);        \
+        runRemovedKeys(ENGINE, DTYPE, Removal::TAIL_TOP_LEFT, BwdPoison::K_AND_V, HEAD_DIMS);   \
     }
 
 // The sweep fixture of one engine and dtype: the engine's device fixture with a dummy parameter.
 #define FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_SUITE(SUITE, BASE)                                  \
+    /* NOLINTNEXTLINE(bugprone-macro-parentheses) class and base names, not expressions */     \
     class SUITE : public BASE, public ::testing::WithParamInterface<int>                       \
     {                                                                                          \
     };                                                                                         \
@@ -242,13 +247,34 @@ const std::vector<int64_t> HEAD_DIMS_FLOAT{64};
 
 FLYDSL_SDPA_BWD_REMOVED_KEYS_STANDARD_CASES(TestGpuFlydslSdpaBwdSplitRemovedKeysBfp16,
                                             SPLIT_ENGINE,
-                                            DataType::BFLOAT16)
+                                            DataType::BFLOAT16,
+                                            HEAD_DIMS_STANDARD_16_BIT)
 FLYDSL_SDPA_BWD_REMOVED_KEYS_STANDARD_CASES(TestGpuFlydslSdpaBwdSplitRemovedKeysFp32,
                                             SPLIT_ENGINE,
-                                            DataType::FLOAT)
+                                            DataType::FLOAT,
+                                            HEAD_DIMS_FLOAT)
 FLYDSL_SDPA_BWD_REMOVED_KEYS_STANDARD_CASES(TestGpuFlydslSdpaBwdMergedRemovedKeysBfp16,
                                             MERGED_ENGINE,
-                                            DataType::BFLOAT16)
+                                            DataType::BFLOAT16,
+                                            HEAD_DIMS_STANDARD_16_BIT)
+
+TEST_F(TestGpuFlydslSdpaBwdSplitRemovedKeysBfp16, WindowAndTailPoisonKAndVHeadDim384)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) == 0)
+    {
+        GTEST_SKIP() << "head_dim 384 is not shipped on gfx11";
+    }
+    for(const auto removal : {Removal::WINDOW, Removal::TAIL})
+    {
+        SCOPED_TRACE("head dim 384, removal " + std::to_string(static_cast<int>(removal)));
+        expectCase(SPLIT_ENGINE,
+                   removedKeysCase(DataType::BFLOAT16,
+                                   removal,
+                                   BwdPoison::K_AND_V,
+                                   std::numeric_limits<float>::quiet_NaN(),
+                                   384));
+    }
+}
 
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_SUITE(TestGpuFlydslSdpaBwdSplitRemovedKeysSweepBfp16,
                                          TestGpuFlydslSdpaBwdSplitRemovedKeys)
@@ -277,7 +303,7 @@ FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_STANDARD_NAMES(TestGpuFlydslSdpaBwdSplitRemov
                                                   SPLIT_ENGINE,
                                                   DataType::HALF,
                                                   HEAD_DIMS_16_BIT)
-// The fp32 standard cases already run its one head dim: the sweep holds the other eight.
+// The fp32 standard cases already run HEAD_DIMS_FLOAT: the sweep holds the single-poison cases.
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_CASES(TestGpuFlydslSdpaBwdSplitRemovedKeysSweepFp32,
                                          SPLIT_ENGINE,
                                          DataType::FLOAT,
@@ -285,19 +311,19 @@ FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_CASES(TestGpuFlydslSdpaBwdSplitRemovedKeysSwe
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_CASES(TestGpuFlydslSdpaBwdMergedRemovedKeysSweepBfp16,
                                          MERGED_ENGINE,
                                          DataType::BFLOAT16,
-                                         HEAD_DIMS_16_BIT)
+                                         HEAD_DIMS_MERGED_16_BIT)
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_STANDARD_NAMES(TestGpuFlydslSdpaBwdMergedRemovedKeysSweepBfp16,
                                                   MERGED_ENGINE,
                                                   DataType::BFLOAT16,
-                                                  HEAD_DIMS_16_BIT)
+                                                  HEAD_DIMS_MERGED_16_BIT)
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_CASES(TestGpuFlydslSdpaBwdMergedRemovedKeysSweepFp16,
                                          MERGED_ENGINE,
                                          DataType::HALF,
-                                         HEAD_DIMS_16_BIT)
+                                         HEAD_DIMS_MERGED_16_BIT)
 FLYDSL_SDPA_BWD_REMOVED_KEYS_SWEEP_STANDARD_NAMES(TestGpuFlydslSdpaBwdMergedRemovedKeysSweepFp16,
                                                   MERGED_ENGINE,
                                                   DataType::HALF,
-                                                  HEAD_DIMS_16_BIT)
+                                                  HEAD_DIMS_MERGED_16_BIT)
 
 } // namespace
 

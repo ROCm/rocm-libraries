@@ -95,6 +95,7 @@ namespace TensileLite
                                           TimingEvents const&        startEvents,
                                           TimingEvents const&        stopEvents) override;
 
+            // Returns true when any output tensor mismatches the reference.
             bool validate(ContractionProblemGemm const& problem,
                           ContractionInputs const&      reference,
                           ContractionInputs const&      result);
@@ -156,6 +157,18 @@ namespace TensileLite
             std::vector<std::vector<uint8_t>>           m_referenceRecvs;
             std::vector<std::vector<uint8_t>>           m_a2aGemmB;
 
+            // Per device: DataInitialization::inputEpoch() the reference result was last computed with.
+            // The reference is recomputed only when the epoch has moved.
+            std::vector<DataInitialization::InputEpoch> m_referenceInputEpoch;
+
+            // Debug/CI self-check: when the epoch says the inputs are unchanged, recompute the
+            // reference anyway and require a bitwise-identical result. Catches a missed epoch
+            // bump (stale reference) instead of letting it pass silently.
+            bool   m_verifyReferenceReuse    = false;
+            size_t m_verifiedReferenceReuses = 0;
+
+            void verifyReferenceReuse(size_t device);
+
             size_t                   m_cpuResultBufferSize = 0;
             std::shared_ptr<uint8_t> m_cpuResultBuffer;
 
@@ -194,6 +207,7 @@ namespace TensileLite
             bool   m_executedSolution  = false;
             size_t m_errorsReported    = 0;
 
+            // Returns true when any validated output on this card mismatches the reference.
             bool validateSolution(size_t card, std::shared_ptr<ProblemInputs> inputs);
             void referenceRecvs(ContractionProblemGemm const& problem);
             void interleaveA2AGemmReferences(ContractionProblemGemm const& problem);

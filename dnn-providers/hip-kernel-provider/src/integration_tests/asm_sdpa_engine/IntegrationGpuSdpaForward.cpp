@@ -2,7 +2,9 @@
 // SPDX-License-Identifier:  MIT
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -35,12 +37,6 @@ using namespace asm_sdpa_engine;
 
 namespace
 {
-
-// Names the config helper assigns to the fp8 q/k/v descale tensors; the fill below
-// selects them by these names (see initializeBundle).
-constexpr const char* K_DESCALE_Q_NAME = "descale_q";
-constexpr const char* K_DESCALE_K_NAME = "descale_k";
-constexpr const char* K_DESCALE_V_NAME = "descale_v";
 
 // Fixed, positive, DISTINCT dequantization factors for the q/k/v descales. Distinct so a
 // q/k/v pointer swap changes the result and fails the test; fixed (not randomized) so the
@@ -84,6 +80,10 @@ const GroupLengthSet& groupLengthSet(GroupLengths lengths)
     // Batch 1. The first batch of s_standard, so it keeps that set's properties; its slots
     // fill the B * S = 512 token capacity of each side.
     static const GroupLengthSet s_singleBatch = {{401}, {483}, {16, 432}, {24, 512}};
+    // Batch 2. S_q = 600 (not a multiple of 128) with batch 0 at 599 (tail rows in the 5th
+    // 128-row tile, unwritten if tile count used floor instead of ceil) and batch 1 at 260.
+    static const GroupLengthSet s_nonTileMultipleSeqQ
+        = {{599, 260}, {600, 299}, {16, 632, 920}, {24, 640, 960}};
     switch(lengths)
     {
     case GroupLengths::STANDARD:
@@ -92,6 +92,8 @@ const GroupLengthSet& groupLengthSet(GroupLengths lengths)
         return s_edge;
     case GroupLengths::SINGLE_BATCH:
         return s_singleBatch;
+    case GroupLengths::NON_TILE_MULTIPLE_SEQ_Q:
+        return s_nonTileMultipleSeqQ;
     default:
         throw std::invalid_argument("Unknown GroupLengths value");
     }
@@ -152,12 +154,16 @@ protected:
     // positive, DISTINCT fill constants defined above (see K_DESCALE_*_FILL for the
     // distinct-and-fixed rationale). Offset tables get the token seqstarts of the case's
     // groupLengthSet lengths, or its physical starts in a cu_seq_len case, whose cumulative
-    // tables (and the reference graph's seq_len tensors) get the lengths.
-    // Every other tensor gets the plain random fill.
+    // tables (and the reference graph's seq_len tensors) get the lengths. A qkStress case
+    // fills q, k, v and the q and k descales as GraphTestCase::qkStress describes. Every
+    // other tensor gets the plain U[-1, 1] fill.
     void initializeBundle(const hipdnn_frontend::graph::Graph& graph,
                           GraphTensorBundle& bundle,
                           unsigned int seed) override
     {
+        const GraphTestCase& testCase = this->GetParam();
+        const auto& stress = testCase.qkStress;
+
         std::unordered_map<int64_t, std::string> uidToName;
         graph.visit([&](const hipdnn_frontend::graph::INode& node) {
             for(const auto& tensorAttr : node.getNodeInputTensorAttributes())
@@ -172,21 +178,28 @@ protected:
         });
 
         const GroupLengthSet& lengths = groupLengthSet(this->GetParam().groupLengths);
-        for(auto& tensorPair : bundle.tensors)
+        // Tensors the qkStress branches fill: q, k, v, descale_q and descale_k.
+        int stressFilled = 0;
+        for(const auto& tensorPair : bundle.tensors)
         {
-            const auto nameIt = uidToName.find(tensorPair.first);
+            const auto uid = tensorPair.first;
+            const auto nameIt = uidToName.find(uid);
             const bool hasName = (nameIt != uidToName.end());
-            if(hasName && nameIt->second == K_DESCALE_Q_NAME)
+            if(hasName && nameIt->second == K_DESCALE_Q_TENSOR_NAME)
             {
-                bundle.randomizeTensor(tensorPair.first, K_DESCALE_Q_FILL, K_DESCALE_Q_FILL, seed);
+                const float fill = stress ? stress->descale : K_DESCALE_Q_FILL;
+                bundle.randomizeTensor(uid, fill, fill, seed);
+                stressFilled += stress ? 1 : 0;
             }
-            else if(hasName && nameIt->second == K_DESCALE_K_NAME)
+            else if(hasName && nameIt->second == K_DESCALE_K_TENSOR_NAME)
             {
-                bundle.randomizeTensor(tensorPair.first, K_DESCALE_K_FILL, K_DESCALE_K_FILL, seed);
+                const float fill = stress ? stress->descale : K_DESCALE_K_FILL;
+                bundle.randomizeTensor(uid, fill, fill, seed);
+                stressFilled += stress ? 1 : 0;
             }
-            else if(hasName && nameIt->second == K_DESCALE_V_NAME)
+            else if(hasName && nameIt->second == K_DESCALE_V_TENSOR_NAME)
             {
-                bundle.randomizeTensor(tensorPair.first, K_DESCALE_V_FILL, K_DESCALE_V_FILL, seed);
+                bundle.randomizeTensor(uid, K_DESCALE_V_FILL, K_DESCALE_V_FILL, seed);
             }
             else if(hasName && nameIt->second == K_QO_RAGGED_OFFSET_NAME)
             {
@@ -226,16 +239,54 @@ protected:
             {
                 fillTable(*tensorPair.second, lengths.seqLensKv);
             }
+            else if(stress && hasName && nameIt->second == K_Q_TENSOR_NAME)
+            {
+                bundle.randomizeTensor(uid, -stress->absMax, stress->absMax, seed);
+                ++stressFilled;
+            }
+            else if(stress && hasName && nameIt->second == K_K_TENSOR_NAME)
+            {
+                bundle.randomizeTensor(uid, -stress->absMax, stress->absMax, seed + 1);
+                ++stressFilled;
+            }
+            else if(stress && hasName && nameIt->second == K_V_TENSOR_NAME)
+            {
+                bundle.randomizeTensor(uid, -1.0f, 1.0f, seed + 2);
+                ++stressFilled;
+            }
             else
             {
-                bundle.randomizeTensor(tensorPair.first, _minVal, _maxVal, seed);
+                bundle.randomizeTensor(uid, -1.0f, 1.0f, seed);
             }
         }
+
+        if(stress && stressFilled != 5)
+        {
+            throw std::runtime_error(
+                "qkStress case did not find its q, k, v, descale_q and descale_k tensors by name");
+        }
+    }
+
+    // Whether ASM_SDPA_ENGINE is in graph's ranked engine list, i.e. its isApplicable
+    // accepted the graph. buildPlansForEngine rebuilds the operation graph afterwards
+    // (build_operation_graph re-lowers from the frontend nodes).
+    bool asmEngineOffersToServe(hipdnn_frontend::graph::Graph& graph)
+    {
+        auto result = graph.build_operation_graph(this->_handle);
+        EXPECT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
+
+        std::vector<int64_t> ranked;
+        result = graph.get_ranked_engine_ids(ranked);
+        EXPECT_TRUE(result.code == hipdnn_frontend::ErrorCode::OK
+                    || result.code == hipdnn_frontend::ErrorCode::GRAPH_NOT_SUPPORTED)
+            << result.err_msg;
+        return result.code == hipdnn_frontend::ErrorCode::OK
+               && std::find(ranked.begin(), ranked.end(), ASM_SDPA_ENGINE_ID) != ranked.end();
     }
 
     void runGraphTest(float tolerance)
     {
-        auto deviceString = hip_kernel_provider_common::getDeviceString(this->stream());
+        const auto deviceString = hip_kernel_provider_common::getDeviceString(this->stream());
         const GraphTestCase& testCase = this->GetParam();
 
         // Skip if device is not supported
@@ -249,7 +300,7 @@ protected:
         const auto& graph = built.graph;
         const auto& stats = built.stats;
 
-        auto validationResult = graph->validate();
+        const auto validationResult = graph->validate();
 
         ASSERT_TRUE(validationResult.is_good())
             << "Graph validation failed for config: " << testCase.name << " - "
@@ -331,17 +382,29 @@ protected:
             }
         });
 
+        if(testCase.mayDeclineForKernelDefect && !asmEngineOffersToServe(*graph))
+        {
+            GTEST_SKIP() << "ASM_SDPA_ENGINE declines this graph while the fp8 causal kernel is "
+                            "defective (ALMIOPEN-3392, AITER issue #7593)";
+        }
+
         // Pinned to the ASM engine: other hip-kernel-provider engines serve some of these
         // graphs, so a heuristic build could pass while this engine declines its own row.
         ASSERT_NO_FATAL_FAILURE(this->buildPlansForEngine(*graph, ASM_SDPA_ENGINE_ID, {}));
         this->verifyBuiltGraph(context, 0);
     }
-
-    float _minVal = -1.0;
-    float _maxVal = 1.0;
 };
 
 using IntegrationGpuSdpaFwdBf16 = IntegrationSdpaFwd<bfloat16>;
+
+/// Runs a case on the current device and then, in the same process, on a second device of
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. The provider's module caches are process-wide and
+/// every device has its own HIP context, so the second device's plan must load that
+/// device's modules rather than be handed the first device's, and bind its device itself.
+class IntegrationGpuSdpaFwdSecondDeviceBf16 : public IntegrationSdpaFwd<bfloat16>
+{
+};
 
 /**
  * @brief Test fixture for shape-sweep tests parameterized on SdpaFwdTestCase.
@@ -358,7 +421,7 @@ protected:
                           GraphTensorBundle& bundle,
                           unsigned int seed) override
     {
-        for(auto& tensorPair : bundle.tensors)
+        for(const auto& tensorPair : bundle.tensors)
         {
             bundle.randomizeTensor(tensorPair.first, _minVal, _maxVal, seed);
         }
@@ -370,7 +433,7 @@ protected:
         // but load different .co files (MI300/ vs MI308/ subdirectory in getKernelCoPath()).
         // Integration tests exercise whichever device the CI agent has. Full coverage
         // requires CI agents with both MI300 and MI308 hardware.
-        auto deviceString = hip_kernel_provider_common::getDeviceString(this->stream());
+        const auto deviceString = hip_kernel_provider_common::getDeviceString(this->stream());
         const SdpaFwdTestCase& testCase = this->GetParam();
 
         if(testCase.arch != deviceString)
@@ -386,17 +449,17 @@ protected:
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT);
 
-        auto q = std::make_shared<TensorAttributes>();
+        const auto q = std::make_shared<TensorAttributes>();
         q->set_dim(testCase.qDims)
             .set_stride(generateStrides(testCase.qDims))
             .set_data_type(dataType);
 
-        auto k = std::make_shared<TensorAttributes>();
+        const auto k = std::make_shared<TensorAttributes>();
         k->set_dim(testCase.kDims)
             .set_stride(generateStrides(testCase.kDims))
             .set_data_type(dataType);
 
-        auto v = std::make_shared<TensorAttributes>();
+        const auto v = std::make_shared<TensorAttributes>();
         v->set_dim(testCase.vDims)
             .set_stride(generateStrides(testCase.vDims))
             .set_data_type(dataType);
@@ -419,7 +482,7 @@ protected:
 
         o->set_output(true).set_data_type(dataType);
 
-        auto validationResult = graph.validate();
+        const auto validationResult = graph.validate();
         ASSERT_TRUE(validationResult.is_good()) << validationResult.get_message();
 
         GraphVerificationContext context(graph);
@@ -622,6 +685,34 @@ std::vector<GraphTestCase> getGraphTestCasesByPrecision(bool fp8)
     return cases;
 }
 
+// One no-mask batch-mode BF16 row per architecture, the first by table key: the second-device
+// run checks which device's module a plan loads and launches, which every row does alike.
+std::vector<GraphTestCase> getSecondDeviceTestCases()
+{
+    std::map<std::string, std::pair<std::string, const fmha_v3_fwdConfig*>> firstByArch;
+    for(const auto& [key, config] : cfg_fmha_fwd)
+    {
+        if(config.dtype == hip_kernel_provider_common::config::FP8BF16
+           || config.mode != hip_kernel_provider_common::BatchMode::BATCH
+           || static_cast<plan_utils::MaskType>(config.mask) != plan_utils::MaskType::NO_MASK)
+        {
+            continue;
+        }
+        auto& first = firstByArch[config.arch];
+        if(first.second == nullptr || key < first.first)
+        {
+            first = {key, &config};
+        }
+    }
+    std::vector<GraphTestCase> cases;
+    cases.reserve(firstByArch.size());
+    for(const auto& [arch, first] : firstByArch)
+    {
+        cases.push_back(configToTestCase(*first.second));
+    }
+    return cases;
+}
+
 // Every batch-mode kernel paired with stats (getGroupStatsTestCases pairs the group-mode
 // ones). The causal rows run at S_q > S_kv with bottom-right alignment, so their first
 // S_q - S_kv query rows see no key and their LSE is -inf. Each causal row also runs a
@@ -796,11 +887,13 @@ std::vector<GraphTestCase> getGroupEdgeLengthTestCases()
 // Every group row that serves GQA runs with stats over the standard lengths with two Q
 // heads per K/V head (GQA) and with one K/V head (MQA); with GQA it also runs with stats
 // and cu_seq_len over the edge lengths and, for causal rows, under a top-left mask on one
-// shared offset table. Every group row runs with stats over a single batch, and every
-// causal group row runs under a top-left mask with stats through one cu_seq_len table for
-// both sides. Each case matches its counterpart in getGroupStatsTestCases,
+// shared offset table. Every group row runs with stats over a single batch, every causal
+// group row runs under a top-left mask with stats through one cu_seq_len table for both
+// sides, and the gfx942 hd192x128 causal group row runs with stats at non-tile-multiple
+// S_q = 600 (lengths 599 and 260) to verify its ceil(s_seq_len/128) tile reversal on
+// device. Each case matches its counterpart in getGroupStatsTestCases,
 // getGroupEdgeLengthTestCases, getGroupTopLeftCausalTestCases or getGroupCuSeqLenTestCases
-// apart from the K/V head count, the batch count or the stats.
+// apart from the K/V head count, the batch count, S_q or the stats.
 std::vector<GraphTestCase> getGroupCoverageTestCases()
 {
     std::vector<GraphTestCase> cases;
@@ -826,6 +919,15 @@ std::vector<GraphTestCase> getGroupCoverageTestCases()
             sharedCuSeqLen.sharedCuSeqLen = true;
             sharedCuSeqLen.name += "SharedCuSeqLen";
             cases.push_back(sharedCuSeqLen);
+        }
+        if(config.arch == "gfx942" && config.hdim_q == 192 && config.hdim_v == 128 && causal)
+        {
+            auto nonTileMultiple
+                = groupTestCase(config, /*withStats=*/true, GroupLengths::NON_TILE_MULTIPLE_SEQ_Q);
+            nonTileMultiple.seqQ = 600;
+            nonTileMultiple.seqKv = 600;
+            nonTileMultiple.name += "NonTileMultipleSq600";
+            cases.push_back(nonTileMultiple);
         }
 
         if(!servesGqa(config))
@@ -872,6 +974,84 @@ std::vector<GraphTestCase> getFp8MmaCoreModeTestCases()
             fp8Mode.mmaCoreMode = mode;
             fp8Mode.name += suffix;
             cases.push_back(fp8Mode);
+        }
+    }
+    return cases;
+}
+
+// fp8 causal past one Q tile (ALMIOPEN-3392): the gfx942 fp8 causal kernel computes every
+// Q tile after the first wrongly. Q and K are drawn from U[-absMax, absMax] with
+// independent seeds; at scale 1/sqrt(128) the logit standard deviation is about
+// descale^2 * absMax^2 / 3: 1.3 at descale 0.5 (a diffuse softmax) and 5.3 at descale 1.0
+// (a peaked one). With the decline removed, on an MI300X every descale-0.5 case past one
+// Q tile fails (O or LSE), while the descale-1.0 cases pass; both stay, the latter as
+// peaked-softmax coverage. Cases past one Q tile of a causal row may decline while the
+// kernel is defective; the controls must be served and correct.
+std::vector<GraphTestCase> getFp8CausalQTileTestCases()
+{
+    struct Fill
+    {
+        float descale;
+        const char* label;
+        float absMax;
+    };
+    const std::array<Fill, 2> fills
+        = {{{0.5f, "QkDescale0p5", 4.0f}, {1.0f, "QkDescale1p0", 4.0f}}};
+
+    struct Shape
+    {
+        plan_utils::MaskType mask;
+        int64_t seqQ;
+        int64_t seqKv;
+        bool withStats;
+    };
+    const std::array<Shape, 8> shapes = {{
+        {plan_utils::MaskType::NO_MASK, 1024, 1024, true},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 256, 256, true},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 256, 1024, true},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 512, 512, true},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 1024, 1024, false},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 300, 299, true},
+        {plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL, 512, 256, true},
+        {plan_utils::MaskType::TOP_LEFT_CAUSAL, 512, 512, true},
+    }};
+
+    std::vector<GraphTestCase> cases;
+    for(const auto& [key, config] : cfg_fmha_fwd)
+    {
+        if(config.dtype != hip_kernel_provider_common::config::FP8BF16
+           || config.mode != hip_kernel_provider_common::BatchMode::BATCH)
+        {
+            continue;
+        }
+        for(const auto& fill : fills)
+        {
+            for(const auto& shape : shapes)
+            {
+                // Top-left cases run on the bottom-right causal row (S_q == S_kv).
+                const auto rowMask = shape.mask == plan_utils::MaskType::TOP_LEFT_CAUSAL
+                                         ? plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL
+                                         : shape.mask;
+                if(static_cast<plan_utils::MaskType>(config.mask) != rowMask)
+                {
+                    continue;
+                }
+                auto caseConfig = config;
+                caseConfig.mask = static_cast<int>(shape.mask);
+
+                auto tc = configToTestCase(caseConfig, shape.withStats);
+                tc.batch = 1;
+                tc.numHeads = 8;
+                tc.seqQ = shape.seqQ;
+                tc.seqKv = shape.seqKv;
+                tc.qkStress = GraphTestCase::QkStress{fill.absMax, fill.descale};
+                tc.mayDeclineForKernelDefect
+                    = shape.mask != plan_utils::MaskType::NO_MASK && shape.seqQ > caseConfig.ts_qo;
+                tc.name = getConfigDescription(caseConfig) + "Sq" + std::to_string(shape.seqQ)
+                          + "Skv" + std::to_string(shape.seqKv) + (shape.withStats ? "Stats" : "")
+                          + fill.label + "Abs" + std::to_string(static_cast<int>(fill.absMax));
+                cases.push_back(tc);
+            }
         }
     }
     return cases;
@@ -939,9 +1119,38 @@ INSTANTIATE_TEST_SUITE_P(StandardGroupCoverage,
                          testing::ValuesIn(getGroupCoverageTestCases()),
                          GraphTestCase::getName);
 
+INSTANTIATE_TEST_SUITE_P(Fp8CausalQTiles,
+                         IntegrationGpuSdpaFwdBf16,
+                         testing::ValuesIn(getFp8CausalQTileTestCases()),
+                         GraphTestCase::getName);
+
+TEST_P(IntegrationGpuSdpaFwdSecondDeviceBf16, Correctness)
+{
+    const int peer = peerDeviceOfSameArch();
+    if(peer < 0)
+    {
+        GTEST_SKIP() << "needs a second device of the current device's architecture";
+    }
+
+    constexpr float K_TOLERANCE = 1e-2f;
+    runGraphTest(K_TOLERANCE);
+    if(IsSkipped() || HasFailure())
+    {
+        return;
+    }
+
+    ASSERT_NO_FATAL_FAILURE(rebindToDevice(peer));
+    runGraphTest(K_TOLERANCE);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuSdpaFwdSecondDeviceBf16,
+                         testing::ValuesIn(getSecondDeviceTestCases()),
+                         GraphTestCase::getName);
+
 TEST_P(IntegrationGpuSdpaFwdShapeSweepBf16, Correctness)
 {
-    auto tolerance = 1e-2f;
+    const auto tolerance = 1e-2f;
     runGraphTest(tolerance);
 }
 

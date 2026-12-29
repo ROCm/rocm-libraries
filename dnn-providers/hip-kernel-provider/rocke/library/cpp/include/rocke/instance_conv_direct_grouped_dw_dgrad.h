@@ -47,6 +47,8 @@ extern "C" {
  *      block_waves: int = 1
  *      wave_size: int = 64
  *      cpl: int = 1          # channels per lane: 1, 2, 4 or 8
+ *      prune_zero_slots: bool = False
+ *      waves_per_eu: Optional[int] = None
  *
  *  Streams dY rows in a runtime loop, KH rows per iteration, into
  *  stride * KH circular dX accumulator slots that are flushed once complete.
@@ -67,6 +69,14 @@ typedef struct rocke_direct_depthwise_dgrad_stream_spec
     int block_waves; /* default 1 */
     int wave_size; /* default 64 */
     int cpl; /* default 1 */
+    /* prune_zero_slots: carry only statically non-zero accumulator slots at
+     * the KH-group back edge (cpl == 1 only). Default false. */
+    bool prune_zero_slots; /* default false */
+    /* waves_per_eu: optional AMDGPU occupancy target in 1..8 when
+     * has_waves_per_eu; lowers to "amdgpu-waves-per-eu"="N,N", which caps
+     * maximum occupancy as well as setting the floor. */
+    bool has_waves_per_eu; /* default false */
+    int waves_per_eu; /* ignored unless has_waves_per_eu */
 } rocke_direct_depthwise_dgrad_stream_spec_t;
 
 /* Ceiling on cpl * block_w * KH for cpl > 1 (Python: _DW_DGRAD_CPL_MAX_ACC).
@@ -76,6 +86,7 @@ typedef struct rocke_direct_depthwise_dgrad_stream_spec
  * (direct_aot_jobs._dw_dgrad_packed_spills). */
 #define ROCKE_DCONV_DW_DGRAD_CPL_MAX_ACC 192
 #define ROCKE_DCONV_DW_DGRAD_STREAM_MAX_PRELOAD_TAPS 200
+#define ROCKE_DCONV_DW_DGRAD_STREAM_MAX_WAVES_PER_EU 8
 
 rocke_direct_depthwise_dgrad_stream_spec_t rocke_direct_depthwise_dgrad_stream_spec_default(void);
 /* @property threads_per_block -> block_waves * wave_size */
@@ -85,7 +96,9 @@ int rocke_direct_depthwise_dgrad_stream_threads_per_block(
 int rocke_direct_depthwise_dgrad_stream_block_ch(
     const rocke_direct_depthwise_dgrad_stream_spec_t* spec);
 /* kernel_name_join(name, p.short(), f"bw{block_w}", f"bw{block_waves}wv",
- *                  [f"cpl{cpl}" if cpl > 1], flags={"bf16": dtype == "bf16"}) */
+ *                  [f"cpl{cpl}" if cpl > 1],
+ *                  flags={"bf16": dtype == "bf16", "f32": f32,
+ *                         "pzs": prune_zero_slots, "we<N>": has_waves_per_eu}) */
 rocke_status_t rocke_direct_depthwise_dgrad_stream_kernel_name(
     const rocke_direct_depthwise_dgrad_stream_spec_t* spec, char* out, size_t out_cap);
 rocke_status_t rocke_direct_depthwise_dgrad_stream_validate(

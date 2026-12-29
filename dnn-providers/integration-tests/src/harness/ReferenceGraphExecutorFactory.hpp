@@ -5,6 +5,8 @@
 
 #include <memory>
 
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
+
 #include "IReferenceGraphExecutor.hpp"
 #include "TestConfig.hpp"
 
@@ -14,7 +16,11 @@ namespace hipdnn_integration_tests
 class ReferenceGraphExecutorFactory
 {
 public:
-    static std::unique_ptr<IReferenceGraphExecutor> create(ReferenceExecutorType type);
+    // The executor of `type`, computing under `policy` (see ReferenceComputePolicy.hpp).
+    static std::unique_ptr<IReferenceGraphExecutor>
+        create(ReferenceExecutorType type,
+               hipdnn_test_sdk::utilities::ReferenceComputePolicy policy
+               = hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
 };
 
 } // namespace hipdnn_integration_tests

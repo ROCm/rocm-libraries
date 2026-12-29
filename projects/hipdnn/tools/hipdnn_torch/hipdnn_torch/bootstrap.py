@@ -84,6 +84,7 @@ import ctypes
 import glob
 import os
 import sys
+import threading
 
 # torch dtype name -> hipDNN DataType enum name, by *exact* format correspondence
 # (the torch name states the format). Resolved defensively at bootstrap() time with
@@ -139,7 +140,10 @@ class BootstrapError(RuntimeError):
 
 class State:
     """Everything the overrides need after a successful bootstrap. Treat as
-    read-only."""
+    read-only, with one exception: ``bound_stream`` is updated by
+    ``OpOverride._bind_stream`` (called by ``_execute``, and by ``_cached_graph``
+    before a build) under ``lock`` when torch's current CUDA stream changes, to
+    track which stream the handle is bound to."""
 
     __slots__ = (
         "torch",
@@ -149,10 +153,21 @@ class State:
         "engine_name",
         "dtype_map",
         "select_mode",
+        "lock",
+        "bound_stream",
     )
 
     def __init__(
-        self, torch, hipdnn, handle, engine_id, engine_name, dtype_map, select_mode
+        self,
+        torch,
+        hipdnn,
+        handle,
+        engine_id,
+        engine_name,
+        dtype_map,
+        select_mode,
+        lock,
+        bound_stream,
     ):
         self.torch = torch
         self.hipdnn = hipdnn
@@ -161,9 +176,14 @@ class State:
         self.engine_name = engine_name
         self.dtype_map = dtype_map
         self.select_mode = select_mode
+        self.lock = lock
+        self.bound_stream = bound_stream
 
 
 _state = None  # cached State after the first successful bootstrap()
+# Serializes first-call init so concurrent bootstrap() calls publish one State
+# (and so one ``State.lock``).
+_bootstrap_lock = threading.Lock()
 
 
 def _provider_sos() -> list:
@@ -315,11 +335,21 @@ def _import_frontend():
 def bootstrap() -> State:
     """Idempotent one-time init. Returns the cached :class:`State` on repeat
     calls. Raises :class:`BootstrapError` with an actionable message on any
-    discovery failure."""
+    discovery failure. Concurrent first calls are serialized on a module lock:
+    one builds the :class:`State`, the others return it."""
     global _state
     if _state is not None:
         return _state
+    with _bootstrap_lock:
+        if _state is None:
+            _state = _create_state()
+        return _state
 
+
+def _create_state() -> State:
+    """Bring up torch, the backend, the frontend and a handle; return the new
+    :class:`State`. Runs under ``_bootstrap_lock``; a call that raises
+    publishes nothing, so the next :func:`bootstrap` call retries."""
     # Read the engine/select env vars *here*, not at import, so setting them after
     # ``import hipdnn_torch`` (but before the first intercepted call) is honored.
     select_mode = os.environ.get("HIPDNN_TORCH_SELECT", "default")
@@ -364,7 +394,7 @@ def bootstrap() -> State:
 
     dtype_map = _build_dtype_map(torch, hipdnn)
 
-    _state = State(
+    return State(
         torch=torch,
         hipdnn=hipdnn,
         handle=handle,
@@ -372,8 +402,9 @@ def bootstrap() -> State:
         engine_name=engine_name,
         dtype_map=dtype_map,
         select_mode=select_mode,
+        lock=threading.Lock(),
+        bound_stream=0,
     )
-    return _state
 
 
 def is_bootstrapped() -> bool:

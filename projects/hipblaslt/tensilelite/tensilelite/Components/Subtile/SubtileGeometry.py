@@ -159,6 +159,7 @@ class MMALayout:
 #   fp8  (16x16x128) uses 8 VGPRs — different packing layout.
 MFMA_16x16_1B_4K_4V = MMALayout(instM=16, blocks=1, vgprs=4, waveSize=64)  # bf16 / fp4
 MFMA_16x16_1B_4K_8V = MMALayout(instM=16, blocks=1, vgprs=8, waveSize=64)  # fp8
+MFMA_16x16_1B_4K_6V = MMALayout(instM=16, blocks=1, vgprs=6, waveSize=64)  # fp6 / bf6
 #
 # C/D output layout (same lane mapping, groups handle M ranges instead of K):
 #   MFMA always accumulates in f32 (or i32) — 4 VGPRs per lane.
@@ -241,8 +242,12 @@ class ABInputGeometry(TileGeometry):
   """
   mmaLayout: MMALayout                # MMA instruction layout (instM, instK, vgprs, waveSize)
   instK: int                          # K-dimension of the MMA instruction (elements per inst)
-  bpe: float                          # bytes per element (e.g. 2 for bf16, 0.5 for fp4)
+  bpe: float                          # LDS bytes per element (e.g. 2 for bf16, 0.5 for fp4)
   tlu: bool = False                   # True = column-major (contiguous along M); False = row-major (contiguous along K)
+  # Global-memory bytes per element; 0 means the same as bpe.  fp6 packs 0.75 B
+  # per element globally but keeps the fp8 LDS footprint (bpe=1): a 64-lane
+  # 16 B load fills 8 rows of 96 B, leaving each 1 KB load block a 256 B tail.
+  globalBpe: float = 0
   supportedTypes: Tuple[str, ...] = ()                                     # dtype names this geometry supports
   loadShape: LoadShape = field(default_factory=lambda: LoadShape(m=1, k=1)) # elements loaded per lane (m, k)
   loadWidth: int = 16                 # load instruction width in bytes per lane (e.g. 16 = 128-bit, 32 = 256-bit)
@@ -258,6 +263,8 @@ class ABInputGeometry(TileGeometry):
     object.__setattr__(self, 'mmaTileShape', (instM, self.instK))
     object.__setattr__(self, 'mmaTileSize', mmaTileSize)
     object.__setattr__(self, 'mmaTileRegCount', float(self.mmaLayout.vgprs))
+    if not self.globalBpe:
+      object.__setattr__(self, 'globalBpe', self.bpe)
 
   # --- MMA tile grid queries (no subtile shape dependency) ---
 
@@ -473,6 +480,8 @@ class ABTilePair(TileGeometry):
   @property
   def bpe(self): return self.gr.bpe
   @property
+  def globalBpe(self): return self.gr.globalBpe
+  @property
   def supportedTypes(self): return self.gr.supportedTypes
   @property
   def mmaTileShape(self): return self.gr.mmaTileShape
@@ -605,7 +614,13 @@ class MXScaleGRGeometry(MXScaleInputGeometry):
       return self
     instM    = self.scaleLayout.instM
     mt_mma   = kernel[f"MacroTile{tc}"] // instM
-    du_scale = kernel[f"_DepthU{tc}"] // self.instK
+    # Under LocalSplitU a group owns depthU/LSU of the loop's K, and the scales
+    # follow the data they scale, so the grid this covers is the group's slice
+    # rather than the whole loop.  Dual-period MXFP8 is the exception: one scale
+    # epoch feeds several data iterations there, so the epoch stays whole and
+    # TileInfo leaves its lsu at 1 to match.
+    lsu = 1 if kernel.get("_DualPeriodMXFP8") else int(kernel.get("LocalSplitU", 1))
+    du_scale = kernel[f"_DepthU{tc}"] // (self.instK * lsu)
     return replace(self, subtileShape=(mt_mma, du_scale))
 
   def emitGlobalReadOffset(self, ti: 'TileInfo', writer, kernel) -> 'Module':
@@ -706,6 +721,20 @@ class LRTag_1x2:
 @dataclass(frozen=True)
 class LRTag_TLU1:
   """LR emit strategy: column-major (TLU=1), 8×1 subtile shape."""
+
+
+def sharedSwizzleBpe(tileInfoA):
+  """Element size that selects the LDS swizzle A and B share when both are row-major.
+
+  The GR emitter writes both operands with one swizzle and the LR emitter reads
+  them back with it.  A bpe of 1 (FP8, BF8) selects one swizzle family, any
+  other size (FP4, FP6, FP16, BF16) the other.  The choice follows A, so in a
+  mixed F4 x F8 kernel the F8 operand uses the FP4 family too.  Both emitters
+  must take it from here; keying either side on its own operand's bpe breaks
+  mixed kernels.  The one exception is a pre-shuffled A, for which the GR
+  emitter keys B's swizzle on B's own bpe (see _graTileAssignment_legacy).
+  """
+  return tileInfoA.bpe
 
 
 class GRCoopSpread(NamedTuple):

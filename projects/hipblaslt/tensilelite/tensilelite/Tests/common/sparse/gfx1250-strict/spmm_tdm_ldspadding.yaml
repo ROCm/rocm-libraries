@@ -14,8 +14,7 @@ GlobalParameters:
   NumWarmups: 0
   EnqueuesPerSync: 1
   PrintWinnersOnly: False
-  Architecture: gfx1250-strict
-  CpuThreads: 1
+  #Architecture: gfx1250-strict
   KeepBuildTmp: True
   PrintLevel: 2
 

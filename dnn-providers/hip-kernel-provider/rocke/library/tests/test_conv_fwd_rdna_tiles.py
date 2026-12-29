@@ -208,6 +208,9 @@ class TestFwdRdnaGrid(unittest.TestCase):
                         if tuple(g[:5]) not in CACHE_WGRAD_DEEPK_GEOMETRIES
                     ]
                     deep = [i for i, g in enumerate(geos) if g[2] == 128]
+                    if arch == "gfx950" and direction == "dgrad":
+                        # gfx950 dgrad has tile_k 128 geometries of its own.
+                        continue
                     self.assertEqual(bool(deep), rdna4 and direction == "fwd")
                     if deep:
                         # One contiguous block after every geometry of the

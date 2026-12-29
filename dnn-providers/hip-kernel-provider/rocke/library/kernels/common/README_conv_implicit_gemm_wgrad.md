@@ -129,7 +129,8 @@ dW rows, and the extra memory transactions outweigh the halved atomic count.
   all-positive inputs can miss it (one 1.0 partial followed by 127 partials of
   `2**-11` rounds back to 1.0, a 5.8% error). The cap binds only the packed
   atomic; the f32 workspace (two-stage) degree is resolved as fp32 dW.
-- Reachability: as on gfx950, wgrad has no dispatcher instance list; it is
+- Reachability: gfx950 registers a wgrad dispatcher instance list
+  (`gfx950_wgrad.json`); gfx942 and gfx1250 wgrad have none, so here it is
   served from the AOT cache. The cache grid (`kernels/conv/aot_jobs.py`) builds
   one split-K binary per geometry, and the degree is resolved at launch by
   `select_split_k_wgrad` with the dW dtype (`benchmark_implicit_gemm_conv.py
@@ -224,10 +225,12 @@ clamped to `[1, wg_K]`). On an arch with a `WgradSplitPolicy` (gfx1250), that
 fallback uses the policy instead; see "Split-K on gfx1250 (WMMA)" below. The
 resolver's `override` argument forces it (the benchmark sets it from
 `ROCKE_CONV_SPLIT_K`); the resolver itself reads no environment. On the CK-formula
-fallback a bf16/fp16 degree above `ATOMIC_16BIT_MAX_SPLIT_K` (128) is not run on
-the packed atomic: `reduction="auto"` moves it to the f32 workspace when one
-fits (else holds it to 128 on the atomic when the atomic is available), and
-`reduction="atomic"` holds it to 128.
+fallback a bf16/fp16 degree above the arch's packed-atomic cap
+(`wgrad_atomic_16bit_max_split_k`: `ATOMIC_16BIT_MAX_SPLIT_K`, 128, except 64 on
+gfx950 wgrad, a precautionary margin) is not run on the packed atomic:
+`reduction="auto"` moves it to the f32 workspace when one fits (else holds it
+to the cap on the atomic when the atomic is available), and
+`reduction="atomic"` holds it to the cap.
 
 ### Split-K cshuffle atomic epilogue
 

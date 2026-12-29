@@ -8,8 +8,8 @@ import math
 import pytest
 import torch
 
-from aotriton_flash import reference_attention
-from conftest import Mask
+from aotriton_flash import _reference_forward, reference_attention
+from conftest import Mask, Varlen
 
 B, HQ, SQ, SK, D = 2, 4, 9, 11, 16
 
@@ -150,3 +150,132 @@ def test_low_precision_inputs_accumulate_in_fp32_and_cast_back():
         scale=1 / math.sqrt(16),
     )
     assert torch.allclose(out.double(), want, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "bias_kind",
+    [
+        "none",
+        "dense",
+        "size1_b",
+        "size1_h",
+        "size1_q",
+        "size1_k",
+        "size1_all",
+        "expand_b",
+        "expand_h",
+        "expand_q",
+        "expand_k",
+        "expand_bhqk",
+        "2d_qk",
+        "3d_hqk",
+    ],
+)
+def test_varlen_reference_forward_preserves_bias_broadcast_forms(bias_kind):
+    torch.manual_seed(7)
+    Z, Hq, Hk, max_sq, max_sk, D = 2, 4, 2, 5, 6, 8
+    seq_q = [3, 5]
+    seq_k = [4, 2]
+    q = torch.randn(Z, Hq, max_sq, D, dtype=torch.float32)
+    k = torch.randn(Z, Hk, max_sk, D, dtype=torch.float32)
+    v = torch.randn(Z, Hk, max_sk, D, dtype=torch.float32)
+    o = torch.zeros_like(q)
+    stats = torch.zeros(Z, Hq, max_sq, 1, dtype=torch.float32)
+    varlen = Varlen(
+        seq_len_q=torch.tensor(seq_q, dtype=torch.int32),
+        seq_len_kv=torch.tensor(seq_k, dtype=torch.int32),
+        pos_q=None,
+        pos_kv=None,
+        max_sq=max_sq,
+        max_sk=max_sk,
+    )
+
+    if bias_kind == "none":
+        bias = None
+    elif bias_kind == "dense":
+        bias = torch.randn(Z, Hq, max_sq, max_sk, dtype=torch.float32)
+    elif bias_kind == "size1_b":
+        bias = torch.randn(1, Hq, max_sq, max_sk, dtype=torch.float32)
+    elif bias_kind == "size1_h":
+        bias = torch.randn(Z, 1, max_sq, max_sk, dtype=torch.float32)
+    elif bias_kind == "size1_q":
+        bias = torch.randn(Z, Hq, 1, max_sk, dtype=torch.float32)
+    elif bias_kind == "size1_k":
+        bias = torch.randn(Z, Hq, max_sq, 1, dtype=torch.float32)
+    elif bias_kind == "size1_all":
+        bias = torch.randn(1, 1, 1, 1, dtype=torch.float32)
+    elif bias_kind == "expand_b":
+        bias = torch.randn(1, Hq, max_sq, max_sk, dtype=torch.float32).expand(
+            Z, Hq, max_sq, max_sk
+        )
+    elif bias_kind == "expand_h":
+        bias = torch.randn(Z, 1, max_sq, max_sk, dtype=torch.float32).expand(
+            Z, Hq, max_sq, max_sk
+        )
+    elif bias_kind == "expand_q":
+        bias = torch.randn(Z, Hq, 1, max_sk, dtype=torch.float32).expand(
+            Z, Hq, max_sq, max_sk
+        )
+    elif bias_kind == "expand_k":
+        bias = torch.randn(Z, Hq, max_sq, 1, dtype=torch.float32).expand(
+            Z, Hq, max_sq, max_sk
+        )
+    elif bias_kind == "2d_qk":
+        bias = torch.randn(max_sq, max_sk, dtype=torch.float32)
+    elif bias_kind == "3d_hqk":
+        bias = torch.randn(Hq, max_sq, max_sk, dtype=torch.float32)
+    else:
+        bias = torch.randn(1, 1, 1, 1, dtype=torch.float32).expand(
+            Z, Hq, max_sq, max_sk
+        )
+
+    scale = 0.25
+    _reference_forward(q, k, v, bias, scale, None, None, 0.0, o, stats, varlen)
+
+    for z, (sq, sk) in enumerate(zip(seq_q, seq_k)):
+        if bias is None:
+            add = 0.0
+            bz_double = None
+        else:
+            b4 = bias
+            while b4.ndim < 4:
+                b4 = b4.unsqueeze(0)
+            b0 = slice(None) if b4.shape[0] == 1 else slice(z, z + 1)
+            b2 = slice(None) if b4.shape[2] == 1 else slice(0, sq)
+            b3 = slice(None) if b4.shape[3] == 1 else slice(0, sk)
+            bz_double = b4[b0, :, b2, b3].double()
+            add = bz_double
+        want = aten(
+            q[z : z + 1, :, :sq].double(),
+            k[z : z + 1, :, :sk].double(),
+            v[z : z + 1, :, :sk].double(),
+            attn_mask=bz_double,
+            scale=scale,
+            gqa=True,
+        )
+        want_lse = scores_lse(
+            q[z : z + 1, :, :sq].double(),
+            k[z : z + 1, :, :sk].double(),
+            scale,
+            add,
+        )
+        assert torch.allclose(o[z : z + 1, :, :sq].double(), want, atol=1e-5)
+        assert torch.allclose(stats[z : z + 1, :, :sq, 0].double(), want_lse, atol=1e-5)
+        if sq < max_sq:
+            assert (o[z, :, sq:] == 0).all()
+            assert (stats[z, :, sq:] == 0).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_work_dtype_and_out_dtype_overrides(dtype):
+    torch.manual_seed(11)
+    q = torch.randn(B, HQ, SQ, D, dtype=dtype)
+    k = torch.randn(B, HQ, SK, D, dtype=dtype)
+    v = torch.randn(B, HQ, SK, D, dtype=dtype)
+    out, lse = reference_attention(
+        q, k, v, 0.25, work_dtype=torch.float64, out_dtype=torch.float64
+    )
+    assert out.dtype == torch.float64
+    assert lse.dtype == torch.float32
+    want = aten(q.double(), k.double(), v.double(), scale=0.25)
+    assert torch.allclose(out, want, atol=1e-12)

@@ -102,6 +102,29 @@ def test_no_installed_model_leaves_the_engine_as_generated(tmp_path: Path) -> No
     )
 
 
+def test_gfx1250_op_binds_only_installed_engine_estimates_while_rdna_decode_keeps_default() -> (
+    None
+):
+    rdna_docs = gen_descriptors.OpDescriptors(
+        "sdpa_rdna_decode", {"dtype": "string"}
+    ).documents()
+    assert "default" in rdna_docs["flydsl_sdpa_rdna_decode.ued.json"]["predict_engine"]
+    assert "flydsl_sdpa_rdna_decode_engine_estimate.uhd.json" in rdna_docs
+
+    op = "sdpa_gfx1250"
+    fields = {"dtype": "string"}
+    docs = gen_descriptors.OpDescriptors(op, fields).documents()
+    ued = docs[f"flydsl_{op}.ued.json"]
+    assert "predict_engine" not in ued
+    assert f"flydsl_{op}_engine_estimate.uhd.json" not in docs
+
+    installed = {"predict_engine": {"gfx1250": [("tflops", "trained")]}}
+    trained_docs = gen_descriptors.OpDescriptors(op, fields, installed).documents()
+    trained_ued = trained_docs[f"flydsl_{op}.ued.json"]
+    assert trained_ued["predict_engine"] == {"gfx1250": ["trained"]}
+    assert trained_ued["sort_kernel_catalog"] == ued["sort_kernel_catalog"]
+
+
 def test_a_metric_less_model_binds_from_its_arch_folder(tmp_path: Path) -> None:
     _install(tmp_path, "sort_kernel_catalog", "gfx942", "ranker", metric=None)
     _install(

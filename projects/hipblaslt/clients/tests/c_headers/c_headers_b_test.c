@@ -7,7 +7,29 @@
 #include <hipblaslt/hipblaslt-local-kernel.h>
 #include <hipblaslt/hipblaslt.h>
 
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#include <hipblaslt/hipblaslt-experimental.h>
+
 #include <string.h>
+
+// The GEMM_A2A API must compile as C, with its attributes usable as case labels.
+static int hipblaslt_c_headers_gemm_a2a(int attr)
+{
+    hipblasLtExperimentalSdmaQueue_t queue;
+    memset(&queue, 0, sizeof(queue));
+    hipblasStatus_t (*create)(hipblasLtExperimentalFusionDescriptor_t*)
+        = hipblasLtExperimentalFusionCreate;
+    if (!create || queue.doorbell)
+        return 1;
+
+    switch (attr) {
+    case HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE:
+    case HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE:
+        return 1;
+    default:
+        return 0;
+    }
+}
 
 int hipblaslt_c_headers_b(int dataType)
 {
@@ -15,7 +37,8 @@ int hipblaslt_c_headers_b(int dataType)
     memset(&algo, 0, sizeof(algo));
 
     hipblasStatus_t (*destroy)(const hipblasLtHandle_t) = hipblasLtDestroy;
-    if(!destroy || algo.max_workspace_bytes != 0)
+    if (!destroy || algo.max_workspace_bytes != 0
+        || hipblaslt_c_headers_gemm_a2a(HIPBLASLT_MATMUL_DESC_EPILOGUE) != 0)
         return 1;
 
     // Case labels need integer constant expressions, which C requires of

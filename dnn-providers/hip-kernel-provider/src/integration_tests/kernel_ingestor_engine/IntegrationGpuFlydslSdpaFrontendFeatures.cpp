@@ -382,6 +382,333 @@ std::vector<FrontendFeatureCase> aotritonCases()
 using IntegrationGpuFlydslSdpaFrontendDeclines
     = IntegrationGpuFlydslFrontendLane<FrontendFeatureCase>;
 
+/// Permanent GPU parity oracles for PyTorch SDPA device fixes (fp32 pair head dims, >2 GiB
+/// bias rebase, 5-table varlen, arbitrary multipliers, LSE pass-through, cu_seq_len, and aiw).
+std::vector<FrontendFeatureCase> pyTorchGapCases()
+{
+    using hipdnn_frontend::DataType;
+    std::vector<FrontendFeatureCase> cases;
+
+    // Native fp32 unequal Q/K and V head dims (dense and packed, CDNA).
+    for(const auto& [name, dqk, dv, isPacked] : {
+            std::tuple{"FloatPair64By32Dense", int64_t{64}, int64_t{32}, false},
+            std::tuple{"FloatPair64By96Dense", int64_t{64}, int64_t{96}, false},
+            std::tuple{"FloatPair32By24Dense", int64_t{32}, int64_t{24}, false},
+            std::tuple{"FloatPair64By32Packed", int64_t{64}, int64_t{32}, true},
+            std::tuple{"FloatPair64By96Packed", int64_t{64}, int64_t{96}, true},
+            std::tuple{"FloatPair32By24Packed", int64_t{32}, int64_t{24}, true},
+        })
+    {
+        FrontendSdpaSpec spec;
+        spec.dataType = DataType::FLOAT;
+        spec.batch = 2;
+        spec.queryHeads = 4;
+        spec.kvHeads = 2;
+        spec.seqQ = 48;
+        spec.seqKv = 56;
+        spec.headSize = dqk;
+        spec.valueHeadSize = dv;
+        spec.rightBound = 0;
+        if(isPacked)
+        {
+            spec.packedLensQ = {31, 48};
+            spec.packedLensKv = {56, 29};
+        }
+        spec.name = name;
+        cases.push_back({name, spec, "gfx9"});
+    }
+
+    // Forward per-query-tile 64-bit bias rebase on >2 GiB CDNA bias slabs.
+    // Standard tier keeps one fast vectorized CDNA case; Comprehensive adds dual-wave (gfx950)
+    // and both 16-bit and fp32 kstrided readers without increasing PR CI time.
+    {
+        FrontendSdpaSpec spec;
+        spec.dataType = DataType::BFLOAT16;
+        spec.batch = 1;
+        spec.queryHeads = 1;
+        spec.kvHeads = 1;
+        spec.seqQ = 16640;
+        spec.seqKv = 64;
+        spec.headSize = 64;
+        spec.rightBound = std::nullopt;
+        spec.biasDataType = DataType::BFLOAT16;
+        spec.biasStrideQ = 65536;
+        spec.engine = "hipkernel:flydsl_sdpa_cdna";
+        spec.engineArch = "gfx950";
+        spec.name = "LargeBiasOverTwoGiB";
+        cases.push_back({"LargeBiasOverTwoGiB", spec, "gfx9"});
+
+        auto dualwave = spec;
+        dualwave.engine = "hipkernel:flydsl_sdpa_cdna_dualwave";
+        dualwave.engineArch = "gfx950";
+        dualwave.pinnedArchRun = PinnedArchRun::ENGINE_ARCH_ONLY;
+        dualwave.name = "LargeBiasOverTwoGiBDualwave";
+        cases.push_back({"LargeBiasOverTwoGiBDualwave", dualwave, "gfx950"});
+        cases.back().comprehensiveOnly = true;
+
+        auto kstrided = spec;
+        kstrided.seqKv = 65; // Sk % 4 != 0 selects the 16-bit kstrided bias reader.
+        kstrided.name = "LargeBiasOverTwoGiBKStrided";
+        cases.push_back({"LargeBiasOverTwoGiBKStrided", kstrided, "gfx9"});
+        cases.back().comprehensiveOnly = true;
+
+        auto floatKstrided = spec;
+        floatKstrided.dataType = DataType::FLOAT;
+        floatKstrided.seqKv = 65;
+        floatKstrided.biasDataType = DataType::FLOAT;
+        floatKstrided.biasStrideQ = 33280; // ((16640 - 1) * 33280 + 65) * 4 B = 2.215 GB > 2^31
+        floatKstrided.name = "LargeBiasOverTwoGiBFloatKStrided";
+        cases.push_back({"LargeBiasOverTwoGiBFloatKStrided", floatKstrided, "gfx9"});
+        cases.back().comprehensiveOnly = true;
+    }
+
+    // Five independent ragged tables (Q, K, V, O, LSE), unequal strides, with and without stats,
+    // and through head-pad (D % 8 != 0).
+    {
+        FrontendSdpaSpec spec;
+        spec.batch = 3;
+        spec.queryHeads = 4;
+        spec.kvHeads = 2;
+        spec.seqQ = 40;
+        spec.seqKv = 48;
+        spec.headSize = 64;
+        spec.valueHeadSize = 48;
+        spec.packedLensQ = {40, 17, 25};
+        spec.packedLensKv = {48, 33, 19};
+        spec.separateFiveRaggedTables = true;
+        spec.withStats = true;
+        spec.name = "FiveTablesWithStats";
+        cases.push_back({"FiveTablesWithStats", spec});
+
+        auto noStats = spec;
+        noStats.withStats = false;
+        noStats.name = "FiveTablesNoStats";
+        cases.push_back({"FiveTablesNoStats", noStats});
+
+        auto headPad = spec;
+        headPad.headSize = 29;
+        headPad.valueHeadSize = 21;
+        headPad.name = "FiveTablesHeadPad";
+        cases.push_back({"FiveTablesHeadPad", headPad});
+    }
+
+    // Element-unit multipliers (mul=1), arbitrary mul != stride, seqused_k with Sq == Skv,
+    // head-pad compact==0 regression, and TABLE_CONVERT with distinct O / unequal dims.
+    {
+        FrontendSdpaSpec elem;
+        elem.batch = 3;
+        elem.queryHeads = 4;
+        elem.kvHeads = 2;
+        elem.seqQ = 48;
+        elem.seqKv = 48;
+        elem.headSize = 64;
+        elem.packedLensQ = {48, 19, 32};
+        elem.packedLensKv = {48, 40, 21};
+        elem.seqLensQ = {37, 19, 25};
+        elem.seqLensKv = {41, 30, 17};
+        elem.separateFiveRaggedTables = true;
+        elem.raggedMultiplierQ = 1;
+        elem.raggedMultiplierK = 1;
+        elem.raggedMultiplierV = 1;
+        elem.raggedMultiplierO = 1;
+        elem.raggedMultiplierStats = 1;
+        elem.name = "ElementUnitRaggedWithSeqLens";
+        cases.push_back({"ElementUnitRaggedWithSeqLens", elem});
+
+        FrontendSdpaSpec seqUsed = elem;
+        seqUsed.seqLensQ.clear();
+        seqUsed.seqLensKv = {41, 30, 17};
+        seqUsed.name = "ElementUnitSequsedKEqualSeqLen";
+        cases.push_back({"ElementUnitSequsedKEqualSeqLen", seqUsed});
+
+        FrontendSdpaSpec arbMul;
+        arbMul.batch = 2;
+        arbMul.queryHeads = 4;
+        arbMul.kvHeads = 2;
+        arbMul.seqQ = 32;
+        arbMul.seqKv = 40;
+        arbMul.headSize = 64;
+        arbMul.packedLensQ = {32, 19};
+        arbMul.packedLensKv = {40, 23};
+        arbMul.separateFiveRaggedTables = true;
+        arbMul.raggedMultiplierQ = 4;
+        arbMul.raggedMultiplierK = 4;
+        arbMul.raggedMultiplierV = 4;
+        arbMul.raggedMultiplierO = 4;
+        arbMul.raggedMultiplierStats = 2;
+        arbMul.name = "ArbitraryMultiplierNotStride";
+        cases.push_back({"ArbitraryMultiplierNotStride", arbMul});
+
+        FrontendSdpaSpec hpCompact0;
+        hpCompact0.batch = 2;
+        hpCompact0.queryHeads = 4;
+        hpCompact0.kvHeads = 2;
+        hpCompact0.seqQ = 32;
+        hpCompact0.seqKv = 40;
+        hpCompact0.headSize = 29;
+        hpCompact0.packedLensQ = {32, 15};
+        hpCompact0.packedLensKv = {40, 22};
+        hpCompact0.name = "HeadPadCompactZeroTokenUnit";
+        cases.push_back({"HeadPadCompactZeroTokenUnit", hpCompact0});
+
+        FrontendSdpaSpec hpConvert = hpCompact0;
+        hpConvert.valueHeadSize = 21;
+        hpConvert.separateFiveRaggedTables = true;
+        hpConvert.raggedMultiplierQ = 1;
+        hpConvert.raggedMultiplierK = 1;
+        hpConvert.raggedMultiplierV = 1;
+        hpConvert.raggedMultiplierO = 3;
+        hpConvert.raggedMultiplierStats = 1;
+        hpConvert.name = "HeadPadTableConvertDistinctOUnequalDims";
+        cases.push_back({"HeadPadTableConvertDistinctOUnequalDims", hpConvert});
+
+        FrontendSdpaSpec hpSeqUsed = seqUsed;
+        hpSeqUsed.headSize = 29;
+        hpSeqUsed.name = "HeadPadSequsedKEqualSeqLen";
+        cases.push_back({"HeadPadSequsedKEqualSeqLen", hpSeqUsed});
+    }
+
+    // Head-major (H, T) separate LSE table and straight pass-through via head-pad.
+    {
+        FrontendSdpaSpec lseHm;
+        lseHm.batch = 3;
+        lseHm.queryHeads = 4;
+        lseHm.kvHeads = 2;
+        lseHm.seqQ = 36;
+        lseHm.seqKv = 44;
+        lseHm.headSize = 64;
+        lseHm.packedLensQ = {36, 17, 29};
+        lseHm.packedLensKv = {44, 31, 13};
+        lseHm.separateFiveRaggedTables = true;
+        lseHm.statsHeadMajor = true;
+        lseHm.raggedMultiplierStats = 1;
+        lseHm.name = "SeparateLseHeadMajor";
+        cases.push_back({"SeparateLseHeadMajor", lseHm});
+
+        auto lseHp = lseHm;
+        lseHp.headSize = 29;
+        lseHp.name = "HeadPadLsePassThroughHeadMajor";
+        cases.push_back({"HeadPadLsePassThroughHeadMajor", lseHp});
+    }
+
+    // Cumulative sequence lengths (dense, ragged, both mixed forms, head-pad).
+    {
+        FrontendSdpaSpec denseCu;
+        denseCu.batch = 3;
+        denseCu.queryHeads = 4;
+        denseCu.kvHeads = 2;
+        denseCu.seqQ = 48;
+        denseCu.seqKv = 56;
+        denseCu.headSize = 64;
+        denseCu.seqLensQ = {48, 17, 33};
+        denseCu.seqLensKv = {56, 29, 41};
+        denseCu.useCuSeqLenQ = true;
+        denseCu.useCuSeqLenKv = true;
+        denseCu.name = "DenseCuSeqLenBoth";
+        cases.push_back({"DenseCuSeqLenBoth", denseCu});
+
+        auto raggedCu = denseCu;
+        raggedCu.packedLensQ = {48, 24, 40};
+        raggedCu.packedLensKv = {56, 36, 48};
+        raggedCu.separateFiveRaggedTables = true;
+        raggedCu.raggedMultiplierQ = 1;
+        raggedCu.raggedMultiplierK = 1;
+        raggedCu.raggedMultiplierV = 1;
+        raggedCu.raggedMultiplierO = 1;
+        raggedCu.raggedMultiplierStats = 1;
+        raggedCu.name = "RaggedCuSeqLenBoth";
+        cases.push_back({"RaggedCuSeqLenBoth", raggedCu});
+
+        auto mixedQ = raggedCu;
+        mixedQ.useCuSeqLenKv = false;
+        mixedQ.name = "MixedCuSeqLenQWithSeqLenKv";
+        cases.push_back({"MixedCuSeqLenQWithSeqLenKv", mixedQ});
+
+        auto mixedKv = raggedCu;
+        mixedKv.useCuSeqLenQ = false;
+        mixedKv.name = "MixedSeqLenQWithCuSeqLenKv";
+        cases.push_back({"MixedSeqLenQWithCuSeqLenKv", mixedKv});
+
+        auto hpCu = raggedCu;
+        hpCu.headSize = 29;
+        hpCu.name = "HeadPadCuSeqLenBoth";
+        cases.push_back({"HeadPadCuSeqLenBoth", hpCu});
+    }
+
+    // sdpa_aiw (gfx12): per-sequence varlen (0x1515), D in [264, 512], dense cu_seq_len padfill,
+    // head-pad -> aiw, and dense S == 1 (stride_s == 0) regression.
+    {
+        FrontendSdpaSpec aiwPerSeq;
+        aiwPerSeq.batch = 3;
+        aiwPerSeq.queryHeads = 4;
+        aiwPerSeq.kvHeads = 2;
+        aiwPerSeq.seqQ = 48;
+        aiwPerSeq.seqKv = 56;
+        aiwPerSeq.headSize = 128;
+        aiwPerSeq.packedLensQ = {48, 19, 32};
+        aiwPerSeq.packedLensKv = {56, 40, 21};
+        aiwPerSeq.seqLensQ = {37, 19, 25};
+        aiwPerSeq.seqLensKv = {41, 30, 17};
+        aiwPerSeq.separateFiveRaggedTables = true;
+        aiwPerSeq.raggedMultiplierQ = 1;
+        aiwPerSeq.raggedMultiplierK = 1;
+        aiwPerSeq.raggedMultiplierV = 1;
+        aiwPerSeq.raggedMultiplierO = 1;
+        aiwPerSeq.raggedMultiplierStats = 1;
+        aiwPerSeq.engine = "hipkernel:flydsl_sdpa_aiw";
+        aiwPerSeq.engineArch = "gfx1201";
+        aiwPerSeq.name = "AiwPerSequenceVarlen";
+        cases.push_back({"AiwPerSequenceVarlen", aiwPerSeq, "gfx12"});
+
+        auto aiwWide = aiwPerSeq;
+        aiwWide.headSize = 320;
+        aiwWide.name = "AiwPerSequenceVarlenWide320";
+        cases.push_back({"AiwPerSequenceVarlenWide320", aiwWide, "gfx12"});
+
+        auto aiwHp = aiwPerSeq;
+        aiwHp.headSize = 29;
+        aiwHp.name = "AiwPerSequenceVarlenHeadPad";
+        cases.push_back({"AiwPerSequenceVarlenHeadPad", aiwHp, "gfx12"});
+
+        FrontendSdpaSpec aiwCuPadfill;
+        aiwCuPadfill.batch = 3;
+        aiwCuPadfill.queryHeads = 4;
+        aiwCuPadfill.kvHeads = 2;
+        aiwCuPadfill.seqQ = 48;
+        aiwCuPadfill.seqKv = 56;
+        aiwCuPadfill.headSize = 128;
+        aiwCuPadfill.seqLensQ = {48, 17, 33};
+        aiwCuPadfill.seqLensKv = {56, 29, 41};
+        aiwCuPadfill.useCuSeqLenQ = true;
+        aiwCuPadfill.useCuSeqLenKv = true;
+        aiwCuPadfill.engine = "hipkernel:flydsl_sdpa_aiw";
+        aiwCuPadfill.engineArch = "gfx1201";
+        aiwCuPadfill.name = "AiwDenseCuSeqLenPadfill";
+        cases.push_back({"AiwDenseCuSeqLenPadfill", aiwCuPadfill, "gfx12"});
+
+        auto aiwPackedCu = aiwPerSeq;
+        aiwPackedCu.useCuSeqLenQ = true;
+        aiwPackedCu.useCuSeqLenKv = true;
+        aiwPackedCu.name = "AiwPackedCuSeqLen";
+        cases.push_back({"AiwPackedCuSeqLen", aiwPackedCu, "gfx12"});
+
+        FrontendSdpaSpec aiwSeqOne;
+        aiwSeqOne.batch = 2;
+        aiwSeqOne.queryHeads = 4;
+        aiwSeqOne.kvHeads = 2;
+        aiwSeqOne.seqQ = 1;
+        aiwSeqOne.seqKv = 1;
+        aiwSeqOne.headSize = 128;
+        aiwSeqOne.rightBound = std::nullopt;
+        aiwSeqOne.zeroSeqStride = true;
+        aiwSeqOne.engine = "hipkernel:flydsl_sdpa_aiw";
+        aiwSeqOne.engineArch = "gfx1201";
+        aiwSeqOne.name = "AiwDenseSeqLenOneZeroStride";
+        cases.push_back({"AiwDenseSeqLenOneZeroStride", aiwSeqOne, "gfx12"});
+    }
+
+    return cases;
+}
 } // namespace
 
 /// vLLM's paged call in cuDNN 1.24's form (ragged Q through query_start_loc, paged K/V, both
@@ -402,7 +729,7 @@ TEST_F(IntegrationGpuFlydslSdpaFrontendDeclines, DeclinesPagedKvUnderARaggedQuer
     // frontend and validated; 0 if none.
     std::string ranking;
     const auto firstFlydslEngineFor = [this](const VllmProblem& p, std::string& ranked) {
-        auto graph = makeVllmGraph(p);
+        const auto graph = makeVllmGraph(p);
         const auto result = graph->build_operation_graph(this->_handle);
         EXPECT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
         return firstRankedFlydslEngine(*graph, ranked);
@@ -488,6 +815,16 @@ INSTANTIATE_TEST_SUITE_P(StandardRaggedOrigins,
 INSTANTIATE_TEST_SUITE_P(StandardZeroProbabilityDropout,
                          IntegrationGpuFlydslSdpaFrontendFeatures,
                          ::testing::ValuesIn(zeroProbabilityDropoutCases()),
+                         caseName);
+
+INSTANTIATE_TEST_SUITE_P(StandardPyTorchGaps,
+                         IntegrationGpuFlydslSdpaFrontendFeatures,
+                         ::testing::ValuesIn(standardTierCases(pyTorchGapCases())),
+                         caseName);
+
+INSTANTIATE_TEST_SUITE_P(ComprehensivePyTorchGaps,
+                         IntegrationGpuFlydslSdpaFrontendFeatures,
+                         ::testing::ValuesIn(comprehensiveTierCases(pyTorchGapCases())),
                          caseName);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration

@@ -126,11 +126,11 @@ void ConvBwdPlan::execute(const HipdnnMiopenHandle& handle,
                           uint32_t numDeviceBuffers,
                           void* workspace) const
 {
-    auto xBuffer
+    const auto xBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.dx().uid(), deviceBuffers, numDeviceBuffers);
-    auto wBuffer
+    const auto wBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.w().uid(), deviceBuffers, numDeviceBuffers);
-    auto yBuffer
+    const auto yBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_params.dy().uid(), deviceBuffers, numDeviceBuffers);
 
     size_t workspaceSize = 0;
@@ -204,9 +204,6 @@ void ConvBwdPlan::execute(const HipdnnMiopenHandle& handle,
                                    << ", workspace_size=" << perfResults[0].memory);
 
             _algorithm = perfResults[0].bwd_data_algo;
-            // Update workspace size with the actual requirement from the selected algorithm.
-            // This may differ from the initial estimate.
-            _workspaceSize = perfResults[0].memory;
         }
     }
 

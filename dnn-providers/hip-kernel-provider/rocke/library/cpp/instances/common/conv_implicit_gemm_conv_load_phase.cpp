@@ -48,6 +48,10 @@ static rocke_value_t* conv_b_offset_split(rocke_conv_build_ctx_t* ctx,
                                           rocke_value_t* k_out,
                                           rocke_value_t* kg,
                                           rocke_value_t** out_valid);
+static rocke_value_t* conv_a_offset_patch(rocke_conv_build_ctx_t* ctx,
+                                          rocke_value_t* m_val,
+                                          rocke_value_t* k_val,
+                                          rocke_value_t** out_valid);
 
 /* ===================================================================== *
  *  _choose_load_vec -- pick the widest fp16 load vector width.
@@ -343,6 +347,8 @@ rocke_value_t* rocke_conv_a_descriptor(rocke_ir_builder_t* b,
     else
         m_val = rocke_b_add(b, ctx->block_m_off_v, row);
 
+    if(ctx->patch)
+        return conv_a_offset_patch(ctx, m_val, k_val, out_valid);
     if(ctx->split_ab)
         return conv_a_offset_split(ctx, m_val, k_val, out_valid);
 
@@ -431,6 +437,23 @@ static void conv_k_decode(rocke_conv_build_ctx_t* ctx,
         b, q_c, ctx->p_magic_k_X_mult, ctx->p_magic_k_X_shift, ctx->p_X, true, y, x);
 }
 
+/* Python a_row_decode: the output pixel (n, ho, wo) of GEMM row m (divide by
+ * Wo, then Ho), the row geometry conv_a_offset_split and conv_a_offset_patch
+ * share. */
+static void conv_a_row_decode(rocke_conv_build_ctx_t* ctx,
+                              rocke_value_t* m_val,
+                              rocke_value_t** n,
+                              rocke_value_t** ho,
+                              rocke_value_t** wo)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* q_wo = NULL;
+    rocke_conv_magic_divmod(
+        b, m_val, ctx->p_magic_m_Wo_mult, ctx->p_magic_m_Wo_shift, ctx->p_Wo, false, &q_wo, wo);
+    rocke_conv_magic_divmod(
+        b, q_wo, ctx->p_magic_m_Ho_mult, ctx->p_magic_m_Ho_shift, ctx->p_Ho, false, n, ho);
+}
+
 /* Python a_offset_split: the row part (m -> (n, ho, wo), the (hi, wi) origin,
  * the base offset) and the k part (y, x, c), with the strides distributed so
  * the row part is loop-invariant. */
@@ -440,11 +463,8 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
                                           rocke_value_t** out_valid)
 {
     rocke_ir_builder_t* b = ctx->b;
-    rocke_value_t *q_wo, *wo, *n, *ho;
-    rocke_conv_magic_divmod(
-        b, m_val, ctx->p_magic_m_Wo_mult, ctx->p_magic_m_Wo_shift, ctx->p_Wo, false, &q_wo, &wo);
-    rocke_conv_magic_divmod(
-        b, q_wo, ctx->p_magic_m_Ho_mult, ctx->p_magic_m_Ho_shift, ctx->p_Ho, false, &n, &ho);
+    rocke_value_t *n, *ho, *wo;
+    conv_a_row_decode(ctx, m_val, &n, &ho, &wo);
     rocke_value_t* ho_s = rocke_b_mul(b, ho, ctx->p_sH);
     rocke_value_t* hi0 = rocke_b_add(b, ho_s, ctx->split_neg_pH);
     rocke_value_t* wo_s = rocke_b_mul(b, wo, ctx->p_sW);
@@ -463,12 +483,8 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
     rocke_value_t* hi = rocke_b_add(b, hi0, y_dh);
     rocke_value_t* x_dw = rocke_b_mul(b, x, ctx->p_dW);
     rocke_value_t* wi = rocke_b_add(b, wi0, x_dw);
-    rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, ctx->c0);
-    rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, ctx->p_Hi);
-    rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
-    rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, ctx->c0);
-    rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->p_Wi);
-    rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+    rocke_value_t* hi_ok = rocke_b_cmp_ult(b, hi, ctx->p_Hi);
+    rocke_value_t* wi_ok = rocke_b_cmp_ult(b, wi, ctx->p_Wi);
     rocke_value_t* ok = rocke_b_land(b, hi_ok, wi_ok);
     rocke_value_t* y_ok = rocke_b_cmp_lt(b, y, ctx->p_Y);
     ok = rocke_b_land(b, ok, y_ok);
@@ -478,6 +494,33 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
     off = rocke_b_add(b, off, x_off);
     off = rocke_b_add(b, off, c);
     *out_valid = ok;
+    return off;
+}
+
+/* Python a_offset_patch: a_offset_split's row part with no padding, and the
+ * k part k = y*C + c through one channel divide; every tap is in the image. */
+static rocke_value_t* conv_a_offset_patch(rocke_conv_build_ctx_t* ctx,
+                                          rocke_value_t* m_val,
+                                          rocke_value_t* k_val,
+                                          rocke_value_t** out_valid)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t *n, *ho, *wo;
+    conv_a_row_decode(ctx, m_val, &n, &ho, &wo);
+    rocke_value_t* n_off = rocke_b_mul(b, n, ctx->p_A_stride_n);
+    rocke_value_t* ho_s = rocke_b_mul(b, ho, ctx->p_sH);
+    rocke_value_t* hi_off = rocke_b_mul(b, ho_s, ctx->p_A_stride_hi);
+    rocke_value_t* base = rocke_b_add(b, n_off, hi_off);
+    rocke_value_t* wo_s = rocke_b_mul(b, wo, ctx->p_sW);
+    rocke_value_t* wi_off = rocke_b_mul(b, wo_s, ctx->p_A_stride_wi);
+    base = rocke_b_add(b, base, wi_off);
+    rocke_value_t *y, *c;
+    rocke_conv_magic_divmod(
+        b, k_val, ctx->p_magic_k_cpg_mult, ctx->p_magic_k_cpg_shift, ctx->p_cpg, true, &y, &c);
+    rocke_value_t* y_off = rocke_b_mul(b, y, ctx->p_A_stride_hi);
+    rocke_value_t* off = rocke_b_add(b, base, y_off);
+    off = rocke_b_add(b, off, c);
+    *out_valid = rocke_b_cmp_lt(b, y, ctx->p_Y);
     return off;
 }
 
@@ -537,6 +580,20 @@ rocke_value_t* rocke_conv_b_descriptor(rocke_ir_builder_t* b,
         return off;
     }
 
+    if(ctx->patch)
+    {
+        /* W is [K, Y, C] (X == 1): k_gemm = y*C + c, one divide (as A's). The
+         * row goes through the runtime filter stride, so a filter whose rows
+         * are not packed (stride_y != C) is read as laid out. */
+        rocke_value_t* base = rocke_b_mul(b, k_out, ctx->p_B_stride_k);
+        rocke_value_t *y, *c;
+        rocke_conv_magic_divmod(
+            b, kg, ctx->p_magic_k_cpg_mult, ctx->p_magic_k_cpg_shift, ctx->p_cpg, true, &y, &c);
+        rocke_value_t* y_off = rocke_conv_mul_u24(b, y, ctx->p_B_stride_y);
+        rocke_value_t* off = rocke_b_add(b, rocke_b_add(b, base, y_off), c);
+        *out_valid = rocke_b_cmp_lt(b, kg, ctx->patch_kgemm);
+        return off;
+    }
     if(ctx->split_ab)
         return conv_b_offset_split(ctx, k_out, kg, out_valid);
 

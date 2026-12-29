@@ -28,6 +28,7 @@ def use(): pass
 __all__ = [
     "MAC_BF16_HPA",
     "MAC_F16",
+    "MAC_F16C",
     "MAC_F16_HPA",
     "MAC_F32",
     "MAC_F32C",

@@ -33,6 +33,7 @@
 #include "common.hpp"
 #include "elementwise_resource.hpp"
 #include "elementwise_test_params.hpp"
+#include "hiptensor_bench_utils.hpp"
 
 #include <gtest/gtest.h>
 
@@ -80,6 +81,11 @@ namespace hiptensor
 
         ElementwiseResource* getResource() const;
 
+        // Creates the handle and the tensor and operation descriptors of the test's problem.
+        void createOperation();
+        // Destroys what createOperation created.
+        void destroyOperation();
+
         void SetUp() final;
         void TearDown() final;
 
@@ -103,11 +109,22 @@ namespace hiptensor
 
         static bool mHeaderPrinted;
 
+        // The problem, created by SetUp before it allocates the tensors
+        hiptensorHandle_t              mHandle = nullptr;
+        std::vector<int>               mModeA, mModeB, mModeC, mModeD;
+        std::vector<int64_t>           mExtentA, mExtentB, mExtentC, mExtentD;
+        hiptensorTensorDescriptor_t    mDescA = nullptr;
+        hiptensorTensorDescriptor_t    mDescB = nullptr;
+        hiptensorTensorDescriptor_t    mDescC = nullptr;
+        hiptensorTensorDescriptor_t    mDescD = nullptr;
+        hiptensorOperationDescriptor_t mDesc  = nullptr;
+
         // Output buffer
         static std::stringstream sAPILogBuff;
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor

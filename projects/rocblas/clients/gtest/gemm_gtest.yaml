@@ -3669,6 +3669,21 @@ Tests:
   api: [ C_64 ]
   os_flags: LINUX
 
+# ROCM-36211: K = 2^32 truncates to rocblas_int 0 in the device alpha/beta copy, so
+# device alpha is replaced with 0 and D drops the product. Out-of-place, M = N = 1.
+- name: gemm_ex_k_2e32
+  category: stress
+  function:
+    - gemm_ex: *hpa_half_precision
+  arguments:
+    - { transA: N, transB: N, M: 1, N: 1, K: 4294967296, lda: 1, ldb: 4294967296, ldc: 1, ldd: 1 }
+  pointer_mode_host: false
+  alpha: 1
+  beta: 0
+  outofplace: true
+  api: [ C_64 ]
+  os_flags: LINUX
+
 - name: gemm_ex_ldd_ILP64
   category: stress
   function:
@@ -3755,6 +3770,24 @@ Tests:
   use_hipblaslt: 0
   os_flags: LINUX
   gpu_arch: ['90?']
+
+- name: gemm_ex_hpl_low_precision_out
+  # HPL data with half and bfloat16 outputs: the tolerance accepts a rounded or a truncated output
+  category: pre_checkin
+  function: gemm_ex
+  matrix_size:
+    - { M:    16, N:    16, K:     1, lda:    16, ldb:    16, ldc:    16, ldd:    16 }
+    - { M:    16, N:    16, K:     4, lda:    16, ldb:    16, ldc:    16, ldd:    16 }
+  precision:
+    - *hpa_half_precision
+    - *hpa_bf16_precision
+  transA_transB:
+    - { transA: N, transB: N }
+    - { transA: T, transB: N }
+  alpha_beta:
+    - { alpha:  1, beta:  0 }
+    - { alpha:  1, beta:  1 }
+  initialization: hpl
 
 # Commented out as the category known_bug has currently no good purpose
 # This is category known_bug until the sizes are supported by Tensile,

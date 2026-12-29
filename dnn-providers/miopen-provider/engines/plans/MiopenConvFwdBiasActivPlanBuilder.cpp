@@ -241,6 +241,8 @@ void nodeAttrsCheckTensors(
     const auto& convTensorAttrY
         = miopen_utils::findTensorAttributes(tensorMap, convAttr.y_tensor_uid());
 
+    conv_applicability::validateConvFwdSize(convTensorAttrX, convTensorAttrY);
+
     if(convTensorAttrX.virtual_() || convTensorAttrW.virtual_() || !convTensorAttrY.virtual_())
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -293,7 +295,7 @@ void nodeAttrsCheckTensors(
         }
 
         // Intermediate data-types
-        auto biasDataType = biasOtherInputAttr.data_type();
+        const auto biasDataType = biasOtherInputAttr.data_type();
         if(convTensorAttrY.data_type() != DataType::FLOAT
            && convTensorAttrY.data_type() != biasDataType)
         {

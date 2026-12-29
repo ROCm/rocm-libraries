@@ -1,0 +1,313 @@
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  # PrintSolutionRejectionReason: True
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  PruneSparseMode: 0
+  # DataInitTypeA: 1
+  # DataInitTypeB: 8
+  # DataInitTypeD: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  # PrintTensorA: 1
+  # PrintTensorB: 1
+  # PrintTensorC: 0
+  # PrintTensorD: 1
+  # PrintTensorRef: 1
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: True
+  Architecture: gfx1250
+  KeepBuildTmp: True
+  PrintLevel: 2
+
+BenchmarkProblems:
+########################################################
+# fp16, sparse A, HalfPLR 0-3, one and four waves
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 1, 1]
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [0]
+        - GlobalSplitU: [1]
+        - SourceSwap: [false]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 320]
+          - Exact: [264, 200, 1, 1000]
+          - Exact: [256, 256, 1, 1024]
+
+########################################################
+# fp16, sparse B, HalfPLR 0-3, one and four waves
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 1, 1]
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [0]
+        - GlobalSplitU: [1]
+        - SourceSwap: [true]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 320]
+          - Exact: [264, 200, 1, 1000]
+          - Exact: [256, 256, 1, 1024]
+
+########################################################
+# fp16, sparse A, HalfPLR 0-3 with StaggerU
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [32]
+        - StaggerUStride: [256]
+        - GlobalSplitU: [1]
+        - SourceSwap: [false]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 320]
+          - Exact: [264, 200, 1, 1000]
+          - Exact: [256, 256, 1, 1024]
+
+########################################################
+# fp16, sparse B, HalfPLR 0-3 with StaggerU
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 64, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [32]
+        - StaggerUStride: [256]
+        - GlobalSplitU: [1]
+        - SourceSwap: [true]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 320]
+          - Exact: [264, 200, 1, 1000]
+          - Exact: [256, 256, 1, 1024]
+
+########################################################
+# f8, sparse A, MT256x256x256 HalfPLR 0-3 with bias and activation
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 1
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 8, 2, 2]
+        - DepthU: [256]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [0]
+        - GlobalSplitU: [1]
+        - SourceSwap: [false]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 512, 1, 320]
+          - Exact: [264, 520, 1, 2176]
+          - Exact: [512, 512, 1, 4096]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]
+
+########################################################
+# f8, sparse B, MT256x256x256 HalfPLR 0-3 with bias and activation
+########################################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      UseBias: 3
+      Batched: True
+      Activation: True
+      ActivationType: all
+      UseScaleAlphaVec: 3
+      Sparse: 2
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 8, 8, 2, 2]
+        - DepthU: [256]
+        - HalfPLR: [0, 1, 2, 3]
+        - TransposeLDS: [-1]
+        - TDMInst: [3]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - StaggerU: [0]
+        - GlobalSplitU: [1]
+        - SourceSwap: [true]
+        - DirectToVgprSparseMetadata: [false]
+        - WorkGroupMapping: [1]
+        - WavefrontSize: [32]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 512, 1, 320]
+          - Exact: [264, 520, 1, 2176]
+          - Exact: [512, 512, 1, 4096]
+        - BiasTypeArgs: ['s']
+        - FactorDimArgs: [0]
+        - ActivationArgs:
+          - [Enum: none]

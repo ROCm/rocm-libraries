@@ -68,7 +68,7 @@ def _row(tile, block_m, waves):
 DQ_TABLE = dict(
     [
         _row(32, 32, 2),
-        _row(32, 16, 4),
+        _row(32, 16, 2),
         _row(64, 32, 2),
         _row(64, 16, 4),
         _row(96, 32, 4),
