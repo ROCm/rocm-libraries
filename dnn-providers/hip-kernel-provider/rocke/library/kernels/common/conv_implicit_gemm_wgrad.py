@@ -89,6 +89,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from rocke.core.ir import (
     F16,
     F32,
+    F64,
     I32,
     IRBuilder,
     KernelDef,
@@ -660,6 +661,16 @@ class WgradConvSpec:
     # cannot spread the groups evenly is refused. Default 0: strictly
     # additive, existing configs emit byte-identical IR and keep their name.
     kgroup: int = 0
+    # Carry the K loop's sums in f64 (default False: unchanged). Each K tile's
+    # MMAs start from zero f32 accumulators; their result is widened and added
+    # into f64 accumulators, which the epilogue rounds back to f32 once. The
+    # f32 rounding then covers one K tile's partial sum, not the running sum of
+    # the whole reduction slice, which on a long reduction (N * Ho * Wo) is what
+    # pushes a dW element near zero out of a 16-bit tolerance. Costs one f64
+    # add per accumulator element per K tile and twice the accumulator
+    # registers. The plain synchronous MFMA K loop only (mem/compv3/compv4/
+    # basic, no unroll_k, async_dma, prefetch or stream-K).
+    acc_f64: bool = False
 
     chiplet_swizzle: bool = False
     chiplet_wgm: int = 8
@@ -904,6 +915,8 @@ class WgradConvSpec:
                 "pgr": self.prefetch_global_regs,
                 # A different LDS store; only tagged when set.
                 f"kg{self.kgroup}": self.kgroup > 1,
+                # A different K-loop body; only tagged when set.
+                "a64": self.acc_f64,
                 # Stream-K changes the grid decode, the K ranges and the
                 # epilogue, and the launch mode and the reduction both change
                 # the emitted body. The CTA pool does not: like the split-K
@@ -1120,6 +1133,9 @@ class WgradConvSpec:
             raise ValueError(_pgr_why)
         if self.kgroup not in (0, 2, 4):
             raise ValueError(f"kgroup must be 0, 2 or 4, got {self.kgroup!r}")
+        _a64_why = _acc_f64_conflict(self)
+        if _a64_why:
+            raise ValueError(_a64_why)
         if self.kgroup and (self.lds_k_outer or self.async_dma):
             raise ValueError(
                 "kgroup packs the M-outer LDS store; lds_k_outer and async_dma "
@@ -1458,6 +1474,29 @@ def _register_prefetch_conflict(spec: "WgradConvSpec") -> str:
             f"register_prefetch requires pipeline='compv3'; got "
             f"pipeline={spec.pipeline!r}"
         )
+    return ""
+
+
+def _acc_f64_conflict(spec: "WgradConvSpec") -> str:
+    """Why ``spec.acc_f64`` cannot be emitted ('' when it can, or is off).
+
+    The f64 accumulators live in the plain synchronous K loop; the other K
+    loops (unroll_k, async_dma, the prefetch loops, stream-K) carry their own
+    accumulator state and are not rewritten.
+    """
+    if not spec.acc_f64:
+        return ""
+    for flag in (
+        "unroll_k",
+        "async_dma",
+        "prefetch_addr",
+        "prefetch_global_regs",
+        "register_prefetch",
+    ):
+        if getattr(spec, flag):
+            return f"acc_f64 rewrites the plain K loop; {flag} has its own"
+    if spec.streamk != "off":
+        return "acc_f64 rewrites the plain K loop; stream-K has its own"
     return ""
 
 
@@ -2480,6 +2519,11 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
             f"> {target.lds_capacity_bytes} cap on {arch}"
         )
 
+    _a64_why = _acc_f64_conflict(spec)
+    if _a64_why:
+        return False, _a64_why
+    if spec.acc_f64 and family != "mma":
+        return False, "acc_f64 is an MFMA wgrad K loop"
     if spec.kgroup:
         if family != "mma":
             return False, "kgroup is an MFMA wgrad store"
@@ -3952,6 +3996,40 @@ def build_implicit_gemm_conv_wgrad(
         b.s_wait_asynccnt(0)
         b.sync()
         final_accs = list(for_op_as.results)
+    elif not spec.async_dma and spec.acc_f64:
+        # mem/compv3/compv4/basic with f64 accumulators (WgradConvSpec.acc_f64):
+        # every K tile's MMAs start from zero, and their f32 result is widened
+        # and added into the carried f64 sums.
+        _frag = op.srcs[2].frag_len
+        _zero64 = b.vec_pack([b.const_f64(0.0)] * _frag, F64)
+        accs64 = [(f"{name}_f64", _zero64) for name, _ in accs]
+        for_op = b.scf_for_iter(k_lo, _k_upper, c_block_k, accs64, iv_name="k0")
+        with for_op as (k0, iter_vars):
+            emit_load_phase(k0, A_smem, B_smem)
+            b.sync()
+            tile_sums = emit_mfma_phase(A_smem, B_smem, [acc_init] * len(accs))
+            b.sync()
+            b.scf_yield(
+                *[
+                    b.vec_pack(
+                        [
+                            b.fadd(
+                                b.vec_extract(a64, i),
+                                b.cvt_f32_to_f64(b.vec_extract(t32, i)),
+                            )
+                            for i in range(_frag)
+                        ],
+                        F64,
+                    )
+                    for a64, t32 in zip(iter_vars, tile_sums)
+                ]
+            )
+        final_accs = [
+            b.vec_pack(
+                [b.cvt_f64_to_f32(b.vec_extract(a64, i)) for i in range(_frag)], F32
+            )
+            for a64 in for_op.results
+        ]
     elif not spec.async_dma:
         # mem/compv3/compv4/basic: scf_for_iter with dynamic _k_upper (= p_wg_K or k_hi)
         for_op = b.scf_for_iter(k_lo, _k_upper, c_block_k, accs, iv_name="k0")
