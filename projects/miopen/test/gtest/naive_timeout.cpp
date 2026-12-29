@@ -890,14 +890,15 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveWarmupExceedingSkipTimeIsNotRelaunched)
     core_result.is_optimal            = true;
     bool non_naive_succeeded          = true;
 
-    const auto ret = miopen::EvaluateInvokers(handle_ref,
-                                              {sol},
-                                              miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
-                                              problem.BuildConfKey(),
-                                              invoke_ctx,
-                                              core_result,
-                                              false,
-                                              non_naive_succeeded);
+    const auto ret =
+        miopen::EvaluateInvokers(handle_ref,
+                                 {sol},
+                                 miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                                 problem.BuildConfKey(),
+                                 invoke_ctx,
+                                 core_result,
+                                 false,
+                                 non_naive_succeeded);
 
     EXPECT_EQ(launch_count->load(), 1);
     ASSERT_EQ(ret.size(), 1u);
@@ -946,14 +947,15 @@ TEST_P(GPU_NaiveTimeout_FP32, NaiveBudgetCappedForSlowBestTime)
     core_result.is_optimal            = true;
     bool non_naive_succeeded          = true;
 
-    const auto ret = miopen::EvaluateInvokers(handle_ref,
-                                              {sol},
-                                              miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
-                                              problem.BuildConfKey(),
-                                              invoke_ctx,
-                                              core_result,
-                                              false,
-                                              non_naive_succeeded);
+    const auto ret =
+        miopen::EvaluateInvokers(handle_ref,
+                                 {sol},
+                                 miopen::AlgorithmName{"miopenConvolutionFwdAlgoDirect"},
+                                 problem.BuildConfKey(),
+                                 invoke_ctx,
+                                 core_result,
+                                 false,
+                                 non_naive_succeeded);
 
     EXPECT_EQ(launch_count->load(), 0);
     EXPECT_TRUE(ret.empty());

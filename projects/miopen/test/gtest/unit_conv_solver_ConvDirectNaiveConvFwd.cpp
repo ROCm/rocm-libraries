@@ -294,8 +294,7 @@ TEST_P(CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE, ConvDirectNaiv
     this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
 };
 
-class GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16
-    : public ::testing::TestWithParam<int>
+class GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16 : public ::testing::TestWithParam<int>
 {
 };
 
