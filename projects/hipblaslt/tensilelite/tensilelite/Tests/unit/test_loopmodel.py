@@ -1489,13 +1489,48 @@ def test_dependence_repr_does_not_embed_program_subtrees():
 def test_loopir_render_is_local_first_effect_last_with_named_axes():
     program, _wave, _load0, _load1, _reads = _g3_program()
     text = loopir.render(program)
-    assert text.index("local=A[tile=tile]") < text.index(
-        "effect=A[wave=wave, tile=tile]"
+    assert text.index("local=A[tile=0:3]") < text.index(
+        "effect=A[wave=wave, tile=0:3]"
     )
     assert text.index("register=A[tile=0]") < text.index(
         "effect=A[wave=wave, tile=0]"
     )
     assert "case " not in text
+
+
+def test_loopir_render_prints_an_unbound_axis_as_its_full_range():
+    from tensilelite.LoopModel.skeleton import decode_theta
+
+    text = loopir.render(decode_theta(theta(BF16_NT_KMN)).program)
+
+    # One tensor_load moves the whole tile: no Loop or Let binds Ki / Mi.
+    assert "tensor_load local=A[iter=0, Ki=0:2, Mi=0:2]" in text
+    # Inside `for Ki, Mi` the same coordinates are single values.
+    assert "read(A[iter=iter, Ki=Ki, Mi=Mi]@register" in text
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_every_runtime_axis_an_operation_reads_is_bound(persistent):
+    from tensilelite.LoopModel.skeleton import decode_theta
+
+    params = calculate_registers(
+        {**mi_inputs(BF16_NT_KMN), "Persistent": persistent}
+    )
+    program = decode_theta(_RAW_PARAMS_TO_THETA(params)).program
+
+    checked = 0
+    for occurrence in loopir.occurrences(program):
+        if not isinstance(occurrence.node, (loopir.Movement, loopir.Compute)):
+            continue
+        bound = {axis for axis, _lo, _hi in occurrence.domains}
+        bound.update(axis for axis, _value in occurrence.bindings)
+        for tile in loopir.operation_tiles(occurrence.node):
+            for expression in tile.indices:
+                for axis in expression.free_axes():
+                    if axis.extent.free_params():
+                        assert axis in bound, loopir.render(program)
+                        checked += 1
+    assert checked
 
 
 def test_ordinary_schedule_keeps_guards_without_switches():

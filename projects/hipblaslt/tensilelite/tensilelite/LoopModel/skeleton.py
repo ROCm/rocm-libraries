@@ -833,7 +833,9 @@ class PhaseBuilder:
             if body:
                 prologue.append(
                     Let(loop.axis, loop.lo + step - maximum, body))
-        prologue.extend(fills)
+        if fills:
+            # The fills read the first iteration's chunk.
+            prologue.append(Let(loop.axis, loop.lo, tuple(fills)))
 
         steady_hi = loop.hi if suppress_drain else loop.hi - maximum
         steady = Loop(
