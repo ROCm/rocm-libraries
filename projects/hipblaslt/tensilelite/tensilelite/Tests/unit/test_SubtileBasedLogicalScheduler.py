@@ -2960,7 +2960,7 @@ class TestEmitWaitGrPlacementCounts:
                  withScale=True):
         from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter
         cfg = make_cfg_256x256_fp4()
-        mk = lambda r: MagicMock(subtileShape=[1, 1], loadRatioGR=r)
+        mk = lambda r: MagicMock(subtileShape=[1, 1], loadRatioGR=r, fp6Paired=False)
         return InstructionEmitter(
             writer=MagicMock(), kernel={}, config=cfg,
             tileInfoA=mk(loadRatioA), tileInfoB=mk(loadRatioB),

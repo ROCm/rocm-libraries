@@ -163,6 +163,7 @@ def test_internal_branch_op_targets_the_label():
 
 class _TileInfo:
     loadRatioGR = 1.0
+    fp6Paired = False
     numGRTotal = 0
     subtileShape = (1, 1)
 
