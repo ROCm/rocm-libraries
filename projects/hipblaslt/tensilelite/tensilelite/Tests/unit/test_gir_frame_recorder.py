@@ -261,6 +261,31 @@ def test_a_barrier_guards_the_buffers_of_the_accesses_that_need_it():
     assert unexplained.getGirActionData() is None
 
 
+@pytest.mark.parametrize("storage, stream, isWrite", [
+    (Recorder.LOCAL_WRITES, Recorder.TENSOR_STREAM, True),
+    (Recorder.EPILOGUE_LDS, "", False),
+])
+def test_a_barrier_of_a_storage_guards_that_buffer_of_every_operand(storage, stream, isWrite):
+    """One ahead of the next local writes guards the buffer the next tensor loads fill."""
+    use_isa("gfx1250", 32)
+    states, recorder = recorded()
+    states.girFencing = True
+    fence = recorder.barrier(SBarrier(comment=""), storage=storage)
+    data = fence.getGirActionData()
+    assert recorder.actions.records[data["action_id"]].guards == (stream, stream)
+    assert [(a["operand"], a["absolute"], a["is_write"]) for a in data["accesses"]] \
+        == [(0, 0, isWrite), (1, 0, isWrite)]
+
+
+def test_a_barrier_of_a_token_that_names_no_main_loop_buffer_guards_none():
+    use_isa("gfx1250", 32)
+    states, recorder = recorded(_SeparateEpilogueLds=True)
+    states.girFencing = True
+    fence = recorder.barrier(SBarrier(comment=""), storage=Recorder.EPILOGUE_LDS)
+    assert states.ldsTokens.epilogue >= states.numLDSBlk
+    assert fence.getGirActionData() is None
+
+
 def test_a_read_of_an_operand_or_a_barrier_of_no_storage_names_its_tokens():
     recorder = Recorder.GirFrameRecorder(installed())
     with pytest.raises(Recorder.GirFrameCheckError, match="names its tokens"):

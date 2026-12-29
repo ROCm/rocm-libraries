@@ -743,9 +743,13 @@ class GirFrameRecorder:
         latter inside the region StinkyTofu analyses, and drops the data of a barrier outside it.
 
         A barrier that `guards` accesses guards the buffers those accesses name with its tokens, so
-        it takes each one's operand and stream with its slot, and rotates with it. One that orders a
-        storage that does not rotate guards slot 0 of every operand, as an access of it says."""
-        if not getattr(self.states, "girFencing", False):
+        it takes each one's operand and stream with its slot, and rotates with it. One ahead of the
+        next local writes (`LOCAL_WRITES`) guards the buffer each operand is filled in next; the
+        recorded families fill LDS with tensor loads, so it rotates with those. One that orders a
+        storage that does not rotate guards slot 0 of every operand, as an access of it says. A token
+        that names no main-loop buffer, such as the epilogue's own, has no slot."""
+        if not getattr(self.states, "girFencing", False) \
+                or not all(0 <= int(token) < self.states.numLDSBlk for token in tokens):
             return None
         guarded = {}
         for inst, token in guards:
@@ -757,13 +761,14 @@ class GirFrameRecorder:
                 if access["absolute"] == slot:
                     stream = record.streamOf(index)
                     guarded.setdefault((stream, access["operand"], slot), (access, stream))
-        if not guards and storage is not None and storage.kind != OPERAND:
+        if not guards and storage is not None:
+            stream = TENSOR_STREAM if storage.kind == OPERAND else ""
             for member in liveOperands(self.states.kernel):
                 for token in tokens:
-                    access = {"is_write": False, "operand": OPERANDS.index(member),
+                    access = {"is_write": bool(stream), "operand": OPERANDS.index(member),
                               "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                               "absolute": self.storages.slotOf(int(token)), "cross_agent": True}
-                    guarded[("", access["operand"], access["absolute"])] = (access, "")
+                    guarded[(stream, access["operand"], access["absolute"])] = (access, stream)
         if not guarded:
             return None
         accesses, streams = zip(*guarded.values())
