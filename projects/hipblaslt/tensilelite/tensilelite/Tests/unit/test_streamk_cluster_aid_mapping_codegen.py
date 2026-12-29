@@ -102,6 +102,30 @@ def test_worker_is_numbered_once_in_the_prologue(emit, arch, cluster):
 
 
 @pytest.mark.parametrize("arch", _ARCHS)
+@pytest.mark.parametrize("cluster", _CLUSTERS)
+def test_worker_numbering_reads_the_parked_grid_and_streamk_tiles(emit, arch, cluster):
+    """gfx1250 keeps skGrid and skTiles in VGPRs. The launch test holds them in SGPRs, so which
+    parked constant each step reads back is checked here."""
+    _, src = emit(arch, cluster)
+    parked = {match[2]: match[1] for match in re.finditer(r"// Save (\w+) to VGPR (v\d+)$", src, re.MULTILINE)}
+    assert {"skGrid", "skTiles"} <= set(parked.values())
+    block = _worker_block(src)
+    split = block.index(_SECTIONS)
+    reads = [(i, parked[match[2]], match[1]) for i, line in enumerate(block)
+             if (match := re.fullmatch(r"v_readfirstlane_b32 (s\d+), (v\d+)", line)) and match[2] in parked]
+    assert [name for _, name, _ in reads] == ["skGrid", "skGrid", "skTiles"]
+    (first, _, workers), (second, _, divisor), (third, _, streamkTiles) = reads
+    assert first < split < second < third
+    # f(s + Nc): the AID0 slots are counted over all Nc workers.
+    assert any(re.fullmatch(rf"s_add_u32 {workers}, s\d+, {workers}", line) for line in block[first:split])
+    # dpTiles = blocks - skTiles is what is dealt out, over Nc workers.
+    whole = next(match[1] for line in block[third:]
+                 if (match := re.fullmatch(rf"s_sub_u32 (s\d+), \1, {streamkTiles}", line)))
+    divide = [line for line in block[third:] if line.startswith("v_cvt_f64_u32")]
+    assert [line.rsplit(", ", 1)[1] for line in divide] == [divisor, whole]
+
+
+@pytest.mark.parametrize("arch", _ARCHS)
 def test_next_whole_block_uses_the_stride_and_end_of_the_worker(emit, arch):
     _, src = emit(arch)
     lines = src.splitlines()

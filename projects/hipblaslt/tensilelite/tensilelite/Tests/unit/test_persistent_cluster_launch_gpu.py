@@ -208,20 +208,27 @@ def _expected_workers(clusters, dpTiles, xcc, xccs, aids):
     return out
 
 
-# (tiles (M, N, batches), clusters, StreamK tiles, (XCCs, AIDs), XCC of cluster 0), for [2, 2] clusters:
-# the host schedules no whole blocks, or at least one per cluster.
+# (cluster blocks (M, N, batches), tiles missing from the last block (M, N), clusters, StreamK blocks,
+# (XCCs, AIDs), XCC of cluster 0). The host schedules no whole blocks, or at least one per cluster.
 _STREAMK_LAUNCHES = {
-    "streamk_only": ((5, 4, 1), 8, 6, (8, 2), 0),
-    "streamk_only_fewer_clusters_than_xccs": ((4, 4, 1), 5, 4, (8, 2), 6),
-    "whole_blocks_only": ((9, 7, 2), 16, 0, (8, 2), 3),
-    "whole_blocks_then_streamk": ((8, 12, 2), 16, 16, (8, 2), 5),
-    "uneven_whole_blocks_then_streamk": ((15, 14, 1), 16, 17, (8, 2), 0),
-    "clusters_not_a_multiple_of_the_xccs": ((14, 21, 1), 30, 31, (8, 2), 7),
-    "six_xccs": ((14, 14, 1), 16, 16, (6, 2), 4),
-    "odd_xccs": ((14, 14, 1), 16, 16, (7, 2), 2),
-    "one_aid": ((14, 14, 1), 16, 16, (4, 1), 1),
-    "unknown_partition": ((14, 14, 1), 16, 16, (0, 0), 0),
+    "streamk_only": ((3, 2, 1), (1, 0), 8, 6, (8, 2), 0),
+    "streamk_only_fewer_clusters_than_xccs": ((2, 2, 1), (0, 0), 5, 4, (8, 2), 6),
+    # 60 blocks leave 12 over for 16 clusters, more than the 8 that are on AID0.
+    "whole_blocks_only": ((5, 6, 2), (1, 1), 16, 0, (8, 2), 3),
+    "whole_blocks_then_streamk": ((4, 6, 2), (0, 0), 16, 16, (8, 2), 5),
+    "uneven_whole_blocks_then_streamk": ((8, 7, 1), (1, 0), 16, 17, (8, 2), 0),
+    "clusters_not_a_multiple_of_the_xccs": ((7, 11, 1), (0, 1), 30, 31, (8, 2), 7),
+    "six_xccs": ((7, 7, 1), (0, 0), 16, 16, (6, 2), 4),
+    "odd_xccs": ((7, 7, 1), (0, 0), 16, 16, (7, 2), 2),
+    "one_aid": ((7, 7, 1), (0, 0), 16, 16, (4, 1), 1),
+    "unknown_partition": ((7, 7, 1), (0, 0), 16, 16, (0, 0), 0),
 }
+
+
+def _problem_tiles(cluster, blocks, missing):
+    """The (M, N, batches) tiles of a problem of that many blocks, whatever the cluster shape."""
+    m, n = (count * size - min(short, size - 1) for count, size, short in zip(blocks, cluster, missing))
+    return m, n, blocks[2]
 
 
 @pytest.mark.parametrize("uniform_order", [0, 1])
@@ -230,12 +237,11 @@ _STREAMK_LAUNCHES = {
 def test_streamk_cluster_launch_computes_every_iteration_once(
     monkeypatch, tmp_path, name, cluster, mapping, uniform_order,
 ):
-    tiles, clusters, skTiles, (xccs, aids), firstXcc = _STREAMK_LAUNCHES[name]
+    shape, missing, clusters, skTiles, (xccs, aids), firstXcc = _STREAMK_LAUNCHES[name]
+    tiles = _problem_tiles(cluster, shape, missing)
     blocks = _block_count(cluster, tiles)
     dpTiles = blocks - skTiles
-    if dpTiles != 0 and dpTiles < clusters:
-        # Another cluster shape has another block count: keep a split the host makes.
-        skTiles, dpTiles = blocks, 0
+    assert dpTiles == 0 or dpTiles >= clusters, "not a split the host makes"
 
     def xcc(c):
         return (firstXcc + c) % (xccs or 8)
