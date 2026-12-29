@@ -5,6 +5,7 @@ Full documentation for hipTensor is available at [rocm.docs.amd.com/projects/hip
 ## hipTensor 2.7.0 for ROCm 10.4
 
 ### Added
+* Added the `coverage` test category for code coverage runs.
 
 ### Changed
 * Changed `hiptensorCreatePlan` to return `HIPTENSOR_STATUS_NOT_SUPPORTED` for a permutation whose output tensor's data type differs from the input tensor's, and for an elementwise trinary operation whose D data type differs from that of C, as for elementwise binary operations. These problems are now refused when the plan is created instead of when it's executed.

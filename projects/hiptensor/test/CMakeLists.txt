@@ -496,12 +496,14 @@ endif()
 #   full            " full"            host + device   validation/full
 #   ffm-quick       " ffm-quick"       device only      emulation/quick
 #   ffm-full        " ffm-full"        device only      emulation/full
+#   coverage        " coverage"        host + device   code_coverage
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
 # points at. Host tests are emitted once under quick (those of
 # _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
 # parser's tier nesting (quick->standard->comprehensive->full) carries them up,
-# so they run under every higher tier without duplicate entries. Labels are attached by the shared
+# so they run under every higher tier without duplicate entries. The coverage family does not
+# nest, so it has an entry of its own for every test. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
@@ -613,6 +615,22 @@ set(_HIPTENSOR_DEVICE_TESTS
   "reduction_zero_scales_test|NONE"
 )
 
+# Coverage family only, encoded as "binary|config" like _HIPTENSOR_DEVICE_TESTS: tests that take
+# no config in the tiers (they carry validation/standard) and have one in configs/code_coverage/.
+set(_HIPTENSOR_COVERAGE_CONFIGS
+  "trinary_bilinear_contraction_test|01_contraction/trinary_bilinear_test_params.yaml"
+  "trinary_scale_contraction_test|01_contraction/trinary_scale_test_params.yaml"
+  "bilinear_contraction_with_unary_ops_test|01_contraction/bilinear_contraction_unary_ops_params.yaml"
+  "scale_contraction_with_unary_ops_test|01_contraction/scale_contraction_unary_ops_params.yaml"
+  "contraction_mode_test|01_contraction/mode_test_params.yaml"
+)
+
+# Coverage family only: test executables that have no tier entry.
+set(_HIPTENSOR_COVERAGE_EXTRA_TESTS
+  device_init_test
+  elementwise_broadcast_test
+)
+
 # Bench (performance) tests encoded as "binary|config". Same encoding as
 # _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: it has no
 # trinary/unary contraction variants, and its elementwise configs are flat
@@ -683,6 +701,15 @@ function(_hiptensor_emit_test test_name command)
     file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${test_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"${skip}\")\n")
 endfunction()
 
+# The cases of contraction_runnable_selection_test that need the actor-critic tables for
+# row-major strides, which are selected when the process starts.
+function(_hiptensor_emit_row_major_tables_test suffix)
+    set(test_name "contraction_runnable_selection_test_row_major_tables ${suffix}")
+    _hiptensor_emit_test("${test_name}"
+        "\"../contraction_runnable_selection_test\" --gtest_filter=ActorCriticRowMajorTablesTest.*")
+    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${test_name}\" PROPERTIES ENVIRONMENT \"HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF\" FAIL_REGULAR_EXPRESSION \"Needs the row-major actor-critic tables\")\n")
+endfunction()
+
 # Device tests that print HIPTENSOR_STATUS_ARCH_MISMATCH themselves: they skip only when the
 # shared main() reports an unsupported host device, so that no failure is reported as a skip.
 set(_HIPTENSOR_DEVICE_SKIP_ONLY_TESTS backend_seam_test)
@@ -732,12 +759,7 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
         foreach(_hiptensor_host IN LISTS _HIPTENSOR_HOST_TESTS)
             _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
         endforeach()
-        # The cases of contraction_runnable_selection_test that need the actor-critic tables for
-        # row-major strides, which are selected when the process starts.
-        set(_hiptensor_row_major_tables "contraction_runnable_selection_test_row_major_tables ${_hiptensor_suffix}")
-        _hiptensor_emit_test("${_hiptensor_row_major_tables}"
-            "\"../contraction_runnable_selection_test\" --gtest_filter=ActorCriticRowMajorTablesTest.*")
-        file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"${_hiptensor_row_major_tables}\" PROPERTIES ENVIRONMENT \"HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF\" FAIL_REGULAR_EXPRESSION \"Needs the row-major actor-critic tables\")\n")
+        _hiptensor_emit_row_major_tables_test("${_hiptensor_suffix}")
         # --help of the shared test main() lists the Google Test flags after the hipTensor options.
         file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"test_help ${_hiptensor_suffix}\" \"../util_test\" --help)\n")
         file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"test_help ${_hiptensor_suffix}\" PROPERTIES PASS_REGULAR_EXPRESSION \"--gtest_filter\")\n")
@@ -868,6 +890,53 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
     endforeach()
 endforeach()
 
+# coverage: the tests a coverage run executes (a build with -DHIPTENSOR_ENABLE_COVERAGE=ON),
+# named "<binary> coverage". The family does not nest into the tiers, so every test executable
+# gets an entry of its own: the host tests, the device tests, and the tests listed for this
+# family only. A test runs with its config of configs/code_coverage/ when it has one (the file
+# its tier entries name, or the one _HIPTENSOR_COVERAGE_CONFIGS names), and with the config it
+# carries otherwise. Those configs are small: the kernels and the CPU reference are both
+# instrumented, and the CPU reference runs on every core.
+set(_hiptensor_cov_tests ${_HIPTENSOR_HOST_TESTS} ${_HIPTENSOR_COMPREHENSIVE_HOST_TESTS}
+                         ${_HIPTENSOR_COVERAGE_EXTRA_TESTS})
+foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS _HIPTENSOR_COVERAGE_CONFIGS)
+    string(REPLACE "|" ";" _hiptensor_dev_fields "${_hiptensor_dev}")
+    list(GET _hiptensor_dev_fields 0 _hiptensor_dev_bin)
+    list(GET _hiptensor_dev_fields 1 _hiptensor_dev_cfg)
+    list(APPEND _hiptensor_cov_tests "${_hiptensor_dev_bin}")
+    set(_hiptensor_cov_cfg_${_hiptensor_dev_bin} "${_hiptensor_dev_cfg}")
+endforeach()
+list(REMOVE_DUPLICATES _hiptensor_cov_tests)
+foreach(_hiptensor_cov IN LISTS _hiptensor_cov_tests)
+    set(_hiptensor_cmd "\"../${_hiptensor_cov}\"")
+    set(_hiptensor_dev_cfg "NONE")
+    if(DEFINED _hiptensor_cov_cfg_${_hiptensor_cov})
+        set(_hiptensor_dev_cfg "${_hiptensor_cov_cfg_${_hiptensor_cov}}")
+    endif()
+    if(NOT _hiptensor_dev_cfg STREQUAL "NONE")
+        string(FIND "${_hiptensor_dev_cfg}" "/" _hiptensor_dev_slash)
+        string(SUBSTRING "${_hiptensor_dev_cfg}" 0 ${_hiptensor_dev_slash} _hiptensor_dev_comp)
+        math(EXPR _hiptensor_dev_after "${_hiptensor_dev_slash}+1")
+        string(SUBSTRING "${_hiptensor_dev_cfg}" ${_hiptensor_dev_after} -1 _hiptensor_dev_rest)
+        _hiptensor_config_is_empty(
+            "${CMAKE_CURRENT_SOURCE_DIR}/${_hiptensor_dev_comp}/configs/code_coverage/${_hiptensor_dev_rest}"
+            _hiptensor_cfg_empty)
+        if(NOT _hiptensor_cfg_empty)
+            string(APPEND _hiptensor_cmd " -y configs/code_coverage/${_hiptensor_dev_cfg}")
+        endif()
+    endif()
+    if(_hiptensor_cov IN_LIST _HIPTENSOR_DEVICE_SKIP_ONLY_TESTS)
+        _hiptensor_emit_test("${_hiptensor_cov} coverage" "${_hiptensor_cmd}" "unsupported host device")
+    else()
+        _hiptensor_emit_test("${_hiptensor_cov} coverage" "${_hiptensor_cmd}")
+    endif()
+    if(_hiptensor_cov IN_LIST _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+        file(APPEND "${INSTALL_TEST_FILE}"
+             "set_tests_properties(\"${_hiptensor_cov} coverage\" PROPERTIES RUN_SERIAL TRUE)\n")
+    endif()
+endforeach()
+_hiptensor_emit_row_major_tables_test("coverage")
+
 # bench: performance runs. Uses the "bench" config category and performance
 # run-count flags (more hot runs for stable timings, matching the reference
 # scripts under scripts/performance/). Named "<binary> bench".
@@ -974,7 +1043,7 @@ if(HIPTENSOR_ABI_CHECKER)
     )
 endif()
 
-# Install the config subtrees so the validation / ffm / bench entries' `-y` paths
+# Install the config subtrees so the validation / ffm / coverage / bench entries' `-y` paths
 # resolve at ctest runtime. The on-disk config layout mirrors the install
 # layout 1:1, so the install path segment IS the on-disk source subtree:
 #   src  <component>/configs/<dir>/
@@ -982,6 +1051,7 @@ endif()
 foreach(_hiptensor_cfg_dir
         validation/quick validation/standard validation/comprehensive validation/full
         emulation/quick emulation/full
+        code_coverage
         bench)
     foreach(_hiptensor_cfg_component 01_contraction 02_elementwise 03_reduction)
         rocm_install(

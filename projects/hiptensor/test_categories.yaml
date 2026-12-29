@@ -23,9 +23,11 @@
 #                         `bilinear_contraction_test_m1n1k1 full`
 #   - FFM entries    e.g. `bilinear_contraction_test_m1n1k1 ffm-quick`
 #                         `bilinear_contraction_test_m1n1k1 ffm-full`
+#   - coverage entry e.g. `bilinear_contraction_test_m1n1k1 coverage`
 #   - bench entries  e.g. `bilinear_contraction_test_m1n1k1 bench`
 # Host-only tests are registered once as `<binary> quick` and nest up via the
-# tier inheritance above.
+# tier inheritance above. The coverage category does not nest, so every test,
+# host-only or not, is also registered as `<binary> coverage`.
 #
 # Category -> config dir (the -y config each entry runs with):
 #   quick         -> validation/quick
@@ -34,8 +36,10 @@
 #   full          -> validation/full
 #   ffm-quick     -> emulation/quick
 #   ffm-full      -> emulation/full
+#   coverage      -> code_coverage
 #   bench         -> bench
-# FFM and bench entries are excluded from the tiers (opt-in via -L ffm-*/bench).
+# FFM, coverage and bench entries are excluded from the tiers (opt-in via
+# -L ffm-*/coverage/bench).
 
 test_categories:
   # quick -> validation/quick. Matches "<binary> quick" (the trailing-space
@@ -88,6 +92,16 @@ test_categories:
     labels:
       - "ffm-full"
 
+  # coverage -> code_coverage (host and device tests). The tests of a coverage
+  # run, for a build with -DHIPTENSOR_ENABLE_COVERAGE=ON. The configs are small:
+  # instrumented kernels run much slower than those of a regular build.
+  coverage:
+    description: "hipTensor code coverage set"
+    test_patterns:
+      - "^.* coverage$"
+    labels:
+      - "coverage"
+
   # bench -> performance runs (device tests only). Installed to its own
   # bin/hiptensor/bench/ subdir (excluded from a bare `ctest` in bin/hiptensor);
   # run from there, optionally filtered with -L bench.
@@ -107,3 +121,4 @@ execution_settings:
     full: 7200            # 2 hours
     ffm-quick: 7200       # 2 hours
     ffm-full: 7200        # 2 hours
+    coverage: 7200        # 2 hours
