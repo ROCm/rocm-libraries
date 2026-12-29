@@ -123,6 +123,62 @@ bool fmha_fwd_cr_compact_args(const Args& a)
             a.window_size_left < 0 && a.window_size_right == 0);
 }
 
+// Dense BHSD heads share K/V within each GQA group and form contiguous query rows.
+template <typename Args>
+bool fmha_fwd_cr_fold_dense_heads(Args& a)
+{
+    constexpr auto limit = std::numeric_limits<int32_t>::max();
+    if(a.mask_type != 0 || a.lse_ptr || a.batch <= 0 || a.nhead_q <= 0 || a.nhead_k <= 0 ||
+       a.nhead_q % a.nhead_k != 0 || a.seqlen_q <= 0 || a.seqlen_k <= 0 ||
+       a.max_seqlen_q != a.seqlen_q)
+        return false;
+    const int64_t rows    = int64_t{a.seqlen_q} * (a.nhead_q / a.nhead_k);
+    const int64_t batches = int64_t{a.batch} * a.nhead_k;
+    if(rows > limit / 128 || a.seqlen_k > limit / 128 || batches > limit || a.stride_q != 128 ||
+       a.stride_k != 128 || a.stride_v != 128 || a.stride_o != 128 ||
+       a.nhead_stride_q != int64_t{a.seqlen_q} * 128 ||
+       a.nhead_stride_o != int64_t{a.seqlen_q} * 128 ||
+       a.nhead_stride_k != int64_t{a.seqlen_k} * 128 ||
+       a.nhead_stride_v != int64_t{a.seqlen_k} * 128 ||
+       a.batch_stride_q != rows * a.nhead_k * 128 || a.batch_stride_o != rows * a.nhead_k * 128 ||
+       a.batch_stride_k != int64_t{a.seqlen_k} * a.nhead_k * 128 ||
+       a.batch_stride_v != int64_t{a.seqlen_k} * a.nhead_k * 128)
+        return false;
+    auto folded    = a;
+    folded.batch   = static_cast<int>(batches);
+    folded.nhead_q = folded.nhead_k = 1;
+    folded.seqlen_q = folded.max_seqlen_q = static_cast<int>(rows);
+    folded.nhead_stride_q = folded.nhead_stride_k = folded.nhead_stride_v = folded.nhead_stride_o =
+        128;
+    folded.batch_stride_q = folded.batch_stride_o = rows * 128;
+    folded.batch_stride_k = folded.batch_stride_v = int64_t{a.seqlen_k} * 128;
+    if(!fmha_fwd_cr_compact_args(folded))
+        return false;
+    a = folded;
+    return true;
+}
+
+template <typename Args>
+bool fmha_fwd_cr_wide_args(const Args& a)
+{
+    if(fmha_fwd_cr_compact_args<true>(a))
+        return true;
+    auto folded = a;
+    return fmha_fwd_cr_fold_dense_heads(folded);
+}
+
+template <typename Args>
+bool fmha_fwd_cr_causal_wide_args(const Args& a)
+{
+    if((a.mask_type != 1 && a.mask_type != 2) || a.seqlen_q != a.seqlen_k ||
+       a.seqlen_q % 256 != 0 || a.window_size_left >= 0 || a.window_size_right != 0 || a.lse_ptr)
+        return false;
+    auto dense              = a;
+    dense.mask_type         = 0;
+    dense.window_size_right = -1;
+    return fmha_fwd_cr_wide_args(dense);
+}
+
 template <typename Args>
 bool fmha_fwd_cr_vector_output(const Args& a)
 {

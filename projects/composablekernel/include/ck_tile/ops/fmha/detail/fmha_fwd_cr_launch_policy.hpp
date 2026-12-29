@@ -39,20 +39,38 @@ struct FmhaFwdTdmCrSelector
             static_assert(std::is_same_v<Tuning, FmhaTdmCrTuning<>>);
             if(ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0 || !IsSupportedInput(a))
                 return -1;
-            if(a.nhead_q != a.nhead_k)
+            if constexpr(Pipeline_::kCausal)
             {
-                using GqaKernel = FmhaFwdKernel<
+                using CausalKernel = FmhaFwdKernel<
                     FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>, true>,
                     Epilogue_>;
-                return visitor(GqaKernel{});
+                return visitor(CausalKernel{});
             }
-            using WideKernel =
-                FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>>,
-                              Epilogue_>;
-            return visitor(WideKernel{});
+            else
+            {
+                if(a.nhead_q != a.nhead_k && detail::fmha_fwd_cr_compact_args<true>(a))
+                {
+                    using GqaKernel = FmhaFwdKernel<
+                        FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>, true>,
+                        Epilogue_>;
+                    return visitor(GqaKernel{});
+                }
+                using WideKernel =
+                    FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>>,
+                                  Epilogue_>;
+                return visitor(WideKernel{});
+            }
         }
         else
+        {
+            if constexpr(Pipeline_::kM0 == 128 && Pipeline_::kCompact && !Pipeline_::kCausal)
+            {
+                auto folded = a;
+                if(detail::fmha_fwd_cr_fold_dense_heads(folded))
+                    return VisitStandardKernels(folded, static_cast<Visitor&&>(visitor));
+            }
             return VisitStandardKernels(a, static_cast<Visitor&&>(visitor));
+        }
     }
 
     template <typename Args, typename Visitor>
@@ -249,7 +267,9 @@ struct FmhaFwdTdmCrSelector
     CK_TILE_HOST static bool IsSupportedInput(const Input& a)
     {
         using Problem = typename FmhaPipeline::Problem;
-        return (FmhaPipeline::kM0 != 256 || detail::fmha_fwd_cr_compact_args<true>(a)) &&
+        return (FmhaPipeline::kM0 != 256 ||
+                (FmhaPipeline::kCausal ? detail::fmha_fwd_cr_causal_wide_args(a)
+                                       : detail::fmha_fwd_cr_wide_args(a))) &&
                detail::fmha_fwd_cr_supported_args(a) &&
                (Tuning::kVirtualSink == (a.sink_ptr != nullptr)) &&
                (!Problem::kHasSink || detail::fmha_fwd_cr_sink_args(a)) &&
@@ -317,8 +337,22 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
     CK_TILE_HOST static bool IsSupportedInput(const Input& a)
     {
         if constexpr(kUsesCompactArguments)
-            if(!detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(a))
+        {
+            if constexpr(Base::kM0 == 256 && Base::kCausal)
+            {
+                if(!detail::fmha_fwd_cr_causal_wide_args(a))
+                    return false;
+            }
+            else if constexpr(!Base::kCausal && (Base::kM0 == 128 || Base::kM0 == 256))
+            {
+                auto view = a;
+                if(!detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(view) &&
+                   !detail::fmha_fwd_cr_fold_dense_heads(view))
+                    return false;
+            }
+            else if(!detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(a))
                 return false;
+        }
         return Selector::IsSupportedInput(a);
     }
 
@@ -328,26 +362,31 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
         return Selector::VisitKernels(a, static_cast<Visitor&&>(visitor));
     }
 
-    // Validate the input before construction. Compact arguments discard layout
-    // metadata and additionally require fmha_fwd_cr_compact_args(a).
+    // Validate the original layout before constructing compact arguments.
     template <typename Input>
     CK_TILE_HOST static auto MakeKargs(const Input& a)
     {
         if constexpr(kUsesCompactArguments)
         {
+            auto view = a;
+            if constexpr(!Base::kCausal && (Base::kM0 == 128 || Base::kM0 == 256))
+                if(!detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(view))
+                    detail::fmha_fwd_cr_fold_dense_heads(view);
             typename Pipeline::Arguments result{};
-            static_cast<detail::fmha_cr::Arguments&>(result) = {a.q_ptr,
-                                                                a.k_ptr,
-                                                                a.v_ptr,
-                                                                a.o_ptr,
-                                                                static_cast<float*>(a.lse_ptr),
-                                                                a.batch,
-                                                                a.nhead_q,
-                                                                a.seqlen_q,
-                                                                a.seqlen_k,
-                                                                a.scale_s};
+            static_cast<detail::fmha_cr::Arguments&>(result) = {view.q_ptr,
+                                                                view.k_ptr,
+                                                                view.v_ptr,
+                                                                view.o_ptr,
+                                                                static_cast<float*>(view.lse_ptr),
+                                                                view.batch,
+                                                                view.nhead_q,
+                                                                view.seqlen_q,
+                                                                view.seqlen_k,
+                                                                view.scale_s};
             if constexpr(Pipeline::kCompactGqa)
-                result.kv_heads = a.nhead_k;
+                result.kv_heads = view.nhead_k;
+            if constexpr(Base::kM0 == 256 && Base::kCausal)
+                result.layout = view.nhead_stride_q == 128 ? 0 : 1;
             return result;
         }
         else
@@ -467,7 +506,21 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
             view.mask_type                            = Base::kCausal ? 1 : 0;
             view.window_size_left                     = -1;
             view.window_size_right                    = Base::kCausal ? 0 : -1;
-            if(!Base::kCompact || !detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(view))
+            if constexpr(Base::kM0 == 256 && Base::kCausal)
+            {
+                if(a.layout != 0 && a.layout != 1)
+                    return false;
+                if(a.layout == 1)
+                {
+                    view.stride_q = view.stride_k = view.stride_v = view.stride_o = 128;
+                    view.nhead_stride_q = view.nhead_stride_o = int64_t{a.sq} * 128;
+                    view.nhead_stride_k = view.nhead_stride_v = int64_t{a.sk} * 128;
+                }
+                if(!detail::fmha_fwd_cr_causal_wide_args(view))
+                    return false;
+            }
+            else if(!Base::kCompact ||
+                    !detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(view))
                 return false;
             if constexpr(Tuning::kSequence != 0)
                 if(a.batch != 32 || a.heads != 8 || a.sq != Tuning::kSequence ||

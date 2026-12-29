@@ -128,11 +128,10 @@ struct BlockFmhaPipelineQRKSVSTdmCr
         ((kHeadDim == 128 && kValueDim == 128 &&
           ((kM0 == 64 && kN0 == 64) || (kM0 == 128 && (kN0 == 64 || kN0 == 128)))) ||
          (kHeadDim == 64 && kValueDim == 64 && kM0 == 128 && kN0 == 64));
-    static constexpr bool kCompact = (kM0 == kN0 || (kM0 == 256 && kN0 == 128 && !kCausal)) &&
-                                     std::is_same_v<QDataType, bf16_t> && kHeadDim == 128 &&
-                                     kValueDim == 128 && !Problem::kIsGroupMode &&
-                                     !Problem::kPadHeadDimQ && !Problem::kPadHeadDimV &&
-                                     !kGeneralArguments;
+    static constexpr bool kCompact =
+        (kM0 == kN0 || (kM0 == 256 && kN0 == 128)) && std::is_same_v<QDataType, bf16_t> &&
+        kHeadDim == 128 && kValueDim == 128 && !Problem::kIsGroupMode && !Problem::kPadHeadDimQ &&
+        !Problem::kPadHeadDimV && !kGeneralArguments;
     static_assert(std::is_same_v<QDataType, bf16_t> || std::is_same_v<QDataType, half_t>);
     static_assert(std::is_same_v<typename Problem::KDataType, QDataType> &&
                   std::is_same_v<typename Problem::VDataType, QDataType> &&
@@ -142,7 +141,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                    kHeadDim % 32 == 0) ||
                   (kHeadDim == 192 && kValueDim == 128));
     static_assert(kM0 != 256 || (std::is_same_v<QDataType, bf16_t> && kN0 == 128 &&
-                                 kHeadDim == 128 && kValueDim == 128 && !kCausal && !kIsGroupMode &&
+                                 kHeadDim == 128 && kValueDim == 128 && !kIsGroupMode &&
                                  !kStoreLSE && !kPadSeqLenQ && !kPadSeqLenK && !kPadHeadDimQ &&
                                  !kPadHeadDimV && !kGeneralArguments && !Problem::kSkipMinSeqlenQ));
     static_assert(kM0 == 256 ||
@@ -341,7 +340,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     CK_TILE_DEVICE static void Run(Args a)
     {
         constexpr bool compact = std::is_same_v<Args, Arguments> ||
-                                 std::is_same_v<Args, detail::fmha_cr::DenseGqaArguments>;
+                                 std::is_same_v<Args, detail::fmha_cr::DenseGqaArguments> ||
+                                 std::is_same_v<Args, detail::fmha_cr::CausalArguments>;
         static_assert(kM0 != 256 || (compact && std::is_same_v<Tuning, FmhaTdmCrTuning<>>));
         if constexpr(!compact)
         {
@@ -487,15 +487,16 @@ struct FmhaTdmCrPipelineVariant : Pipeline
     }
 };
 
-// Compact BSHD variants retain their small device ABI through the shared kernel.
 template <typename Pipeline, typename Tuning_, bool Gqa = false>
 struct FmhaTdmCrCompactPipelineVariant : Pipeline
 {
-    using Arguments =
-        std::conditional_t<Gqa, detail::fmha_cr::DenseGqaArguments, typename Pipeline::Arguments>;
+    using Arguments = std::conditional_t<
+        Pipeline::kM0 == 256 && Pipeline::kCausal,
+        detail::fmha_cr::CausalArguments,
+        std::conditional_t<Gqa, detail::fmha_cr::DenseGqaArguments, typename Pipeline::Arguments>>;
     using Tuning                                = Tuning_;
     static constexpr bool kUsesCompactArguments = true;
-    static constexpr bool kCompactGqa           = Gqa;
+    static constexpr bool kCompactGqa = Gqa || (Pipeline::kM0 == 256 && Pipeline::kCausal);
     static_assert(Pipeline::kCompact);
     static_assert(!Gqa || Pipeline::kM0 == 256);
     static_assert(Pipeline::kM0 != 256 || std::is_same_v<Tuning, FmhaTdmCrTuning<>>);

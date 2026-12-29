@@ -27,6 +27,12 @@ struct Arguments
     float scale;
 };
 
+struct CausalArguments : Arguments
+{
+    int kv_heads;
+    int layout;
+};
+
 struct DenseGqaArguments : Arguments
 {
     int kv_heads;
@@ -185,7 +191,8 @@ template <bool Causal,
 CK_TILE_DEVICE void run(Args a)
 {
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
-    constexpr bool DenseGqa   = std::is_same_v<Args, DenseGqaArguments>;
+    constexpr bool WideCausal = std::is_same_v<Args, CausalArguments>;
+    constexpr bool DenseGqa   = std::is_same_v<Args, DenseGqaArguments> || WideCausal;
     constexpr bool Generic    = !std::is_same_v<Args, Arguments> && !DenseGqa;
     constexpr bool General    = std::is_base_of_v<GeneralArguments, Args>;
     constexpr bool HeadPadded = std::is_base_of_v<HeadPaddedArguments, Args>;
@@ -197,12 +204,12 @@ CK_TILE_DEVICE void run(Args a)
                           Args::kHasLogitsSoftCap || Args::kVirtualSink))) &&
         !(DQ == 32 && KeyTile == 64 && !HeadPadded);
     constexpr int D = DQ, Waves = Tile == 256 ? 8 : 4, QM = Tile / (16 * Waves), BM = Tile,
-                  BN                = KeyTile;
-    constexpr bool UnrollDenseTiles = !Generic && !Causal && !StoreLSE && !Pad && DQ == 128 &&
-                                      DV == 128 && (BM == 128 || BM == 256) && BN == 128 &&
-                                      StaticS == 0 && QueryTiles == 0 && GridGroup == 0 &&
-                                      LoopUnroll == 1;
-    constexpr bool DeepPrefetch = UnrollDenseTiles && BM == 256;
+                  BN           = KeyTile;
+    constexpr bool UnrollTiles = !Generic && (!Causal || WideCausal) && !StoreLSE && !Pad &&
+                                 DQ == 128 && DV == 128 && (BM == 128 || BM == 256) && BN == 128 &&
+                                 StaticS == 0 && QueryTiles == 0 && GridGroup == 0 &&
+                                 LoopUnroll == 1;
+    constexpr bool DeepPrefetch = UnrollTiles && BM == 256;
     // The -infinity seed makes overflow correction initialize the first maximum.
     constexpr bool InitializeWithGuard = DeepPrefetch && std::is_same_v<T, __bf16>;
     constexpr int Stages               = DeepPrefetch ? 4 : 2;
@@ -221,7 +228,8 @@ CK_TILE_DEVICE void run(Args a)
         OptimizeNativeValue && std::is_same_v<Args, StridedArguments> &&
         (std::is_same_v<T, _Float16> || (std::is_same_v<T, __bf16> && !Causal)) && DQ == 128 &&
         DV == 128 && BM == 128 && BN == 128;
-    constexpr bool SoftmaxV = (DeferredValueWait && BM == 128) || LateValue || DelayNativeValue;
+    constexpr bool SoftmaxV =
+        (DeferredValueWait && BM == 128) || LateValue || DelayNativeValue || WideCausal;
     // Wide causal ALiBi tiles rescale often enough to favor a maximum before
     // every exponentiation. A finite base also avoids per-lane reinitialization
     // while a row is fully masked; those tiles still contribute zero weight.
@@ -353,9 +361,19 @@ CK_TILE_DEVICE void run(Args a)
     int64_t vbase = kbase, obase = qbase, lbase = int64_t(bh) * a.sq;
     if constexpr(DenseGqa)
     {
-        static_assert(!Causal && !StoreLSE && !Pad && FullQ && BM == 256 && BN == 128);
+        static_assert((!Causal || WideCausal) && !StoreLSE && !Pad && FullQ && BM == 256 &&
+                      BN == 128);
         kstride = vstride = a.kv_heads * D;
         kbase = vbase = int64_t(batch) * a.sk * kstride + head / (heads / a.kv_heads) * D;
+    }
+    if constexpr(WideCausal)
+    {
+        if(a.layout == 1)
+        {
+            qstride = kstride = vstride = row_stride = D;
+            qbase = obase = int64_t(bh) * a.sq * D;
+            kbase = vbase = (int64_t(batch) * a.kv_heads + head / (heads / a.kv_heads)) * a.sk * D;
+        }
     }
     if constexpr(Args::kPrepared)
     {
@@ -1518,7 +1536,35 @@ CK_TILE_DEVICE void run(Args a)
         if(start < end)
             iteration(std::true_type{}, std::false_type{}, start);
     }
-    else if constexpr(UnrollDenseTiles)
+    else if constexpr(WideCausal)
+    {
+        int start          = begin;
+        const int full_end = tile * BM;
+#pragma unroll 1
+        for(; start <= full_end - 4 * BN; start += 4 * BN)
+        {
+            iteration_body(
+                std::false_type{}, std::false_type{}, start, std::false_type{}, std::true_type{});
+            stage = (stage + 1) & 3;
+            iteration_body(std::false_type{},
+                           std::false_type{},
+                           start + BN,
+                           std::false_type{},
+                           std::true_type{});
+            stage = (stage + 1) & 3;
+            iteration(std::false_type{}, std::false_type{}, start + 2 * BN);
+            stage = (stage + 1) & 3;
+            iteration(std::false_type{}, std::false_type{}, start + 3 * BN);
+            stage = (stage + 1) & 3;
+        }
+#pragma unroll 1
+        for(; start < full_end; start += BN, stage = (stage + 1) & 3)
+            iteration(std::false_type{}, std::false_type{}, start);
+#pragma unroll 1
+        for(; start < end; start += BN, stage = (stage + 1) & 3)
+            iteration(std::true_type{}, std::false_type{}, start);
+    }
+    else if constexpr(UnrollTiles)
     {
         int start = begin;
         // Keep stage indices constant within each four-tile group.

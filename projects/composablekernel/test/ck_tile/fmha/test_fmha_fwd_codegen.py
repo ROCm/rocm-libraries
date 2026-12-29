@@ -512,6 +512,88 @@ class _CompiledDispatcher:
 
 
 class TestGfx125TdmCrCodegen(unittest.TestCase):
+    def test_dense_bhsd_head_folding_preserves_tensor_offsets(self):
+        source = r"""
+#include "ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp"
+#include <cassert>
+int main() {
+    using namespace ck_tile::detail;
+    alignas(16) float storage[4]{};
+    for(int heads : {8, 32}) {
+        FmhaFwdCrInput a{};
+        a.q_ptr = a.k_ptr = a.v_ptr = a.o_ptr = storage;
+        a.batch = 2; a.nhead_q = heads; a.nhead_k = 8;
+        a.hdim_q = a.hdim_v = 128;
+        a.seqlen_q = a.max_seqlen_q = 512; a.seqlen_k = 768;
+        a.scale_s = 0.125f;
+        a.window_size_left = a.window_size_right = -1;
+        a.stride_q = a.stride_k = a.stride_v = a.stride_o = 128;
+        a.nhead_stride_q = a.nhead_stride_o = a.seqlen_q * 128;
+        a.nhead_stride_k = a.nhead_stride_v = a.seqlen_k * 128;
+        a.batch_stride_q = a.batch_stride_o = a.nhead_stride_q * heads;
+        a.batch_stride_k = a.batch_stride_v = a.nhead_stride_k * a.nhead_k;
+        auto folded = a;
+        assert(fmha_fwd_cr_fold_dense_heads(folded));
+        assert(fmha_fwd_cr_compact_args(folded));
+        for(int batch = 0; batch < a.batch; ++batch)
+            for(int head = 0; head < heads; ++head)
+                for(int row : {0, 127, 511}) {
+                    const int ratio = heads / a.nhead_k;
+                    const int fb = batch * a.nhead_k + head / ratio;
+                    const int fq = head % ratio * a.seqlen_q + row;
+                    assert(batch * a.batch_stride_q + head * a.nhead_stride_q + row * a.stride_q ==
+                           fb * folded.batch_stride_q + fq * folded.stride_q);
+                    assert(batch * a.batch_stride_o + head * a.nhead_stride_o + row * a.stride_o ==
+                           fb * folded.batch_stride_o + fq * folded.stride_o);
+                    assert(batch * a.batch_stride_k + head / ratio * a.nhead_stride_k ==
+                           fb * folded.batch_stride_k);
+                    assert(batch * a.batch_stride_v + head / ratio * a.nhead_stride_v ==
+                           fb * folded.batch_stride_v);
+                }
+        for(int invalid = 0; invalid < 8; ++invalid) {
+            auto bad = a;
+            if(invalid == 0) bad.stride_q += 64;
+            if(invalid == 1) bad.nhead_stride_o += 128;
+            if(invalid == 2) bad.batch_stride_v += 128;
+            if(invalid == 3) bad.mask_type = 2;
+            if(invalid == 4) bad.lse_ptr = storage;
+            if(invalid == 5) bad.nhead_q = std::numeric_limits<int32_t>::max() - 7;
+            if(invalid == 6) bad.max_seqlen_q += 1;
+            if(invalid == 7) bad.seqstart_q_ptr = storage;
+            const auto before = bad;
+            assert(!fmha_fwd_cr_fold_dense_heads(bad));
+            assert(bad.batch == before.batch && bad.seqlen_q == before.seqlen_q &&
+                   bad.nhead_q == before.nhead_q && bad.nhead_stride_o == before.nhead_stride_o);
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="fmha-cr-head-folding-") as directory:
+            root = Path(directory)
+            (root / "contract.cpp").write_text(source)
+            compiled = subprocess.run(
+                [
+                    _HOST_CXX,
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    str(_CK_ROOT / "include"),
+                    str(root / "contract.cpp"),
+                    "-o",
+                    str(root / "contract"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            checked = subprocess.run(
+                [str(root / "contract")], capture_output=True, text=True
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
     def test_default_cr_scope_is_bf16_exact_d128_inference(self):
         _, generated = get_fwd_blobs(
             ["gfx1250"], "*qr_tdm*", 0, [32, 64, 96, 128, 160, 192], "simplified"
@@ -593,7 +675,6 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                     dtype == "bf16"
                     and dq == dv == 128
                     and not (group or lse or dropout)
-                    and (mask or layout == 0)
                 ):
                     expected = cr_only.run(**args)[0]
                     self.assertGreater(actual, 0)
@@ -666,10 +747,17 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                     explicit = cr_only.run(**case)[0]
                     self.assertGreater(actual, 0)
                     self.assertIn("_qr_tdm_cr_", names[2][explicit])
-                    if (
-                        use_cr
-                        and not padding
-                        and (layout == 0 or 2048 < length <= 4096)
+                    folded = (
+                        layout == 1
+                        and 1024 <= length <= 4096
+                        and batch * heads * (length // 128) >= cus
+                    )
+                    if not padding and (
+                        folded
+                        or (
+                            use_cr
+                            and (layout == 0 or 2048 < length <= 4096 or length >= 8192)
+                        )
                     ):
                         self.assertEqual(names[0][actual], names[2][explicit])
                         self.assertIn("_qr_tdm_cr_", names[0][actual])
@@ -691,10 +779,10 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 (2, 32, 8, 1024, -1, (96, 256)),
                 (1, 128, 8, 1024, -1, ()),
                 (2, 32, 8, 2048, -1, ()),
-                (1, 8, 8, 8192, -1, (96, 256)),
+                (1, 8, 8, 8192, -1, (256,)),
                 (1, 8, 8, 8192, 2048, ()),
-                (2, 32, 8, 16384, -1, (96,)),
-                (2, 32, 8, 32768, -1, (96, 256)),
+                (2, 32, 8, 16384, -1, ()),
+                (2, 32, 8, 32768, -1, ()),
                 (2, 32, 8, 65536, 2048, ()),
             ):
                 case = args | dict(
@@ -821,6 +909,18 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                             previous = original.run(**case)[0]
                             self.assertIn(selected, names)
                             self.assertIn(previous, original_names)
+                            if (
+                                length >= 4096
+                                and heads * (length // 256) >= 2 * cus
+                                and mask in (1, 2)
+                                and left < 0
+                            ):
+                                self.assertEqual(
+                                    names[selected], original_names[previous]
+                                )
+                                self.assertIn("_batch_b256x128x", names[selected])
+                                self.assertIn("_qr_tdm_cr_", names[selected])
+                                continue
                             if filter_fn is None and (
                                 length <= 2048
                                 or (left < 0 and (heads <= 16 or length >= 32768))
@@ -1147,9 +1247,7 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
             gqa = base | dict(nhead_q=heads, nhead_k=kv_heads)
             with self.subTest(heads=heads, kv_heads=kv_heads):
                 self.assertEqual(dispatch.run(**gqa), [wide])
-                self.assertNotEqual(
-                    dispatch.run(**(gqa | dict(bshd=2, layout=1))), [wide]
-                )
+                self.assertEqual(dispatch.run(**(gqa | dict(bshd=2, layout=1))), [wide])
                 self.assertNotEqual(
                     dispatch.run(**(gqa | dict(seqlen_q=4096, seqlen_k=4096))), [wide]
                 )
@@ -1162,7 +1260,6 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
             dict(seqlen_q=7936, seqlen_k=7936),
             dict(seqlen_q=8320, seqlen_k=8320),
             dict(seqlen_k=16384),
-            dict(bshd=2, layout=1),
             dict(input_padding=8),
             dict(scale_s=-0.08838835),
             dict(mask=1, window_size_right=0),
@@ -1172,18 +1269,66 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                 self.assertNotEqual(selected, [-1])
                 self.assertNotEqual(selected, [wide])
         self.assertEqual(dispatch.run(**(base | dict(batch=1))), [wide])
+        self.assertEqual(dispatch.run(**(base | dict(bshd=2, layout=1))), [wide])
+        self.assertEqual(
+            dispatch.run(**(base | dict(bshd=2, layout=1, seqlen_k=16384))), [wide]
+        )
         self.assertNotEqual(dispatch.run(num_cus=257, **(base | dict(batch=1))), [wide])
         for changes in (dict(lse=1), dict(dropout=1), dict(has_sink_ptr=1)):
             with self.subTest(**changes):
                 self.assertEqual(dispatch.run(**(base | changes)), [-1])
 
+    def test_wide_causal_dispatch_boundaries(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"], "*qr_tdm_cr*", 0, [128], "simplified"
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        wide = dispatch.expected_id(bm0=256, bn0=128, mask="s_mask")
+        for layout, mask, heads in itertools.product((0, 1), (1, 2), (8, 32, 128)):
+            base = dict(
+                dtype="bf16",
+                hdim_q=128,
+                hdim_v=128,
+                batch=2,
+                nhead_q=heads,
+                nhead_k=8,
+                bshd=layout + 1,
+                layout=layout,
+                seqlen_q=16384,
+                seqlen_k=16384,
+                mask=mask,
+                window_size_left=-1,
+                window_size_right=0,
+            )
+            with self.subTest(**base):
+                self.assertEqual(dispatch.run(**base), [wide])
+                for changes in (
+                    dict(seqlen_q=2048, seqlen_k=2048),
+                    dict(seqlen_q=16512, seqlen_k=16512),
+                    dict(seqlen_k=32768),
+                    dict(window_size_left=2048),
+                    dict(window_size_right=128),
+                    dict(mask=3),
+                    dict(input_padding=64),
+                    dict(scale_s=-0.125),
+                    dict(batch=1, nhead_q=1, nhead_k=1),
+                    dict(has_cu_sq=1),
+                    dict(has_cu_sk=1),
+                    dict(has_sq_ptr=1),
+                    dict(has_sk_ptr=1),
+                ):
+                    with self.subTest(**changes):
+                        self.assertNotEqual(dispatch.run(**(base | changes)), [wide])
+                for changes in (dict(lse=1), dict(dropout=1), dict(has_sink_ptr=1)):
+                    self.assertEqual(dispatch.run(**(base | changes)), [-1])
+
     def test_inventory_and_filtered_dispatch(self):
         pool, kernels = get_fwd_blobs(["gfx1250"], "*qr_tdm_cr*", 0, [-1], "simplified")
-        self.assertEqual(len(kernels), 5)
+        self.assertEqual(len(kernels), 6)
         self.assertEqual(
             {(k.F_tile.F_bm0, k.F_tile.F_bn0, k.F_pipeline.F_mask) for k in kernels},
             {(m, m, mask) for m in (64, 128) for mask in ("s_no", "s_mask")}
-            | {(256, 128, "s_no")},
+            | {(256, 128, mask) for mask in ("s_no", "s_mask")},
         )
         for k in kernels:
             self.assertEqual(
@@ -5273,7 +5418,7 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # counts (12180 / 16756, with the fp8 bm0=64 blockscale tiles) plus under 4% headroom; the
         # default optdim build is much smaller. They allow further pruning while catching growth.
         for mask, total, q64_count, cr_total in (
-            ("simplified", 12500, 160, 5),
+            ("simplified", 12500, 160, 6),
             ("generic", 17300, 192, 0),
         ):
             with self.subTest(mask=mask):

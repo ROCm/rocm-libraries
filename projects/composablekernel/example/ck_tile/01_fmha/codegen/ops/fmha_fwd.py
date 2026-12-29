@@ -351,6 +351,23 @@ class CppConstraint:
         return CppConstraint(f"({str(self)}) && ({str(other)})")
 
 
+def qr_tdm_cr_causal_m256_range() -> CppConstraint:
+    return CppConstraint(
+        "a.seqlen_q >= 4096 && get_num_blocks(256) >= 2 * num_cus && "
+        "ck_tile::detail::fmha_fwd_cr_causal_wide_args(a)"
+    )
+
+
+def qr_tdm_cr_folded_m128_range() -> CppConstraint:
+    return CppConstraint(
+        "a.mask_type == 0 && a.seqlen_q % 128 == 0 && "
+        "a.seqlen_k >= 1024 && a.seqlen_k <= 4096 && "
+        "get_num_blocks(128) >= num_cus && "
+        "!ck_tile::detail::fmha_fwd_cr_compact_args<true>(a) && "
+        "ck_tile::detail::fmha_fwd_cr_wide_args(a)"
+    )
+
+
 def qr_tdm_cr_default_range() -> CppConstraint:
     layouts = []
     for bshd in (True, False):
@@ -372,12 +389,12 @@ def qr_tdm_cr_default_range() -> CppConstraint:
             )
         layouts.append("(" + " && ".join(strides) + ")")
     bshd, bhsd = layouts
-    # CR favors contiguous BSHD dense and medium BHSD dense. Masked launches
-    # defer to sched's wide tile and avoid short sparse grids.
     dense = (
         f"(({bshd}) && (a.max_seqlen_q > 2048 || int64_t{{a.batch}} * a.nhead_q > 32)) || "
-        f"(({bhsd}) && a.seqlen_q == a.seqlen_k && "
-        "a.max_seqlen_q > 2048 && a.max_seqlen_q <= 4096)"
+        f"(({bhsd}) && ((a.seqlen_q == a.seqlen_k && "
+        "a.max_seqlen_q > 2048 && a.max_seqlen_q <= 4096) || "
+        "(a.seqlen_q >= 8192 && a.seqlen_k >= 8192 && a.seqlen_q % 256 == 0 && "
+        "get_num_blocks(256) >= num_cus && ck_tile::detail::fmha_fwd_cr_wide_args(a))))"
     )
     masked = (
         f"!({GFX125_D128_SCHED_M256_N128_CONSTRAINT}) && "
@@ -387,7 +404,8 @@ def qr_tdm_cr_default_range() -> CppConstraint:
         "(a.max_seqlen_q < 2048 && int64_t{a.batch} * a.nhead_q < 128)))"
     )
     return CppConstraint(
-        f"(a.mask_type == 0 && ({dense})) || (a.mask_type != 0 && ({masked}))"
+        f"(a.mask_type == 0 && (({dense}) || ({qr_tdm_cr_folded_m128_range()}))) || "
+        f"(a.mask_type != 0 && (({qr_tdm_cr_causal_m256_range()}) || ({masked})))"
     )
 
 
@@ -888,23 +906,28 @@ class FmhaFwdApiPool:
                         replace(
                             trait,
                             constraint=trait.constraint
-                            & qr_tdm_cr_masked_m128_preference(),
+                            & (
+                                qr_tdm_cr_folded_m128_range()
+                                if trait.mask in ("no", "s_no")
+                                else qr_tdm_cr_masked_m128_preference()
+                            ),
                         )
                         for trait in traits
                         if trait.pipeline_tag == "qr_tdm_cr"
                         and trait.bm0 == trait.bn0 == 128
-                        and trait.mask not in ("no", "s_no")
                     ]
                     traits = (
-                        preferred_cr
-                        + sorted(
-                            (
-                                trait
-                                for trait in traits
-                                if trait.pipeline_tag == "qr_tdm_cr"
-                            ),
-                            key=lambda trait: trait.bm0 != 256,
-                        )
+                        [
+                            trait
+                            for trait in traits
+                            if trait.pipeline_tag == "qr_tdm_cr" and trait.bm0 == 256
+                        ]
+                        + preferred_cr
+                        + [
+                            trait
+                            for trait in traits
+                            if trait.pipeline_tag == "qr_tdm_cr" and trait.bm0 != 256
+                        ]
                         + [
                             trait
                             for trait in traits
@@ -2757,7 +2780,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     and kernel_ctx.tile.F_pipeline_tag == "qr_tdm_cr"
                     and (
                         kernel_ctx.tile.F_bm0 != 256
-                        or kernel_ctx.pipeline.F_mask == "s_no"
+                        or kernel_ctx.pipeline.F_mask in ("s_no", "s_mask")
                     )
                 )
             is_qr_tdm_sched_pipeline = kernel_ctx.pipeline.tag == "qr_tdm_sched"
@@ -3030,11 +3053,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                             F_rm0=8,
                             F_rm1=8,
                             F_constraint=CppConstraint(
-                                "a.seqlen_q == a.seqlen_k && a.seqlen_q >= 8192 && "
+                                f"({qr_tdm_cr_causal_m256_range()}) || "
+                                "(a.mask_type == 0 && a.seqlen_q >= 8192 && a.seqlen_k >= 8192 && "
                                 "a.seqlen_q % 256 == 0 && "
                                 "int64_t{a.batch} * a.nhead_q * (a.seqlen_q / 256) >= num_cus && "
-                                "ck_tile::detail::fmha_fwd_cr_compact_args<true>(a) && "
-                                "!ck_tile::detail::fmha_fwd_cr_has_static_tuning(a)"
+                                "ck_tile::detail::fmha_fwd_cr_wide_args(a) && "
+                                "(!ck_tile::detail::fmha_fwd_cr_compact_args<true>(a) || "
+                                "(a.seqlen_q == a.seqlen_k && "
+                                "!ck_tile::detail::fmha_fwd_cr_has_static_tuning(a))))"
                             ),
                         )
                     )
