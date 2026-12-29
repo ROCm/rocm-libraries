@@ -9,6 +9,7 @@ told to compute. The spatial cluster itself is gfx1250 hardware: here the launch
 supplies the ids a cluster launch would have, and the XCC a cluster would run on.
 """
 
+import itertools
 import struct
 from collections import Counter
 from contextlib import contextmanager
@@ -22,10 +23,13 @@ from rocisa.instruction import SMovB32
 from tensilelite.Common.DataType import DataType
 from tensilelite.Component import Component
 from tensilelite.Components import WorkGroupMappingAlgos
+from tensilelite.Components.ClusterTileMapping import ClusterTileMapping
 from tensilelite.Components.StreamK import StreamKTwoTileDPFirst
+from tensilelite.Components.TileProcessingStrategy import DataParallel
 from tensilelite.Components.WorkAssignment import StaticGrid
 from gpu_test_helpers import (
     GPU_MARKS, assemble_kernel, generate_kernel_asm, generate_load_params, init_rocisa, run_on_gpu,
+    run_scalar_kernel,
 )
 from test_persistent_assignment_execution import _Writer
 
@@ -75,7 +79,8 @@ class _ClusterWriter(_Writer):
 def _kernel(strategy, cluster, mapping=-1):
     return {"TileProcessingStrategy": strategy, "WorkAssignment": "StaticGrid",
             "ClusterDim": list(cluster), "ClusterBarrier": False, "ClusterAIDMapping": mapping,
-            "SpaceFillingAlgo": [], "NumThreads": 64, "WavefrontSize": 64,
+            "SpaceFillingAlgo": [], "WorkGroupMappingXCC": 1, "GlobalSplitU": 0,
+            "MacroTile0": 32, "MacroTile1": 32, "NumThreads": 64, "WavefrontSize": 64,
             "PrefetchGlobalRead": 0, "ReuseAcrossPersistent": 0,
             "ProblemType": {"NumIndicesC": 3, "NumIndicesFree": 2, "FusedA2A": "None",
                             "ComputeDataType": DataType("S")}}
@@ -92,7 +97,9 @@ def _run_launch(monkeypatch, tmp_path, kernel, processing, registers, inputs, ou
     monkeypatch.setattr(Component.XCCMapping, "find", lambda writer: lambda writer, kernel: Module("no XCC remap"))
     assignment = StaticGrid()
     initialize = assignment.initialize(writer, kernel, processing)
-    activate = assignment.activateReservedOrAcquire(writer, kernel, processing, {}, {})
+    activate = Module("graWorkGroup")
+    activate.add(assignment.activateReservedOrAcquire(writer, kernel, processing, {}, {}))
+    activate.add(WorkGroupMappingAlgos.DefaultWGM(writer, kernel, "WGM"))
     close = assignment.closeLoop(writer, kernel)
 
     args = [("launch", 8, "global_buffer", "u32"), ("output", 8, "global_buffer", "u32")]
@@ -148,6 +155,11 @@ def _cluster_launch(cluster, clusters, xcc=lambda c: 0):
     cs, ck = cluster
     groups = [(c, peer) for c in range(clusters) for peer in range(cs * ck)]
     return groups, [(c * cs + peer % cs, peer // cs, xcc(c)) for c, peer in groups]
+
+
+def _tiles(tiles):
+    """Every (M, N, batch) tile of the problem."""
+    return itertools.product(*map(range, tiles))
 
 
 def _block_count(cluster, tiles):
@@ -231,12 +243,13 @@ def _problem_tiles(cluster, blocks, missing):
     return m, n, blocks[2]
 
 
-@pytest.mark.parametrize("uniform_order", [0, 1])
-@pytest.mark.parametrize("cluster,mapping", [((2, 2), -1), ((2, 2), -2), ((4, 1), -2)])
-@pytest.mark.parametrize("name", _STREAMK_LAUNCHES)
-def test_streamk_cluster_launch_computes_every_iteration_once(
-    monkeypatch, tmp_path, name, cluster, mapping, uniform_order,
-):
+def _use_launch_table_xcc(monkeypatch):
+    # The device supplies the XCC with a gfx1250 message; the launch table stands in for it.
+    monkeypatch.setattr(WorkGroupMappingAlgos, "loadClusterXCC",
+                        lambda module, dst: module.add(SMovB32(sgpr(dst), sgpr("ClusterXCC"))))
+
+
+def _check_streamk_launch(monkeypatch, tmp_path, name, cluster, mapping, uniform_order):
     shape, missing, clusters, skTiles, (xccs, aids), firstXcc = _STREAMK_LAUNCHES[name]
     tiles = _problem_tiles(cluster, shape, missing)
     blocks = _block_count(cluster, tiles)
@@ -246,9 +259,7 @@ def test_streamk_cluster_launch_computes_every_iteration_once(
     def xcc(c):
         return (firstXcc + c) % (xccs or 8)
 
-    # The device supplies the XCC with a gfx1250 message; the launch table stands in for it.
-    monkeypatch.setattr(WorkGroupMappingAlgos, "loadClusterXCC",
-                        lambda module, dst: module.add(SMovB32(sgpr(dst), sgpr("ClusterXCC"))))
+    _use_launch_table_xcc(monkeypatch)
     inputs = {
         "NumWorkGroups0": tiles[0], "NumWorkGroups1": tiles[1], "SizesFree+2": tiles[2],
         "skGrid": clusters, "skTiles": skTiles, "ItersPerTile": _ITERS,
@@ -283,5 +294,96 @@ def test_streamk_cluster_launch_computes_every_iteration_once(
                          for block, lo, hi in work], (c, peer)
         computed.update((m, n, batch, k) for _, m, n, batch, phantom, lo, hi in trace if not phantom
                         for k in range(lo, hi))
-    assert computed == Counter({(m, n, batch, k): 1 for m in range(tiles[0]) for n in range(tiles[1])
-                                for batch in range(tiles[2]) for k in range(_ITERS)})
+    assert computed == Counter({(*tile, k): 1 for tile in _tiles(tiles) for k in range(_ITERS)})
+
+
+@pytest.mark.parametrize("uniform_order", [0, 1])
+@pytest.mark.parametrize("cluster,mapping", [((2, 2), -1), ((2, 2), -2), ((4, 1), -2)])
+@pytest.mark.parametrize("name", _STREAMK_LAUNCHES)
+def test_streamk_cluster_launch_computes_every_iteration_once(
+    monkeypatch, tmp_path, name, cluster, mapping, uniform_order,
+):
+    _check_streamk_launch(monkeypatch, tmp_path, name, cluster, mapping, uniform_order)
+
+
+# 3 on the M axis, on the N axis, on one axis of a 2-D cluster, and on both.
+_NON_POW2_CLUSTERS = [(3, 1), (1, 3), (2, 3), (3, 2), (3, 3)]
+
+
+@pytest.mark.parametrize("cluster", _NON_POW2_CLUSTERS)
+@pytest.mark.parametrize("name", ["streamk_only", "uneven_whole_blocks_then_streamk", "six_xccs"])
+def test_streamk_non_power_of_two_cluster_computes_every_iteration_once(monkeypatch, tmp_path, name, cluster):
+    _check_streamk_launch(monkeypatch, tmp_path, name, cluster, mapping=-2, uniform_order=0)
+
+
+def test_streamk_partial_slots_are_one_per_worker_and_peer(tmp_path):
+    """Flags and workspace: slot = producer cluster * peers + peer."""
+    launches = [(cluster, worker, peer) for cluster in [(2, 2), *_NON_POW2_CLUSTERS]
+                for worker in (0, 1, 10) for peer in (0, cluster[0] * cluster[1] - 1)]
+    writer = _Writer({}, None, [("StreamKClusterPeer", 1)] + [(f"Slot{i}", 1) for i in range(len(launches))])
+    body = Module("partial slots")
+    for i, (cluster, worker, peer) in enumerate(launches):
+        body.add(SMovB32(sgpr("StreamKClusterPeer"), peer))
+        body.add(ClusterTileMapping.physicalSlot({"ClusterDim": list(cluster)}, f"Slot{i}", worker))
+    slots = run_scalar_kernel(writer, body, {}, [f"Slot{i}" for i in range(len(launches))], tmp_path)
+    for i, (cluster, worker, peer) in enumerate(launches):
+        assert slots[f"Slot{i}"] == (worker * cluster[0] * cluster[1] + peer,) * 64, (cluster, worker, peer)
+
+
+def _run_data_parallel(monkeypatch, tmp_path, cluster, tiles, clusters, mapping=-1, wgm=1,
+                       partition=(8, 2), firstXcc=0):
+    """[(cluster, peer)], and the (WorkGroup0, WorkGroup1, WorkGroup2, phantom) trace of each work-group."""
+    xccs, aids = partition
+    _use_launch_table_xcc(monkeypatch)
+    inputs = {
+        "NumWorkGroups0": tiles[0], "NumWorkGroups1": tiles[1], "SizesFree+2": tiles[2],
+        "PersistentGrid": clusters * cluster[0] * cluster[1],
+        "WGM": (aids << 22) | (xccs << 16) | (wgm & 0xFFFF),
+    }
+    groups, launch = _cluster_launch(cluster, clusters, lambda c: (firstXcc + c) % xccs)
+    traces = _run_launch(monkeypatch, tmp_path, _kernel("DataParallel", cluster, mapping), DataParallel(),
+                         ("PersistentGrid", "NextTile", "TotalTiles", "ClusterAIDStart"), inputs,
+                         ("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"), launch,
+                         slots=-(-_block_count(cluster, tiles) // clusters) + 1)
+    return groups, traces
+
+
+# Edges that end inside a cluster on either axis, on both and on neither, and a problem
+# narrower than one cluster; launches with fewer, as many and more clusters than blocks.
+@pytest.mark.parametrize("tiles,clusters", [((1, 1, 1), 2), ((2, 5, 1), 1), ((6, 6, 3), 5), ((10, 11, 1), 8)])
+@pytest.mark.parametrize("cluster", [(2, 2), *_NON_POW2_CLUSTERS])
+def test_data_parallel_cluster_launch_computes_every_tile_once(monkeypatch, tmp_path, cluster, tiles, clusters):
+    groups, traces = _run_data_parallel(monkeypatch, tmp_path, cluster, tiles, clusters)
+    for (c, peer), trace in zip(groups, traces):
+        assert trace == [_peer_tile(cluster, tiles, block, peer)
+                         for block in range(c, _block_count(cluster, tiles), clusters)], (c, peer)
+    assert Counter(tile[:3] for trace in traces for tile in trace if not tile[3]) == Counter(_tiles(tiles))
+
+
+@pytest.mark.parametrize("wgm,partition,firstXcc", [
+    (1, (8, 2), 0), (2, (8, 2), 5), (-3, (6, 2), 1), (2, (8, 1), 3),
+])
+# The remap splits the longer side of the problem: N, then M, for every shape here.
+@pytest.mark.parametrize("grid", [(4, 13), (13, 4)])
+@pytest.mark.parametrize("cluster", [(3, 1), (3, 2), (2, 3), (3, 3)])
+def test_data_parallel_aid_remap_orders_blocks_as_a_power_of_two_cluster(
+    monkeypatch, tmp_path, cluster, grid, wgm, partition, firstXcc,
+):
+    """ClusterAIDMapping orders whole clusters, so the cluster shape must not change the order."""
+    def blocks(shape, tiles):
+        """The block (M, N, batch) that each cluster computes at each step."""
+        groups, traces = _run_data_parallel(monkeypatch, tmp_path, shape, tiles, 8, -2, wgm, partition, firstXcc)
+        assert Counter(tile[:3] for trace in traces for tile in trace if not tile[3]) == Counter(_tiles(tiles))
+        order = {}
+        for (c, peer), trace in zip(groups, traces):
+            path = [(m // shape[0], n // shape[1], batch) for m, n, batch, _ in trace]
+            assert order.setdefault(c, path) == path, "the peers of a cluster share its blocks"
+            for (blockM, blockN, _), (m, n, _, phantom) in zip(path, trace):
+                m0, n0 = blockM * shape[0] + peer % shape[0], blockN * shape[1] + peer // shape[0]
+                assert (m, n) == (min(m0, tiles[0] - 1), min(n0, tiles[1] - 1))
+                assert phantom == int(m0 >= tiles[0] or n0 >= tiles[1])
+        return order
+
+    # The same grid of clusters; the last cluster of the tested shape is not full.
+    tiles = (grid[0] * cluster[0] - (cluster[0] - 1) // 2, grid[1] * cluster[1] - (cluster[1] - 1) // 2, 1)
+    assert blocks(cluster, tiles) == blocks((2, 2), (grid[0] * 2, grid[1] * 2, 1))

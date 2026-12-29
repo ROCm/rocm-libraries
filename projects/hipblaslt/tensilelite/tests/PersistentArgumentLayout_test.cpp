@@ -666,6 +666,32 @@ TEST(PersistentArgumentLayout, ClusterStreamKVersionZeroKeepsPrebuiltScheduling)
     EXPECT_EQ(spatial.grid, 4u);
 }
 
+TEST(PersistentArgumentLayout, ClusterStreamKSchedulesAxesThatAreNotPowersOfTwo)
+{
+    // 3 x 4 tiles and 3 batches.
+    auto problem = clusterProblem(257, 385, 129, 3);
+    auto device  = persistentDevice(36);
+    for(auto [cs, cn, blocksM, blocksN] : std::vector<std::tuple<uint32_t, uint32_t, size_t, size_t>>{
+            {3, 1, 1, 4}, {1, 3, 3, 2}, {2, 3, 2, 2}, {3, 2, 1, 2}, {3, 3, 1, 2}, {5, 3, 1, 2}})
+    {
+        SCOPED_TRACE(::testing::Message() << cs << "," << cn);
+        ContractionSolution solution;
+        configureClusterStreamK(solution, cs, cn);
+        const auto launch = solution.resolvePersistentSettings(problem, device);
+        EXPECT_EQ(launch.clusterSchedule.blocksM, blocksM);
+        EXPECT_EQ(launch.clusterSchedule.blocksN, blocksN);
+        EXPECT_EQ(launch.clusterSchedule.blocks, blocksM * blocksN * 3);
+        EXPECT_EQ(launch.clusterSchedule.physicalGrid, launch.grid * cs * cn);
+    }
+    for(auto [cs, cn] : {std::pair<uint32_t, uint32_t>{16, 1}, {1, 16}, {6, 3}, {1, 1}})
+    {
+        SCOPED_TRACE(::testing::Message() << cs << "," << cn);
+        ContractionSolution solution;
+        configureClusterStreamK(solution, cs, cn);
+        EXPECT_THROW(solution.resolvePersistentSettings(problem, device), std::runtime_error);
+    }
+}
+
 TEST(PersistentArgumentLayout, ClusterStreamKVersionTwoRequiresSupportedCapabilities)
 {
     auto problem = clusterProblem();

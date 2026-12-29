@@ -38,10 +38,12 @@ U32 = 0xFFFFFFFF
 
 # Non-power-of-2 divisors take the magic-number path: small odd and prime
 # divisors (3 has a magic constant above INT32_MAX), macrotile-like sizes,
-# larger odd/prime sizes, and divisors above 16 bits. Powers of 2 (including 1)
-# take the shift/AND fast path.
+# larger odd/prime sizes, divisors above 16 bits, and the other extents of a
+# cluster of up to 16 work-groups. Powers of 2 (including 1) take the shift/AND
+# fast path.
 NON_POW2_DIVISORS = [
     3, 5, 7, 11, 13,
+    6, 9, 10, 12, 14, 15,
     96, 160, 192, 272, 320,
     97, 1009, 1023,
     65537, 100003,
