@@ -567,6 +567,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/hip_float8.hpp
         kernels/hip_math_ops.hpp
         kernels/inst_wrappers.inc
+        kernels/miopen_bfloat16.hpp
         kernels/miopen_cstdint.hpp
         kernels/miopen_initializer_list.hpp
         kernels/miopen_limits.hpp
