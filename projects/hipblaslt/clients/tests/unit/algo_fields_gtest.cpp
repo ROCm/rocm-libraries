@@ -126,7 +126,7 @@ namespace
         EXPECT_EQ(uid(copy), kOtherUid);
     }
 
-    TEST(HostUnitAlgoFields, smoke_JitLocalAndRocRollerAlgosStoreNoUid)
+    TEST(HostUnitAlgoFields, smoke_JitAndRocRollerAlgosStoreNoUid)
     {
         using TensileLite::JitKernelIndexBase;
         using TensileLite::LocalKernelIndexBase;
@@ -135,12 +135,8 @@ namespace
         EXPECT_EQ(storableUid(0, kUid), kUid);
         EXPECT_EQ(storableUid(JitKernelIndexBase - 1, kUid), kUid);
 
-        // JIT, local and negative indices store none, whatever the solution holds.
-        for(int32_t index : {JitKernelIndexBase,
-                             LocalKernelIndexBase - 1,
-                             LocalKernelIndexBase,
-                             LocalKernelIndexBase + 7,
-                             -1})
+        // JIT and negative indices store none, whatever the solution holds.
+        for(int32_t index : {JitKernelIndexBase, LocalKernelIndexBase - 1, -1})
         {
             SCOPED_TRACE(index);
             EXPECT_EQ(storableUid(index, kUid), 0u);
@@ -157,6 +153,26 @@ namespace
         setSolution(rocRoller, 3, 0);
         EXPECT_EQ(rocRoller.data[c_flagsByte] & c_uidPresent, 0);
         EXPECT_EQ(uid(rocRoller), 0u);
+    }
+
+    // A local kernel's algo stores the UID its solution kept at registration,
+    // which is 0 when registration found the UID in use elsewhere.
+    TEST(HostUnitAlgoFields, smoke_LocalAlgosStoreTheirSolutionsUid)
+    {
+        using TensileLite::LocalKernelIndexBase;
+
+        for(int32_t index : {LocalKernelIndexBase, LocalKernelIndexBase + 7, INT32_MAX})
+        {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(storableUid(index, kUid), kUid);
+            EXPECT_EQ(storableUid(index, 0), 0u);
+
+            rocblaslt_matmul_algo algo = garbageAlgo();
+            setSolution(algo, index, storableUid(index, kUid));
+            EXPECT_EQ(buildIndex(algo), index);
+            EXPECT_EQ(algo.data[c_flagsByte] & c_uidPresent, c_uidPresent);
+            EXPECT_EQ(uid(algo), kUid);
+        }
     }
 
     TEST(HostUnitAlgoFields, smoke_SetSolutionKeepsOtherBytes)

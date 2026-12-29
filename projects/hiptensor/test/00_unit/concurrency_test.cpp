@@ -1191,6 +1191,55 @@ TEST_F(ConcurrencyAutotuneTest, AbandonedCandidateDoesNotStallRound)
     EXPECT_EQ(log.take(), std::vector<std::size_t>{lines[0].second});
 }
 
+// A call that the argument checks refuse, here for a null A, reserves no candidate: the round
+// still tries as many candidates as it would without that call.
+TEST_F(ConcurrencyAutotuneTest, RefusedCallReservesNoCandidate)
+{
+    for(auto const* caseName : {"ScaleContraction", "TrinaryContraction"})
+    {
+        SCOPED_TRACE(caseName);
+        auto              opCase = makeCase(caseName);
+        hiptensorHandle_t handle = nullptr;
+        ASSERT_EQ(hiptensorCreate(&handle), HIPTENSOR_STATUS_SUCCESS);
+        hiptensorPlan_t plan = nullptr;
+        ScopeExit       cleanup{[&] {
+            if(plan)
+                hiptensorDestroyPlan(plan);
+            opCase->destroy();
+            hiptensorDestroy(handle);
+        }};
+
+        auto status = opCase->create(handle);
+        if(isSkipStatus(status))
+        {
+            GTEST_SKIP() << skipReason(status);
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+
+        uint64_t workspaceSize = 0;
+        status = createIncrementalPlan(handle, opCase->mOp, 2, &plan, &workspaceSize);
+        if(isSkipStatus(status))
+        {
+            GTEST_SKIP() << skipReason(status);
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+
+        auto const b         = makeBuffers(*opCase, 0, workspaceSize);
+        auto       refused   = makeBuffers(*opCase, 0, workspaceSize);
+        refused.inputPtrs[0] = nullptr;
+
+        auto [refusal, unused] = runCall(*opCase, handle, plan, refused, workspaceSize);
+        EXPECT_EQ(refusal, HIPTENSOR_STATUS_INVALID_VALUE) << "status " << statusCode(refusal);
+
+        // The round has two candidates, so one call must not complete it.
+        (void)runCall(*opCase, handle, plan, b, workspaceSize);
+        EXPECT_TRUE(planCacheLines(handle).empty()) << "the refused call used up a candidate";
+
+        (void)runCall(*opCase, handle, plan, b, workspaceSize);
+        EXPECT_EQ(planCacheLines(handle).size(), 1u) << "the round did not complete";
+    }
+}
+
 // Calls of different problems on one handle, interleaved, are tuned separately: each
 // problem caches its kernel after its own count of calls. Permute has no candidate list,
 // so its round counts calls of its one solution.

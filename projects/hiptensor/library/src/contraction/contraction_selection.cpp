@@ -28,18 +28,10 @@
 #include <numeric>
 #include <string>
 
-#ifndef CHECK_HIP_ALLOC
-#define CHECK_HIP_ALLOC(status)               \
-    if(status != hipSuccess)                  \
-    {                                         \
-        hiptensor::clearHipError();           \
-        return HIPTENSOR_STATUS_ALLOC_FAILED; \
-    }
-#endif
-
 #include <ck/stream_config.hpp>
 
 #include "contraction_selection.hpp"
+#include "hip_device.hpp"
 #include "hiptensor_options.hpp"
 #include "logger.hpp"
 #include "performance.hpp"
@@ -60,6 +52,74 @@ namespace hiptensor
         }
 
         return nullptr;
+    }
+
+    namespace
+    {
+        // Device memory used to time the candidates. The destructor frees it on every exit
+        // path, including an exception thrown by a candidate.
+        class SelectionDeviceBuffer
+        {
+        public:
+            SelectionDeviceBuffer() = default;
+            ~SelectionDeviceBuffer()
+            {
+                // A destructor cannot report errors; release() reports them on the normal path.
+                if(release() != hipSuccess)
+                {
+                    clearHipError();
+                }
+            }
+
+            SelectionDeviceBuffer(SelectionDeviceBuffer const&)            = delete;
+            SelectionDeviceBuffer& operator=(SelectionDeviceBuffer const&) = delete;
+
+            hipError_t allocate(std::size_t bytes)
+            {
+                return hipMalloc(&mPtr, bytes);
+            }
+
+            hipError_t release()
+            {
+                auto status = hipSuccess;
+                if(mPtr != nullptr)
+                {
+                    status = hipFree(mPtr);
+                    mPtr   = nullptr;
+                }
+                return status;
+            }
+
+            void* get() const
+            {
+                return mPtr;
+            }
+
+        private:
+            void* mPtr = nullptr;
+        };
+    } // namespace
+
+    // Logs a failed HIP call of the brute-force selection, clears HIP's last error and returns
+    // the matching status: ALLOC_FAILED when the device is out of memory (hipErrorMemoryAllocation
+    // is the same value as hipErrorOutOfMemory), HIP_ERROR for any other failure.
+    static hiptensorStatus_t selectionHipError(hipError_t status, char const* call)
+    {
+        clearHipError();
+
+        auto result = status == hipErrorOutOfMemory ? HIPTENSOR_STATUS_ALLOC_FAILED
+                                                    : HIPTENSOR_STATUS_HIP_ERROR;
+
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "%s failed: %s (%s)",
+                 call,
+                 hipGetErrorString(status),
+                 hiptensorGetErrorString(result));
+        Logger::instance()->logError("bruteForceModel", msg);
+
+        return result;
     }
 
     hiptensorStatus_t bruteForceModel(ContractionSolution**              winner,
@@ -98,7 +158,7 @@ namespace hiptensor
         auto sizeE = elementSpaceFromLengthsAndStrides(e_ms_ns_lengths, e_ms_ns_strides)
                      * hiptensorDataTypeSize(typeE);
 
-        void *A_d, *B_d, *D_d, *E_d, *wspace;
+        SelectionDeviceBuffer A_d, B_d, D_d, E_d, wspace;
 
         /*
          * `alpha` and `beta` are void pointer. hiptensor uses readVal to load the value of alpha.
@@ -121,11 +181,27 @@ namespace hiptensor
             writeVal(&beta, computeType, ScalarData(computeType, 1.03));
         }
 
-        CHECK_HIP_ALLOC(hipMalloc(&A_d, sizeA));
-        CHECK_HIP_ALLOC(hipMalloc(&B_d, sizeB));
-        CHECK_HIP_ALLOC(hipMalloc(&D_d, sizeD));
-        CHECK_HIP_ALLOC(hipMalloc(&E_d, sizeE));
-        CHECK_HIP_ALLOC(hipMalloc(&wspace, workspaceSize));
+        auto status = A_d.allocate(sizeA);
+        if(status == hipSuccess)
+        {
+            status = B_d.allocate(sizeB);
+        }
+        if(status == hipSuccess)
+        {
+            status = D_d.allocate(sizeD);
+        }
+        if(status == hipSuccess)
+        {
+            status = E_d.allocate(sizeE);
+        }
+        if(status == hipSuccess)
+        {
+            status = wspace.allocate(workspaceSize);
+        }
+        if(status != hipSuccess)
+        {
+            return selectionHipError(status, "hipMalloc");
+        }
 
         std::string          best_op_name;
         ContractionSolution* bestSolution = nullptr;
@@ -149,11 +225,11 @@ namespace hiptensor
 
             ContractionMetrics problemMetrics;
             auto [errorCode, time] = (*solution)(&alpha,
-                                                 A_d,
-                                                 B_d,
+                                                 A_d.get(),
+                                                 B_d.get(),
                                                  &beta,
-                                                 D_d,
-                                                 E_d,
+                                                 D_d.get(),
+                                                 E_d.get(),
                                                  a_ms_ks_lengths,
                                                  a_ms_ks_strides,
                                                  a_ms_ks_modes,
@@ -167,7 +243,7 @@ namespace hiptensor
                                                  e_ms_ns_strides,
                                                  e_ms_ns_modes,
                                                  unaryOps,
-                                                 wspace,
+                                                 wspace.get(),
                                                  workspaceSize,
                                                  StreamConfig{
                                                      nullptr, // stream id
@@ -226,11 +302,15 @@ namespace hiptensor
             idx++;
         }
 
-        CHECK_HIP_ALLOC(hipFree(A_d));
-        CHECK_HIP_ALLOC(hipFree(B_d));
-        CHECK_HIP_ALLOC(hipFree(D_d));
-        CHECK_HIP_ALLOC(hipFree(E_d));
-        CHECK_HIP_ALLOC(hipFree(wspace));
+        // hipFree waits for the timed kernels, so its failure can also come from one of them.
+        for(auto* buffer : {&A_d, &B_d, &D_d, &E_d, &wspace})
+        {
+            status = buffer->release();
+            if(status != hipSuccess)
+            {
+                return selectionHipError(status, "hipFree");
+            }
+        }
 
         *winner = bestSolution;
 

@@ -298,6 +298,7 @@ def test_fixtures_cover_the_predicate_families():
         "BatchSizeEqual",
         "CDStridesEqual",
         "GemmA2AShape",
+        "GemmRSShape",
         "A2AGemmShape",
     ):
         assert any(kind in kinds for kinds in types.values()), f"no {kind} predicate"
@@ -388,6 +389,7 @@ def test_fixtures_cover_the_predicate_families():
         assert len({mapping[key] for mapping in mappings}) > 1, f"sizeMapping {key} never varies"
     assert some(lambda s: problem(s).get("FusedA2A") == "GemmA2A"), "no GemmA2A"
     assert some(lambda s: problem(s).get("FusedA2A") == "A2AGemm"), "no A2AGemm"
+    assert some(lambda s: problem(s).get("FusedA2A") == "GemmRS"), "no GemmRS"
     bounds = [item["type"] for item in payloads["gfx950-plain-a2a-gemm-bounds"]["problem"]["value"]]
     assert bounds.index("SizeEqual") < bounds.index("A2AGemmShape"), bounds
 

@@ -136,9 +136,13 @@ namespace rocwmma
                            BlockK,
                            GfxTargetId,
                            enable_gfx9_t<GfxTargetId,
-                                         (sizeof(ComputeT) < 4u) && !is_same_v<InputTA, hfloat16_t>
+                                         (sizeof(ComputeT) < 4u)
+#if !ROCWMMA_NO_HALF
+                                             && !is_same_v<InputTA, hfloat16_t>
                                              && !is_same_v<InputTB, hfloat16_t>
-                                             && !is_same_v<ComputeT, hfloat16_t>>>
+                                             && !is_same_v<ComputeT, hfloat16_t>
+#endif // !ROCWMMA_NO_HALF
+                                         >>
             : public amdgcn_mfma<InputTA,
                                  InputTB,
                                  typename PackTraits<ComputeT>::PackedT,
@@ -431,6 +435,7 @@ namespace rocwmma
             }
         };
 
+#if !ROCWMMA_NO_HALF
         // hfloat16 derivative
         template <uint32_t BlockM, uint32_t BlockN, uint32_t BlockK, uint32_t GfxTargetId>
         struct amdgcn_mfma<hfloat16_t,
@@ -440,7 +445,7 @@ namespace rocwmma
                            BlockN,
                            BlockK,
                            GfxTargetId,
-                           enable_gfx9_t<GfxTargetId, !(bool)ROCWMMA_NO_HALF>>
+                           enable_gfx9_t<GfxTargetId>>
             : public amdgcn_mfma<float16_t,
                                  float16_t,
                                  float32_t,
@@ -459,7 +464,7 @@ namespace rocwmma
                            BlockN,
                            BlockK,
                            GfxTargetId,
-                           enable_gfx9_t<GfxTargetId, !(bool)ROCWMMA_NO_HALF>>
+                           enable_gfx9_t<GfxTargetId>>
             : public amdgcn_mfma<float16_t,
                                  float16_t,
                                  float16_t,
@@ -469,6 +474,7 @@ namespace rocwmma
                                  GfxTargetId>
         {
         };
+#endif // !ROCWMMA_NO_HALF
 
         // bf16
         template <uint32_t GfxTargetId>
