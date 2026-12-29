@@ -371,7 +371,7 @@ class TestUpdateLogic:
 class TestTensileUpdateLibrary:
     """Test TensileUpdateLibrary main function"""
 
-    @patch('tensilelite.update_library.ParallelMap')
+    @patch('tensilelite.update_library.ParallelMap2')
     @patch('tensilelite.update_library.argUpdatedGlobalParameters')
     @patch('tensilelite.update_library.assignGlobalParameters')
     @patch('tensilelite.update_library.restoreDefaultGlobalParameters')
@@ -403,10 +403,10 @@ class TestTensileUpdateLibrary:
             args = ["--logic_path", tmpdir]
             TensileUpdateLibrary(args)
 
-            # Verify ParallelMap was called
+            # Verify ParallelMap2 was called
             assert mock_parallel.called
 
-            # Get the files that were passed to ParallelMap
+            # Get the files that were passed to ParallelMap2
             call_args = mock_parallel.call_args
             files_iter = list(call_args[0][1])
 
@@ -417,7 +417,7 @@ class TestTensileUpdateLibrary:
             assert any("aldebaran" in f for f in file_paths)
             assert not any("other.txt" in f for f in file_paths)
 
-    @patch('tensilelite.update_library.ParallelMap')
+    @patch('tensilelite.update_library.ParallelMap2')
     @patch('tensilelite.update_library.argUpdatedGlobalParameters')
     @patch('tensilelite.update_library.assignGlobalParameters')
     @patch('tensilelite.update_library.restoreDefaultGlobalParameters')
@@ -450,7 +450,7 @@ class TestTensileUpdateLibrary:
             assert os.path.isdir(output_dir)
 
     @patch('tensilelite.update_library.globalParameters', {})
-    @patch('tensilelite.update_library.ParallelMap')
+    @patch('tensilelite.update_library.ParallelMap2')
     @patch('tensilelite.update_library.argUpdatedGlobalParameters')
     @patch('tensilelite.update_library.assignGlobalParameters')
     @patch('tensilelite.update_library.restoreDefaultGlobalParameters')

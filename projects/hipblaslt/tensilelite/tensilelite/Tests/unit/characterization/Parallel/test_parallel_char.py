@@ -4,12 +4,11 @@
 ################################################################################
 
 """Characterization tests for ``tensilelite.Common.Parallel``: thread-count logic,
-global-parameter overwrite, the pcall wrappers, ``apply_print_exception``, and
-the single-threaded / n_jobs=1 (in-process) paths of ``ParallelMap`` /
-``ParallelMap2``. The real fork/spawn process-pool paths are not unit-driven
-(flaky/slow) — see the suite's target.md — apart from one small tripwire test
-(``test_parallel_maps_use_worker_processes_with_two_threads``). The unit
-conftest pins ``CpuThreads`` to 1, so nothing else in the unit lane sends work
+global-parameter overwrite, the pcall wrappers, and the single-threaded / n_jobs=1
+(in-process) paths of ``ParallelMap2``. The real process-pool paths are not
+unit-driven (flaky/slow) — see the suite's target.md — apart from one small
+tripwire test (``test_parallel_map2_uses_worker_processes_with_two_threads``). The
+unit conftest pins ``CpuThreads`` to 1, so nothing else in the unit lane sends work
 to a worker process."""
 
 import contextlib
@@ -73,21 +72,17 @@ def test_cpu_thread_count_capped():
         assert P.CPUThreadCount(enable=True) == 1
 
 
-# ParallelMap waits for its forked workers without a deadline, so a worker that
-# hangs would otherwise hold the whole test run until the CI stage times out.
-@pytest.mark.timeout(300)
-def test_parallel_maps_use_worker_processes_with_two_threads():
-    # Tripwire: the unit conftest runs every other ParallelMap call in-process,
+def test_parallel_map2_uses_worker_processes_with_two_threads():
+    # Tripwire: the unit conftest runs every other ParallelMap2 call in-process,
     # so an unpicklable payload or a worker that misses parent state would no
-    # longer fail anywhere in the unit lane. With CpuThreads=2 both helpers
-    # must hand the work to other processes, with the parent's global
-    # parameters visible there.
+    # longer fail anywhere in the unit lane. With CpuThreads=2 the work must go
+    # to other processes, with the parent's global parameters visible there.
     import os
 
     with _gp(CpuThreads=2, ShowProgressBar=False):
-        pool_rv = P.ParallelMap(_where_am_i, [0, 1])
-        joblib_rv = P.ParallelMap2(_where_am_i, [0, 1], multiArg=False)
-    for pid, cpu_threads in pool_rv + list(joblib_rv):
+        rv = list(P.ParallelMap2(_where_am_i, [0, 1], multiArg=False))
+    assert len(rv) == 2
+    for pid, cpu_threads in rv:
         assert pid != os.getpid()
         assert cpu_threads == 2
 
@@ -112,34 +107,6 @@ def test_pcall_multi_and_single_arg():
     finally:
         GPmod.globalParameters.clear()
         GPmod.globalParameters.update(saved)
-
-
-def test_apply_print_exception_paths():
-    # args>0 form: item is the func, args[0] are its args.
-    assert P.apply_print_exception(_add, (2, 3)) == 5
-    # no-args form: item is (func, value).
-    assert P.apply_print_exception((_double, 5)) == 10
-
-
-def test_apply_print_exception_reraises(capsys):
-    def boom(_):
-        raise ValueError("x")
-    with pytest.raises(ValueError):
-        P.apply_print_exception((boom, 1))
-
-
-def test_parallel_map_single_threaded_progressbar():
-    with _gp(CpuThreads=1, ShowProgressBar=True):
-        rv = P.ParallelMap(_double, [1, 2, 3], enable=False)
-    assert list(rv) == [2, 4, 6]
-
-
-def test_parallel_map_dummy_pool_no_progressbar():
-    # ShowProgressBar False + threadCount 1 -> dummy (thread) pool .map, wrapped
-    # with apply_print_exception; in-process, no fork.
-    with _gp(CpuThreads=1, ShowProgressBar=False):
-        rv = P.ParallelMap(_double, [1, 2, 3], enable=False)
-    assert list(rv) == [2, 4, 6]
 
 
 def test_parallel_map2_single_threaded_progressbar_multiarg():
