@@ -160,6 +160,46 @@ static bool reject_lse(const rocke_unified_attention_problem_t* p,
     return false;
 }
 
+/* fmha_fwd_fp8.arch_fp8_target_family's arch normalisation, for the C++ twin.
+ *
+ * Python does arch.strip().lower() and then base_arch_from_target_id, so the
+ * decorated and upper-case spellings a HIP device query returns
+ * (gfx942:sramecc+:xnack-, GFX942) resolve to the catalog row. Without this
+ * the C++ gate handed the raw string to rocke_arch_target_from_gfx, a plain
+ * strcmp over the registry, and refused those spellings as unknown targets --
+ * so the two engines disagreed about whether an fp8 problem was servable, on
+ * exactly the strings a real device reports. The parity test fed only the
+ * canonical names, so nothing caught it.
+ *
+ * Returns the normalised name in `buf`, or NULL for a blank arch (which Python
+ * refuses with its own reason rather than guessing).
+ */
+static const char* fp8_normalized_arch(const char* arch, char* buf, size_t cap)
+{
+    size_t begin = 0;
+    size_t end;
+    size_t i;
+    char trimmed[ROCKE_ATTN_GATE_ARCH_CAP];
+
+    if(arch == NULL || buf == NULL || cap == 0)
+        return NULL;
+    end = strlen(arch);
+    while(begin < end && isspace((unsigned char)arch[begin]))
+        ++begin;
+    while(end > begin && isspace((unsigned char)arch[end - 1]))
+        --end;
+    if(end == begin || (end - begin) >= sizeof trimmed)
+        return NULL;
+    for(i = 0; i < end - begin; ++i)
+        trimmed[i] = (char)tolower((unsigned char)arch[begin + i]);
+    trimmed[end - begin] = '\0';
+    /* The full base_arch_from_target_id mirror, not a local copy of part of
+     * it: feature decorations, profile suffixes and generic-target membership
+     * are all its business, and a second table here would be a second place to
+     * keep right. */
+    return rocke_base_arch_from_target_id(trimmed, buf, cap);
+}
+
 bool rocke_attn_unified_reject_fp8_format_arch_mismatch(const rocke_unified_attention_problem_t* p,
                                                         const char* arch,
                                                         char* reason,
@@ -167,10 +207,23 @@ bool rocke_attn_unified_reject_fp8_format_arch_mismatch(const rocke_unified_atte
 {
     if(!p->use_fp8)
         return false;
-    const rocke_arch_target_t* target = rocke_arch_target_from_gfx(arch);
+    char normalized[ROCKE_ATTN_GATE_ARCH_CAP];
+    const char* key = fp8_normalized_arch(arch, normalized, sizeof normalized);
+    if(key == NULL)
+    {
+        gate_reason(reason,
+                    reason_cap,
+                    "fp8 encoding check needs an explicit arch; the correct encoding "
+                    "differs per target (FNUZ on gfx9_mfma, OCP on gfx950) and guessing "
+                    "it would defeat the check");
+        return true;
+    }
+    const rocke_arch_target_t* target = rocke_arch_target_from_gfx(key);
     if(target == NULL)
     {
-        rocke_set_unknown_arch_reason(reason, reason_cap, arch);
+        /* The NORMALISED name, which is what Python hands ArchTarget.from_gfx
+         * and therefore what its KeyError quotes. */
+        rocke_set_unknown_arch_reason(reason, reason_cap, key);
         return true;
     }
     /* _FNUZ_FP8_TARGET_FAMILIES = {"gfx9_mfma"} */

@@ -352,7 +352,8 @@ validParameters = { # we need to make sure this matches develop
     # True: a 64-bit sgpr pair base per tensor (GL2PrefetchBase{A,B,...}) plus a
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
-    # from the base (within one prefetch tile) must fit in 32 bits.
+    # from the base (within one prefetch tile) is signed and must fit in 31 bits
+    # (GL2PrefetchSAddrOffsetLimitCheck).
     # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
@@ -455,7 +456,7 @@ validParameters = { # we need to make sure this matches develop
     # two halves and is read unrotated through a third B (and MXSB) local-read address.
     # Odd nV, full-wave MXSB tiles and MX with nV > 2 on [4,1] need MIWaveGroup [2,2].
     #   0 = off (default), 1 = on.
-    "LDSSegmentBRotate": [0, 1],
+    "LDSSegmentBRotate": [-1, 0, 1],
     # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
     # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
     #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
@@ -465,6 +466,7 @@ validParameters = { # we need to make sure this matches develop
     #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
     #        where the conflict-free layout already fits the default span (the kernel would be identical).
     "MXScaleVgprInterleaveExtraVgpr": [False, True],
+    "LDSSegmentARotate": [-1, 0, 1],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -1287,6 +1289,16 @@ validParameters = { # we need to make sure this matches develop
     "UseCustomMainLoopSchedule" : [-1, 0, 1],
     # Route the inner-loop body through the LoopModel path
     "UseLoopModel": [False, True],
+    # Pick the LoopModel parameters left at -1 -- WmmaInnerOrder, WmmaOuterOrder, WmmaFactorM/N/K,
+    # the per-operand PrefetchLocalRead, VgprGroup and VgprAlloc, and TDMSplitA/B -- for the
+    # fastest schedule whose GPRs fit, by Components/LoopModel/Auto.  A free ClusterLocalRead is
+    # not searched: it is set to 0, and VgprAlloc reaches the resident ring it would state.
+    # A stated value is kept.  The chosen values are written into the solution as if the config
+    # had named them, so the kernel name and the logic yaml record them and not this switch.
+    # 0 : off
+    # 1 : on (requires UseLoopModel)
+    # N > 1 : benchmark the N best candidates the search ranks, each as stated parameters
+    "LoopModelAutoSelect": list(range(0, 65)),
     # Axis order of wmma loop
     # 1 : KMN
     # 2 : KNM
@@ -1295,7 +1307,8 @@ validParameters = { # we need to make sure this matches develop
     # 5 : NMK
     # 6 : NKM
     # -1 : derive it -- 1 (KMN) when HalfPLR halves A, 2 (KNM) otherwise, which is the nest
-    #      bit 0 of HalfPLR already picks on the legacy path.
+    #      bit 0 of HalfPLR already picks on the legacy path.  With LoopModelAutoSelect the
+    #      search picks it.
     "WmmaInnerOrder": [-1, 1, 2, 3, 4, 5, 6],
     # Which logical axis is promoted outermost.
     # -1 : derive it -- 0 with no split, the split side's own axis when one side splits
@@ -1366,8 +1379,9 @@ validParameters = { # we need to make sure this matches develop
     # 1: split MT (A on M, B on N)
     # 2: split DU
     # Two extra SGPRs per split operand hold the per-iteration LDS and global address increments.
-    "TDMSplitA": [0, 1, 2],
-    "TDMSplitB": [0, 1, 2],
+    # -1 (default): LoopModelAutoSelect picks it; 0 without it, or under the TDMSplit shorthand
+    "TDMSplitA": [-1, 0, 1, 2],
+    "TDMSplitB": [-1, 0, 1, 2],
     # Insert a barrier between an urgent and a deferrable tensor_load_to_lds group
     # (different TDM wait groups) so every wave finishes the urgent group before any
     # wave issues the deferrable one. Handled by the StinkyTofu TDMLoadWaveSyncPass;

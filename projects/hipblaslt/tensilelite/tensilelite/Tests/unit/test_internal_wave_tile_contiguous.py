@@ -209,7 +209,8 @@ def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, pap,
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
     forced, out = derive(1, **params)
-    if pap or shadow_init:
+    # PAP pairs; persistent MX with shadow init keeps the unpaired layout.
+    if shadow_init:
         assert not forced["Valid"]
         assert "requires paired LDS buffers" in out
         assert auto._state == off._state
@@ -292,7 +293,7 @@ def test_depthu_search_preserves_terminal_iterate_rejection(derive, mode):
 
 @pytest.mark.parametrize("mx", [0, 32])
 @pytest.mark.parametrize("pap", [0, 1])
-def test_tight_auto_keeps_paired_or_discards_the_whole_pap_trial(derive, mx, pap):
+def test_tight_auto_keeps_the_paired_trial(derive, mx, pap):
     params = dict(mi=[16, 16, 128, 1, 1, 8, 8, 2, 2], StreamK=3,
                   GlobalSplitU=0, PrefetchAcrossPersistent=pap,
                   ProblemType={"MXBlockA": mx, "MXBlockB": mx})
@@ -300,15 +301,13 @@ def test_tight_auto_keeps_paired_or_discards_the_whole_pap_trial(derive, mx, pap
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    if pap:
-        assert auto._state == off._state
-    else:
-        forced, out = derive(1, **params)
-        assert forced["Valid"], out
-        assert auto._state == forced._state
-        assert auto["_WaveTileContiguousA"]
-        assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
-        assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
+    # PAP keeps the paired trial like any other StreamK kernel.
+    forced, out = derive(1, **params)
+    assert forced["Valid"], out
+    assert auto._state == forced._state
+    assert auto["_WaveTileContiguousA"]
+    assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
 
 
 def test_tight_auto_discards_unsupported_scale_padding(derive):

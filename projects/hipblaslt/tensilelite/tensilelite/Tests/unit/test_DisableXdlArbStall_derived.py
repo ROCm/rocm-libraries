@@ -4,8 +4,8 @@
 
 DisableXdlArbStall makes the kernel set SCHED_MODE.DISABLE_XDL_ARB_STALL at entry
 so WMMAs issue back to back. It is derived in assignDerivedParameters as on for
-every dense kernel, including persistent (StreamK and persistent DataParallel)
-ones, and off for sparse kernels. Persistent kernels used to derive False.
+every kernel, including persistent (StreamK and persistent DataParallel) and
+sparse ones. Persistent and sparse kernels used to derive False.
 
 These tests execute the derivation rather than reading the source. The emitter
 side is test_disableWmmaArbStall.py. An arch whose toolchain is unavailable skips.
@@ -59,9 +59,9 @@ def test_enabled_for_persistent_data_parallel():
         assert st[_KEY] is True
 
 
-def test_disabled_for_sparse():
+def test_enabled_for_sparse():
     states = _states(_SPARSE)
     assert states
     for st in states:
         assert st["ProblemType"]["Sparse"]
-        assert st[_KEY] is False
+        assert st[_KEY] is True

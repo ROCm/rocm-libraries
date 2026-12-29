@@ -337,7 +337,7 @@ def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> floa
 
     Resolving at bind time host-syncs a device-tensor scale once, not on every
     launch, which keeps graph capture intact. The missing-scale rule itself lives
-    in ``require_fp8_kv_scale`` beside ``require_ocp_fp8_kv``, so this binding
+    in ``require_fp8_kv_scale`` beside ``require_fp8_kv_dtype``, so this binding
     and the runner refuse with one wording.
     """
     from kernels.common.attention_dense_spec import require_fp8_kv_scale
@@ -432,9 +432,41 @@ def bind_dense_attention_torch(
         tuning_spec = tuning_spec.with_num_kv_blocks(int(tensors["k"].shape[0]))
     spec = tuning_spec.kernel_spec
     if getattr(spec, "kv_storage_dtype", None) == "fp8e4m3":
-        from kernels.common.attention_dense_spec import require_ocp_fp8_kv
+        from kernels.common.attention_dense_spec import require_fp8_kv_dtype
 
-        require_ocp_fp8_kv((name, tensors[name]) for name in ("k", "v"))
+        require_fp8_kv_dtype(
+            ((name, tensors[name]) for name in ("k", "v")),
+            arch=str(getattr(request, "arch", "")),
+        )
+    else:
+        # The mirror: a non-fp8 spec handed K/V in another dtype. The runner
+        # refuses it too, but the binding is where a caller who pinned the
+        # wrong spec finds out -- bind time is before the launch loop, and a
+        # binding is often made once and launched many times, so a refusal
+        # here is one error instead of one per launch.
+        from kernels.common.attention_dense_spec import (
+            refuse_kv_dtype_the_body_cannot_read,
+        )
+
+        refuse_kv_dtype_the_body_cannot_read(
+            ((name, tensors[name]) for name in ("k", "v")), spec
+        )
+    # Q and O are checked whichever branch ran: neither has a storage knob, so
+    # spec.dtype is the only width either can be. Same reason as above for
+    # doing it here rather than only in the runner.
+    from kernels.common.attention_dense_spec import (
+        refuse_kv_dtype_the_body_cannot_read as _refuse_operand_dtype,
+    )
+
+    _refuse_operand_dtype(
+        (
+            (name, tensors[name])
+            for name in ("q", "out")
+            if tensors.get(name) is not None
+        ),
+        spec,
+        kv=False,
+    )
     scale = kwargs.get("scale")
     if scale is None:
         scale = 1.0 / math.sqrt(int(getattr(request, "hdim_q", spec.head_size)))
