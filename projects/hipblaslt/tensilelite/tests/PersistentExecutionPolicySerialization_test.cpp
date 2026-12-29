@@ -104,6 +104,48 @@ namespace
             text += yamlObject(value).text + ", ";
         return {text + "]"};
     }
+
+    struct PolicyFixtureEncoding
+    {
+        using Object = YamlValue;
+
+        template <typename T>
+        Object object(const T& value)
+        {
+            return yamlObject(value);
+        }
+
+        std::vector<uint8_t> libraryBytes(const std::map<std::string, Object>& library)
+        {
+            auto text = object(library).text;
+            return {text.begin(), text.end()};
+        }
+    };
+}
+#else
+namespace
+{
+    class PolicyFixtureEncoding
+    {
+    public:
+        using Object = msgpack::object;
+
+        template <typename T>
+        Object object(const T& value)
+        {
+            return msgpack::object(value, zone);
+        }
+
+        std::vector<uint8_t> libraryBytes(const std::map<std::string, Object>& library)
+        {
+            msgpack::sbuffer packed;
+            msgpack::pack(packed, library);
+            return {packed.data(), packed.data() + packed.size()};
+        }
+
+    private:
+        msgpack::zone zone;
+    };
 }
 #endif
 
@@ -114,32 +156,16 @@ namespace TensileLite::Serialization
     // their production readers without duplicating the policy serializer.
     struct PolicyMappingOutput
     {
-#ifdef TENSILE_YAML
-        using Object = YamlValue;
-#else
-        using Object = msgpack::object;
-        msgpack::zone& zone;
-#endif
+        using Object = PolicyFixtureEncoding::Object;
+
+        PolicyFixtureEncoding&        encoding;
         std::map<std::string, Object> fields;
-        Object scalar;
+        Object                        scalar;
 
         template <typename T>
         Object object(const T& value)
         {
-#ifdef TENSILE_YAML
-            return yamlObject(value);
-#else
-            return msgpack::object(value, zone);
-#endif
-        }
-
-        PolicyMappingOutput nested()
-        {
-#ifdef TENSILE_YAML
-            return {};
-#else
-            return {zone};
-#endif
+            return encoding.object(value);
         }
 
         template <typename T>
@@ -222,13 +248,13 @@ namespace TensileLite::Serialization
     {
         if constexpr(has_EmptyMappingTraits<T, PolicyMappingOutput>::value)
         {
-            auto child = nested();
+            PolicyMappingOutput child{encoding};
             MappingTraits<T, PolicyMappingOutput>::mapping(child, value);
             return object(child.fields);
         }
         else if constexpr(has_EnumTraits<T, PolicyMappingOutput>::value)
         {
-            auto child = nested();
+            PolicyMappingOutput child{encoding};
             EnumTraits<T, PolicyMappingOutput>::enumeration(child, value);
             return child.scalar;
         }
@@ -281,9 +307,7 @@ namespace
     class PersistentExecutionPolicySerializationTest : public ::testing::Test
     {
     protected:
-#ifndef TENSILE_YAML
-        msgpack::zone zone;
-#endif
+        PolicyFixtureEncoding encoding;
         std::filesystem::path temporaryDirectory;
         ObjectMap     size;
         ObjectMap     internalArgs;
@@ -291,53 +315,16 @@ namespace
         ObjectMap     custom;
         ObjectMap     solutionExtras;
 
-#ifdef TENSILE_YAML
         template <typename T>
-        YamlValue object(const T& value)
+        PolicyFixtureEncoding::Object object(const T& value)
         {
-            return yamlObject(value);
+            return encoding.object(value);
         }
-
-        std::vector<uint8_t> libraryBytes(const ObjectMap& library)
-        {
-            auto text = object(library).text;
-            return {text.begin(), text.end()};
-        }
-#else
-        template <typename T>
-        msgpack::object object(const T& value)
-        {
-            return msgpack::object(value, zone);
-        }
-
-        template <typename T>
-        void input(const ObjectMap& fields, T& value)
-        {
-            msgpack::sbuffer packed;
-            msgpack::pack(packed, fields);
-            auto unpacked = msgpack::unpack(packed.data(), packed.size());
-            Serialization::MessagePackInput reader(unpacked.get());
-            reader.input(value);
-            if(!reader.error.empty())
-                throw std::runtime_error(reader.error.front());
-        }
-
-        std::vector<uint8_t> libraryBytes(const ObjectMap& library)
-        {
-            msgpack::sbuffer packed;
-            msgpack::pack(packed, library);
-            return {packed.data(), packed.data() + packed.size()};
-        }
-#endif
 
         template <typename T>
         ObjectMap output(T& value)
         {
-#ifdef TENSILE_YAML
-            Serialization::PolicyMappingOutput writer{};
-#else
-            Serialization::PolicyMappingOutput writer{zone};
-#endif
+            Serialization::PolicyMappingOutput writer{encoding};
             Serialization::MappingTraits<T, Serialization::PolicyMappingOutput>::mapping(writer, value);
             return writer.fields;
         }
@@ -350,7 +337,13 @@ namespace
             return readSolution()->sizeMapping;
 #else
             SizeMapping value{};
-            input(size, value);
+            msgpack::sbuffer packed;
+            msgpack::pack(packed, size);
+            auto unpacked = msgpack::unpack(packed.data(), packed.size());
+            Serialization::MessagePackInput reader(unpacked.get());
+            reader.input(value);
+            if(!reader.error.empty())
+                throw std::runtime_error(reader.error.front());
             return value;
 #endif
         }
@@ -383,8 +376,9 @@ namespace
                                      {"library",
                                       object(ObjectMap{{"type", object(std::string("Single"))},
                                                        {"index", object(17)}})}};
-            auto bytes = libraryBytes(library);
-            auto path = temporaryDirectory / "policy-library";
+
+            auto          bytes = encoding.libraryBytes(library);
+            auto          path  = temporaryDirectory / "policy-library";
             std::ofstream file;
             file.exceptions(std::ios::failbit | std::ios::badbit);
             file.open(path, std::ios::binary);
