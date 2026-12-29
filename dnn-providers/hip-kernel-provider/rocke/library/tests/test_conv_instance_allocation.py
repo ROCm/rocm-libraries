@@ -290,6 +290,39 @@ def test_a_path_that_leaves_the_value_undefined_needs_no_store():
     assert both.status == allocation.OK  # undefined on every way in: nothing to lose
 
 
+def test_a_dropped_store_is_taken_for_one_slot_only():
+    """``KILL`` does not name its slot. With two slots of its width it may be
+    the other's, and the reload's store is then missing: no verdict, never
+    ``ok``. A slot stored before it is good whichever slot it was."""
+    whole = _save("%2:sgpr_256")
+    undefined = "2040B\t  %6:sgpr_256 = IMPLICIT_DEF\n2044B\t  KILL %6:sgpr_256"
+
+    def judged(text: str, other_slot_bytes: int) -> allocation.FunctionVerdict:
+        frame = "Frame Objects:\n  fi#0: id=1 size=32, align=4, at location [SP]\n"
+        frame += f"  fi#1: id=1 size={other_slot_bytes}, align=4, at location [SP]\n"
+        return allocation.check_dump(
+            text.replace("Function Live Ins", frame + "Function Live Ins"), "k"
+        )
+
+    unrelated = judged(_diamond(whole, undefined), 32)
+    assert unrelated.status == allocation.NOT_CHECKABLE
+    assert "%stack.0 is reloaded and read in lanes [4]" in unrelated.why
+    assert "not to another slot of its width" in unrelated.why
+    # Of another width, the other slot cannot be the one.
+    assert judged(_diamond(whole, undefined), 16).status == allocation.OK
+    # Stored on every way in, once before the dropped store.
+    stored_first = _diamond(whole, whole + "\n" + undefined)
+    assert judged(stored_first, 32).status == allocation.OK
+    # A lane the other way in does not store is lost whichever slot it was.
+    piece = (
+        "1040B\t  undef %7.sub0:sgpr_256 = lr-split COPY %2.sub0:sgpr_256\n"
+        + _save("%7:sgpr_256")
+    )
+    partial = judged(_diamond(piece, undefined), 32)
+    assert partial.status == allocation.MISCOMPILED
+    assert partial.lost_lanes() == {"%stack.0": [4]}
+
+
 def test_a_lost_lane_stays_lost_through_copies_and_a_second_spill():
     text = _dump(
         (
