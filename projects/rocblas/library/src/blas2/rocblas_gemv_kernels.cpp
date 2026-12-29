@@ -21,6 +21,7 @@
  * ************************************************************************ */
 
 #include <algorithm>
+#include <type_traits>
 
 #include "check_numerics_matrix.hpp"
 #include "check_numerics_vector.hpp"
@@ -215,6 +216,13 @@ inline bool rocblas_gemvt_fat_n(rocblas_int m, rocblas_int n, int gfx_arch)
     }
     else
         return false;
+}
+
+// With 256 threads per column, most threads of a short reduction are idle, and the columns wait for
+// each other. Small matrices do not fill the device, so they do not benefit from smaller blocks.
+inline bool rocblas_gemvt_short_reduction(rocblas_int m, rocblas_int n)
+{
+    return m <= sgemvt_gfx120x_short_reduction_threshold && n / 4 >= m;
 }
 
 // Column stride is required when the clamped grid cannot give every column its own block.
@@ -955,46 +963,57 @@ rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
                         && (m < sgemvt_gfx_arch_10_11_12_threshold
                             || n < sgemvt_gfx_arch_10_11_12_threshold))))
         {
-            //Number of threads per block
-            static constexpr int NB           = 256;
-            const unsigned int   gemvt_blocks = rocblas_limit_grid_x(handle, n, NB);
-            dim3                 gemvt_grid(gemvt_blocks, 1, batches);
-            dim3                 gemvt_threads(NB);
-            const bool           x_stride = rocblas_gemvt_needs_x_stride(gemvt_blocks, n);
+            auto launch = [&](auto threads) -> rocblas_status {
+                //Number of threads per block
+                static constexpr int NB           = decltype(threads)::value;
+                const unsigned int   gemvt_blocks = rocblas_limit_grid_x(handle, n, NB);
+                dim3                 gemvt_grid(gemvt_blocks, 1, batches);
+                dim3                 gemvt_threads(NB);
+                const bool           x_stride = rocblas_gemvt_needs_x_stride(gemvt_blocks, n);
 
-            if(handle->pointer_mode == rocblas_pointer_mode_device)
-            {
-                if(!i64_indices)
-                    ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
-                        x_stride,
-                        (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, rocblas_int>),
-                        (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, rocblas_int>),
-                        gemvt_KARGS(alpha, beta));
+                if(handle->pointer_mode == rocblas_pointer_mode_device)
+                {
+                    if(!i64_indices)
+                        ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
+                            x_stride,
+                            (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, rocblas_int>),
+                            (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, rocblas_int>),
+                            gemvt_KARGS(alpha, beta));
+                    else
+                        ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
+                            x_stride,
+                            (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, int64_t>),
+                            (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, int64_t>),
+                            gemvt_KARGS(alpha, beta));
+                }
                 else
-                    ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
-                        x_stride,
-                        (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, int64_t>),
-                        (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, int64_t>),
-                        gemvt_KARGS(alpha, beta));
-            }
-            else
-            {
-                if(!*alpha && *beta == 1)
-                    return rocblas_status_success;
+                {
+                    if(!*alpha && *beta == 1)
+                        return rocblas_status_success;
 
-                if(!i64_indices)
-                    ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
-                        x_stride,
-                        (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, rocblas_int>),
-                        (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, rocblas_int>),
-                        gemvt_KARGS(*alpha, *beta));
-                else
-                    ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
-                        x_stride,
-                        (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, int64_t>),
-                        (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, int64_t>),
-                        gemvt_KARGS(*alpha, *beta));
+                    if(!i64_indices)
+                        ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
+                            x_stride,
+                            (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, rocblas_int>),
+                            (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, rocblas_int>),
+                            gemvt_KARGS(*alpha, *beta));
+                    else
+                        ROCBLAS_LAUNCH_GEMVT_XSTRIDE(
+                            x_stride,
+                            (rocblas_gemvt_xs_warp_reduce_kernel<CONJ, NB, int64_t>),
+                            (rocblas_gemvt_warp_reduce_kernel<CONJ, NB, int64_t>),
+                            gemvt_KARGS(*alpha, *beta));
+                }
+                return rocblas_status_success;
+            };
+
+            if constexpr(is_float)
+            {
+                const bool is_gfx120x = handle->getArch() == 1200 || handle->getArch() == 1201;
+                if(is_gfx120x && rocblas_gemvt_short_reduction(m, n))
+                    return launch(std::integral_constant<int, 64>{});
             }
+            return launch(std::integral_constant<int, 256>{});
         }
         //Using kernel code with shared memory reduction for single precision as well as for other precisions when m or n is less than gemvt_threshold and for complex double in gfx1030.
         else if(!i64_incs
