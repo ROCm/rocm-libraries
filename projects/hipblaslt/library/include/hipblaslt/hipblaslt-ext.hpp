@@ -126,7 +126,9 @@ namespace hipblaslt_ext
          *
          *  \details
          *  The mode is tri-state: a caller can use the uniform summation order (``1``),
-         *  disable the uniform summation order (``0``), or inherit the handle request (``-1``).
+         *  disable the uniform summation order (``0``), or set no preference (``-1``). With
+         *  ``-1``, the order set on the descriptor applies, or the handle setting if the
+         *  descriptor sets none. The mode applies to one query and does not change the descriptor.
          *
          *  See ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``. When hipBLASLt
          *  is built without rocRoller, a routed Stream-K kernel is rejected only
