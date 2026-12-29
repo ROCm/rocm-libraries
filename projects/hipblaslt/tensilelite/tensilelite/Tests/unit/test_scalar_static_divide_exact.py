@@ -310,3 +310,11 @@ def test_nonpositive_divisor_is_refused_before_the_bit_tests(mode, divisor):
     else:
         with pytest.raises(RuntimeError, match="divisor"):
             scalarStaticDivideAndRemainder(16, 17, 18, divisor, TMP_RES, mode)
+
+
+@pytest.mark.parametrize("d", [TMP, TMP + 1])
+def test_ceiling_dividend_in_the_scratch_pair_is_refused(d):
+    """The ceiling reads the dividend after the scratch pair has been written."""
+    quotient, dividend = sgpr(23), sgpr(d)
+    with pytest.raises(RuntimeError, match="tmpSgprRes"):
+        scalarStaticCeilDivide(quotient, dividend, 384, TMP_RES)

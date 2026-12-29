@@ -558,6 +558,12 @@ namespace rocisa
             auto tmpSgpr    = sgpr(tmpSgprIdx);
             auto tmpSgpr1   = sgpr(tmpSgprIdx + 1);
             auto tmp2Sgpr   = sgpr(tmpSgprIdx, 2);
+            // The dividend is read again after tmp is written.
+            if(dRegSgpr->toString() == tmpSgpr->toString()
+               || dRegSgpr->toString() == tmpSgpr1->toString())
+            {
+                throw std::runtime_error("Invalid tmpSgprRes, must not hold the dividend");
+            }
             /*
             if divisor == 30:
                 shift = 32+2
