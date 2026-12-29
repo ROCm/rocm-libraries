@@ -40,6 +40,16 @@ def _lds_configuration(sol):
                        "ExpandPointerSwap", "TDMPlusLdsBuf", "DtlPlusLdsBuf")}
 
 
+def _mxsa_component_base_code(sol):
+    """The code that computes the LDS base of each M component of MXSA."""
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+
+    raw_half = sol["MacroTile0"] * sol["DepthU"] // sol["ProblemType"]["MXBlockA"] // 2
+    return str(KernelWriterAssembly.tdmWaveLdsAddr(
+        None, sol, "MXSA", 2, raw_half, sol["LdsOffsetMXSA"],
+        sol["LdsBlockSizePerPadMXSA"], sol["LdsPadMXSA"], 80, 81))
+
+
 def _check_split_mxsa_addresses(sol):
     from types import SimpleNamespace
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -316,7 +326,13 @@ def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
         assert first.isdisjoint(second)
         assert other + o["mxsaHalfBytes"] <= sol["LdsNumBytes"]
     assert paired_buffer_layout_reason(sol._state, o) is None
-    if mode == 2:
+    if mode == 2 and streamk:
+        # The (0, 2) case checks these addresses; this kernel has the same layout and base code.
+        reference, out = derive(mode, **dict(overrides, StreamK=0, GlobalSplitU=1))
+        assert reference["Valid"], out
+        assert _lds_configuration(sol) == _lds_configuration(reference)
+        assert _mxsa_component_base_code(sol) == _mxsa_component_base_code(reference)
+    elif mode == 2:
         _check_split_mxsa_addresses(sol)
     assert sol["LdsNumBytes"] == (241664 if pad else 240640)
     # The final split can grow beyond old paired while still fitting ordinary.
@@ -701,6 +717,57 @@ def test_persistent_mx_shadow_init_stays_unpaired_without_vgprs_for_the_swap(der
         assert sol["Valid"], out
         assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True, overrides
         assert persistent_keeps_unpaired(sol._state) is None
+
+
+def test_persistent_mx_shadow_init_pairs_up_to_the_accumulator_limit(derive, assembler):
+    from codegen_harness import emit_one_kernel
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    # 576 accumulators, the closest valid shape found below the limit, pair and generate.
+    sol, out = _derive_shipped_streamk(derive, 1, mi=[16, 16, 128, 1, 1, 8, 9, 2, 2],
+                                       VectorWidthA=4, VectorWidthB=1, DepthU=128)
+    assert sol["Valid"], out
+    assert sol["ThreadTile0"] * sol["ThreadTile1"] == 576
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    writer = KernelWriterAssembly(assembler, DebugConfig())
+    name, _, error = emit_one_kernel(writer, kernel, canonical=False)
+    assert error == 0 and writer.states.overflowedResources == 0, name
+    assert writer.vgprPool.size() <= writer.states.regCaps["MaxVgpr"]
+    # Exactly at the limit nothing pairs; this tile needs pairing, so it is rejected with the reason.
+    sol, out = _derive_shipped_streamk(derive, 1, mi=[16, 16, 128, 1, 1, 5, 15, 2, 2],
+                                       VectorWidthA=1, VectorWidthB=1, DepthU=128)
+    assert not sol["Valid"]
+    assert "600 accumulator VGPRs leave no room for the paired swap addresses" in out
+
+
+@pytest.mark.parametrize("streamk,assignment", [(4, "DynamicWorkQueue"), (5, "Hybrid")])
+def test_dynamic_mx_shadow_init_stays_unpaired(derive, streamk, assignment):
+    sol, out = _derive_shipped_streamk(derive, 1, StreamK=streamk)
+    assert sol["Valid"], out
+    assert sol["WorkAssignment"] == assignment and sol["LDSSegmentInterleave"] == 1
+    assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers")
+    assert sol["StoreSwapAddr"] is False
+    # Only shadow init keeps it unpaired.
+    sol, out = _derive_shipped_streamk(derive, 1, StreamK=streamk, ForceDisableShadowInit=True)
+    assert sol["Valid"], out
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+
+
+@pytest.mark.parametrize("mxA,mxB", [(32, 0), (0, 32)], ids=["mxa-only", "mxb-only"])
+def test_one_sided_mx_shadow_init_follows_the_same_pairing_rules(derive, mxA, mxB):
+    problem = {"DataType": "F8", "DestDataType": "s", "MXBlockA": mxA, "MXBlockB": mxB}
+    sol, out = _derive_shipped_streamk(derive, 1, ProblemType=problem)
+    assert sol["Valid"], out
+    assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    for overrides in (dict(StreamK=4),
+                      dict(mi=[16, 16, 128, 1, 1, 4, 19, 2, 2], VectorWidthA=4, VectorWidthB=1, DepthU=128)):
+        sol, out = _derive_shipped_streamk(derive, 1, ProblemType=problem, **overrides)
+        assert sol["Valid"], out
+        assert sol["LDSSegmentInterleave"] == 1
+        assert not sol["LDSSegInterleaveOffsets"].get("pairedBuffers"), overrides
 
 
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
