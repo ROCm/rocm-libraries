@@ -176,7 +176,9 @@ FoundSolvers RunFindLogged(miopenHandle_t handle,
 
 // EvaluateInvokers() logged that the run time bound alone dropped a naive solver.
 bool LogShowsBoundSkip(const std::string& log)
-{ return log.find("run time lower bound") != std::string::npos; }
+{
+    return log.find("run time lower bound") != std::string::npos;
+}
 
 // EvaluateInvokers() started to evaluate a naive solver, which builds and launches it.
 bool LogShowsNaiveEvaluation(const std::string& log)
@@ -692,7 +694,9 @@ miopen::conv::ProblemDescription MakeFloorProblem(const FloorCase& fc,
 }
 
 float FloorMs(const FloorCase& fc, miopen::conv::Direction direction)
-{ return miopen::conv::NaiveTimeFloorMs(get_handle(), MakeFloorProblem(fc, direction)); }
+{
+    return miopen::conv::NaiveTimeFloorMs(get_handle(), MakeFloorProblem(fc, direction));
+}
 
 // Number of (output position, filter tap) pairs along one dimension whose tap reads inside the
 // input, counted one by one.
@@ -709,7 +713,9 @@ std::size_t TapsInInput(int out, int filter, int in, int pad, int stride, int di
 }
 
 int OutSize(int in, int filter, int pad, int stride, int dilation)
-{ return (in + 2 * pad - dilation * (filter - 1) - 1) / stride + 1; }
+{
+    return (in + 2 * pad - dilation * (filter - 1) - 1) / stride + 1;
+}
 
 } // namespace
 

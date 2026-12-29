@@ -273,19 +273,29 @@ using CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityFwd_NONE;
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_I8, ConvDirectNaiveConvFwd)
-{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
+{
+    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
+};
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_FP16, ConvDirectNaiveConvFwd)
-{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
+{
+    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
+};
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_BFP16, ConvDirectNaiveConvFwd)
-{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
+{
+    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
+};
 
 TEST_P(GPU_UnitTestConvSolverDirectNaiveFwd_FP32, ConvDirectNaiveConvFwd)
-{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
+{
+    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
+};
 
 TEST_P(CPU_UnitTestConvSolverDirectNaiveDevApplicabilityFwd_NONE, ConvDirectNaiveConvFwd)
-{ this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{}); };
+{
+    this->RunTest(miopen::solver::conv::ConvDirectNaiveConvFwd{});
+};
 
 class GPU_UnitTestConvSolverDirectNaiveFwdSpatialTiling_FP16 : public ::testing::TestWithParam<int>
 {

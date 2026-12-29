@@ -92,7 +92,9 @@ protected:
     bool IsEnabled(const ExecutionContext& /*ctx*/,
                    const ProblemDescription& /*problem*/,
                    const ConvFindParameters& parameters) const override
-    { return !parameters.use_winograd_only && !env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM); }
+    {
+        return !parameters.use_winograd_only && !env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM);
+    }
 
     std::vector<solver::ConvSolution> FindImpl(const ExecutionContext& ctx,
                                                const ProblemDescription& problem,
@@ -148,7 +150,9 @@ protected:
     bool IsEnabled(const ExecutionContext& /*ctx*/,
                    const ProblemDescription& /*problem*/,
                    const ConvFindParameters& parameters) const override
-    { return !parameters.use_winograd_only && !env::disabled(MIOPEN_DEBUG_CONV_GEMM); }
+    {
+        return !parameters.use_winograd_only && !env::disabled(MIOPEN_DEBUG_CONV_GEMM);
+    }
 
     std::vector<solver::ConvSolution> FindImpl(const ExecutionContext& ctx,
                                                const ProblemDescription& problem,
@@ -173,7 +177,9 @@ protected:
     bool IsEnabled(const ExecutionContext& /*ctx*/,
                    const ProblemDescription& /*problem*/,
                    const ConvFindParameters& /*parameters*/) const override
-    { return !env::disabled(MIOPEN_DEBUG_CONV_WINOGRAD); }
+    {
+        return !env::disabled(MIOPEN_DEBUG_CONV_WINOGRAD);
+    }
 
     std::vector<solver::ConvSolution> FindImpl(const ExecutionContext& ctx,
                                                const ProblemDescription& problem,
@@ -278,7 +284,9 @@ std::string NaiveSkipReason(NaiveWarmup::Status status, float best_time)
 }
 
 bool IsNaiveSolution(const solver::ConvSolution& s)
-{ return s.solver_id.find("Naive") != std::string::npos; }
+{
+    return s.solver_id.find("Naive") != std::string::npos;
+}
 
 } // namespace
 
@@ -343,9 +351,9 @@ static NaiveWarmup TryNaiveWithTimeout(const Handle& handle,
     }
 
     const float naive_budget = NaiveBudgetMs(best_time);
-    const auto deadline = std::chrono::steady_clock::now() +
+    const auto deadline      = std::chrono::steady_clock::now() +
                           std::chrono::microseconds(static_cast<long long>(naive_budget * 1000));
-    bool finished       = false;
+    bool finished = false;
     while(std::chrono::steady_clock::now() < deadline)
     {
         if(hipEventQuery(ev_stop.get()) == hipSuccess)
@@ -793,7 +801,9 @@ bool IsAlgorithmDisabled(miopenConvAlgorithm_t algo, const ProblemDescription& p
 namespace {
 
 constexpr std::int64_t FloorDiv(std::int64_t a, std::int64_t b)
-{ return a / b - ((a % b != 0 && a < 0) ? 1 : 0); }
+{
+    return a / b - ((a % b != 0 && a < 0) ? 1 : 0);
+}
 
 /// Number of (output position, filter tap) pairs along one spatial dimension for which the tap
 /// reads inside the input, that is 0 <= stride * o - pad + dil * t < in. The naive kernels skip
