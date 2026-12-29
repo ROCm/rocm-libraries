@@ -296,6 +296,14 @@ nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
                  return builtins.attr("map")(self.attr("__getitem__"),
                                              builtins.attr("range")(tensor.shape()[0]));
              })
+        .def("permute", &Tensor::permute, "axes"_a,
+             "Reorder axes as a shared view. Pass a Permutation of the full rank.")
+        .def(
+            "reshape",
+            [](const Tensor& tensor, std::vector<size_t> shape) {
+                return tensor.reshapeSharingStorage(Shape(std::move(shape)));
+            },
+            "shape"_a, "Reshape without copying. Requires contiguous values in C order.")
         .def(
             "broadcast_to",
             [](const Tensor& tensor, std::vector<size_t> shape) {

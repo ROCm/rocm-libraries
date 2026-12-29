@@ -93,6 +93,7 @@ add_compile_options("-Wno-unused-result")
 # Add library
 add_library(${PROJECT_NAME} OBJECT ${Rpp_Source})
 target_link_libraries(${PROJECT_NAME} PUBLIC HALF::half)
+target_link_libraries(${PROJECT_NAME} PRIVATE OpenMP::OpenMP_CXX)
 
 # Target settings
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)

@@ -83,7 +83,7 @@ size_t RNNLayoutTransformTotalTmpSpace(miopenRNNMode_t rnnMode,
 
     const auto [batch, seq_len, in_vec] = miopen::tien<3>(xDesc.GetLengths());
     const auto out_vec                  = yDesc.GetLengths()[2];
-    const auto c_size                   = cDesc.GetLengths()[2];
+    const auto c_size                   = rnnMode == miopenLSTM ? cDesc.GetLengths()[2] : 0;
     const auto h_size                   = hDesc.GetLengths()[2];
     const auto num_layers               = hDesc.GetLengths()[0];
 
@@ -213,10 +213,12 @@ void RNNDescriptor::RNNTransformerForward(const Handle& handle,
                 PostIncBytePtr(tmp_space, hDesc.GetElementSpace() * dataTypeSize);
             Data_t tmp_layout_hy =
                 PostIncBytePtr(tmp_space, hDesc.GetElementSpace() * dataTypeSize);
-            Data_t tmp_layout_cx =
-                PostIncBytePtr(tmp_space, cDesc.GetElementSpace() * dataTypeSize);
-            Data_t tmp_layout_cy =
-                PostIncBytePtr(tmp_space, cDesc.GetElementSpace() * dataTypeSize);
+            const bool is_lstm    = rnnMode == miopenLSTM;
+            const auto cell_bytes = is_lstm ? cDesc.GetElementSpace() * dataTypeSize : 0;
+            const Data_t tmp_layout_cx =
+                is_lstm && cx != nullptr ? PostIncBytePtr(tmp_space, cell_bytes) : nullptr;
+            const Data_t tmp_layout_cy =
+                is_lstm && cy != nullptr ? PostIncBytePtr(tmp_space, cell_bytes) : nullptr;
 
             const std::vector<size_t> input_reorder_index =
                 RNNTensorBaseLayoutConverter::GetSamplesDescendingOrder(xDesc);
@@ -225,7 +227,7 @@ void RNNDescriptor::RNNTransformerForward(const Handle& handle,
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, input_reorder_index, hx, tmp_layout_hx);
             }
-            if(cx != nullptr)
+            if(tmp_layout_cx != nullptr)
             {
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, input_reorder_index, cx, tmp_layout_cx);
@@ -250,8 +252,8 @@ void RNNDescriptor::RNNTransformerForward(const Handle& handle,
                                             hx != nullptr ? tmp_layout_hx : nullptr,
                                             hy != nullptr ? tmp_layout_hy : nullptr,
                                             cDesc,
-                                            cx != nullptr ? tmp_layout_cx : nullptr,
-                                            cy != nullptr ? tmp_layout_cy : nullptr,
+                                            tmp_layout_cx,
+                                            tmp_layout_cy,
                                             yDesc_packed_SeqMajor,
                                             packedYOut_data,
                                             workSpace_fwd,
@@ -267,7 +269,7 @@ void RNNDescriptor::RNNTransformerForward(const Handle& handle,
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, output_reorder_index, tmp_layout_hy, hy);
             }
-            if(cy != nullptr)
+            if(tmp_layout_cy != nullptr)
             {
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, cDesc, 1, output_reorder_index, tmp_layout_cy, cy);
@@ -367,12 +369,14 @@ void RNNDescriptor::RNNTransformerBackwardData(const Handle& handle,
                 PostIncBytePtr(tmp_space, hDesc.GetElementSpace() * dataTypeSize);
             const Data_t tmp_layout_dhx =
                 PostIncBytePtr(tmp_space, hDesc.GetElementSpace() * dataTypeSize);
+            const bool is_lstm    = rnnMode == miopenLSTM;
+            const auto cell_bytes = is_lstm ? cDesc.GetElementSpace() * dataTypeSize : 0;
             const Data_t tmp_layout_cx =
-                PostIncBytePtr(tmp_space, cDesc.GetElementSpace() * dataTypeSize);
+                is_lstm && cx != nullptr ? PostIncBytePtr(tmp_space, cell_bytes) : nullptr;
             const Data_t tmp_layout_dcy =
-                PostIncBytePtr(tmp_space, cDesc.GetElementSpace() * dataTypeSize);
+                is_lstm && dcy != nullptr ? PostIncBytePtr(tmp_space, cell_bytes) : nullptr;
             const Data_t tmp_layout_dcx =
-                PostIncBytePtr(tmp_space, cDesc.GetElementSpace() * dataTypeSize);
+                is_lstm && dcx != nullptr ? PostIncBytePtr(tmp_space, cell_bytes) : nullptr;
 
             const std::vector<size_t> input_reorder_index =
                 RNNTensorBaseLayoutConverter::GetSamplesDescendingOrder(xDesc);
@@ -386,12 +390,12 @@ void RNNDescriptor::RNNTransformerBackwardData(const Handle& handle,
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, input_reorder_index, dhy, tmp_layout_dhy);
             }
-            if(cx != nullptr)
+            if(tmp_layout_cx != nullptr)
             {
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, input_reorder_index, cx, tmp_layout_cx);
             }
-            if(dcy != nullptr)
+            if(tmp_layout_dcy != nullptr)
             {
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, input_reorder_index, dcy, tmp_layout_dcy);
@@ -416,9 +420,9 @@ void RNNDescriptor::RNNTransformerBackwardData(const Handle& handle,
                                                  dhy != nullptr ? tmp_layout_dhy : nullptr,
                                                  dhx != nullptr ? tmp_layout_dhx : nullptr,
                                                  cDesc,
-                                                 cx != nullptr ? tmp_layout_cx : nullptr,
-                                                 dcy != nullptr ? tmp_layout_dcy : nullptr,
-                                                 dcx != nullptr ? tmp_layout_dcx : nullptr,
+                                                 tmp_layout_cx,
+                                                 tmp_layout_dcy,
+                                                 tmp_layout_dcx,
                                                  xDesc_packed_SeqMajor,
                                                  packedDXIn_data,
                                                  w,
@@ -435,7 +439,7 @@ void RNNDescriptor::RNNTransformerBackwardData(const Handle& handle,
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, hDesc, 1, output_reorder_index, tmp_layout_dhx, dhx);
             }
-            if(dcx != nullptr)
+            if(tmp_layout_dcx != nullptr)
             {
                 RNNTensorBaseLayoutConverter::ReorderHiddenTensorGPUData(
                     handle, cDesc, 1, output_reorder_index, tmp_layout_dcx, dcx);

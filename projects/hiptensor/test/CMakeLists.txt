@@ -185,8 +185,15 @@ if(WIN32 AND CREATE_TEST_APP_LOCAL_DEPLOY)
     endif()
 endif()
 
+# amd-smi (found in the top-level CMakeLists.txt) samples the GPU clocks during the timing loops
+if(amd_smi_FOUND)
+    set(HIPTENSOR_TEST_AMD_SMI amd_smi)
+endif()
+
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/frequency_monitor.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hip_resource.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_bench_utils.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_gtest_main.cpp)
 
 # Test sources that define GPU kernels (they instantiate the kernel templates in
@@ -253,6 +260,10 @@ function(add_hiptensor_test BINARY_NAME YAML_CONFIG_FILE TEST_SOURCES)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${TEST_SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -355,6 +366,10 @@ function(add_hiptensor_unit_test)
     # hiptensor only propagates hip::host; tests compile as HIP for their own kernels.
     target_link_libraries(${BINARY_NAME} PRIVATE hip::device)
     hiptensor_test_set_host_only_sources(${SOURCES})
+    if(HIPTENSOR_TEST_AMD_SMI)
+        # the common objects' clock monitor
+        target_link_libraries(${BINARY_NAME} PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    endif()
 
     # Test must propagate the build interface includes to make sure
     # hiptensor includes are captured at runtime.
@@ -453,6 +468,10 @@ endfunction()
 
 # Every test executable links these: pass the objects, not the sources, to the test functions.
 add_hiptensor_test_objects(hiptensor_test_common_objects ${HIPTENSOR_COMMON_TEST_SOURCES})
+if(HIPTENSOR_TEST_AMD_SMI)
+    target_link_libraries(hiptensor_test_common_objects PRIVATE ${HIPTENSOR_TEST_AMD_SMI})
+    target_compile_definitions(hiptensor_test_common_objects PRIVATE HIPTENSOR_HAVE_AMD_SMI)
+endif()
 set(HIPTENSOR_COMMON_TEST_SOURCES $<TARGET_OBJECTS:hiptensor_test_common_objects>)
 
 # The rocKE suites on tensors of 2 GiB and more (tens of GiB of device and host memory): they run
@@ -498,14 +517,17 @@ endif()
 #   ffm-full        " ffm-full"        device only      emulation/full
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
-# points at. Host tests are emitted once under quick; the shared parser's tier
-# nesting (quick->standard->comprehensive->full) carries them up, so they run
-# under every tier without duplicate entries. Labels are attached by the shared
+# points at. Host tests are emitted once under quick (those of
+# _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
+# parser's tier nesting (quick->standard->comprehensive->full) carries them up,
+# so they run under every higher tier without duplicate entries. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
+  api_exception_test
   batched_contraction_test
+  bench_perf_model_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
@@ -513,6 +535,7 @@ set(_HIPTENSOR_HOST_TESTS
   contraction_workspace_estimate_test
   contraction_mode_test
   contraction_mode_validation_test
+  contraction_pack_util_test
   elementwise_cpu_test
   elementwise_instance_selection_test
   elementwise_mode_test
@@ -522,6 +545,7 @@ set(_HIPTENSOR_HOST_TESTS
   logger_test
   plan_cache_api_test
   operator_validation_test
+  plan_cache_file_test
   plan_cache_key_test
   reduction_cpu_impl_test
   tensor_descriptor_test
@@ -530,6 +554,13 @@ set(_HIPTENSOR_HOST_TESTS
   tensor_size_limit_test
   util_test
   yaml_test
+)
+
+# Host tests too heavy for the PR tiers, emitted once under comprehensive (nesting into full) and
+# run serially: brute_force_selection_test fills the device memory and measures it with
+# hipMemGetInfo, which other tests running at the same time change.
+set(_HIPTENSOR_COMPREHENSIVE_HOST_TESTS
+  brute_force_selection_test
 )
 
 # Device tests encoded as "binary|config-or-NONE". The config path is
@@ -561,8 +592,10 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
   "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
+  "contraction_bench|01_contraction/contraction_bench_params.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
   "backend_seam_test|NONE"
   "scalar_alignment_test|NONE"
@@ -575,6 +608,8 @@ set(_HIPTENSOR_DEVICE_TESTS
   "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
+  "elementwise_zero_scales_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"
@@ -597,6 +632,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
   "reduction_keep_all_modes_test|NONE"
+  "reduction_zero_scales_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
@@ -706,8 +742,9 @@ endfunction()
 # Tiers (quick / standard / comprehensive / full): host + device.
 # Each family is "<test name suffix>|<config dir under configs/>".
 # Tier & ffm entries omit run-count flags (the binary defaults are
-# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick, and
-# nest up into the higher tiers via the parser.
+# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick (the
+# comprehensive host tests under comprehensive), and nest up into the higher
+# tiers via the parser.
 foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard" "comprehensive|validation/comprehensive" "full|validation/full")
     string(REPLACE "|" ";" _hiptensor_ff "${_hiptensor_family}")
     list(GET _hiptensor_ff 0 _hiptensor_suffix)
@@ -732,6 +769,13 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
             _hiptensor_emit_test("abi_exported_symbols ${_hiptensor_suffix}"
                 "python3 abi/check_exported_symbols.py ../../${CMAKE_INSTALL_LIBDIR}/libhiptensor.so")
         endif()
+    endif()
+    if(_hiptensor_suffix STREQUAL "comprehensive")
+        foreach(_hiptensor_host IN LISTS _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+            _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${_hiptensor_host} ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
+        endforeach()
     endif()
 
     foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS)
@@ -847,8 +891,9 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
 endforeach()
 
 # bench: performance runs. Uses the "bench" config category and performance
-# run-count flags (more hot runs for stable timings, matching the reference
-# scripts under scripts/performance/). Named "<binary> bench".
+# run-count flags (more hot runs for stable timings). Named "<binary> bench".
+# scripts/performance/hiptensor_bench.py runs these entries with its own timing,
+# flushing and clock options.
 #
 # These are emitted into their own install fragment (INSTALL_BENCH_TEST_FILE ->
 # bin/hiptensor/bench/CTestTestfile.cmake), NOT the main one, so a bare `ctest`
@@ -970,7 +1015,7 @@ foreach(_hiptensor_cfg_dir
     endforeach()
 endforeach()
 
-rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
+rocm_install(DIRECTORY ${PROJECT_SOURCE_DIR}/scripts/performance/
     DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/bench/scripts"
     COMPONENT tests
     FILE_PERMISSIONS
@@ -981,4 +1026,7 @@ rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
         OWNER_READ OWNER_EXECUTE OWNER_WRITE
         GROUP_READ GROUP_EXECUTE GROUP_WRITE
         WORLD_READ WORLD_EXECUTE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN ".pytest_cache" EXCLUDE
+    PATTERN "tests" EXCLUDE
 )

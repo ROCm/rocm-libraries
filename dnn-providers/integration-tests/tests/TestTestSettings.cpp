@@ -1297,12 +1297,15 @@ TEST(TestSettingsParser, RejectsASummationOrderThatIsNotFiniteAndPositive)
 {
     for(const auto* table : CONV_TABLES)
     {
-        for(const char* bad : {"0", "0.0", "-1.5", "inf", "-inf", "nan"})
+        for(const char* type : CONV_TYPES)
         {
-            const auto message = loadErrorOf(std::string("[") + table
-                                             + ".float]\nsummation_order = " + bad + "\n");
-            EXPECT_NE(message.find(std::string(table) + ".float"), std::string::npos)
-                << table << " " << bad << ": " << message;
+            for(const char* bad : {"0", "0.0", "-1.5", "inf", "-inf", "nan"})
+            {
+                const auto message = loadErrorOf(std::string("[") + table + "." + type
+                                                 + "]\nsummation_order = " + bad + "\n");
+                EXPECT_NE(message.find(std::string(table) + "." + type), std::string::npos)
+                    << table << "." << type << " " << bad << ": " << message;
+            }
         }
     }
 }
@@ -1357,16 +1360,33 @@ TEST(TestSettingsParser, RejectsACoefficientOfTheWrongType)
     }
 }
 
-// 'summation_order' is the term of a float sum; a half or bfloat16 table has no use for it.
-TEST(TestSettingsParser, RejectsASummationOrderOutsideTheFloatTable)
+// 'summation_order' is valid on half and bfloat16 tables too (including per-arch sub-tables):
+// the SDK uses it to scale the atol summation-order term sqrt(K) * u32 * sigma while keeping
+// rtol at 2 * eps.
+TEST(TestSettingsParser, AcceptsASummationOrderOnReducedPrecisionTables)
 {
-    for(const auto* table : CONV_TABLES)
+    constexpr std::array<ConvToleranceDirection, 3> DIRECTIONS = {
+        ConvToleranceDirection::FWD,
+        ConvToleranceDirection::DGRAD,
+        ConvToleranceDirection::WRW,
+    };
+    for(size_t i = 0; i < CONV_TABLES.size(); ++i)
     {
         for(const char* type : {"half", "bfloat16"})
         {
-            const auto message
-                = loadErrorOf(std::string("[") + table + "." + type + "]\nsummation_order = 2.0\n");
-            EXPECT_NE(message.find(std::string(table) + "." + type), std::string::npos) << message;
+            const std::string body = std::string("[meta]\nversion = 1\n[") + CONV_TABLES[i] + "."
+                                     + type + "]\nsummation_order = 3.5\n[" + CONV_TABLES[i] + "."
+                                     + type + ".gfx11]\nsummation_order = 9.0\n";
+            const TempTomlFile file(body);
+            const TestSettings settings(file.path());
+
+            const auto base = settings.convToleranceCoefficients(DIRECTIONS[i], type, NO_ARCH);
+            ASSERT_TRUE(base.summationOrder.has_value());
+            EXPECT_DOUBLE_EQ(*base.summationOrder, 3.5);
+
+            const auto arch = settings.convToleranceCoefficients(DIRECTIONS[i], type, "gfx1151");
+            ASSERT_TRUE(arch.summationOrder.has_value());
+            EXPECT_DOUBLE_EQ(*arch.summationOrder, 9.0);
         }
     }
 }
@@ -1879,7 +1899,7 @@ TEST(TestSettingsParser, RejectsAnArchTableWithAnInvalidCoefficientNamingIt)
             "[" + name + "]\nlambda_max = 1.0\n",
             "[" + name + "]\nlambda = 2.0\nlambda_max = 1.0\n",
             "[" + name + "]\nlambda = 1.0\nlambda_max = -1.0\n",
-            "[" + name + "]\nsummation_order = 2.0\n",
+            "[" + name + "]\nsummation_order = 0.0\n",
             "[" + name + "]\npartial_result = 12.0\n",
             "[" + std::string(table) + ".float.gfx90a]\nsummation_order = 0.0\n",
         };
@@ -1914,6 +1934,71 @@ TEST(TestSettingsParser, RejectsAnArchTableWithAnEmptyName)
 {
     const auto message = loadErrorOf("[conv_wrw_tolerance.half.\"\"]\nlambda = 1.0\n");
     EXPECT_NE(message.find("conv_wrw_tolerance.half"), std::string::npos) << message;
+}
+
+TEST(TestSettingsParser, FindsUnconditionalWildcardSkipForMatchingArch)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100", "gfx1102"]
+filters = ["*"]
+reason = "runs on gfx1101 only"
+
+[[test_skips]]
+archs = ["gfx1101"]
+filters = ["*SomeSpecificCase*"]
+reason = "narrow skip only"
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "windows"), "runs on gfx1101 only");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1102:xnack-", "linux"), "runs on gfx1101 only");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1101", "windows"), std::nullopt);
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1151", "linux"), std::nullopt);
+}
+
+TEST(TestSettingsParser, UnconditionalWildcardSkipRespectsPlatformsEmptyArchsAndOrder)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100"]
+platforms = ["windows"]
+filters = ["*"]
+reason = "windows-only skip"
+
+[[test_skips]]
+platforms = ["linux"]
+filters = ["SomeSpecificCase*", "*"]
+reason = "all arches on linux"
+
+[[test_skips]]
+filters = ["*"]
+reason = "fallback catch-all"
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "windows"), "windows-only skip");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "linux"), "all arches on linux");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx942", "linux"), "all arches on linux");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx942", "windows"), "fallback catch-all");
+
+    const TempTomlFile platformOnlyFile(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100"]
+platforms = ["windows"]
+filters = ["*"]
+reason = "windows only"
+)");
+    const TestSettings platformOnly(platformOnlyFile.path());
+    EXPECT_EQ(platformOnly.findUnconditionalSkip("gfx1100", "windows"), "windows only");
+    EXPECT_EQ(platformOnly.findUnconditionalSkip("gfx1100", "linux"), std::nullopt);
 }
 
 // NOLINTEND(readability-identifier-naming)

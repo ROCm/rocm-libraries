@@ -1161,6 +1161,69 @@ TEST(TestGfx1151WmmaAttentionMatchers, DeclinesUnservedBiasForms)
     declines(passByValue, "pass-by-value");
 }
 
+// Each bias the kernels cannot read logs its cause under the declining engine's name, as
+// the gfx942 / gfx950 dense engines' additiveBiasFor does (attn_mask; size_limit for a
+// bias past I32 byte addressing), rather than declining silently.
+TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachBiasDecline)
+{
+    struct Case
+    {
+        const char* what;
+        BiasSpec bias;
+        const char* cause;
+        const char* reason; // a part of the logged reason
+    };
+    auto passByValue = packedBias({1, 1, 1, 65});
+    passByValue.passByValue = true;
+    const char* layout = "must be rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = 65";
+    const std::vector<Case> cases{
+        {"rank 3", packedBias({8, 33, 65}), "attn_mask", layout},
+        {"key stride 2",
+         BiasSpec{{2, 8, 33, 65},
+                  {int64_t{2} * 8 * 33 * 65, int64_t{2} * 33 * 65, int64_t{2} * 65, 2},
+                  data_objects::DataType::FLOAT,
+                  false},
+         "attn_mask",
+         layout},
+        {"broadcast key axis", packedBias({2, 8, 33, 1}), "attn_mask", layout},
+        {"K head count", packedBias({2, 2, 33, 65}), "attn_mask", "axis 1 must have extent 1 or 8"},
+        {"negative batch stride",
+         BiasSpec{{2, 8, 33, 65},
+                  {-(int64_t{8} * 33 * 65), int64_t{33} * 65, 65, 1},
+                  data_objects::DataType::FLOAT,
+                  false},
+         "attn_mask",
+         "axis 0 must have extent 1 or 2 and a stride in [0, 2^31)"},
+        {"BF16 under FP16 Q",
+         packedBias({2, 8, 33, 65}, data_objects::DataType::BFLOAT16),
+         "attn_mask",
+         "FLOAT or the Q data type"},
+        {"INT32",
+         packedBias({2, 8, 33, 65}, data_objects::DataType::INT32),
+         "attn_mask",
+         "FLOAT or the Q data type"},
+        {"pass-by-value", passByValue, "attn_mask", "not pass-by-value"},
+        // A batch stride of 2^29 FP32 elements: the second batch starts at 2^31 bytes.
+        {"past I32 bytes",
+         BiasSpec{{2, 8, 33, 65},
+                  {int64_t{1} << 29, int64_t{33} * 65, 65, 1},
+                  data_objects::DataType::FLOAT,
+                  false},
+         "size_limit",
+         "32-bit byte offsets"},
+    };
+    for(const auto& c : cases)
+    {
+        GraphSpec spec;
+        spec.bias = c.bias;
+        for(const auto& engine : BOTH_ENGINES)
+        {
+            SCOPED_TRACE(std::string(c.what) + ", " + std::string(engine.name));
+            expectDecline(loggedDecline(spec, engine), engine.name, c.cause, c.reason);
+        }
+    }
+}
+
 TEST(TestGfx1151WmmaAttentionMatchers, BiasObjectMustMatchTheBiasClass)
 {
     GraphSpec f32Bias;

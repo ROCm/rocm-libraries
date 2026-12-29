@@ -124,6 +124,7 @@ namespace TensileLite
             PerformanceMetric                m_performanceMetric;
             ActivationType                   m_activationType;
             std::vector<rocisa::DataType>    m_biasTypeArgs;
+            std::vector<rocisa::DataType>    m_scaleAlphaVecTypeArgs;
             std::vector<rocisa::DataType>    m_gateTypeArgs;
             std::vector<int>                 m_factorDimArgs;
             std::vector<bool>                m_icacheFlushArgs;

@@ -72,6 +72,9 @@ import abc
 from collections.abc import Mapping
 import inspect
 from dataclasses import dataclass
+from .Components import TDMSplit as _tdm_split
+
+from .ir import maybe_logical_leaf
 
 @dataclass
 class LraTileProperties:
@@ -218,10 +221,18 @@ class LocalRead(Component):
     """
     Local read block.
     """
-    def _getLdsReadMemToken(self, writer, kernel, tP, ldsByteOffset=None, bothHalves=False):
+    def _getLdsReadMemToken(self, writer, kernel, tP, ldsByteOffset=None, bothHalves=False,
+                            memToken=None):
         from rocisa.container import MemTokenData
-        useSplit = (kernel["TDMSplit"]
-                    and ldsByteOffset is not None and not tP.get("isM", False))
+        if memToken is not None:
+            toks = [int(t) for t in memToken]
+            return MemTokenData(toks), toks[0]
+        # Per operand: `TDMSplitA`/`TDMSplitB` are independent, and the byte-offset half
+        # classifier only means anything for a tensor that actually has two regions.
+        # Offset first: with nothing to classify the operand is never consulted, so a caller
+        # that has no byte offset to give need not name a tensor either.
+        useSplit = (ldsByteOffset is not None
+                    and _tdm_split.split_of(kernel, tP["tensorChar"])[0] > 1)
         if useSplit:
             parity = writer.states.ldsReadTokenIdx
             if bothHalves:
@@ -244,8 +255,11 @@ class LocalRead(Component):
             tok = writer.states.ldsReadTokenIdx
         return MemTokenData([tok]), tok
 
-    def _emitLdsRead(self, writer, kernel, tP, LocalReadX, dst, src, ds, module, ldsByteOffset=None, bothHalves=False, comment=""):
-        ldsMemToken, ldsMemTokenIdx = self._getLdsReadMemToken(writer, kernel, tP, ldsByteOffset, bothHalves)
+    def _emitLdsRead(self, writer, kernel, tP, LocalReadX, dst, src, ds, module, ldsByteOffset=None, bothHalves=False, comment="", memToken=None):
+        # Only GIR states the token; the scaffold path calls exactly as it always did.
+        tokenArg = () if memToken is None else (memToken,)
+        ldsMemToken, ldsMemTokenIdx = self._getLdsReadMemToken(
+            writer, kernel, tP, ldsByteOffset, bothHalves, *tokenArg)
         tokenList = list(getattr(ldsMemToken, "tokens", []))
         if len(tokenList) == 1:
             syncComment = "sync LDS%u" % tokenList[0]
@@ -256,6 +270,16 @@ class LocalRead(Component):
         fullComment = "%s %s" % (comment, syncComment) if comment else syncComment
         inst = LocalReadX(dst=dst, src=src, ds=ds, comment=fullComment)
         inst.setMemToken(ldsMemToken)
+        from .GirContract import girTagLdsRead
+        girTagLdsRead(writer, inst, tP["tensorChar"] if tP else None, ldsMemTokenIdx)
+        # logical-IR migration (Phase 3 §10.3 Slice 3.3): inside a local-read
+        # logical_region() on a logical ISA, lower this ds_load to a LogicalLeaf.
+        # The mem token is already set above, so the eager lowering captures it.
+        # The GIR tag above already stamped the rocisa inst, so the leaf's
+        # rocisaInst carries the giraction when it is wrapped here.
+        # Outside a region (and on the subtile path, which never opens one) this
+        # is a no-op and the ds_load stays pure rocisa.
+        inst = maybe_logical_leaf(inst)
         module.add(inst)
 
 class SumUnroll(Component):

@@ -75,18 +75,7 @@ static_assert(
 
 void fft_vs_reference(rocfft_params& params, bool round_trip)
 {
-    switch(params.precision)
-    {
-    case fft_precision_half:
-        fft_vs_reference_impl<rocfft_fp16, rocfft_params>(params, round_trip);
-        break;
-    case fft_precision_single:
-        fft_vs_reference_impl<float, rocfft_params>(params, round_trip);
-        break;
-    case fft_precision_double:
-        fft_vs_reference_impl<double, rocfft_params>(params, round_trip);
-        break;
-    }
+    fft_vs_reference_impl(params, round_trip);
 }
 
 // some test options may intentionally avoid instantiating the parameterized
@@ -118,7 +107,7 @@ TEST_P(accuracy_test, vs_fftw)
     {
         // Single-proc FFT.
         // Only do round trip for non-field FFTs
-        bool round_trip = params.is_forward() && params.ifields.empty() && params.ofields.empty();
+        bool round_trip = params.is_forward() && !params.uses_fields();
 
         try
         {

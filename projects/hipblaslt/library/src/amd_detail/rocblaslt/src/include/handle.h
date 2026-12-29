@@ -36,6 +36,7 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
 
 /** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
@@ -96,6 +97,17 @@ private:
     size_t _data_size = 0;
 };
 
+namespace TensileLite
+{
+    struct KernelInvocation;
+}
+
+struct PendingCommWait
+{
+    const void*                                streamKey;
+    std::vector<TensileLite::KernelInvocation> kernels;
+};
+
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
  * It must be initialized using rocblaslt_create_handle()
@@ -135,6 +147,8 @@ struct _rocblaslt_handle
     // frees, and the tail report.
     hipError_t release_check_numerics(bool drain) noexcept;
     void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
+
+    void reset_pending_comm_wait(size_t channels);
 
     // device id
     int device;
@@ -286,28 +300,33 @@ struct _rocblaslt_handle
         return rocblaslt_status_success;
     }
 
+    // Identifies the stream that `stream` names on the calling thread.
+    static const void* streamKey(hipStream_t stream)
+    {
+        // hipStreamPerThread is a sentinel that resolves to a different stream
+        // for every host thread, so every thread would present the same key.
+        // Key those by thread instead. The legacy null stream is nullptr, which
+        // streamSlot also uses to mean "block free", so it would reserve nothing
+        // and alias whichever stream claims that block next; hipStreamLegacy
+        // names that same stream and shares its key.
+        if(stream == hipStreamPerThread)
+        {
+            static thread_local char perThreadKey;
+            return &perThreadKey;
+        }
+        if(stream == nullptr || stream == hipStreamLegacy)
+        {
+            static char legacyNullKey;
+            return &legacyNullKey;
+        }
+        return static_cast<const void*>(stream);
+    }
+
     // Index of the per-stream block owned by `stream`, claiming a free one on
     // first use; -1 once all c_syncSkStreamSlots are taken.
     int streamSlot(hipStream_t stream)
     {
-        // hipStreamPerThread is a sentinel that resolves to a different stream
-        // for every host thread, so every thread would present the same key and
-        // share one block. Key those by thread instead. The legacy null stream
-        // is nullptr, which the loop below also uses to mean "block free", so it
-        // would reserve nothing and alias whichever stream claims that block
-        // next; hipStreamLegacy names that same stream and shares its key.
-        const void* key = static_cast<const void*>(stream);
-        if(stream == hipStreamPerThread)
-        {
-            static thread_local char perThreadKey;
-            key = &perThreadKey;
-        }
-        else if(stream == nullptr || stream == hipStreamLegacy)
-        {
-            static char legacyNullKey;
-            key = &legacyNullKey;
-        }
-
+        const void* key = streamKey(stream);
         for(size_t i = 0; i < c_syncSkStreamSlots; ++i)
         {
             const void* owner = m_skSlotOwner[i].load(std::memory_order_acquire);
@@ -349,6 +368,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // Indexed by channel, sized to device_comm_channels at registration.
+    std::vector<std::optional<PendingCommWait>> pending_comm_wait;
 
     // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
     bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
