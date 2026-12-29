@@ -349,9 +349,10 @@ def recorded(**overrides):
 
 
 def test_an_access_that_names_no_storage_is_refused_inside_the_region():
-    """The LDS no-op atomics name no storage. Each is emitted before the persistent loop, in the
-    tile handoff, in the work-item mailbox or in the epilogue, all outside the region StinkyTofu
-    analyses; one inside it could not be described."""
+    """The LDS no-op atomics ahead of tensor loads name no storage. Each is emitted before the
+    persistent loop or in the tile handoff, outside the region StinkyTofu analyses; one inside it
+    could not be described. The one behind the work-item mailbox lies in the region, and names the
+    mailbox."""
     _, recorder = recorded()
     store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
     with pytest.raises(Recorder.GirFrameCheckError, match="names no storage"):
