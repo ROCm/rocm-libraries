@@ -77,8 +77,8 @@ def test_doublestep_is_exact_without_rounding():
 
 
 def test_doublestep_cancels_one_sided_rounding():
-  """With every WMMA rounding toward -inf, the plain sum ends up too low; DoubleStep's two
-  roundings per step land on accumulators of opposite sign and cancel on average."""
+  """With a model that always rounds toward -inf, the plain sum ends up too low; DoubleStep's
+  two roundings cancel on average."""
   rng = random.Random(11)
   bits = 10
   errPlain, errDouble = Fraction(0), Fraction(0)

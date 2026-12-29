@@ -58,7 +58,7 @@ C *= -0.5                         // after the loop: C = -2 * A*B
 ```
 
 With P = A*B of the step, pass 0 gives `C1 = P - C0` and pass 1 gives `C2 = -P - C1 = C0 - 2P`. If
-the WMMA always rounds in the same direction, the rounding errors of the two passes cancel. Each pair
+the rounding always goes in the same direction, the rounding errors of the two passes cancel. Each pair
 is inside one K step, so tails and odd step counts need no bookkeeping. The result does not depend on
 a random coin.
 
