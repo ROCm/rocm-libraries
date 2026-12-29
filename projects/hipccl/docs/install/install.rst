@@ -9,7 +9,7 @@ Install hipCCL
 ******************
 
 Before you begin, make sure your system is supported.
-For more information, see :ref:`ROCm Core SDK components <rocm:release-components>`.
+For more information, see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see :doc:`./build`.
 
@@ -32,7 +32,7 @@ Install hipCCL on Linux
 To install hipCCL without additional ROCm libraries and tools, install the ``amdrocm-hipccl`` package.
 The package bundles together rocPRIM, hipCUB, and rocThrust.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>` to install dependencies and configure GPU access permissions.
 
 2. Install the hipCCL package that matches your ROCm version, development package needs, and AMD GPU architecture.
 

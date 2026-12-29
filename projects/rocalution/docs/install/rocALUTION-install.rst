@@ -40,8 +40,8 @@ Install rocALUTION standalone on Linux
 Alternatively, you can use the ``amdrocm-rocalution`` packages to install
 rocALUTION without the full ROCm HPC SDK.
 
-1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
-   install dependencies and configure GPU access permissions.
+1. Complete the :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`
+   to install dependencies and configure GPU access permissions.
 
 2. Install the rocALUTION packages that match your desired ROCm version,
    development package needs, and AMD GPU architecture. Package names use the
