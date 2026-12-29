@@ -1160,11 +1160,20 @@ def test_an_unexpected_skip_is_shown_with_an_example_and_the_ways_out():
     assert "name its lane" in text
 
 
+def _head_or_skip() -> str:
+    """HEAD's commit; the test waits for a git checkout where there is none
+    (the install tree is not inside one)."""
+    head = conv_check._git("rev-parse", "HEAD")
+    if not head:
+        skip_until(SOURCE_TREE, reason="this tree is not inside a git checkout")
+    return head
+
+
 def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
     tmp_path, monkeypatch
 ):
     _tools(monkeypatch, "kernel health")  # its diff is what needs a base
-    head = conv_check._git("rev-parse", "HEAD")
+    head = _head_or_skip()
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "the upstream"))
     with pytest.raises(SystemExit, match="HEAD itself .*--base"):
         _empty_run(tmp_path, monkeypatch, health=False)
@@ -1172,7 +1181,7 @@ def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
 
 def test_a_named_base_that_is_head_itself_is_said_so(tmp_path, monkeypatch):
     _tools(monkeypatch, "kernel health")
-    head = conv_check._git("rev-parse", "HEAD")
+    head = _head_or_skip()
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "HEAD, as named"))
     health = {"ran": True, "base": head, "touched": 0, "findings": [], "seconds": 1}
     health["markdown"] = "diff.md"
