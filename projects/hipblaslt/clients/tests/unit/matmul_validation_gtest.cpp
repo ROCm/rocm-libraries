@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -182,6 +184,26 @@ TEST(HostUnitMatmulValidation, smoke_EmptyOutputsAreNoOps)
     EXPECT_EQ(summary.relativeTolerance, 0.0);
     EXPECT_EQ(summary.maximumUlp, 0.0);
     EXPECT_EQ(summary.averageUlp, 0.0);
+}
+
+TEST(HostUnitMatmulValidation, smoke_UlpReportUsesReferenceRelativeStep)
+{
+    using namespace hipblaslt::hostnumerics;
+    using namespace roc::hostnumerics;
+
+    // hipblaslt-bench --ulp divides each difference by 2^(e - 23) for an FP32 reference in
+    // (2^(e-1), 2^e), twice the FP32 spacing there, so the successor of 1.5 is 0.5 away.
+    const std::array<float, 2> expected{1.5f, 1.0f};
+    const std::array<float, 2> observed{std::nextafter(1.5f, 2.0f), 1.0f};
+    MatmulValidationCase       testCase;
+    testCase.outputs.emplace_back(
+        Tensor::copyNativeValues(Shape{2}, std::span<const float>(expected)),
+        Tensor::copyNativeValues(Shape{2}, std::span<const float>(observed)));
+
+    const MatmulValidationSummary summary
+        = validateMatmulOutputs({.computeUlp = true}, std::span(&testCase, 1));
+    EXPECT_DOUBLE_EQ(summary.maximumUlp, 0.5);
+    EXPECT_DOUBLE_EQ(summary.averageUlp, 0.25);
 }
 
 TEST(HostUnitMatmulValidation, smoke_UnitCheckPreservesNonFiniteSemantics)

@@ -69,6 +69,7 @@ namespace
         options.computeElementwiseStatistics = false;
         options.computeFrobenius             = false;
         options.computeUlp                   = true;
+        options.ulpMode                      = UlpComparisonMode::RelativeSpacing;
         options.ulpType                      = scalarType<T>();
         options.maxReportedMismatches        = 0;
 
@@ -106,6 +107,7 @@ namespace
         options.computeElementwiseStatistics = false;
         options.computeFrobenius             = false;
         options.computeUlp                   = true;
+        options.ulpMode                      = UlpComparisonMode::RelativeSpacing;
         options.ulpType                      = scalar;
         options.maxReportedMismatches        = 0;
 

@@ -26,6 +26,7 @@ namespace hipblaslt::hostnumerics
 
     using roc::hostnumerics::ScalarType;
     using roc::hostnumerics::Tensor;
+    using roc::hostnumerics::UlpComparisonMode;
 
     namespace
     {
@@ -307,6 +308,9 @@ namespace hipblaslt::hostnumerics
                     ulp.computeElementwiseStatistics = false;
                     ulp.computeFrobenius             = false;
                     ulp.computeUlp                   = true;
+                    // --ulp reports the hipBLASLt reference-relative step: the successor of
+                    // FP32 1.5 is 0.5 away, against 1 for the encoded distance.
+                    ulp.ulpMode                      = UlpComparisonMode::RelativeSpacing;
                     ulp.ulpType                      = expected.type();
                     const auto report                = compareOutput(observed, expected, ulp);
                     summary.maximumUlp = std::max(summary.maximumUlp, report.maximumUlp);
