@@ -340,6 +340,7 @@ python tests/conv_coverage.py which kernels/common/conv_implicit_gemm.py
 python tests/conv_coverage.py which direct_nongrouped       # by family
 python tests/conv_coverage.py evidence --records "$RUN"     # RUN: the run folder conv_check.py printed first
 python tests/conv_coverage.py check                         # the ratchet test_conv_coverage.py runs
+python tests/conv_coverage.py check --base origin/<target>  # also fails if a hole or the floor exceeds the base's
 ```
 
 `report` prints a two-line legend of its cells under the table; `check`
