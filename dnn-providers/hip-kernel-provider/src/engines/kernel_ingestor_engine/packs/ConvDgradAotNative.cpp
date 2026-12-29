@@ -47,6 +47,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
@@ -776,6 +777,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
+        if(conv_dw3d::owns(kernel))
+        {
+            return std::make_shared<const AotPrepared>();
+        }
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel, E.target));
         if(prepared->native || prepared->flex || prepared->label || isFlexKernel(kernel)
            || isDirectLabelKernel(kernel))
@@ -1317,7 +1322,8 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
-    if(const auto admitted = conv3d_dense::admission(bound, kernel))
+    if(const auto admitted
+       = std::max({conv3d_dense::admission(bound, kernel), conv_dw3d::admission(bound, kernel)}))
     {
         return *admitted;
     }
@@ -1337,7 +1343,8 @@ double
 {
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
-    if(const auto score = conv3d_dense::fallbackScore(bound, kernel))
+    if(const auto score = std::max(
+           {conv3d_dense::fallbackScore(bound, kernel), conv_dw3d::fallbackScore(bound, kernel)}))
     {
         return *score;
     }
@@ -2585,6 +2592,7 @@ void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
     conv3d_dense::registerDgradSymbols(scope);
+    conv_dw3d::registerDgradSymbols(scope);
 }
 
 void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)

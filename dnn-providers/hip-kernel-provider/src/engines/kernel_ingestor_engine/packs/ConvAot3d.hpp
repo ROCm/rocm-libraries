@@ -33,6 +33,17 @@
 /// read it back with match3dFromBound.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
+struct Match3d;
+}
+
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_dw3d
+{
+/// The native-NCDHW depthwise 3x3x3 pack (ConvDw3dNative.cpp).
+bool serves(const conv_aot::Match3d& match);
+}
+
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
+{
 
 /// The direction of a conv node.
 enum class Direction : int64_t
@@ -358,7 +369,7 @@ inline bool servesDenseWgrad3d(const Match3d& match)
 /// A 3-D pack adds its own condition here, one line per pack.
 inline bool trueConv3dServed(const Match3d& match)
 {
-    return servesDense3d(match) || servesDenseWgrad3d(match);
+    return servesDense3d(match) || servesDenseWgrad3d(match) || conv_dw3d::serves(match);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot

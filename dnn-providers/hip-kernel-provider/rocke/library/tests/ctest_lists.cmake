@@ -87,6 +87,7 @@ rocke_library_pytest_entry(rocke_oracle_free_pytest GPU
 # prefix on each, matching the other installed tests.
 set(_ROCKE_LIBRARY_CONV_TESTS
     "dispatch/test_grouped_conv_dispatch.py"
+    "test_conv3d_direct_ncdhw_dw.py"
     "test_conv_wgrad_streamk.py"
     "test_conv_mma_operand_roles.py"
     "test_conv_problem_reference.py"

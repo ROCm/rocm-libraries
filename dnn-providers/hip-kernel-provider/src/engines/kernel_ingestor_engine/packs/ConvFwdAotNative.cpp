@@ -43,6 +43,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
@@ -1189,6 +1190,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
+        if(conv_dw3d::owns(kernel))
+        {
+            return std::make_shared<const AotPrepared>();
+        }
         auto prepared = std::make_shared<const AotPrepared>(decodeAot<E>(kernel));
         if(!prepared->instance)
         {
@@ -1736,7 +1741,8 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
-    if(const auto admitted = conv3d_dense::admission(bound, kernel))
+    if(const auto admitted
+       = std::max({conv3d_dense::admission(bound, kernel), conv_dw3d::admission(bound, kernel)}))
     {
         return *admitted;
     }
@@ -1773,6 +1779,10 @@ double
     // gfx1250 ranks by the catalog's priority instead: its instance list is ordered by
     // measured timings (make_conv_aot_config.priorities sets the first entry highest), the
     // order rocKE's own dispatcher tries them in.
+    if(const auto score = conv_dw3d::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
@@ -3151,6 +3161,7 @@ void registerGfx950ConvFwdAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
     conv3d_dense::registerFwdSymbols(scope);
+    conv_dw3d::registerFwdSymbols(scope);
 }
 
 void resetGfx950ConvFwdAotModuleCache()

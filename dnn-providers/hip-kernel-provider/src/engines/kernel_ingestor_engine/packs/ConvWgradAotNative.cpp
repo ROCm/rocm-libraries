@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
@@ -466,6 +467,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
     {
+        if(conv_dw3d::owns(kernel))
+        {
+            return std::make_shared<const AotPrepared>();
+        }
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel));
         const auto& instance = prepared->instance;
         if(instance && instance->isHelper() && instance->direct
@@ -634,7 +639,8 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
-    if(const auto admitted = conv3d_wgrad::admission(bound, kernel))
+    if(const auto admitted
+       = std::max({conv3d_wgrad::admission(bound, kernel), conv_dw3d::admission(bound, kernel)}))
     {
         return *admitted;
     }
@@ -656,7 +662,8 @@ double
 {
     // Deterministic fallback only; a trained ranker replaces it. Only kernels the matcher
     // admitted are scored, so a refusal ranks last.
-    if(const auto score = conv3d_wgrad::fallbackScore(bound, kernel))
+    if(const auto score = std::max(
+           {conv3d_wgrad::fallbackScore(bound, kernel), conv_dw3d::fallbackScore(bound, kernel)}))
     {
         return *score;
     }
@@ -1221,6 +1228,7 @@ void registerGfx950ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
     registerNativeWgradSymbols(scope);
     conv3d_wgrad::registerSymbols(scope);
+    conv_dw3d::registerWgradSymbols(scope);
 }
 
 void resetGfx950ConvWgradAotModuleCache()

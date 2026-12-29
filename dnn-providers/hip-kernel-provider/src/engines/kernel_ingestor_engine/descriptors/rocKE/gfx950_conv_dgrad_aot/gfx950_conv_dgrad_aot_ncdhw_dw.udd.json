@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "4e6bc5c8-b01d-548d-9461-4186a25ae5e4",
+  "name": "Gfx950ConvDgradAot native NCDHW depthwise dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.ncdhw_dw_dispatch"
+}
