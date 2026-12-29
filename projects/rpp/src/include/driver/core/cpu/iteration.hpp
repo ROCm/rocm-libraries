@@ -58,8 +58,28 @@ inline PlaneSteps plane_steps(RpptDescPtr d) {
 // Rows must be independent: per-row state comes from y, never from the previous row.
 template <typename Fn>
 void for_each_row(int height, Rpp32u intraThreads, const Fn& fn) {
-#pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
+    // A parallel region has a cost even when its if clause keeps it on one thread. Without one,
+    // omp_get_thread_num() in fn is that of the caller's region.
+    if (intraThreads <= 1) {
+        for (int y = 0; y < height; y++) fn(y);
+        return;
+    }
+    omp_set_dynamic(0);
+#pragma omp parallel for num_threads(intraThreads)
     for (int y = 0; y < height; y++) fn(y);
+}
+
+// Calls fn(b) for every sample b of a batch of n, in parallel when there is more than one. A single
+// sample skips the parallel region, whose cost shows on small images.
+template <typename Fn>
+void for_each_sample(Handle& handle, int n, const Fn& fn) {
+    if (n == 1) {
+        fn(0);
+        return;
+    }
+    omp_set_dynamic(0);
+#pragma omp parallel for num_threads(handle.GetNumThreads())
+    for (int b = 0; b < n; b++) fn(b);
 }
 
 // Calls fn(b, roi, intraThreads) for every image b of the batch, in parallel across images. roi is
@@ -71,14 +91,12 @@ RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDes
     const int w = static_cast<int>(srcDesc->w), h = static_cast<int>(srcDesc->h);
     const int n = static_cast<int>(dstDesc->n);
 
-    omp_set_dynamic(0);
-#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
-    for (int b = 0; b < n; b++) {
+    for_each_sample(handle, n, [&](int b) {
         const RoiRect r = roi_rect(roiTensor, b, roiType, w, h);
         RpptROI roi;
         roi.xywhROI = {{r.x, r.y}, r.w, r.h};
         fn(b, roi, get_intra_image_threads(handle, n, roi.xywhROI.roiHeight));
-    }
+    });
     return RPP_SUCCESS;
 }
 
@@ -89,12 +107,10 @@ RppStatus for_each_volume(Handle& handle, const VoxelDesc& src, const VoxelDesc&
                           const RpptROI3D* roiTensor, RpptRoi3DType roiType, const Fn& fn) {
     const int n = dst.n;
 
-    omp_set_dynamic(0);
-#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
-    for (int b = 0; b < n; b++) {
+    for_each_sample(handle, n, [&](int b) {
         const RoiBox box = voxel_window(roiTensor, b, roiType, src, dst);
         fn(b, box, get_intra_image_threads(handle, n, src.planes() * box.d * box.h));
-    }
+    });
     return RPP_SUCCESS;
 }
 
@@ -104,12 +120,10 @@ template <int N, typename Fn>
 RppStatus for_each_nd_sample(Handle& handle, const NdBatch<N>& batch, const Fn& fn) {
     const int n = batch.dst.n;
 
-    omp_set_dynamic(0);
-#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
-    for (int b = 0; b < n; b++) {
+    for_each_sample(handle, n, [&](int b) {
         const NdWindow<N> window = nd_window(batch, b);
         fn(b, window, get_intra_image_threads(handle, n, window.rows()));
-    }
+    });
     return RPP_SUCCESS;
 }
 

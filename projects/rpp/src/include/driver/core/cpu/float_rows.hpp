@@ -132,8 +132,11 @@ void for_each_band(int height, Rpp32u threads, const Fn& fn) {
 template <typename Fn>
 void for_each_row_buffered(int height, Rpp32u intraThreads, std::size_t rowFloats, const Fn& fn) {
     std::vector<float> buffers(rowFloats * std::max<Rpp32u>(intraThreads, 1));
-    for_each_row(height, intraThreads,
-                 [&](int y) { fn(y, buffers.data() + rowFloats * omp_get_thread_num()); });
+    for_each_row(height, intraThreads, [&](int y) {
+        // One thread's rows may run inside the batch's region, whose thread number is not ours.
+        const int t = intraThreads > 1 ? omp_get_thread_num() : 0;
+        fn(y, buffers.data() + rowFloats * t);
+    });
 }
 
 // Reads ROI-local row y of src, as border B resolves it, into float planes row + c * planeSize,

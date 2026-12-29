@@ -41,6 +41,7 @@ SOFTWARE.
 #include "driver/copy/cpu_fill.hpp"
 #include "driver/copy/ops.hpp"
 #include "driver/core/cpu/float_rows.hpp"
+#include "driver/core/cpu/iteration.hpp"
 
 namespace rpp {
 
@@ -157,12 +158,13 @@ void copy_pixels_float(const Value value, const S* src, PlaneSteps ss, D* dst, P
         const PlaneSteps sb{0, SrcPkd ? 3u : 1u, SrcPkd ? 1u : kPx};
         const PlaneSteps db{0, DstPkd ? 3u : 1u, DstPkd ? 1u : kPx};
         const int from = Mirror ? len - x - n : x, at = Mirror ? kPx - n : 0;
-        for (int i = 0; i < n; i++)
-            for (int c = 0; c < C; c++)
-                sBuf[(at + i) * sb.w + c * sb.c] = src[(from + i) * ss.w + c * ss.c];
+        // A packed row is one run of elements, a planar one a run per channel.
+        for (int c = 0; c < (SrcPkd ? 1 : C); c++)
+            std::memcpy(sBuf + at * sb.w + c * sb.c, src + from * ss.w + c * ss.c,
+                        n * sb.w * sizeof(S));
         step(sBuf, sb, dBuf, db);
-        for (int i = 0; i < n; i++)
-            for (int c = 0; c < C; c++) dst[(x + i) * ds.w + c * ds.c] = dBuf[i * db.w + c * db.c];
+        for (int c = 0; c < (DstPkd ? 1 : C); c++)
+            std::memcpy(dst + x * ds.w + c * ds.c, dBuf + c * db.c, n * db.w * sizeof(D));
     };
 
     int x = 0;
@@ -176,24 +178,29 @@ void copy_pixels_float(const Value value, const S* src, PlaneSteps ss, D* dst, P
     for (; x < len; x += kPx) partial(x, std::min(kPx, len - x));
 }
 
-// Copies span s of one row. srcRow is the source row's first pixel and dstRow the output row's.
+// Copies span s of one row, whose elements move as they are. srcRow is the source row's first pixel
+// and dstRow the output row's. Inlined so that the span stays in registers: short rows feel it.
+template <typename T>
+inline __attribute__((always_inline)) void move_span_host(const T* srcRow, PlaneSteps ss, T* dstRow,
+                                                          PlaneSteps ds, int channels,
+                                                          const CopySpan& s) {
+    const T* src = srcRow + s.sx * ss.w;
+    T* dst = dstRow + s.x * ds.w;
+    if (is_pkd3(ss, channels)) {
+        move_pixels<3 * sizeof(T)>(src, dst, s.len, s.mirror);
+    } else {
+        for (int c = 0; c < channels; c++)
+            move_pixels<sizeof(T)>(src + c * ss.c, dst + c * ds.c, s.len, s.mirror);
+    }
+}
+
+// As move_span_host, with a value op or a change of type or layout.
 template <typename S, typename D, typename Value>
-void copy_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRow, PlaneSteps ds,
-                    int channels, const CopySpan& s) {
+void convert_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRow, PlaneSteps ds,
+                       int channels, const CopySpan& s) {
     const bool srcPkd = is_pkd3(ss, channels), dstPkd = is_pkd3(ds, channels);
     const S* src = srcRow + s.sx * ss.w;
     D* dst = dstRow + s.x * ds.w;
-    if constexpr (kRawCopy<S, D, Value>) {
-        if (srcPkd == dstPkd) {
-            if (srcPkd) {
-                move_pixels<3 * sizeof(S)>(src, dst, s.len, s.mirror);
-            } else {
-                for (int c = 0; c < channels; c++)
-                    move_pixels<sizeof(S)>(src + c * ss.c, dst + c * ds.c, s.len, s.mirror);
-            }
-            return;
-        }
-    }
     auto run = [&](auto mirror) {
         constexpr bool M = decltype(mirror)::value;
         if (channels == 1)
@@ -213,6 +220,9 @@ void copy_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRo
         run(std::false_type{});
 }
 
+// Output bytes of an image up to which one thread moves it faster than a parallel region starts.
+constexpr std::size_t kSerialCopyBytes = 256 * 1024;
+
 // Writes the window of makeMap(b) for every image b of the batch at its dst origin, each channel
 // passed through makeValue(b). Spans of a row are copied in order, so a later one overwrites an
 // earlier one where they overlap; fills are then written over them in order.
@@ -224,20 +234,30 @@ RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dst
     const PlaneSteps ss = plane_steps(srcDesc), ds = plane_steps(dstDesc);
     const int channels = static_cast<int>(srcDesc->c), n = static_cast<int>(dstDesc->n);
     const std::ptrdiff_t srcN = srcDesc->strides.nStride, dstN = dstDesc->strides.nStride;
+    const bool rawCopy =
+        kRawCopy<S, D, Value> && is_pkd3(ss, channels) == is_pkd3(ds, channels);
 
-    omp_set_dynamic(0);
-#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
-    for (int b = 0; b < n; b++) {
+    for_each_sample(handle, n, [&](int b) {
         const Image m = makeMap(b);
         const Value value = makeValue(b);
         D* dstImage = dst + b * dstN;
-        const Rpp32u threads = get_intra_image_threads(handle, n, m.height);
-        auto copyRow = [&](int y) {
+        const std::size_t bytes = sizeof(D) * channels * m.width * m.height;
+        const bool serial = rawCopy && bytes <= kSerialCopyBytes;
+        const Rpp32u threads = serial ? 1 : get_intra_image_threads(handle, n, m.height);
+        auto copyRow = [&](int y) __attribute__((always_inline)) {
             const auto row = m.row(y);
-            for (const CopySpan& s : row.span)
-                if (s.len > 0)
-                    copy_span_host(value, src.p[s.src] + s.image * srcN + s.y * ss.h, ss,
-                                   dstImage + y * ds.h, ds, channels, s);
+            for (const CopySpan& s : row.span) {
+                if (s.len <= 0) continue;
+                const S* from = src.p[s.src] + s.image * srcN + s.y * ss.h;
+                D* to = dstImage + y * ds.h;
+                if constexpr (kRawCopy<S, D, Value>) {
+                    if (rawCopy) {
+                        move_span_host(from, ss, to, ds, channels, s);
+                        continue;
+                    }
+                }
+                convert_span_host(value, from, ss, to, ds, channels, s);
+            }
         };
         if constexpr (HasFills<Image>::value) {
             // The image's fills, made once; then bands of rows, each copied and then filled.
@@ -255,7 +275,7 @@ RppStatus copy_host(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dst
         } else {
             for_each_row(m.height, threads, copyRow);
         }
-    }
+    });
     return RPP_SUCCESS;
 }
 
