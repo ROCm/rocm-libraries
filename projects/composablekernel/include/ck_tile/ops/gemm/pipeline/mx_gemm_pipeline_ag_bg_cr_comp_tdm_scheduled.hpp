@@ -1121,10 +1121,20 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 static_for<0, (total + pool - 1) / pool, 1>{}([&](auto round) {
                     constexpr index_t round_start = decltype(round)::value * pool;
                     constexpr index_t remaining   = total - round_start;
-                    const index_t index =
-                        remaining >= pool
-                            ? thread + round_start
-                            : integer_modulo_nonnegative<remaining>(thread) + round_start;
+                    index_t index;
+                    if constexpr(remaining >= pool)
+                    {
+                        index = thread + round_start;
+                    }
+                    else
+                    {
+                        // Contiguous lanes take the same line (dup = floor(pool / remaining)), so
+                        // that a wave's lanes prefetch few distinct lines, and every line of
+                        // [0, remaining) is still covered.
+                        constexpr index_t dup = pool / remaining;
+                        const index_t local   = integer_divide_nonnegative<dup>(thread);
+                        index = (local < remaining ? local : remaining - 1) + round_start;
+                    }
                     // Ranges are visited last to first, so each lane ends up with the first
                     // range whose end lies above its index.
                     const uint8_t* pointer = nullptr;
