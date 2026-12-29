@@ -20,6 +20,13 @@ target_compile_options(${MLA_DECODE_INSTANCES} PRIVATE
 # Without it an LDS read waits until all WMMAs issued before it are done.
 target_compile_options(${MLA_DECODE_INSTANCES} PRIVATE
   "SHELL:-mllvm -amdgpu-expert-scheduling-mode")
+# The kernels flush the LDS themselves, early and through bytes that no transfer writes. The flush
+# that clang 24 adds ahead of every transfer costs its full time, and goes through LDS address 0,
+# which the transfers of other waves write. The host target, which has no such feature, ignores it.
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 24)
+  target_compile_options(${MLA_DECODE_INSTANCES} PRIVATE
+    "SHELL:-Xclang -target-feature -Xclang -needs-lds-flush-for-async-lds-access")
+endif()
 
 option(MLA_RESOURCE_USAGE "emit kernel-resource-usage remarks for the MLA instances" OFF)
 if(MLA_RESOURCE_USAGE)

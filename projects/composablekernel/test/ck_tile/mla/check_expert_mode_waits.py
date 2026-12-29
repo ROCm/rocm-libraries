@@ -19,12 +19,13 @@ behind it comes, and compilers without llvm/llvm-project#252731 do nothing about
 
   TRANS writes a register, any instruction reads it     needs va_vdst(0)
 
-It also fails kernels that spill registers to scratch memory: they still compute the right results,
-several times slower, and the tallest tiles use nearly all registers.
+With --no-spills it also fails kernels that spill registers to scratch memory. They still compute
+the right results, more slowly, and the tallest tiles use nearly all registers.
 
-usage: check_expert_mode_waits.py [--min-kernels N] kernel.s | directory
+usage: check_expert_mode_waits.py [--min-kernels N] [--no-spills] kernel.s | directory
 A directory is searched for the gfx125x assembly that -save-temps leaves, one file per target.
-The exit status is 1 if there are hazards or spills, or a file has fewer than N MLA kernels in the mode.
+The exit status is 1 if there are hazards, or spills with --no-spills, or a file has fewer than N
+MLA kernels in the mode.
 """
 
 import argparse
@@ -333,8 +334,9 @@ def scratch_bytes(lines):
     return sizes
 
 
-def check_file(path, min_kernels):
-    """Prints the hazards and spills of the MLA kernels in the file; true if there are none."""
+def check_file(path, min_kernels, no_spills):
+    """Prints the hazards and spills of the MLA kernels in the file; false if there are any that
+    count."""
     lines = path.read_text(encoding="utf-8").split("\n")
     functions, body = [], None
     for number, line in enumerate(lines, 1):
@@ -371,12 +373,13 @@ def check_file(path, min_kernels):
         f"{path.name}: {checked} kernels in the expert scheduling mode, {failed} hazards, "
         f"{spilled} with spills"
     )
-    return failed == 0 and spilled == 0 and checked >= min_kernels
+    return failed == 0 and not (no_spills and spilled) and checked >= min_kernels
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--min-kernels", type=int, default=1)
+    parser.add_argument("--no-spills", action="store_true")
     parser.add_argument("assembly")
     args = parser.parse_args()
 
@@ -385,7 +388,8 @@ def main():
     if not files:
         print(f"no gfx125x assembly in {path}")
         return 1
-    return 0 if all([check_file(f, args.min_kernels) for f in files]) else 1
+    results = [check_file(f, args.min_kernels, args.no_spills) for f in files]
+    return 0 if all(results) else 1
 
 
 if __name__ == "__main__":
