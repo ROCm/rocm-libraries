@@ -23,6 +23,7 @@
 
 #include "rocsparse.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_grid.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 #include <iomanip>
@@ -2696,7 +2697,7 @@ try
     ROCSPARSE_CHECKARG_SIZE(5, ell_cols);
     ROCSPARSE_CHECKARG(5, ell_cols, (ell_cols > cols), rocsparse_status_invalid_size);
 
-    const int64_t brows = (rows + ell_block_dim - 1) / ell_block_dim;
+    const int64_t brows = rocsparse::ceil_div(rows, ell_block_dim);
 
     ROCSPARSE_CHECKARG_ARRAY(6, brows * ell_cols / ell_block_dim, ell_col_ind);
     ROCSPARSE_CHECKARG_ARRAY(7, rows * ell_cols, ell_val);
@@ -2771,7 +2772,7 @@ try
     ROCSPARSE_CHECKARG_SIZE(5, ell_cols);
     ROCSPARSE_CHECKARG(5, ell_cols, ell_cols > cols, rocsparse_status_invalid_size);
 
-    const int64_t brows = (rows + ell_block_dim - 1) / ell_block_dim;
+    const int64_t brows = rocsparse::ceil_div(rows, ell_block_dim);
 
     ROCSPARSE_CHECKARG_ARRAY(6, brows * ell_cols / ell_block_dim, ell_col_ind);
     ROCSPARSE_CHECKARG_ARRAY(7, rows * ell_cols, ell_val);
@@ -4235,7 +4236,7 @@ try
     ROCSPARSE_CHECKARG_POINTER(0, descr);
     ROCSPARSE_CHECKARG(0, descr, (descr->init == false), rocsparse_status_not_initialized);
 
-    const int64_t brows = (descr->rows + descr->block_dim - 1) / descr->block_dim;
+    const int64_t brows = rocsparse::ceil_div(descr->rows, descr->block_dim);
 
     ROCSPARSE_CHECKARG(1,
                        bell_col_ind,

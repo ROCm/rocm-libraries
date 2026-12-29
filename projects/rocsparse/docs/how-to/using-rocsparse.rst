@@ -47,10 +47,8 @@ HIP stream management
 
 HIP kernels are always launched in a queue, which is also known as a stream. If you don't explicitly specify a stream,
 the system provides and maintains a default stream, which you cannot create or destroy.
-However, you can freely create a new stream using :cpp:func:`hipStreamCreate` and bind it to a rocSPARSE handle
-using :ref:`rocsparse_set_stream_`. The rocSPARSE routines invoke HIP kernels.
-A rocSPARSE handle is always associated with a stream, which rocSPARSE passes to the kernels inside the routine.
-One rocSPARSE routine only takes one stream in a single invocation.
+You can create a stream using :cpp:func:`hipStreamCreate` and bind it to a rocSPARSE handle
+using :ref:`rocsparse_set_stream_`. Subsequent calls with that handle launch their kernels on the selected stream.
 If you create a stream, you are responsible for destroying it.
 See the `HIP Stream Management API <https://rocm.docs.amd.com/projects/HIP/en/latest/doxygen/html/group___stream.html>`_ for more information.
 
@@ -65,6 +63,16 @@ This ensures all previously executed rocSPARSE functions on the device or the st
 
 Multiple streams and multiple devices
 =====================================
+
+Operations on the same stream run in order and can safely reuse the handle's device workspace.
+:ref:`rocsparse_set_stream_` does not wait for work on the previous stream.
+If work submitted with the handle is still pending, use one of these methods before switching streams:
+
+* Call :cpp:func:`hipStreamSynchronize` on the previous stream to wait for the work to finish.
+* To avoid blocking the host, call :cpp:func:`hipEventRecord` on the previous stream after the last
+  operation that uses the handle. Then call :cpp:func:`hipStreamWaitEvent` on the new stream to wait for that event.
+
+To run rocSPARSE operations concurrently on different streams, use a separate handle for each stream.
 
 If a system has multiple HIP devices, you can run multiple rocSPARSE handles concurrently.
 However, you **cannot** run a single rocSPARSE handle concurrently on multiple discrete devices.
