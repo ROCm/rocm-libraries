@@ -109,6 +109,8 @@ from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from ..GirContract import girFrameSupports
+from ..Components.Subtile.SubtileFp6Pipeline import allowsKTail
+from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.LocalReadPrefetch import localReadPrefetchRejections
 from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, \
@@ -116,7 +118,7 @@ from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, 
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledFp6Tensor, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _splitVectorWidthCap(state, tc):
@@ -2529,8 +2531,6 @@ class Solution(collections.abc.Mapping):
             if stackReason:
               reject(state, printRejectionReason, stackReason)
               return
-            # Lazy import for the same reason as validateSubtileGRKPartition:
-            # Components/Subtile at module scope deadlocks the package load.
             from ..Components.Subtile.Kernel import abB4Tlu1Name
             state[f"_ABTilePair{tc}"] = abB4Tlu1Name(stack)
           else:
@@ -2552,15 +2552,21 @@ class Solution(collections.abc.Mapping):
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
             state[key] = max(state[key], SWIZZLE_BLOCK_ROWS)
-          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
-          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
-            state["AssertSummationElementMultiple"] = state["DepthU"]
           state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
           state[f"_ABTilePair{tc}"] = "AB_B4"
         else:
           reject(state, printRejectionReason, f"No subtile geometry for dtype {dtype}")
           return
+
+      if state["_ABTilePairA"] == "AB_B6":
+        # Without an fp6 tail loop, K is a whole number of DepthU.
+        preShuffled = [state["ProblemType"][f"SwizzleTensor{tc}"] for tc in 'AB']
+        otherAxisWaves = (state["MIWaveGroup"][1], state["MIWaveGroup"][0])
+        fp6Tail = allowsKTail(preShuffled, otherAxisWaves, state["DepthU"], state["PrefetchGlobalRead"],
+                              state["AssertSummationElementMultiple"], state["MatrixInstK"])
+        if not fp6Tail and state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+          state["AssertSummationElementMultiple"] = state["DepthU"]
 
       # One scale GR epoch covers the scale period: the fixed 256-K HostPreSwizzle
       # scale swizzle tile in the dual-period path, else the loop DepthU.
@@ -2586,6 +2592,10 @@ class Solution(collections.abc.Mapping):
                "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1 or 2, got %d" % state["PrefetchGlobalRead"])
       if not (state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16):
         reject(state, printRejectionReason, "UseSubtileImpl=1 requires MatrixInst 16x16")
+      # The main loop alternates two LDS buffers; only fp6 cacheline images and
+      # K-step rings keep one, which they choose themselves.
+      if state["1LDSBuffer"] == 1:
+        reject(state, printRejectionReason, "UseSubtileImpl=1 requires 1LDSBuffer 0 or -1")
       if state["_ScheduleIterAlg"] == 1 or state["_ScheduleIterAlg"] == 2:
         reject(state, printRejectionReason, "UseSubtileImpl=1 does not support ScheduleIterAlg")
       if not isPersistent(state):
@@ -5139,7 +5149,6 @@ class Solution(collections.abc.Mapping):
     # it reads derived parameters (_ABTilePair*, PackedC1IndicesX,
     # CompactLoopStore, enableTDM*).
     if state.get("UseSubtileImpl"):
-      # Lazy import: Components/Subtile at module scope deadlocks the package load.
       from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemeRefusal
       for _dim in (0, 1):
         _refusal = oddScaleSchemeRefusal(state, _dim) if isOddScaleDim(state, _dim) else None
@@ -6200,7 +6209,6 @@ class Solution(collections.abc.Mapping):
         # partitions to have a distinct next partition
         # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__): without
         # the check the solution validates and then asserts out of code-gen.
-        # Lazy import: Components/Subtile at module scope deadlocks the package load.
         from ..Components.Subtile.LogicalScheduler import dualPeriodPartitionSizes
         from ..Components.Subtile.SubtileGeometry import MXScaleLRGeometry
         from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, scaleLocalReadTiles
@@ -7432,6 +7440,11 @@ class Solution(collections.abc.Mapping):
           if isSubtileSwizzledTensor(state, tc):
             rowsPerBlock = state["MatrixInstM"] if tc == "A" else state["MatrixInstN"]
             maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, state["ProblemType"][f"DataType{tc}"].numBytes())
+            # Paired fp6 copies take a K step past the immediate in the address VGPR,
+            # which supports DepthU up to 512 at any PGR; the other types still carry
+            # every K step in the immediate.
+            if isSubtileSwizzledFp6Tensor(state, tc):
+              maxDepthU = 512
             if state["DepthU"] > maxDepthU:
               reject(state, printRejectionReason, f"SwizzleTensor{tc} doesn't support DepthU {state['DepthU']} > {maxDepthU}")
               continue
@@ -9771,12 +9784,10 @@ class Solution(collections.abc.Mapping):
     if layoutInfo is not None:
       layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
-    # Subtile fp6 LDS is packed, which this estimate does not model, so it is
-    # sized by the subtile layout itself.
+    # Subtile fp6 LDS is packed, in cacheline images or K-step ringed, none of which
+    # this estimate models, so it is sized by the subtile layout itself.
     if (state.get("UseSubtileImpl") and state["ProblemType"]["DataTypeA"].is6bitFloat()
         and state["ProblemType"]["DataTypeB"].is6bitFloat()):
-      # Lazy import: Components/Subtile imports back into SolutionStructs.
-      from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
       ldsSize = subtileLdsNumBytes(state, isaInfoMap[isa].archCaps)
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
