@@ -10,7 +10,7 @@ places the fences and waits. `girFrameMode` alone decides which one a kernel get
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import persistentSpatialCluster, printWarning
-from ..DecouplePGR import pgrLevelsForTensors
+from ..DecouplePGR import dcpThickGateFromTokenPasses, pgrLevelsForTensors
 from . import Families
 
 OFF, LOWER, OWN = 0, 1, 2
@@ -57,8 +57,15 @@ def ownedFamilies():
 
 def _isStinkyTofuO3(kernel):
     """Whether StinkyTofu's O3 pipeline (ScheduleIterAlg 4) schedules `kernel`. Nothing else reads
-    a memory token or a contract."""
+    a contract."""
     return kernel.get("_ScheduleIterAlg") == 0 and kernel.get("_StinkyTofuOptLevel") == 3
+
+
+def readsTokens(kernel):
+    """Whether anything reads the LDS buffers `kernel`'s instructions name, the barrier planner or
+    StinkyTofu: at O3, and at every level where the DCP token gate rebuilds barriers and waits from
+    them."""
+    return _isStinkyTofuO3(kernel) or dcpThickGateFromTokenPasses(kernel)
 
 
 def _tokensMisname(kernel):

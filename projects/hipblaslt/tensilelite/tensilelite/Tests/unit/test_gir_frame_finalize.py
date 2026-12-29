@@ -65,21 +65,22 @@ class _Recording:
 
     def read(self, token, inst=None, ahead=0):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True,
-                                                 ahead=ahead))
+                                                 ahead=ahead, buffers=(token,)))
         access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(inst or _read(), [token],
                                      Recorder.Stamp(action, "Ds", (access,)))
 
     def fill(self, token):
-        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True,
+                                                 buffers=(token,)))
         access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
     def write(self, token, ahead=0):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.WRITE_STREAM, True,
-                                                 ahead=ahead))
+                                                 ahead=ahead, buffers=(token,)))
         access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(DSStoreB32(dstAddr=vgpr(4), src=vgpr(5),
@@ -879,9 +880,9 @@ def _fencing(rec):
 
 
 def _fence(rec, token, stream, slot=None):
-    """A barrier carrying `token` that guards buffer `slot` of A's `stream`, "" for one that does
+    """A barrier naming buffer `token` that guards buffer `slot` of A's `stream`, "" for one that does
     not rotate."""
-    action = rec._new(Recorder.ActionRecord(Recorder.FENCE, guards=(stream,)))
+    action = rec._new(Recorder.ActionRecord(Recorder.FENCE, guards=(stream,), buffers=(token,)))
     access = {"is_write": False, "operand": A, "ring": rec.ring, "gen": -1, "gdelta": 0,
               "absolute": token if slot is None else slot, "cross_agent": True}
     return Recorder._attachTokens(SBarrier(comment="planner barrier"), [token],
@@ -897,7 +898,7 @@ def _loopBarriers(rec, body, *barriers):
 
 def test_a_fence_names_what_it_guards_from_its_own_block():
     """The refill of buffer 0 needs a barrier: tensor phase 1 on entering the loop, so it is one
-    on. A buffer that does not rotate keeps its slot, and a barrier without a token guards none."""
+    on. A buffer that does not rotate keeps its slot, and a barrier that names no buffer guards none."""
     use_isa("gfx1250", 32)
     rec, body, _ = _rotatingKernel()
     refill, fixed = _fence(rec, 0, Recorder.TENSOR_STREAM), _fence(rec, 0, "")
@@ -931,10 +932,11 @@ def test_a_fence_is_in_no_compute_section():
 
 
 @pytest.mark.parametrize("barrier", [
-    lambda rec: Recorder._attachTokens(SBarrier(comment=""), [1]),
+    lambda rec: Recorder._stamp(SBarrier(comment=""), Recorder.Stamp(
+        rec._new(Recorder.ActionRecord(Recorder.NOTE, buffers=(1,))), "Other")),
     lambda rec: _fence(rec, 1, Recorder.TENSOR_STREAM, slot=0),
 ], ids=["no guarded access", "another buffer"])
-def test_a_barrier_token_no_guarded_access_explains_is_refused(barrier):
+def test_a_barrier_buffer_no_guarded_access_explains_is_refused(barrier):
     use_isa("gfx1250", 32)
     rec, body, _ = _rotatingKernel()
     _loopBarriers(rec, body, barrier(rec))
@@ -949,6 +951,26 @@ def test_a_fence_outside_the_analysed_span_loses_its_data_and_keeps_its_token():
     body.add(_module("tailLoop", tail))
     Finalize.nameActions(_fencing(rec), body)
     assert tail.getGirActionData() is None and list(tail.getMemToken().tokens) == [1]
+
+
+def _noted(rec, inst, *buffers):
+    action = rec._new(Recorder.ActionRecord(Recorder.NOTE, buffers=buffers))
+    return Recorder._stamp(inst, Recorder.Stamp(action, "Other"))
+
+
+def test_a_note_ends_with_the_contract_and_excuses_no_access_of_the_span():
+    """It serves the barrier planner alone: outside the span nothing is left of it, and in the
+    span an access that has only a note is one the contract misses."""
+    use_isa("gfx1250", 32)
+    rec, body, _ = _rotatingKernel()
+    tail = [_noted(rec, _read(), 0), _noted(rec, SBarrier(comment=""), 0)]
+    body.add(_module("tailLoop", *tail))
+    Finalize.nameActions(_fencing(rec), body)
+    assert [inst.getGirActionData() for inst in tail] == [None, None]
+    rec, body, _ = _rotatingKernel()
+    _loopBarriers(rec, body, _noted(rec, _read(), 0))
+    with pytest.raises(Recorder.GirFrameCheckError, match="carry no GIR action data"):
+        Finalize.nameActions(_fencing(rec), body)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

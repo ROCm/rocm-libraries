@@ -29,8 +29,8 @@ span is an action too, a fence that names the buffers it guards in its own block
 from dataclasses import dataclass, field
 
 from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, Text, cfg_edges
-from .Recorder import (ACCESS, ANCHOR, FENCE, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
-                       UNSECTIONED, WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams,
+from .Recorder import (ACCESS, ANCHOR, FENCE, NOTE, OPERANDS, READ_STREAM, RESET, SWAP,
+                       TENSOR_STREAM, UNSECTIONED, WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams, dropNotes,
                        dropTokens)
 
 #: Generation ids follow the operands, then these streams.
@@ -61,6 +61,8 @@ class LegacyFrame:
     blocks: list
     #: action id -> (its ActionRecord, its block).
     actions: dict
+    #: action id -> the LDS buffers its instructions name (`ActionRecord.buffers`).
+    buffers: dict = field(default_factory=dict)
     #: The name StinkyTofu gives each block (`blockNames`), by block index.
     names: list = field(default_factory=list)
     #: (module name, class name) of each LDS instruction of the span without GIR action data. K1
@@ -648,8 +650,8 @@ def fillOf(block, records):
 
 def describeFences(writer, body, span):
     """Settle the barriers of a kernel that keeps the writer's: every workgroup barrier of `span`
-    is a fence, one without a token guarding nothing. StinkyTofu does not analyse the code outside
-    `span`, so a barrier there loses its data."""
+    is a fence, one that names no buffer guarding nothing. StinkyTofu does not analyse the code
+    outside `span`, so a barrier there loses its data."""
     from rocisa.instruction import GirActionKind
     from ...ir import sched_is_barrier
     records = writer.girActions.records
@@ -658,11 +660,11 @@ def describeFences(writer, body, span):
         if not sched_is_barrier(item) or id(item) in inSpan:
             continue
         data = item.getGirActionData()
-        if data is not None and records[data["action_id"]].kind == FENCE:
+        if data is not None and records[data["action_id"]].kind in (FENCE, NOTE):
             item.clearGirActionData()
-    checkFences(span, writer.states.kernelName)
+    checkFences(span, records, writer.states.kernelName)
     for item in _workgroupBarriers(span):
-        if item.getGirActionData() is None and item.getMemToken() is None:
+        if item.getGirActionData() is None:
             action = writer.girActions.add(ActionRecord(FENCE))
             item.setGirActionData(action, action, GirActionKind.Fence, [])
 
@@ -673,20 +675,23 @@ def _workgroupBarriers(span):
             if sched_is_barrier(item) and not sched_rocisa_view(item).clusterScope]
 
 
-def checkFences(span, kernelName=""):
-    """Every token of a workgroup barrier of `span` names a buffer of an access that needs the
-    barrier. Otherwise the token would come from nothing the contract describes."""
+def checkFences(span, records, kernelName=""):
+    """Every buffer a workgroup barrier of `span` names is one of an access that needs the barrier.
+    Otherwise it would come from nothing the contract describes. `records` maps each provisional
+    action id to its ActionRecord."""
     wrong = []
     for item in _workgroupBarriers(span):
-        memToken, data = item.getMemToken(), item.getGirActionData()
-        tokens = set(memToken.tokens) if memToken is not None else set()
-        guarded = {access["absolute"] for access in data["accesses"]} if data is not None else set()
-        if tokens != guarded:
-            wrong.append("%s with tokens %s guarding buffers %s"
-                         % (_text(item), sorted(tokens), sorted(guarded)))
+        data = item.getGirActionData()
+        if data is None:
+            continue
+        named = set(records[data["action_id"]].buffers or ())
+        guarded = {access["absolute"] for access in data["accesses"]}
+        if named != guarded:
+            wrong.append("%s naming buffers %s but guarding %s"
+                         % (_text(item), sorted(named), sorted(guarded)))
     if wrong:
         raise GirFrameCheckError("%s: %d workgroup barrier(s) in the region StinkyTofu analyses "
-                                 "carry a token no described access explains, such as %s"
+                                 "name a buffer no described access explains, such as %s"
                                  % (kernelName, len(wrong), wrong[:3]))
 
 
@@ -744,6 +749,9 @@ def nameActions(writer, body):
     span = [item for item, _ in spanModules]
     if getattr(writer.states, "girFencing", False):
         describeFences(writer, body, span)
+    # An access or barrier of the span that is only noted is one the contract misses: `checkFences`
+    # has refused such a barrier, and `checkCoverage` refuses such an access.
+    dropNotes(body, writer.girActions.records)
     inSpan = {id(item) for item in span}
     strays = [_text(item) for item in body.flatitems()
               if sched_is_instruction(item) and id(item) not in inSpan
@@ -775,6 +783,8 @@ def nameActions(writer, body):
             if provisional not in named:
                 named[provisional] = len(actions)
                 actions[named[provisional]] = (records[provisional], block)
+            frame.buffers.setdefault(named[provisional], set()).update(
+                records[data["action_id"]].buffers or ())
             block.actions.append((named[provisional], provisional))
     if not actions:
         return frame

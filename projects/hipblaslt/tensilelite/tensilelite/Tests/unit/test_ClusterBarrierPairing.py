@@ -19,10 +19,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from rocisa.code import Label, Module
-from rocisa.container import ContinuousRegister, DSModifiers, MemTokenData, sgpr, vgpr
+from rocisa.container import ContinuousRegister, DSModifiers, sgpr, vgpr
 from rocisa.instruction import DSLoadB64, DSStoreB32, GirActionKind, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCLongBranchScc1, SCmpEQU32, SCmpLeU32, SLongBranchNegative, SLongBranchPositive, SLShiftRightB32, SNop, TensorLoadToLds, VReadfirstlaneB32
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
+from tensilelite.Components.GirFrame import Recorder
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
 from tensilelite.KernelWriter import SCAFFOLD_OWNED_SYNC, KernelWriter, stripGirFencedBarriers
 from toolchain_test_helpers import use_isa
@@ -99,6 +100,9 @@ def test_wait_never_placed_after_exit_branch():
 
 LDS_TOKEN = 0
 
+#: The actions of the instructions `_noted` marks, which every writer here reads.
+_ACTIONS = Recorder.ActionLog()
+
 
 class _Writer:
     """Pass reads fallback SIA, kernel name, and per-instance overflowedResources."""
@@ -122,6 +126,7 @@ class _Writer:
 
     def __init__(self):
         self.states = _Writer._States()
+        self.girActions = _ACTIONS
         self.debugConfig = _Writer._DebugConfig()
 
     def setOverflowedResources(self, kernel, code):
@@ -167,18 +172,22 @@ def _runPass(kernel, root):
 _REJECTED = 10
 
 
+def _noted(inst):
+    """`inst` as the recorder leaves an access of buffer LDS_TOKEN."""
+    action = _ACTIONS.add(Recorder.ActionRecord(Recorder.NOTE, buffers=(LDS_TOKEN,)))
+    return Recorder._attachTokens(inst, [LDS_TOKEN], Recorder.Stamp(action, "Other"))
+
+
 def _read():
     inst = DSLoadB64(dst=vgpr("ValuA_X0_I0", 2), src=vgpr("LocalReadAddrA"),
                      ds=DSModifiers(offset=0), comment="read the block")
-    inst.setMemToken(MemTokenData([LDS_TOKEN]))
-    return inst
+    return _noted(inst)
 
 
 def _fill():
     inst = TensorLoadToLds(sgpr("tdmAGroup0", 4), sgpr("tdmAGroup1", 8), None, None,
                           "refill the block")
-    inst.setMemToken(MemTokenData([LDS_TOKEN]))
-    return inst
+    return _noted(inst)
 
 
 def _guardedFillTree(guardOpener):
@@ -391,10 +400,14 @@ def _girAction(action):
     return inst
 
 
+_SWAPS = {action: Recorder.ActionRecord(Recorder.SWAP) for action in (0, 1)}
+_SWAPS[2] = Recorder.ActionRecord(Recorder.NOTE, buffers=(LDS_TOKEN,))
+
+
 def test_a_legacy_kernel_gir_owns_strips_only_the_barriers_between_gir_s_first_and_last_action():
     """GIR's frame contract describes a legacy kernel's LDS accesses only from GIR's first action
     on, so a barrier before that action stays, as do one after the last action, a cluster-scope
-    barrier and a scaffold-owned sync."""
+    barrier and a scaffold-owned sync. An instruction that only notes its buffers is no action."""
     use_isa("gfx1250", 32)
     tileStart, inLoop, escape, tail = (SBarrier(comment=comment) for comment in
                                        ("tile start", "loop", "escape", "tail loop"))
@@ -402,12 +415,14 @@ def test_a_legacy_kernel_gir_owns_strips_only_the_barriers_between_gir_s_first_a
     owned = Module(SCAFFOLD_OWNED_SYNC)
     owned.add(escape)
     root = Module("kernelBody")
+    root.add(_girAction(2))
     root.add(tileStart)
     root.add(_seq(_girAction(0), inLoop, owned, cluster, _girAction(1)))
     root.add(tail)
+    root.add(_girAction(2))
 
     assert cluster.clusterScope and not inLoop.clusterScope
-    assert stripGirFencedBarriers(root) == 1
+    assert stripGirFencedBarriers(root, _SWAPS) == 1
     assert [barrier.comment for barrier in _barriers(root)] \
         == ["tile start", "escape", "cluster wait", "tail loop"]
 
@@ -594,8 +609,7 @@ def test_the_successful_hoist_is_still_accepted():
 def _store():
     inst = DSStoreB32(dstAddr=vgpr("Addr"), src=vgpr("Data"),
                       ds=DSModifiers(offset=0), comment="store bias")
-    inst.setMemToken(MemTokenData([LDS_TOKEN]))
-    return inst
+    return _noted(inst)
 
 
 _LONG_BRANCH_TEMP = ContinuousRegister(10, 3)

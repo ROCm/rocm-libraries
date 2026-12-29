@@ -37,6 +37,11 @@ call, naming the slot each token names as an absolute phase, and an `ActionRecor
 marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
 program order and derives the frame contract from the marked swaps.
 
+The barrier planner runs on the finished kernel and asks which LDS buffers each instruction names
+(`buffersOf`). The record of an instruction's action says it; an instruction StinkyTofu is told
+nothing about, such as one outside that region or in a kernel that stays Off, takes a `NOTE` record
+that says only this. The notes are gone before the kernel is converted (`dropNotes`).
+
 Some legacy tokens name the buffer the DCP token gate collapses to rather than their storage's
 phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
 cursor, which the gate pins to buffer 0, while the reads of those operands carry the per-side
@@ -100,6 +105,7 @@ SWAP = "swap"        # the instructions of one LDS-address swap
 REBUILD = "rebuild"  # LDS-address writes that keep their buffer, such as a TDM descriptor rebuild's
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
 FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
+NOTE = "note"        # no action: the buffers an instruction names, for the barrier planner alone
 ANCHOR = "anchor"    # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
 #: The kinds in no compute section: a fence the planner adds at the end, and an anchor, which
 #: emits nothing. Neither sets the LDS addresses, so neither starts or ends a section.
@@ -114,7 +120,10 @@ class ActionRecord(NamedTuple):
     access goes, by its own offset: ExpandPointerSwap's second loop copy reads the other buffer that
     way instead of swapping the address. `detour` marks a swap on an arm the tokens do not follow
     (`GirFrameRecorder.detour`). `section` numbers the compute section the action is in, of which
-    ReuseAcrossPersistent emits two; a fence is in none, since the planner adds it at the end."""
+    ReuseAcrossPersistent emits two; a fence or anchor is in none (`UNSECTIONED`), since the planner adds a fence at the end and an anchor is added after the recording.
+    `buffers` is what the barrier planner takes an access or barrier to touch, as the numbers of
+    `LdsTokenState`, or None when it names none. They can name what no access of the contract does,
+    such as the epilogue's own buffer."""
     kind: str
     stream: str = ""
     rotating: bool = False
@@ -124,6 +133,7 @@ class ActionRecord(NamedTuple):
     ahead: int = 0
     detour: bool = False
     section: int = 0
+    buffers: tuple = None
 
     def streamOf(self, index):
         """The stream the action's access number `index` rotates in, or "" when it does not."""
@@ -196,6 +206,21 @@ def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
     Lower or Own, for a kernel written without the loop model, which states its own contract."""
     return not kernel.get("UseLoopModel") and GirFrameMode.girFrameMode(kernel) != GirFrameMode.OFF
+
+
+def notesBuffers(kernel):
+    """Whether the recorder notes the buffers of every LDS access and barrier of `kernel`: when it
+    is written without the loop model and the barrier planner may run on it."""
+    return not kernel.get("UseLoopModel") and GirFrameMode.readsTokens(kernel)
+
+
+def dropNotes(body, records):
+    """Clear the action data of every instruction of `body` whose record is a NOTE."""
+    from ...ir import sched_is_instruction
+    for item in body.flatitems():
+        data = item.getGirActionData() if sched_is_instruction(item) else None
+        if data is not None and records[data["action_id"]].kind == NOTE:
+            item.clearGirActionData()
 
 
 def _stamp(inst, data):
@@ -340,6 +365,7 @@ class LdsStorageMap:
                 usedTokens.update(token for row in t.dcp.values() for token in row)
             t.epilogue = max(usedTokens) + 1
         states.girRecording = recordsKernel(kernel)
+        states.girNoting = notesBuffers(kernel)
         states.girRegionOpen = False
         # The writer keeps its barriers, and StinkyTofu is told what each one guards. Under Own GIR
         # places the fences, and the writer's go.
@@ -586,15 +612,38 @@ class GirFrameRecorder:
     def _newAction(self, record):
         return self.actions.add(record)
 
+    def _note(self, tokens):
+        """The provisional data of an instruction that names the buffers `tokens` and is no action
+        of the contract, or None when the kernel's buffers are not noted."""
+        if not getattr(self.states, "girNoting", False):
+            return None
+        return Stamp(self._newAction(ActionRecord(NOTE, buffers=tuple(int(t) for t in tokens))),
+                     "Other")
+
+    def buffersOf(self, inst):
+        """The buffers `inst` names, or None. While it carries a token as well, the two must agree
+        when the storage check runs."""
+        data = inst.getGirActionData()
+        buffers = self.actions.records[data["action_id"]].buffers if data is not None else None
+        if checking():
+            memToken = inst.getMemToken()
+            tokens = None if memToken is None else tuple(int(t) for t in memToken.tokens)
+            if tokens != buffers:
+                raise GirFrameCheckError("%s: a %s carries tokens %s but is recorded with buffers %s"
+                                         % (getattr(self.states, "kernelName", "") or "kernel",
+                                            type(inst).__name__, tokens, buffers))
+        return buffers
+
     def _accessStamp(self, storage, role, tokens, ahead=0):
-        """The provisional action data of a `role` access of `storage` carrying `tokens`, or None.
+        """The provisional action data of a `role` access of `storage` carrying `tokens`: a note of
+        them where no access is described, or None when there is nothing to say either.
 
         It states the slot each token names as an absolute phase; `Finalize` turns that into a
         generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
         token says, so it is named as that slot of every operand. An access that names no storage,
         which only the LDS no-op atomics do, is emitted outside the region and refused inside it."""
         if not self.recording():
-            return None
+            return self._note(tokens) if tokens else None
         if storage is None:
             raise GirFrameCheckError("an LDS access that names no storage lies in the region "
                                      "StinkyTofu analyses, which cannot describe it")
@@ -615,7 +664,8 @@ class GirFrameRecorder:
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
                          for member in members for token in tokens)
         action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
-                                              storage=storage.kind, ahead=ahead))
+                                              storage=storage.kind, ahead=ahead,
+                                              buffers=tuple(int(t) for t in tokens) or None))
         return Stamp(action, "Tensor" if role in (FILL, DRAIN) else "Ds", accesses)
 
     def ldsAccess(self, item, storage, role, tokens=None, gir=False, ahead=0):
@@ -624,9 +674,9 @@ class GirFrameRecorder:
         (`LdsStorageMap.only`). `tokens=()` names none: the access keeps no token, and when it is
         recorded StinkyTofu learns of it without the storage it touches. `gir` says GIR chose the
         tokens, in its own numbering, so the storage check does not apply. `ahead` is the access's
-        `ActionRecord.ahead`. A ds_bpermute moves
-        data between lanes without touching LDS memory, so it carries the tokens but describes no
-        access. An `item` with no LDS instruction is refused: its access would go out without a
+        `ActionRecord.ahead`. A ds_bpermute moves data between lanes without touching LDS memory, so
+        it carries the tokens, which the barrier planner orders it by, but describes no access. An
+        `item` with no LDS instruction is refused: its access would go out without a
         token. Returns `item`."""
         from rocisa.instruction import DSBPermuteB32, DSLoadInstruction, DSStoreInstruction
         from ...ir import sched_rocisa_view
@@ -648,15 +698,16 @@ class GirFrameRecorder:
                 if data is not None and not permute:
                     _stamp(inst, data)
             else:
-                _attachTokens(inst, tokens, None if permute else data)
+                _attachTokens(inst, tokens, self._note(tokens) if permute and not gir else data)
         return item
 
     def retagWrite(self, write):
         """Put the token of the buffer the write cursor names now on `write`, a local write built
         earlier. Its operand and its own offset stay as they were built. Returns `write`."""
         data = write.getGirActionData()
-        if data is None:
-            _attachTokens(write, self.storages.only(LOCAL_WRITES, WRITE))
+        if data is None or self.actions.records[data["action_id"]].kind == NOTE:
+            tokens = self.storages.only(LOCAL_WRITES, WRITE)
+            _attachTokens(write, tokens, self._note(tokens))
             return write
         operands = [OPERANDS[access["operand"]] for access in data["accesses"]]
         return self.ldsAccess(write, operand(*operands), WRITE,
@@ -775,9 +826,9 @@ class GirFrameRecorder:
         return item
 
     def _fenceStamp(self, storage, tokens, guards):
-        """The provisional action data of a barrier carrying `tokens`, or None when the kernel's
-        barriers are not described or nothing says what this one guards. `Finalize` refuses the
-        latter inside the region StinkyTofu analyses, and drops the data of a barrier outside it.
+        """The provisional action data of a barrier carrying `tokens`: a note of them when the
+        kernel's barriers are not described or nothing says what this one guards. `Finalize` refuses
+        the latter inside the region StinkyTofu analyses, and drops the data of a barrier outside it.
 
         A barrier that `guards` accesses guards the buffers those accesses name with its tokens, so
         it takes each one's operand and stream with its slot, and rotates with it. One ahead of the
@@ -787,7 +838,7 @@ class GirFrameRecorder:
         that names no main-loop buffer, such as the epilogue's own, has no slot."""
         if not getattr(self.states, "girFencing", False) \
                 or not all(0 <= int(token) < self.states.numLDSBlk for token in tokens):
-            return None
+            return self._note(tokens)
         guarded = {}
         for inst, token in guards:
             data = inst.getGirActionData()
@@ -807,9 +858,11 @@ class GirFrameRecorder:
                               "absolute": self.storages.slotOf(int(token)), "cross_agent": True}
                     guarded[(stream, access["operand"], access["absolute"])] = (access, stream)
         if not guarded:
-            return None
+            return self._note(tokens)
         accesses, streams = zip(*guarded.values())
-        return Stamp(self._newAction(ActionRecord(FENCE, guards=streams)), "Fence", accesses)
+        return Stamp(self._newAction(ActionRecord(FENCE, guards=streams,
+                                                  buffers=tuple(int(t) for t in tokens))),
+                     "Fence", accesses)
 
     def barrier(self, item, tokens=None, storage=None, guards=()):
         """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
