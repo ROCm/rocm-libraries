@@ -1136,9 +1136,11 @@ struct MemTokenData : public TypedModifier<MemTokenData> {
 /// What a GIR action does.  IR vocabulary, not analysis vocabulary: the modifier carries it, so
 /// it cannot live in the analysis header that consumes it.
 ///
+/// A Fence is a workgroup barrier the producer placed. Its accesses name the buffers it guards; it
+/// touches none of them, so no hazard starts or ends at it.
 /// `Anchor` is a scheduling fence that emits nothing and orders no wave: it keeps an empty GIR block
 /// a block of the frame, so it names no barrier and covers no hazard.
-enum class GirActionKind : uint8_t { Other, Ds, Tensor, Wmma, Anchor };
+enum class GirActionKind : uint8_t { Other, Ds, Tensor, Wmma, Fence, Anchor };
 
 /// Where a function carries its frame contract. Same reason as the kind above: the contract is
 /// IR metadata, so the key names it here rather than in the analysis that happens to parse it.

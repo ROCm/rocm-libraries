@@ -17,15 +17,19 @@ control has run through, so a phase is what the hardware address says on every p
 were chosen along the program-order path to a block, its reference path (`referencePredecessors`),
 so an access names its token as a delta from the swaps on that path, its block's text frame. Every
 anchor transition carries a relative incoming of the swaps in the block it leaves, and is declared
-as an edge.
+as an edge. The contract also states each block's text frame, so StinkyTofu can turn a generation
+and delta back into the token.
+
+Where the writer keeps its workgroup barriers, each one between the first and the last item of the
+span is an action too, a fence that names the buffers it guards in its own block's text frame.
 
 `Attach` hands the contract to StinkyTofu; a kernel written without the loop model gets no other.
 """
 
 from dataclasses import dataclass, field
 
-from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, cfg_edges
-from .Recorder import (ACCESS, ANCHOR, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
+from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, Text, cfg_edges
+from .Recorder import (ACCESS, ANCHOR, FENCE, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
                        WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams, dropTokens)
 
 #: Generation ids follow the operands, then these streams.
@@ -370,9 +374,8 @@ def _generationsOf(actions, stamped, ring):
     for block, pairs in stamped.items():
         for (action, _), (_, data) in zip(block.actions, pairs):
             record = actions[action][0]
-            if record.rotating:
-                keys.update((OPERANDS[access["operand"]], record.stream)
-                            for access in data["accesses"])
+            keys.update((OPERANDS[access["operand"]], record.streamOf(index))
+                        for index, access in enumerate(data["accesses"]) if record.streamOf(index))
     ordered = sorted(keys, key=lambda key: (OPERANDS.index(key[0]), STREAMS.index(key[1])))
     return {key: Generation(index, ring) for index, key in enumerate(ordered)}
 
@@ -396,12 +399,12 @@ def textFrames(blocks, references, swaps, generations, ring):
     return frames
 
 
-def _framed(access, record, generations, frame):
+def _framed(access, stream, generations, frame):
     """`access` named as a delta from `frame`, the text frame of its block, when its storage
-    rotates; a storage that does not rotate keeps its absolute slot."""
-    if not record.rotating:
+    rotates in `stream`; one that does not rotate ("") keeps its absolute slot."""
+    if not stream:
         return dict(access)
-    generation = generations[(OPERANDS[access["operand"]], record.stream)]
+    generation = generations[(OPERANDS[access["operand"]], stream)]
     return dict(access, gen=generation.id, absolute=-1,
                 gdelta=(access["absolute"] - frame[generation.id]) % generation.ring)
 
@@ -409,7 +412,7 @@ def _framed(access, record, generations, frame):
 def _kindOf(value):
     from rocisa.instruction import GirActionKind
     for kind in (GirActionKind.Other, GirActionKind.Ds, GirActionKind.Tensor, GirActionKind.Wmma,
-                 GirActionKind.Anchor):
+                 GirActionKind.Fence, GirActionKind.Anchor):
         if kind.value == value:
             return kind
     raise GirFrameCheckError("GIR action kind %r is not a GirActionKind" % (value,))
@@ -532,6 +535,50 @@ def checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName="
                                  % (kernelName, len(wrong), wrong[:3]))
 
 
+def describeFences(writer, body, span):
+    """Settle the barriers of a kernel that keeps the writer's: every workgroup barrier of `span`
+    is a fence, one without a token guarding nothing. StinkyTofu does not analyse the code outside
+    `span`, so a barrier there loses its data."""
+    from rocisa.instruction import GirActionKind
+    from ...ir import sched_is_barrier
+    records = writer.girActions.records
+    inSpan = {id(item) for item in span}
+    for item in body.flatitems():
+        if not sched_is_barrier(item) or id(item) in inSpan:
+            continue
+        data = item.getGirActionData()
+        if data is not None and records[data["action_id"]].kind == FENCE:
+            item.clearGirActionData()
+    checkFences(span, writer.states.kernelName)
+    for item in _workgroupBarriers(span):
+        if item.getGirActionData() is None and item.getMemToken() is None:
+            action = writer.girActions.add(ActionRecord(FENCE))
+            item.setGirActionData(action, action, GirActionKind.Fence, [])
+
+
+def _workgroupBarriers(span):
+    from ...ir import sched_is_barrier, sched_rocisa_view
+    return [item for item in span
+            if sched_is_barrier(item) and not sched_rocisa_view(item).clusterScope]
+
+
+def checkFences(span, kernelName=""):
+    """Every token of a workgroup barrier of `span` names a buffer of an access that needs the
+    barrier. Otherwise the token would come from nothing the contract describes."""
+    wrong = []
+    for item in _workgroupBarriers(span):
+        memToken, data = item.getMemToken(), item.getGirActionData()
+        tokens = set(memToken.tokens) if memToken is not None else set()
+        guarded = {access["absolute"] for access in data["accesses"]} if data is not None else set()
+        if tokens != guarded:
+            wrong.append("%s with tokens %s guarding buffers %s"
+                         % (_text(item), sorted(tokens), sorted(guarded)))
+    if wrong:
+        raise GirFrameCheckError("%s: %d workgroup barrier(s) in the region StinkyTofu analyses "
+                                 "carry a token no described access explains, such as %s"
+                                 % (kernelName, len(wrong), wrong[:3]))
+
+
 def _labelParents(module):
     """`(module holding it, index, label)` for every label under `module`, in program order."""
     from rocisa.code import Label, Module
@@ -584,6 +631,8 @@ def nameActions(writer, body):
     anchorEmptyBlocks(writer, body)
     spanModules = spanWithModules(body)
     span = [item for item, _ in spanModules]
+    if getattr(writer.states, "girFencing", False):
+        describeFences(writer, body, span)
     inSpan = {id(item) for item in span}
     strays = [_text(item) for item in body.flatitems()
               if sched_is_instruction(item) and id(item) not in inSpan
@@ -634,10 +683,11 @@ def nameActions(writer, body):
     for block in blocks:
         for (action, _), (inst, data) in zip(block.actions, stamped[block]):
             record = actions[action][0]
-            accesses = [_framed(access, record, generations, frames[block.index])
-                        for access in data["accesses"]]
-            for access in accesses:
-                accessed.setdefault(access["gen"], set()).add(block.index)
+            accesses = [_framed(access, record.streamOf(index), generations, frames[block.index])
+                        for index, access in enumerate(data["accesses"])]
+            if record.kind != FENCE:
+                for access in accesses:
+                    accessed.setdefault(access["gen"], set()).add(block.index)
             inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
 
     contract = frame.contract
@@ -645,6 +695,8 @@ def nameActions(writer, body):
     if not generations:
         return frame
     frame.streams = {generation.id: key for key, generation in generations.items()}
+    contract.texts = [Text(block.anchor, gen, phase) for block in blocks if block.anchor is not None
+                      for gen, phase in sorted(frames[block.index].items())]
     if not swaps:
         # No marked swap, as in a PGR0 kernel, whose region is its loop body alone: every block
         # runs under the entry frame, so no loop has to hold a generation with an incoming.

@@ -51,6 +51,17 @@ class CfgEdge(NamedTuple):
     back: bool
 
 
+class Text(NamedTuple):
+    """`gen` has `phase` on the text path into the block of `anchor`.
+
+    Paths can enter a block with different phases, but a memory token is one number, so the author
+    of the code numbered the buffers along one path, the order the code is written in. Lowering a
+    contract to tokens needs that choice; nothing else reads it."""
+    anchor: int
+    gen: int
+    phase: int
+
+
 @dataclass
 class FrameContract:
     """What StinkyTofu is told about a kernel's frames beside the actions on its instructions."""
@@ -61,6 +72,8 @@ class FrameContract:
     #: Every `CfgEdge` of the kernel (`cfg_edges`). StinkyTofu refuses a transition missing from a
     #: contract that states any, and checks nothing for one that states none.
     cfgEdges: list = field(default_factory=list)
+    #: A `Text` for each anchor and generation, or none when nothing lowers the contract to tokens.
+    texts: list = field(default_factory=list)
 
 
 def cfg_edges(anchors, successors, back):
@@ -88,8 +101,8 @@ def cfg_edges(anchors, successors, back):
 
 
 def install_contract(stModule, contract):
-    """Hand `contract` to `stModule`: its generations by id, then its incomings, requirements and
-    CFG edges in the order it holds them."""
+    """Hand `contract` to `stModule`: its generations by id, then its incomings, requirements, CFG
+    edges and text phases in the order it holds them."""
     from rocisa import GirFrameContract
     out = GirFrameContract()
     for generation in sorted(contract.generations.values()):
@@ -101,4 +114,6 @@ def install_contract(stModule, contract):
         out.addRequires(dst=need.dst, src=need.src, gen=need.gen, values=list(need.values))
     for edge in contract.cfgEdges:
         out.addEdge(src=edge.src, dst=edge.dst, back=edge.back)
+    for text in contract.texts:
+        out.addText(anchor=text.anchor, gen=text.gen, phase=text.phase)
     stModule.setGirFrameContract(out)

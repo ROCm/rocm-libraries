@@ -32,4 +32,6 @@ def contractText(contract) -> str:
                      % (need.dst, need.src, need.gen, join(need.values)))
     for edge in contract.cfgEdges:
         lines.append("edge src=%d dst=%d back=%d" % edge)
+    for text in contract.texts:
+        lines.append("text anchor=%d gen=%d phase=%d" % text)
     return "\n".join(lines) + "\n"

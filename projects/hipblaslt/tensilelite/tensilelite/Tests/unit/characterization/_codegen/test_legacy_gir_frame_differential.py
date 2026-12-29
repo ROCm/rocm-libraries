@@ -93,6 +93,7 @@ def _skip_stamp():
 
     Recorder._attachTokens = attach
     Finalize.checkCoverage = lambda *args, **kwargs: None
+    Finalize.checkFences = lambda *args, **kwargs: None
     return _PROBE.config, _PROBE.problem
 
 

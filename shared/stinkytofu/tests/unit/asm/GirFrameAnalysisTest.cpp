@@ -2581,6 +2581,42 @@ TEST(GirFrameAnalysisTest, ContractParserRejectsWhatItCannotMeanExactly) {
     EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=2\n"));
     EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=0 gen=0\n"));
     EXPECT_TRUE(rejected("gir-frame-contract\nedge 3 src=0 dst=1 back=0\n"));
+
+    // A text phase names one anchor, one generation and its phase there.
+    EXPECT_TRUE(
+        accepted("gir-frame-contract\ngen 0  ring=2 entry=0\ntext anchor=0 gen=0 phase=1\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\ngen 0  ring=2 entry=0\ntext anchor=0 gen=0\n"));
+    EXPECT_TRUE(
+        rejected("gir-frame-contract\ngen 0  ring=2 entry=0\ntext anchor=0 gen=0 value=1\n"));
+    EXPECT_TRUE(
+        rejected("gir-frame-contract\ngen 0  ring=2 entry=0\ntext 0 anchor=0 gen=0 phase=1\n"));
+}
+
+// A fence names the buffers it guards without touching them: it is an action of its block, but
+// adds no access the hazard analysis would order.
+TEST(GirFrameAnalysisTest, AFenceAddsNoAccess) {
+    Function function("fenced");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(loop, loop);
+    AsmIRBuilder builder(*loop, GfxArchID::Gfx1250);
+    StinkyInstruction* fence =
+        builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250));
+    fence->addSrcReg(StinkyRegister(-1));
+    fence->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Fence, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    ASSERT_EQ(frames.contract.accesses.size(), 1u);
+    EXPECT_EQ(frames.contract.accesses[0].actionId, girInternalActionId(1));
+    EXPECT_EQ(frames.contract.actions.at(girInternalActionId(0)).kind, GirActionKind::Fence);
+    EXPECT_TRUE(frames.contract.actions.at(girInternalActionId(0)).accesses.empty());
 }
 
 namespace {

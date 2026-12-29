@@ -86,6 +86,16 @@ struct GirFrameEdgeSpec {
     bool back = false;
 };
 
+/// The phase `genId` has on the text path into the block of `anchorAction`, as the `text` record
+/// states it. Paths can enter a block with different phases, but a memory token is one number, so
+/// the producer chose one path to number the buffers along, the order the code is written in.
+/// Only the lowering to memory tokens (GirLowerToMemTokenPass) reads it.
+struct GirFrameTextSpec {
+    uint64_t anchorAction = 0;
+    int genId = -1;
+    int phase = 0;
+};
+
 struct GirFrameContract {
     //: Whether a contract was supplied at all, as opposed to one that supplied no facts.
     bool loaded = false;
@@ -95,6 +105,7 @@ struct GirFrameContract {
     std::vector<GirFrameIncomingSpec> incomings;
     std::vector<GirFrameRequiresSpec> requires_;
     std::vector<GirFrameEdgeSpec> cfgEdges;
+    std::vector<GirFrameTextSpec> texts;
 };
 
 /// A `gir.frame_contract` metadata blob, for hand-written `.stir` tests. `text` is the body

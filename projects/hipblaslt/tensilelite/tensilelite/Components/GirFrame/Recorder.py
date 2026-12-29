@@ -101,21 +101,30 @@ OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
 #: Action record kinds.
 ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
 SWAP = "swap"        # the instructions of one LDS-address swap
-ANCHOR = "anchor"    # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
 REBUILD = "rebuild"  # the LDS-address writes of a TDM descriptor rebuild that keeps their buffer
 RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
 OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
+FENCE = "fence"      # a workgroup barrier the writer keeps, with the buffers it guards
+ANCHOR = "anchor"    # a scheduling fence that emits nothing, which keeps an empty block a block of the frame
 
 
 class ActionRecord(NamedTuple):
     """What the recorder notes about one action, by its provisional id: the stream an access
-    belongs to, the kind of storage it touches and whether that rotates, or the stream and
-    operands a swap moves."""
+    belongs to, the kind of storage it touches and whether that rotates, the stream and operands a
+    swap moves, or the stream of each buffer a fence guards ("" for one that does not rotate), in
+    the order of its accesses."""
     kind: str
     stream: str = ""
     rotating: bool = False
     members: tuple = ()
     storage: str = ""
+    guards: tuple = ()
+
+    def streamOf(self, index):
+        """The stream the action's access number `index` rotates in, or "" when it does not."""
+        if self.kind == FENCE:
+            return self.guards[index]
+        return self.stream if self.rotating else ""
 
 
 @dataclass
@@ -326,6 +335,10 @@ class LdsStorageMap:
             t.epilogue = max(usedTokens) + 1
         states.girRecording = recordsKernel(kernel)
         states.girRegionOpen = False
+        # The writer keeps its barriers, and StinkyTofu is told what each one guards. Under Own GIR
+        # places the fences, and the writer's go.
+        states.girFencing = states.girRecording \
+            and GirFrameMode.girFrameMode(kernel) == GirFrameMode.OBSERVE
 
     def slotOf(self, token):
         """The main-loop buffer `token` names. The recorded families name buffers by their index."""
@@ -724,10 +737,43 @@ class GirFrameRecorder:
             _stamp(inst, data)
         return item
 
-    def barrier(self, item, tokens=None, storage=None):
+    def _fenceStamp(self, storage, tokens, guards):
+        """The provisional action data of a barrier carrying `tokens`, or None when the kernel's
+        barriers are not described or nothing says what this one guards. `Finalize` refuses the
+        latter inside the region StinkyTofu analyses, and drops the data of a barrier outside it.
+
+        A barrier that `guards` accesses guards the buffers those accesses name with its tokens, so
+        it takes each one's operand and stream with its slot, and rotates with it. One that orders a
+        storage that does not rotate guards slot 0 of every operand, as an access of it says."""
+        if not getattr(self.states, "girFencing", False):
+            return None
+        guarded = {}
+        for inst, token in guards:
+            data = inst.getGirActionData()
+            if data is None:
+                continue
+            record, slot = self.actions.records[data["action_id"]], self.storages.slotOf(int(token))
+            for index, access in enumerate(data["accesses"]):
+                if access["absolute"] == slot:
+                    stream = record.streamOf(index)
+                    guarded.setdefault((stream, access["operand"], slot), (access, stream))
+        if not guards and storage is not None and storage.kind != OPERAND:
+            for member in liveOperands(self.states.kernel):
+                for token in tokens:
+                    access = {"is_write": False, "operand": OPERANDS.index(member),
+                              "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
+                              "absolute": self.storages.slotOf(int(token)), "cross_agent": True}
+                    guarded[("", access["operand"], access["absolute"])] = (access, "")
+        if not guarded:
+            return None
+        accesses, streams = zip(*guarded.values())
+        return Stamp(self._newAction(ActionRecord(FENCE, guards=streams)), "Fence", accesses)
+
+    def barrier(self, item, tokens=None, storage=None, guards=()):
         """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
         accesses, or for no storage in particular any the tables name. Without `tokens`, the one
-        list `storage`'s writes carry. Returns `item`."""
+        list `storage`'s writes carry. `guards` names the accesses that need it, as `(instruction,
+        token)` pairs. Returns `item`."""
         from rocisa.instruction import SBarrier
         if tokens is None:
             if storage is None:
@@ -735,8 +781,9 @@ class GirFrameRecorder:
             tokens = self.storages.only(storage, WRITE)
         else:
             self._check(storage, WRITE, tokens)
+        fence = self._fenceStamp(storage, tokens, guards)
         for inst in _instructions(item, (SBarrier,)):
-            _attachTokens(inst, tokens)
+            _attachTokens(inst, tokens, fence)
         return item
 
 

@@ -22,7 +22,7 @@ from ...Lowering import gir_text
 from ...Lowering.gir import nodes
 from ...Lowering.gir.edge_state import EdgeSemantics, Relative, rederive_edge_state
 from .DumpFormat import CONTRACT_BEGIN, CONTRACT_END, DUMP_MARKER, contractText, join
-from .Recorder import ACCESS, OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM
+from .Recorder import ACCESS, FENCE, OPERANDS, READ_STREAM, SWAP, TENSOR_STREAM
 
 
 def reachableFrames(frame):
@@ -186,6 +186,11 @@ def _body(block, frame, facts, gens):
         if record.kind == SWAP:
             out.append(nodes.Mark("swap", {"stream": record.stream,
                                            "operands": "+".join(record.members)}))
+        elif record.kind == FENCE:
+            guards = ["%s.%s" % (OPERANDS[access["operand"]], record.streamOf(index))
+                      if record.streamOf(index) else OPERANDS[access["operand"]]
+                      for index, access in enumerate(data["accesses"])]
+            out.append(nodes.Mark("fence", {"guards": "+".join(guards) or "-"}))
         elif record.kind == ACCESS and data["accesses"]:
             out.append(_move(record, data, gens))
         else:

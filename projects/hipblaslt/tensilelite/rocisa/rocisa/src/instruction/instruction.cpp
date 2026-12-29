@@ -90,6 +90,7 @@ void init_inst(nb::module_ m)
         .value("Ds", rocisa::GirActionKind::Ds)
         .value("Tensor", rocisa::GirActionKind::Tensor)
         .value("Wmma", rocisa::GirActionKind::Wmma)
+        .value("Fence", rocisa::GirActionKind::Fence)
         .value("Anchor", rocisa::GirActionKind::Anchor);
 
     nb::class_<rocisa::Instruction, rocisa::Item, rocisa::PyInstruction>(m_inst, "Instruction")
@@ -131,6 +132,7 @@ void init_inst(nb::module_ m)
             nb::arg("anchor_action"),
             nb::arg("kind"),
             nb::arg("accesses"))
+        .def("clearGirActionData", &rocisa::Instruction::clearGirActionData)
         .def("getGirActionData",
              [](const rocisa::Instruction& self) -> nb::object {
                  auto data = self.getGirActionData();

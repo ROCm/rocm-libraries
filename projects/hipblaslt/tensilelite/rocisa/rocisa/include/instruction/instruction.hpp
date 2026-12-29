@@ -176,6 +176,7 @@ namespace rocisa
         Ds,
         Tensor,
         Wmma,
+        Fence, // a workgroup barrier; its accesses name the LDS buffers it guards
         Anchor // a scheduling fence that emits nothing and is no barrier: keeps an empty block
     };
 
@@ -265,6 +266,11 @@ namespace rocisa
         {
             m_girAction = std::make_shared<GirActionData>(
                 GirActionData{actionId, anchorAction, kind, accesses});
+        }
+
+        void clearGirActionData()
+        {
+            m_girAction.reset();
         }
 
         std::shared_ptr<GirActionData> getGirActionData() const

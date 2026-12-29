@@ -15,7 +15,7 @@ from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier,
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
 from tensilelite.Lowering.gir.st_contract import (CfgEdge, FrameContract, Generation, Incoming,
-                                                  install_contract)
+                                                  Text, install_contract)
 from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
@@ -208,6 +208,10 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
     assert frame.streams == {readGen: ("A", read), tensorGen: ("A", tensor)}
     assert frame.contract.generations == {readGen: (readGen, 2, 0), tensorGen: (tensorGen, 2, 1)}
     assert frame.contract.cfgEdges == [(0, 3, False), (3, 3, True), (3, 7, False)]
+    # The phases the tokens were named from: a gdelta plus its block's text phase is the token.
+    assert frame.contract.texts == [
+        (0, readGen, 0), (0, tensorGen, 0), (3, readGen, 0), (3, tensorGen, 1), (7, readGen, 1),
+        (7, tensorGen, 0)]
     assert frame.contract.incomings == [
         (3, 0, readGen, 0, True), (3, 0, tensorGen, 1, True), (3, 3, readGen, 1, True),
         (3, 3, tensorGen, 1, True), (7, 3, readGen, 1, True), (7, 3, tensorGen, 1, True)]
@@ -645,6 +649,74 @@ def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
     assert all(inst.getMemToken() is None for inst in insts)
 
 
+def _fencing(rec):
+    """A writer that keeps its barriers, with an action log that can name more."""
+    log = Recorder.ActionLog()
+    log.records = rec.records
+    writer = _writer(rec.records)
+    writer.states.girFencing = True
+    writer.girActions = log
+    return writer
+
+
+def _fence(rec, token, stream, slot=None):
+    """A barrier carrying `token` that guards buffer `slot` of A's `stream`, "" for one that does
+    not rotate."""
+    action = rec._new(Recorder.ActionRecord(Recorder.FENCE, guards=(stream,)))
+    access = {"is_write": False, "operand": A, "ring": rec.ring, "gen": -1, "gdelta": 0,
+              "absolute": token if slot is None else slot, "cross_agent": True}
+    return Recorder._attachTokens(SBarrier(comment="planner barrier"), [token],
+                                  Recorder.Stamp(action, "Fence", (access,)))
+
+
+def _loopBarriers(rec, body, *barriers):
+    """`barriers` between the loop's read and its refill, after the read stream has swapped."""
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:3] + list(barriers) + items[3:])
+
+
+def test_a_fence_names_what_it_guards_from_its_own_block():
+    """The refill of buffer 0 needs a barrier: tensor phase 1 on entering the loop, so it is one
+    on. A buffer that does not rotate keeps its slot, and a barrier without a token guards none."""
+    use_isa("gfx1250", 32)
+    rec, body, _ = _rotatingKernel()
+    refill, fixed = _fence(rec, 0, Recorder.TENSOR_STREAM), _fence(rec, 0, "")
+    bare = SBarrier(comment="bare")
+    _loopBarriers(rec, body, refill, fixed, bare)
+    frame = Finalize.nameActions(_fencing(rec), body)
+    tensorGen = 1
+    assert [_named(inst)[1:] for inst in (refill, fixed, bare)] == [
+        (3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (3, [{"gen": -1, "gdelta": 0, "absolute": 0}]),
+        (3, [])]
+    phase = dict(((anchor, gen), phase) for anchor, gen, phase in frame.contract.texts)
+    assert (phase[(3, tensorGen)] + 1) % 2 == 0
+    assert "kind=fence" in LegacyDump.frontendDump(frame)
+    assert 'guards' in LegacyDump.girText(frame)
+
+
+@pytest.mark.parametrize("barrier", [
+    lambda rec: Recorder._attachTokens(SBarrier(comment=""), [1]),
+    lambda rec: _fence(rec, 1, Recorder.TENSOR_STREAM, slot=0),
+], ids=["no guarded access", "another buffer"])
+def test_a_barrier_token_no_guarded_access_explains_is_refused(barrier):
+    use_isa("gfx1250", 32)
+    rec, body, _ = _rotatingKernel()
+    _loopBarriers(rec, body, barrier(rec))
+    with pytest.raises(Recorder.GirFrameCheckError, match="no described access explains"):
+        Finalize.nameActions(_fencing(rec), body)
+
+
+def test_a_fence_outside_the_analysed_span_loses_its_data_and_keeps_its_token():
+    use_isa("gfx1250", 32)
+    rec, body, _ = _rotatingKernel()
+    tail = _fence(rec, 1, Recorder.READ_STREAM)
+    body.add(_module("tailLoop", tail))
+    Finalize.nameActions(_fencing(rec), body)
+    assert tail.getGirActionData() is None and list(tail.getMemToken().tokens) == [1]
+
+
 def test_an_action_outside_the_analysed_span_is_refused():
     stray = _stamp(_read(), 0)
     body = _module("body", _module("setupNewTile", _load()), _module("loopBody", _read()),
@@ -669,11 +741,12 @@ def test_a_recorded_frame_hands_stinkytofu_one_contract_of_its_records(monkeypat
     install_contract(types.SimpleNamespace(setGirFrameContract=contracts.append), FrameContract(
         generations={1: Generation(1, 2, 1), 0: Generation(0, 2)},
         incomings=[Incoming(3, 1, 0, 1, True)],
-        cfgEdges=[CfgEdge(1, 3, False), CfgEdge(3, 3, True)]))
+        cfgEdges=[CfgEdge(1, 3, False), CfgEdge(3, 3, True)], texts=[Text(3, 1, 1)]))
     [contract] = contracts
     assert contract.calls == [
         ("addGeneration", {"id": 0, "ring": 2, "entry": 0}),
         ("addGeneration", {"id": 1, "ring": 2, "entry": 1}),
         ("addIncoming", {"dst": 3, "src": 1, "gen": 0, "value": 1, "relative": True}),
         ("addEdge", {"src": 1, "dst": 3, "back": False}),
-        ("addEdge", {"src": 3, "dst": 3, "back": True})]
+        ("addEdge", {"src": 3, "dst": 3, "back": True}),
+        ("addText", {"anchor": 3, "gen": 1, "phase": 1})]

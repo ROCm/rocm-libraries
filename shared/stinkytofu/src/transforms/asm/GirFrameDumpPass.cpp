@@ -176,6 +176,9 @@ class GirFrameDumpPass final : public GirFrameRecordPass {
             out << "edge src=" << external(edge.sourceAction)
                 << " dst=" << external(edge.destinationAction) << " back=" << (edge.back ? 1 : 0)
                 << "\n";
+        for (const GirFrameTextSpec& text : contract.texts)
+            out << "text anchor=" << external(text.anchorAction) << " gen=" << text.genId
+                << " phase=" << text.phase << "\n";
         out << "contract-end\n";
     }
 

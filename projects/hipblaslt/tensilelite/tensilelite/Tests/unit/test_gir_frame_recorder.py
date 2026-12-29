@@ -13,6 +13,7 @@ from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SAddU32, SB
 
 from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Components.GirFrame import Families, Recorder
+from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
 
@@ -233,6 +234,31 @@ def test_a_storage_whose_cursors_leave_no_choice_takes_its_one_token():
     recorder.barrier(barrier, storage=Recorder.EPILOGUE_LDS)
     assert list(barrier.getMemToken().tokens) == [7]
     assert recorder.tdmStore(types.SimpleNamespace(mem_token=None)).mem_token == [0]
+
+
+def test_a_barrier_guards_the_buffers_of_the_accesses_that_need_it():
+    """It takes the operand and the stream of each access that carries one of its tokens, once per
+    buffer, but only where the writer's barriers are described."""
+    use_isa("gfx1250", 32)
+    states, recorder = recorded()
+    reads = [recorder.ldsAccess(_ds_read(), Recorder.operand(tc), Recorder.READ, [0])
+             for tc in ("A", "B", "A")]
+    guards = [(read, 0) for read in reads]
+    plain = recorder.barrier(SBarrier(comment=""), [0], guards=guards)
+    assert plain.getGirActionData() is None
+
+    states.girFencing = True
+    recorder.endRegion()  # the planner runs once the whole kernel is written
+    fence = recorder.barrier(SBarrier(comment=""), [0], guards=guards)
+    data = fence.getGirActionData()
+    record = recorder.actions.records[data["action_id"]]
+    assert record == Recorder.ActionRecord(Recorder.FENCE,
+                                           guards=(Recorder.READ_STREAM, Recorder.READ_STREAM))
+    assert [(a["operand"], a["absolute"]) for a in data["accesses"]] == [(0, 0), (1, 0)]
+    assert list(fence.getMemToken().tokens) == [0]
+
+    unexplained = recorder.barrier(SBarrier(comment=""), [1], guards=[(_ds_read(), 1)])
+    assert unexplained.getGirActionData() is None
 
 
 def test_a_read_of_an_operand_or_a_barrier_of_no_storage_names_its_tokens():

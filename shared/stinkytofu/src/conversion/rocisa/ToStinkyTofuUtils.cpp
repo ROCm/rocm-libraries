@@ -292,6 +292,11 @@ void LogicalLeaf::setGirActionData(uint64_t actionId, uint64_t anchorAction, Gir
             stinkytofu::girActionOf(GirActionData{actionId, anchorAction, kind, accesses});
 }
 
+void LogicalLeaf::clearGirActionData() {
+    if (rocisaInst) rocisaInst->clearGirActionData();
+    if (logicalInst) logicalInst->giraction.reset();
+}
+
 std::shared_ptr<GirActionData> LogicalLeaf::getGirActionData() const {
     return rocisaInst ? rocisaInst->getGirActionData() : nullptr;
 }
@@ -2043,6 +2048,8 @@ static GirActionData girActionOf(const rocisa::GirActionData& src) {
                   static_cast<uint8_t>(GirActionKind::Tensor));
     static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Wmma) ==
                   static_cast<uint8_t>(GirActionKind::Wmma));
+    static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Fence) ==
+                  static_cast<uint8_t>(GirActionKind::Fence));
     static_assert(static_cast<uint8_t>(rocisa::GirActionKind::Anchor) ==
                   static_cast<uint8_t>(GirActionKind::Anchor));
     return GirActionData{src.actionId, src.anchorAction, static_cast<GirActionKind>(src.kind),
@@ -2784,7 +2791,13 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
                 c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
             },
-            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"))
+        .def(
+            "addText",
+            [](GirFrameContract& c, uint64_t anchor, int gen, int phase) {
+                c.texts.push_back(GirFrameTextSpec{anchor, gen, phase});
+            },
+            nb::arg("anchor"), nb::arg("gen"), nb::arg("phase"));
 
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
     // Used by Tensile to declare per-kernel region-clone jobs (e.g. InitCIterWmma).

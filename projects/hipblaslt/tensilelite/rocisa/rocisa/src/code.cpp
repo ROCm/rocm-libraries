@@ -241,6 +241,7 @@ void init_code(nb::module_ m)
             nb::arg("anchor_action"),
             nb::arg("kind"),
             nb::arg("accesses"))
+        .def("clearGirActionData", &rocisa::LogicalLeaf::clearGirActionData)
         .def("getGirActionData",
              [](const rocisa::LogicalLeaf& self) -> nb::object {
                  auto data = self.getGirActionData();
