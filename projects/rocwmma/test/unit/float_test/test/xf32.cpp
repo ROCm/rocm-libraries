@@ -29,6 +29,7 @@
 #include <gtest/gtest.h> // Include Google Test framework
 #include <iomanip> // For std::hex, std::fixed, std::setprecision
 #include <limits>
+#include <sstream>
 
 namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 {
@@ -208,6 +209,56 @@ TEST_F(XFloat32Test, FloatConversionLogic)
         << "Round SNaN: should convert to QNaN by setting 0x2000 bit";
 }
 
+// Test Case: NaN round trip through both constructors
+// Every float NaN must stay NaN, including those whose payload is only in the
+// 13 low mantissa bits that xfloat32 drops. Inf must stay Inf.
+TEST_F(XFloat32Test, NaNRoundTrip)
+{
+    uint64_t failures = 0;
+    for(uint32_t sign : {0x00000000u, 0x80000000u})
+    {
+        for(uint32_t mant = 1; mant <= 0x7FFFFFu; ++mant)
+        {
+            uint32_t const bits = sign | 0x7F800000u | mant;
+            float const    f    = float_from_bits(bits);
+
+            for(rocwmma_xfloat32 xf :
+                {rocwmma_xfloat32(f), rocwmma_xfloat32(f, rocwmma_xfloat32::round_up)})
+            {
+                // Same rule as the rounding constructor: keep the upper payload
+                // and set the xfloat32 mantissa LSB if any dropped bit was set.
+                uint32_t const expected
+                    = sign | 0x7F800000u | (mant & 0x007FE000u) | ((mant & 0x1FFFu) ? 0x2000u : 0u);
+                uint32_t const out = get_float_bits(xf);
+                bool ok = out == expected && std::isnan(static_cast<float>(xf)) && std::isnan(xf);
+                if(!ok && failures++ < 8)
+                {
+                    ADD_FAILURE() << std::hex << "float 0x" << bits << " -> xfloat32 0x" << out;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, failures) << "NaN encodings not preserved";
+
+    // The NaN from the bug report, and a quiet NaN that stays quiet
+    EXPECT_EQ(0x7F802000u, get_float_bits(rocwmma_xfloat32(float_from_bits(0x7F800001))));
+    EXPECT_EQ(0x7FC02000u, get_float_bits(rocwmma_xfloat32(float_from_bits(0x7FC00001))));
+
+    // Inf stays Inf for both constructors
+    for(uint32_t inf : {0x7F800000u, 0xFF800000u})
+    {
+        EXPECT_EQ(inf, get_float_bits(rocwmma_xfloat32(float_from_bits(inf))));
+        EXPECT_EQ(
+            inf,
+            get_float_bits(rocwmma_xfloat32(float_from_bits(inf), rocwmma_xfloat32::round_up)));
+    }
+
+    // Finite values still truncate
+    EXPECT_EQ(0x3F801FFFu & 0xFFFFE000u,
+              get_float_bits(rocwmma_xfloat32(float_from_bits(0x3F801FFF))));
+    EXPECT_EQ(0x7F7FE000u, get_float_bits(rocwmma_xfloat32(float_from_bits(0x7F7FFFFF))));
+}
+
 // Test Case: Conversion Operators
 // Verifies explicit and implicit conversions to other numeric types.
 TEST_F(XFloat32Test, ConversionOperators)
@@ -325,9 +376,44 @@ TEST_F(XFloat32Test, ComparisonOperators)
     EXPECT_FALSE(nan_xf == nan_xf) << "NaN == NaN is false";
     EXPECT_FALSE(nan_xf < a) << "NaN < any is false";
     EXPECT_FALSE(nan_xf > a) << "NaN > any is false";
-    // EXPECT_FALSE(nan_xf <= a) << "NaN <= any is false";
-    // EXPECT_FALSE(nan_xf >= a) << "NaN >= any is false";
+    EXPECT_FALSE(nan_xf <= a) << "NaN <= any is false";
+    EXPECT_FALSE(nan_xf >= a) << "NaN >= any is false";
+    EXPECT_FALSE(a <= nan_xf) << "any <= NaN is false";
+    EXPECT_FALSE(a >= nan_xf) << "any >= NaN is false";
     EXPECT_TRUE(nan_xf != a) << "NaN != any is true";
+}
+
+// Test Case: Comparison truth table
+// Every operator must give the same result as the float comparison, including
+// for NaN, +0 and -0, and infinities.
+TEST_F(XFloat32Test, ComparisonTruthTable)
+{
+    const float values[] = {-std::numeric_limits<float>::infinity(),
+                            -1.0f,
+                            -0.0f,
+                            0.0f,
+                            1.0f,
+                            std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN(),
+                            float_from_bits(0x7FA00000), // signaling NaN
+                            float_from_bits(0xFFC00000)}; // negative NaN
+
+    for(float fa : values)
+    {
+        for(float fb : values)
+        {
+            rocwmma_xfloat32   a(fa);
+            rocwmma_xfloat32   b(fb);
+            std::ostringstream ctx;
+            ctx << std::hex << "a=0x" << get_float_bits(fa) << " b=0x" << get_float_bits(fb);
+            EXPECT_EQ(fa == fb, a == b) << "== " << ctx.str();
+            EXPECT_EQ(fa != fb, a != b) << "!= " << ctx.str();
+            EXPECT_EQ(fa < fb, a < b) << "< " << ctx.str();
+            EXPECT_EQ(fa <= fb, a <= b) << "<= " << ctx.str();
+            EXPECT_EQ(fa > fb, a > b) << "> " << ctx.str();
+            EXPECT_EQ(fa >= fb, a >= b) << ">= " << ctx.str();
+        }
+    }
 }
 
 // Test Case: Compound Assignment Operators
@@ -457,17 +543,23 @@ TEST_F(XFloat32Test, NumericLimits)
 {
     auto nl = std::numeric_limits<rocwmma_xfloat32>();
 
-    EXPECT_FLOAT_EQ(FLT_EPSILON, static_cast<float>(nl.epsilon())) << "epsilon()";
+    // xfloat32 has a 10-bit mantissa: epsilon is 2^-10, and max/lowest are
+    // the largest values with the low 13 bits of the float clear.
+    EXPECT_TRUE(nl.is_specialized) << "is_specialized";
+    EXPECT_EQ(11, nl.digits) << "digits";
+    EXPECT_FLOAT_EQ(std::ldexp(1.0f, -10), static_cast<float>(nl.epsilon())) << "epsilon()";
     EXPECT_FLOAT_EQ(HUGE_VALF, static_cast<float>(nl.infinity())) << "infinity()";
-    EXPECT_FLOAT_EQ(-FLT_MAX, static_cast<float>(nl.lowest())) << "lowest()";
-    EXPECT_FLOAT_EQ(FLT_MAX, static_cast<float>(nl.max())) << "max()";
+    EXPECT_EQ(0xFF7FE000, get_float_bits(nl.lowest())) << "lowest()";
+    EXPECT_EQ(0x7F7FE000, get_float_bits(nl.max())) << "max()";
     EXPECT_FLOAT_EQ(FLT_MIN, static_cast<float>(nl.min())) << "min()";
+    EXPECT_EQ(0x00002000, get_float_bits(nl.denorm_min())) << "denorm_min()";
 
     // Specific bit patterns for NaNs should match the expected values.
     EXPECT_EQ(0x7FF80000, get_float_bits(nl.quiet_NaN())) << "quiet_NaN() bits";
     EXPECT_TRUE(std::isnan(nl.quiet_NaN())) << "quiet_NaN() is NaN";
 
-    EXPECT_EQ(0x7FF00000, get_float_bits(nl.signaling_NaN())) << "signaling_NaN() bits";
+    // Signaling NaN: quiet bit (bit 22) clear, payload within the upper 10 mantissa bits
+    EXPECT_EQ(0x7FA00000, get_float_bits(nl.signaling_NaN())) << "signaling_NaN() bits";
     EXPECT_TRUE(std::isnan(nl.signaling_NaN())) << "signaling_NaN() is NaN";
 }
 
@@ -500,6 +592,10 @@ float float_to_xfloat32(float f)
 float truncate_float_to_xfloat32(float f)
 {
     auto u = rocwmma::detail::Bits32{f};
-    u.u32  = u.u32 & 0xffffe000; // Clear the lower 13 bits (truncation)
+    if(!(~u.u32 & 0x7f800000) && (u.u32 & 0x1fff))
+    {
+        u.u32 |= 0x2000; // Keep NaN a NaN when its payload is only in the lower 13 bits
+    }
+    u.u32 &= 0xffffe000; // Clear the lower 13 bits (truncation)
     return u.fp32;
 }
