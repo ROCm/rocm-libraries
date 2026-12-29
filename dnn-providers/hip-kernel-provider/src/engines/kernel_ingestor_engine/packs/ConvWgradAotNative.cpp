@@ -36,6 +36,7 @@
 #include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
@@ -319,6 +320,15 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     const auto matched = matchProblem(context);
     if(!matched)
     {
+        // A true 3-D graph: bound for the 3-D packs only (every 2-D kernel refuses it).
+        const auto match3d
+            = conv_aot::matchConv3d<data_objects::ConvolutionWrwAttributes,
+                                    data_objects::NodeAttributes::ConvolutionWrwAttributes>(
+                context, ARCH, wgrad::WAVE_SIZE);
+        if(match3d && conv_aot::trueConv3dServed(*match3d))
+        {
+            return conv_aot::bindConv3d(*match3d, {X_TOKEN, DW_TOKEN, DY_TOKEN});
+        }
         return std::nullopt;
     }
     return BoundTokens{{std::string(DY_TOKEN), matched->binding.dy},
