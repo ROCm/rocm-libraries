@@ -226,6 +226,20 @@ std::vector<DeclineCase> declineCases()
              });
          },
          "SCALE_DEVICE_TENSOR"},
+        {"SCALE_RANGE_Above",
+         [] {
+             GraphSpec spec;
+             spec.scale = 16.5;
+             return graphWith(spec);
+         },
+         "SCALE_RANGE"},
+        {"SCALE_RANGE_NegativeAbove",
+         [] {
+             GraphSpec spec;
+             spec.scale = -1024.0;
+             return graphWith(spec);
+         },
+         "SCALE_RANGE"},
         {"EMPTY",
          [] {
              GraphSpec spec;
@@ -479,6 +493,37 @@ INSTANTIATE_TEST_SUITE_P(,
                          [](const ::testing::TestParamInfo<DeclineCase>& info) {
                              return std::string(info.param.name);
                          });
+
+TEST(TestAttentionGeneralBwdMatch, ScaleRangeBoundaryIsSixteenInclusiveAndZeroIsServed)
+{
+    for(const double scale : {16.0, -16.0, 0.0, -0.5, 1e-40})
+    {
+        GraphSpec spec;
+        spec.scale = scale;
+        EXPECT_TRUE(graphMatch(graphWith(spec)).has_value()) << scale;
+    }
+}
+
+TEST(TestAttentionGeneralBwdMatch, ScaleRangeDetailReadsLikeRockesRepr)
+{
+    // rocKE prints the scale with Python's repr: plain notation from 1e-4 up to 1e16
+    const std::vector<std::pair<double, std::string>> rows = {
+        {16.5, "|scale| 16.5 exceeds 16.0"},
+        {-1024.0, "|scale| 1024.0 exceeds 16.0"},
+        {1e5, "|scale| 100000.0 exceeds 16.0"},
+        {1e15, "|scale| 999999986991104.0 exceeds 16.0"},
+        {18014398509481984.0, "|scale| 1.8014398509481984e+16 exceeds 16.0"},
+        {1152921504606846976.0, "|scale| 1.152921504606847e+18 exceeds 16.0"},
+    };
+    for(const auto& [scale, detail] : rows)
+    {
+        GraphSpec spec;
+        spec.scale = scale;
+        const auto decline = loggedDecline(graphWith(spec));
+        EXPECT_EQ(decline.code, "SCALE_RANGE") << scale;
+        EXPECT_EQ(decline.detail, detail) << scale;
+    }
+}
 
 TEST(TestAttentionGeneralBwdMatch, DeclinesAnUnshippedArchitectureFirst)
 {

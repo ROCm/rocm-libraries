@@ -278,46 +278,65 @@ jobs:
             echo "expected no forwarding_parity tests without MIOPEN_ENABLE_HIPDNN_WRAPPER"
             exit 1
           }
-          # The packaged test list is written separately from the build tree's and
-          # is what ships, so it gets the same pair of checks.
+          # The packaged test lists are written separately from the build tree's and
+          # are what ship, so both get the same pair of checks.
           packaged=test/gtest/install_CTestTestfile.cmake
+          wrapper_packaged=test/gtest/install_wrapper_CTestTestfile.cmake
           if grep -q forwarding_parity "parity-off/$packaged"; then
             echo "the packaged test list registers the harness without MIOPEN_ENABLE_HIPDNN_WRAPPER"
             exit 1
           fi
+          if test -e "parity-off/$wrapper_packaged"; then
+            echo "the wrapper packaged test list was generated without MIOPEN_ENABLE_HIPDNN_WRAPPER"
+            exit 1
+          fi
+          grep -q forwarding_parity "parity-on/$wrapper_packaged" || {
+            echo "the wrapper packaged test list is missing the harness with MIOPEN_ENABLE_HIPDNN_WRAPPER on"
+            exit 1
+          }
           grep -q forwarding_parity "parity-on/$packaged" || {
-            echo "the packaged test list is missing the harness with MIOPEN_ENABLE_HIPDNN_WRAPPER on"
+            echo "the legacy packaged test list is missing the harness with MIOPEN_ENABLE_HIPDNN_WRAPPER on"
             exit 1
           }
           # Tier labels are set only inside the flag's block, so a wrapper check registered
           # outside it would have none, TheRock would never select it, and nothing else
           # would notice.
-          listing=$(ctest --test-dir parity-off -N -R '^(wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro)')
+          listing=$(ctest --test-dir parity-off -N -R '^(wrapper_unit_tests|wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro)')
           printf '%s\n' "$listing" | grep -q '^Total Tests: 0$' || {
             echo "the wrapper-off tree registers a wrapper check"
             printf '%s\n' "$listing"
             exit 1
           }
-          if grep -Eq '^add_test\((wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro)' "parity-off/$packaged"; then
+          if grep -Eq '^add_test\((wrapper_unit_tests|wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro)' "parity-off/$packaged"; then
             echo "the packaged test list registers a wrapper check without MIOPEN_ENABLE_HIPDNN_WRAPPER"
             exit 1
           fi
 
-      # TheRock's GPU jobs select the wrapper checks with `-L ^<tier>$ -L ^ex_gpu_<arch>$`.
-      # Dropping the per-architecture entries leaves every other check green, so compare
-      # them against the labels the shared parser derives from test_categories.yaml (the
-      # architectures that have an enabled suite), in the wrapper-on tree and in the
-      # packaged list.
+      # Verify both the dedicated bin/MIOpenWrapper/ registration (build tree + wrapper
+      # packaged list) and the temporary legacy bridge in bin/MIOpen/CTestTestfile.cmake.
       - name: Wrapper checks are registered for every architecture with an enabled suite
         if: matrix.job_id == 'no-ck-build'
         run: |
           labels=$(python3 projects/miopen/test/gtest/forwarding_parity_gpu_labels.py \
             shared/ctest/parse_test_categories.py \
             projects/miopen/test/gtest/test_categories.yaml)
+          wrapper_labels=$(python3 projects/miopen/test/gtest/forwarding_parity_gpu_labels.py \
+            shared/ctest/parse_test_categories.py \
+            projects/miopen/test/gtest/wrapper_test_categories.yaml)
           python3 projects/miopen/test/gtest/check_wrapper_registration.py \
             --labels "$labels" \
+            --wrapper-labels "$wrapper_labels" \
             --ctest-dir parity-on \
+            --wrapper-packaged parity-on/test/gtest/install_wrapper_CTestTestfile.cmake \
             --packaged parity-on/test/gtest/install_CTestTestfile.cmake
+          # Verify the documented build-tree wrapper selector works with --no-tests=error
+          # and selects the parity suite plus all five fast wrapper checks.
+          wrapper_listing=$(ctest --test-dir parity-on -N --no-tests=error -L '^standard$' -L '^wrapper$' -LE ex_gpu)
+          printf '%s\n' "$wrapper_listing" | grep -q '^Total Tests: 6$' || {
+            echo "expected 6 tests from build-tree wrapper selector (1 parity suite + 5 wrapper checks)"
+            printf '%s\n' "$wrapper_listing"
+            exit 1
+          }
 
       # The wrapper script tests are one CTest entry that needs no build, so the
       # configure-only tree is enough. Running them here catches a script change without

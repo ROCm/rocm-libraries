@@ -44,6 +44,8 @@ subtrees:
     title: Bitwise reproducibility
   - file: reference/rocThrust-using-atomic-path
     title: Atomic path
+  - file: reference/rocThrust-troubleshooting
+    title: Troubleshooting
   - file: cpp_api
 
 - caption: About

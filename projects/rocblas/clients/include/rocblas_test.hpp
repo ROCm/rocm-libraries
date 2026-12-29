@@ -183,6 +183,17 @@ bool match_test_category(const Arguments& arg, const char* category);
 #define ROCBLAS_ALLOW_UNINSTANTIATED_GTEST(testclass)
 #endif
 
+// Returns {0} if the test data has an entry whose function is suite, and {} otherwise
+std::vector<int> rocblas_standalone_test_params(const char* suite);
+
+// Standalone suites are TEST_P suites on a dummy int parameter which do not read Arguments.
+// They are instantiated only when the test data lists them, so that a --yaml run executes
+// only the tests in its YAML file. Test names stay quick/<testclass>.<test>/0.
+#define INSTANTIATE_STANDALONE_TEST_SUITE(testclass) \
+    ROCBLAS_ALLOW_UNINSTANTIATED_GTEST(testclass)    \
+    INSTANTIATE_TEST_SUITE_P(                        \
+        quick, testclass, testing::ValuesIn(rocblas_standalone_test_params(#testclass)))
+
 // Instantiate all test categories
 #define INSTANTIATE_TEST_CATEGORIES(testclass)    \
     ROCBLAS_ALLOW_UNINSTANTIATED_GTEST(testclass) \

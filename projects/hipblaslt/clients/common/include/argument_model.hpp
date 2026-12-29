@@ -29,6 +29,7 @@
 #include "efficiency_monitor.hpp"
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_bench_options.hpp"
+#include "solution_uid.hpp"
 #include "uniform_check.hpp"
 #include <cstdint>
 #include <fstream>
@@ -41,23 +42,7 @@ namespace ArgumentLogging
 
     inline std::string format_solution_uid(uint64_t solution_uid)
     {
-        static constexpr char base62_alphabet[]
-            = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-        if(solution_uid == 0)
-            return "0u0";
-
-        char reversed[11];
-        int  length = 0;
-        while(solution_uid > 0 && length < static_cast<int>(sizeof(reversed)))
-        {
-            reversed[length++] = base62_alphabet[solution_uid % 62];
-            solution_uid /= 62;
-        }
-
-        std::string encoded = "0u";
-        while(length > 0)
-            encoded.push_back(reversed[--length]);
-        return encoded;
+        return hipblaslt_client::format_solution_uid(solution_uid);
     }
 
     // A zero UID means the library has no UID for the solution, so no UID line is written.

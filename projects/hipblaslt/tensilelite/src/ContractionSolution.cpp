@@ -641,6 +641,37 @@ namespace TensileLite
             }
             return tiles > 0 ? launch.grid / tiles : 0;
         }
+
+        template <typename KA>
+        void appendActivationArgs(KA&                                 args,
+                                  std::vector<ConstantVariant> const& values,
+                                  rocisa::DataType                    type,
+                                  int                                 count,
+                                  bool                                packHalf)
+        {
+            const bool hasArgs = values.size() >= static_cast<size_t>(count);
+            for(int i = 0; i < count; ++i)
+            {
+                const std::string name = "activation_" + std::to_string(i);
+                if(type == rocisa::DataType::BFloat16)
+                {
+                    args.template append<float>(
+                        name, hasArgs ? static_cast<float>(std::get<BFloat16>(values[i])) : 0.0f);
+                    continue;
+                }
+
+                auto append = [&](std::string const& slot) {
+                    if(hasArgs)
+                        args.append(slot, values[i], type);
+                    else
+                        args.append(slot, 0.0f, type);
+                };
+                append(name);
+                // Assembly expects pkf16; the HIP conversion kernel has scalar Half fields.
+                if(packHalf && type == rocisa::DataType::Half)
+                    append(name + "_hi");
+            }
+        }
     }
 
     template <bool T_Debug, bool insertKernelArgs, typename KA>
@@ -686,13 +717,8 @@ namespace TensileLite
         bool const pointerArrayBatch
             = problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY;
 
-        auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-            = calculateAutoWGM(problem, hardware, launch.grid);
-        auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-            = calculateAutoStaggerU(problem, hardware, launch.grid, autoWGM);
         uint32_t autoGsuVal = calculateAutoGSU(problem, hardware);
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
-        AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, hardware);
 
         {
             int idx = 0;
@@ -1260,6 +1286,13 @@ namespace TensileLite
 
         if constexpr(insertKernelArgs)
             if(!internalArgsSupport.useUniversalArgs)
+            {
+                // generateSingleCall already packed these for the universal layout.
+                auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
+                    = calculateAutoWGM(problem, hardware, launch.grid);
+                auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
+                    = calculateAutoStaggerU(problem, hardware, launch.grid, autoWGM);
+                AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, hardware);
                 kernelArgs<T_Debug, true>(0,
                                           (uint32_t)KERNELARGTYPE::NORMAL,
                                           args,
@@ -1275,9 +1308,10 @@ namespace TensileLite
                                           autoStaggerUStrideShift,
                                           autoGsuVal,
                                           ntab);
+            }
 
-	// NOTE: an assumption here is A & B must be both MX data types or non-MX data types.
-	//       Mixing is not supported.
+        // NOTE: an assumption here is A & B must be both MX data types or non-MX data types.
+        //       Mixing is not supported.
         if(!problemType.useScaleAB.empty())
         {
             args.template append<void const*>("scaleA", inputs.scaleA);
@@ -1371,36 +1405,11 @@ namespace TensileLite
 
         if(runActivation)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/true);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {
@@ -1611,7 +1620,9 @@ namespace TensileLite
     std::tuple<size_t, size_t, size_t> ContractionSolution::calculateAutoStaggerU(
         Problem const& problem, Hardware const* hardware, uint32_t skgrid, int32_t autoWGM) const
     {
-        if(usesStreamKSpatialCluster())
+        // Uniform order disables the entire stagger group regardless of WGM. Return
+        // before runtime overrides and never put these zeros in the prediction cache.
+        if(problem.getParams().uniformSummationOrder() != 0 || usesStreamKSpatialCluster())
             return std::make_tuple(size_t{0}, size_t{0}, size_t{0});
         // Hardware
         AMDGPU const*         pAMDGPU   = dynamic_cast<AMDGPU const*>(hardware);
@@ -1693,22 +1704,6 @@ namespace TensileLite
             defaultStaggerU = pAMDGPU->fixedStaggerU;
         if(pAMDGPU->fixedStaggerUStrideShift != std::numeric_limits<size_t>::max())
             defaultStaggerUStrideShift = pAMDGPU->fixedStaggerUStrideShift;
-
-        // Uniform summation order runs only with StaggerU off: mapping,
-        // stagger and stride shift are all forced to 0 (this includes
-        // StaggerUMapping=1, which previously was allowed).
-        //
-        // The placement of this clamp is load-bearing. It must sit AFTER the
-        // TENSILE_FIXED_STAGGERU* overrides directly above, or an env override
-        // could reintroduce a stagger, and BELOW the staggerUParamsCache write,
-        // so the cache keeps holding the real origami prediction rather than
-        // this mode's zeros for concurrent callers who did not request it.
-        if(problem.getParams().uniformSummationOrder() != 0)
-        {
-            defaultStaggerUMapping     = 0;
-            defaultStaggerU            = 0;
-            defaultStaggerUStrideShift = 0;
-        }
 
         // Mapping should be in this range: [0, 1, 2, 3, 4]
         assert(defaultStaggerUMapping < 5);
@@ -1938,6 +1933,11 @@ namespace TensileLite
 
         if(problemType.fusedA2A == FusedA2A::A2AGemm && (wgm < 0 || wgmxcc > 1))
             throw std::runtime_error("[fused-a2a] A2AGemm requires WorkGroupMapping >= 0 and "
+                                     "WorkGroupMappingXCC = 1; got "
+                                     + std::to_string(wgm) + " and " + std::to_string(wgmxcc)
+                                     + ".");
+        if(problemType.fusedA2A == FusedA2A::GemmRS && (wgm != 1 || wgmxcc > 1))
+            throw std::runtime_error("[fused-a2a] GemmRS requires WorkGroupMapping = 1 and "
                                      "WorkGroupMappingXCC = 1; got "
                                      + std::to_string(wgm) + " and " + std::to_string(wgmxcc)
                                      + ".");
@@ -2527,10 +2527,9 @@ namespace TensileLite
         // The fused GEMM+A2A segment follows batchOffsets in the kernel signature.
         if(problemType.fusedA2A != FusedA2A::Disabled)
         {
-            if(problemType.fusedA2A == FusedA2A::A2AGemm)
-                checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
-            if(problemType.fusedA2A == FusedA2A::GemmA2A)
-                checkGemmA2AGsu(gsu);
+            checkFusedA2ABufAligned(
+                problemType.fusedA2A, inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+            checkFusedA2AGsu(problemType.fusedA2A, gsu);
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             appendFusedSegment(rv.args,
                                inputs.fusedA2APeers,
@@ -2889,7 +2888,6 @@ namespace TensileLite
         calculateInternalArgs<T_Debug>(internalArg0, internalArg1, &hardware, problem.getParams(), autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab);
 
         uint32_t debugPattern = 0xDB000001;
-        bool appendedInternalArgs = false;
 
         // For multi-buffer GSU and Stream-K parallel reduction, the kernel
         // writes to the GSU/SK workspace and expects strides derived from
@@ -3443,24 +3441,11 @@ namespace TensileLite
                     rv.args.appendCustomType("GemmCount", 1, arg.type);
                     break;
                 case CustomArgSemantic::InternalArgs:
-                {
-                    auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-                        = calculateAutoWGM(problem, &hardware, launch.grid);
-                    auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-                        = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-                    kernelArgs<T_Debug, true>(1, 0, rv.args, getNumWorkGroups(rv),
-                                             &hardware, problem.getParams(),
-                                             autoWGM, autoWGMXCC, autoWGMXCCCHUNK,
-                                             autoWGMXCCSPLITK,
-                                             autoStaggerUMapping, autoStaggerU,
-                                             autoStaggerUStrideShift, autoGsuVal, ntab);
-                    appendedInternalArgs = true;
+                    rv.args.appendCustomType("InternalArgs", internalArg0, arg.type);
                     break;
-                }
                 case CustomArgSemantic::InternalArgs1:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
+                    break;
                 case CustomArgSemantic::TensileInternalArg0:
                     rv.args.appendCustomType("TensileInternalArg0", internalArg0, arg.type);
                     break;
@@ -3468,9 +3453,8 @@ namespace TensileLite
                     rv.args.appendCustomType("TensileInternalArg1", internalArg1, arg.type);
                     break;
                 case CustomArgSemantic::NumWorkGroups:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
+                    break;
 
                 // ---- DataParallel scheduling args ----
                 case CustomArgSemantic::ItersPerTile:
@@ -3651,10 +3635,9 @@ namespace TensileLite
                     if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
                         throw std::runtime_error(
                             "[fused-a2a] A2AGemm staging-keep requires a generated kernel");
-                    if(problemType.fusedA2A == FusedA2A::A2AGemm)
-                        checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
-                    if(problemType.fusedA2A == FusedA2A::GemmA2A)
-                        checkGemmA2AGsu(gsu);
+                    checkFusedA2ABufAligned(
+                        problemType.fusedA2A, inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+                    checkFusedA2AGsu(problemType.fusedA2A, gsu);
                     AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
                     appendFusedSegment(
                         rv.args,
@@ -4335,36 +4318,11 @@ namespace TensileLite
 
         if((problemType.activationType != ActivationType::None) && sizeMapping.activationFused)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/false);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {
@@ -4983,6 +4941,45 @@ namespace TensileLite
         rv.args.append<uint32_t>("strideDJ", d.sizes()[0]);
 
         //@TODO determine if this is needed, may not end up in the same code object file
+        rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
+
+        return rv;
+    }
+
+    KernelInvocation ContractionSolution::generateCommWaitCall(Problem const&           problem,
+                                                               ContractionInputs const& inputs) const
+    {
+        if(problemType.fusedA2A != FusedA2A::GemmA2A || problem.fusedA2A() != FusedA2A::GemmA2A)
+            throw std::runtime_error("[fused-a2a] CommWait requires a GemmA2A solution and problem");
+
+        const uint32_t world = problem.world();
+        if(!fusedA2AWorldSizeValid(static_cast<int>(world)) || inputs.fusedA2AMyRank >= world)
+            throw std::runtime_error("[fused-a2a] CommWait: invalid world "
+                                     + std::to_string(world) + " or rank "
+                                     + std::to_string(inputs.fusedA2AMyRank));
+
+        void* flagBlock = inputs.fusedA2APeers[inputs.fusedA2AMyRank][FUSED_A2A_SLOT_FLAG_PTR];
+        if(flagBlock == nullptr)
+            throw std::runtime_error("[fused-a2a] CommWait: null local flag pointer");
+
+        const uint32_t amTiles = fusedA2AAmTiles(static_cast<uint32_t>(problem.fusedA2AExtent()),
+                                                 sizeMapping.macroTile.x);
+        const uint32_t skip    = (amTiles == 0 || problem.freeSizeB(0) == 0) ? 1u : 0u;
+
+        KernelInvocation rv;
+        rv.args = KernelArguments(false);
+        rv.args.reserve(32, 4);
+
+        rv.kernelName    = FUSED_A2A_COMM_WAIT_KERNEL;
+        rv.workGroupSize = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+        rv.numWorkGroups = dim3(1, 1, 1);
+        rv.numWorkItems  = dim3(FUSED_A2A_COMM_WAIT_THREADS, 1, 1);
+
+        rv.args.append<void*>("flagBlock", flagBlock);
+        rv.args.append<uint32_t>("world", world);
+        rv.args.append<uint32_t>("skip", skip);
+
         rv.codeObjectFile = codeObjectFilename.load();
         rv.isHelperKernel = true;
 

@@ -47,6 +47,8 @@ import numpy as np
 
 from rocke.numeric.sdpa_reference import sdpa_reference_bwd
 
+from kernels.common.attention_bwd_plan import scale_range_detail
+
 from .cases import _mask, _mk, _pairwise_cover
 from .helpers import (
     CDNA_ARCHS,
@@ -285,6 +287,15 @@ def _gqa_scale_cases():
                 **_mask("tl"),
             )
         )
+    # Edges of the SCALE_RANGE predicate; the forward dense path refuses the
+    # first three, the backward computes them.
+    for tag, sc, tier in (
+        ("zero", 0.0, "smoke"),
+        ("negative", -1.2, "smoke"),
+        ("subnormal", 1e-40, "full"),
+        ("max", 16.0, "full"),
+    ):
+        add(_mkb(f"scale_{tag}", reqs=(4,), tier=tier, scale=sc, s_q=96, **_mask("tl")))
     add(
         _mkb(
             "scale_explicit_equals_default",
@@ -1104,7 +1115,11 @@ def bwd_table_summary():
 
 def validate_bwd_case(case):
     """Forward validity rules plus the backward scope rules."""
-    e = list(validate_case(case))
+    # the backward computes zero and negative scales, the forward refuses them
+    e = list(validate_case(replace(case, scale=None)))
+    why = None if case.scale is None else scale_range_detail(case.scale)
+    if why is not None:
+        e.append(why)
     if not case.id.startswith("bwd_"):
         e.append("backward case ids start with bwd_")
     if "bwd" not in case.tags:

@@ -33,6 +33,7 @@ function(hipblaslt_add_tensilelite_release_wheel source_root)
     set(_inputs ${_sources}
         "${source_root}/_tensilelite_client_binding.py"
         "${source_root}/tensilelite_configure_client.py"
+        "${source_root}/tensilelite_verify_stinky_elf_text.py"
         "${source_root}/VERSION" "${source_root}/LICENSE.md" "${source_root}/pyproject.toml"
         "${source_root}/setup.py" "${source_root}/MANIFEST.in"
         "${source_root}/release_metadata.py" "${source_root}/requirements.txt"

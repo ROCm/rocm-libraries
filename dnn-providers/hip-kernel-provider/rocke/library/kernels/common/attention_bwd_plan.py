@@ -83,6 +83,7 @@ from kernels.common.attention_bwd_dq import (
     dq_static_unit_mults,
     validate_attn_bwd_dq_spec,
 )
+from kernels.common.attention_dense_spec import DENSE_MAX_SCALE
 
 __all__ = [
     "ATTN_BWD_DECLARATION_VERSION",
@@ -134,6 +135,37 @@ REQ_SCOPE_D256_BWD = (
     "only)"
 )
 
+# Largest |scale| the backward accepts: the forward dense family's bound. Zero,
+# negative and subnormal scales match the float64 oracle on gfx942 / gfx950;
+# large scales make the softmax near one-hot and fp32 logits lose precision
+# (the low-precision model misses the tolerance from 256, the device from 1024).
+BWD_MAX_ABS_SCALE = DENSE_MAX_SCALE
+
+
+def scale_range_detail(scale: float) -> Optional[str]:
+    """Why ``scale`` is outside the backward's range (``None``: inside)."""
+    if not math.isfinite(scale):
+        return f"scale {scale!r} is not finite"
+    if abs(scale) > BWD_MAX_ABS_SCALE:
+        return f"|scale| {abs(scale)!r} exceeds {BWD_MAX_ABS_SCALE!r}"
+    return None
+
+
+def check_scale_type(obj) -> None:
+    """``ValueError`` unless ``obj.scale`` is ``None`` or a real number that is
+    not a bool and converts to a float (a huge int does not)."""
+    scale = obj.scale
+    if scale is None:
+        return
+    what = type(obj).__name__
+    if isinstance(scale, bool) or not isinstance(scale, numbers.Real):
+        raise ValueError(f"{what} failed - scale={scale!r}, expected None or a real")
+    try:
+        float(scale)
+    except OverflowError:
+        raise ValueError(f"{what} failed - scale={scale!r} is out of float range")
+
+
 # Kinds of decline (see the module docstring), published per reason code.
 DECLINE_KIND_NAMES = ("out_of_scope", "not_yet_implemented", "request_limit", "policy")
 _NYI = "not_yet_implemented"
@@ -155,6 +187,7 @@ DECLINE_KINDS: Mapping[str, str] = MappingProxyType(
         "DETERMINISTIC": _NYI,
         "UNSUPPORTED_FEATURE": _NYI,
         "SCALE_DEVICE_TENSOR": _NYI,
+        "SCALE_RANGE": _LIMIT,
         "DTYPE": _NYI,
         "OUT_DTYPE": _NYI,
         "LSE_FORMAT": _LIMIT,
@@ -305,6 +338,7 @@ REASON_CODES = (
     "ARCH_NOT_VALIDATED",
     *FEATURE_DECLINES,
     "SCALE_DEVICE_TENSOR",
+    "SCALE_RANGE",
     "DTYPE",
     "OUT_DTYPE",
     "LSE_FORMAT",
@@ -603,6 +637,7 @@ class AttnBwdRequest:
 
     def __post_init__(self) -> None:
         check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        check_scale_type(self)
         if self.block_table_injective is not None:
             check_field_types(self, ("block_table_injective",), (), ())
         if self.lse_ragged is not None:
@@ -1644,6 +1679,9 @@ def _request_checks(
         return v
     if req.scale_is_device_tensor:
         return _decline("SCALE_DEVICE_TENSOR", "scale is a device-buffer tensor")
+    why = scale_range_detail(req.resolved_scale())
+    if why is not None:
+        return _decline("SCALE_RANGE", why)
     ins = [req.dtype, req.k_dtype, req.v_dtype, req.o_dtype, req.do_dtype]
     ins = [req.dtype if x is None else x for x in ins]
     if req.dtype not in BWD_DTYPES or any(x != req.dtype for x in ins):
