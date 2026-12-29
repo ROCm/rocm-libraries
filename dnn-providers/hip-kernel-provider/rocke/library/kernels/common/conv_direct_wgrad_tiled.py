@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import List, Optional, Tuple
 
-from rocke.core.ir import I64, IRBuilder, KernelDef, Value
+from rocke.core.ir import I32, I64, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
@@ -243,6 +243,19 @@ class DirectWgradTiledSpec:
     # exact counted waits), so each dW chain spans ``sf_per`` times as many
     # rows at ``1 / sf_per`` of the atomics. 0 / 1 = every iteration.
     sf_per: int = 0
+    # WIP (3-D, NDHWC): filter depth. ``dW[z]`` is the 2-D weight gradient of
+    # X plane ``do + z`` against dY plane ``do`` (stride 1, no depth padding),
+    # so the planes ``z`` become a grid axis (one more channel-tile factor) and
+    # the images the kernel walks are the N * Do dY planes: ``problem.N`` and
+    # ``p_N`` count planes, the trailing kernarg ``p_Do`` the planes of one
+    # image, and dW is ``[K, kd, KH, KW, C]``. 0 = the 2-D kernel.
+    kd: int = 0
+    # WIP (kd, with kpad): dY of a few output channels (any count up to 16,
+    # e.g. the 3 of an RGB head) is loaded as its packed bytes, 32 columns x K
+    # elements, and a lane gathers its fragment (8 columns of one channel)
+    # element by element. Needs Wo % 8 == 0 (whole 16-byte chunks per 8
+    # columns), which the launch planner checks.
+    kpk: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -415,6 +428,10 @@ class DirectWgradTiledSpec:
             flags[f"sfr{self.sf_rot}"] = True
         if self.sf_per > 1:
             flags[f"sfp{self.sf_per}"] = True
+        if self.kd:
+            flags[f"kd{self.kd}"] = True
+        if self.kpk:
+            flags["kpk"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -431,7 +448,8 @@ class DirectWgradTiledSpec:
         p = self.problem
         if self.gpack:
             return ceil_div(p.groups, self.n_waves)
-        return p.groups * ceil_div(p.kpg, self.block_k) * ceil_div(p.cpg, self.block_c)
+        tiles = p.groups * ceil_div(p.kpg, self.block_k) * ceil_div(p.cpg, self.block_c)
+        return tiles * max(self.kd, 1)
 
     def n_segments(self) -> int:
         p = self.problem
@@ -450,7 +468,7 @@ class DirectWgradTiledSpec:
             return cell_walk_splits(
                 tiles,
                 ceil_div(self.n_segments(), self.q_groups),
-                p.total_k * p.KH * p.KW * p.cpg,
+                p.total_k * max(self.kd, 1) * p.KH * p.KW * p.cpg,
                 self.target_blocks,
             )
         if self.rows_per_seg:
@@ -518,7 +536,18 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "pingpong in halves needs an even wave count per group"
     if spec.threads_per_block > target.max_threads_per_block:
         return False, "too many threads per block"
-    if p.cpg % _VEC or p.kpg % 4:
+    if spec.kpk and (
+        not (spec.kd and spec.kpad)
+        or spec.wave_k16 != 1
+        or spec.unfold_n > 4
+        or p.kpg > _ATOM
+        or p.Wo % _VEC
+    ):
+        return False, (
+            "kpk: kd and kpad, wave_k16 1, unfold_n at most 4, at most 16 output "
+            "channels, whole 8-column chunks"
+        )
+    if p.cpg % _VEC or (p.kpg % 4 and not spec.kpk):
         # dY's 16-byte chunks need only 8-byte alignment (kpg % 4): a chunk
         # that runs past kpg reads the next pixel's channels into dW rows
         # the epilogue does not store.
@@ -584,6 +613,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
             return False, "sf_rot: the counted row wait passes the vmcnt range"
     if spec.lds_acc and (spec.q_groups == 1 or spec.acc2 or spec.gpack):
         return False, "lds_acc: q_groups 2 or 4, not with acc2 / gpack"
+    if spec.kd < 0 or spec.kd > 8:
+        return False, "kd: a filter depth of at most 8 (0: the 2-D kernel)"
+    if spec.kd and (p.groups != 1 or spec.l64 or spec.ndy):
+        return False, "kd: ungrouped NDHWC, not with l64 / ndy"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if spec.seg_tail and (not spec.rows_per_seg or spec.row_tail):
@@ -592,7 +625,9 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "ndy: not with gpack / l64 / kpad, unfold_n at most 4"
     if spec.ndyw < 0 or (spec.ndyw and (not spec.ndy or spec.rows_per_seg)):
         return False, "ndyw: needs ndy and the auto launch (rows_per_seg 0)"
-    img_bytes = 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
+    # kd: an image of n dY planes has n + kd - 1 X planes (at most kd per plane).
+    x_planes = max(spec.kd, 1)
+    img_bytes = 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c * x_planes)
     if spec.l64 and spec.unfold_n * img_bytes >= (1 << 31) - 1:
         return False, "l64: a segment's images exceed the i32 buffer range"
     # Without l64 one descriptor spans the whole dY / X, whose i32 byte count
@@ -772,6 +807,12 @@ def build_direct_wgrad_tiled(
         b, direction="wgrad", io_type=io_type, d16=spec.dw16, d16_atomic=spec.pk16
     )
 
+    KD = spec.kd
+    # Dimension order [K, KD, KH, KW, C]: the taps of all planes, per K row.
+    N_TAPS = max(KD, 1) * KH * KW
+    if KD:
+        p_Do = b.param("p_Do", I32)
+
     def ci(v: int) -> Value:
         return b.const_i32(v)
 
@@ -817,6 +858,8 @@ def build_direct_wgrad_tiled(
         n_k_tiles = b.div(b.add(c_kpg, ci(BK - 1)), ci(BK))
         n_c_tiles = b.div(b.add(c_cpg, ci(BC - 1)), ci(BC))
         n_ch_tiles = b.mul(b.mul(p_groups, n_k_tiles), n_c_tiles)
+        if KD:
+            n_ch_tiles = b.mul(n_ch_tiles, ci(KD))
     n_q = b.div(b.add(p_Wo, ci(WU - 1)), ci(WU))
     n_ng = b.div(b.add(p_N, ci(UN - 1)), ci(UN))
     if AUTO:
@@ -846,7 +889,7 @@ def build_direct_wgrad_tiled(
         )
     if spec.cw:
         # cell_walk_splits on the runtime shape (unrolled over the counts).
-        dw_elems = b.mul(b.mul(params["p_total_k"], ci(KH * KW)), c_cpg)
+        dw_elems = b.mul(b.mul(params["p_total_k"], ci(N_TAPS)), c_cpg)
         most = b.smin(
             b.smin(seg_splits, ci(CW_MAX_SPLITS)),
             b.smax(b.div(ci(CW_SLAB_ELEMS), b.smax(dw_elems, c1)), c1),
@@ -894,6 +937,8 @@ def build_direct_wgrad_tiled(
         gk = b.div(ch_tile, n_c_tiles)
         k_tile = b.mod(gk, n_k_tiles)
         group = b.div(gk, n_k_tiles)
+        if KD:
+            z_pl, group = group, c0  # ungrouped: the slowest digit is the plane
         k_blk0 = b.add(b.mul(group, c_kpg), b.mul(k_tile, ci(BK)))  # global k
         c_blk0 = b.mul(c_tile, ci(BC))  # in-group c
         c_glb0 = b.add(b.mul(group, c_cpg), c_blk0)
@@ -971,6 +1016,19 @@ def build_direct_wgrad_tiled(
             dy_lanes.append((img, col, kl, b.cmp_lt(rest, ci(UN * NWC))))
         ndy_hw = b.mul(p_Ho, p_Wo)
         ndy_sn = b.mul(params["p_total_k"], ndy_hw)
+    elif spec.kpk:
+        # Packed dY: slot L holds elements 8 L .. 8 L + 7 of the 32 x K run,
+        # WU * K / 8 slots per image; a slot is (image, column, channel) of
+        # its first element, whose bytes run on into the next columns.
+        dy_lanes = []
+        per_img = b.mul(c_kpg, ci(WU // _VEC))
+        for i in range(IK):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE)), lane)
+            img = b.div(slot, per_img)
+            el = b.mul(b.mod(slot, per_img), ci(_VEC))
+            dy_lanes.append(
+                (img, b.div(el, c_kpg), b.mod(el, c_kpg), b.cmp_lt(img, ci(UN)))
+            )
     else:
         dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
     x_lanes = dma_lanes(IC, CHC, STRIP, SEG, swz_c)
@@ -1017,12 +1075,19 @@ def build_direct_wgrad_tiled(
         for img, col, ch, okr in x_lanes:
             n_i = b.add(n0, img)
             wi = b.add(q0, b.sub(col, ci(p.PAD_W)))
+            pl = n_i
+            if KD:
+                # X plane of dY plane n_i: KD - 1 more planes per image before.
+                pl = b.add(
+                    b.add(n_i, b.mul(b.div(n_i, p_Do), ci(KD - 1))),
+                    z_pl,
+                )
             ok = b.land(
                 okr,
                 b.land(b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, p_W)), b.cmp_lt(n_i, p_N)),
             )
             off = b.add(
-                b.add(b.mul(img if L64 else n_i, sx_n), b.mul(wi, sx_w)),
+                b.add(b.mul(img if L64 else pl, sx_n), b.mul(wi, sx_w)),
                 b.add(c_glb0, ch),
             )
             xs.append((off, ok))
@@ -1172,6 +1237,24 @@ def build_direct_wgrad_tiled(
         for s in range(KW)
     ]
 
+    if spec.kpk:
+        # Element (row, k) of the packed run; a lane past K reads another
+        # element, into dW rows the epilogue does not store.
+        kpk_row = b.add(b.mul(img_l, ci(WU)), jl)
+        kpk_idx = [
+            b.add(b.mul(b.add(kpk_row, ci(j)), c_kpg), b.mod(lane, ci(16)))
+            for j in range(_VEC)
+        ]
+        if QG > 1:
+            kpk_idx = [b.add(i, b.mul(qg, ci(GDY_ELEMS))) for i in kpk_idx]
+
+    def read_packed(smem: Value) -> Value:
+        els = [
+            b.vec_extract(b.smem_load_vN(smem, c0, i, dtype=io_type, n=1), 0)
+            for i in kpk_idx
+        ]
+        return b.vec_pack(els, io_type)
+
     def read_frag(smem: Value, idx: List[Value]) -> Value:
         lo = b.ds_read_tr16_b64(smem, c0, idx[0], dtype=io_type)
         hi = b.ds_read_tr16_b64(smem, c0, idx[1], dtype=io_type)
@@ -1274,6 +1357,8 @@ def build_direct_wgrad_tiled(
                 b.smem_load_vN(dy_bufs[buf], c0, ndy_idx[mi], dtype=io_type, n=_VEC)
                 for mi in range(WK16)
             ]
+        elif spec.kpk:
+            newest = [read_packed(dy_bufs[buf])]
         else:
             newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
         ring = ring[1:] + [newest]
@@ -1543,8 +1628,10 @@ def build_direct_wgrad_tiled(
     if spec.sflush or SFR:
         # The epilogue's dW addressing (non-grouped tile path), into slab `split`.
         f_rs = c_cpg
-        f_kst = b.mul(c_cpg, ci(KH * KW))
+        f_kst = b.mul(c_cpg, ci(N_TAPS))
         f_shift = b.mul(split, b.mul(params["p_total_k"], f_kst))
+        if KD:
+            f_shift = b.add(f_shift, b.mul(z_pl, b.mul(c_cpg, ci(KH * KW))))
         f_k_lane0 = b.add(b.add(k_blk0, k_wave0), b.mul(lane_hi, ci(4)))
         f_k_in0 = b.sub(f_k_lane0, b.mul(group, c_kpg))
         if GP:
@@ -1747,12 +1834,16 @@ def build_direct_wgrad_tiled(
     D_ptr = params["D"]
 
     rs_stride = c_cpg
-    k_stride = b.mul(c_cpg, ci(KH * KW))
+    k_stride = b.mul(c_cpg, ci(N_TAPS))
+    if KD:
+        z_shift = b.mul(z_pl, b.mul(c_cpg, ci(KH * KW)))
     if spec.slab:
         # Slab ``split`` of the scratch starts dW's element count past slab 0.
         ws_shift = b.mul(split, b.mul(params["p_total_k"], k_stride))
 
     def _put(ptr, off, val):
+        if KD:
+            off = b.add(off, z_shift)
         if spec.slab:
             b.global_store(ptr, b.add(off, ws_shift), val, align=4)
         elif spec.dw16:
