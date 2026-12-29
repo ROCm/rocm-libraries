@@ -904,18 +904,22 @@ protected:
                                         reference.gpu->getTensor(DW_UID)));
     }
 
-    /// Pins every knob of @p kernel on a fresh graph of @p problem. SERVED: the engine
-    /// selected exactly that kernel and its dW matched the reference; REFUSED: no candidate
-    /// satisfied the knobs; FAILED: anything else (recorded as a test failure).
+    /// Pins every knob of @p kernel on a fresh graph of @p problem (@p nchw's operands packed
+    /// NCHW). SERVED: the engine selected exactly that kernel and its dW matched the
+    /// reference; REFUSED: no candidate satisfied the knobs; FAILED: anything else (recorded
+    /// as a test failure). On NHWC operands the candidate count before knob filtering must be
+    /// @p expectedBeforeFiltering; an all-NCHW graph also offers the native-NCHW kernels,
+    /// which that count leaves out, so only the single pinned candidate is checked there.
     PinOutcome pinAndVerify(const WgradVariant& variant,
                             const WgradProblem& problem,
                             const CatalogKernel& kernel,
                             Reference& reference,
                             IsolatedLogRecorder& recorder,
-                            size_t expectedBeforeFiltering)
+                            size_t expectedBeforeFiltering,
+                            const NchwOperands& nchw = {})
     {
         recorder.clearLogs();
-        const auto graph = buildWgradGraph(variant.dtype, problem);
+        const auto graph = buildWgradGraph(variant.dtype, problem, nchw);
         auto knobs = kernel.knobs;
         knobs.push_back(benchmarkingKnob(false));
         const auto error = tryBuild(*graph, knobs);
@@ -929,8 +933,11 @@ protected:
                           << recorder.getRecordedLogsAsString();
             return PinOutcome::FAILED;
         }
-        const auto expected = "at rank 0 from 1 candidate(s) ("
-                              + std::to_string(expectedBeforeFiltering) + " before knob filtering)";
+        const bool allNchw = nchw == NchwOperands{true, true, true};
+        const auto expected = allNchw ? std::string("at rank 0 from 1 candidate(s) (")
+                                      : "at rank 0 from 1 candidate(s) ("
+                                            + std::to_string(expectedBeforeFiltering)
+                                            + " before knob filtering)";
         if(selectedKernel(recorder) != kernel.id || !recorder.hasLogContaining(expected))
         {
             ADD_FAILURE() << kernel.name << " pinned, but expected '" << kernel.id << "' "
@@ -1325,6 +1332,69 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
     EXPECT_TRUE(uncovered.empty())
         << uncovered.size() << " selectable instance(s) ran on no graph, e.g. "
         << uncovered.front();
+}
+
+// NCHW operands (dW as KCYX) run the NHWC catalog instances through NHWC copies in the
+// caller's workspace: dY and X transposed in by the merged prep launch, dW out through the
+// fused tail (a two-stage reduce or a direct cast) or an output transpose. Pins every
+// admitted (non-native) catalog instance on every graph with the graph's operand mix (all
+// three NCHW, dW alone, dY and X alone, in turn) and checks it against the CPU reference.
+// A pinned instance may be refused -- a single-stage instance whose packed 16-bit atomics
+// an NCHW plan cannot take -- but never serve a wrong dW, and each mix must serve at least
+// one instance. NchwOperandsMatchCpuReference covers the engine's own pick per layout.
+TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceServesNchwOperands)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = shippedCatalog();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped wgrad bundle was not found";
+    const auto dtype = dtypeToken(variant.dtype);
+    const std::array<NchwOperands, 3> mixes{
+        {{true, true, true}, {false, false, true}, {true, true, false}}};
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::array<size_t, 3> executions{};
+    size_t refused = 0;
+    unsigned int seed = 301;
+    for(size_t index = 0; index < wgradGraphs().size(); ++index)
+    {
+        const auto& graphCase = wgradGraphs()[index];
+        SCOPED_TRACE(graphCase.name);
+        const auto total = catalog.total(dtype, graphCase.problem);
+        if(total == 0)
+        {
+            continue;
+        }
+        const auto mix = index % mixes.size();
+        auto reference = makeReference(variant, graphCase.problem, seed++, mixes[mix]);
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype != dtype || kernel.native || kernel.family == HELPER_FAMILY
+               || !kernel.capabilityAdmits(graphCase.problem))
+            {
+                continue;
+            }
+            const auto outcome = pinAndVerify(
+                variant, graphCase.problem, kernel, reference, recorder, total, mixes[mix]);
+            if(outcome == PinOutcome::SERVED)
+            {
+                ++executions[mix];
+            }
+            else if(outcome == PinOutcome::REFUSED)
+            {
+                ++refused;
+            }
+        }
+    }
+    std::cout << "[ wgrad    ] " << variant.name << " NCHW: " << executions[0] << " / "
+              << executions[1] << " / " << executions[2]
+              << " pinned executions (all NCHW / dW / dY and X) checked against the CPU "
+                 "reference, "
+              << refused << " refused\n";
+    for(size_t mix = 0; mix < mixes.size(); ++mix)
+    {
+        EXPECT_GT(executions[mix], 0U) << "operand mix " << mix;
+    }
 }
 
 namespace
