@@ -96,8 +96,8 @@ and an instruction carries the tokens of all its accesses. A workgroup barrier
 is a `fence` action, whose accesses name the buffers it guards, and gets its
 tokens the same way. The pass aborts rather than guess:
 
-- the instruction already carries tokens, and they are not the derived ones, or
-  no access explains them;
+- an instruction already carries tokens: the contract is their only source, and
+  the producer of a lowered kernel writes none;
 - a workgroup barrier is not a `fence` action;
 - a generation has no text phase in the block, or no path of `GirFrameAnalysis`
   enters the block with that phase;

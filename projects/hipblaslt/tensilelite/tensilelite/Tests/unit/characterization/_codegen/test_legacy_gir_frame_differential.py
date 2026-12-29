@@ -189,6 +189,19 @@ def _missing_fence():
     return _lowered(change)
 
 
+def _leftover_token():
+    """A memory token on one LDS access of a lowered kernel, put there past the writer's own check."""
+    from rocisa.container import MemTokenData
+
+    def change(inst, data, kinds):
+        if data["kind"] != kinds.Ds.value:
+            return False
+        inst.setMemToken(MemTokenData([0]))
+        return True
+
+    return _lowered(change)
+
+
 def _forgotten_back_edge():
     from tensilelite.Lowering.gir import frame_contract
 
@@ -200,7 +213,8 @@ def _forgotten_back_edge():
 
 _MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
               "unmarked_swap_three_buffers": lambda: _unmarked_swap(2),
-              "missing_fence": _missing_fence, "forgotten_back_edge": _forgotten_back_edge}
+              "missing_fence": _missing_fence, "leftover_token": _leftover_token,
+              "forgotten_back_edge": _forgotten_back_edge}
 
 
 def emit_mutated(mutation, directory):
@@ -264,6 +278,7 @@ def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp
 
 @pytest.mark.parametrize("mutation, reason", [
     ("missing_fence", r"a workgroup barrier names no buffer it guards"),
+    ("leftover_token", r"producer of a lowered kernel put a memory token on it: .*st\.ds_"),
     # The loop model states its own contract.
     ("forgotten_back_edge", r"does not declare: \d+->\d+"),
 ])
