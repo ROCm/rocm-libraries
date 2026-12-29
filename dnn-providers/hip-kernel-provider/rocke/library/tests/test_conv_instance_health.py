@@ -28,11 +28,12 @@ import signal
 import subprocess
 import sys
 import time
+import unittest
 from pathlib import Path
 
 import pytest
 from rocke.tests.comgr import require_comgr_target
-from rocke.tests.compiler_tools import require_hsaco_tools, require_tools_or_skip
+from rocke.tests.compiler_tools import require_tools_or_skip
 from rocke.tests.lanes import BUILD_VARIANT, skip_until
 
 from benchmarks.common.conv_health import cli, collect, diff, rules
@@ -52,9 +53,19 @@ def _selected() -> list[collect.InstanceRef]:
 _SELECTED = _selected()
 
 
+def _require_llvm_tools() -> None:
+    """Skip unless the LLVM tools a static record reads code objects with are
+    found: on PATH or where the CLI looks (beside the loaded COMGR, in
+    ROCm), so a bare ``pytest`` run skips only when the CLI could not run."""
+    try:
+        collect.ensure_llvm_tools()
+    except collect.MissingToolsError as error:
+        require_tools_or_skip(str(error))
+
+
 @pytest.fixture(scope="module")
 def budgets() -> rules.CompilerBudgets:
-    require_hsaco_tools()
+    _require_llvm_tools()
     compiler = collect.compiler_identity()
     if compiler is None:
         require_tools_or_skip("no COMGR loads, so no instance can be compiled")
@@ -131,6 +142,10 @@ def _clean_record() -> dict:
         (lambda r: r["resources"].update(lds_bytes=163841), "over the gfx950 capacity"),
         (lambda r: r["occupancy"].update(waves_per_cu=2), "less than one workgroup"),
         (
+            lambda r: r["occupancy"].update(waves_per_workgroup=None),
+            "workgroup size unknown",
+        ),
+        (
             lambda r: r.update(status=collect.FAILED, stage="compile", error="boom"),
             "does not build",
         ),
@@ -151,12 +166,58 @@ def test_gate_fails_a_mutated_record(mutate, expected):
     assert message.index("setup_dev_env.py") < message.index("bless")
 
 
+def test_an_unknown_workgroup_size_is_not_taken_for_one_wave():
+    """With no workgroup size (the label matched no registered spec) a
+    kernel at 1 wave/CU passed as if its workgroup were one wave; it is a
+    finding of its own, and the VGPR-file model, which has no use for the
+    size, is not asked for it."""
+    record = _clean_record()
+    record["occupancy"].update(waves_per_cu=1, waves_per_workgroup=None)
+    assert any(
+        "workgroup size unknown" in v
+        for v in rules.check("i", record, _STRICT).violations
+    )
+    record["occupancy"].update(model="vgpr-file", waves_per_cu=None, waves_per_simd=1)
+    assert rules.check("i", record, _STRICT).violations == ()
+
+
+def test_every_catalog_instance_has_a_workgroup_size():
+    """The guard above is idle: dispatch registers a workgroup size for the
+    label of every catalog instance."""
+    unknown = [
+        r.id
+        for r in collect.all_instances()
+        if not collect._identity_and_block(r.id)[2]
+    ]
+    assert (
+        not unknown
+    ), f"{len(unknown)} instance(s) with no workgroup size: {unknown[:3]}"
+
+
+def test_llvm_tools_found_off_path_do_not_skip_the_file(monkeypatch):
+    monkeypatch.setattr(collect, "ensure_llvm_tools", lambda *a: "/some/folder")
+    _require_llvm_tools()
+
+
+def test_llvm_tools_found_nowhere_still_skip_the_file(monkeypatch):
+    def nowhere(*_):
+        raise collect.MissingToolsError("no llvm-objdump anywhere")
+
+    monkeypatch.setattr(collect, "ensure_llvm_tools", nowhere)
+    monkeypatch.delenv("ROCKE_REQUIRE_COMPILER_TOOLS", raising=False)
+    with pytest.raises(unittest.SkipTest, match="no llvm-objdump anywhere"):
+        _require_llvm_tools()
+    monkeypatch.setenv("ROCKE_REQUIRE_COMPILER_TOOLS", "1")
+    with pytest.raises(AssertionError, match="no llvm-objdump anywhere"):
+        _require_llvm_tools()
+
+
 def test_gate_fails_a_compiled_instance_with_a_planted_spill():
     """A real code object's record, with a spill planted, fails the gate; the
     same record with a matching allowance passes."""
     # Any gfx950 instance will do, whatever ROCKE_CONV_HEALTH_IDS selects.
     ref = next(r for r in collect.all_instances() if r.arch == "gfx950")
-    require_hsaco_tools()
+    _require_llvm_tools()
     require_comgr_target(ref.arch)
     record = collect.analyse(ref.id)
     assert record["status"] == collect.OK, record
@@ -291,6 +352,40 @@ def test_diff_names_the_findings():
     assert [f.finding for f in diff.compare(same, ir_only)] == [
         "IR changed, code identical"
     ]
+
+
+@pytest.mark.parametrize(
+    "before, after, expected",
+    [
+        # +4 VGPR spills, -4 SGPR spills: the sum is unchanged, the code is not.
+        ((4, 4), (8, 0), "spills grew"),
+        ((4, 4), (0, 8), "spills grew"),
+        ((4, 4), (2, 2), "spills shrank"),
+        ((4, 4), (4, 4), None),
+        ((4, 4), (6, 1), "spills grew"),
+    ],
+)
+def test_diff_compares_vgpr_and_sgpr_spills_apart(before, after, expected):
+    base_rec, head_rec = _clean_record(), _clean_record()
+    base_rec["resources"].update(vgpr_spill=before[0], sgpr_spill=before[1])
+    head_rec["resources"].update(vgpr_spill=after[0], sgpr_spill=after[1])
+    found = [
+        f.finding
+        for f in diff.compare(
+            {"instances": {"a": base_rec}}, {"instances": {"a": head_rec}}
+        )
+        if "spill" in f.finding
+    ]
+    assert found == ([expected] if expected else [])
+    # The scratch rule is its own finding, whatever the spills do.
+    head_rec["resources"].update(scratch_bytes=64)
+    names = [
+        f.finding
+        for f in diff.compare(
+            {"instances": {"a": base_rec}}, {"instances": {"a": head_rec}}
+        )
+    ]
+    assert "scratch grew" in names
 
 
 def test_changed_names_an_instance_whose_compile_options_moved():

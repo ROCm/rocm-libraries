@@ -117,7 +117,15 @@ def lds_capacity(arch: str) -> int:
 def occupancy_violation(occ: Mapping) -> str | None:
     """Why ``occ`` (a record's ``occupancy``) is under the floor, or None."""
     if occ.get("model") == "multi-limiter":
-        per_wg = occ.get("waves_per_workgroup") or 1
+        per_wg = occ.get("waves_per_workgroup")
+        if not per_wg:
+            # Defaulting to one wave would turn "a workgroup fits per CU"
+            # into "a wave fits per CU" for a kernel nobody sized.
+            return (
+                "workgroup size unknown (the instance label matches no registered "
+                "spec, or the code object has no wavefront size), so the "
+                "one-workgroup-per-CU floor cannot be checked"
+            )
         if (occ.get("waves_per_cu") or 0) < per_wg:
             return (
                 f"occupancy {occ.get('waves_per_cu')} waves/CU is less than one "

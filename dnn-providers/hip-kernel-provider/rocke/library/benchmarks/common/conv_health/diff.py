@@ -90,11 +90,6 @@ def _changed(base: Mapping, head: Mapping, keys: Iterable[str]) -> list[str]:
     ]
 
 
-def _spills(rec: Mapping) -> int:
-    res = rec["resources"]
-    return (res.get("vgpr_spill") or 0) + (res.get("sgpr_spill") or 0)
-
-
 def _matrix_total(rec: Mapping) -> int:
     return sum(rec["code"]["matrix_ops"].values())
 
@@ -123,7 +118,6 @@ def compare_instance(
         return out
 
     br, hr = base["resources"], head["resources"]
-    sb, sh = _spills(base), _spills(head)
     spill_detail = ", ".join(_changed(br, hr, ("vgpr_spill", "sgpr_spill")))
     # A kind of spill that was not there before (VGPRs to scratch, SGPRs
     # to VGPR lanes) is new even when the other kind was.
@@ -132,10 +126,16 @@ def compare_instance(
     )
     if appeared:
         out.append(Finding(inst_id, "new spill", spill_detail))
-    elif sh > sb:
-        out.append(Finding(inst_id, "spills grew", spill_detail))
-    elif sh < sb:
-        out.append(Finding(inst_id, "spills shrank", spill_detail))
+    else:
+        # Each kind on its own: a VGPR spill traded for an SGPR one of the
+        # same count is not "no change". Any kind up is a growth.
+        deltas = [
+            (hr.get(k) or 0) - (br.get(k) or 0) for k in ("vgpr_spill", "sgpr_spill")
+        ]
+        if any(d > 0 for d in deltas):
+            out.append(Finding(inst_id, "spills grew", spill_detail))
+        elif any(d < 0 for d in deltas):
+            out.append(Finding(inst_id, "spills shrank", spill_detail))
     scb, sch = br.get("scratch_bytes") or 0, hr.get("scratch_bytes") or 0
     if sch != scb:
         name = "scratch grew" if sch > scb else "scratch shrank"

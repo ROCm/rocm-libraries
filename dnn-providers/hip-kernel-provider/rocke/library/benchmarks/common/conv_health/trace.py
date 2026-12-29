@@ -167,13 +167,25 @@ def _unversioned(lib: Path) -> Path:
     return out
 
 
+def _so_version(lib: Path) -> tuple[tuple[int, ...], str]:
+    """Sort key of ``librocprof-trace-decoder.so.0.10``: the numeric version, so
+    ``.so.0.10`` follows ``.so.0.9``; a suffix that is not numeric sorts first."""
+    suffix = lib.name[len(DECODER) + 1 :]
+    parts = suffix.split(".")
+    if all(p.isdigit() for p in parts):
+        return tuple(int(p) for p in parts), suffix
+    return (), suffix
+
+
 def find_decoder() -> Path | None:
     """The directory to pass as the ATT decoder library path, or None (see
     :data:`DECODER_HELP`)."""
     for cand in _decoder_candidates():
         if (cand / DECODER).is_file():
             return cand
-        versioned = sorted(cand.glob(DECODER + ".*")) if cand.is_dir() else []
+        versioned = (
+            sorted(cand.glob(DECODER + ".*"), key=_so_version) if cand.is_dir() else []
+        )
         if versioned:
             return _unversioned(versioned[-1])
     return None

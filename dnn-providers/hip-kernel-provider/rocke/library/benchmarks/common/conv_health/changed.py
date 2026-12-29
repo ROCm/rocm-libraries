@@ -44,9 +44,10 @@ def _git(*args: str, cwd: Path, binary: bool = False):
 
 def _extract_tree(tar: tarfile.TarFile, into: Path) -> None:
     """Extract the files and folders of ``tar`` under ``into`` and nothing
-    else: a member that would land outside it, or that is a link or a device,
-    is refused. The archive is this repository's own ``git archive``; the check
-    costs nothing and holds whatever the archive contains."""
+    else: a member that would land outside it raises ``ValueError``; a link or
+    a device is skipped (never created), as the collector reads only files. The
+    archive is this repository's own ``git archive``; the check costs nothing
+    and holds whatever the archive contains."""
     root = into.resolve()
     for member in tar.getmembers():
         target = (root / member.name).resolve()
