@@ -395,7 +395,10 @@ def _mutations(case, inp):
             r.dv.reshape(shp).sum(axis=ax),
         )
     ref = sdpa_reference_bwd(*args, **kw)
-    out["dq_missing_scale"] = (ref.dq / kw["scale"], ref.dk, ref.dv)
+    # dQ without its final scale: pre-scaling Q and running at scale 1 keeps P and dS
+    # unchanged, and unlike ref.dq / scale it is also defined at scale 0
+    unscaled = sdpa_reference_bwd(f.q * kw["scale"], *args[1:], **dict(kw, scale=1.0))
+    out["dq_missing_scale"] = (unscaled.dq, ref.dk, ref.dv)
     out["lse_log2_base"] = sdpa_reference_bwd(*args[:5], inp.lse / math.log(2.0), **kw)[
         :3
     ]

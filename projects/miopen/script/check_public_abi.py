@@ -222,6 +222,7 @@ PE_NAMING = Naming(
 # miopen_sqlite3_memvfs_init.
 PUBLIC_API_RE = re.compile(r"^miopen[A-Z]")
 IMPL_RE = re.compile(r"^miopen[A-Za-z0-9_]*_impl$")
+PRIVATE_ACCESSOR_RE = re.compile(r"^miopen_private_")
 
 # Directories, relative to the staged include tree, that may spell entry points
 # by their private names. Nothing stages private declarations today; this is
@@ -675,6 +676,10 @@ def public_api_symbols(lib: Library) -> set[str]:
 
 def impl_symbols(lib: Library) -> set[str]:
     return {n for n in lib.defined_dynamic_functions() if IMPL_RE.match(n)}
+
+
+def private_accessor_symbols(lib: Library) -> set[str]:
+    return {n for n in lib.defined_dynamic_functions() if PRIVATE_ACCESSOR_RE.match(n)}
 
 
 def read_symbol_list(path_str: str, what: str) -> set[str]:
@@ -1427,6 +1432,17 @@ def check_no_impl(lib: Library, where: str) -> bool:
     return False
 
 
+def check_no_private_accessors(lib: Library, where: str) -> bool:
+    leaked = private_accessor_symbols(lib)
+    if not leaked:
+        print(f"PASS: no miopen_private_* symbols exported from {where}")
+        return True
+    print(f"FAIL: {where} exported wrapper-only miopen_private_* symbols:")
+    for sym in sorted(leaked):
+        print(f"  {sym}")
+    return False
+
+
 def check_private_dep(lib: Library, expect_present: bool) -> bool:
     naming = lib.naming
     prefix = naming.private_prefix
@@ -1507,8 +1523,10 @@ def check_plugin_no_public_dep(plugin: Library) -> bool:
 
 
 def check_plugin_symbols(plugin: Library) -> bool:
-    """Every public-API function the plugin needs must be a private _impl one."""
-    required = {n for n in plugin.required_functions() if PUBLIC_API_RE.match(n)}
+    """Every public-API function the plugin needs must be a private _impl one,
+    and plugins must not import wrapper-only miopen_private_* accessors."""
+    all_required = plugin.required_functions()
+    required = {n for n in all_required if PUBLIC_API_RE.match(n)}
     if not required:
         raise AbiError(
             f"no undefined miopen* symbols found in {plugin.path} (wrong file, "
@@ -1516,15 +1534,28 @@ def check_plugin_symbols(plugin: Library) -> bool:
         )
     impl = {n for n in required if IMPL_RE.match(n)}
     stray = sorted(required - impl)
+    private_accessors = sorted(n for n in all_required if PRIVATE_ACCESSOR_RE.match(n))
+    ok = True
     if not stray:
         print(
             f"PASS: all {len(impl)} MIOpen entry points the plugin needs are _impl ones"
         )
-        return True
-    print("FAIL: plugin needs public MIOpen entry points, which the wrapper serves:")
-    for sym in stray:
-        print(f"  {sym}")
-    return False
+    else:
+        print(
+            "FAIL: plugin needs public MIOpen entry points, which the wrapper serves:"
+        )
+        for sym in stray:
+            print(f"  {sym}")
+        ok = False
+    if private_accessors:
+        print(
+            "FAIL: plugin imports wrapper-only miopen_private_* symbols "
+            "(reserved for libMIOpen):"
+        )
+        for sym in private_accessors:
+            print(f"  {sym}")
+        ok = False
+    return ok
 
 
 def check_needed_baseline(lib: Library, baseline_path: str) -> bool:
@@ -1699,24 +1730,26 @@ def check_impl_superset(wrapper: Library, private: Library) -> bool:
     return False
 
 
-def plain_entry_points(path: str) -> list[str] | None:
-    """Return the plugin's plain-named MIOpen entry points, or None for a DLL.
+def _plugin_forbidden_entry_points(path: str) -> tuple[list[str], list[str]] | None:
+    """Return (plain_public, private_accessors) referenced by a CK plugin, or None for a DLL.
 
-    The library is opened here, so it is released on return; check_plugins_renamed
-    then holds at most one plugin's bytes at a time, however many there are.
+    Opens and releases the plugin inside this function so callers hold at most one plugin in
+    memory at a time.
     """
     plugin = open_library(path, "CK plugin")
     if plugin.naming is not ELF_NAMING:
         return None
-    return sorted(
-        s
-        for s in plugin.required_functions()
-        if PUBLIC_API_RE.match(s) and not s.endswith("_impl")
+    required = plugin.required_functions()
+    plain = sorted(
+        s for s in required if PUBLIC_API_RE.match(s) and not s.endswith("_impl")
     )
+    private_syms = sorted(s for s in required if PRIVATE_ACCESSOR_RE.match(s))
+    return plain, private_syms
 
 
 def check_plugins_renamed(paths: list[str]) -> bool:
-    """A CK plugin must call MIOpen's C entry points by their _impl names.
+    """A CK plugin must call MIOpen's C entry points by their _impl names and
+    must not import wrapper-only miopen_private_* accessors.
 
     The private library exports only those. A plugin built without the rename
     still links, since plugins are not linked with --no-undefined, and loads
@@ -1724,23 +1757,37 @@ def check_plugins_renamed(paths: list[str]) -> bool:
     DLLs are skipped: a Windows link fails on the missing import anyway.
     """
     offenders: dict[str, list[str]] = {}
+    private_offenders: dict[str, list[str]] = {}
     checked = 0
     for path in paths:
-        plain = plain_entry_points(path)
-        if plain is None:
+        found = _plugin_forbidden_entry_points(path)
+        if found is None:
             print(f"SKIP: {Path(path).name} is not an ELF file")
             continue
         checked += 1
+        plain, private_syms = found
         if plain:
             offenders[Path(path).name] = plain
+        if private_syms:
+            private_offenders[Path(path).name] = private_syms
+    ok = True
     if not offenders:
         print(f"PASS: {checked} CK plugin(s) reference only _impl entry points")
-        return True
-    print("FAIL: CK plugins reference MIOpen entry points by their plain name:")
-    for name, symbols in sorted(offenders.items()):
-        print(f"  {name}: {', '.join(symbols)}")
-    print(PLUGIN_REMEDY)
-    return False
+    else:
+        print("FAIL: CK plugins reference MIOpen entry points by their plain name:")
+        for name, symbols in sorted(offenders.items()):
+            print(f"  {name}: {', '.join(symbols)}")
+        print(PLUGIN_REMEDY)
+        ok = False
+    if private_offenders:
+        print(
+            "FAIL: CK plugins reference wrapper-only miopen_private_* symbols "
+            "(reserved for libMIOpen):"
+        )
+        for name, symbols in sorted(private_offenders.items()):
+            print(f"  {name}: {', '.join(symbols)}")
+        ok = False
+    return ok
 
 
 def check_installed_headers(include_dir: str, exempt: list[str]) -> bool:
@@ -1780,7 +1827,7 @@ def check_installed_headers(include_dir: str, exempt: list[str]) -> bool:
             # that merely contains '_impl' (ck_impl_interface) is not mistaken
             # for a renamed entry point.
             for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", line):
-                if IMPL_RE.match(word):
+                if IMPL_RE.match(word) or PRIVATE_ACCESSOR_RE.match(word):
                     offenders.append((path, lineno, word))
 
     # Nothing scanned is a tree this never looked at, not a clean one, and
@@ -1995,6 +2042,7 @@ def cmd_check(args) -> int:
         BASELINE_REMEDY,
     )
     ok &= check_no_impl(lib, f"flag-off {lib.path.name}")
+    ok &= check_no_private_accessors(lib, f"flag-off {lib.path.name}")
     ok &= check_private_dep(lib, expect_present=False)
     if args.needed_baseline:
         ok &= check_needed_baseline(lib, args.needed_baseline)
@@ -2027,6 +2075,7 @@ def cmd_check_wrapper(args) -> int:
         BASELINE_REMEDY,
     )
     ok &= check_no_impl(lib, "wrapper")
+    ok &= check_no_private_accessors(lib, "wrapper")
     ok &= check_private_dep(lib, expect_present=True)
     ok &= check_no_backend_dep(lib)
 

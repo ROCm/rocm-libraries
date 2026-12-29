@@ -102,7 +102,7 @@ jobs:
           ctest --test-dir build -R '^test_forwarding_parity_scripts$' --no-tests=error --output-on-failure
 
       - name: Build
-        run: cmake --build build --target install --target miopen_gtest -j$(nproc)
+        run: cmake --build build --target install --target miopen_gtest --target miopen_wrapper_gtest -j$(nproc)
 
       # The flag-on counterpart of the default build's public ABI gate. Beyond the
       # symbol set and SONAME it asserts that the two halves were built together
@@ -146,9 +146,14 @@ jobs:
           labels=$(python3 projects/miopen/test/gtest/forwarding_parity_gpu_labels.py \
             shared/ctest/parse_test_categories.py \
             projects/miopen/test/gtest/test_categories.yaml)
+          wrapper_labels=$(python3 projects/miopen/test/gtest/forwarding_parity_gpu_labels.py \
+            shared/ctest/parse_test_categories.py \
+            projects/miopen/test/gtest/wrapper_test_categories.yaml)
           python3 projects/miopen/test/gtest/check_wrapper_registration.py \
             --labels "$labels" \
+            --wrapper-labels "$wrapper_labels" \
             --ctest-dir build \
+            --wrapper-packaged build/test/gtest/install_wrapper_CTestTestfile.cmake \
             --packaged build/test/gtest/install_CTestTestfile.cmake
 
   # The plugin has to bind to libMIOpen_private. The check is a ctest entry, so it only runs

@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "55f52283-e3ec-50ba-a4e3-c771eb3fa9b4",
+  "name": "flydsl sdpa_gfx1250_prefill selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_gfx1250_prefill.score"
+  }
+}

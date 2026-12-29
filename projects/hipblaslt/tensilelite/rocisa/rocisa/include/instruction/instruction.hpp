@@ -205,6 +205,14 @@ namespace rocisa
         std::string                   comment;
         std::string                   instStr;
         bool                          outputInlineAsm;
+        // gfx1250 logical-IR (stage-2): transcendental-exp coefficient hex marker.
+        // Set by Python Activation.MarkExpCoeffForPeephole on the defer path for the
+        // v_exp of a nested Module("Exp") (sigmoid/tanh) -- exactly the set
+        // Activation.ConvertCoeffToHex would hex. A flattened silu/swish exp (no "Exp"
+        // module) stays unmarked. Rides to the logical IR via makeLogicalLeaf's
+        // rocisaInst + createLogicalFromRocisa so LogicalPeepholePass.rewriteExpCoeffToHex
+        // converts the same set, byte-identical to the Python path. Never printed.
+        bool                          hexExpCoeff;
         std::shared_ptr<MemTokenData> m_memToken;
         // Complete GIR semantic action record carried with every physical realization.
         std::shared_ptr<GirActionData> m_girAction;
@@ -214,6 +222,7 @@ namespace rocisa
             , comment(comment)
             , instStr("")
             , outputInlineAsm(false)
+            , hexExpCoeff(false)
         {
         }
 
@@ -223,11 +232,19 @@ namespace rocisa
             , comment(other.comment)
             , instStr(other.instStr)
             , outputInlineAsm(other.outputInlineAsm)
+            , hexExpCoeff(other.hexExpCoeff)
             , m_memToken(other.m_memToken ? std::make_shared<MemTokenData>(*other.m_memToken)
                                           : nullptr)
             , m_girAction(other.m_girAction ? std::make_shared<GirActionData>(*other.m_girAction)
                                             : nullptr)
         {
+        }
+
+        // Scheduler seam: a bare instruction is a schedulable leaf with no
+        // special category. Memory/MFMA families override this below.
+        SchedCategory schedCategory() const override
+        {
+            return SchedCategory::Other;
         }
 
         void setMemToken(const std::shared_ptr<MemTokenData>& token)
@@ -472,6 +489,12 @@ namespace rocisa
             std::string result;
             for(const auto& inst : trueInsts)
             {
+                // The expansion instructions are built fresh here and never saw the
+                // module's setInlineAsmPrintMode() walk, so propagate this composite's
+                // inline-asm mode onto them. Without it an inline-asm activation kernel
+                // renders the child as a bare `s_nop 0` instead of a quoted "...\n\t"
+                // asm string, which fails to compile.
+                inst->setInlineAsm(outputInlineAsm);
                 if(!result.empty())
                 {
                     result += "\n";

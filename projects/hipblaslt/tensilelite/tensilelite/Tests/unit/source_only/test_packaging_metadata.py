@@ -7,6 +7,7 @@ import configparser
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -111,7 +112,7 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
         "tensilelite": "tensilelite.cli:main",
         "Tensile": "tensilelite.run:main",
         "TensileCreateLibrary": "tensilelite.create_library:main",
-        "TensileVerifyStinkyElfText": "tensilelite.verify_stinky_comment_vs_elf_text:main",
+        "TensileVerifyStinkyElfText": "tensilelite_verify_stinky_elf_text:main",
         "TensileGetPath": "tensilelite:PrintTensileRoot",
         "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
         "TensileRetuneLibrary": "tensilelite.retune_library:main",
@@ -119,6 +120,59 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
     }
     assert "_tensilelite_client_binding.py" in archived_names
     assert "tensilelite_configure_client.py" in archived_names
+    assert "tensilelite_verify_stinky_elf_text.py" in archived_names
+    _check_installed_elf_verifier(wheel, tmp_path)
+
+
+def _check_installed_elf_verifier(wheel, tmp_path):
+    # An ELF host with a compiler and GNU readelf can exercise the packaged
+    # command on a real object. The wheel metadata is still checked everywhere.
+    cc, readelf = shutil.which("cc"), shutil.which("readelf")
+    if sys.platform != "linux" or cc is None or readelf is None:
+        return
+    env_dir = tmp_path / "venv"
+    python = env_dir / "bin/python"
+    subprocess.run([sys.executable, "-m", "venv", str(env_dir)], check=True)
+    subprocess.run(
+        [str(python), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    asm, obj = tmp_path / "host.s", tmp_path / "host.o"
+    subprocess.run(
+        [cc, "-c", "-x", "assembler", "-o", str(obj), "-"],
+        input=".text\n.byte 0\n",
+        text=True,
+        check=True,
+    )
+    host_bin = tmp_path / "host-bin"
+    host_bin.mkdir()
+    (host_bin / "readelf").symlink_to(Path(readelf).resolve())
+    env = {
+        "PATH": str(host_bin),
+        "ROCM_PATH": str(tmp_path / "not-a-rocm-install"),
+    }
+
+    commands = [
+        [str(env_dir / "bin/TensileVerifyStinkyElfText")],
+        [str(python), "-m", "tensilelite_verify_stinky_elf_text"],
+    ]
+    for command in commands:
+        for marker, expected_status, expected_message in (
+            (1, 0, "OK STINKY_TOTAL_INST_BYTES=1"),
+            (2, 1, "MISMATCH STINKY_TOTAL_INST_BYTES=2"),
+        ):
+            asm.write_text(f"# STINKY_TOTAL_INST_BYTES: {marker}\n", encoding="utf-8")
+            result = subprocess.run(
+                [*command, str(asm), str(obj)],
+                cwd=tmp_path,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode == expected_status, result.stderr
+            assert expected_message in result.stdout + result.stderr
 
 
 def _pip_wheel(source, out, env):

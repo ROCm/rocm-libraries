@@ -87,7 +87,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                        RocblasltContractionProblem const& problem,
                                        std::shared_ptr<void>              gemmData);
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount);
 
@@ -124,6 +125,29 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                                                      std::shared_ptr<void>  gemmData,
                                                      void*                  deviceUserArgs,
                                                      hipStream_t            stream);
+
+// The kernel reads the native argument block (TensileLite Common/GroupedNativeArgs.py
+// NATIVE_FLAG_BIT and NATIVE_BASE) when ArgType 2 comes with this gemm-count bit, from
+// this kernarg offset.
+constexpr uint32_t kGroupedNativeArgsFlag   = 1u << 28;
+constexpr size_t   kGroupedNativeArgsOffset = 16;
+
+// Whether the grouped gemm's kernel declares native arguments (with universal arguments),
+// with *kernels set to the number of kernels its launch runs.
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels);
+
+// Whether the grouped gemm's kernel reads native arguments and runs alone.
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData);
+
+// Runs the grouped gemm from a native argument block of nativeBytes bytes (TensileLite
+// Common/GroupedNativeArgs.py) instead of records.
+rocblaslt_status runKernelFromGroupedNativeArgs(rocblaslt_handle      handle,
+                                                std::shared_ptr<void> gemmData,
+                                                const void*           native,
+                                                size_t                nativeBytes,
+                                                hipStream_t           stream);
 
 rocblaslt_status runKernelFromDeviceUserArguments(rocblaslt_handle             handle,
                                                   rocblaslt::RocGemmType       gemmType,
@@ -224,9 +248,10 @@ rocblaslt_status
  * Resolve each SolutionUID through the installed library's UID map and append
  * one heuristic result per UID found. Results for the UIDs found are appended even
  * when others are unknown. Returns rocblaslt_status_invalid_value when any UID is
- * not in the map, including zero; rocblaslt_status_not_supported when no map is
- * loaded; and rocblaslt_status_arch_mismatch for a device of another architecture.
- * JIT and local kernels are never returned.
+ * neither in the map nor kept by a registered local kernel, including zero;
+ * rocblaslt_status_not_supported when no map is loaded; and
+ * rocblaslt_status_arch_mismatch for a device of another architecture. JIT
+ * kernels are never returned.
  */
 rocblaslt_status
     getSolutionsFromUid(rocblaslt_handle                                handle,
@@ -327,6 +352,9 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
 // Whether this problem is served by rocRoller. Declared here so callers do not
 // put the declaration inside an extern "C" block.
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob);
 
 #ifndef HIPBLASLT_USE_ROCROLLER
 // Object-API counterpart: the gemm object was created from a problem useRocRoller

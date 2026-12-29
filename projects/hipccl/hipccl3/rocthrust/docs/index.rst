@@ -40,6 +40,7 @@ The rocThrust project is located in https://github.com/ROCm/rocm-libraries/tree/
     * :ref:`rocthrust-data-type-support`
     * :ref:`bitwise-repro`
     * :ref:`atomic-path`
+    * :ref:`rocthrust-troubleshooting`
     * :ref:`rocThrust API reference <api-reference>`
 
 To contribute to the documentation, refer to

@@ -49,12 +49,16 @@ namespace rocwmma
     *  @tparam FragK Mma fragment M dimension
     *  @tparam MmaImpl The backend wrapper class that will perform block-wise mma op (e.g., mfma or wmma)
     *  @tparam MmaAccumPolicy The block order of the accumulation registers (row major or col major block order)
+    *  @tparam BackendSupportsTypes Whether the backend implements the operand types for the block size at some BlockK.
+    *  If true, an unsupported MmaImpl means that the fragment could not be decomposed, which is a compile-time error
+    *  in device code. Otherwise, the unsupported MmaImpl is a pass-through for targets without these operand types.
     */
     template <uint32_t FragM,
             uint32_t FragN,
             uint32_t FragK,
             class MmaImpl,
-            MmaAccumPolicy AccumPolicy = MmaAccumPolicy::ROW_MAJOR>
+            MmaAccumPolicy AccumPolicy = MmaAccumPolicy::ROW_MAJOR,
+            bool BackendSupportsTypes = false>
     struct Mma
     {
         using BlockWiseMma = MmaImpl;

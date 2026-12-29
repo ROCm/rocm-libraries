@@ -39,6 +39,7 @@ using hipdnn_flatbuffers_sdk::data_objects::TensorAttributes;
 using miopen_plugin::conv_applicability::validateConvBwdDataIoTensors;
 using miopen_plugin::conv_applicability::validateConvBwdDataSize;
 using miopen_plugin::conv_applicability::validateConvFwdIoTensors;
+using miopen_plugin::conv_applicability::validateConvFwdSize;
 using miopen_plugin::conv_applicability::validateConvWrwIoTensors;
 using test_conv_common::MIXED_LAYOUT_2D_DATA_TYPE;
 using test_conv_common::MIXED_LAYOUT_2D_DX_DIMS;
@@ -436,8 +437,19 @@ ReasonOf packedRuleReason(const char* rule)
 
 // Backward data size rule. Literal values, so a wrong limit in the implementation is caught.
 constexpr int64_t MAX_ELEMENTS = 2147483647;
+constexpr const char* SIZE_REASON_X = "tensor x has more than 2147483647 elements";
+constexpr const char* SIZE_REASON_Y = "tensor y has more than 2147483647 elements";
 constexpr const char* SIZE_REASON_DY = "tensor dy has more than 2147483647 elements";
 constexpr const char* SIZE_REASON_DX = "tensor dx has more than 2147483647 elements";
+
+std::string fwdSizeDeclineReason(const TensorSpec& x, const TensorSpec& y)
+{
+    const auto xBuffer = buildTensor(1, x);
+    const auto yBuffer = buildTensor(2, y);
+
+    return declineReasonOf(
+        [&]() { validateConvFwdSize(attributesOf(xBuffer), attributesOf(yBuffer)); });
+}
 
 std::string sizeDeclineReason(const TensorSpec& dy, const TensorSpec& dx)
 {
@@ -984,6 +996,37 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
         t.strides = {64, 16, 8, 1};
     });
     EXPECT_FALSE(layoutsSupported(builder));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputBelowOverflowLimit)
+{
+    // The element count 4 * 2^60 = 2^62 fits, and so does every packed stride; the element-count
+    // decline in checkOutputMatchesFusedDescriptor must not fire on such a graph.
+    constexpr int64_t LARGE_W = 1LL << 60;
+    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
+                                                          {64, 16, 4, 1},
+                                                          {4, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {1, 4, 1, LARGE_W},
+                                                          {4 * LARGE_W, LARGE_W, LARGE_W, 1});
+    EXPECT_TRUE(layoutsSupported(builder));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsPaddedOutputWithTiedUnitSpatialInputStrides)
+{
+    // N, H and W all sit at stride 4 on the unit-spatial input, so their order comes from the
+    // extent (N first) and then from the dimension index (H before W). The 1x1 input with a 3x3
+    // kernel and padding 2 yields a 3x3 output, whose H belongs at 9 and W at 3; the opposite
+    // index tie-break gives {27, 1, 3, 9}.
+    const auto builder = createValidConvFwdBiasActivGraph({2, 4, 1, 1},
+                                                          {4, 1, 4, 4},
+                                                          {3, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {2, 3, 3, 3},
+                                                          {27, 1, 9, 3},
+                                                          {2, 2},
+                                                          {2, 2});
+    EXPECT_TRUE(layoutsSupported(builder));
 }
 
 TEST(TestMiopenConvApplicabilityChecks, DetectsPassByValueTensors)
@@ -2049,6 +2092,46 @@ TEST(TestMiopenConvApplicabilityChecks, BackwardDataSizeDeclinesAboveTheLimit)
     }
 }
 
+TEST(TestMiopenConvApplicabilityChecks, ForwardSizeAcceptsUpToTheLimit)
+{
+    const TensorSpec small = channelsFirst(convYDims);
+
+    const std::vector<std::vector<int64_t>> atOrBelowLimit = {
+        {1, MAX_ELEMENTS, 1, 1},
+        {2, MAX_ELEMENTS / 2, 1, 1},
+        {1, 1, 46340, 46340},
+        {MAX_ELEMENTS, 1, 1, 1},
+    };
+
+    for(const auto& dims : atOrBelowLimit)
+    {
+        SCOPED_TRACE(vecToString(dims));
+        EXPECT_EQ(fwdSizeDeclineReason(channelsFirst(dims), small), "");
+        EXPECT_EQ(fwdSizeDeclineReason(small, channelsFirst(dims)), "");
+    }
+}
+
+TEST(TestMiopenConvApplicabilityChecks, ForwardSizeDeclinesAboveTheLimit)
+{
+    const TensorSpec small = channelsFirst(convYDims);
+
+    const std::vector<std::vector<int64_t>> aboveLimit = {
+        {1, MAX_ELEMENTS + 1, 1, 1},
+        {2, (MAX_ELEMENTS + 1) / 2, 1, 1},
+        {1, 1, 46341, 46341},
+        {MAX_ELEMENTS + 1, 1, 1, 1},
+    };
+
+    for(const auto& dims : aboveLimit)
+    {
+        SCOPED_TRACE(vecToString(dims));
+        EXPECT_THAT(fwdSizeDeclineReason(channelsFirst(dims), small),
+                    ::testing::HasSubstr(SIZE_REASON_X));
+        EXPECT_THAT(fwdSizeDeclineReason(small, channelsFirst(dims)),
+                    ::testing::HasSubstr(SIZE_REASON_Y));
+    }
+}
+
 // The two real-data-type cases the ticket names: a 46341 x 46341 single-channel image has
 // 2,147,488,281 elements, in half precision channels-first and bfloat16 channels-last.
 TEST(TestMiopenConvApplicabilityChecks, BackwardDataSizeDeclinesTheSingleChannelImageShapes)
@@ -2143,10 +2226,11 @@ TEST(TestMiopenConvApplicabilityChecks, BackwardDataSizeReadsOnlyTheDims)
     EXPECT_EQ(sizeDeclineReason(dy, withStrides(convXDims, {7, 7, 7, 7}, DataType::UNSET)), "");
 }
 
-// Only validateConvBwdDataSize carries the limit: tensors of more than 2^31 - 1 elements pass the
-// io-tensor rules of every operation when those rules hold, so backward weights (and forward) are
-// not affected by the backward-data ticket.
+// Only validateConvFwdSize and validateConvBwdDataSize carry the limit: tensors of more than
+// 2^31 - 1 elements pass the io-tensor rules of every operation when those rules hold, so backward
+// weights is not affected.
 TEST(TestMiopenConvApplicabilityChecks, SizeLimitIsNotPartOfTheIoTensorRules)
+
 {
     const std::vector<int64_t> hugeDims = {1, MAX_ELEMENTS + 1, 1, 1};
     const std::vector<int64_t> unitDims = {1, 1, 1, 1};

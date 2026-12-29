@@ -25,6 +25,8 @@ Environment (the workflow sets these from the event; all optional locally):
   DRAFT            "true" for a draft PR
   LABELS           the PR's labels as a JSON list; unset skips the org-label check
   REPO, PR         the repository and PR number; with both set, files come from the API
+  HEAD_SHA         the PR's head commit; on ready_for_review, the gate asks the GitHub API
+                   whether the hardware job already passed on it
   CHANGED_FILES    the PR's changed_files count; if the API lists fewer (it stops at
                    3000 files), both suites run
   RUN_HIPBLASLT, RUN_TENSILELITE
@@ -50,6 +52,14 @@ PATHS = Path(__file__).resolve().parents[1] / "gfx1250-hw-ci-paths.toml"
 # "organization: streamhpc" (the streamhpc team's label) is left out: that team doesn't
 # work on hipBLASLt or TensileLite, and a manual dispatch still covers a one-off PR.
 ORG_LABELS = {"organization: ROCm"}
+# A draft PR is skipped unless it carries this label, so an author can get hardware
+# results before marking the PR ready (and before code owners are requested). Same label
+# and meaning as TheRock's multi-arch CI (configure_multi_arch_ci.py RUN_ON_DRAFT_LABEL).
+DRAFT_RUN_LABEL = "ci:run-on-draft"
+# The workflow this script gates, and its hardware job's name. On ready_for_review the
+# gate looks up this job in the workflow's earlier pull_request runs on the same commit.
+WORKFLOW_FILE = "gfx1250_hipblaslt_tensilelite_test.yml"
+HARDWARE_JOB_NAME = "gfx1250-strict hipBLASLt + TensileLite"
 
 log = logging.getLogger("configure_gfx1250_hw_ci")
 
@@ -84,8 +94,10 @@ def is_true(value, default=True):
     return value.lower() == "true"
 
 
-def decide(env, changed_files, rules):
-    """Decide the suites for this event. changed_files is None if they couldn't be listed."""
+def decide(env, changed_files, rules, passed_job_url=None):
+    """Decide the suites for this event. changed_files is None if they couldn't be listed.
+    passed_job_url is the hardware job that already passed on the PR's head commit, if any.
+    """
     event = env.get("EVENT") or "pull_request"
     if event == "schedule":
         return Decision(True, True, None)
@@ -99,14 +111,42 @@ def decide(env, changed_files, rules):
 
     pr = env.get("PR", "")
     label = env.get("LABEL", "")
-    if env.get("ACTION") == "labeled" and label not in ORG_LABELS:
-        return Decision(
-            False, False, f"Skipping: label '{label}' does not affect this workflow"
-        )
-    if env.get("DRAFT") == "true":
-        return Decision(False, False, f"Skipping: PR #{pr} is a draft")
+    draft = env.get("DRAFT") == "true"
     labels = env.get("LABELS")
-    if labels is not None and not ORG_LABELS & set(json.loads(labels) or []):
+    label_set = set(json.loads(labels) or []) if labels is not None else None
+    if env.get("ACTION") == "labeled":
+        # Only two label events can start a run: the org label arriving, or the draft-run
+        # label on a draft (a ready PR already ran on its push).
+        if label == DRAFT_RUN_LABEL and not draft:
+            return Decision(
+                False,
+                False,
+                f"Skipping: PR #{pr} is not a draft; it runs without '{DRAFT_RUN_LABEL}'",
+            )
+        if label != DRAFT_RUN_LABEL and label not in ORG_LABELS:
+            return Decision(
+                False, False, f"Skipping: label '{label}' does not affect this workflow"
+            )
+    # Marking a PR ready doesn't change its code. If the hardware job already passed on
+    # this head (for example, on a labelled draft's push), skip a second ~30 min run on the
+    # 4-GPU host. That pass tested the PR merged with develop at the time; develop may have
+    # moved since, as it may after any push that isn't followed by another. Otherwise the ready event runs it: a draft without `ci:run-on-draft` never
+    # ran, and a failed, cancelled or still-running job has no pass to reuse (a running
+    # job is cancelled by this one, through the job's concurrency group).
+    if env.get("ACTION") == "ready_for_review" and passed_job_url:
+        return Decision(
+            False,
+            False,
+            f"Skipping: the hardware job already passed on PR #{pr}'s head commit "
+            f"({passed_job_url}); re-run that job to test again",
+        )
+    if draft and (label_set is None or DRAFT_RUN_LABEL not in label_set):
+        return Decision(
+            False,
+            False,
+            f"Skipping: PR #{pr} is a draft (label '{DRAFT_RUN_LABEL}' runs it)",
+        )
+    if label_set is not None and not ORG_LABELS & label_set:
         return Decision(False, False, f"Skipping: PR #{pr} has no ROCm org label")
 
     if changed_files is None:
@@ -189,6 +229,55 @@ def list_files_from_api(repo, pr, expected=None):
     return [path for row in rows for path in row.split("\t") if path]
 
 
+def gh_api_lines(path, jq):
+    """One line per jq result of a paginated `gh api` GET, or None if the call fails."""
+    command = ["gh", "api", "--paginate", path, "--jq", jq]
+    log.info("Running: %s", " ".join(command))
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"::warning::{' '.join(command)} failed: {result.stderr.strip()}")
+        return None
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def passed_hardware_job(repo, sha):
+    """The URL of the hardware job if it passed in the latest pull_request run on commit
+    `sha` that ran it, else None (the ready event then runs the job).
+
+    Only pull_request runs count: a manual run on the PR branch may have deselected a
+    suite. The latest run that ran the job decides, because the PR shows that run's result:
+    a pass followed by a failure on the same commit must not be skipped, or the skipped
+    job (which GitHub shows as passing) would hide the failure. Runs come newest first;
+    each run's latest attempt is the one the PR shows. Runs whose job this gate skipped
+    are passed over, and so is the current run, listed first: its hardware job doesn't
+    exist until this gate finishes.
+    """
+    runs = gh_api_lines(
+        f"repos/{repo}/actions/workflows/{WORKFLOW_FILE}/runs"
+        f"?head_sha={sha}&event=pull_request&per_page=100",
+        ".workflow_runs[].id",
+    )
+    if runs is None:
+        return None
+    for run in runs:
+        jobs = gh_api_lines(
+            f"repos/{repo}/actions/runs/{run}/jobs?filter=latest",
+            f".jobs[] | select(.name == {json.dumps(HARDWARE_JOB_NAME)})"
+            ' | [.status, .conclusion // "", .html_url] | @tsv',
+        )
+        if jobs is None:
+            return None
+        for status, conclusion, url in (line.split("\t") for line in jobs):
+            if conclusion == "skipped":
+                continue
+            log.info(
+                "Latest hardware job on %s: %s %s %s", sha, status, conclusion, url
+            )
+            return url if conclusion == "success" else None
+    log.info("No pull_request run has run the hardware job on %s", sha)
+    return None
+
+
 def list_files_from_git(base):
     """Files changed on this branch since it left `base` (git diff base...HEAD)."""
     # --no-renames lists a rename as a delete plus an add, so both paths count (as above).
@@ -222,7 +311,15 @@ def main(argv=None):
         if changed_files is not None:
             log.info("%d changed files", len(changed_files))
 
-    decision = decide(env, changed_files, rules)
+    passed_job_url = None
+    if (
+        env.get("ACTION") == "ready_for_review"
+        and env.get("REPO")
+        and env.get("HEAD_SHA")
+    ):
+        passed_job_url = passed_hardware_job(env["REPO"], env["HEAD_SHA"])
+
+    decision = decide(env, changed_files, rules, passed_job_url)
     if decision.reason:
         print(f"::notice::{decision.reason}")
     log.info(
