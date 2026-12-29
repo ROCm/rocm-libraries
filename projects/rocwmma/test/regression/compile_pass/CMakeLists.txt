@@ -50,3 +50,9 @@ if(ROCWMMA_MIXED_FP8_TARGETS)
 else()
     message(STATUS "rocWMMA: skipping mixed_fp8_mma_builds; GPU_TARGETS must include gfx942, gfx950, gfx1200 or gfx1201")
 endif()
+
+# Explicit instantiations of the MFMA backend for 16-bit accumulators on gfx9.
+# Other targets compile an empty file.
+add_library(mfma_impl_instantiation_builds OBJECT
+            ${CMAKE_CURRENT_SOURCE_DIR}/mfma_impl_instantiation.cpp)
+target_link_libraries(mfma_impl_instantiation_builds PRIVATE rocwmma)

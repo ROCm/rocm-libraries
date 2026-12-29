@@ -171,10 +171,9 @@ namespace rocwmma
                 template VecT<AccumDataT, AccumTraitsB32::size() / PackTraits::PackRatio>;
 
         public:
-            constexpr static uint32_t      KPerMma = MfmaB32::KPerMma;
-            constexpr static MfmaCtrlFlags Cbsz    = MfmaB32::Cbsz;
-            constexpr static MfmaCtrlFlags Abid    = MfmaB32::Abid;
-            constexpr static MfmaCtrlFlags Blgp    = MfmaB32::Blgp;
+            constexpr static MfmaCtrlFlags Cbsz = MfmaB32::Cbsz;
+            constexpr static MfmaCtrlFlags Abid = MfmaB32::Abid;
+            constexpr static MfmaCtrlFlags Blgp = MfmaB32::Blgp;
 
             // Packed register types
             using ARegsT = typename MfmaB32::ARegsT;
