@@ -19,8 +19,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from rocisa.code import Label, Module
-from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
-from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCmpLeU32, SLShiftRightB32, TensorLoadToLds, VReadfirstlaneB32
+from rocisa.container import ContinuousRegister, DSModifiers, MemTokenData, sgpr, vgpr
+from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCLongBranchScc1, SCmpEQU32, SCmpLeU32, SLongBranchNegative, SLongBranchPositive, SLShiftRightB32, TensorLoadToLds, VReadfirstlaneB32
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
@@ -574,7 +574,26 @@ def _store():
     return inst
 
 
-def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
+_LONG_BRANCH_TEMP = ContinuousRegister(10, 3)
+
+
+def _longBranchTo(label, comment):
+    """What the writer emits when the target may be out of a short branch's reach."""
+    return SCLongBranchScc1(label, _LONG_BRANCH_TEMP, "NoBranch_" + label.getLabelName(),
+                            "Positive_" + label.getLabelName(), 1, comment)
+
+
+def _jumpTo(label):
+    return SBranch(labelName=label.getLabelName(), comment="done")
+
+
+def _longJumpTo(label):
+    return SLongBranchPositive(label, _LONG_BRANCH_TEMP, "done")
+
+
+@pytest.mark.parametrize("jumpTo", [_jumpTo, _longJumpTo], ids=["jump", "long-jump"])
+@pytest.mark.parametrize("branchTo", [_branchTo, _longBranchTo], ids=["branch", "long-branch"])
+def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier(branchTo, jumpTo):
     """Arms of an if/else are exclusive, so one arm's write must not hide the next arm's hazard.
 
     Shape of the epilogue bias load: the LDS block is read by the main loop, then one of
@@ -587,17 +606,17 @@ def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
     root = _seq(
         _read(),
         _tripCountCompare(),
-        _branchTo(armB, "BiasType != f32"),
+        branchTo(armB, "BiasType != f32"),
         _store(),                                       # arm A (fall-through)
-        SBranch(labelName=end.getLabelName(), comment="done"),
+        jumpTo(end),
         armB,
         _tripCountCompare(),
-        _branchTo(armC, "FactorDim != 0"),
+        branchTo(armC, "FactorDim != 0"),
         _store(),                                       # arm B, reached only via the branch
-        SBranch(labelName=end.getLabelName(), comment="done"),
+        jumpTo(end),
         armC,
         _store(),                                       # arm C
-        SBranch(labelName=end.getLabelName(), comment="done"),
+        jumpTo(end),
         end,
     )
 
@@ -612,6 +631,56 @@ def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
             "no barrier between %s and its ds_store" % arm.getLabelName()
     firstStore = next(k for k, leaf in enumerate(leaves) if isinstance(leaf, DSStoreB32))
     assert any(isinstance(leaf, SBarrier) for leaf in leaves[:firstStore])
+
+
+def _optNllTree(branchTo):
+    """The no-load loop with an optimized copy in front of it: the dispatch leaves for the
+    ordinary copy with the last fill still unread, then the optimized copy reads it."""
+    optNllEnd = Label("OptNLL_End", "")
+    done = Label("OptNLL_Done", "")
+    return optNllEnd, _seq(
+        _fill(),
+        _tripCountCompare(),
+        branchTo(optNllEnd, "GSU != 1"),
+        _read(),                                        # the optimized copy
+        _longJumpTo(done),
+        optNllEnd,
+        _read(),                                        # the ordinary copy
+        done,
+    )
+
+
+@pytest.mark.parametrize("branchTo", [_branchTo, _longBranchTo], ids=["branch", "long-branch"])
+def test_the_ordinary_no_load_loop_starts_from_the_state_at_its_dispatch(branchTo):
+    optNllEnd, root = _optNllTree(branchTo)
+
+    writer = _runPass(_waveParityKernel(), root)
+
+    assert writer.states.overflowedResources == 0
+    leaves = _flatten(root)
+    i = next(k for k, leaf in enumerate(leaves) if leaf is optNllEnd)
+    assert any(isinstance(leaf, SBarrier) for leaf in leaves[i:]), \
+        "the ordinary copy reads the last fill without a barrier"
+    assert len(_barriers(root)) == 2
+
+
+@pytest.mark.parametrize("backTo", [
+    lambda label: _branchTo(label, "back-edge"),
+    lambda label: SLongBranchNegative(label, _LONG_BRANCH_TEMP, "back-edge"),
+], ids=["branch", "long-branch"])
+def test_a_loop_carried_conflict_is_seen_through_the_back_edge(backTo):
+    """Read then fill: the next trip's read conflicts with this trip's fill."""
+    loopBegin = Label("LoopBeginL", "")
+    read = _read()
+    root = _seq(loopBegin, read, _fill(), backTo(loopBegin))
+
+    writer = _runPass(_waveParityKernel(PrefetchGlobalRead=0), root)
+
+    assert writer.states.overflowedResources == 0
+    leaves = _flatten(root)
+    begin, first = (next(k for k, leaf in enumerate(leaves) if leaf is x) for x in (loopBegin, read))
+    assert any(isinstance(leaf, SBarrier) for leaf in leaves[begin:first]), \
+        "no barrier between the previous trip's fill and this trip's read"
 
 
 def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa_state):
