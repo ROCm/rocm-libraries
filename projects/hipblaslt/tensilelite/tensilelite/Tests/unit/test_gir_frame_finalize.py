@@ -319,6 +319,26 @@ def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_
         "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)"]
 
 
+def test_the_frame_past_the_loop_is_the_one_behind_it_when_the_skipped_loop_s_code_comes_last():
+    """Fused all-to-all branches past a loop without trips to code of its own behind the loop. The
+    tokens past both still count the loop's swap."""
+    rec = _Recording()
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0), rec.swap(tensor), rec.read(0),
+                           SCBranchSCC1(labelName="label_Skip", comment="")),
+                   _module("loopBody", Label("Begin", ""), rec.read(0), rec.fill(1),
+                           rec.swap(tensor), rec.swap(read),
+                           SCBranchSCC0(labelName="label_Begin", comment=""),
+                           SBranch(labelName="label_Last", comment=""),
+                           Label("Skip", ""), SNop(0, "nothing to switch to"), Label("Last", "")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.read(1))))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    last = frame.blocks[-1].instructions[-1]
+    (gen,) = [gen for gen, stream in frame.streams.items() if stream == ("A", read)]
+    assert _named(last)[2] == [{"gen": gen, "gdelta": 0, "absolute": -1}]
+
+
 def test_the_gir_view_marks_an_action_that_moves_no_buffer_with_its_instruction():
     rec = _Recording()
     mailbox = rec._new(Recorder.ActionRecord(Recorder.ACCESS, "", False, storage=Recorder.MAILBOX))

@@ -323,17 +323,19 @@ def checkLoopMapping(contract, streams, accessed, blockOf, loopOf, loop, kernelN
                                      % (kernelName, *streams[gen], len(landing)))
 
 
-def referencePredecessors(blocks, back, detours=frozenset()):
+def referencePredecessors(blocks, back, detours=frozenset(), rotating=frozenset()):
     """`{block index: predecessor index}`: the block each block's reference path comes from, of
     its predecessors that control reaches and that do not reach it by a back edge the one latest
-    in program order.
+    in program order, but one behind a block of `rotating` before one that skips them all.
 
-    The reference path is the program-order path to a block. It runs every loop once, and past a
-    branch whose arms rejoin it comes down the arm written last, but not down one of `detours`, the
-    blocks holding a swap the tokens do not follow, while another arm rejoins it. An arm that never
-    reaches the block, such as the optimized no-load loop that leaves through the global write, is
-    not on it, and neither is code control never reaches, such as the tile-mapping code the cluster
-    PAP handoff branches over, which falls through into the label the branch jumps to."""
+    The reference path is the program-order path to a block. It runs every loop once, so where
+    fused all-to-all writes the code a skipped main loop runs behind the loop, it still comes down
+    the loop, whose swaps `rotating` holds. Past a branch whose arms rejoin it comes down the arm
+    written last, but not down one of `detours`, the blocks holding a swap the tokens do not
+    follow, while another arm rejoins it. An arm that never reaches the block, such as the
+    optimized no-load loop that leaves through the global write, is not on it, and neither is code
+    control never reaches, such as the tile-mapping code the cluster PAP handoff branches over,
+    which falls through into the label the branch jumps to."""
     live = reachable(blocks)
     out = {}
     for block in blocks:
@@ -342,7 +344,15 @@ def referencePredecessors(blocks, back, detours=frozenset()):
         for successor in block.successors:
             if (block.index, successor.index) not in back:
                 out.setdefault(successor.index, []).append(block.index)
-    return {index: max(predecessors, key=lambda source: (source not in detours, source))
+    behind, work = set(rotating), list(rotating)
+    while work:
+        source = work.pop()
+        for successor in blocks[source].successors:
+            if (source, successor.index) not in back and successor.index not in behind:
+                behind.add(successor.index)
+                work.append(successor.index)
+    return {index: max(predecessors,
+                       key=lambda source: (source not in detours, source in behind, source))
             for index, predecessors in out.items()}
 
 
@@ -682,8 +692,10 @@ def nameActions(writer, body):
     generations = _generationsOf(actions, stamped, ring)
     swaps = frame.swaps = _swapsByBlock(actions)
     detours = {block.index for record, block in actions.values() if record.detour}
-    frames = textFrames(blocks, referencePredecessors(blocks, back, detours), swaps, generations,
-                        ring)
+    loopOf = innermostLoops(blocks, loops(blocks, back))
+    rotating = {index for index in swaps if index in loopOf}
+    frames = textFrames(blocks, referencePredecessors(blocks, back, detours, rotating), swaps,
+                        generations, ring)
     checkTokenPhases(blocks, stamped, actions, generations, frames, kernelName)
     accessed = {}
     for block in blocks:
@@ -708,7 +720,6 @@ def nameActions(writer, body):
         # runs under the entry frame, so no loop has to hold a generation with an incoming.
         contract.generations = {generation.id: generation for generation in generations.values()}
         return frame
-    loopOf = innermostLoops(blocks, loops(blocks, back))
     loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
     contract.generations = {
         generation.id: generation._replace(entry=frames[loop[0]][generation.id])

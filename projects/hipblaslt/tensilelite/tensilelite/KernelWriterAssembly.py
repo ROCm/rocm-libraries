@@ -95,8 +95,8 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
-                                           TENSOR_STREAM, WRITE, operand, recorderOf)
+from .Components.GirFrame.Recorder import (EPILOGUE_LDS, MAILBOX_LDS, READ, READ_STREAM,
+                                           STORE_REMAP_LDS, TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -11444,12 +11444,18 @@ class KernelWriterAssembly(KernelWriter):
     vTk   = self.vgprPool.checkOut(1, tag="a2aElect_ldsTicket")
     module.add(VMovB32(dst=vgpr(vAddr), src=0, comment="LDS slot 0"))
     module.add(VMovB32(dst=vgpr(vTk), src=sgpr(data), comment="ticket"))
-    module.add(DSStoreB32(vgpr(vAddr), vgpr(vTk), DSModifiers(offset=0), comment="publish the ticket"))
+    # The ticket lies where the persistent work-item mailbox does, at the start of buffer 0, but it
+    # carries no token: the two barriers below order it.
+    module.add(recorderOf(self).ldsAccess(
+        DSStoreB32(vgpr(vAddr), vgpr(vTk), DSModifiers(offset=0), comment="publish the ticket"),
+        MAILBOX_LDS, WRITE, ()))
     module.add(SWaitCnt(dscnt=0))
     module.add(drawnLbl)
     module.add(SBarrier(comment="ticket published"))
     module.add(VMovB32(dst=vgpr(vAddr), src=0))
-    module.add(DSLoadB32(vgpr(vTk), vgpr(vAddr), DSModifiers(offset=0), comment="the ticket"))
+    module.add(recorderOf(self).ldsAccess(
+        DSLoadB32(vgpr(vTk), vgpr(vAddr), DSModifiers(offset=0), comment="the ticket"),
+        MAILBOX_LDS, READ, ()))
     module.add(SWaitCnt(dscnt=0))
     module.add(VReadfirstlaneB32(dst=sgpr(data), src=vgpr(vTk)))
     module.add(SBarrier(comment="ticket read"))

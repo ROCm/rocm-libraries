@@ -62,15 +62,11 @@ def notYetRecorded(kernel):
     """What the main loop of `kernel` does that the recorder does not describe yet, so that no
     contract explains its tokens, or None.
 
-    A fused all-to-all kernel passes its election ticket through LDS. ReuseAcrossPersistent emits a
-    first and a reuse copy of the compute section, which move the resident operand's LDS address
-    differently."""
-    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
+    ReuseAcrossPersistent emits a first and a reuse copy of the compute section, which move the
+    resident operand's LDS address differently."""
     if tuple(kernel["ISA"]) != (12, 5, 0):
         return "an ISA other than gfx1250"
-    if kernel.get("ReuseAcrossPersistent"):
-        return "ReuseAcrossPersistent"
-    return "the fused all-to-all election" if isFusedA2A(kernel["ProblemType"]) else None
+    return "ReuseAcrossPersistent" if kernel.get("ReuseAcrossPersistent") else None
 
 
 def requestedMode(state):
@@ -140,13 +136,15 @@ def _girOrdersThreeBuffers(state):
     triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
     otherwise.
 
-    What the recorder does not describe (`notYetRecorded`) GIR cannot order either. TDMStoreInst
-    stages the D tile over the main-loop buffers, but its accesses name the one buffer their token
-    does, which is not enough for GIR to order them. It is tested by the parameter, not by
-    `_TDMStoreLdsOffset`: Solution settles that offset only after `keepsLegacyTripleBuffer` has
-    decided the third buffer."""
+    What the recorder does not describe (`notYetRecorded`) GIR cannot order either, and for two
+    features the description explains their tokens but orders nothing. TDMStoreInst stages the D
+    tile over the main-loop buffers, and its accesses name the one buffer their token does. It is
+    tested by the parameter, not by `_TDMStoreLdsOffset`: Solution settles that offset only after
+    `keepsLegacyTripleBuffer` has decided the third buffer. Fused all-to-all passes its election
+    ticket through LDS without a token, and the accesses name no buffer."""
+    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     return _isStinkyTofuO3(state) and not notYetRecorded(state) \
-        and not state.get("TDMStoreInst") \
+        and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"]) \
         and state["PrefetchGlobalRead"] == 2 \
         and state["NumThreads"] > state["WavefrontSize"] \
         and not state.get("WaveSplitK") \

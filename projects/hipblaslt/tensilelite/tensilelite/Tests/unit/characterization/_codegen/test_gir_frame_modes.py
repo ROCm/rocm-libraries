@@ -30,6 +30,8 @@ _LOWERED = {
     "tdm2_eps": (corpus.CORPUS_CONFIG, 4, 1),
     "tdm2_eps_streamk": (corpus.CORPUS_CONFIG, 11, 1),
     "tdm_store": ("tensilelite/Tests/common/gemm/gfx12/tdm_store_beta_gfx1250.yaml", 4, 1),
+    "a2a_gemm": ("tensilelite/Tests/common/comm/gfx1250/a2a_gemm.yaml", 0, 6),
+    "gemm_a2a": ("tensilelite/Tests/common/comm/gfx1250/gemm_a2a.yaml", 0, 1),
     # DataParallel, then StreamK.
     "tdm2_pap": (_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 2),
     "tdm2_pap_plr0": (corpus.CORPUS_CONFIG, 12, 1),
