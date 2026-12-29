@@ -1270,6 +1270,14 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     const GirFrameHazard& hazard = hazards.hazards[h];
                     const GirHazardFenceCover& cover = waiting.byHazard[h];
                     if (!isRaw(hazard) || !cover.hasHazardPath || cover.hasUnfencedPath) continue;
+                    // A barrier the code had before the pass is no marker, and nothing says that it
+                    // waits.
+                    if (std::any_of(cover.owners.begin(), cover.owners.end(),
+                                    [&](const GirHazardFenceOwner& owner) {
+                                        return !standing.count(owner.anchor) ||
+                                               !waits(owner.anchor);
+                                    }))
+                        continue;
                     if (coversHazard(owned, hazard)) settled.insert(h);
                     if (markerCoverage.at(fence).erase(&hazard) == 0) continue;
                     for (const GirHazardFenceOwner& owner : cover.owners) {

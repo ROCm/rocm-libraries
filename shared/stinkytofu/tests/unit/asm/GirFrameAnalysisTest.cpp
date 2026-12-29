@@ -770,6 +770,47 @@ TEST(GirFrameAnalysisTest, UnwaitedRawRemovalReclosesWarCut) {
     EXPECT_TRUE(isBarrierWait(*beforeCopyX));
 }
 
+/// The wait at the first read lands both fills, so the second read's fence owns no wait. A barrier
+/// the code already had stands between the two, but nothing says that it waits, so it may not take
+/// the second read's RAW over.
+TEST(GirFrameAnalysisTest, ABarrierThatWasThereBeforeTakesNoRawOver) {
+    Function function("barrier_between_the_reads");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* first = function.createBasicBlock("first");
+    BasicBlock* second = function.createBasicBlock("second");
+    function.addEdge(entry, first);
+    function.addEdge(first, second);
+    for (int fill = 0; fill < 2; ++fill) {
+        StinkyInstruction* copy = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 16 * fill, 40);
+        copy->addModifier<GirActionData>(
+            GirActionData{static_cast<uint64_t>(fill),
+                          static_cast<uint64_t>(fill),
+                          GirActionKind::Tensor,
+                          {GirAccessData{true, fill, 1, -1, 0, 0, true}}});
+    }
+    StinkyInstruction* readLast = createDsReadB128InBlock(first, GfxArchID::Gfx1250, 4, 24);
+    readLast->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 1, 1, -1, 0, 0, true}}});
+    AsmIRBuilder builder(*first, GfxArchID::Gfx1250);
+    builder.create(getMCIDByUOp(GFX::s_barrier_signal, GfxArchID::Gfx1250))
+        ->addSrcReg(StinkyRegister(-1));
+    builder.create(getMCIDByUOp(GFX::s_barrier_wait, GfxArchID::Gfx1250))
+        ->addSrcReg(StinkyRegister(-1));
+    StinkyInstruction* readFirst = createDsReadB128InBlock(second, GfxArchID::Gfx1250, 0, 20);
+    readFirst->addModifier<GirActionData>(
+        GirActionData{3, 3, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kFenceContract);
+
+    PassContext context;
+    context.setGemmTileConfig(function.getGemmTileConfig());
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFencePlacementPass()->run(function, context, analyses);
+    EXPECT_EQ(context.getKernelRejection(), "");
+}
+
 TEST(GirFrameAnalysisTest, CoLocatedRawsShareOneFence) {
     Function function("colocated_raws");
     setFunctionArch(function, GfxArchID::Gfx1250);
