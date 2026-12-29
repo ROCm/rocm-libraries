@@ -2126,6 +2126,60 @@ TEST_F(DAGSchedulerPassTest, GirFreeScheduleDefersDsThatWouldRequireWaitAlu) {
     EXPECT_EQ(girCount, legacyCount) << "wait-aware scheduling must not drop instructions";
 }
 
+// promoteDueLastDs (L2) must share the GIR wait-ALU eligibility gate with bestDsRead(). When a
+// stage has reached its end (due) and promoteDueLastDs is active (wmmaParentValuFirst), a GIR
+// ds_load whose address VALU would still require a strict s_wait_alu must not be force-promoted
+// ahead of independent WMMAs that age the wait out.
+TEST_F(DAGSchedulerPassTest, PromoteDueLastDsRespectsGirWaitAluGate) {
+    am.clear();
+    func = std::make_unique<Function>("gir_due_last_ds");
+    setFunctionArch(*func, arch);
+    bb = func->createBasicBlock("loop_body");
+    bb->addSuccessor(bb);
+
+    // Address VALU feeds the first WMMA and the DS load; the DS load feeds a barrier (LDS token 9)
+    // so DsSpreadPacer gives its stage an end at window 0 and marks it due as soon as it is ready.
+    createVAddInBlock(bb, arch, /*destReg=*/400, /*src0Reg=*/401, /*src1Reg=*/402);
+    createWmmaScaleF8(/*destStart=*/50, /*src0Start=*/400);
+    StinkyInstruction* ds = createMovableDsLoad(/*destReg=*/600, /*addrReg=*/400, /*ldsToken=*/9);
+    ds->addModifier<GirActionData>(
+        GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
+
+    createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+
+    for (int i = 0; i < 6; ++i)
+        createWmmaScaleF8(/*destStart=*/100 + i * 16, /*src0Start=*/300 + i * 16);
+
+    PassContext ctx;
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsSpread = true;
+    pfc.dagFeatures.wmmaParentValuFirst = true;
+    pfc.dagFeatures.waitAluHoldStrictCount = 2;
+    pfc.dagFeatures.girFramePipeline = true;
+    ctx.setPassFeatureConfig(pfc);
+    pass->run(*func, ctx, am);
+
+    WaitAluTracker tracker(ctx, gfx1250InsertWaitAluOptions(/*enableESM2TrackValuVsrc=*/false));
+    WaitAluNeed dsNeed;
+    for (IRBase& ir : *bb) {
+        auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (!inst) continue;
+        if (inst == ds) {
+            dsNeed = tracker.query(*inst);
+            break;
+        }
+        tracker.commit(*inst);
+    }
+    EXPECT_TRUE((dsNeed.vaVdst < 0 || dsNeed.vaVdst > 2) &&
+                (dsNeed.vmVsrc < 0 || dsNeed.vmVsrc > 2))
+        << "promoteDueLastDs must not bypass girDsWouldWaitAlu; predicted va_vdst=" << dsNeed.vaVdst
+        << " vm_vsrc=" << dsNeed.vmVsrc << "\n"
+        << scheduleOrder(*bb);
+}
+
 // A held GIR ds_load is a candidate-specific restriction, not a FIFO-wide one. GIR waitcnt
 // insertion runs after scheduling and derives dscnt ranks from the resulting issue order, so an
 // independent later ds_load remains free to fill the current WMMA window.

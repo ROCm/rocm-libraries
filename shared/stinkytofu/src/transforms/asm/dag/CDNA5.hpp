@@ -2078,7 +2078,8 @@ bool CDNA5ReadyQueue::promoteDueLastDs() {
     DAGNode* due = nullptr;
     for (DAGNode* n : localReadQueue) {
         if (!dsSpread_.due(n->id, wmmaIssuedCountThisRegion_)) continue;
-        if (!dsWarClear(n) || !issuableNow(n) || dsReadInflight_.full()) continue;
+        if (!dsWarClear(n) || !issuableNow(n) || girDsWouldWaitAlu(n) || dsReadInflight_.full())
+            continue;
         if (!due || n->dsReadPriority < due->dsReadPriority) due = n;
     }
     if (!due) return false;
