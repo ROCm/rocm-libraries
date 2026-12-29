@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "a6515fc3-edf5-5515-a55d-f487bd19692d",
+  "name": "kernel serves the graph's depthwise 3-D convolution",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx950_conv_fwd_aot.ncdhw_dw_kernel_match"
+}
