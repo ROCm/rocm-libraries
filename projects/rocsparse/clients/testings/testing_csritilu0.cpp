@@ -170,7 +170,9 @@ void testing_csritilu0_bad_arg(const Arguments& arg)
     // rocsparse_csritilu0_compute.
     //
     {
-        rocsparse_int*     nmaxiter    = (rocsparse_int*)0x4;
+        // nmaxiter is read on the host, so it must point to a valid value.
+        rocsparse_int      nmaxiter_value = 1;
+        rocsparse_int*     nmaxiter       = &nmaxiter_value;
         size_t             buffer_size = 1;
         T*                 val         = (T*)0x4;
         T*                 ilu0        = (T*)0x4;
@@ -191,6 +193,11 @@ void testing_csritilu0_bad_arg(const Arguments& arg)
         rocsparse_status status = rocsparse_csritilu0_compute<T>(PARAMS_COMPUTE);
         EXPECT_ROCSPARSE_STATUS(rocsparse_status_invalid_value, status);
         options = 0;
+
+        nmaxiter_value = -1;
+        status         = rocsparse_csritilu0_compute<T>(PARAMS_COMPUTE);
+        EXPECT_ROCSPARSE_STATUS(rocsparse_status_invalid_value, status);
+        nmaxiter_value = 1;
 
         tol    = -1;
         status = rocsparse_csritilu0_compute<T>(PARAMS_COMPUTE);
