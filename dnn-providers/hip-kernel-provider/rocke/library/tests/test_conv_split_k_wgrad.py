@@ -16,7 +16,9 @@ import unittest
 
 from kernels.common.conv_split_k import (
     WGRAD_ASSUMED_WAVES_PER_CU,
+    WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K,
     WGRAD_TARGET_WAVES_PER_CU,
+    atomic_rounding_degree_cap,
     select_split_k_wgrad,
 )
 from kernels.conv.split_k_planner import MAX_GRID_DIM_Z
@@ -288,27 +290,34 @@ class TestGfx1250Policy(unittest.TestCase):
         # each 16-bit dtype takes its accuracy cap, and fp32 the general one.
         args = (24, 9 * 24, 42 * 240 * 320)
         self.assertEqual(self._pick(*args, dtype_d="bf16").split_k, 12)
-        self.assertEqual(self._pick(*args, dtype_d="fp16").split_k, 97)
+        self.assertEqual(
+            self._pick(*args, dtype_d="fp16").split_k,
+            WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K,
+        )
         self.assertEqual(self._pick(*args, dtype_d="fp32").split_k, 128)
 
     def test_fp16_policy(self):
         # fp16 has its own gfx1250 policy: fill to 1024 CTAs (2048 grouped),
-        # K slices down to 64 (512 grouped), up to its accuracy cap of 97.
-        # Fill: base grid 2 x 18 = 36 tiles -> floor(1024 / 36) = 28 (fp32
-        # fills to 2048 -> 56).
-        d = self._pick(128, 9 * 128, 42 * 120 * 160, dtype_d="fp16")
-        self.assertEqual(d.split_k, 28, d.reason)
-        # Slice depth: a 1536-deep reduction allows 1536 / 64 = 24 slices
-        # (fp32's 256-element floor allows only 6).
-        d = self._pick(64, 9 * 64, 1536, dtype_d="fp16")
-        self.assertEqual(d.split_k, 24, d.reason)
-        self.assertEqual(self._pick(64, 9 * 64, 1536, dtype_d="fp32").split_k, 6)
+        # K slices down to 64 (512 grouped), up to its accuracy cap of 16.
+        # Fill: base grid 4 x 36 = 144 tiles -> floor(1024 / 144) = 7 (fp32
+        # fills to 2048 -> 14).
+        d = self._pick(256, 9 * 256, 42 * 120 * 160, dtype_d="fp16")
+        self.assertEqual(d.split_k, 7, d.reason)
+        self.assertEqual(
+            self._pick(256, 9 * 256, 42 * 120 * 160, dtype_d="fp32").split_k, 14
+        )
+        # Slice depth: a 768-deep reduction allows 768 / 64 = 12 slices
+        # (fp32's 256-element floor allows only 3).
+        d = self._pick(64, 9 * 64, 768, dtype_d="fp16")
+        self.assertEqual(d.split_k, 12, d.reason)
+        self.assertEqual(self._pick(64, 9 * 64, 768, dtype_d="fp32").split_k, 3)
         # Grouped: 4 groups of a 1 x 3 tile grid -> floor(2048 / 12) = 170,
-        # capped at 97.
+        # capped at the fp16 atomic's 16.
         d = self._pick(16, 9 * 16, 42 * 240 * 320, tile=64, groups=4, dtype_d="fp16")
-        self.assertEqual(d.split_k, 97, d.reason)
-        d = self._pick(64, 9 * 64, 42 * 240 * 320, tile=64, groups=8, dtype_d="fp16")
-        self.assertEqual(d.split_k, 28, d.reason)
+        self.assertEqual(d.split_k, 16, d.reason)
+        # 32 groups of a 1 x 9 tile grid -> floor(2048 / 288) = 7.
+        d = self._pick(64, 9 * 64, 42 * 240 * 320, tile=64, groups=32, dtype_d="fp16")
+        self.assertEqual(d.split_k, 7, d.reason)
 
     def test_bf16_degree_stays_within_tolerance(self):
         # N=64, 64x64, C=K=16, 3x3: wg_M=16, wg_N=144, wg_K=262144. Fill and
@@ -372,8 +381,14 @@ class TestGfx1250Policy(unittest.TestCase):
             arch="gfx1250",
             dtype_d="fp16",
         )
-        self.assertEqual(d.split_k, 97, d.reason)
+        self.assertEqual(d.split_k, WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K, d.reason)
         self.assertLessEqual(rel_err(d.split_k), 5e-2)
+        # The cap is tighter than the same-sign bound (97 at 5e-2), which signed
+        # inputs exceed under hipDNN's per-element cross-check (see the policy).
+        self.assertEqual(WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K, 16)
+        self.assertLess(
+            WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K, atomic_rounding_degree_cap(10)
+        )
 
     def test_fill_boundary(self):
         # 2048 // 127 = 2048 // 128 = 16; one tile more drops the fill to 15.
@@ -393,7 +408,7 @@ class TestGfx1250Policy(unittest.TestCase):
         for groups, dtype_d, wg_K, expected in (
             (1, "fp32", 6272, 24),  # 6272 / 256
             (2, "fp32", 6272, 3),  # 6272 / 2048
-            (1, "fp16", 3136, 49),  # 3136 / 64
+            (1, "fp16", 960, 15),  # 960 / 64 (3136 / 64 would hit the cap of 16)
             (2, "fp16", 3136, 6),  # 3136 / 512
         ):
             with self.subTest(groups=groups, dtype_d=dtype_d):

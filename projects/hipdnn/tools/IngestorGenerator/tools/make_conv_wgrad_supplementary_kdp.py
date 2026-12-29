@@ -144,7 +144,7 @@ def kernel_name(pack: str, dtype: str, label: str, spec) -> str:
         if spec.is_direct or spec.is_helper
         else cfg.IMPLICIT_VARIANT_NAME
     )
-    return template.format(dtype=dtype, instance_id=spec.instance_id)
+    return template.format(arch="gfx950", dtype=dtype, instance_id=spec.instance_id)
 
 
 def kernel_id(pack: str, label: str, spec) -> str:

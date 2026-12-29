@@ -121,7 +121,7 @@ _STRIDED = cbf.Gfx950ConvWgradProblem(
 
 
 def _plan(monkeypatch, resolved, problem=_STRIDED, spec=None):
-    monkeypatch.setattr(cbf, "gfx950_conv_wgrad_aot_split_k", lambda *_: resolved)
+    monkeypatch.setattr(cbf, "conv_wgrad_aot_split_k", lambda *_: resolved)
     return cbf.gfx950_conv_wgrad_aot_plan(spec or _spec(problem.dtype), problem)
 
 

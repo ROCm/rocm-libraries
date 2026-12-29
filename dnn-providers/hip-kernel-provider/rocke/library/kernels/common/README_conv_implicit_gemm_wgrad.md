@@ -118,21 +118,23 @@ dW rows, and the extra memory transactions outweigh the halved atomic count.
   inputs. fp32 takes the general cap of 128.
 - fp16 has its own policy (see `_WGRAD_SPLIT_POLICY_BY_DTYPE` in
   `kernels/common/conv_split_k.py`): fill to 1024 CTAs (2048 grouped) with K
-  slices down to 64 (ungrouped) or 512 (grouped), up to degree 97. Earlier
-  fp16 was not split automatically
-  (cap 1), because the packed fp16 atomic was lowered as a fenced atomic
-  (`global_wb` / `global_inv` around every add). It is now an agent-scope
-  monotonic `atomicrmw`, like bf16's, and the policy was refitted on a degree
-  sweep of the cached split-K binaries. The cap of 97 is the accuracy bound
-  for fp16's 10 fraction bits (unit roundoff `2**-11`), as bf16's 12 is for
-  its 7: no fp16 degree failed the 5e-2 verification on the sweep, but at 128
-  all-positive inputs can miss it (one 1.0 partial followed by 127 partials of
-  `2**-11` rounds back to 1.0, a 5.8% error). The cap binds only the packed
+  slices down to 64 (ungrouped) or 512 (grouped), up to degree 16
+  (`WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K`). Earlier fp16 was not split
+  automatically (cap 1), because the packed fp16 atomic was lowered as a fenced
+  atomic (`global_wb` / `global_inv` around every add). It is now an
+  agent-scope monotonic `atomicrmw`, like bf16's, and the policy was refitted on
+  a degree sweep of the cached split-K binaries. The same-sign rounding bound
+  bf16's cap comes from would allow 97 for fp16's 10 fraction bits, but with
+  signed inputs the running sum in dW can sit far above an element that
+  cancels to a small value, so each add rounds at that larger magnitude: over
+  the 1100-shape gfx1250 wgrad corpus, hipdnn_bench's per-element cross-check
+  failed on 177 shapes at 97, 137 at 64, 20 at 32 and none at 16 (the
+  measurements are in the constant's comment). The cap binds only the packed
   atomic; the f32 workspace (two-stage) degree is resolved as fp32 dW.
-- Reachability: gfx950 registers a wgrad dispatcher instance list
-  (`gfx950_wgrad.json`); gfx942 and gfx1250 wgrad have none, so here it is
-  served from the AOT cache. The cache grid (`kernels/conv/aot_jobs.py`) builds
-  one split-K binary per geometry, and the degree is resolved at launch by
+- Reachability: gfx950, gfx942 and gfx1250 each register a wgrad dispatcher
+  instance list (`<arch>_wgrad.json`). Outside a list, a kernel is served from
+  the AOT cache: the cache grid (`kernels/conv/aot_jobs.py`) builds one split-K
+  binary per geometry, and the degree is resolved at launch by
   `select_split_k_wgrad` with the dW dtype (`benchmark_implicit_gemm_conv.py
   --run-from-cache --split-k -1`). A 16-bit dW whose row length (`Z*Y*X*cpg`) is
   odd cannot use the packed atomic; it reaches split-K through the two-stage

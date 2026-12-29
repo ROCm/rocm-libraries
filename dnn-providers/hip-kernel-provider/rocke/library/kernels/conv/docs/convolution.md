@@ -2518,7 +2518,8 @@ C++ engine twins: `rocke_dconv_wgrad_build_image`
 `rocke_build_direct_depthwise_wgrad` (`conv_direct_grouped_build_depthwise_wgrad.cpp`);
 byte-identity gated by `library/tests/parity/conv_direct_grouped_emit.{c,py}`
 (configs 318..358), Python IR golden `conv_direct_wgrad/gfx1250/*`. Served by the
-direct-conv AOT cache (`--directions wgrad`), not the dispatcher.
+direct-conv AOT cache (`--directions wgrad`), and on gfx1250 through the dispatcher's
+`gfx1250_wgrad.json` list.
 On-GPU numeric coverage: `TestDirectConvWgradCorrectness` (gfx950, gfx1250) and
 `TestDirectDepthwiseWgradCorrectness` (every arch the AOT grid caches the
 depthwise kernel for, by `grid_caches_variant`, plus gfx950) in
@@ -2572,7 +2573,7 @@ C++ engine twins: `instance_conv_direct_wgrad_wmma.h`,
 (`cpp/instances/common/conv_direct_{wgrad,grouped_wgrad,dw_wgrad}_wmma.cpp`),
 the fold knobs in `conv_direct_dw_wgrad.cpp`; byte-identity gated by
 `library/tests/parity/conv_direct_{wgrad,grouped_wgrad,dw_wgrad}_wmma_emit.{c,py}`.
-Served by the direct-conv AOT cache, not the dispatcher.
+Served by the direct-conv AOT cache and the dispatcher's `gfx1250_wgrad.json` list.
 On-GPU numeric coverage: `TestDirectWgradAotWave32Correctness` (dense and
 grouped) and `TestDirectDepthwiseWgradWmmaCorrectness` (7x7, 1x31) in
 `library/tests/test_direct_conv_correctness.py`; the launch plans:

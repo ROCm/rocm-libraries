@@ -459,7 +459,7 @@ TEST(TestGfx950ConvWgradLabelPlans, WsStoreDropsItsZeroFillOnlyWhenTheTailRuns)
     {
         const auto plan = wgrad::instancePlan(p, wsStore);
         ASSERT_TRUE(plan);
-        const auto replicas = wgrad::helperExtras(p, wsStore).second;
+        const auto replicas = wgrad::helperExtras(p, wsStore).reduceWsReplicas;
         ASSERT_GT(plan->wsStoreSlabs, 0);
         ASSERT_LT(plan->wsStoreSlabs, replicas) << "the plan must leave slabs unwritten";
         EXPECT_TRUE(plan->zeroWs);
@@ -681,7 +681,7 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
                                        wgrad::slabFoldSlices(parts));
                 }
             }
-            else if(wgrad::castsFp32Dw(d))
+            else if(wgrad::castsFp32Dw(d, instance.target))
             {
                 needs.emplace_back(instance.dtype,
                                    wgrad::DirectVariant::HELPER_REDUCE,

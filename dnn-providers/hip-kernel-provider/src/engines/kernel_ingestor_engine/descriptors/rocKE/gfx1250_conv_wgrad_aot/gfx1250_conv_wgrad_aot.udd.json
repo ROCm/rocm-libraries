@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "fef2252d-bc50-4e76-af5e-1d5dd59ee4bf",
+  "name": "Gfx1250ConvWgradAot dispatch",
+  "dispatch_symbol": "hipkernel.gfx1250_conv_wgrad_aot.dispatch"
+}

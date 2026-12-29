@@ -380,12 +380,21 @@ protected:
     {
         const float tolerance
             = epsilonMultiple * static_cast<float>(std::numeric_limits<DataType>::epsilon());
+        registerValidatorsForOutputs(context, tolerance, tolerance);
+    }
+
+    /// Registers each nonvirtual output with an absolute and a relative tolerance, in value
+    /// units (not epsilons).
+    void registerValidatorsForOutputs(GraphVerificationContext& context,
+                                      float absoluteTolerance,
+                                      float relativeTolerance)
+    {
         context._graph.visit([&](const hipdnn_frontend::graph::INode& node) {
             for(const auto& tensorAttr : node.getNodeOutputTensorAttributes())
             {
                 if(!tensorAttr->get_is_virtual())
                 {
-                    registerValidator(context, tensorAttr, tolerance);
+                    registerValidator(context, tensorAttr, absoluteTolerance, relativeTolerance);
                 }
             }
         });

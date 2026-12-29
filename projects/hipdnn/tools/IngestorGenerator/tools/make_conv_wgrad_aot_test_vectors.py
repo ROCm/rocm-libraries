@@ -3,28 +3,31 @@
 # SPDX-License-Identifier: MIT
 """Write the golden vectors the native wgrad AOT engine tests compare with.
 
-gfx950 only. The native pack (``packs/ConvWgradAotGeometry.hpp``) ports the launch
-plan of the rocKE adapter (``builders/common/convolution_backward_filter.py``,
-``gfx950_conv_wgrad_aot_plan``). This tool runs the adapter over the shipped catalog
-(``configs/gfx950_conv_wgrad_aot_<dtype>.instances.json``) and a seeded set of
+One header per ``--arch`` (gfx950 by default, gfx1250). The native pack
+(``packs/ConvWgradAotGeometry.hpp``) ports the launch plan of the rocKE adapter
+(``builders/common/convolution_backward_filter.py``, ``conv_wgrad_aot_plan``). This
+tool runs the adapter over the shipped catalog
+(``configs/<arch>_conv_wgrad_aot_<dtype>.instances.json``) and a seeded set of
 synthetic problems -- including two-stage, grouped-gather and asymmetric-filter
 ``direct_wgrad_tiled`` cases, the paths this engine adds over the dgrad exemplar --
 and writes, for the C++ tests:
 
 * every catalog instance's KMD metadata, as the descriptor states it;
 * the problems, and per problem the instances of its dtype that serve it with one
-  digest folding the digest (``Gfx950ConvWgradPlan.digest``) of each one's plan;
-* a few plans in full (``Gfx950ConvWgradPlan.serialize``), one of each kind, so a
+  digest folding the digest (``ConvWgradAotPlan.digest``) of each one's plan;
+* a few plans in full (``ConvWgradAotPlan.serialize``), one of each kind, so a
   mismatch can be read rather than only detected;
 * each plan ABI's kernel-argument names and kinds
-  (``gfx950_conv_wgrad_aot_step_signature``), which the plan digest does not fold.
+  (``conv_wgrad_aot_step_signature``), which the plan digest does not fold.
 
-Regenerate after a catalog or adapter change::
+Regenerate after a catalog or adapter change, with ``HEADER`` the arch's golden
+header (``Gfx950ConvWgradAotTestVectors.hpp`` for gfx950,
+``Gfx1250ConvWgradAotTestVectors.hpp`` for gfx1250)::
 
     PACKS="$PROVIDER"/src/tests/engines/kernel_ingestor_engine/packs
-    python tools/make_conv_wgrad_aot_test_vectors.py --rocke-root "$ROCKE" \\
-        --instances configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json \\
-        --output "$PACKS"/Gfx950ConvWgradAotTestVectors.hpp
+    python tools/make_conv_wgrad_aot_test_vectors.py --arch "$ARCH" --rocke-root "$ROCKE" \\
+        --instances configs/"$ARCH"_conv_wgrad_aot_{fp16,bf16}.instances.json \\
+        --output "$PACKS/$HEADER"
 """
 
 from __future__ import annotations
@@ -41,14 +44,15 @@ if str(_HERE) not in sys.path:
 
 import make_conv_wgrad_aot_config as _cfg  # noqa: E402
 
-_SEED = 950
-_NAMESPACE = "gfx950_wgrad_test_vectors"
+#: The synthetic problems' seed, per architecture.
+_SEEDS = {"gfx950": 950, "gfx1250": 1250}
+_NAMESPACE_TEMPLATE = "{arch}_wgrad_test_vectors"
 
 
 def _problem(**kw):
-    from builders.common.convolution_backward_filter import Gfx950ConvWgradProblem
+    from builders.common.convolution_backward_filter import ConvWgradAotProblem
 
-    return Gfx950ConvWgradProblem(**kw)
+    return ConvWgradAotProblem(**kw)
 
 
 def _shape(
@@ -118,11 +122,11 @@ def model_zoo_problems() -> list:
     return rows
 
 
-def synthetic_problems(specs) -> list:
+def synthetic_problems(specs, arch: str = _cfg.DEFAULT_ARCH) -> list:
     """A seeded problem set reaching every family and launch mode of the catalog,
     including two-stage, grouped-gather and asymmetric-filter direct_wgrad_tiled, and
     small-K depthwise shapes no two-stage instance can split."""
-    rng = random.Random(_SEED)
+    rng = random.Random(_SEEDS[arch])
     rows = [
         _shape(2, 64, 64, 14, 14, 3, 3, 1, 1),
         _shape(2, 32, 48, 15, 15, 3, 3, 2, 1),
@@ -242,10 +246,12 @@ def synthetic_problems(specs) -> list:
 
 def _candidate_problems(spec):
     """Shapes on ``spec``'s own filter/stride/padding, small to large: its baked
-    channel counts (else a few), then group counts, batch and spatial sizes."""
+    channel counts (else a few), then group counts, batch and spatial sizes.
+    Three groups come last: a depthwise kernel that bakes channels == 3 (the
+    3-channel stem) serves nothing else."""
     cpgs = (spec.cpg,) if spec.cpg else (8, 16, 32)
     kpgs = (spec.kpg,) if spec.kpg else (8, 16, 32, 64)
-    for groups in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+    for groups in (1, 2, 4, 8, 16, 32, 64, 128, 256, 3):
         for n, hw in ((4, 4), (2, 8), (2, 14), (4, 16), (8, 28), (8, 56), (32, 56)):
             for cpg in cpgs:
                 for kpg in kpgs:
@@ -269,7 +275,7 @@ def _unserved_direct_problems(directs, rows) -> list:
     """For each direct instance no problem of ``rows`` serves, the first of a
     fixed list of shapes on its own filter/stride/padding that it does serve,
     so every shipped direct instance has a golden plan."""
-    from builders.common.convolution_backward_filter import gfx950_conv_wgrad_aot_plan
+    from builders.common.convolution_backward_filter import conv_wgrad_aot_plan
 
     def caps(spec):
         return (spec.filter_h, spec.filter_w, spec.stride_h, spec.pad_h, spec.pad_w)
@@ -284,7 +290,7 @@ def _unserved_direct_problems(directs, rows) -> list:
     for spec in directs:
         candidates = by_caps.get(caps(spec), []) + added
         if any(
-            row.dtype == spec.dtype and gfx950_conv_wgrad_aot_plan(spec, row)[0]
+            row.dtype == spec.dtype and conv_wgrad_aot_plan(spec, row)[0]
             for row in candidates
             if row_caps(row) == caps(spec)
         ):
@@ -293,7 +299,7 @@ def _unserved_direct_problems(directs, rows) -> list:
             (
                 row
                 for row in _candidate_problems(spec)
-                if gfx950_conv_wgrad_aot_plan(spec, row)[0]
+                if conv_wgrad_aot_plan(spec, row)[0]
             ),
             None,
         )
@@ -306,24 +312,24 @@ def _cpp_int(value: int) -> str:
     return f"{value}LL" if not -(1 << 31) <= value < (1 << 31) else str(value)
 
 
-def _defaults() -> dict:
+def _defaults(arch: str = _cfg.DEFAULT_ARCH) -> dict:
     return {
         field["name"]: field["default_value"]
-        for field in _cfg.kmd_fields()
+        for field in _cfg.kmd_fields(arch)
         if "default_value" in field
     }
 
 
-def _string_fields() -> tuple:
+def _string_fields(arch: str = _cfg.DEFAULT_ARCH) -> tuple:
     return tuple(
-        field["name"] for field in _cfg.kmd_fields() if field["type"] == "string"
+        field["name"] for field in _cfg.kmd_fields(arch) if field["type"] == "string"
     )
 
 
 def _instance_fields(spec) -> str:
-    defaults = _defaults()
+    defaults = _defaults(spec.ARCH)
     parts = []
-    for field in _cfg.kmd_fields():
+    for field in _cfg.kmd_fields(spec.ARCH):
         name = field["name"]
         if name == _cfg.ATOMIC_16BIT_FIELD:
             value = _cfg.atomic_16bit_split_k(spec)
@@ -368,13 +374,13 @@ def _step_signatures() -> list:
     (``p``) or a by-value i32 (``i``), for the C++ ``stepArguments``."""
     from builders.common.convolution_backward_filter import (
         PLAN_ABI_CODES,
-        gfx950_conv_wgrad_aot_step_signature,
+        conv_wgrad_aot_step_signature,
     )
 
     rows = []
     for abi, code in sorted(PLAN_ABI_CODES.items(), key=lambda item: item[1]):
         arguments = []
-        for argument in gfx950_conv_wgrad_aot_step_signature(abi, "fp16"):
+        for argument in conv_wgrad_aot_step_signature(abi, "fp16"):
             kind = argument["type"]
             if kind.startswith("ptr<"):
                 arguments.append(f"{argument['name']}:p")
@@ -386,10 +392,11 @@ def _step_signatures() -> list:
     return rows
 
 
-def render(specs, problems) -> str:
-    from builders.common.convolution_backward_filter import gfx950_conv_wgrad_aot_plan
+def render(specs, problems, arch: str = _cfg.DEFAULT_ARCH) -> str:
+    from builders.common.convolution_backward_filter import conv_wgrad_aot_plan
 
-    string_fields = _string_fields()
+    namespace = _NAMESPACE_TEMPLATE.format(arch=arch)
+    string_fields = _string_fields(arch)
     by_dtype = {
         dtype: [s for s in specs if s.dtype == dtype] for dtype in ("fp16", "bf16")
     }
@@ -402,7 +409,7 @@ def render(specs, problems) -> str:
             if spec.is_helper:
                 served.append("0")
                 continue
-            plan, _ = gfx950_conv_wgrad_aot_plan(spec, problem)
+            plan, _ = conv_wgrad_aot_plan(spec, problem)
             served.append("1" if plan is not None else "0")
             if plan is None:
                 continue
@@ -432,13 +439,15 @@ def render(specs, problems) -> str:
         "// GENERATED test data, do not edit: projects/hipdnn/tools/IngestorGenerator/tools/",
         "// make_conv_wgrad_aot_test_vectors.py. The shipped catalog's KMD metadata, and the",
         "// launch plans of the rocKE adapter rocke/library/builders/common/",
-        "// convolution_backward_filter.py (gfx950_conv_wgrad_aot_plan) on synthetic problems.",
+        "// convolution_backward_filter.py ("
+        + ("gfx950_conv_wgrad_aot_plan" if arch == "gfx950" else "conv_wgrad_aot_plan")
+        + f") on synthetic problems{'' if arch == 'gfx950' else f' ({arch})'}.",
         "",
         "#include <array>",
         "#include <cstdint>",
         "#include <vector>",
         "",
-        f"namespace hip_kernel_provider::kernel_ingestor_engine::{_NAMESPACE}",
+        f"namespace hip_kernel_provider::kernel_ingestor_engine::{namespace}",
         "{",
         "",
         "/// N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups.",
@@ -457,7 +466,7 @@ def render(specs, problems) -> str:
         + "};",
         "",
         'inline constexpr const char* DEFAULT_FIELDS = "'
-        + ";".join(f"{k}={v}" for k, v in _defaults().items())
+        + ";".join(f"{k}={v}" for k, v in _defaults(arch).items())
         + '";',
         "",
         "inline const std::vector<CatalogInstance>& catalogInstances()",
@@ -534,7 +543,7 @@ def render(specs, problems) -> str:
         "    return s_signatures;",
         "}",
         "",
-        f"}} // namespace hip_kernel_provider::kernel_ingestor_engine::{_NAMESPACE}",
+        f"}} // namespace hip_kernel_provider::kernel_ingestor_engine::{namespace}",
         "",
     ]
     return "\n".join(out)
@@ -543,11 +552,16 @@ def render(specs, problems) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rocke-root", type=Path, default=_cfg.DEFAULT_ROCKE_ROOT)
+    parser.add_argument("--arch", default=_cfg.DEFAULT_ARCH)
     parser.add_argument("--instances", type=Path, nargs="+", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args(argv)
     _cfg._bind_rocke(args.rocke_root)
+    try:
+        _cfg._target(args.arch)
+    except ValueError as exc:
+        parser.error(str(exc))
     identities = []
     for path in args.instances:
         for entry in json.loads(path.read_text()):
@@ -555,7 +569,7 @@ def main(argv=None) -> int:
     specs = []
     identity_of = {}
     for identity, (spec, reason) in zip(
-        identities, _cfg.instance_specs(identities, args.jobs)
+        identities, _cfg.instance_specs(identities, args.jobs, args.arch)
     ):
         if spec is None:
             print(f"unsupported instance: {reason}", file=sys.stderr)
@@ -564,10 +578,12 @@ def main(argv=None) -> int:
             identity_of[spec.instance_id] = identity
             specs.append(spec)
     # The catalog the engine ships, as make_conv_wgrad_aot_config writes it.
-    specs, _ = _cfg.shipped_specs(specs, identity_of)
+    specs, _ = _cfg.shipped_specs(specs, identity_of, args.arch)
     specs.sort(key=lambda s: (s.dtype, s.instance_id))
-    problems = synthetic_problems(specs)
-    args.output.write_text(render(specs, problems), encoding="utf-8")
+    problems = synthetic_problems(specs, args.arch)
+    args.output.write_text(
+        render(specs, problems, args.arch), encoding="utf-8", newline="\n"
+    )
     print(f"{len(specs)} instances, {len(problems)} problems written to {args.output}")
     return 0
 

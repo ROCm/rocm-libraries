@@ -29,11 +29,11 @@ qualification from checks of the current source. Use the
 ## Production selection and explicit coverage
 
 The grouped-convolution dispatcher registers gfx950, gfx942 and gfx1250 forward
-and dgrad instance lists, and gfx942 and gfx950 wgrad lists (`gfx942_wgrad.json`,
-the packaged gfx942 wgrad engine's catalog, and `gfx950_wgrad.json`). A gfx1250
-wgrad request cannot establish production selection coverage, the gfx942 forward
-reference cohort is not enrolled in its production list, and the gfx942 and
-gfx950 wgrad cases here still use explicit configurations.
+and dgrad instance lists, and gfx942, gfx950 and gfx1250 wgrad lists
+(`gfx942_wgrad.json` and `gfx1250_wgrad.json`, the packaged gfx942 and gfx1250
+wgrad engines' catalogs, and `gfx950_wgrad.json`). The gfx942 forward reference
+cohort is not enrolled in its production list, and the wgrad cases here still use
+explicit configurations.
 Their tests build explicit configurations without modifying
 the production registry. No test silently falls back from a refused production
 request. The explicitly enrolled gfx950 K=33 gradient cases preserve coverage
@@ -60,7 +60,7 @@ certificate.
 | Direct forward: grouped, nongrouped, and depthwise schedules | Explicit variant admission and ABI coverage; preserve one-binary/multiple-runtime-shape tests |
 | Direct dgrad, including MFMA weight transforms | Ordered multi-kernel plans, auxiliary workspaces, and independent dX checks |
 | Stream-K wgrad | Linear/tree/atomic/workspace protocols, flags and partial initialization, synchronization assertions |
-| Production gfx1250 wgrad instance list; selection cases on the registered gfx942 and gfx950 wgrad lists (partially done: the lists are registered) | Separate production enrollment and selection validation before claiming dispatch coverage |
+| Selection cases on the registered gfx942, gfx950 and gfx1250 wgrad lists (partially done: the lists are registered) | Separate production enrollment and selection validation before claiming dispatch coverage |
 | Additional pipelines, vector widths, and LDS layouts | Named configurations and assertions that the intended paths actually executed |
 | 3-D, FP32, fused convolution/pooling | Extend case, dtype, output, and independent-oracle contracts explicitly |
 | Native provider and kernel packs | Validate shipped dispatch, ABI, workspace planning, and device outputs |
