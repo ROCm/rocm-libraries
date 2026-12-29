@@ -2963,12 +2963,10 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
         init.postProblem();
     }
 }
-#endif
 
 // =============================================================================
 //   Section 4 — direct calls into TensileLite::Client::detail (MX builds only)
 // =============================================================================
-#if HIPBLASLT_ENABLE_MXDATAGENERATOR
 // -----------------------------------------------------------------------------
 // 4.1  detail::hipMxScaleTypeForDataGenerator
 // -----------------------------------------------------------------------------

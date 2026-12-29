@@ -6402,9 +6402,7 @@ bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_pt
 {
     return gemmDataUsesRocRoller(handle, std::static_pointer_cast<TensileDataGemm>(gemmData));
 }
-#endif
 
-#ifndef HIPBLASLT_USE_ROCROLLER
 namespace
 {
     size_t rocRollerHostScalarBytes(hipDataType type)

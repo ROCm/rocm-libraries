@@ -6339,9 +6339,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                         << expectedValidCount << ")" << std::endl;
                 }
                 EXPECT_HIPBLAS_STATUS(status, expectedStatus);
-#ifdef GOOGLE_TEST
                 EXPECT_EQ(mixedOut.size(), expectedValidCount) << "shape: " << shapeName;
-#endif
             };
 
             const size_t numValid = validIndices.size();

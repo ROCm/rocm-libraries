@@ -74,8 +74,6 @@
 #include <cstring> // std::memcmp / std::strcmp
 #include <elf.h>
 #include <limits> // std::numeric_limits<> sentinel
-#endif
-#if defined(__linux__)
 #include <cerrno>
 #include <linux/mempolicy.h>
 #include <sys/syscall.h>

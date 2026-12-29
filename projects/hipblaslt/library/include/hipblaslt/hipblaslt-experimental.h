@@ -35,7 +35,6 @@
  *  in any release.
  */
 
-#pragma once
 #ifndef _HIPBLASLT_EXPERIMENTAL_H_
 #define _HIPBLASLT_EXPERIMENTAL_H_
 
