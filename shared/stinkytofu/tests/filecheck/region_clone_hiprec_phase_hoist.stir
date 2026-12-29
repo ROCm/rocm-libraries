@@ -171,3 +171,84 @@ st.func @branch_to_next_block() {
 ^label_LoopEndL:
   "st.s_endpgm"()
 }
+
+# EXEC changes in front of the XOR of v72: in the block before, the XOR would flip other lanes. It
+# stays, and the XOR of the loop header still moves.
+# CHECK-LABEL: .set sgprHiPrecParity, 27
+# CHECK: label_WmmaHiPrecPhase_0_entry:
+# CHECK-NEXT: v_xor_b32 v40, s27, v40
+# CHECK: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc1 label_LoopEndL
+# CHECK: s_mov_b32 exec_lo, s4
+# CHECK-NEXT: v_xor_b32 v72, s27, v72
+# CHECK: s_endpgm
+
+st.func @exec_write_before_xor() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "27")
+  s27 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s27, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s27, SCC0 = "st.s_xor_b32"(s27, -2139062144)
+  v56 = "st.v_xor_b32"(s27, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s27, SCC0 = "st.s_xor_b32"(s27, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc1"(label_LoopEndL, SCC0)
+^stage1:
+  s10, SCC0 = "st.s_add_u32"(s10, 1)
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  v72 = "st.v_xor_b32"(s27, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s27, SCC0 = "st.s_xor_b32"(s27, -2139062144)
+  v88 = "st.v_xor_b32"(s27, v88)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[88:103], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s27, SCC0 = "st.s_xor_b32"(s27, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s10, 8)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# The loop exit narrows EXEC and then writes v72: the lanes it leaves out would stay flipped, so
+# nothing moves.
+# CHECK-LABEL: .set sgprHiPrecParity, 29
+# CHECK: label_WmmaHiPrecPhase_0_entry:
+# CHECK-NEXT: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc1 label_LoopEndL
+# CHECK: v_xor_b32 v72, s29, v72
+# CHECK: s_endpgm
+
+st.func @partial_overwrite_after_loop() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "29")
+  s29 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s29, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s29, SCC0 = "st.s_xor_b32"(s29, -2139062144)
+  v56 = "st.v_xor_b32"(s29, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s29, SCC0 = "st.s_xor_b32"(s29, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc1"(label_LoopEndL, SCC0)
+^stage1:
+  s10, SCC0 = "st.s_add_u32"(s10, 1)
+  v72 = "st.v_xor_b32"(s29, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s29, SCC0 = "st.s_xor_b32"(s29, -2139062144)
+  v88 = "st.v_xor_b32"(s29, v88)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[88:103], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s29, SCC0 = "st.s_xor_b32"(s29, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s10, 8)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  exec_lo[0] = "st.s_mov_b32"(s4)
+  v72 = "st.v_mov_b32"(0)
+  v1 = "st.v_mov_b32"(v72)
+  "st.s_endpgm"()
+}

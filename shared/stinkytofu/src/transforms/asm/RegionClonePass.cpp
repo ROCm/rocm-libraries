@@ -689,8 +689,9 @@ const std::string* labelOf(const StinkyInstruction& inst) {
 }
 
 /// True when a path that leaves \p pred for a block other than \p target reads one of \p vgprs
-/// before writing it, inside the loop or after it. Code outside the function the pass runs on (the
-/// scheduled region) is not seen: whoever enables the move has to rule that out.
+/// before writing it, inside the loop or after it. An EXEC write on such a path counts as a read: a
+/// later write may then cover only some of the flipped lanes. Code outside the function the pass
+/// runs on (the scheduled region) is not seen: whoever enables the move has to rule that out.
 bool readOnOtherPath(BasicBlock* pred, BasicBlock* target,
                      const std::unordered_set<uint32_t>& vgprs) {
     std::unordered_map<BasicBlock*, std::unordered_set<uint32_t>> seen;
@@ -715,6 +716,7 @@ bool readOnOtherPath(BasicBlock* pred, BasicBlock* target,
             };
             for (const StinkyRegister& r : inst->getSrcRegs())
                 if (anyReg(r, [&](uint32_t v) { return live.count(v) != 0; })) return true;
+            if (writesExec(*inst)) return true;
             for (const StinkyRegister& r : inst->getDestRegs())
                 anyReg(r, [&](uint32_t v) {
                     live.erase(v);
@@ -735,12 +737,12 @@ bool readOnOtherPath(BasicBlock* pred, BasicBlock* target,
 /// can co-issue with its WMMAs instead. At most \p maxPerBlock XORs leave each block, the ones in
 /// front in program order, i.e. those the earliest WMMAs read.
 ///
-/// An XOR `v ^= parity` leaves its block only when nothing in front of it in the block touches v,
-/// and only when every predecessor is in the copy. It is then executed once on every path into the
-/// block. It also runs when a predecessor goes elsewhere: to another stage or out of the loop. So
-/// nothing is moved when such a path reads an operand first (readOnOtherPath), e.g. a no-load loop.
-/// The XORs of the loop header go both into the back-edge block and into \p entryBB, the new block
-/// in front of the copy.
+/// An XOR `v ^= parity` leaves its block only when nothing in front of it in the block touches v or
+/// writes EXEC (it would flip other lanes in the block before), and only when every predecessor is
+/// in the copy. It is then executed once on every path into the block. It also runs when a
+/// predecessor goes elsewhere: to another stage or out of the loop. So nothing is moved when such a
+/// path reads an operand first (readOnOtherPath), e.g. a no-load loop. The XORs of the loop header
+/// go both into the back-edge block and into \p entryBB, the new block in front of the copy.
 size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryBB, int parity,
                      int maxPerBlock) {
     const std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
@@ -756,7 +758,7 @@ size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryB
         for (IRBase& node : *bb) {
             auto* inst = dyn_cast<StinkyInstruction>(&node);
             if (inst == nullptr || isPseudoInst(inst)) continue;
-            if (static_cast<int>(xors.size()) >= maxPerBlock) break;
+            if (static_cast<int>(xors.size()) >= maxPerBlock || writesExec(*inst)) break;
             const auto& dests = inst->getDestRegs();
             const bool flips =
                 inst->getUnifiedOpcode() == GFX::v_xor_b32 && readsSgpr(*inst, parity) &&
