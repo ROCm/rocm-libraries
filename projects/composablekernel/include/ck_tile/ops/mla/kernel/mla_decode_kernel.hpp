@@ -77,8 +77,9 @@ struct MlaDecodeKernel : MlaDecodeKernelBase<Pipeline_>
         alignas(256) __shared__ char smem[Base::kSmemSize];
         Base::LoadArguments(kargs);
 
-        const index_t i_tile  = blockIdx.x / kargs.num_splits;
-        const index_t i_split = blockIdx.x % kargs.num_splits;
+        const UniformDivisor by_splits(kargs.num_splits);
+        const index_t i_tile  = by_splits.Quotient(blockIdx.x);
+        const index_t i_split = by_splits.Remainder(blockIdx.x);
         const index_t i_batch = blockIdx.y;
         const Sequence seq(kargs, i_batch);
 

@@ -90,6 +90,33 @@ class Waits(unittest.TestCase):
             )
             self.assertEqual(fields(*code), ["vm_vsrc"])
 
+    # No distance is enough, and no counted wait.
+    def test_results_of_transcendentals(self):
+        exp, read = "v_exp_f32_e32 v5, v6", "v_add_f32_e32 v7, v5, v5"
+        far = tuple(f"v_mov_b32_e32 v{r}, 0" for r in range(20, 40))
+        hazard = ["va_vdst(0) after TRANS"]
+        self.assertEqual(fields(exp, read, "s_endpgm"), hazard)
+        self.assertEqual(fields(exp, *far, read, "s_endpgm"), hazard)
+        for count, expected in ((1, hazard), (0, [])):
+            wait = f"s_wait_alu depctr_va_vdst({count})"
+            self.assertEqual(fields(exp, wait, read, "s_endpgm"), expected)
+        self.assertEqual(fields(exp, "v_mov_b32_e32 v5, 0", read, "s_endpgm"), [])
+        # on one of two paths
+        code = (exp, "s_cbranch_scc1 .LBB0_1", "s_wait_alu depctr_va_vdst(0)")
+        self.assertEqual(fields(*code, ".LBB0_1:", read, "s_endpgm"), hazard)
+
+    # A packed instruction can take one register of a pair for both of its halves.
+    def test_packed_instructions_read_what_they_select(self):
+        for which, first in ((":[0,1]", "v5"), (":[1,1]", "v5"), (":[0,1]", "v4")):
+            code = (
+                f"v_exp_f32_e32 {first}, v6",
+                f"v_pk_mul_f32 v[8:9], v[4:5], v[2:3] op_sel_hi{which}",
+            )
+            clean = first == "v5" and which == ":[0,1]"
+            self.assertEqual(
+                fields(*code, "s_endpgm"), [] if clean else ["va_vdst(0) after TRANS"]
+            )
+
     def test_scratch_memory_is_found(self):
         code = "\t.amdhsa_kernel _Z1a\n\t\t.amdhsa_private_segment_fixed_size 0\n"
         code += "\t.amdhsa_kernel _Z1b\n\t\t.amdhsa_private_segment_fixed_size 36"

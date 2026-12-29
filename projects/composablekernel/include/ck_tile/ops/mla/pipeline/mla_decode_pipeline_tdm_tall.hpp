@@ -206,10 +206,8 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             constexpr bool kSteady = decltype(steady)::value;
             constexpr bool kHasQK  = decltype(has_qk)::value;
             constexpr bool kHasPV  = decltype(has_pv)::value;
-            // opaque: not to be computed ahead of the loop, nor merged with the constants that
-            // follow
-            index_t l = lane;
-            asm volatile("" : "+v"(l));
+            // not to be computed ahead of the loop, nor merged with the constants that follow
+            const index_t l      = Base::MakeLaneId();
             LdsBytes p_lane      = Base::PStoreAt(lds + kPOffset, l);
             LdsBytes shrink_lane = shrink_base(l);
             asm volatile("" : "+v"(p_lane), "+v"(shrink_lane));
@@ -314,17 +312,32 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                 issue_tile(i_tile + Base::kAheadTiles);
 
             float own[kOwnGroups]; // by how much O shrinks
-            float sum[kOwnGroups];
-            typename Base::PRows p_new[kOwnGroups][kBlocks];
-            if constexpr(kHasQK)
+            constexpr index_t kVecs =
+                kOwnGroups * kBlocks; // c: group c / kBlocks, block c % kBlocks
+            typename Base::PStored p_new[kVecs];
+            float sum[kVecs];
+            using Softmax = typename Base::template Softmax<kVecs>;
+            Softmax softmax; // in two halves: there are no registers for all results at a time
+            const auto scores_of = [&](auto c) -> const Result& {
+                return s[c / kBlocks][c % kBlocks];
+            };
+            const auto finish = [&](auto c) { sum[c] = softmax.Finish(c, p_new[c]); };
+            // behind the wait for the exp2
+            const auto update_sums = [&]() {
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                    const float gap  = m[g] - row_max[g];
-                    const bool moves = gap > Base::kMaxLead;
-                    own[g]           = moves ? exp2(-gap) : 1.f;
-                    row_max[g]       = moves ? m[g] : row_max[g];
-                    row_sum[g] *= own[g];
-                    sum[g] = 0.f;
+                    float all = 0.f;
+                    static_for<0, kBlocks, 1>{}([&](auto t) { all += sum[g * kBlocks + t]; });
+                    row_sum[g] = row_sum[g] * own[g] + (all + Base::SwapHalves(all));
                 });
+            };
+            if constexpr(kHasQK)
+            {
+                static_for<0, kOwnGroups, 1>{}(
+                    [&](auto g) { own[g] = Base::MoveRowMax(m[g], row_max[g]); });
+                softmax.scale = scale_log2;
+                static_for<0, kVecs, 1>{}(
+                    [&](auto c) { softmax.shift[c] = Base::kPLog2 - row_max[c / kBlocks]; });
+            }
             float weight[kGroups]; // of the P that PV takes now; no other WMMA has work here
             const auto add_weights = [&](auto g) {
                 if constexpr(kHasPV && Base::kIsFp8)
@@ -334,44 +347,34 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                 static_for<0, kGroups, 1>{}(add_weights);
             if constexpr(kHasQK && kSoftmaxAtOnce)
             {
-                static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                    float sums[kBlocks];
-                    static_for<0, kBlocks, 1>{}([&](auto t) {
-                        // beside the last blocks: P has to come from LDS first
-                        constexpr index_t kLast = kBlocks / 2;
-                        if constexpr(g == kOwnGroups - 1 && t >= kBlocks - kLast)
+                static_for<0, 2, 1>{}([&](auto h) {
+                    constexpr index_t kBegin = h * kVecs / 2;
+                    constexpr index_t kEnd   = kBegin + kVecs / 2;
+                    static_for<kBegin, kEnd, 1>{}([&](auto c) {
+                        // beside the last ones: P has to come from LDS first
+                        constexpr index_t kLast = kVecs / 4;
+                        if constexpr(c >= kVecs - kLast)
                         {
-                            constexpr index_t j = t - (kBlocks - kLast);
+                            constexpr index_t j = c - (kVecs - kLast);
                             static_for<j * kGroups / kLast, (j + 1) * kGroups / kLast, 1>{}(
                                 add_weights);
                         }
-                        sums[t] =
-                            p_new[g][t].Softmax(s[g][t], scale_log2, Base::kPLog2 - row_max[g]);
+                        static_for<c * 8, (c + 1) * 8, 1>{}(
+                            [&](auto i) { softmax.Exp(i, scores_of); });
                     });
-                    static_for<0, kBlocks, 1>{}([&](auto t) { sum[g] += sums[t]; });
-                    // also holds the softmax here: the compiler moves this behind no branch
-                    row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
+                    softmax.template Wait<kBegin, kEnd>();
+                    static_for<kBegin, kEnd, 1>{}(finish);
                 });
+                // the compiler moves the exchange between the halves behind no branch, nor what is
+                // ahead of it
+                update_sums();
                 // and P, whose scores' registers the reads of K can get
-                static_for<0, kOwnGroups * kBlocks, 1>{}([&](auto c) {
-                    auto& p = p_new[c / kBlocks][c % kBlocks].p;
+                static_for<0, kVecs, 1>{}([&](auto c) {
+                    auto& p = p_new[c];
                     asm volatile("" : "+v"(p));
                 });
                 __builtin_amdgcn_sched_barrier(0);
             }
-            // a score of every row at a time
-            const auto softmax = [&](auto i) {
-                if constexpr(!kSoftmaxAtOnce)
-                {
-                    constexpr index_t g = i % kOwnGroups;
-                    constexpr index_t t = i / kOwnGroups / 8;
-                    constexpr index_t j = i / kOwnGroups % 8;
-                    const float x = exp2(s[g][t][j] * scale_log2 - (row_max[g] - Base::kPLog2));
-                    sum[g] += x;
-                    p_new[g][t].Set(number<j>{}, x);
-                }
-            };
-            constexpr index_t kScores = kOwnGroups * kN0 / 2; // that a lane has
 
             if constexpr(kHasPV)
             {
@@ -413,8 +416,19 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
                     {
                         // at the last WMMA of a step, see ReadAhead
                         if constexpr(kHasQK && !kSoftmaxAtOnce)
-                            static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
-                                softmax);
+                        {
+                            // each half beside four steps, the second up to the wait for P
+                            using First = typename Softmax::
+                                template Slots<0, kVecs / 2, 0, kSteps / 2, kSteps>;
+                            using Second = typename Softmax::template Slots<kVecs / 2,
+                                                                                     kVecs,
+                                                                                     kSteps / 2,
+                                                                                     kSteps,
+                                                                                     kSteps * 3 / 2>;
+                            First::Step(i, softmax, scores_of, finish);
+                            Second::Step(i, softmax, scores_of, finish);
+                            __builtin_amdgcn_sched_barrier(0);
+                        }
                         if constexpr(i == kSteps - 1 && i < kNumV - 1)
                         {
                             wait_valu();
@@ -457,7 +471,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             else
             {
                 if constexpr(!kSoftmaxAtOnce)
-                    static_for<0, kScores, 1>{}(softmax);
+                    Softmax::AtOnce::Step(number<0>{}, softmax, scores_of, finish);
                 k.Begin(k_loader(i_tile + 1, l));
             }
 
@@ -467,15 +481,17 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             // No branch in here: the compiler would move the softmax behind it, out of the WMMAs.
             // Both halves of the wave store the same shrink.
             if constexpr(kHasQK)
+            {
+                if constexpr(!kSoftmaxAtOnce)
+                    update_sums();
                 static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                    if constexpr(!kSoftmaxAtOnce)
-                        row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
                     static_for<0, kBlocks, 1>{}([&](auto t) {
                         Base::StoreLds(p_lane + (own_p + g * kPGroupBytes + t * kPBlockBytes),
-                                       p_new[g][t].Get());
+                                       p_new[g * kBlocks + t]);
                     });
                     Base::StoreLds(shrink_lane + (own_floats + g * kGroupFloats), own[g]);
                 });
+            }
             wait_vmem_sources();
         };
 
@@ -489,7 +505,7 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         {
             wait_tile(0, kFirstTiles + 1);
             block_sync_lds();
-            k.Begin(k_loader(0, lane));
+            k.Begin(k_loader(0, Base::MakeLaneId()));
             constexpr bool_constant<true> yes{};
             constexpr bool_constant<false> no{};
             run_round(0, yes, no, no);
@@ -499,17 +515,18 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
             for(; i_tile < num_tiles; ++i_tile)
                 run_round(i_tile, yes, yes, no);
             Base::template PrefetchCode<0, kCodeEnd>();
-            v.Begin(v_loader(num_tiles - 1, lane));
+            v.Begin(v_loader(num_tiles - 1, Base::MakeLaneId()));
             run_round(num_tiles, no, yes, no);
         }
 
         // Every wave has some dims of all rows, but the statistics of its own only.
         block_sync_lds();
-        if(lane < 16)
+        const index_t end_lane = Base::MakeLaneId();
+        if(end_lane < 16)
             static_for<0, kOwnGroups, 1>{}([&](auto g) {
-                Base::StoreLds(shrink_base(lane) + (own_floats + g * kGroupFloats),
+                Base::StoreLds(shrink_base(end_lane) + (own_floats + g * kGroupFloats),
                                row_max[g] - Base::kPLog2);
-                Base::StoreLds(shrink_base(lane) + (own_floats + g * kGroupFloats + kRowBytes),
+                Base::StoreLds(shrink_base(end_lane) + (own_floats + g * kGroupFloats + kRowBytes),
                                row_sum[g]);
             });
         block_sync_lds();
@@ -519,9 +536,9 @@ struct MlaDecodePipelineTdmTall : MlaDecodeTdmBase<Problem_, Policy_>
         static_for<0, kGroups, 1>{}([&](auto g) {
             static_for<0, kSteps, 1>{}([&](auto d) { r.group[g].o[d] = o[g][d]; });
             r.group[g].row_max =
-                Base::template LoadLds<float>(shrink_base(lane) + g * kGroupFloats);
-            r.group[g].row_sum =
-                Base::template LoadLds<float>(shrink_base(lane) + (g * kGroupFloats + kRowBytes));
+                Base::template LoadLds<float>(shrink_base(end_lane) + g * kGroupFloats);
+            r.group[g].row_sum    = Base::template LoadLds<float>(shrink_base(end_lane) +
+                                                               (g * kGroupFloats + kRowBytes));
             r.group[g].weight_sum = Base::kIsFp8 ? weight_sum[g] : r.group[g].row_sum;
         });
         wait_vmem_sources(); // for the flush that can follow, which writes registers

@@ -74,7 +74,7 @@ struct MlaDecodePipelineTdmTallPolicy : MlaDecodeTdmBasePolicy
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetKReadAhead()
     {
-        return std::is_same_v<typename Problem::KVDataType, fp8_t> ? 16 : 8;
+        return std::is_same_v<typename Problem::KVDataType, fp8_t> ? 12 : 8;
     }
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetVReadAhead()

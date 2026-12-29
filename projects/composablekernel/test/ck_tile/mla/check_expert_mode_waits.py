@@ -13,6 +13,12 @@ looks for them in the assembly, along all paths of every kernel:
   VALU reads a register, VMEM writes it                 needs va_vdst
   VMEM reads a register, VALU or VMEM writes it         needs vm_vsrc
 
+One more rule is not about that mode. On gfx1250 an instruction that reads the result of a
+transcendental one (v_exp, v_log, v_rcp, ...) can get the old value of the register, however far
+behind it comes, and compilers without llvm/llvm-project#252731 do nothing about it:
+
+  TRANS writes a register, any instruction reads it     needs va_vdst(0)
+
 It also fails kernels that spill registers to scratch memory: they still compute the right results,
 several times slower, and the tallest tiles use nearly all registers.
 
@@ -65,6 +71,22 @@ def operands(text):
     return parts + [part]
 
 
+def packed_reads(args):
+    """What a v_pk_*_f32 reads of its register pairs: each of its two halves uses either register,
+    as op_sel and op_sel_hi say."""
+    modifiers = args[-1]
+    reads = set()
+    for i, arg in enumerate(args[1:]):
+        used = set()
+        for name, default in (("op_sel", 0), ("op_sel_hi", 1)):
+            m = re.search(rf"\b{name}:\[([01,]+)\]", modifiers)
+            bits = [int(b) for b in m.group(1).split(",")] if m else []
+            used.add(bits[i] if i < len(bits) else default)
+        pair = sorted(registers(arg.partition(" op_sel")[0]))
+        reads |= {pair[u] for u in used} if len(pair) == 2 else set(pair)
+    return reads
+
+
 def decode(text):
     """(kind, written registers, read registers); kind is one of VALU, a VMEM counter or None."""
     op, _, rest = text.partition(" ")
@@ -79,7 +101,10 @@ def decode(text):
                 reads |= registers(half)
                 continue
             writes |= registers(args[0])
-            reads |= registers(",".join(args[1:]))
+            if re.match(r"v_pk_\w+_f32$", op):
+                reads |= packed_reads(args)
+            else:
+                reads |= registers(",".join(args[1:]))
             if op.startswith("v_swap"):
                 writes |= registers(args[1])
             if op.startswith("v_movrel"):
@@ -108,13 +133,17 @@ class State:
     counter, and all. VALU: those of the same kind, and the WMMAs. The kinds finish out of order,
     so va_vdst(n) only says that an instruction is done if n later ones cannot finish ahead of it."""
 
-    def __init__(self, valu_writes=(), valu_reads=(), vmem_reads=()):
+    def __init__(self, valu_writes=(), valu_reads=(), vmem_reads=(), trans_writes=()):
         self.valu_writes = dict(valu_writes)
         self.valu_reads = dict(valu_reads)
         self.vmem_reads = dict(vmem_reads)
+        # the line that wrote a register, for results that no va_vdst(0) has followed
+        self.trans_writes = dict(trans_writes)
 
     def copy(self):
-        return State(self.valu_writes, self.valu_reads, self.vmem_reads)
+        return State(
+            self.valu_writes, self.valu_reads, self.vmem_reads, self.trans_writes
+        )
 
     def merge(self, other):
         """Keeps the least of every distance over both paths; true if that changed anything."""
@@ -127,6 +156,10 @@ class State:
                 if key not in mine or least != old[:-1]:
                     mine[key] = least + (value if value[:-1] < old[:-1] else old)[-1:]
                     changed = True
+        for r, line in other.trans_writes.items():
+            if r not in self.trans_writes:
+                self.trans_writes[r] = line
+                changed = True
         return changed
 
     def wait(self, text):
@@ -134,6 +167,8 @@ class State:
         if m:
             for table in (self.valu_writes, self.valu_reads):
                 drop(table, lambda key, value: max(value[:2]) >= int(m.group(1)))
+            if int(m.group(1)) == 0:
+                self.trans_writes.clear()
         m = re.search(r"depctr_vm_vsrc\((\d+)\)", text)
         if m:
             drop(self.vmem_reads, lambda key, value: value[1] >= int(m.group(1)))
@@ -157,6 +192,14 @@ class State:
         kind, writes, reads = decode(text)
         if kind is None:
             return
+        for r in reads & self.trans_writes.keys():
+            first = self.trans_writes.pop(r)
+            if report is not None:
+                report.add((first, line, "va_vdst(0) after TRANS"))
+        for r in writes:
+            self.trans_writes.pop(r, None)
+            if kind == "trans":
+                self.trans_writes[r] = line
         if kind in VALU_KINDS:
             self.check(
                 self.vmem_reads,

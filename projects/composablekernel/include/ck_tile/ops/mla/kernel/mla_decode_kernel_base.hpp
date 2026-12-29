@@ -133,9 +133,13 @@ struct MlaDecodeKernelBase
         // fewer tiles than parts some are empty.
         CK_TILE_DEVICE index_t TokensBefore(index_t i_part, index_t num_parts) const
         {
-            constexpr index_t kN0    = Pipeline::kN0;
-            const long_index_t tiles = integer_divide_ceil(kv_len, kN0);
-            return min(static_cast<index_t>(tiles * i_part / num_parts) * kN0, kv_len);
+            constexpr index_t kN0 = Pipeline::kN0;
+            const index_t tiles   = integer_divide_ceil(kv_len, kN0);
+            // tiles * i_part / num_parts, in 32 bits
+            const UniformDivisor by_parts(num_parts);
+            const index_t whole = by_parts.Quotient(tiles);
+            const index_t rest  = tiles - whole * num_parts;
+            return min((whole * i_part + by_parts.Quotient(rest * i_part)) * kN0, kv_len);
         }
     };
 
@@ -204,6 +208,13 @@ struct MlaDecodeKernelBase
         thread_buffer<LSEDataType, 1> lse_out[kGroups];
         index_t rows[kGroups];
         const auto lse_res = make_wave_buffer_resource(lse);
+        // one instruction each, with one wait for all groups
+        float rcps[kGroups];
+        static_for<0, kGroups, 1>{}([&](auto g) {
+            rcps[g] = __builtin_amdgcn_rcpf(result.group[g].weight_sum);
+            detail::pin_in_vgprs(rcps[g]);
+        });
+        wait_trans_results();
         static_for<0, kGroups, 1>{}([&](auto g) {
             const auto& part  = result.group[g];
             rows[g]           = row_begin + BlockResult::FirstRow(g) + (lane & 15);
@@ -213,7 +224,7 @@ struct MlaDecodeKernelBase
             lse_offs[g]       = rows[g] * sizeof(LSEDataType);
             // Without a visible token the row sum is 0 and so is O. A NaN goes on to O and the LSE.
             const bool empty = part.row_sum == 0.f;
-            float rcp        = empty ? 0.f : 1.f / part.weight_sum;
+            float rcp        = empty ? 0.f : rcps[g];
             if constexpr(std::is_same_v<KVDataType, fp8_t>)
                 rcp *= v_scale;
             static_for<0, kSteps, 1>{}([&](auto i) {
@@ -222,9 +233,6 @@ struct MlaDecodeKernelBase
                     [&](auto j) { v(j) = type_convert<ODataType>(part.o[i][index_t{j}] * rcp); });
                 o_out[g][i] = bit_cast<Bits>(v);
             });
-            constexpr float kLn2 = static_cast<float>(1.0 / C_LOG2E);
-            lse_out[g][number<0>{}] =
-                empty ? -numeric<float>::infinity() : part.row_max * kLn2 + log(part.row_sum);
         });
         __builtin_amdgcn_sched_barrier(0);
         constexpr auto kScope = kDeviceScope ? amd_buffer_coherence_enum::DEVICE
@@ -264,7 +272,21 @@ struct MlaDecodeKernelBase
                 });
         };
         if(lse != nullptr && BlockResult::StoresLse())
+        {
+            float logs[kGroups];
+            static_for<0, kGroups, 1>{}([&](auto g) {
+                logs[g] = __builtin_amdgcn_logf(result.group[g].row_sum);
+                detail::pin_in_vgprs(logs[g]);
+            });
+            wait_trans_results();
+            static_for<0, kGroups, 1>{}([&](auto g) {
+                constexpr float kLn2    = static_cast<float>(1.0 / C_LOG2E);
+                const auto& part        = result.group[g];
+                lse_out[g][number<0>{}] = part.row_sum == 0.f ? -numeric<float>::infinity()
+                                                              : (part.row_max + logs[g]) * kLn2;
+            });
             store(store_lse);
+        }
         wait_vmem_sources();
         s_wait_tensorcnt<0>();
     }

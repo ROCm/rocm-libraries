@@ -309,38 +309,30 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                 rescale = lead > Base::kMaxLead;
                 if(rescale)
                     static_for<0, kGroups, 1>{}([&](auto g) {
-                        const float gap  = m[g] - row_max[g];
-                        const bool moves = gap > Base::kMaxLead;
-                        shrink[g]        = moves ? exp2(-gap) : 1.f;
-                        row_max[g]       = moves ? m[g] : row_max[g];
+                        shrink[g] = Base::MoveRowMax(m[g], row_max[g]);
                         row_sum[g] *= shrink[g];
                     });
             }
 
-            // the softmax of tile i, a score of every row at a time
-            typename Base::PRows p_new[kGroups];
+            // the softmax of tile i, beside PV
+            typename Base::PStored p_new[kGroups];
             float sum[kGroups];
-            static_for<0, kGroups, 1>{}([&](auto g) { sum[g] = 0.f; });
-            typename Base::template SoftmaxFp8<kGroups> softmax_fp8;
+            using Softmax = typename Base::template Softmax<kGroups>;
+            Softmax softmax;
+            // fp8: an exp2 beside every WMMA of PV. bf16: beside the steps of the first P operand,
+            // whose last wait is the one for the exp2.
+            using SoftmaxSlots = std::conditional_t<
+                Base::kIsFp8,
+                typename Softmax::template Slots<0, kGroups, 0, kNumV * kGroups, kNumV * kGroups>,
+                typename Softmax::template Slots<0, kGroups, 0, kSteps, kNumV>>;
             const auto scores_of = [&](auto g) -> const Result& { return s[g]; };
-            if constexpr(kHasQK && Base::kIsFp8)
+            const auto finish    = [&](auto g) { sum[g] = softmax.Finish(g, p_new[g]); };
+            if constexpr(kHasQK)
             {
-                softmax_fp8.scale = scale_log2;
+                softmax.scale = scale_log2;
                 static_for<0, kGroups, 1>{}(
-                    [&](auto g) { softmax_fp8.shift[g] = Base::kPLog2 - row_max[g]; });
-                softmax_fp8.Start(0, scores_of(number<0>{}));
+                    [&](auto g) { softmax.shift[g] = Base::kPLog2 - row_max[g]; });
             }
-            const auto softmax = [&](auto i) {
-                if constexpr(!Base::kIsFp8)
-                {
-                    constexpr index_t g = i / 8;
-                    constexpr index_t j = i % 8;
-                    const float x       = exp2(s[g][j] * scale_log2 - (row_max[g] - Base::kPLog2));
-                    sum[g] += x;
-                    p_new[g].Set(number<j>{}, x);
-                }
-            };
-            constexpr index_t kScores = kGroups * 8;
 
             if constexpr(kHasPV)
             {
@@ -367,14 +359,21 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                         o[g][d]             = Base::Multiply(operand, p, o[g][d]);
 
                         if constexpr(kHasQK && Base::kIsFp8)
-                            softmax_fp8.Step(number<i * kGroups + g>{}, scores_of);
+                        {
+                            SoftmaxSlots::Step(
+                                number<i * kGroups + g>{}, softmax, scores_of, finish);
+                            __builtin_amdgcn_sched_barrier(0);
+                        }
                         if constexpr(Base::kIsFp8 && g == kGroups - 1)
                             weights.Step(
                                 i, [&](auto j) { return Base::Join(p_old[j][0], p_old[j][1]); });
                         // at the last WMMA of a step, see ReadAhead
                         if constexpr(kHasQK && !Base::kIsFp8 && g == kGroups - 1)
-                            static_for<i * kScores / kNumV, (i + 1) * kScores / kNumV, 1>{}(
-                                softmax);
+                        {
+                            SoftmaxSlots::Step(i, softmax, scores_of, finish);
+                            // the reads of the next steps can get the registers
+                            __builtin_amdgcn_sched_barrier(0);
+                        }
                         if constexpr(i == kSteps - 1 && i < kNumV - 1 && g == kGroups - 1)
                         {
                             wait_valu();
@@ -395,17 +394,10 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
                         if constexpr(kHasQK && j >= 0)
                             k.Read(number<j>{}, load_k);
                     });
-                if constexpr(kHasQK && Base::kIsFp8)
-                    static_for<decltype(softmax_fp8)::kWmmas, decltype(softmax_fp8)::kSteps, 1>{}(
-                        [&](auto n) { softmax_fp8.Step(n, scores_of); });
             }
             else
             {
-                if constexpr(Base::kIsFp8)
-                    static_for<0, decltype(softmax_fp8)::kSteps, 1>{}(
-                        [&](auto n) { softmax_fp8.Step(n, scores_of); });
-                else
-                    static_for<0, kScores, 1>{}(softmax);
+                Softmax::AtOnce::Step(number<0>{}, softmax, scores_of, finish);
                 wait_tile(i_tile + 1);
                 k.Begin(k_loader(i_tile + 1));
             }
@@ -416,14 +408,9 @@ struct MlaDecodePipelineTdm : MlaDecodeTdmBase<Problem_, Policy_>
             if constexpr(kHasQK)
             {
                 const LdsBytes p_here = Base::PStoreAt(p_of(i_tile), lane) + i_wave * kPWaveBytes;
-                if constexpr(Base::kIsFp8)
-                    static_for<0, kGroups, 1>{}([&](auto g) {
-                        sum[g]     = softmax_fp8.sum[g];
-                        p_new[g].p = softmax_fp8.row[g].p;
-                    });
                 static_for<0, kGroups, 1>{}([&](auto g) {
                     row_sum[g] += sum[g] + Base::SwapHalves(sum[g]);
-                    Base::StoreLds(p_here + g * kPGroupBytes, p_new[g].Get());
+                    Base::StoreLds(p_here + g * kPGroupBytes, p_new[g]);
                 });
                 wait_vmem_sources();
                 if(rescale)

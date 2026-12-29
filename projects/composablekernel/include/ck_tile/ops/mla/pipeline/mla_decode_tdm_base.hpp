@@ -111,7 +111,9 @@ struct MlaDecodeTdmBase
         // How many tokens at the end of the sequence a row does not see.
         CK_TILE_DEVICE index_t NumHidden(index_t row) const
         {
-            return num_rows > rows_per_step ? max(num_rows - 1 - row, 0) / rows_per_step : 0;
+            if(num_rows <= rows_per_step)
+                return 0;
+            return UniformDivisor(rows_per_step).Quotient(max(num_rows - 1 - row, 0));
         }
     };
 
@@ -134,6 +136,16 @@ struct MlaDecodeTdmBase
     using LdsBytes = MlaLdsBytes;
 
     CK_TILE_DEVICE static LdsBytes ToLds(const void* smem) { return mla_to_lds(smem); }
+
+    // The lane id, opaque to the compiler: it would keep the plain one, and what derives from it,
+    // in registers across the main loop, which needs them.
+    CK_TILE_DEVICE static index_t MakeLaneId()
+    {
+        static_assert(kWaveSize == 32);
+        index_t lane;
+        asm volatile("v_mbcnt_lo_u32_b32 %0, -1, 0" : "=v"(lane));
+        return lane;
+    }
 
     template <typename T>
     CK_TILE_DEVICE static T LoadLds(LdsBytes at)
@@ -243,81 +255,89 @@ struct MlaDecodeTdmBase
     // P and the row sum are 2^kPLog2 times what they stand for, which O divided by the row sum does
     // not show.
     static constexpr float kPLog2 = Policy::template GetPLog2<Problem>();
-    // The softmax of a lane's 8 scores of a row, one at a time: x is score j, of which P is made.
-    // fp8 is converted all at once.
-    struct PRow
+    // The softmax of kVecs vectors of 8 scores: the exp2 of several, one wait for them, see
+    // wait_trans_results, then P and the sums. The operations are on vectors: the compiler would
+    // gather those of many scores in one place.
+    template <index_t kVecs>
+    struct Softmax
     {
-        ext_vector_t<PDataType, 8> p;
-        CK_TILE_DEVICE PStored Get() const { return bit_cast<PStored>(p); }
-        template <index_t J>
-        CK_TILE_DEVICE void Set(number<J> j, float x)
+        Result logs; // of P, of the vector in work
+        // Single registers: the allocator would not find room to keep that many vectors.
+        float x[kVecs][8];
+        float shift[kVecs]; // is added to the scaled scores
+        float scale;
+
+        // scores_of(v): the scores of vector v
+        template <index_t N, typename ScoresOf>
+        CK_TILE_DEVICE void Exp(number<N>, ScoresOf scores_of)
         {
-            p[index_t{j}] = type_convert<PDataType>(x);
+            constexpr index_t v = N / 8;
+            constexpr index_t j = N % 8;
+            if constexpr(!kIsFp8)
+                x[v][j] = exp2(scores_of(number<v>{})[index_t{j}] * scale + shift[v]);
+            else
+            {
+                if constexpr(j == 0)
+                    logs = scores_of(number<v>{}) * scale + shift[v];
+                x[v][j] = exp2(logs[index_t{j}]);
+            }
         }
-    };
-    struct PRowFp8
-    {
-        Result x8;
-        PStored p;
-        CK_TILE_DEVICE PStored Get() const { return p; }
-        // makes P of x8 and returns its sum
-        CK_TILE_DEVICE float Convert()
+        // for the exp2 of vectors [kBegin, kEnd)
+        template <index_t kBegin, index_t kEnd>
+        CK_TILE_DEVICE void Wait()
         {
-            p             = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(x8, 1.f);
-            const auto x4 = x8.lo + x8.hi;
+            static_for<kBegin * 8, kEnd * 8, 1>{}(
+                [&](auto i) { detail::pin_in_vgprs(x[i / 8][i % 8]); });
+            wait_trans_results();
+        }
+        // P of vector v; returns its sum before it is rounded
+        CK_TILE_DEVICE float Finish(index_t v, PStored& p) const
+        {
+            Result all;
+            static_for<0, 8, 1>{}([&](auto j) { all[index_t{j}] = x[v][j]; });
+            if constexpr(kIsFp8)
+                p = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(all, 1.f);
+            else
+            {
+                ext_vector_t<PDataType, 8> y;
+                static_for<0, 8, 1>{}(
+                    [&](auto j) { y[index_t{j}] = type_convert<PDataType>(x[v][j]); });
+                p = bit_cast<PStored>(y);
+            }
+            const auto x4 = all.lo + all.hi;
             const auto x2 = x4.lo + x4.hi;
             return x2[0] + x2[1];
         }
-        // of 8 scores, shift being added to them once they are scaled
-        CK_TILE_DEVICE float Softmax(const Result& scores, float scale, float shift)
+        // Vectors [kBegin, kEnd) beside slots of PV: the exp2 from kFirst on, the wait at the end
+        // of the slot ahead of kWaited, the rest up to kLast. Without slots left it follows the
+        // wait. finish(v) calls Finish.
+        template <index_t kBegin, index_t kEnd, index_t kFirst, index_t kWaited, index_t kLast>
+        struct Slots
         {
-            const Result logs = scores * scale + shift;
-            static_for<0, 8, 1>{}([&](auto j) { x8[index_t{j}] = exp2(logs[index_t{j}]); });
-            return Convert();
-        }
-    };
-    using PRows = std::conditional_t<kIsFp8, PRowFp8, PRow>;
-
-    // The softmax of kVecs vectors of 8 scores in fp8, a score per WMMA of PV: next to each WMMA
-    // there is time for one exp2, and the instructions that depend on each other are WMMAs apart.
-    // Step(n) belongs behind WMMA n; kSteps of them make up the softmax. The operations are on
-    // vectors, and the sums apart: the compiler would gather those of many scores in one place.
-    template <index_t kVecs>
-    struct SoftmaxFp8
-    {
-        static constexpr index_t kBehind = 4; // WMMAs from the last exp2 of a vector to its use
-        static constexpr index_t kWmmas  = kVecs * 8;
-        static constexpr index_t kSteps  = kWmmas + kBehind;
-
-        Result logs; // of P, of the vector in work
-        PRowFp8 row[kVecs];
-        float shift[kVecs]; // is added to the scaled scores
-        float sum[kVecs];   // of P
-        float scale;
-
-        CK_TILE_DEVICE void Start(index_t v, const Result& scores)
-        {
-            logs = scores * scale + shift[v];
-        }
-        // scores_of(v): the scores of vector v
-        template <index_t N, typename ScoresOf>
-        CK_TILE_DEVICE void Step(number<N>, ScoresOf scores_of)
-        {
-            if constexpr(N < kWmmas)
+            template <index_t N, typename ScoresOf, typename FinishOne>
+            CK_TILE_DEVICE static void
+            Step(number<N>, Softmax& self, ScoresOf scores_of, FinishOne finish)
             {
-                constexpr index_t v   = N / 8;
-                constexpr index_t j   = N % 8;
-                row[v].x8[index_t{j}] = exp2(logs[index_t{j}]);
-                if constexpr(j == 7 && v + 1 < kVecs)
-                    Start(v + 1, scores_of(number<v + 1>{}));
+                constexpr index_t kVectors = kEnd - kBegin;
+                constexpr index_t kExp     = kWaited - kFirst;
+                constexpr index_t kRest    = kLast - kWaited;
+                if constexpr(N >= kFirst && N < kWaited)
+                    static_for<kBegin * 8 + (N - kFirst) * kVectors * 8 / kExp,
+                               kBegin * 8 + (N - kFirst + 1) * kVectors * 8 / kExp,
+                               1>{}([&](auto i) { self.Exp(i, scores_of); });
+                if constexpr(N == kWaited - 1)
+                {
+                    self.template Wait<kBegin, kEnd>();
+                    if constexpr(kRest == 0)
+                        static_for<kBegin, kEnd, 1>{}(finish);
+                }
+                if constexpr(N >= kWaited && N < kLast)
+                    static_for<kBegin + (N - kWaited) * kVectors / kRest,
+                               kBegin + (N - kWaited + 1) * kVectors / kRest,
+                               1>{}(finish);
             }
-            if constexpr(N >= 8 && N % 8 == kBehind - 1)
-            {
-                constexpr index_t v = N / 8 - 1;
-                sum[v]              = row[v].Convert();
-            }
-            __builtin_amdgcn_sched_barrier(0);
-        }
+        };
+        using AtOnce = Slots<0, kVecs, 0, 1, 1>;
     };
 
     // Waiting until this many vector ALU instructions are unfinished does not hold up a run of
@@ -436,6 +456,35 @@ struct MlaDecodeTdmBase
     // The row max moves only when a tile exceeds it by more than this, in the log2 domain:
     // rescaling O takes a multiply per output.
     static constexpr float kMaxLead = Policy::template GetMaxLead<Problem>();
+    // Moves the row max up to the max m of a tile, if that is so much larger, and returns by how
+    // much O shrinks: 2 to the power of minus the move, without an exp2, which would need a wait of
+    // its own, see wait_trans_results. bf16: by a whole number, which leaves it less than 1 short
+    // of m. fp8: to m itself, whose P is then not rounded, by a polynomial.
+    CK_TILE_DEVICE static float MoveRowMax(float m, float& row_max)
+    {
+        constexpr float kFar = 126.f; // what came before does not show any more
+        const float gap      = m - row_max;
+        const bool moves     = gap > kMaxLead;
+        const float by       = min(gap, kFar);
+        const float whole    = __builtin_floorf(by);
+        float shrink         = bit_cast<float>((127 - static_cast<int32_t>(whole)) << 23);
+        float moved          = gap > kFar ? m : row_max + whole;
+        if constexpr(kIsFp8)
+        {
+            // 2^-f for f in [0, 1), to a relative error of 1e-7
+            const float f = by - whole;
+            float p       = -0.0009381164563819766f;
+            p             = p * f + 0.009186874143779278f;
+            p             = p * f - 0.05527813360095024f;
+            p             = p * f + 0.24017158150672913f;
+            p             = p * f - 0.6931421756744385f;
+            p             = p * f + 1.f;
+            shrink *= p;
+            moved = m;
+        }
+        row_max = moves ? moved : row_max;
+        return moves ? shrink : 1.f;
+    }
     // P is at most 2^(kPLog2 + kMaxLead). The conversion to fp8 does not saturate: a P that rounds
     // to more than 448 would be NaN.
     static_assert(!kIsFp8 || kPLog2 + kMaxLead < 8.8074f);
@@ -513,8 +562,8 @@ struct MlaDecodeTdmBase
         CK_TILE_DEVICE PageWalk(const TokenRange& range_, index_t token_)
             : range(range_),
               token(token_),
-              i_page(token_ / range_.page_size),
-              in_page(token_ % range_.page_size),
+              i_page(UniformDivisor(range_.page_size).Quotient(token_)),
+              in_page(token_ - i_page * range_.page_size),
               // an empty sequence has no page 0 either
               page(token_ < range_.end ? LoadPageId(range_, i_page) : 0)
         {
@@ -571,8 +620,8 @@ struct MlaDecodeTdmBase
                     [&](auto i) { rows[i] = table[index_t{i}]; });
                 return;
             }
-            index_t i_page  = token / range.page_size;
-            index_t in_page = token % range.page_size;
+            index_t i_page  = UniformDivisor(range.page_size).Quotient(token);
+            index_t in_page = token - i_page * range.page_size;
             static_for<0, kBlockTokens, 1>{}([&](auto i) {
                 int32_t row = kNoRow;
                 if(token + i < range.end)

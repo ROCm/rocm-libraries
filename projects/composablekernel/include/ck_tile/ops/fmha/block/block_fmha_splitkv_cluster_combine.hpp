@@ -121,13 +121,14 @@ struct BlockFmhaSplitKVClusterCombine
     {
         constexpr index_t kShares = kMaxShares;
         const index_t count       = group_splits;
-        const index_t i_local     = i_split % count;
-        const index_t i_first     = i_split - i_local;
+        const UniformDivisor by_count(count);
+        const index_t i_local = by_count.Remainder(i_split);
+        const index_t i_first = i_split - i_local;
         cluster_sync_memory();
         CombineRows<kShares, kShares, false, false>(
             parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
 
-        const index_t clusters = num_splits / count;
+        const index_t clusters = by_count.Quotient(num_splits);
         if(!IsLastToArrive(counters + i_local, clusters, smem))
             return;
         const auto combine = [&](auto n) {
@@ -218,7 +219,7 @@ struct BlockFmhaSplitKVClusterCombine
 
         // rows [row0, row_end) of the tile are this share's
         const index_t num_rows = min(num_group_rows - i_m0, kM0);
-        const index_t rows_per = (kM0 + num_shares - 1) / num_shares;
+        const index_t rows_per = UniformDivisor(num_shares).Quotient(kM0 + num_shares - 1);
         const index_t row0     = i_share * rows_per;
         const index_t row_end  = min(row0 + rows_per, num_rows);
         const index_t i_slot   = get_thread_id() / kThreads;
@@ -311,9 +312,14 @@ struct BlockFmhaSplitKVClusterCombine
                         lse_max == -numeric<LSEDataType>::infinity() ? LSEDataType(0) : lse_max;
                     LSEDataType sum = 0;
                     OaccVec acc     = {};
+                    LSEDataType weights[kParts];
                     static_for<0, kParts, 1>{}([&](auto s) {
-                        const LSEDataType w =
-                            ck_tile::exp2((lse[j][s] - lse_base) * log2e_v<LSEDataType>);
+                        weights[s] = ck_tile::exp2((lse[j][s] - lse_base) * log2e_v<LSEDataType>);
+                    });
+                    static_for<0, kParts, 1>{}([&](auto s) { detail::pin_in_vgprs(weights[s]); });
+                    wait_trans_results();
+                    static_for<0, kParts, 1>{}([&](auto s) {
+                        const LSEDataType w = weights[s];
                         sum += w;
                         OaccVec p = {};
                         static_for<0, kDims, 1>{}([&](auto d) {
@@ -321,10 +327,15 @@ struct BlockFmhaSplitKVClusterCombine
                         });
                         acc += w * p;
                     });
-                    const LSEDataType rcp =
-                        sum == LSEDataType(0) ? LSEDataType(0) : LSEDataType(1) / sum;
+                    static_assert(std::is_same_v<LSEDataType, float>);
+                    float rcp      = __builtin_amdgcn_rcpf(sum);
+                    float log2_sum = __builtin_amdgcn_logf(sum);
+                    wait_trans_results(rcp, log2_sum);
+                    rcp = sum == 0.f ? 0.f : rcp;
                     // taken only where the lse is stored
-                    const auto lse_row = [&]() { return ck_tile::log(sum) + lse_base; };
+                    const auto lse_row = [&]() {
+                        return log2_sum * static_cast<float>(1.0 / C_LOG2E) + lse_base;
+                    };
 
                     if constexpr(kToOutput)
                     {
@@ -360,7 +371,13 @@ struct BlockFmhaSplitKVClusterCombine
                         if(i_d == 0)
                         {
                             if constexpr(kKeepsLse)
-                                kept_lse[j0 + j] = lse_row();
+                            {
+                                LSEDataType v_lse = lse_row();
+                                // the stores above may still read the register that this gets
+                                wait_vmem_sources();
+                                detail::pin_in_vgprs(v_lse);
+                                kept_lse[j0 + j] = v_lse;
+                            }
                             else
                                 store_lse(i_row, lse_row());
                         }

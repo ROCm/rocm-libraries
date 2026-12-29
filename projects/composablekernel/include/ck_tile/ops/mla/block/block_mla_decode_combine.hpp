@@ -73,12 +73,13 @@ struct BlockMlaDecodeCombine
         constexpr auto kStoreScope =
             kInPlace ? kDevice : amd_buffer_coherence_enum::coherence_default;
 
-        const MlaLdsBytes lds    = mla_to_lds(smem);
-        const index_t i_wave     = get_warp_id();
-        const index_t lane_row   = lane & (kChunkRows - 1);
-        const index_t num_chunks = max(
-            integer_divide_ceil(integer_divide_ceil(num_rows, kChunkRows) - i_share, num_shares),
-            0);
+        const MlaLdsBytes lds  = mla_to_lds(smem);
+        const index_t i_wave   = get_warp_id();
+        const index_t lane_row = lane & (kChunkRows - 1);
+        const index_t num_chunks =
+            UniformDivisor(num_shares)
+                .Quotient(
+                    max(integer_divide_ceil(num_rows, kChunkRows) - i_share + num_shares - 1, 0));
         // of the workgroup's chunks
         const auto first_row = [&](index_t i_chunk) {
             return (i_share + i_chunk * num_shares) * kChunkRows;
@@ -184,22 +185,25 @@ struct BlockMlaDecodeCombine
 #pragma clang loop unroll(disable)
             for(index_t s = 0; s < count; ++s)
             {
-                const auto part = next;
-                load(min(s + 1, count - 1));
-                const float w = exp2((LoadLse(lse_at, s) - lse_base) * log2e_v<float>);
+                float w = exp2((LoadLse(lse_at, s) - lse_base) * log2e_v<float>);
                 // All to fp32 first, by hand: the compiler makes a chain of dependent instructions
                 // of every pair.
                 float x[kLaneDims];
                 static_for<0, kLaneDims / 2, 1>{}([&](auto i) {
-                    const int32_t pair = part.v[i / 4][index_t{i % 4}];
+                    const int32_t pair = next.v[i / 4][index_t{i % 4}];
                     x[2 * i]           = bit_cast<float>(pair << 16);
                     x[2 * i + 1]       = bit_cast<float>(pair & static_cast<int32_t>(0xffff0000));
                 });
-                __builtin_amdgcn_sched_barrier(0);
+                // behind it the registers of next are free
+                wait_trans_results(w);
+                load(min(s + 1, count - 1));
                 static_for<0, kLaneDims, 1>{}([&](auto d) { acc[d] += w * x[d]; });
                 sum += w;
             }
-            const float rcp = sum == 0.f ? 0.f : 1.f / sum;
+            float rcp      = __builtin_amdgcn_rcpf(sum);
+            float log2_sum = __builtin_amdgcn_logf(sum);
+            wait_trans_results(rcp, log2_sum);
+            rcp = sum == 0.f ? 0.f : rcp;
 
             const MlaLdsBytes to =
                 out_of(i_chunk) + (lane_row * kRowPitch + i_block * kLaneDims * sizeof(ODataType));
@@ -210,7 +214,7 @@ struct BlockMlaDecodeCombine
                 mla_store_lds(to + i * 16, bit_cast<Bits>(v));
             });
             wait_vmem_sources();
-            done_lse = log(sum) + lse_base;
+            done_lse = log2_sum * static_cast<float>(1.0 / C_LOG2E) + lse_base;
         }
         lds_flush(flush_at);
         block_sync_lds();

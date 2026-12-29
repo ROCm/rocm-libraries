@@ -73,8 +73,9 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         alignas(256) __shared__ char smem[Base::kSmemSize];
         Base::LoadArguments(kargs);
 
-        const index_t i_tile  = blockIdx.x / kargs.num_splits;
-        const index_t i_share = blockIdx.x % kargs.num_splits;
+        const UniformDivisor by_shares(kargs.num_splits);
+        const index_t i_tile  = by_shares.Quotient(blockIdx.x);
+        const index_t i_share = by_shares.Remainder(blockIdx.x);
         const Line line(kargs);
 
         const index_t i_owner     = line.OwnerOf(i_share);
@@ -132,7 +133,19 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         {
             const long_index_t place =
                 PlaceOf(kargs, i_batch, Base::LoadIndex(kargs.kv_indptr, i_batch));
-            return static_cast<index_t>((place * kargs.num_splits + length / 2) / length);
+            // A division of 64 bits, by hand for the reason that UniformDivisor gives. The quotient
+            // is at most num_splits, which has less than kNumCounters.
+            constexpr index_t kBits = 14;
+            static_assert(kNumCounters == 1 << kBits);
+            long_index_t rest = place * kargs.num_splits + length / 2;
+            index_t quotient  = 0;
+            for(index_t bit = kBits - 1; bit >= 0; --bit)
+            {
+                const bool fits = rest >= length << bit;
+                rest -= fits ? length << bit : 0;
+                quotient += fits ? 1 << bit : 0;
+            }
+            return quotient;
         }
 
         // The last sequence with FirstShare at most i_share. The lanes of a wave probe sequences
@@ -173,19 +186,15 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         if(i_tile * kM0 >= seq.num_rows)
             return;
 
-        // Opaque to the compiler, which would keep all that derives from the plain id across a loop
-        // over sequences, in registers the pipeline needs.
-        index_t lane = get_lane_id();
-        asm volatile("" : "+v"(lane));
-
-        const auto result = Base::RunTile(kargs,
+        const auto result  = Base::RunTile(kargs,
                                           seq,
                                           i_tile,
                                           seq.TokensBefore(i_part, num_parts),
                                           seq.TokensBefore(i_part + 1, num_parts),
-                                          lane,
+                                          Pipeline::MakeLaneId(),
                                           smem);
-        const auto out    = Base::GetOutput(kargs, seq);
+        const index_t lane = Pipeline::MakeLaneId();
+        const auto out     = Base::GetOutput(kargs, seq);
         if(num_parts == 1)
             Base::StoreResult(
                 kargs.v_scale, result, out.o, out.lse, i_tile * kM0, seq.num_rows, lane, smem);
@@ -243,8 +252,9 @@ struct MlaDecodeBalancedKernel : MlaDecodeKernelBase<Pipeline_>
         index_t step = 1;
         for(index_t level = 0; step < num_parts; ++level, step *= kRadix)
         {
-            const index_t first = i_part / (step * kRadix) * (step * kRadix);
-            const index_t count = min(integer_divide_ceil(num_parts - first, step), kRadix);
+            const UniformDivisor by_step(step);
+            const index_t first = i_part - UniformDivisor(step * kRadix).Remainder(i_part);
+            const index_t count = min(by_step.Quotient(num_parts - first + step - 1), kRadix);
             // a group of one is where the next level looks for it
             if(count == 1)
                 continue;

@@ -1736,6 +1736,82 @@ CK_TILE_DEVICE void wait_valu()
 #endif
 }
 
+namespace detail {
+// Opaque to the compiler: what makes x stays ahead of this, and what uses it behind.
+// x has to be in one of the first 256 VGPRs for it, of which many at a time make others spill.
+template <typename T>
+CK_TILE_DEVICE void pin_in_vgprs([[maybe_unused]] T& x)
+{
+#if defined(__HIP_DEVICE_COMPILE__)
+    asm volatile("" : "+v"(x));
+#endif
+}
+} // namespace detail
+
+// Ahead of the first use of the results of transcendental instructions (exp, log, rcp, ...), in all
+// kernels for gfx1250: an instruction that reads such a result can get the old value of the
+// register, however far behind it comes, unless va_vdst(0) is in between. Clang inserts that wait
+// from llvm/llvm-project#252731 on. It waits for the WMMAs in flight too: best once for many, of
+// which an array can be pinned one by one ahead of this (detail::pin_in_vgprs).
+template <typename... Ts>
+CK_TILE_DEVICE void wait_trans_results([[maybe_unused]] Ts&... results)
+{
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__)
+    __builtin_amdgcn_sched_barrier(0);
+    (detail::pin_in_vgprs(results), ...);
+    asm volatile("s_wait_alu depctr_va_vdst(0)" ::: "memory");
+    __builtin_amdgcn_sched_barrier(0);
+#endif
+}
+
+// Divides by a run-time number that is the same for all lanes, 0 < divisor < 2^31. What compilers
+// make of a division uses v_rcp, whose result they do not wait for, see wait_trans_results. The
+// dividends, not negative either, can differ between the lanes.
+struct UniformDivisor
+{
+    uint32_t divisor;
+    uint32_t inverse; // 2^32 / divisor, a little less
+
+    CK_TILE_DEVICE explicit UniformDivisor(int32_t divisor_)
+        : divisor(static_cast<uint32_t>(divisor_)), inverse(0)
+    {
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__)
+        // opaque: else the compiler keeps the rcp of a divisor in a VGPR from one use to the next
+        uint32_t d = divisor;
+        asm volatile("" : "+s"(d));
+        float rcp = __builtin_amdgcn_rcpf(static_cast<float>(d));
+        wait_trans_results(rcp);
+        // a few steps below 2^32: the estimate must not be too large, whatever the rcp rounds to
+        const uint32_t estimate = __builtin_amdgcn_readfirstlane(
+            static_cast<uint32_t>(rcp * bit_cast<float>(uint32_t{0x4f7ffffa})));
+        inverse = estimate + MulHi(estimate, 0u - divisor * estimate);
+#endif
+    }
+    CK_TILE_DEVICE int32_t Quotient(int32_t dividend) const
+    {
+#if defined(__gfx125__) && defined(__HIP_DEVICE_COMPILE__)
+        const uint32_t n = static_cast<uint32_t>(dividend);
+        uint32_t q       = MulHi(n, inverse);
+        // up to two too small
+        q += n - q * divisor >= divisor ? 1 : 0;
+        q += n - q * divisor >= divisor ? 1 : 0;
+        return static_cast<int32_t>(q);
+#else
+        return dividend / static_cast<int32_t>(divisor);
+#endif
+    }
+    CK_TILE_DEVICE int32_t Remainder(int32_t dividend) const
+    {
+        return dividend - Quotient(dividend) * static_cast<int32_t>(divisor);
+    }
+
+    private:
+    CK_TILE_DEVICE static uint32_t MulHi(uint32_t a, uint32_t b)
+    {
+        return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) >> 32);
+    }
+};
+
 // Until the LDS and memory instructions issued so far have read their registers. For the same
 // kernels as wait_valu, behind stores whose registers are written soon: clang before 24 can drop
 // the wait it needs there.
