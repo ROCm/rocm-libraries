@@ -633,7 +633,7 @@ kernel written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
 emits. It does so for the kernels of GirFrameMode Own, which StinkyTofu orders
 from the contract (the `tdm3` family), and for those of Lower, whose memory
-tokens it derives from the contract (the `tdm2_pgr2` family); see
+tokens it derives from the contract (`Mode.LOWERED_FAMILIES`); see
 [Enabling](gir-frame-passes.md#enabling).
 
 **Actions and anchors.** The span StinkyTofu analyses runs from the first

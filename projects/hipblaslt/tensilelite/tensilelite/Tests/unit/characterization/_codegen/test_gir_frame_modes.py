@@ -18,7 +18,18 @@ pytestmark = pytest.mark.unit
 _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
 _TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
 _ZGEMM = "tensilelite/Tests/common/gemm/gfx12/zgemm_gfx1250.yaml"
+_STREAMK = "tensilelite/Tests/common/streamk/gfx1250/core/"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
+
+
+#: Kernels Lower takes, by what each entry brings: `(config, problem, limit)`.
+_LOWERED = {
+    "tdm2_pgr2": (corpus.CORPUS_CONFIG, 0, 1),
+    "tdm2_pgr1": ("tensilelite/Tests/common/gsu/store_remap_accumulation_gfx1250.yaml", 0, 1),
+    "tdm2_pgr1_one_wave": ("tensilelite/Tests/common/gemm/gfx12/cgemm_gfx1250.yaml", 1, 1),
+    # StreamK with HalfPLR, at PGR1 and at PGR2.
+    "half_plr": (_STREAMK + "sk_mxf8gemm_tdm_split.yaml", 1, 3),
+}
 
 
 def _mode(value):
@@ -92,19 +103,20 @@ def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled()
         assert filled == {trip[-1][1]} and trip[0][1] not in filled, base
 
 
-def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(tmp_path):
+@pytest.mark.parametrize("name", _LOWERED)
+def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(name, tmp_path):
     """Lowering takes the recorder, Finalize, the contract StinkyTofu imports, the tokens it derives
     and both frame dumps through a real kernel. StinkyTofu refuses a kernel whose derived tokens
     are not its writer's, and FrameDiff finds TensileLite's frame and StinkyTofu's in agreement."""
     from tensilelite.Components.GirFrame.FrameDiff import compare_directory
-    entry = next(entry for entry in corpus.MANIFEST
-                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
+    entry = corpus.Entry(*_LOWERED[name], frozenset())
     frames = os.path.join(str(tmp_path), "frames")
     off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
                                 overrides=_mode("off"))
     lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"),
                                   overrides={"StinkyTofuGirFrameDumpDir": frames})
-    assert corpus.modeChanges(off, lower) == {("off", "lower"): 1}
+    assert not lower["failures"] and not [kernel for kernel in lower["kernels"] if kernel["err"]]
+    assert corpus.modeChanges(off, lower)[("off", "lower")]
     assert corpus.compareDigests(off, lower) == []
     reports = compare_directory(frames)
     assert reports and not [str(report) for report in reports if report.errors()]

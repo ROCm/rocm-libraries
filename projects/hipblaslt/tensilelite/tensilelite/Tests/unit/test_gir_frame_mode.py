@@ -58,13 +58,13 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(TDM3) == Mode.OWN
     assert Mode.keepsLegacyTripleBuffer(TDM3)
-    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
+    for pgr in (0, 1, 2):
+        assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=pgr)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
 
 def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens():
-    assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=1)) == Mode.OFF
     assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchAcrossPersistent=True)) == Mode.OFF
 
 

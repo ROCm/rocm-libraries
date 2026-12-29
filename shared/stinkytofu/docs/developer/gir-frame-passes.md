@@ -135,8 +135,8 @@ of three modes:
 TensileLite's `girFrameMode` (`Components/GirFrame/Mode.py`) picks the mode of
 each kernel: Own for a UseLoopModel kernel and for one with three LDS buffers
 (`tdm3`), Lower for a two-buffer kernel whose LDS accesses its GIR frame
-recorder describes (the `tdm2_pgr2` family, less what `Mode.notYetRecorded`
-names), and Off for the others. `StinkyTofuGirFrameOwnFamilies` moves a family
+recorder describes (the families `Mode.LOWERED_FAMILIES` lists, less what
+`Mode.notYetRecorded` names), and Off for the others. `StinkyTofuGirFrameOwnFamilies` moves a family
 from Lower to Own; none is open yet. The `StinkyTofuGirFrameMode` global forces
 Off, or Lower wherever a kernel can be lowered. The contract of a kernel written
 without the loop model is derived from the LDS-address swaps the recorder
