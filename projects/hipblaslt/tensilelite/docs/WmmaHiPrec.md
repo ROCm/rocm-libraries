@@ -129,30 +129,6 @@ the wave tile has at least 64 blocks, and for DoubleStep when both sides are at 
 A ready VALU that feeds a WMMA goes before ds_loads and other fillers. It is only useful together
 with a larger lead. KernelWriter sets it for DoubleStep, with the lead of 48.
 
-### `WmmaFlipClearWindows` (int, default 0 = off)
-
-FlipNegate gets one loop per wave coin from `RegionClonePass`, after the scheduler has placed the XORs
-of both coins together. Half of them are then deleted, and the rest run right up to the LDS barriers,
-so the WMMA queue is empty when the wave waits. `WmmaFlipPlacementPass` places the XORs of each loop
-again: from 10 WMMAs behind the ds_load up to the first use, at most 3 per WMMA, and none in the last
-N WMMAs before a barrier wait or a stage end. Flips may cross a stage or the back-edge; the loop entry
-then gets the flips it misses. The pass computes `s_wait_dscnt` again and replays the old and the new
-order symbolically. It leaves the loop unchanged if an operand would differ, if code after the loop
-reads a VGPR the loop loads, or if the flips do not all use one mask that stays constant in the loop.
-Loops that are not cloned per coin toggle their mask every K step, so a flip must not cross the toggle.
-
-KernelWriter sets 14 for FlipNegate without MX blocks at MIWaveTile 8x8 and VectorWidthB below 8. With
-VectorWidthB 8 some kernels get slower, so it stays off there.
-
-### `DsWarDelayWmmas` (int, default 0 = off)
-
-The scheduler works block by block. At a stage top it does not see that the last WMMA still reads the
-MX scale registers the next ds_load overwrites, and the hazard rules then need
-`s_wait_alu va_vdst(0)`, which drains the WMMA queue. `DelayWarDsLoadPass` moves such a load N WMMAs
-later, with the other scale loads of its window. "War" in the names is write-after-read.
-
-KernelWriter sets 12 for FlipNegate with MX blocks at MIWaveTile 8x8.
-
 ### `WmmaDToValuMinSlots` (int, default 0 = off)
 
 After the loop the first VALU that restores the accumulators can follow the WMMA that writes them.

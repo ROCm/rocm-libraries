@@ -698,8 +698,7 @@ static void scheduleRegionWithMovableSideEffects(
                     return isVectorALU(succ) && !isMatrixInstruction(succ) &&
                            instVgprsOverlap(succ, /*useDest=*/false, dests);
                 });
-            const unsigned deadline =
-                valuUserFirst ? UINT_MAX - 1 : consumers.schedulingDeadline;
+            const unsigned deadline = valuUserFirst ? UINT_MAX - 1 : consumers.schedulingDeadline;
             DsInfo info{i, affinity, srcReg, kindRank, deadline};
             if (userIsParentValu)
                 parentFed.push_back(info);

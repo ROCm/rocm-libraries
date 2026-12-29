@@ -44,7 +44,6 @@
 #include "stinkytofu/transforms/asm/CFGBuilderPass.hpp"
 #include "stinkytofu/transforms/asm/DeadCodeEliminationPass.hpp"
 #include "stinkytofu/transforms/asm/DefUseAnalysisCleanup.hpp"
-#include "stinkytofu/transforms/asm/DelayWarDsLoadPass.hpp"
 #include "stinkytofu/transforms/asm/EpilogueStoreSinkPass.hpp"
 #include "stinkytofu/transforms/asm/FlattenCFGPass.hpp"
 #include "stinkytofu/transforms/asm/Gfx1250XnackHazardPass.hpp"
@@ -80,7 +79,6 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
 #include "stinkytofu/transforms/asm/TieExecMaskedWritesPass.hpp"
-#include "stinkytofu/transforms/asm/WmmaFlipPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocationRulesRegistry.hpp"
 #include "stinkytofu/transforms/asm/ra/AllocatorRegistry.hpp"
@@ -319,20 +317,6 @@ const std::vector<PassInfo> availablePasses = {
     {"LongBranchLoweringPass", [](const auto&) { return createLongBranchLoweringPass(); }},
     {"InsertClusterBarrierPass", [](const auto&) { return createInsertClusterBarrierPass(); }},
     {"TDMLoadWaveSyncPass", [](const auto&) { return createTDMLoadWaveSyncPass(); }},
-    // --DelayWarDsLoadPass[=N], --WmmaFlipPlacementPass[=clearWindows[,loadLead[,maxPerWindow]]]
-    {"DelayWarDsLoadPass",
-     [](const std::vector<std::string>& args) {
-         return args.empty() ? createDelayWarDsLoadPass()
-                             : createDelayWarDsLoadPass(std::stoi(args[0]));
-     }},
-    {"WmmaFlipPlacementPass",
-     [](const std::vector<std::string>& args) {
-         WmmaFlipPlacementOptions options;
-         if (!args.empty()) options.clearWindows = std::stoi(args[0]);
-         if (args.size() > 1) options.loadLeadWmmas = std::stoi(args[1]);
-         if (args.size() > 2) options.maxPerWindow = std::stoi(args[2]);
-         return createWmmaFlipPlacementPass(options);
-     }},
     {"RemoveWaitAluPass", [](const auto&) { return createRemoveWaitAluPass(); }},
     {"InsertWaitAluPass",
      [](const std::vector<std::string>& args) {

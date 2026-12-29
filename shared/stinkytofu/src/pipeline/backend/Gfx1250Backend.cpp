@@ -44,7 +44,6 @@
 #include "stinkytofu/transforms/asm/AccumulateInstructionSizePass.hpp"
 #include "stinkytofu/transforms/asm/AsmMovePropagationPass.hpp"
 #include "stinkytofu/transforms/asm/CFGBuilderPass.hpp"
-#include "stinkytofu/transforms/asm/DelayWarDsLoadPass.hpp"
 #include "stinkytofu/transforms/asm/EpilogueStoreSinkPass.hpp"
 #include "stinkytofu/transforms/asm/EstimateAsmCyclesPass.hpp"
 #include "stinkytofu/transforms/asm/FlattenCalleesPass.hpp"
@@ -77,7 +76,6 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
-#include "stinkytofu/transforms/asm/WmmaFlipPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
@@ -113,9 +111,8 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
     if (runScheduler && !earlyPhaseClones.empty()) {
         // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
         // bodies are each scheduled with their actual (post-deletion) v_xor set.
-        pm.addPass(createRegionClonePass(
-            std::move(earlyPhaseClones), hiPrecParitySgpr,
-            module.getModuleOptions().WmmaHiPrecPhaseHoistXors));
+        pm.addPass(createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr,
+                                         module.getModuleOptions().WmmaHiPrecPhaseHoistXors));
     }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
@@ -255,7 +252,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.wmmaParentValuLeadWindows =
                     moduleOptions.WmmaParentValuLeadWindows;
-                passFeatureConfig.dagFeatures.wmmaParentValuFirst = moduleOptions.WmmaParentValuFirst;
+                passFeatureConfig.dagFeatures.wmmaParentValuFirst =
+                    moduleOptions.WmmaParentValuFirst;
                 passFeatureConfig.dagFeatures.dsLoadForRegionValuFirst =
                     moduleOptions.DsLoadForRegionValuFirst;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
@@ -292,9 +290,6 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
                                    runScheduler, moduleOptions.DisableWaitCntRemoval,
                                    std::move(earlyPhaseClones), hiPrecParitySgpr);
-            // On the final instruction order, and before the memory waits depend on it.
-            if (runScheduler && moduleOptions.DsWarDelayWmmas > 0)
-                innerPM.addPass(createDelayWarDsLoadPass(moduleOptions.DsWarDelayWmmas));
             PB.applyExtensionPoint(PipelineExtensionPoint::InnerRegionEnd, innerPM, module);
             if (moduleOptions.EnableWaitCntInsertion) {
                 WaitCntInsertionOptions waitCntOptions;
@@ -368,14 +363,6 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         }
 
         pm.addPass(createRegionClonePass(std::move(lateClones)));
-
-        // Each coin of WmmaHiPrec FlipNegate has its own scheduled loop, with its waits and its
-        // peeled head, only now.
-        if (runScheduler && moduleOptions.WmmaFlipClearWindows > 0) {
-            WmmaFlipPlacementOptions flipOptions;
-            flipOptions.clearWindows = moduleOptions.WmmaFlipClearWindows;
-            pm.addPass(createWmmaFlipPlacementPass(flipOptions));
-        }
 
         // Register allocation (lift to SSA, colour, report, rewrite if Apply mode).
         addRegisterAllocationPasses(pm, module);

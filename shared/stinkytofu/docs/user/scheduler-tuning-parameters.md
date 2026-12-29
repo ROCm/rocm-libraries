@@ -183,14 +183,14 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 |---|---|---|---|
 | `WmmaParentValuLeadWindows` | 2 | – | How many WMMA windows before its first consumer a VALU that feeds a WMMA may issue. The ds pacer moves a ds_load that feeds a WMMA through such a VALU earlier by the same amount. `WmmaHiPrec` kernels set 48 for large wave tiles. |
 | `WmmaParentValuFirst` | false | – | A ready VALU that feeds a WMMA goes before ds_loads and other fillers, past the fill quota, while a VALU slot is free. Use it with a larger lead. `WmmaHiPrec` DoubleStep kernels set it for large wave tiles. |
+| `WmmaHiPrecPhaseHoistXors` | 0 (off) | `--RegionClonePass=hiPrecPhase,hoistXors` (pass, 64) | In the coin 1 loop of `WmmaHiPrec` FlipNegate, move up to N operand-flip XORs from the start of each block into the blocks that run before it. A moved XOR also runs when the loop exits, so do not set it for a kernel whose no-load loop reads the operands. Not set by TensileLite. |
+| `DsLoadForRegionValuFirst` | false | – | Among the ds_loads without a WMMA consumer in the region, issue those that a VALU of the region reads first. For use with `WmmaHiPrecPhaseHoistXors`. |
 
 ## Hazards and barriers
 
 | Module option | Default | CLI | Meaning |
 |---|---|---|---|
 | `WarGateWmmas` | -1 → derived `L / I` | `--war-gate-wmmas=N` | WMMAs a ds_load waits before overwriting a vgpr a WMMA read. Active only with `EnableESM2` + `EnableESM2TrackValuVsrc`. |
-| `DsWarDelayWmmas` | 0 (off) | `--DelayWarDsLoadPass=N` (pass) | After scheduling, move a ds_load that overwrites a vgpr (write-after-read) read less than 4 WMMAs before (across blocks, which `WarGateWmmas` does not see) N WMMAs later. Avoids `s_wait_alu va_vdst(0)` at a loop stage top. |
-| `WmmaFlipClearWindows` | 0 (off) | `--WmmaFlipPlacementPass=N` (pass) | After `RegionClonePass`, place the operand-flip XORs of each `WmmaHiPrec` FlipNegate loop again, with none in the last N WMMAs before a barrier wait or a stage end. |
 | `WmmaDToValuMinSlots` | 0 (off) | `--InsertCoexecHazardPass=N` (pass) | A VALU that reads or writes the D of an earlier XDL WMMA gets at least N co-execution slots (VALUs or `v_nop`s) in between, also when the WMMA's own window is smaller. The coexec rule of the pass inserts the slots behind the nearest WMMA only; this option also covers older ones. TensileLite sets 3 for `WmmaHiPrec` kernels, the most that their WMMAs need, and an override can only raise it there. |
 | `ClusterBarrierRule3SignalLeadCycles` | -1 → heuristic | – | Cluster-barrier Rule 3 signal lead: 200 if the main loop's WMMA latency sum > 500, else 100. See [Insert cluster barrier pass](../developer/cluster-barrier.md). |
 | `ReduceClusterBarrierPerLoop` | -1 → heuristic | – | `1`: first Rule 3 handshake of each enclosing loop, then another after each 2000 estimated cycles. Nearby HalfPLR / ExpandPointerSwap copies still share one handshake. `0`: every loop trigger handshakes. Unset turns on when the main loop's WMMA latency sum > 2500 and that sum / ds_load count >= 5. See [Insert cluster barrier pass](../developer/cluster-barrier.md). |

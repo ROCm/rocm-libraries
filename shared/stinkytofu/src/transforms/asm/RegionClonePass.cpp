@@ -742,7 +742,7 @@ bool readAfterLoop(const std::unordered_set<BasicBlock*>& loopBBs,
 /// code after the loop reads an operand (readAfterLoop), e.g. a no-load loop. The XORs of the loop
 /// header go both into the back-edge block and into \p entryBB, the new block in front of the copy.
 size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryBB, int parity,
-                       int maxPerBlock) {
+                     int maxPerBlock) {
     const std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
     std::vector<std::pair<BasicBlock*, std::vector<StinkyInstruction*>>> plan;
     for (BasicBlock* bb : copyBBs) {
@@ -805,8 +805,8 @@ size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryB
     return moved;
 }
 
-bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId,
-                      size_t& jobIdx, int preResolvedParity = -1, int hoistXors = 0) {
+bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId, size_t& jobIdx,
+                      int preResolvedParity = -1, int hoistXors = 0) {
     auto fail = [&](const std::string& why) {
         PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
                              << "): " << why << "; recipe off\n");
@@ -999,8 +999,8 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
             if (BasicBlock* tb = findBlockByLabel(func, target)) func.addEdge(cb, tb);
         }
         const bool fallsThrough =
-            term == nullptr || !((isBranch(*term) && !isConditionalBranch(*term)) ||
-                                 isEndOfFunction(*term));
+            term == nullptr ||
+            !((isBranch(*term) && !isConditionalBranch(*term)) || isEndOfFunction(*term));
         if (fallsThrough && i + 1 < copyBBs.size()) func.addEdge(cb, copyBBs[i + 1]);
     }
     appendBranchTo(func, *copyBBs.back(), exitBB, exitBB->getLabel(), archId);
@@ -1116,7 +1116,8 @@ class RegionClonePass : public StinkyInstPass {
                 const std::string& l = bb.getLabel();
                 if (l.size() > phasePrefix.size() + phaseSuffix.size() &&
                     l.rfind(phasePrefix, 0) == 0 &&
-                    l.compare(l.size() - phaseSuffix.size(), phaseSuffix.size(), phaseSuffix) == 0) {
+                    l.compare(l.size() - phaseSuffix.size(), phaseSuffix.size(), phaseSuffix) ==
+                        0) {
                     targets.push_back(l);
                 }
             }
@@ -1165,8 +1166,8 @@ int findHiPrecParitySgpr(Function& func) {
     return hiPrecSymIdx(func, kHiPrecParitySym);
 }
 
-std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList,
-                                            int hiPrecParitySgpr, int hiPrecHoistXors) {
+std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr,
+                                            int hiPrecHoistXors) {
     return std::make_unique<RegionClonePass>(std::move(cloneList), hiPrecParitySgpr,
                                              hiPrecHoistXors);
 }

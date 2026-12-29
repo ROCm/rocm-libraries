@@ -9035,17 +9035,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           stinky_module_options["WmmaParentValuFirst"] = True
         elif wmmaHiPrec == "FlipNegate" and miwt[0] * miwt[1] >= 64:
           stinky_module_options["WmmaParentValuLeadWindows"] = 48
-          # The scheduler runs before each coin gets its own loop. F8: place the XORs of each loop
-          # again, clear of the barriers. MXF8: that gains nothing, but the scale ds_loads at a
-          # stage top drain the WMMA queue; issue them later.
-          # F8 with VectorWidthB 8 keeps its order: some of those kernels get slower.
-          # Measured at MIWaveTile 8x8 only.
-          if (miwt[0], miwt[1]) != (8, 8):
-            pass
-          elif kernel["ProblemType"].get("MXBlockA", 0) or kernel["ProblemType"].get("MXBlockB", 0):
-            stinky_module_options["DsWarDelayWmmas"] = 12
-          elif kernel["VectorWidthB"] < 8:
-            stinky_module_options["WmmaFlipClearWindows"] = 14
       # logical-IR migration (Phase 4): hand the MXScaleVgprInterleave plan to the
       # StinkyTofu lowering pass that ports remapMXScaleInterleave. One entry per
       # interleaved MXS scale block: "<base>=<pieceSize>" (base = the regName the
