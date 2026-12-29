@@ -4,9 +4,9 @@
 """The activation cache is per target.
 
 KernelWriter shares one ActivationModule (``ExternClasses.activation``) across every
-kernel in the process. A cached activation body bakes in arch caps: on gfx1250
-``TransOpWait`` adds an ``s_nop`` after each transcendental op, and gfx1151 has no
-such wait. A body cached for one target must not be returned for another.
+kernel in the process. Rendering the GELU body expands ``SNopTransOpWait`` using
+the target's ``TransOpWait`` cap: gfx1250 emits ``s_nop``, while gfx1151 does not.
+The cache must keep separate entries keyed by ``(isa, wavefrontSize)``.
 """
 
 import pytest
@@ -36,6 +36,11 @@ def _fresh(arch):
     return _gelu(ActivationModule(), 0, 1)
 
 
+# Cache key per target: ``(isa, wavefrontSize)``. Mirrors the tuples asserted in
+# ``test_cached_body_is_reused_for_the_same_target``.
+_CACHE_TARGET = {"gfx1151": ((11, 5, 1), 32), "gfx1250": ((12, 5, 0), 32)}
+
+
 def test_writers_share_one_activation_module():
     # The reason the cache must be keyed by target: it outlives each kernel.
     assert ExternClasses().activation is ExternClasses().activation
@@ -51,6 +56,10 @@ def test_cached_body_is_not_reused_for_another_target(first, second):
     _gelu(module, 0, 1)
     use_isa(second, 32)
     assert _gelu(module, 0, 1) == expected
+    # Rendering can select waits for the current target even with a shared
+    # composite, so also verify that the cache keeps distinct entries.
+    assert [info.target for info in module.cacheDict["gelu"]["S"]] == [
+        _CACHE_TARGET[first], _CACHE_TARGET[second]]
 
 
 def test_cached_body_is_reused_for_the_same_target():
