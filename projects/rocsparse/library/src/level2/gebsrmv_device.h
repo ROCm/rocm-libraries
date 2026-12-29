@@ -53,7 +53,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // Each wavefront processes a row of the BSR block.
         // If the number of BSR block rows exceed the number of wavefronts, each wavefront
@@ -142,7 +143,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum = static_cast<T>(0);
@@ -221,7 +223,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum0 = static_cast<T>(0);
@@ -331,7 +334,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum0 = static_cast<T>(0);
@@ -452,7 +456,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum0 = static_cast<T>(0);
@@ -572,7 +577,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum = static_cast<T>(0);
@@ -803,7 +809,8 @@ namespace rocsparse
 
         // BSR row entry and exit point
         const rocsparse_int row_begin = bsr_row_ptr[row] - idx_base;
-        const rocsparse_int row_end   = bsr_row_ptr[row + 1] - idx_base;
+        const rocsparse_int row_end
+            = (alpha != static_cast<T>(0)) ? bsr_row_ptr[row + 1] - idx_base : row_begin;
 
         // BSR block row accumulator
         T sum = static_cast<T>(0);

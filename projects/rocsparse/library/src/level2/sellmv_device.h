@@ -63,7 +63,9 @@ namespace rocsparse
         const int64_t row = static_cast<int64_t>(sell_slice_size) * sliceid + tidx;
 
         const I start = (row < m) ? sell_slice_offsets[sliceid] - idx_base : 0;
-        const I end   = (row < m) ? sell_slice_offsets[sliceid + 1] - idx_base : 0;
+        const I end   = (row < m && alpha != static_cast<T>(0))
+                            ? sell_slice_offsets[sliceid + 1] - idx_base
+                            : 0;
 
         T sum = static_cast<T>(0);
 
@@ -138,7 +140,9 @@ namespace rocsparse
             const bool row_in_range = (row < m && local_row < sell_slice_size);
 
             const I start = row_in_range ? sell_slice_offsets[sliceid] - idx_base : 0;
-            const I end   = row_in_range ? sell_slice_offsets[sliceid + 1] - idx_base : 0;
+            const I end   = (row_in_range && alpha != static_cast<T>(0))
+                                ? sell_slice_offsets[sliceid + 1] - idx_base
+                                : 0;
 
             T sum = static_cast<T>(0);
 

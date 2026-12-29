@@ -223,6 +223,62 @@ namespace
         spmv<float>(handle, rocsparse_spmv_alg_ell, ell, A.m, A.n);
     }
 
+    TEST_F(AlphaZeroDevice, spmv_sell)
+    {
+        const host_csr<float> A = make_matrix<float>(700, 400, 0, 150, 7);
+        // Slices of more than 128 rows take the large slice kernel.
+        for(const int32_t slice : {4, 256})
+        {
+            const host_sell<float> S = to_sell(A, slice);
+            device_vector<int32_t> soff(S.offsets), scol(S.col);
+            device_vector<float>   sval(S.val);
+            ASSERT_TRUE(soff.ptr && scol.ptr && sval.ptr);
+            spmat_guard            mat;
+            const rocsparse_status st = rocsparse_create_sell_descr(
+                &mat.d, A.m, A.n, A.nnz(), slice, S.colval, soff, scol, sval, i32, i32, base0, f32);
+            ASSERT_EQ(st, rocsparse_status_success);
+            spmv<float>(handle, rocsparse_spmv_alg_sell, mat, A.m, A.n, /* device_only */ true);
+        }
+    }
+
+    TEST_F(AlphaZeroDevice, gebsrmv)
+    {
+        // One shape per kernel class 1xn, 2xn, 3xn, 4xn, mxn, mxn_16 and general.
+        const std::pair<int32_t, int32_t> dims[]
+            = {{1, 3}, {2, 3}, {3, 2}, {4, 5}, {6, 3}, {10, 4}, {20, 3}};
+        for(const auto& d : dims)
+        {
+            SCOPED_TRACE(::testing::Message() << "gebsrmv " << d.first << "x" << d.second);
+            const auto                   dir = rocsparse_direction_row;
+            const host_bsr<float>        A   = make_bsr<float>(120, 90, 5, d.first, d.second, dir);
+            device_vector<rocsparse_int> dptr(convert_vector<rocsparse_int>(A.ptr)),
+                dind(convert_vector<rocsparse_int>(A.ind));
+            device_vector<float> dval(A.val), dx(nan_vector<float>(size_t(A.nb) * A.cbd));
+            mat_descr            descr;
+            ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && descr.d);
+            expect_beta_y<float>(
+                handle, size_t(A.mb) * A.rbd, [&](const float* alpha, const float* beta, float* y) {
+                    ASSERT_EQ(gebsrmv<float>(handle,
+                                             dir,
+                                             op_n,
+                                             A.mb,
+                                             A.nb,
+                                             A.nnzb(),
+                                             alpha,
+                                             descr.d,
+                                             dval.ptr,
+                                             dptr.ptr,
+                                             dind.ptr,
+                                             A.rbd,
+                                             A.cbd,
+                                             dx.ptr,
+                                             beta,
+                                             y),
+                              rocsparse_status_success);
+                });
+        }
+    }
+
     TEST_F(AlphaZeroDevice, gemvi)
     {
         const rocsparse_int        m = 300, n = 200;
