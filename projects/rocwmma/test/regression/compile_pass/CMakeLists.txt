@@ -29,16 +29,17 @@
 # Each source becomes an object library in the default build, so a regression
 # fails the build. Nothing runs and nothing is installed.
 
-# Mixed float8_t x bfloat8_t mma_sync is supported on gfx1200 and gfx1201.
-# The kernel has no architecture guard, so the host pass compiles it as well.
-# The other targets correctly reject mixed fp8 in their device pass, so they
-# are removed from this source.
+# Mixed fp8 x bf8 mma_sync is supported on gfx942 (float8_fnuz_t x bfloat8_fnuz_t),
+# gfx950, gfx1200 and gfx1201 (float8_t x bfloat8_t).
+# The kernels have no architecture guard, so the host pass compiles them as well.
+# Targets without these fp8 formats correctly reject mixed fp8 in their device
+# pass, so they are removed from this source.
 set(ROCWMMA_MIXED_FP8_TARGETS ${GPU_TARGETS})
-list(FILTER ROCWMMA_MIXED_FP8_TARGETS INCLUDE REGEX "^gfx120[01]")
+list(FILTER ROCWMMA_MIXED_FP8_TARGETS INCLUDE REGEX "^gfx(942|950|120[01])")
 if(ROCWMMA_MIXED_FP8_TARGETS)
-    set(ROCWMMA_MIXED_FP8_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/mixed_fp8_wmma.cpp)
-    add_library(mixed_fp8_wmma_builds OBJECT ${ROCWMMA_MIXED_FP8_SOURCE})
-    target_link_libraries(mixed_fp8_wmma_builds PRIVATE rocwmma)
+    set(ROCWMMA_MIXED_FP8_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/mixed_fp8_mma.cpp)
+    add_library(mixed_fp8_mma_builds OBJECT ${ROCWMMA_MIXED_FP8_SOURCE})
+    target_link_libraries(mixed_fp8_mma_builds PRIVATE rocwmma)
 
     # Source options follow the --offload-arch options of hip::device.
     set(ROCWMMA_MIXED_FP8_EXCLUDED_TARGETS ${GPU_TARGETS})
@@ -47,5 +48,5 @@ if(ROCWMMA_MIXED_FP8_TARGETS)
     set_source_files_properties(${ROCWMMA_MIXED_FP8_SOURCE}
                                 PROPERTIES COMPILE_OPTIONS "${ROCWMMA_MIXED_FP8_EXCLUDED_TARGETS}")
 else()
-    message(STATUS "rocWMMA: skipping mixed_fp8_wmma_builds; GPU_TARGETS must include gfx1200 or gfx1201")
+    message(STATUS "rocWMMA: skipping mixed_fp8_mma_builds; GPU_TARGETS must include gfx942, gfx950, gfx1200 or gfx1201")
 endif()

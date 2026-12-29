@@ -8,6 +8,7 @@ Documentation for rocWMMA is available at
 ### Added
 
 * Added gfx1251 wave32 WMMA support, including native FP64 16x16x4 operations and repeated operations for larger K, with target detection, sample support, and focused validation tests.
+* Added `mma_sync` support for mixed FP8 x BF8 inputs on gfx942 (`float8_fnuz_t` with `bfloat8_fnuz_t`, in either order) and gfx950 (`float8_t` with `bfloat8_t`, in either order). These combinations previously failed to compile with "Input fragment register layouts do not match", although the MFMA instructions were available.
 
 ### Changed
 
@@ -20,6 +21,7 @@ Documentation for rocWMMA is available at
 ### Resolved issues
 
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
+* Fixed a `-Wconstant-logical-operand` warning from `mma_config.hpp` in every hipRTC compilation that includes `rocwmma.hpp`.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed `mma_sync` leaving the accumulator unchanged for fragments larger than 16 in both M and N with a small K, for example 32x32x4 float16 and bfloat16 and 32x32x8 int8, float8 and bfloat8 on gfx9, and 32x64x2 float16 on gfx11 and gfx12. These fragments are computed as 16x16 blocks, and K is now padded with zeros so that each block has an MMA instruction. 32x32x2 float32 on gfx9, which failed to compile, is fixed by the same change. Fragments of the wave size in both M and N (64x64 on gfx9, 32x32 on gfx11 and gfx12) are not padded, because `apply_register_file` uses this size. They still need a K of at least one register per thread in a 16x16 block, for example 8 for float16 on gfx9.
 

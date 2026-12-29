@@ -38,22 +38,37 @@ namespace rocwmma
 {
     namespace detail
     {
+        // Whether the current target has mma instructions for mixed fp8 x bf8 inputs.
+        // Both inputs use one fp8 format: OCP float8_t and bfloat8_t on gfx950 and
+        // gfx12, or FNUZ float8_fnuz_t and bfloat8_fnuz_t on gfx942. Other targets
+        // reject mixed fp8 inputs. The host pass accepts both formats: it compiles the
+        // kernels of every target, and the device pass of each target checks the
+        // operation.
+        template <typename A, typename B>
+        struct is_mixed_fp8_supported
+            : bool_constant<(((bool)(ROCWMMA_ARCH_GFX950) || (bool)(ROCWMMA_ARCH_GFX12)
+                              || (bool)(ROCWMMA_ARCH_HOST))
+                             && ((is_same_v<A, float8_t> && is_same_v<B, bfloat8_t>)
+                                 || (is_same_v<A, bfloat8_t> && is_same_v<B, float8_t>)))
+                            || (((bool)(ROCWMMA_ARCH_GFX942) || (bool)(ROCWMMA_ARCH_HOST))
+                                && ((is_same_v<A, float8_fnuz_t> && is_same_v<B, bfloat8_fnuz_t>)
+                                    || (is_same_v<A, bfloat8_fnuz_t>
+                                        && is_same_v<B, float8_fnuz_t>)))>
+        {
+        };
+
         template <typename LayoutA, typename LayoutB>
-        struct is_mixed_fp8_wmma_layout : false_type
+        struct is_mixed_fp8_layout : false_type
         {
         };
 
         // FP8 and BF8 share the packed input layout but keep distinct types for
         // instruction selection. All other layout parameters must still match.
-        // The host pass accepts them too: it compiles the kernels of every
-        // target, and the device pass of each target checks the operation.
         template <uint32_t MmaDim, typename A, typename B, bool Interleaved,
                   RegisterLayout::Format Fmt>
-        struct is_mixed_fp8_wmma_layout<RegisterLayout::MmaInput<MmaDim, A, Interleaved, Fmt>,
-                                        RegisterLayout::MmaInput<MmaDim, B, Interleaved, Fmt>>
-            : bool_constant<(ROCWMMA_ARCH_GFX12 || ROCWMMA_ARCH_HOST)
-                            && ((is_same_v<A, float8_t> && is_same_v<B, bfloat8_t>)
-                                || (is_same_v<A, bfloat8_t> && is_same_v<B, float8_t>))>
+        struct is_mixed_fp8_layout<RegisterLayout::MmaInput<MmaDim, A, Interleaved, Fmt>,
+                                   RegisterLayout::MmaInput<MmaDim, B, Interleaved, Fmt>>
+            : is_mixed_fp8_supported<A, B>
         {
         };
     }
@@ -129,11 +144,10 @@ namespace rocwmma
         using IOLayoutD = typename IOConfigD::IOLayout;
 
         // Sanity mma layouts
-        static_assert(
-            is_layout_same_v<typename IOLayoutA::MmaLayout, typename IOLayoutB::MmaLayout>
-                || detail::is_mixed_fp8_wmma_layout<typename IOLayoutA::MmaLayout,
-                                                     typename IOLayoutB::MmaLayout>::value,
-            "Input fragment register layouts do not match");
+        static_assert(is_layout_same_v<typename IOLayoutA::MmaLayout, typename IOLayoutB::MmaLayout>
+                          || detail::is_mixed_fp8_layout<typename IOLayoutA::MmaLayout,
+                                                         typename IOLayoutB::MmaLayout>::value,
+                      "Input fragment register layouts do not match");
         static_assert(
             is_layout_same_v<typename IOLayoutC::MmaLayout, typename IOLayoutD::MmaLayout>,
             "Accumulator fragment register layouts do not match");
