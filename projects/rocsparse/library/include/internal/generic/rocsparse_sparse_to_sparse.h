@@ -50,6 +50,9 @@ extern "C" {
 *  buffer_size_in_bytes  size in bytes of the \p buffer
 *
 *  \note
+*  The \ref rocsparse_format_bell and \ref rocsparse_format_sell formats are not supported.
+*
+*  \note
 *  This routine does not support batched computation.
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
@@ -58,13 +61,20 @@ extern "C" {
 *               invalid.
 *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or
 *               \p buffer_size_in_bytes pointer is invalid.
-*  \retval      rocsparse_status_invalid_size \p source has a batch count greater than one,
-*               or the block grid of a BSR \p target does not match a BSR \p source with
-*               another block dimension or direction, see the BSR note of \ref rocsparse_sparse_to_sparse.
+*  \retval      rocsparse_status_invalid_size if the size in bytes of an array of the
+*               intermediate CSR matrix does not fit in \p size_t, its row count plus one
+*               does not fit in \c int64_t, the BSR rows, columns, or nonzero entries of
+*               \p source expanded by the block dimension do not fit in \c int64_t, the
+*               expanded rows or columns of a BSR \p source with 32-bit column indices
+*               do not fit in \c int32_t, the block grid of a BSR \p target does not match
+*               a BSR \p source with another block dimension or direction (see the BSR note of \ref rocsparse_sparse_to_sparse),
+*               or \p source is batched. A batched \p target is not checked by this query;
+*               \ref rocsparse_sparse_to_sparse rejects it.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,
-*               fill mode, diagonal type, index base, or storage mode, or the intermediate
-*               CSR matrix of a BSR to BSR conversion does not fit the 32-bit index types of
-*               \p source, see the BSR note of \ref rocsparse_sparse_to_sparse.
+*               fill mode, diagonal type, index base, or storage mode, an index value or
+*               nonzero count does not fit in the index type that stores it, or the
+*               intermediate CSR matrix of a BSR to BSR conversion does not fit the 32-bit
+*               index types of \p source, see the BSR note of \ref rocsparse_sparse_to_sparse.
 *  \retval      rocsparse_status_not_implemented the conversion is not supported for the
 *               formats or data types of \p source and \p target, or a BSR to BSR conversion
 *               with another block dimension or direction is refused, see the BSR note of
@@ -303,6 +313,12 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  for each stage. The required buffer size can be different between stages.
 *
 *  \note
+*  A null value array in \p target requests a symbolic conversion, which writes only the
+*  index arrays of \p target, when \p source and \p target both use the COO, COO AoS, CSR,
+*  or CSC format, or both use the ELL format, or both use the BSR format. The other format
+*  pairs require a value array in \p target.
+*
+*  \note
 *  This routine does not support batched computation.
 *
 *  \note
@@ -347,8 +363,12 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or \p buffer
-*               is invalid.
+*  \retval      rocsparse_status_invalid_pointer \p descr, \p source, or \p target pointer is
+*               invalid, \p buffer is null while \p buffer_size_in_bytes is not zero, or,
+*               when \p source and \p target use the same format, a source row, column, or
+*               index array is set and the corresponding target array is null. In that
+*               case nothing is written to \p target. A null target value array that
+*               requests a symbolic conversion is not an error.
 *  \retval      rocsparse_status_invalid_value \p stage is not a valid enumeration.
 *  \retval      rocsparse_status_invalid_size a conversion to the same format has a
 *               \p source and a \p target with different numbers of rows or columns.
@@ -356,7 +376,7 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *               fill mode, diagonal type, index base, or storage mode, or an index value
 *               does not fit in the target index type.
 *  \retval      rocsparse_status_not_implemented the conversion is not supported for the formats
-*               or data types of \p source and \p target, or the matrix is batched.
+*               or data types of \p source and \p target, or \p source or \p target is batched.
 *  \par Example
 *  This example converts a CSR matrix into an ELL matrix.
 *  \snippet example_rocsparse_sparse_to_sparse.cpp doc example
