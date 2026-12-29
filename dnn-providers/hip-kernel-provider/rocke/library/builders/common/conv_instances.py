@@ -1199,9 +1199,11 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
         table = np.array(plan.sub_gemm_table, dtype=np.int32)
     zeroed = set(plan.zero_outputs) | set(plan.zero_workspaces)
     rt = Runtime()
-    ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
+    ptrs: dict[str, int] = {}
     launchers: list[KernelLauncher] = []
     try:
+        for name, nbytes in sizes.items():
+            ptrs[name] = rt.alloc(nbytes)
         for name, a in inputs.items():
             rt.memcpy_h2d(ptrs[name], as_u8_buffer(a), a.nbytes)
         if table is not None:
@@ -1300,11 +1302,24 @@ def reduction_length(direction: str, shape: ConvShape) -> int:
 
 
 def output_additions(built: BuiltKernel) -> int:
-    """How many partial sums the plan adds into each output element in the
-    output's own dtype when that is narrower than fp32: the split-K degree
-    of a plan that accumulates into a zeroed 16-bit output (each atomic add
-    rounds the running sum once). 0 when the output is written once, or
-    accumulated in fp32."""
+    """The split-K degree ``k`` of a plan that accumulates into a zeroed
+    16-bit output, else 0 (the output is written once, or accumulated in
+    fp32). It is the multiplier of the ``u A_i`` charge of
+    :func:`error_bound`: the roundings of the splits' partial sums ``p_j``
+    into the output, of which there are two kinds, in total at most ``k``
+    times ``u A_i``:
+
+    * each split converts its fp32 partial to the output dtype, off by at
+      most ``u |p_j|``; the splits partition the products of the element, so
+      ``sum_j |p_j| <= A_i`` and the ``k`` conversions together are off by
+      at most ``u A_i`` (not ``k u A_i``);
+    * each atomic add rounds the running sum once, off by at most ``u`` times
+      its size, and a running sum is at most ``(1 + u) A_i``; the first add
+      onto the zeroed output is exact, so ``k - 1`` adds are off by at most
+      ``(k - 1) u (1 + u) A_i`` (an add's error is carried through the later
+      ones unchanged, never grown). The ``u^2`` part is inside
+      :data:`BOUND_SAFETY`.
+    """
     plan = built.plan
     if (
         output_buffer(built) in plan.zero_outputs
@@ -1332,8 +1347,9 @@ def error_bound(
     ``u |r_i|``: one round-to-nearest store of the fp32 sum (a store that
     truncates is off by up to twice that, and fails). ``n u32 A_i``: an fp32
     sum of ``n`` exact products in any order (:func:`reduction_length`).
-    ``k u A_i``: ``k`` additions in the output dtype (:func:`output_additions`),
-    each rounding a partial sum no larger than ``A_i``. ``s`` is
+    ``k u A_i``: the ``k`` split-K partials rounded into the output dtype
+    (:func:`output_additions`): ``u A_i`` for the ``k`` conversions together,
+    ``(k - 1) u A_i`` for the ``k - 1`` rounded additions. ``s`` is
     :data:`BOUND_SAFETY`; the smallest normal covers a flush to zero.
     Nothing here is fitted to a kernel's measured error.
     """

@@ -29,10 +29,14 @@ is a collection error).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -58,6 +62,16 @@ def _selected_instances() -> list[ci.ConvInstance]:
 
 
 INSTANCES = _selected_instances()
+#: What an empty selection collects as: one skipped item that says why (an
+#: empty parameter set would skip without a reason, as ``NOTSET``). A
+#: ``--changed`` run whose diff touches no instance lands here, as it should.
+_EMPTY_SELECTION = pytest.param(
+    None,
+    id="empty-selection",
+    marks=pytest.mark.skip(
+        reason=f"the selection is empty: {IDS_ENV} names no instance"
+    ),
+)
 
 
 def _tolerance(instance: ci.ConvInstance) -> float:
@@ -81,7 +95,11 @@ def _reproduce(instance: ci.ConvInstance) -> str:
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("instance", INSTANCES, ids=lambda inst: inst.id)
+@pytest.mark.parametrize(
+    "instance",
+    INSTANCES or [_EMPTY_SELECTION],
+    ids=lambda inst: inst.id,
+)
 def test_instance_matches_reference(instance):
     from rocke.tests.gpu import current_device_arch_in
 
@@ -140,11 +158,25 @@ def test_id_file_selects_by_id_or_label(tmp_path):
     assert ci.instance_by_id(second.label) == second
 
 
+class _NoInstance(Exception):
+    """No catalog instance of a kind a block of the test below needs."""
+
+
 def _first(arch: str, direction: str, algorithm: str, accept) -> ci.ConvInstance:
     for inst in ci.catalog_instances(arch, direction):
         if inst.algorithm == algorithm and accept(inst):
             return inst
-    pytest.skip(f"no {arch} {direction} {algorithm} instance of that kind")
+    raise _NoInstance(f"{arch} {direction} {algorithm}")
+
+
+@contextlib.contextmanager
+def _block(missing: list[str]):
+    """One block of the test below: a kind of instance the catalogs no longer
+    hold ends this block only, and is named when the test skips at its end."""
+    try:
+        yield
+    except _NoInstance as gone:
+        missing.append(str(gone))
 
 
 def test_second_shape_reaches_past_the_first_tile():
@@ -153,65 +185,79 @@ def test_second_shape_reaches_past_the_first_tile():
     dilation used on the other, a split-K launch, a second channel chunk, a
     second row tile of one image, a tile's halo row, the rows past every
     filter window. Each planted in a kernel passed on the smallest shapes
-    (the last is a real gap of the patch dgrad instances)."""
+    (the last is a real gap of the patch dgrad instances).
+
+    A kind of instance no catalog holds any more skips its block alone; the
+    test then skips at its end, naming the kinds."""
+    missing: list[str] = []
+
     # Implicit-GEMM forward with a K tile wider than a 3x3 tap of one channel.
-    inst = _first(
-        "gfx950",
-        "fwd",
-        "implicit_gemm",
-        lambda i: i.identity.tile_k > 9 and i.identity.group_merge == 1,
-    )
-    s = ci.smallest_shapes(inst)[-1]
-    assert s.cpg * s.Y * s.X > inst.identity.tile_k, s.short()
-    assert s.cpg != s.kpg, s.short()
-    assert s.stride_h != s.stride_w and s.dilation_h != s.dilation_w, s.short()
-    assert s.Hi != s.Wi, s.short()
+    with _block(missing):
+        inst = _first(
+            "gfx950",
+            "fwd",
+            "implicit_gemm",
+            lambda i: i.identity.tile_k > 9 and i.identity.group_merge == 1,
+        )
+        s = ci.smallest_shapes(inst)[-1]
+        assert s.cpg * s.Y * s.X > inst.identity.tile_k, s.short()
+        assert s.cpg != s.kpg, s.short()
+        assert s.stride_h != s.stride_w and s.dilation_h != s.dilation_w, s.short()
+        assert s.Hi != s.Wi, s.short()
 
     # A split-capable implicit-GEMM wgrad binary is launched split.
-    inst = _first(
-        "gfx950",
-        "wgrad",
-        "implicit_gemm",
-        lambda i: i.identity.split_k > 1 and not i.identity.two_stage,
-    )
-    s = ci.smallest_shapes(inst)[-1]
-    assert ci.build(inst, s).plan.split_k >= 2, s.short()
+    with _block(missing):
+        inst = _first(
+            "gfx950",
+            "wgrad",
+            "implicit_gemm",
+            lambda i: i.identity.split_k > 1 and not i.identity.two_stage,
+        )
+        s = ci.smallest_shapes(inst)[-1]
+        assert ci.build(inst, s).plan.split_k >= 2, s.short()
 
     # Direct non-grouped: two input channel chunks.
-    inst = _first(
-        "gfx950",
-        "fwd",
-        "direct_nongrouped",
-        lambda i: "split_c" not in json.loads(i.identity.knobs),
-    )
-    s = ci.smallest_shapes(inst)[-1]
-    assert s.C > json.loads(inst.identity.knobs)["ck"], s.short()
+    with _block(missing):
+        inst = _first(
+            "gfx950",
+            "fwd",
+            "direct_nongrouped",
+            lambda i: "split_c" not in json.loads(i.identity.knobs),
+        )
+        s = ci.smallest_shapes(inst)[-1]
+        assert s.C > json.loads(inst.identity.knobs)["ck"], s.short()
 
     # Implicit-GEMM dgrad: a full M tile ending inside an image row with the
     # next row in the image; at stride 2 without padding, input rows past
     # every filter window (their dX is zero and has to be written).
-    for inst in ci.catalog_instances("gfx950", "dgrad"):
-        if inst.algorithm != "implicit_gemm":
-            continue
-        s = ci.smallest_shapes(inst)[-1]
-        if inst.record.get("dy_halo"):
-            tm = inst.identity.tile_m
-            assert s.Hi * s.Wi > tm + s.Wi + 1 and tm % s.Wi, (inst.id, s.short())
-        if inst.record.get("patch") and ci.admits(inst, replace(s, Wi=s.Wi + 1))[0]:
-            assert (s.Hi - s.Y) % s.stride_h or (s.Wi - s.X) % s.stride_w, (
-                inst.id,
-                s.short(),
-            )
+    with _block(missing):
+        seen = 0
+        for inst in ci.catalog_instances("gfx950", "dgrad"):
+            if inst.algorithm != "implicit_gemm":
+                continue
+            seen += 1
+            s = ci.smallest_shapes(inst)[-1]
+            if inst.record.get("dy_halo"):
+                tm = inst.identity.tile_m
+                assert s.Hi * s.Wi > tm + s.Wi + 1 and tm % s.Wi, (inst.id, s.short())
+            if inst.record.get("patch") and ci.admits(inst, replace(s, Wi=s.Wi + 1))[0]:
+                assert (s.Hi - s.Y) % s.stride_h or (s.Wi - s.X) % s.stride_w, (
+                    inst.id,
+                    s.short(),
+                )
+        if not seen:
+            raise _NoInstance("gfx950 dgrad implicit_gemm")
 
     # A family probed on one-column images: every filter tap reads the image.
-    inst = _first(
-        "gfx950",
-        "wgrad",
-        "direct_wgrad_dw_mfma",
-        lambda i: json.loads(i.identity.knobs).get("unfold_n", 1) > 1,
-    )
-    s = ci.smallest_shapes(inst)[-1]
-    assert s.Wi >= (s.X + 1) // 2 and s.Hi >= (s.Y + 1) // 2, s.short()
+    with _block(missing):
+        inst = _first(
+            "gfx950",
+            "wgrad",
+            "direct_wgrad_dw_mfma",
+            lambda i: json.loads(i.identity.knobs).get("unfold_n", 1) > 1,
+        )
+        s = ci.smallest_shapes(inst)[-1]
+        assert s.Wi >= (s.X + 1) // 2 and s.Hi >= (s.Y + 1) // 2, s.short()
 
     # Implicit-GEMM dgrad on any geometry, and patch dgrad: some dX row or
     # column that no filter window covers (its zero has to be stored).
@@ -220,22 +266,31 @@ def test_second_shape_reaches_past_the_first_tile():
         read = {o * stride - pad + t * dil for o in range(out) for t in range(filt)}
         return any(r not in read for r in range(size))
 
-    for inst in ci.catalog_instances("gfx950", "dgrad"):
-        rec = inst.record
-        if inst.algorithm != "implicit_gemm" or (
-            "stride" in rec and not rec.get("patch")
-        ):
-            continue
-        assert any(
-            uncovered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
-            or uncovered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w)
-            for s in ci.smallest_shapes(inst)
-        ), inst.id
+    with _block(missing):
+        seen = 0
+        for inst in ci.catalog_instances("gfx950", "dgrad"):
+            rec = inst.record
+            if inst.algorithm != "implicit_gemm" or (
+                "stride" in rec and not rec.get("patch")
+            ):
+                continue
+            seen += 1
+            assert any(
+                uncovered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+                or uncovered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w)
+                for s in ci.smallest_shapes(inst)
+            ), inst.id
+        if not seen:
+            raise _NoInstance("gfx950 dgrad implicit_gemm (any geometry)")
 
     # Windowed depthwise dgrad: two row tiles of one image.
-    inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
-    s = ci.smallest_shapes(inst)[-1]
-    assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
+    with _block(missing):
+        inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
+        s = ci.smallest_shapes(inst)[-1]
+        assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
+
+    if missing:
+        pytest.skip(f"no catalog instance of: {', '.join(missing)}")
 
 
 def _rounded(values: np.ndarray, dtype: str) -> np.ndarray:
@@ -275,3 +330,86 @@ def test_element_bound_sees_what_a_peak_bound_cannot():
     unwritten[7] = np.nan
     assert not ci.compare_to_bound(unwritten, ref, bound).passed
     assert not ci.compare_to_bound(np.zeros_like(ref), ref, bound).passed
+
+
+def test_a_missing_family_skips_only_its_own_block(monkeypatch):
+    """A family gone from the catalogs skips the test at the end, after every
+    other block ran (the last block's depthwise dgrad instance is reached)."""
+    real = ci.catalog_instances
+    monkeypatch.setattr(
+        ci,
+        "catalog_instances",
+        lambda arch, direction: [
+            i for i in real(arch, direction) if i.algorithm != "direct_nongrouped"
+        ],
+    )
+    reached = []
+    smallest = ci.smallest_shapes
+    monkeypatch.setattr(
+        ci,
+        "smallest_shapes",
+        lambda inst: reached.append(inst.algorithm) or smallest(inst),
+    )
+    with pytest.raises(pytest.skip.Exception, match="direct_nongrouped"):
+        test_second_shape_reaches_past_the_first_tile()
+    assert "direct_depthwise_dgrad_win" in reached
+    assert "direct_wgrad_dw_mfma" in reached
+
+
+def test_an_empty_id_file_is_a_skip_that_says_so(tmp_path):
+    """``--changed`` of a diff touching no instance names an empty id file:
+    the per-instance test skips, saying the selection is empty."""
+    ids = tmp_path / "ids.txt"
+    ids.write_text("# nothing touched\n")
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        str(Path(__file__)),
+        "-q",
+        "-rs",
+        "-p",
+        "no:cacheprovider",
+        "-k",
+        "test_instance_matches_reference",
+    ]
+    done = subprocess.run(
+        command,
+        cwd=Path(__file__).parent.parent,
+        env={**os.environ, IDS_ENV: str(ids)},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 skipped" in done.stdout, done.stdout
+    assert "the selection is empty" in done.stdout, done.stdout
+
+
+def test_run_frees_what_it_allocated_when_an_allocation_fails(monkeypatch):
+    """The buffers allocated before the failing one are freed."""
+    import rocke.runtime
+    from rocke.runtime import hip_module
+
+    class Runtime:
+        allocated: list[int] = []
+        freed: list[int] = []
+
+        def alloc(self, nbytes):
+            if len(self.allocated) == 2:
+                raise MemoryError("out of device memory")
+            self.allocated.append(len(self.allocated) + 1)
+            return self.allocated[-1]
+
+        def free(self, ptr):
+            self.freed.append(ptr)
+
+    monkeypatch.setattr(hip_module, "Runtime", Runtime)
+    monkeypatch.setattr(rocke.runtime, "synchronize_and_release", lambda *_: None)
+    inst = ci.instances()[0]
+    shape = ci.smallest_shapes(inst)[0]
+    built = ci.build(inst, shape)
+    inputs = ci.make_inputs(inst, shape)
+    with pytest.raises(MemoryError):
+        ci.run(SimpleNamespace(built=built, code_objects={}), inputs)
+    assert Runtime.allocated == [1, 2]
+    assert sorted(Runtime.freed) == [1, 2]
