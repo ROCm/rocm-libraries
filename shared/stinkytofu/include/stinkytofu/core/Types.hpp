@@ -194,6 +194,9 @@ struct PassFeatureConfig {
         /// picked before ds_loads and other fillers, past the window fill quota, whenever a VALU
         /// co-issue slot is free.
         bool wmmaParentValuFirst = false;
+        /// Mirrors ModuleOptions::DsLoadForRegionValuFirst. Among the ds_loads with no WMMA
+        /// consumer in the region, those read by a VALU of the region are ordered first.
+        bool dsLoadForRegionValuFirst = false;
         /// Mirrors ModuleOptions::WaitAluHoldStrictCount. A VALU/other filler that
         /// InsertWaitAlu would put an s_wait_alu of count <= this before (WaitAluTracker
         /// query) is held until just before the next s_barrier_wait; < 0 = off.

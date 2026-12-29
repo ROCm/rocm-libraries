@@ -113,7 +113,9 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
     if (runScheduler && !earlyPhaseClones.empty()) {
         // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
         // bodies are each scheduled with their actual (post-deletion) v_xor set.
-        pm.addPass(createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr));
+        pm.addPass(createRegionClonePass(
+            std::move(earlyPhaseClones), hiPrecParitySgpr,
+            module.getModuleOptions().WmmaHiPrecPhaseHoistXors));
     }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
@@ -253,8 +255,9 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.wmmaParentValuLeadWindows =
                     moduleOptions.WmmaParentValuLeadWindows;
-                passFeatureConfig.dagFeatures.wmmaParentValuFirst =
-                    moduleOptions.WmmaParentValuFirst;
+                passFeatureConfig.dagFeatures.wmmaParentValuFirst = moduleOptions.WmmaParentValuFirst;
+                passFeatureConfig.dagFeatures.dsLoadForRegionValuFirst =
+                    moduleOptions.DsLoadForRegionValuFirst;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
                 passFeatureConfig.dagFeatures.dsCatchUpMode =
                     static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);

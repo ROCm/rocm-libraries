@@ -39,6 +39,7 @@ STINKYTOFU_EXPORT int findHiPrecParitySgpr(Function& func);
 /// in the outer entry Function), pass `hiPrecParitySgpr` from
 /// `findHiPrecParitySgpr(*module.getEntryFunction())`.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList,
-                                                              int hiPrecParitySgpr = -1);
+                                                              int hiPrecParitySgpr = -1,
+                                                              int hiPrecHoistXors = 0);
 
 }  // namespace stinkytofu

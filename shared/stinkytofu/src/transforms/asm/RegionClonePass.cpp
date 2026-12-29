@@ -688,8 +688,125 @@ const std::string* labelOf(const StinkyInstruction& inst) {
     return ld ? &ld->label : nullptr;
 }
 
+/// True when code that can run after the loop copy reads one of \p vgprs before writing it.
+/// Follows the CFG from every edge that leaves \p loopBBs. Code outside the function the pass runs
+/// on (the scheduled region) is not seen: whoever enables the move has to rule that out.
+bool readAfterLoop(const std::unordered_set<BasicBlock*>& loopBBs,
+                   const std::unordered_set<uint32_t>& vgprs) {
+    std::unordered_map<BasicBlock*, std::unordered_set<uint32_t>> seen;
+    std::vector<std::pair<BasicBlock*, std::unordered_set<uint32_t>>> work;
+    for (BasicBlock* bb : loopBBs)
+        for (BasicBlock* succ : bb->getSuccessors())
+            if (loopBBs.count(succ) == 0) work.emplace_back(succ, vgprs);
+    while (!work.empty()) {
+        auto [bb, live] = std::move(work.back());
+        work.pop_back();
+        auto& done = seen[bb];
+        for (uint32_t v : done) live.erase(v);
+        done.insert(live.begin(), live.end());
+        for (IRBase& node : *bb) {
+            if (live.empty()) break;
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            auto anyReg = [&](const StinkyRegister& r, auto&& fn) {
+                if (!r.isRegister() || r.reg.type != RegType::V) return false;
+                for (uint32_t k = 0; k < std::max<uint32_t>(1, r.reg.num); ++k)
+                    if (fn(r.reg.idx + k)) return true;
+                return false;
+            };
+            for (const StinkyRegister& r : inst->getSrcRegs())
+                if (anyReg(r, [&](uint32_t v) { return live.count(v) != 0; })) return true;
+            for (const StinkyRegister& r : inst->getDestRegs())
+                anyReg(r, [&](uint32_t v) {
+                    live.erase(v);
+                    return false;
+                });
+        }
+        if (live.empty()) continue;
+        for (BasicBlock* succ : bb->getSuccessors()) work.emplace_back(succ, live);
+    }
+    return false;
+}
+
+/// Move the operand-flip XORs a block starts with into the blocks that run before it.
+///
+/// The copy flips the FIRST K step of each stage, so its XORs sit between the stage start and the
+/// stage's first WMMAs, and the DAG scheduler cannot move them out: it schedules one block at a
+/// time. The stage before has already loaded the operand and has no XOR of its own, so the XORs
+/// can co-issue with its WMMAs instead. At most \p maxPerBlock XORs leave each block, the ones in
+/// front in program order, i.e. those the earliest WMMAs read.
+///
+/// An XOR `v ^= parity` leaves its block only when nothing in front of it in the block touches v,
+/// and only when every predecessor is in the copy. It is then executed once on every path into the
+/// block. It also runs on a path that leaves the loop from a predecessor, so nothing is moved when
+/// code after the loop reads an operand (readAfterLoop), e.g. a no-load loop. The XORs of the loop
+/// header go both into the back-edge block and into \p entryBB, the new block in front of the copy.
+size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryBB, int parity,
+                       int maxPerBlock) {
+    const std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
+    std::vector<std::pair<BasicBlock*, std::vector<StinkyInstruction*>>> plan;
+    for (BasicBlock* bb : copyBBs) {
+        const auto& preds = bb->getPredecessors();
+        if (preds.empty() || !std::all_of(preds.begin(), preds.end(), [&](BasicBlock* p) {
+                return p == entryBB || copySet.count(p) != 0;
+            }))
+            continue;
+        std::unordered_set<uint32_t> touched;
+        std::vector<StinkyInstruction*> xors;
+        for (IRBase& node : *bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr || isPseudoInst(inst)) continue;
+            if (static_cast<int>(xors.size()) >= maxPerBlock) break;
+            const auto& dests = inst->getDestRegs();
+            const bool flips =
+                inst->getUnifiedOpcode() == GFX::v_xor_b32 && readsSgpr(*inst, parity) &&
+                dests.size() == 1 && dests[0].isRegister() && dests[0].reg.type == RegType::V &&
+                dests[0].reg.num == 1 &&
+                std::any_of(inst->getSrcRegs().begin(), inst->getSrcRegs().end(),
+                            [&](const StinkyRegister& r) {
+                                return regCovers(r, RegType::V, static_cast<int>(dests[0].reg.idx));
+                            });
+            if (flips && touched.count(dests[0].reg.idx) == 0) xors.push_back(inst);
+            auto touch = [&](const StinkyRegister& r) {
+                if (!r.isRegister() || r.reg.type != RegType::V) return;
+                for (uint32_t k = 0; k < std::max<uint32_t>(1, r.reg.num); ++k)
+                    touched.insert(r.reg.idx + k);
+            };
+            for (const auto& r : inst->getSrcRegs()) touch(r);
+            for (const auto& r : dests) touch(r);
+        }
+        if (!xors.empty()) plan.emplace_back(bb, std::move(xors));
+    }
+
+    std::unordered_set<uint32_t> operands;
+    for (const auto& [bb, xors] : plan)
+        for (const StinkyInstruction* x : xors) operands.insert(x->getDestRegs()[0].reg.idx);
+    if (readAfterLoop(copySet, operands)) return 0;
+
+    // Planned on the untouched blocks, so an XOR is moved over one block boundary only.
+    size_t moved = 0;
+    for (auto& [bb, xors] : plan) {
+        for (BasicBlock* pred : bb->getPredecessors()) {
+            // In front of the branches that end the block.
+            BasicBlock::iterator pos = pred->end();
+            for (auto it = pred->begin(); it != pred->end(); ++it) {
+                auto* inst = dyn_cast<StinkyInstruction>(&*it);
+                if (inst != nullptr && isBranch(*inst)) {
+                    if (pos == pred->end()) pos = it;
+                } else {
+                    pos = pred->end();
+                }
+            }
+            for (StinkyInstruction* x : xors) pred->insertIR(pos, x->clone());
+        }
+        for (StinkyInstruction* x : xors) bb->eraseIR(BasicBlock::iterator(x));
+        moved += xors.size();
+    }
+    return moved;
+}
+
 bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId,
-                      size_t& jobIdx, int preResolvedParity = -1) {
+                      size_t& jobIdx, int preResolvedParity = -1, int hoistXors = 0) {
     auto fail = [&](const std::string& why) {
         PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
                              << "): " << why << "; recipe off\n");
@@ -933,9 +1050,20 @@ bool cloneHiPrecPhase(Function& func, const std::string& label, GfxArchID archId
         func.addEdge(bb, disp);
     }
     func.addEdge(disp, startBB);
-    func.addEdge(disp, copyBBs.front());
+    size_t hoisted = 0;
+    if (hoistXors > 0) {
+        const std::string entryLabel = "label_" + tag + "_entry";
+        BasicBlock* entry = func.createBasicBlockBefore(copyBBs.front(), entryLabel);
+        insertLabelAtStart(*entry, entryLabel, archId);
+        func.addEdge(disp, entry);
+        func.addEdge(entry, copyBBs.front());
+        hoisted = hoistFlipXors(copyBBs, entry, parity, hoistXors);
+    } else {
+        func.addEdge(disp, copyBBs.front());
+    }
     PASS_DEBUG(std::cerr << "[RegionClonePass] " << kHiPrecPhaseName << " (" << label
-                         << "): 2 versions, " << removed << " instruction(s) removed\n");
+                         << "): 2 versions, " << removed << " instruction(s) removed, " << hoisted
+                         << " XOR(s) hoisted\n");
     return true;
 }
 
@@ -947,8 +1075,11 @@ class RegionClonePass : public StinkyInstPass {
    public:
     static char ID;
 
-    explicit RegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr = -1)
-        : cloneList_(std::move(cloneList)), hiPrecParitySgpr_(hiPrecParitySgpr) {}
+    explicit RegionClonePass(std::vector<CloneSpec> cloneList, int hiPrecParitySgpr = -1,
+                             int hiPrecHoistXors = 0)
+        : cloneList_(std::move(cloneList)),
+          hiPrecParitySgpr_(hiPrecParitySgpr),
+          hiPrecHoistXors_(hiPrecHoistXors) {}
 
     const char* getName() const override {
         return "RegionClonePass";
@@ -1009,7 +1140,8 @@ class RegionClonePass : public StinkyInstPass {
 
         // After InitCIterWmma (when run late) or before scheduling (when run early).
         for (const std::string& l : phaseLoops)
-            if (cloneHiPrecPhase(func, l, archId, jobIdx, hiPrecParitySgpr_)) mutated = true;
+            if (cloneHiPrecPhase(func, l, archId, jobIdx, hiPrecParitySgpr_, hiPrecHoistXors_))
+                mutated = true;
 
         if (insertedSymbolic) {
             std::vector<SymbolicOperandFix> fixes;
@@ -1022,6 +1154,7 @@ class RegionClonePass : public StinkyInstPass {
    private:
     std::vector<CloneSpec> cloneList_;
     int hiPrecParitySgpr_ = -1;
+    int hiPrecHoistXors_ = 0;
 };
 
 char RegionClonePass::ID = 0;
@@ -1033,7 +1166,8 @@ int findHiPrecParitySgpr(Function& func) {
 }
 
 std::unique_ptr<Pass> createRegionClonePass(std::vector<CloneSpec> cloneList,
-                                            int hiPrecParitySgpr) {
-    return std::make_unique<RegionClonePass>(std::move(cloneList), hiPrecParitySgpr);
+                                            int hiPrecParitySgpr, int hiPrecHoistXors) {
+    return std::make_unique<RegionClonePass>(std::move(cloneList), hiPrecParitySgpr,
+                                             hiPrecHoistXors);
 }
 }  // namespace stinkytofu

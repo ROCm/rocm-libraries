@@ -163,7 +163,9 @@
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
     X(WmmaParentValuLeadWindows, int, 2)  /* VALU feeding a WMMA: earliest window before it */     \
+    X(WmmaHiPrecPhaseHoistXors, int, 0)   /* WmmaHiPrecPhase copy: flip XORs moved per block */    \
     X(WmmaParentValuFirst, bool, false)   /* VALU feeding a WMMA outranks ds_loads and fillers */  \
+    X(DsLoadForRegionValuFirst, bool, false) /* next-stage ds_loads a VALU here reads go first */  \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
