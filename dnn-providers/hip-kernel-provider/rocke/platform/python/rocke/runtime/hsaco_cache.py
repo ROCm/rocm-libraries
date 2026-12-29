@@ -39,7 +39,13 @@ bytes COMGR returns:
   ``tools/setup_dev_env.py``: an ``-O0`` there changes the object);
 * ``fresh_process``: in-process code generation of ``iglp_opt(1)`` IR depends
   on earlier compiles of the process, so a fresh-process object and an
-  in-process one are never interchanged;
+  in-process one are never interchanged. An in-process compile of IR that calls
+  ``llvm.amdgcn.iglp.opt`` (any level, linked modules included) is not cached
+  at all: its object depends on a history the key cannot name, and whichever
+  process stored it first would fix that history for every later run sharing
+  the folder. Such a request is neither looked up nor stored nor counted;
+  ``fresh_process=True`` (what ``compile_kernel`` uses for these kernels) is
+  cached as usual;
 * the identity of the loaded compiler (:func:`compiler_identity`): the LLVM
   version and llvm-project commit COMGR reports, COMGR's own version, and the
   resolved path, size, modification time, inode and status-change time of the
@@ -119,6 +125,8 @@ _KEY_SCHEMA = b"rocke-hsaco-cache-key/1"
 _ELF_MAGIC = b"\x7fELF"
 #: Environment variables COMGR reads that change the code object it returns.
 _KEYED_ENVIRONMENT = ("AMD_COMGR_DRIVER_OPTIONS_APPEND",)
+#: What IR that calls the IGroupLP scheduling intrinsic contains.
+_IGLP_OPT = "llvm.amdgcn.iglp.opt"
 
 
 @dataclass
@@ -380,10 +388,13 @@ def cached_build(
     (default: :func:`cache_dir`) or from ``build()``, whose ELF result is then
     stored. Without a directory it is ``build()``.
 
-    The IR-flavor gate runs for every module first, as before a compile.
+    The IR-flavor gate runs for every module first, as before a compile. An
+    in-process compile of ``iglp_opt`` IR is not cached (see the module text).
     """
     root = cache_dir() if root is None else Path(root)
     if root is None:
+        return build()
+    if not fresh_process and any(_IGLP_OPT in text for text in ir_texts):
         return build()
     # COMGR is loaded first, as by a compile, so a load failure is reported
     # as the loader's error and not as an unknown compiler.
