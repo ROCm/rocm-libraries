@@ -71,6 +71,8 @@ _KNOBS = (
     "dgrad-kw16=2-wp=7-split=2",
     # Few layer output channels (an RGB head).
     "dgrad-kw16=3-wp=7-zs=true",
+    # 16 layer input channels on small maps.
+    "dgrad-kw16=1-wp=5-split=3-k_small=true",
 )
 LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS)
 
@@ -122,7 +124,7 @@ class Gfx950Conv3dDenseAotSpec:
             Hi=34,
             Wi=34,
             C=c,
-            K=3 if shape.k_small else shape.tk,
+            K=shape.tk if not shape.k_small else 16 if shape.split > 1 else 3,
             pad=2 if dgrad else 0,
             dtype=self.dtype,
             kz=1 if stacked else 3,

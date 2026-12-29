@@ -88,6 +88,10 @@ TEST(TestConv3dDenseGeometry, PlansMatchRocke)
         {"dgrad-kw16=2-wp=7-split=2", problem(2, 4, 82, 384, 384), {{1728, 7962624, 165249024}}},
         {"dgrad-kw16=3-wp=7-c32=true", problem(1, 6, 322, 96, 96), {{1518, 552960, 0}}},
         {"dgrad-kw16=3-wp=7-zs=true", problem(1, 6, 322, 96, 3), {{1518, 110592, 0}}},
+        {"dgrad-kw16=1-wp=5-split=3-k_small=true",
+         problem(1, 3, 42, 16, 384),
+         {{90, 663552, 1016064}}},
+        {"dgrad-kw16=1-wp=5-split=3-k_small=true", problem(1, 3, 42, 12, 384), std::nullopt},
     };
     for(const auto& [knobs, p, expected] : cases)
     {
