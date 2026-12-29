@@ -26,7 +26,8 @@ SOFTWARE.
  * @file cpu.hpp
  * @brief HOST driver for element-wise operations on N-dimensional tensors.
  *
- * Runs the op along the innermost axis of each sample's window, broadcasting either source.
+ * Runs the op along the innermost axis of each sample's window, broadcasting either source. A short
+ * innermost axis is first merged with the ones around it where memory is contiguous.
  */
 
 #ifndef RPP_DRIVER_ND_POINTWISE_CPU_HPP
@@ -115,9 +116,10 @@ void nd_host_row(Op op, Srcs<T, 2> src, int step0, int step1, D* dst, int length
 // dst = op(src) or op(src1, src2) over every sample's window. batch.roi must be readable on the
 // host. Nothing is written when two sources cannot be broadcast together.
 template <typename T, typename D, int N, typename Op>
-RppStatus nd_pointwise_host(Srcs<T, N> src, const NdBatch<N>& batch, D* dst, bool broadcast,
+RppStatus nd_pointwise_host(Srcs<T, N> src, NdBatch<N> batch, D* dst, bool broadcast,
                             Handle& handle, const Op& op) {
     if constexpr (N == 2) RPP_RETURN_IF_ERROR(nd_check_rois(batch, broadcast));
+    nd_fold(batch);
     return for_each_nd_sample(
         handle, batch, [&](int b, const NdWindow<N>& w, Rpp32u intraThreads) {
             const int length = w.len[kNdAxes - 1];

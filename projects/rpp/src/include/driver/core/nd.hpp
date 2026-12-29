@@ -32,6 +32,7 @@ SOFTWARE.
 
 #include <cstddef>
 
+#include "driver/core/kernel_math.hpp"
 #include "driver/core/roi.hpp"
 
 namespace rpp {
@@ -68,6 +69,7 @@ struct NdBatch {
     NdDesc src[N];
     NdDesc dst;
     const Rpp32u* roi[N];
+    int folded = 0;  // axes before the innermost one that nd_window merges into it, see nd_fold
 };
 
 // What one sample of a batch computes: len elements per axis, written at the dst origin.
@@ -120,7 +122,77 @@ RPP_HOST_DEVICE inline NdWindow<N> nd_window(const NdBatch<N>& batch, int b) {
     }
     for (int a = 0; a < kNdAxes; a++)
         w.len[a] = w.len[a] < batch.dst.dims[a] ? w.len[a] : batch.dst.dims[a];
+    // Constant indices: a variable one would put the window in scratch memory on HIP.
+    static_for<kNdAxes - 1>([&](auto f) {
+        constexpr int a = kNdAxes - 2 - f;
+        if (f >= batch.folded) return;
+        w.len[kNdAxes - 1] *= w.len[a];
+        w.len[a] = 1;
+    });
+    if (batch.folded > 0) static_for<N>([&](auto i) { w.step[i][kNdAxes - 1] = 1; });
     return w;
+}
+
+// Innermost length from which nd_fold leaves the axes alone: a row then fills the vector paths, and
+// the remaining axes still give rows to share between threads.
+constexpr int kNdLongRow = 128;
+
+// How many axes, going outwards from the innermost, can merge into it because every tensor stores
+// them contiguously with the same lengths. Stops once the row is long. Looks at the shapes only;
+// nd_rois_foldable checks the ROIs.
+template <int N>
+int nd_foldable_axes(const NdBatch<N>& batch) {
+    const NdDesc& dst = batch.dst;
+    std::size_t length = dst.dims[kNdAxes - 1];
+    int folded = 0;
+    for (int a = kNdAxes - 2; a >= kNdAxes - dst.rank && length < kNdLongRow; a--) {
+        bool contiguous = dst.strides[a] == length;
+        for (const NdDesc& s : batch.src)
+            contiguous = contiguous && s.rank == dst.rank && s.strides[a] == length &&
+                         s.dims[a + 1] == dst.dims[a + 1];
+        if (!contiguous) break;
+        length *= dst.dims[a];
+        folded++;
+    }
+    return folded;
+}
+
+// Whether every sample's ROIs allow folding that many axes: the sources cover the axes inside the
+// outermost folded one in full, and have equal lengths along that one. batch.roi must be readable
+// on the host.
+template <int N>
+bool nd_rois_foldable(const NdBatch<N>& batch, int folded) {
+    const int outer = kNdAxes - 1 - folded;
+    for (int b = 0; b < batch.dst.n; b++) {
+        int outerLength = 0;
+        for (int i = 0; i < N; i++) {
+            const NdDesc& s = batch.src[i];
+            const int lead = kNdAxes - s.rank;
+            const Rpp32u* roi = batch.roi[i] ? batch.roi[i] + b * 2 * s.rank : nullptr;
+            for (int a = outer; a < kNdAxes; a++) {
+                const Rpp32u dim = s.dims[a], first = roi ? roi[a - lead] : 0,
+                             count = roi ? roi[s.rank + a - lead] : dim;
+                if (a > outer) {
+                    if (first != 0 || count < dim) return false;
+                    continue;
+                }
+                const Rpp32u begin = first < dim ? first : dim;
+                const int length = count < dim - begin ? count : dim - begin;
+                if (i > 0 && length != outerLength) return false;
+                outerLength = length;
+            }
+        }
+    }
+    return true;
+}
+
+// Merges short innermost axes, such as the channels of a packed image, into longer rows where the
+// memory allows it. The result of the call is the same. batch.roi must be readable on the host.
+template <int N>
+void nd_fold(NdBatch<N>& batch) {
+    int folded = nd_foldable_axes(batch);
+    while (folded > 0 && !nd_rois_foldable(batch, folded)) folded--;
+    batch.folded = folded;
 }
 
 // Checks every sample before anything is written. Without broadcast, the sources' ROI lengths must

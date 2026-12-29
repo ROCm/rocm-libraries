@@ -104,7 +104,9 @@ template <typename T, typename D, int N, typename Op>
 RppStatus nd_pointwise_hip(Srcs<T, N> src, NdBatch<N> batch, D* dst, bool broadcast,
                            Handle& handle, const Op& op) {
     const std::size_t n = batch.dst.n;
-    if constexpr (N == 2) {
+    // Reading ROIs kept on the device waits for the stream, so with one source it is only worth it
+    // when the shape can fold.
+    if (N == 2 || nd_foldable_axes(batch) > 0) {
         std::vector<Rpp32u> rois[N];
         NdBatch<N> onHost = batch;
         for (int i = 0; i < N; i++) {
@@ -113,7 +115,9 @@ RppStatus nd_pointwise_hip(Srcs<T, N> src, NdBatch<N> batch, D* dst, bool broadc
                 read_on_host(handle, batch.roi[i], n * 2 * batch.src[i].rank, rois[i]));
             onHost.roi[i] = rois[i].data();
         }
-        RPP_RETURN_IF_ERROR(nd_check_rois(onHost, broadcast));
+        if constexpr (N == 2) RPP_RETURN_IF_ERROR(nd_check_rois(onHost, broadcast));
+        nd_fold(onHost);
+        batch.folded = onHost.folded;
     }
     ScratchStage stage(handle);
     for (int i = 0; i < N; i++)
@@ -121,8 +125,10 @@ RppStatus nd_pointwise_hip(Srcs<T, N> src, NdBatch<N> batch, D* dst, bool broadc
     RPP_RETURN_IF_ERROR(stage.status());
 
     using Schedule = HipBlockShape<>;
-    const unsigned rows = batch.dst.dims[0] * batch.dst.dims[1] * batch.dst.dims[2];
-    const dim3 grid = Schedule::grid(batch.dst.dims[kNdAxes - 1], rows, n, 8);
+    unsigned rows = 1, length = 1;
+    for (int a = 0; a < kNdAxes; a++)
+        (a < kNdAxes - 1 - batch.folded ? rows : length) *= batch.dst.dims[a];
+    const dim3 grid = Schedule::grid(length, rows, n, 8);
     nd_pointwise_hip_kernel<<<grid, Schedule::block(), 0, handle.GetStream()>>>(src, batch, dst, op);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;

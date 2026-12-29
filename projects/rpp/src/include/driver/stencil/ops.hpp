@@ -75,17 +75,6 @@ RPP_HOST_DEVICE auto with_kernel_size(int k, const Fn& fn) {
     }
 }
 
-template <typename Fn, int... I>
-RPP_FORCE_INLINE void static_for(const Fn& fn, std::integer_sequence<int, I...>) {
-    (fn(std::integral_constant<int, I>{}), ...);
-}
-
-// Calls fn(std::integral_constant<int, t>) for t in [0, N), unrolled.
-template <int N, typename Fn>
-RPP_FORCE_INLINE void static_for(const Fn& fn) {
-    static_for(fn, std::make_integer_sequence<int, N>{});
-}
-
 // The mean of the window; any k.
 struct BoxOp {
     static constexpr bool kSeparable = true;

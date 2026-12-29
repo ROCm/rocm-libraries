@@ -34,6 +34,8 @@ SOFTWARE.
 #define RPP_DRIVER_CORE_KERNEL_MATH_HPP
 
 #include <cmath>
+#include <type_traits>
+#include <utility>
 
 #include "rppdefs.h"  // RPP_HOST_DEVICE
 
@@ -45,6 +47,17 @@ SOFTWARE.
 #define RPP_FORCE_INLINE RPP_HOST_DEVICE inline __attribute__((always_inline))
 
 namespace rpp {
+
+template <typename Fn, int... I>
+RPP_FORCE_INLINE void static_for(const Fn& fn, std::integer_sequence<int, I...>) {
+    (fn(std::integral_constant<int, I>{}), ...);
+}
+
+// Calls fn(std::integral_constant<int, t>) for t in [0, N), unrolled.
+template <int N, typename Fn>
+RPP_FORCE_INLINE void static_for(const Fn& fn) {
+    static_for(fn, std::make_integer_sequence<int, N>{});
+}
 
 RPP_HOST_DEVICE inline float wmin(float a, float b) {
     return a < b ? a : b;
