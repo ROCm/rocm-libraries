@@ -60,6 +60,12 @@ def _tokensMisname(kernel):
              or bool(kernel.get("ReuseAcrossPersistent")))
 
 
+#: The ISAs the recorder was tried on, and those GIR may own a kernel written without the loop model
+#: on. Lower needs no hardware to check, since it changes no kernel; Own does.
+_LOWERED_ISAS = frozenset({(12, 5, 0), (12, 5, 1)})
+_OWNED_ISAS = frozenset({(12, 5, 0)})
+
+
 def requestedMode(state):
     """The mode `state`'s GirFrameMode parameter asks for, or None when it leaves the choice (-1)."""
     value = state.get("GirFrameMode", -1)
@@ -82,7 +88,7 @@ def whyNot(state, mode):
         return "GIR cannot order the %s family yet" % family
     if family not in LOWERED_FAMILIES:
         return "the GIR frame recorder does not describe the %s family yet" % family
-    if tuple(state["ISA"]) != (12, 5, 0):
+    if tuple(state["ISA"]) not in _LOWERED_ISAS:
         return "the GIR frame recorder was not tried on this ISA"
     if _tokensMisname(state):
         return "a fill of it carries the token of a buffer it does not write"
@@ -135,7 +141,7 @@ def _girOrdersThreeBuffers(state):
     ticket through LDS without a token, and the accesses name no buffer. ReuseAcrossPersistent emits
     a first and a reuse copy of the compute section, whose accesses name fixed buffers."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
-    return _isStinkyTofuO3(state) and tuple(state["ISA"]) == (12, 5, 0) \
+    return _isStinkyTofuO3(state) and tuple(state["ISA"]) in _OWNED_ISAS \
         and not state.get("TDMStoreInst") and not isFusedA2A(state["ProblemType"]) \
         and not state.get("ReuseAcrossPersistent") \
         and state["PrefetchGlobalRead"] == 2 \

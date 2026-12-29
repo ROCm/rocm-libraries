@@ -125,6 +125,16 @@ def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_a
     assert reports and not [str(report) for report in reports if report.errors()]
 
 
+@pytest.mark.parametrize("problem", [0, 5], ids=["tdm2_pgr2", "local_write"])
+def test_lowering_a_gfx1251_kernel_changes_nothing(tmp_path, problem):
+    entry = corpus.Entry(corpus.CORPUS_CONFIG, problem, 1, frozenset())
+    off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"), arch="gfx1251",
+                                overrides=_mode("off"))
+    lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"), arch="gfx1251")
+    assert corpus.modeChanges(off, lower) == {("off", "lower"): 1}
+    assert corpus.compareDigests(off, lower) == []
+
+
 def test_lowering_keeps_the_gap_the_writer_leaves_with_one_lds_buffer(tmp_path):
     """Each trip reads the one buffer and fills it again. The writer puts a barrier between the fill
     and its reads, and none between the reads and the next fill, so a wave can fill the buffer while
