@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: ROCm/rocm-security-gh/.github/workflows/security-baseline.yml@f0c86af379ef2d3af647944fd669c102bbae432e # v1.0.9
+    uses: ROCm/rocm-security-gh/.github/workflows/security-baseline.yml@d5e1c394e0914da26d1dfb881f696c5c9bbd5c3c # main after v1.0.9, for ROCm/rocm-security-gh#67
     with:
       scan_mode: all
       report_formats: sarif
