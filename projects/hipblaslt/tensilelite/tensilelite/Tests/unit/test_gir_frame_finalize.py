@@ -321,15 +321,15 @@ def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_
 
 def test_the_gir_view_marks_an_action_that_moves_no_buffer_with_its_instruction():
     rec = _Recording()
-    other = rec._new(Recorder.ActionRecord(Recorder.OTHER))
+    mailbox = rec._new(Recorder.ActionRecord(Recorder.ACCESS, "", False, storage=Recorder.MAILBOX))
     unnamed = rec._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False,
                                              storage=Recorder.EPILOGUE))
     body = _module("body",
-                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(other, "Other"))),
+                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(mailbox, "Tensor"))),
                    _module("loopBody", Recorder._stamp(_read(), Recorder.Stamp(unnamed, "Ds"))))
     text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
     assert "# generations: -" in text
-    assert "  Mark  other {'inst': 'tensor_load_to_lds'}" in text
+    assert "  Mark  access {'inst': 'tensor_load_to_lds', 'storage': 'mailbox'}" in text
     assert "  Mark  access {'inst': 'ds_read_b64', 'stream': 'read', 'storage': 'epilogue'}" in text
 
 

@@ -27,8 +27,6 @@ NOT_YET_RECORDED = [
     {"ISA": (9, 5, 0)},
     # The reuse copy of the compute section moves the resident operand's LDS address differently.
     {"ReuseAcrossPersistent": 1},
-    # The recorder names the stores of the staged D tile as slot 0 of A and B.
-    {"TDMStoreInst": True},
     # The fused all-to-all election passes its ticket through LDS without the recorder.
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ]
@@ -61,6 +59,7 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     for pgr in (0, 1, 2):
         assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=pgr)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ExpandPointerSwap=True)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.LOWER
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
@@ -89,7 +88,7 @@ def test_a_listed_family_is_owned_instead_of_lowered(monkeypatch, families):
     monkeypatch.setattr(Mode, "OWNABLE_FAMILIES", frozenset({Families.TDM2_PGR2}))
     _own(monkeypatch, families)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
-    assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, ReuseAcrossPersistent=1)) == Mode.OFF
     _force(monkeypatch, "lower")
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
 
@@ -114,6 +113,8 @@ def test_a_kernel_gir_can_order_keeps_the_third_buffer(overrides):
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
     {"_ScheduleIterAlg": 3},
     {"_StinkyTofuOptLevel": 0},
+    # The accesses of the staged D tile name one of the buffers it can lie over.
+    {"TDMStoreInst": True},
     {"PrefetchGlobalRead": 1},
     {"NumThreads": 32},
     {"WaveSplitK": True},
