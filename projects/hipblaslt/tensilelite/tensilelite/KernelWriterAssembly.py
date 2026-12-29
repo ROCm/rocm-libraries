@@ -448,8 +448,7 @@ class KernelWriterAssembly(KernelWriter):
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
-      hint = " (PrefetchGL2Write: 0 takes fewer registers)" if kernel.get("PrefetchGL2Write") == 1 else ""
-      printWarning(f"Failed to generate assembly source code for {kernel}: {e}{hint}")
+      printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
     return (errcode, code)

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """PrefetchGL2Write: before a work-group stores D, it touches the 256 B lines of D that it starts and does not fill.
 
--1 (auto, the default) turns it on in the kernels that support it, but for HalfPLR 3 (autoRule); 0 is off; 1 forces it
-on where it is supported (rejectReason). A gfx1250 kernel name carries PGLW1 when it is on (Naming.py).
+-1 (auto, the default) turns it on in the kernels that support it (rejectReason); 0 is off; 1 rejects the others. A
+gfx1250 kernel name carries PGLW1 when it is on (Naming.py).
 
 A store that fills part of a 256 B line waits until GL2 owns the line. A touch, a non-returning global_atomic_add_u32
 of 0 issued well before the stores, lets GL2 fetch the line in the meantime. It leaves memory unchanged, so beta != 0
@@ -26,23 +26,27 @@ When: behind the work-group's last tensor load, which depends on its K-tiles n:
             at the end of the unroll loop copy whose decremented counter equals the trigger min(n - 1,
             PrefetchGlobalRead): it issued the last load. One K-tile does not touch.
 
-Except at entry the work-group decides in the prologue, right behind its last tensor load there, where the wait for the
-first K-tile hides the work (decide). A touch in the loop is then the EXEC mask and the atomics.
+Except at entry a wave decides in the prologue, right behind its last tensor load there, where the wait for the first
+K-tile hides the work (decide). Up to the touch it keeps one SGPR: whether it touches or, with SuppressNoLoadLoop=1, the
+trigger. The touch computes the lanes, the offsets and the address itself, in registers that are free there. The
+decide takes two temporary SGPRs and the touch three: kernels with scales have few left.
 
 Skipped at run time for ArgType != 0, GSU > 1 (the work-group stores partial sums), D or LDD * bpe not 256 B aligned,
 M * bpe of 2^31 or more, LDD * bpe * NumThreads of 2^31 or more, at entry for a launch without clusters of the
 compile-time ClusterDim, and in a kernel without clusters for a launch of more than MAX_COLUMNS columns of D.
 """
 
+from contextlib import contextmanager
 from math import ceil, log2
 
 from rocisa.code import Label, Module
 from rocisa.container import EXEC, GLOBALModifiers, sgpr, vgpr
 from rocisa.enum import CacheScope
-from rocisa.instruction import GlobalAtomicAddU32SaddrNoRet, SAddCU32, SAddU32, SAndB32, SBfeU32, SBranch, \
-    SCBranchSCC0, SCBranchSCC1, SCmpEQU32, SCmpGeI32, SCmpGeU32, SCmpGtU32, SCmpLeU32, SCmpLgU32, SCmpLtI32, \
-    SCSelectB32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SMaxI32, SMinI32, SMinU32, SMovB32, SMulHIU32, \
-    SMulI32, SOrB32, SSubI32, SSubU32, SWaitCnt, VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32
+from rocisa.instruction import GlobalAtomicAddU32SaddrNoRet, SAddCU32, SAddU32, SAndB32, SBfeU32, SBitcmp1B32, \
+    SBranch, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32, SCmpGeI32, SCmpGeU32, SCmpGtU32, SCmpLeI32, \
+    SCmpLeU32, SCmpLgU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SMinI32, SMinU32, SMovB32, \
+    SMulHIU32, SMulI32, SOrB32, SSubI32, SSubU32, SWaitCnt, VAndB32, VCmpLtI32, VLShiftRightB32, VMadU32U24, VMovB32, \
+    VMulLOU32, VReadfirstlaneB32
 
 from ..ExecutionPolicy import isPersistent
 from . import GL2EntryPrefetch
@@ -58,8 +62,8 @@ TOUCH_BYTES = 4
 MAX_COLUMNS = 1 << 16
 # TemporalHintD of the stores that are non-temporal in GL2: NT, NT_RT, NT_HT, NT_WB.
 NT_IN_GL2 = (1, 4, 6, 7)
-# SGPRs of the block at entry: the 64-bit address, 4 temporaries, the columns and a lane mask.
-NUM_ENTRY_SGPRS = 8
+# SGPRs of the block at entry: the 64-bit address and 3 temporaries.
+NUM_ENTRY_SGPRS = 5
 # VGPRs of a touch: the column offsets and the zero.
 NUM_VGPRS = 2
 # Where the work-group decides (decide): on the prologue's path that loads the second K-tile of PrefetchGlobalRead 2
@@ -73,7 +77,7 @@ def bpe(kernel):
 
 
 def numPasses(kernel):
-    """Passes of NumThreads columns that cover the MacroTile1 columns of a tile (one SGPR lane mask each)."""
+    """Passes of NumThreads columns that cover the MacroTile1 columns of a tile."""
     return ceil(kernel["MacroTile1"] / kernel["NumThreads"])
 
 
@@ -127,9 +131,8 @@ def rejectReason(state, isa):
 
 
 def autoRule(state, isa):
-    """PrefetchGL2Write=-1 generates the touches in every kernel that supports them (rejectReason) but for HalfPLR 3:
-    those kernels are close to the VGPR limit, and one that runs out of registers cannot be generated."""
-    return state.get("HalfPLR", 0) != 3 and rejectReason(state, isa) is None
+    """PrefetchGL2Write=-1 generates the touches in every kernel that supports them (rejectReason)."""
+    return rejectReason(state, isa) is None
 
 
 def resolve(state, isa, mtypeNC):
@@ -171,8 +174,8 @@ def oneTileTouch(writer, kernel):
 
 
 def _skipFullLastLine(module, kernel, sTmp, done):
-    """Ahead of the other tests in a lastRowOnly kernel: branch to done when (M * bpe) & 255 < 4, as then no work-group
-    of the launch touches (the last tile along M starts at a multiple of 256 B and ends at M * bpe)."""
+    """In a lastRowOnly kernel: branch to done when (M * bpe) & 255 < 4, as then no work-group of the launch touches
+    (the last tile along M starts at a multiple of 256 B and ends at M * bpe)."""
     # The mask keeps the bits of M that make (M * bpe) & 255 at least TOUCH_BYTES; s_and leaves SCC = (result != 0).
     module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("SizesFree+0"), src1=(LINE - TOUCH_BYTES) // bpe(kernel),
                        comment="PrefetchGL2Write: (M * bpe) & 255 >= 4"))
@@ -193,197 +196,242 @@ def _skipUnlessPlainStore(module, writer, kernel, sTmp, done, argTypeRawSgpr=Non
     module.add(SCBranchSCC1(labelName=done.getLabelName()))
 
 
-def _plan(module, kernel, ids, sBase, sCols, t, done, lddReady=None):
-    """sBase = the 64-bit address of the line to touch in the tile's first column, t + 1 = LDD bytes, sCols = the
-    tile's columns (< 1 past N). Branches to done when no column has a line to touch. ids: WorkGroup0/1/2 operands, not
-    in t..t+3. t: 4 temporary SGPRs, t even. lddReady(module): code to add as soon as t + 1 holds the LDD bytes (a VALU
-    whose latency the rest hides)."""
-    wg0, wg1, wg2 = ids
+def _tileEnd(module, kernel, wg0, dst):
+    """dst = E, the end of the tile's column segments [A, E) in bytes from the top of a column."""
+    module.add(SMulI32(dst=sgpr(dst), src0=wg0, src1=kernel["MacroTile0"], comment="r0 = WorkGroup0 * MT0"))
+    module.add(SAddU32(dst=sgpr(dst), src0=sgpr(dst), src1=kernel["MacroTile0"]))
+    module.add(SMinU32(dst=sgpr(dst), src0=sgpr(dst), src1=sgpr("SizesFree+0"), comment="end of the rows"))
+    module.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=int(log2(bpe(kernel))), src=sgpr(dst), comment="E"))
+
+
+def _lineStart(module, s):
+    """s: E in, T = E & ~255 out, where the line to touch starts in a column."""
+    module.add(SAndB32(dst=sgpr(s), src0=sgpr(s), src1=hex(0xffffffff ^ (LINE - 1)), comment="T = E & ~255"))
+
+
+def _skipWithoutLine(module, kernel, wg0, t, done):
+    """Branches to done unless the tile starts a line and leaves it open, for M * bpe < 2^31. t, t + 1: temporary SGPRs,
+    t + 1 = T on the way out. wg0: the WorkGroup0 operand, not in t or t + 1."""
+    _tileEnd(module, kernel, wg0, t + 1)
+    module.add(SAndB32(dst=sgpr(t), src0=sgpr(t + 1), src1=LINE - TOUCH_BYTES, comment="E & 255 < 4: skip"))
+    module.add(SCBranchSCC0(labelName=done.getLabelName()))
+    _lineStart(module, t + 1)
+    module.add(SMulI32(dst=sgpr(t), src0=wg0, src1=kernel["MacroTile0"] * bpe(kernel), comment="A"))
+    module.add(SCmpLtU32(src0=sgpr(t + 1), src1=sgpr(t),
+                         comment="T < A: another work-group starts the line, or the tile is past M"))
+    module.add(SCBranchSCC1(labelName=done.getLabelName()))
+
+
+def _skipLongOffsets(module, kernel, t, done):
+    """Branches to done for offsets of 2^31 bytes or more. t: a temporary SGPR."""
     shift = int(log2(bpe(kernel)))
-    mt0, mt1, nt = kernel["MacroTile0"], kernel["MacroTile1"], kernel["NumThreads"]
     # A shift leaves SCC = (result != 0).
     module.add(SLShiftRightB32(dst=sgpr(t), shiftHex=31 - shift, src=sgpr("SizesFree+0"),
                                comment="M * bpe >= 2^31: skip"))
     module.add(SCBranchSCC1(labelName=done.getLabelName()))
     # The SADDR form adds the VGPR offset as a signed 32-bit value: a pass of NumThreads columns stays below 2^31.
-    module.add(SLShiftRightB32(dst=sgpr(t), shiftHex=31 - shift - int(log2(nt)), src=sgpr("StridesD+0"),
-                               comment="%u columns of LDD >= 2^31 bytes: skip" % nt))
+    module.add(SLShiftRightB32(dst=sgpr(t), shiftHex=31 - shift - int(log2(kernel["NumThreads"])),
+                               src=sgpr("StridesD+0"),
+                               comment="%u columns of LDD >= 2^31 bytes: skip" % kernel["NumThreads"]))
     module.add(SCBranchSCC1(labelName=done.getLabelName()))
-    module.add(SLShiftLeftB32(dst=sgpr(t + 1), shiftHex=shift, src=sgpr("StridesD+0"), comment="LDD bytes"))
-    if lddReady is not None:
-        lddReady(module)
-    # The tile's column segment: rows [r0, r0 + rows), R = rows * bpe bytes, ending E = r0 * bpe + R bytes into
-    # the 256 B aligned column. Signed: a work-group past M has no rows.
-    module.add(SMulI32(dst=sgpr(t + 2), src0=wg0, src1=mt0, comment="r0 = WorkGroup0 * MT0"))
-    module.add(SSubI32(dst=sgpr(t + 3), src0=sgpr("SizesFree+0"), src1=sgpr(t + 2), comment="rows left"))
-    module.add(SMinI32(dst=sgpr(t + 3), src0=sgpr(t + 3), src1=mt0, comment="rows of the tile"))
-    module.add(SCmpLtI32(src0=sgpr(t + 3), src1=ceil(TOUCH_BYTES / bpe(kernel)), comment="R < 4: skip"))
-    module.add(SCBranchSCC1(labelName=done.getLabelName()))
-    module.add(SLShiftLeftB32(dst=sgpr(t + 3), shiftHex=shift, src=sgpr(t + 3), comment="R"))
-    module.add(SLShiftLeftB32(dst=sgpr(t + 2), shiftHex=shift, src=sgpr(t + 2), comment="r0 bytes"))
-    module.add(SAddU32(dst=sgpr(t + 2), src0=sgpr(t + 2), src1=sgpr(t + 3), comment="E"))
-    module.add(SAndB32(dst=sgpr(t), src0=sgpr(t + 2), src1=hex(LINE - 1), comment="E & 255"))
-    module.add(SSubU32(dst=sgpr(t), src0=sgpr(t), src1=TOUCH_BYTES))
-    module.add(SSubU32(dst=sgpr(t + 3), src0=sgpr(t + 3), src1=TOUCH_BYTES))
-    module.add(SCmpGtU32(src0=sgpr(t), src1=sgpr(t + 3),
-                         comment="not 4 <= E & 255 <= R: no line starts in the segment and stays open"))
-    module.add(SCBranchSCC1(labelName=done.getLabelName()))
-    module.add(SAndB32(dst=sgpr(t + 2), src0=sgpr(t + 2), src1=hex(0xffffffff ^ (LINE - 1)), comment="T = E & ~255"))
-    # Columns [WorkGroup1 * MT1, + cols). Signed: a work-group past N has none, and its lane masks are 0.
-    module.add(SMulI32(dst=sgpr(t + 3), src0=wg1, src1=mt1, comment="first column"))
-    module.add(SSubI32(dst=sgpr(sCols), src0=sgpr("SizesFree+1"), src1=sgpr(t + 3), comment="columns left"))
-    module.add(SMinI32(dst=sgpr(sCols), src0=sgpr(sCols), src1=mt1, comment="columns of the tile"))
-    # 64-bit base = D + WorkGroup2 * strideD2 * bpe + WorkGroup1 * MT1 * LDD * bpe + T
-    module.add(SMulHIU32(dst=sgpr(sBase + 1), src0=sgpr(t + 3), src1=sgpr(t + 1)))
-    module.add(SMulI32(dst=sgpr(sBase), src0=sgpr(t + 3), src1=sgpr(t + 1), comment="first column * LDD bytes"))
-    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr(t + 2)))
-    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=0, comment="+ T"))
-    module.add(SMulHIU32(dst=sgpr(t + 3), src0=wg2, src1=sgpr("StridesD+1")))
-    module.add(SMulI32(dst=sgpr(t + 2), src0=wg2, src1=sgpr("StridesD+1"), comment="batch * strideD2"))
-    module.add(SLShiftLeftB64(dst=sgpr(t + 2, 2), shiftHex=shift, src=sgpr(t + 2, 2), comment="batch bytes"))
-    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr(t + 2)))
-    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=sgpr(t + 3), comment="+ batch"))
-    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr("AddressD+0")))
-    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=sgpr("AddressD+1"), comment="+ D"))
-    module.add(SOrB32(dst=sgpr(t), src0=sgpr(sBase), src1=sgpr(t + 1)))
+
+
+def _lddBytes(module, kernel, dst):
+    module.add(SLShiftLeftB32(dst=sgpr(dst), shiftHex=int(log2(bpe(kernel))), src=sgpr("StridesD+0"),
+                              comment="LDD bytes"))
+
+
+def _skipUnaligned(module, kernel, low, t, done):
+    """Branch to done unless D and LDD * bpe are multiples of 256. low: the low word of an address in the batch's D that
+    is a multiple of 256 bytes and of LDD away from its start. t: a temporary SGPR."""
+    _lddBytes(module, kernel, t)
+    module.add(SOrB32(dst=sgpr(t), src0=sgpr(t), src1=low))
     module.add(SAndB32(dst=sgpr(t), src0=sgpr(t), src1=hex(LINE - 1),
                        comment="D or LDD * bpe not 256 B aligned: skip"))
     module.add(SCBranchSCC1(labelName=done.getLabelName()))
 
 
-def _waveColumn(module, kernel, sDst):
-    """sDst = the tile column of lane 0 of this wave (Serial of lane 0; WaveIdx is not kept everywhere)."""
-    module.add(VReadfirstlaneB32(dst=sgpr(sDst), src=vgpr("Serial"), comment="serial of the first lane"))
-    module.add(SAndB32(dst=sgpr(sDst), src0=sgpr(sDst), src1=hex(0xffffffff ^ (kernel["WavefrontSize"] - 1)),
-                       comment="column of lane 0 of the wave"))
+def _columns(module, kernel, wg1, dst):
+    """dst = the columns of the tile. Signed: a work-group past N has none."""
+    mt1 = kernel["MacroTile1"]
+    module.add(SMulI32(dst=sgpr(dst), src0=wg1, src1=mt1, comment="first column"))
+    module.add(SSubI32(dst=sgpr(dst), src0=sgpr("SizesFree+1"), src1=sgpr(dst), comment="columns left"))
+    module.add(SMinI32(dst=sgpr(dst), src0=sgpr(dst), src1=mt1, comment="columns of the tile"))
 
 
-def _laneMask(module, kernel, sMask, sCols, sWaveCol, pair, p):
-    """sMask = the lanes of this wave with a column in pass p: 2^n - 1, n = clamp(cols - p * NumThreads -
-    wave column, 0, wave size). pair: 2 temporary SGPRs, even."""
-    module.add(SSubI32(dst=sgpr(sMask), src0=sgpr(sCols), src1=sgpr(sWaveCol),
-                       comment="columns from lane 0 of the wave"))
-    if p:
-        module.add(SSubI32(dst=sgpr(sMask), src0=sgpr(sMask), src1=p * kernel["NumThreads"], comment="in pass %u" % p))
-    module.add(SMaxI32(dst=sgpr(sMask), src0=sgpr(sMask), src1=0))
-    module.add(SMinI32(dst=sgpr(sMask), src0=sgpr(sMask), src1=kernel["WavefrontSize"]))
-    # 64-bit: n may be the wave size.
-    module.add(SLShiftLeftB64(dst=sgpr(pair, 2), shiftHex=sgpr(sMask), src=1))
-    module.add(SSubU32(dst=sgpr(sMask), src0=sgpr(pair), src1=1, comment="lanes that touch, pass %u" % p))
+def _address(module, kernel, wg1, wg2, sBase, t):
+    """sBase = D + (WorkGroup1 * MT1 * LDD + WorkGroup2 * strideD2) * bpe: the 64-bit address of the tile's first
+    column. t: a temporary SGPR."""
+    module.add(SMulI32(dst=sgpr(t), src0=wg1, src1=kernel["MacroTile1"], comment="first column"))
+    module.add(SMulHIU32(dst=sgpr(sBase + 1), src0=sgpr(t), src1=sgpr("StridesD+0")))
+    module.add(SMulI32(dst=sgpr(sBase), src0=sgpr(t), src1=sgpr("StridesD+0"), comment="first column * LDD"))
+    module.add(SMulHIU32(dst=sgpr(t), src0=wg2, src1=sgpr("StridesD+1")))
+    module.add(SAddU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=sgpr(t)))
+    module.add(SMulI32(dst=sgpr(t), src0=wg2, src1=sgpr("StridesD+1")))
+    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr(t)))
+    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=0, comment="+ batch * strideD2"))
+    module.add(SLShiftLeftB64(dst=sgpr(sBase, 2), shiftHex=int(log2(bpe(kernel))), src=sgpr(sBase, 2),
+                              comment="bytes"))
+    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr("AddressD+0")))
+    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=sgpr("AddressD+1"), comment="+ D"))
 
 
-def _offsets(module, vOff, vZero, sLdd):
-    """vOff = Serial * LDD bytes, the lane's column; vZero = 0, written last."""
-    module.add(VMulLOU32(dst=vgpr(vOff), src0=vgpr("Serial"), src1=sgpr(sLdd), comment="column * LDD bytes"))
-    module.add(VMovB32(dst=vgpr(vZero), src=0, comment="add 0"))
+def srdReady(writer):
+    """The shadow init, ahead of the decide, leaves the address of the tile's first column in SrdD: D + WorkGroup2 *
+    strideD2 * bpe + WorkGroup1 * MT1 * LDD * bpe (computeStoreSrdStart). Without it SrdD is set behind the loop."""
+    return bool(writer.states.doShadowInit)
 
 
-def _oddWaveMask(module, kernel, sMask, sCols, sWaveCol, pair, c):
-    """oddWaveColumns c: sWaveCol = the first column of the wave, j * c for wave 2j + 1; sMask = the lanes with a
-    column, 2^n - 1, n = clamp(cols - sWaveCol, 0, c), 0 for an even wave. pair: 2 temporary SGPRs, even."""
+def _skipWaveWithoutColumn(module, kernel, t, done):
+    """Branch to done in a wave none of whose lanes has a column to touch. t, t + 1: temporary SGPRs."""
+    odd = oddWaveColumns(kernel)
+    _columns(module, kernel, sgpr("WorkGroup1"), t)
+    module.add(VReadfirstlaneB32(dst=sgpr(t + 1), src=vgpr("Serial"), comment="column of lane 0"))
+    if odd is not None:
+        module.add(SLShiftRightB32(dst=sgpr(t + 1), shiftHex=int(log2(kernel["WavefrontSize"])), src=sgpr(t + 1),
+                                   comment="wave"))
+        module.add(SBitcmp1B32(src0=sgpr(t + 1), src1=0, comment="an even wave touches nothing"))
+        module.add(SCBranchSCC0(labelName=done.getLabelName()))
+        module.add(SLShiftRightB32(dst=sgpr(t + 1), shiftHex=1, src=sgpr(t + 1)))
+        module.add(SMulI32(dst=sgpr(t + 1), src0=sgpr(t + 1), src1=odd, comment="first column of the wave"))
+    module.add(SCmpLeI32(src0=sgpr(t), src1=sgpr(t + 1), comment="no column in the wave: skip"))
+    module.add(SCBranchSCC1(labelName=done.getLabelName()))
+
+
+def _lanes(module, k, vColumn="Serial"):
+    """k: a number of columns in, out the lanes (of those on) whose column vColumn is less, signed."""
+    module.add(VCmpLtI32(dst=sgpr(k), src0=vgpr(vColumn), src1=sgpr(k), comment="lanes with a column"))
+
+
+def _oddWaveColumn(module, kernel, vColumn, vTmp, k, c):
+    """oddWaveColumns c, in wave 2j + 1: vColumn = j * c + lane, with EXEC = the lanes below c. k: a temporary SGPR."""
     ws = kernel["WavefrontSize"]
-    module.add(VReadfirstlaneB32(dst=sgpr(sWaveCol), src=vgpr("Serial"), comment="serial of the first lane"))
-    module.add(SLShiftRightB32(dst=sgpr(sWaveCol), shiftHex=int(log2(ws)), src=sgpr(sWaveCol), comment="wave"))
-    module.add(SAndB32(dst=sgpr(pair), src0=sgpr(sWaveCol), src1=1, comment="odd wave"))
-    module.add(SLShiftRightB32(dst=sgpr(sWaveCol), shiftHex=1, src=sgpr(sWaveCol)))
-    module.add(SMulI32(dst=sgpr(sWaveCol), src0=sgpr(sWaveCol), src1=c, comment="first column of the wave"))
-    module.add(SSubI32(dst=sgpr(sMask), src0=sgpr(sCols), src1=sgpr(sWaveCol), comment="columns from it"))
-    module.add(SMaxI32(dst=sgpr(sMask), src0=sgpr(sMask), src1=0))
-    module.add(SMinI32(dst=sgpr(sMask), src0=sgpr(sMask), src1=c))
-    module.add(SCmpEQU32(src0=sgpr(pair), src1=0))
-    module.add(SCSelectB32(dst=sgpr(sMask), src0=0, src1=sgpr(sMask), comment="an even wave touches nothing"))
-    # 64-bit: n may be the wave size.
-    module.add(SLShiftLeftB64(dst=sgpr(pair, 2), shiftHex=sgpr(sMask), src=1))
-    module.add(SSubU32(dst=sgpr(sMask), src0=sgpr(pair), src1=1, comment="lanes that touch, pass 0"))
+    module.add(VAndB32(dst=vgpr(vColumn), src0=ws - 1, src1=vgpr("Serial"), comment="lane"))
+    if c < ws:
+        module.add(SMovB32(dst=sgpr(k), src=c, comment="columns per wave"))
+        _lanes(module, k, vColumn)
+        module.add(SMovB32(dst=EXEC(), src=sgpr(k)))
+    if kernel["NumThreads"] > 2 * ws:
+        module.add(VLShiftRightB32(dst=vgpr(vTmp), shiftHex=int(log2(2 * ws)), src=vgpr("Serial"),
+                                   comment="j, wave 2j + 1"))
+        module.add(VMadU32U24(dst=vgpr(vColumn), src0=vgpr(vTmp), src1=c, src2=vgpr(vColumn), comment="column"))
 
 
-def _oddWaveOffsets(module, kernel, vOff, vZero, sLdd, sWaveCol):
-    """oddWaveColumns: vOff = (the wave's first column + lane) * LDD bytes; vZero = 0, written last."""
-    module.add(VAndB32(dst=vgpr(vOff), src0=kernel["WavefrontSize"] - 1, src1=vgpr("Serial"), comment="lane"))
-    module.add(VAddU32(dst=vgpr(vOff), src0=sgpr(sWaveCol), src1=vgpr(vOff), comment="column"))
-    module.add(VMulLOU32(dst=vgpr(vOff), src0=vgpr(vOff), src1=sgpr(sLdd), comment="column * LDD bytes"))
+def _offsets(module, kernel, vOff, vZero, t, vColumn="Serial"):
+    """vOff = vColumn * LDD bytes, vZero = 0. t: a temporary SGPR."""
+    _lddBytes(module, kernel, t)
+    module.add(VMulLOU32(dst=vgpr(vOff), src0=vgpr(vColumn), src1=sgpr(t), comment="column * LDD bytes"))
     module.add(VMovB32(dst=vgpr(vZero), src=0, comment="add 0"))
 
 
-def _atomic(module, sBase, sMask, vOff, vZero, p):
-    module.add(SMovB32(dst=EXEC(), src=sgpr(sMask), comment="lanes that touch, pass %u" % p))
-    module.add(GlobalAtomicAddU32SaddrNoRet(vgpr(vOff), vgpr(vZero), sgpr(sBase, 2),
-                                            GLOBALModifiers(scope=CacheScope.SCOPE_SE),
-                                            comment="+0: GL2 owns the line before the stores"))
-
-
-def _nextPass(module, sBase, sStep):
-    module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr(sStep)))
-    module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=0, comment="next pass"))
-
-
-def _touch(module, kernel, state, sTmp):
-    """The touch with the masks and the column offsets of the state: one global_atomic_add_u32 of 0 per pass, then all
-    lanes on again. Advances state.base."""
-    if len(state.masks) > 1:
-        module.add(SLShiftLeftB32(dst=sgpr(sTmp), shiftHex=int(log2(bpe(kernel))), src=sgpr("StridesD+0"),
-                                  comment="LDD bytes"))
-        module.add(SMulI32(dst=sgpr(sTmp), src0=sgpr(sTmp), src1=kernel["NumThreads"], comment="bytes per pass"))
-    for p, m in enumerate(state.masks):
+def _atomics(module, kernel, wg1, sBase, vOff, vZero, k, t):
+    """One atomic per pass of NumThreads columns, each of the lanes that have a column, then all lanes on again. k: the
+    lanes of the first pass. t: a temporary SGPR."""
+    for p in range(numPasses(kernel)):
         if p:
-            _nextPass(module, state.base, sTmp)
-        _atomic(module, state.base, m, state.vOff, state.vZero, p)
+            module.add(SMovB32(dst=EXEC(), src=-1, comment="all lanes"))
+            module.add(SMulI32(dst=sgpr(t), src0=sgpr("StridesD+0"), src1=kernel["NumThreads"] * bpe(kernel)))
+            module.add(SAddU32(dst=sgpr(sBase), src0=sgpr(sBase), src1=sgpr(t)))
+            module.add(SAddCU32(dst=sgpr(sBase + 1), src0=sgpr(sBase + 1), src1=0, comment="next pass"))
+            _columns(module, kernel, wg1, k)
+            module.add(SSubI32(dst=sgpr(k), src0=sgpr(k), src1=p * kernel["NumThreads"], comment="from pass %u on" % p))
+            _lanes(module, k)
+        module.add(SMovB32(dst=EXEC(), src=sgpr(k), comment="lanes that touch, pass %u" % p))
+        module.add(GlobalAtomicAddU32SaddrNoRet(vgpr(vOff), vgpr(vZero), sgpr(sBase, 2),
+                                                GLOBALModifiers(scope=CacheScope.SCOPE_SE),
+                                                comment="+0: GL2 owns the line before the stores"))
     module.add(SMovB32(dst=EXEC(), src=-1, comment="all lanes"))
 
 
+@contextmanager
+def _touchVgprs(writer, kernel):
+    """Two VGPRs that hold nothing at a touch. _UseSgprForGRO reserves one each for the buffer offsets of A and B up to
+    the end of the unroll loop, which TDM never uses. Without them two of the pool: no register of the loop is free, so
+    the pool may grow by them."""
+    if kernel["_UseSgprForGRO"]:
+        yield writer.startVgprGlobalReadOffsetA, writer.startVgprGlobalReadOffsetB
+        return
+    pair = [writer.vgprPool.checkOut(1, "PrefetchGL2Write " + what) for what in ("offset", "zero")]
+    yield pair
+    for v in pair[::-1]:
+        writer.vgprPool.checkIn(v)
+
+
+def _touch(module, writer, kernel, state):
+    """The touch of a wave that touches: the lanes, their offsets, the address, then the atomics. state.sgpr ends here:
+    it is one of the temporaries."""
+    k, wg1, srd, odd = state.sgpr, sgpr("WorkGroup1"), srdReady(writer), oddWaveColumns(kernel)
+    with writer.allocTmpSgpr(3, alignment=2, tag="PrefetchGL2Write touch") as tmp, \
+            _touchVgprs(writer, kernel) as (vOff, vZero):
+        base, t, vColumn = tmp.idx, tmp.idx + 2, "Serial"
+        if odd is not None:
+            vColumn = vOff
+            _oddWaveColumn(module, kernel, vColumn, vZero, k, odd)
+        _columns(module, kernel, wg1, k)
+        _lanes(module, k, vColumn)
+        _offsets(module, kernel, vOff, vZero, t, vColumn)
+        if not srd:
+            _address(module, kernel, wg1, sgpr("WorkGroup2"), base, t)
+        if lastRowOnly(kernel):
+            module.add(SLShiftLeftB32(dst=sgpr(t), shiftHex=int(log2(bpe(kernel))), src=sgpr("SizesFree+0"),
+                                      comment="E = M * bpe: only the last tile along M touches"))
+        else:
+            _tileEnd(module, kernel, sgpr("WorkGroup0"), t)
+        _lineStart(module, t)
+        module.add(SAddU32(dst=sgpr(base), src0=sgpr("SrdD+0" if srd else base), src1=sgpr(t)))
+        module.add(SAddCU32(dst=sgpr(base + 1), src0=sgpr("SrdD+1" if srd else base + 1), src1=0,
+                            comment="the tile's first column + T"))
+        _atomics(module, kernel, wg1, base, vOff, vZero, k, t)
+
+
 class LoopState:
-    """The SGPRs and VGPRs that carry the decision from the prologue to the hooks, and the touch blocks to place."""
+    """The SGPR that carries the decision from the prologue to the hooks, and the touch blocks to place."""
 
     def __init__(self, writer, kernel):
-        self.base = writer.sgprPool.checkOutAligned(2, 2, tag="PrefetchGL2Write base", preventOverflow=False)
-        self.masks = [writer.sgprPool.checkOut(1, tag="PrefetchGL2Write lanes", preventOverflow=False)
-                      for _ in range(numPasses(kernel))]
-        self.trigger = writer.sgprPool.checkOut(1, tag="PrefetchGL2Write trigger", preventOverflow=False) \
-            if kernel["SuppressNoLoadLoop"] else None
-        # The lanes' column offsets and the zero, set by the decide, read by the touches.
-        self.vOff = writer.vgprPool.checkOut(1, "PrefetchGL2Write offset")
-        self.vZero = writer.vgprPool.checkOut(1, "PrefetchGL2Write zero")
+        # SuppressNoLoadLoop 0: 1 in a wave that touches, else 0. SuppressNoLoadLoop 1: the trigger, the decremented
+        # counter of the loop copy that issues the last load, -1 without a touch.
+        self.sgpr = writer.sgprPool.checkOut(1, tag="PrefetchGL2Write", preventOverflow=False)
+        self.noTouch = -1 if kernel["SuppressNoLoadLoop"] else 0
         # SuppressNoLoadLoop=1: the touch blocks of the hooks, ahead of the loop (blocks).
         self.blockSpace = Module("PrefetchGL2Write touch blocks")
         # pgr1LoopDecide: the label behind the no-load loop's touch, which openLoop's test for one K-tile jumps to.
         self.pastTouch = Label(writer.labels.getNameInc("PGLW_Touched"), "") if pgr1LoopDecide(writer, kernel) else None
 
+    def clear(self, module):
+        module.add(SMovB32(dst=sgpr(self.sgpr), src=self.noTouch, comment="PrefetchGL2Write: no touch"))
+
     def release(self, writer):
-        writer.sgprPool.checkIn(self.base)
-        for m in self.masks:
-            writer.sgprPool.checkIn(m)
-        if self.trigger is not None:
-            writer.sgprPool.checkIn(self.trigger)
-        writer.vgprPool.checkIn(self.vZero)
-        writer.vgprPool.checkIn(self.vOff)
+        writer.sgprPool.checkIn(self.sgpr)
+
+
+def _hookWithoutDecide(kernel):
+    """PrefetchGlobalRead 2: the prologue's path of one K-tile, which decides only to touch in line (oneTileTouch), can
+    reach a hook."""
+    return kernel["PrefetchGlobalRead"] == 2 and (kernel["SuppressNoLoadLoop"] or not oneTileTest(kernel))
 
 
 def init(kernel, state):
-    """PrefetchGlobalRead 2, ahead of the prologue's branch for one K-tile, whose path does not decide unless it
-    touches: the values that tell a hook on its way not to touch."""
+    """PrefetchGlobalRead 2, ahead of the prologue's branch for one K-tile."""
     module = Module("PrefetchGL2Write init")
-    if state.trigger is not None:
-        module.add(SMovB32(dst=sgpr(state.trigger), src=-1, comment="PrefetchGL2Write: no touch"))
-    elif not oneTileTest(kernel):
-        module.add(SMovB32(dst=sgpr(state.masks[0]), src=0, comment="PrefetchGL2Write: no touch"))
+    if _hookWithoutDecide(kernel):
+        state.clear(module)
     return module
 
 
 def decide(writer, kernel, state, where):
     """Right behind the prologue's last tensor load, where the wait for the first K-tile hides it (where: DECIDE_*):
-    state.base, state.vOff / vZero, state.masks (masks[0] 0: no touch) and with SuppressNoLoadLoop state.trigger (-1:
-    no touch; set by init for PrefetchGlobalRead 2). DECIDE_ONE_TILE touches as well, in line."""
+    state.sgpr. DECIDE_ONE_TILE touches as well, in line."""
     module = Module("PrefetchGL2Write decide")
     module.addComment1("PrefetchGL2Write: the D lines this work-group starts and does not fill (%s)" % where)
-    odd = oddWaveColumns(kernel)
     done = Label(writer.labels.getNameInc("PGLW_Decided"), "")
-    module.add(SMovB32(dst=sgpr(state.masks[0]), src=0, comment="no touch"))
-    if state.trigger is not None and where == DECIDE_PGR1:
-        module.add(SMovB32(dst=sgpr(state.trigger), src=-1, comment="no touch"))
-    with writer.allocTmpSgpr(4, alignment=2, tag="PrefetchGL2Write decide") as tmp:
+    if where != DECIDE_ONE_TILE and not _hookWithoutDecide(kernel):
+        state.clear(module)
+    with writer.allocTmpSgpr(2, tag="PrefetchGL2Write decide") as tmp:
         t = tmp.idx
+        # First the tests that most tiles fail: a work-group that does not touch leaves after a few instructions.
         if lastRowOnly(kernel):
             _skipFullLastLine(module, kernel, t, done)
+        _skipWithoutLine(module, kernel, sgpr("WorkGroup0"), t, done)
         if kernel["ClusterDim"] == [1, 1]:
             module.add(SMulI32(dst=sgpr(t), src0=sgpr("SizesFree+1"), src1=sgpr("SizesFree+2"), comment="columns of D"))
             module.add(SCmpGtU32(src0=sgpr(t), src1=MAX_COLUMNS))
@@ -398,30 +446,26 @@ def decide(writer, kernel, state, where):
         if not writer.preloadedArgs(("AddressD", 2), ("StridesD", 2)):
             # Without shadow init the kernel itself waits for them behind the loop (globalWriteWorkGroupInit).
             module.add(SWaitCnt(kmcnt=0, comment="AddressD, StridesD"))
-        with writer.allocTmpSgpr(1, tag="PrefetchGL2Write columns") as cols:
-            _plan(module, kernel, [sgpr("WorkGroup%u" % i) for i in range(3)], state.base, cols.idx, t, done)
-            if odd is None:
-                _waveColumn(module, kernel, t)
-                for p, m in enumerate(state.masks):
-                    _laneMask(module, kernel, m, cols.idx, t, t + 2, p)
-            else:
-                _oddWaveMask(module, kernel, state.masks[0], cols.idx, t, t + 2, odd)
-        # The lanes' column offsets (t + 1: LDD bytes, from _plan; t: the wave's first column of the odd waves).
-        if odd is None:
-            _offsets(module, state.vOff, state.vZero, t + 1)
+        _skipLongOffsets(module, kernel, t, done)
+        if srdReady(writer):
+            low = sgpr("SrdD+0")
         else:
-            _oddWaveOffsets(module, kernel, state.vOff, state.vZero, t + 1, t)
-        if state.trigger is not None:
-            module.add(SCmpEQU32(src0=sgpr(state.masks[0]), src1=0, comment="no lane of the wave touches"))
-            module.add(SCBranchSCC1(labelName=done.getLabelName()))
-            module.add(SSubU32(dst=sgpr(t), src0=writer.loopCounter(kernel, writer.states.unrollIdx), src1=1))
-            module.add(SMinU32(dst=sgpr(state.trigger), src0=sgpr(t), src1=kernel["PrefetchGlobalRead"],
-                               comment="trigger: the decremented counter after the last load (n = 1: 0, never met)"))
-        if where == DECIDE_ONE_TILE:
-            # Its only K-tile is loaded: the touch, in line.
-            module.add(SCmpEQU32(src0=sgpr(state.masks[0]), src1=0, comment="no lane of the wave touches"))
-            module.add(SCBranchSCC1(labelName=done.getLabelName()))
-            _touch(module, kernel, state, t)
+            low = sgpr(t + 1)
+            module.add(SMulI32(dst=low, src0=sgpr("WorkGroup2"), src1=sgpr("StridesD+1"), comment="batch * strideD2"))
+            module.add(SLShiftLeftB32(dst=low, shiftHex=int(log2(bpe(kernel))), src=low))
+            module.add(SAddU32(dst=low, src0=low, src1=sgpr("AddressD+0"), comment="D of the batch"))
+        _skipUnaligned(module, kernel, low, t, done)
+        _skipWaveWithoutColumn(module, kernel, t, done)
+    if where == DECIDE_ONE_TILE:
+        # Its only K-tile is loaded: the touch, in line.
+        _touch(module, writer, kernel, state)
+    elif kernel["SuppressNoLoadLoop"]:
+        k = sgpr(state.sgpr)
+        module.add(SSubU32(dst=k, src0=writer.loopCounter(kernel, writer.states.unrollIdx), src1=1))
+        module.add(SMinU32(dst=k, src0=k, src1=kernel["PrefetchGlobalRead"],
+                           comment="trigger: the decremented counter after the last load (n = 1: 0, never met)"))
+    else:
+        module.add(SMovB32(dst=sgpr(state.sgpr), src=1, comment="touch"))
     module.add(done)
     return module
 
@@ -444,15 +488,15 @@ def loopCopyHook(writer, kernel, state):
     module = Module("PrefetchGL2Write hook")
     go = Label(writer.labels.getNameInc("PGLW_Touch"), "")
     ret = Label(writer.labels.getNameInc("PGLW_Touched"), "")
-    module.add(SCmpEQU32(src0=writer.loopCounter(kernel, writer.states.unrollIdx), src1=sgpr(state.trigger),
+    module.add(SCmpEQU32(src0=writer.loopCounter(kernel, writer.states.unrollIdx), src1=sgpr(state.sgpr),
                          comment="trigger?"))
     module.add(SCBranchSCC1(labelName=go.getLabelName(), comment="PrefetchGL2Write: after the last load"))
     module.add(ret)
     block = Module("PrefetchGL2Write touch")
     block.addComment1("PrefetchGL2Write: touch (after the last load)")
     block.add(go)
-    with writer.allocTmpSgpr(1, tag="PrefetchGL2Write touch") as tmp:
-        _touch(block, kernel, state, tmp.idx)
+    _touch(block, writer, kernel, state)
+    state.clear(block)
     block.add(SBranch(labelName=ret.getLabelName(), comment="back"))
     state.blockSpace.add(block)
     return module
@@ -463,10 +507,9 @@ def loopEndHook(writer, kernel, state):
     module = Module("PrefetchGL2Write touch in line")
     skip = state.pastTouch or Label(writer.labels.getNameInc("PGLW_Touched"), "")
     module.addComment1("PrefetchGL2Write: touch (end of the loads)")
-    module.add(SCmpEQU32(src0=sgpr(state.masks[0]), src1=0, comment="no lane of the wave touches"))
+    module.add(SCmpEQU32(src0=sgpr(state.sgpr), src1=0, comment="the wave does not touch"))
     module.add(SCBranchSCC1(labelName=skip.getLabelName()))
-    with writer.allocTmpSgpr(1, tag="PrefetchGL2Write touch") as tmp:
-        _touch(module, kernel, state, tmp.idx)
+    _touch(module, writer, kernel, state)
     module.add(skip)
     return module
 
@@ -559,7 +602,7 @@ def entryBlock(writer, kernel, argTypeRawSgpr, clusterIdSgpr, cVgprBase):
     module.add(go)
     vOff, vZero = cVgprBase, cVgprBase + 1
     with writer.allocTmpSgpr(NUM_ENTRY_SGPRS, alignment=2, tag="PrefetchGL2Write entry") as tmp:
-        base, t, cols, mask = tmp.idx, tmp.idx + 2, tmp.idx + 6, tmp.idx + 7
+        base, t, k = tmp.idx, tmp.idx + 2, tmp.idx + 4
         _skipUnlessPlainStore(module, writer, kernel, t, ret, argTypeRawSgpr=argTypeRawSgpr)
         _skipUnlessClusterShape(module, kernel, clusterIdSgpr, t, ret)
         wg0 = GL2EntryPrefetch.entryWorkGroup(module, kernel, 0, "WorkGroup0", t)
@@ -570,19 +613,16 @@ def entryBlock(writer, kernel, argTypeRawSgpr, clusterIdSgpr, cVgprBase):
         else:
             wg1 = GL2EntryPrefetch.entryWorkGroup(module, kernel, 1, "WorkGroup1", "WorkGroup2")
         module.add(SLShiftRightB32(dst=sgpr("WorkGroup2"), shiftHex=16, src="ttmp7", comment="WorkGroup2 = cluster_z"))
-        # The lanes' column offsets as soon as the LDD bytes are known: the SALU of the plan hides the multiply.
-        _plan(module, kernel, (wg0, wg1, sgpr("WorkGroup2")), base, cols, t, ret,
-              lddReady=lambda m: _offsets(m, vOff, vZero, t + 1))
-        if numPasses(kernel) > 1:
-            module.add(SMulI32(dst=sgpr(t + 1), src0=sgpr(t + 1), src1=kernel["NumThreads"], comment="bytes per pass"))
-        # WaveIdx is set ahead of the block: the column of lane 0 of the wave without a VALU round trip.
-        module.add(SLShiftLeftB32(dst=sgpr(t), shiftHex=int(log2(kernel["WavefrontSize"])), src=sgpr("WaveIdx"),
-                                  comment="column of lane 0 of the wave"))
-        for p in range(numPasses(kernel)):
-            if p:
-                _nextPass(module, base, t + 1)
-            _laneMask(module, kernel, mask, cols, t, t + 2, p)
-            _atomic(module, base, mask, vOff, vZero, p)
-        module.add(SMovB32(dst=EXEC(), src=-1, comment="all lanes"))
+        # The VALU first: the SALU behind it hides its latency.
+        _columns(module, kernel, wg1, k)
+        _lanes(module, k)
+        _offsets(module, kernel, vOff, vZero, t)
+        _skipLongOffsets(module, kernel, t, ret)
+        _skipWithoutLine(module, kernel, wg0, t, ret)
+        _address(module, kernel, wg1, sgpr("WorkGroup2"), base, t)
+        module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=sgpr(t + 1)))
+        module.add(SAddCU32(dst=sgpr(base + 1), src0=sgpr(base + 1), src1=0, comment="+ T"))
+        _skipUnaligned(module, kernel, sgpr(base), t, ret)
+        _atomics(module, kernel, wg1, base, vOff, vZero, k, t)
     module.add(SBranch(labelName=ret.getLabelName(), comment="back"))
     return {"go": go, "ret": ret, "module": module}

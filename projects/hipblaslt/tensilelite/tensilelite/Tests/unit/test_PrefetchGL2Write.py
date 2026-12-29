@@ -85,8 +85,8 @@ def test_reject_reason(isa, overrides, reason):
     (-1, {"DataTypeA": DataType("f8"), "DataTypeB": DataType("f8"), "DestDataType": DataType("s")}, False, 1, False),
     (-1, {"IndexAssignmentsA": [0, 3, 2]}, False, 1, False), (-1, {"IndexAssignmentsB": [1, 3, 2]}, False, 1, False),
     (-1, {"IndexAssignmentsA": [0, 3, 2], "IndexAssignmentsB": [1, 3, 2]}, False, 1, False),
-    # supported, but not taken by auto: HalfPLR 3, gfx1250-strict
-    (-1, {"HalfPLR": 2}, False, 1, False), (-1, {"HalfPLR": 3}, False, 0, False), (1, {"HalfPLR": 3}, False, 1, False),
+    (-1, {"HalfPLR": 3}, False, 1, False),
+    # supported, but not taken by auto: gfx1250-strict
     (-1, {}, True, 0, False), (1, {}, True, 1, False),
 ])
 def test_resolve(value, overrides, mtypeNC, expected, rejected):
@@ -224,15 +224,6 @@ def test_gfx1250_names_carry_pglw1_when_on(gfx1250_iim, assembler):
         assert "PGLW" not in getSolutionNameMin(dict(sol._state, ISA=(9, 5, 0)), False)
 
 
-def test_kernel_short_of_registers_names_the_switch(gfx1250_iim, assembler, capsys):
-    """A kernel that runs out of registers with the touches fails, as its name says that they are in; the report names
-    the setting that takes fewer. MT256x384x64 with HalfPLR 3 and PrefetchGL2 2 is one VGPR short with them."""
-    big = dict(_mi(8, 12), WorkGroup=[32, 4, 1], HalfPLR=3, PrefetchGL2=2, ClusterDim=[2, 2])
-    sol, asm = emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, PrefetchGL2Write=1, **big))
-    assert sol["Valid"] and not asm and "(PrefetchGL2Write: 0 takes fewer registers)" in capsys.readouterr().out
-    assert _emit(gfx1250_iim, assembler, **big)
-
-
 # --- whole launches, run on the emitted code -------------------------------------------------------------------
 
 
@@ -311,6 +302,7 @@ _COMPARE = {"eq": lambda a, b: a == b, "lg": lambda a, b: a != b, "lt": lambda a
 _VALU = {
     "v_mov_b32": lambda a: a, "v_mul_lo_u32": lambda a, b: a * b, "v_mul_hi_u32": lambda a, b: a * b >> 32,
     "v_and_b32": lambda a, b: a & b, "v_add_nc_u32": lambda a, b: a + b, "v_sub_nc_u32": lambda a, b: a - b,
+    "v_mad_u32_u24": lambda a, b, c: (a & 0xffffff) * (b & 0xffffff) + c,
     "v_lshrrev_b32": lambda a, b: b >> (a & 31), "v_cvt_f32_u32": float, "v_cvt_f64_u32": float,
     "v_rcp_iflag_f32": lambda a: 1 / a if a else float("inf"), "v_rcp_f64": lambda a: 1 / a if a else float("inf"),
     "v_mul_f32": lambda a, b: struct.unpack("<f", struct.pack("<I", a))[0] * b, "v_mul_f64": lambda a, b: a * b,
@@ -404,9 +396,10 @@ class _Wave:
         sources = list(zip(*(self.lanes(o) for o in operands[1:])))
         if mnemonic == "v_readfirstlane_b32":
             self.put(operands[0], sources[0][0])
-        elif mnemonic in ("v_cmp_eq_f32", "v_cmp_ge_u32"):   # alpha == 0, and in the divisions
+        elif mnemonic in ("v_cmp_eq_f32", "v_cmp_ge_u32", "v_cmp_lt_i32"):   # alpha == 0, the divisions, a touch
+            form = _signed if mnemonic.endswith("i32") else lambda x: x
             self.put(operands[0], None if any(None in x for x in sources) else self.exec & sum(
-                _COMPARE[mnemonic[6:8]](*x) << lane for lane, x in enumerate(sources)))
+                _COMPARE[mnemonic[6:8]](*map(form, x)) << lane for lane, x in enumerate(sources)))
         elif mnemonic in _VALU:
             old, new = self.lanes(operands[0]), [None if None in x else _VALU[mnemonic](*x) for x in sources]
             self.v[operands[0][1]] = [x & M32 if isinstance(x, int) else x for x in
@@ -520,6 +513,11 @@ _SHAPES = {
     "d_1_byte": {"ProblemType": dict(_F8, DestDataType="F8"), "mi": [16, 16, 64, 1, 1, 4, 4, 2, 2]},
     # MX scales: the strides of D are not among the preloaded arguments, so no block at entry
     "mx": _MX, "mx_no_shadow_init": dict(_MX, ForceDisableShadowInit=True),
+    # without shadow init SrdD is not set ahead of the touch
+    "no_shadow_init_remap": dict(_REMAP, ForceDisableShadowInit=True),
+    "no_shadow_init_half_plr": dict(_mi(4, 8), ForceDisableShadowInit=True, **_HALF_PLR),
+    # no VGPRs of the buffer offsets of A and B to take
+    "sgpr_gro_off": {"UseSgprForGRO": 0}, "sgpr_gro_off_half_plr": dict(_mi(4, 2), UseSgprForGRO=0, **_HALF_PLR),
 }
 
 
@@ -537,7 +535,8 @@ def test_touches_the_lines_of_the_rule(gfx1250_iim, assembler, shape):
     sol, code = _kernel(gfx1250_iim, assembler, **_SHAPES[shape])
     mt0, mt1, du, (cx, cy) = sol["MacroTile0"], sol["MacroTile1"], sol["DepthU"], sol["ClusterDim"]
     line, atEntry = LINE // int(sol["ProblemType"]["DestDataType"].numBytes()), "label_PGLW_Entry" in code.labels
-    assert atEntry == (sol["ClusterAIDMapping"] == -1 and (cx, cy) != (1, 1) and not shape.startswith("mx"))
+    assert atEntry == (sol["ClusterAIDMapping"] == -1 and (cx, cy) != (1, 1)
+                       and not shape.startswith(("mx", "no_shadow_init")))
     rng, touched = random.Random(shape), 0
     for K in (1, du, du + 1, 2 * du - 1, 2 * du, 3 * du + 5, 5 * du) * 2:
         M = rng.choice([line - 1, line + 1, line + 2, mt0, mt0 + 1, mt0 + 4] + [rng.randint(1, 4 * mt0)] * 2)
@@ -606,6 +605,34 @@ def test_partial_sums_and_pointer_arrays_are_not_touched(gfx1250_iim, assembler,
     for K in (128, 256, 512):
         run = lambda **launch: _launch(code, sol, 1000, 100, K, 1024, groups=[(7, 0, 0)], **launch)[0][1]
         assert run() and not run(gsu=2) and not run(argType=3)
+
+
+@pytest.mark.parametrize("shape", ["entry", "remap", "clusters_2x2", "no_clusters", "pgr1_remap", "half_plr_remap",
+                                   "tail_remap", "mt1_64_remap", "mt1_256_half_plr", "nn", "d_4_bytes", "mx",
+                                   "no_shadow_init_half_plr"])
+def test_touches_take_the_vgprs_that_tdm_leaves_unused(gfx1250_iim, assembler, shape):
+    """Behind the prologue's decide a touch works in the two VGPRs that _UseSgprForGRO reserves for the buffer offsets
+    of A and B, which tensor loads do not have: up to the end of the unroll loop no other instruction names them, with
+    the touches or without, so nothing is lost in them and the kernel takes no more VGPRs. (Behind the loop they are
+    temporaries of the pool, written before they are read.)"""
+    vgprs = []
+    for value in (0, 1):
+        sol, asm = _emit(gfx1250_iim, assembler, PrefetchGL2Write=value, **_SHAPES[shape])
+        code = _Code(asm)
+        pair = {code.sgprs["vgprGlobalReadOffset" + tc] for tc in "AB"}
+        assert sol["_UseSgprForGRO"] and len(pair) == 2
+        users = [i for i, (_, operands, _) in enumerate(code.code) if any(
+            o[0] == "v" and pair & set(range(o[1], o[1] + o[2])) for o in operands if isinstance(o, tuple))]
+        atomics = [i for i in users if code.code[i][0] == "global_atomic_add_u32"]
+        assert bool(atomics) == bool(value)
+        # a touch: the straight line of instructions that ends with its last atomic
+        starts = [max([0] + [i + 1 for i in range(at) if code.code[i][0].startswith(("s_cbranch", "s_branch"))])
+                  for at in atomics]
+        ownUse = {i for start, at in zip(starts, atomics) for i in range(start, at + 1)}
+        end = max([code.labels["label_LoopEndL"]] + atomics)
+        assert not [code.code[i][2] for i in users if i <= end and i not in ownUse]
+        vgprs.append(int(re.search(r"\.amdhsa_next_free_vgpr (\d+)", asm).group(1)))
+    assert vgprs[0] == vgprs[1]
 
 
 def _memorySkeleton(asm):
