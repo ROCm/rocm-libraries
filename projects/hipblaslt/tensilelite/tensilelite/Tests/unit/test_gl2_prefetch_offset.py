@@ -185,6 +185,8 @@ class GL2Config:
     size_l: int = 2048       # runtime K used to derive swizzled-TDM paddedK row stride
     size_i: int = None        # free-dim size (M) override for A-type; None => clean M*MT
     size_j: int = None        # free-dim size (N) override for B-type; None => clean N*MT
+    ld_b: int = None          # row stride (elements) override for a non-TLU B, i.e. a
+                              # tall K; None => rows are packed DepthU apart
     pgr: int = 2              # PrefetchGlobalRead: skipPGR advances the start
                               # address by PGR*inc (PGR==1 is a plain carry add,
                               # PGR>1 a 64-bit multiply, 0 emits nothing).
@@ -699,9 +701,22 @@ _SADDR_CONFIGS = {
     "userargs_strided", "userargs_ptr_array", "userargs_ptr_k0",
     "userargs_ptr_array_gsu4_interleaved", "userargs_ptr_array_gsu2_mx",
     "streamk_kstart", "streamk_kstart_inc64",
+    "ab_swizzled_tdm", "ab_swizzled_tdm_padded_k", "ab_swizzled_tdm_edge",
 }
 CONFIGS += [replace(c, name=f"{c.name}_saddr", saddr=True)
             for c in CONFIGS if c.name in _SADDR_CONFIGS]
+
+# ---- PrefetchGL2SAddr at the sign bit of the offset (AIHPBLAS-6278). B's 512
+# cluster rows are ld_b bytes apart: the last row's offset is just below 2^31 in
+# the first config, and just above it in the second, which must NOT reach the right
+# address (GL2PrefetchSAddrOffsetLimitCheck keeps such problems off the kernel).
+# Pointer-array configs, because only those check the high address word. ----
+_SADDR_BELOW_2G = GL2Config("userargs_ptr_array_below_2g_saddr", [_A(True, 256), _B(False, 256)],
+                            cluster=(2, 2), batched=True, num_batches=2, user_args=True,
+                            arg_type=3, saddr=True, ld_b=(2**31 - 1) // 511)
+_SADDR_ABOVE_2G = replace(_SADDR_BELOW_2G, name="userargs_ptr_array_above_2g_saddr",
+                          ld_b=_SADDR_BELOW_2G.ld_b + 1)
+CONFIGS += [_SADDR_BELOW_2G]
 
 
 def batch_stride_elems(spec, cfg):
@@ -1029,7 +1044,7 @@ def build_kernel(cfg, with_prefetch=False, target=TARGET):
                    ("SizeI", free_dim_size(cfg, "A"))]
     if "B" in subtcs:
         coal_b = _data_coal(cfg, "B")
-        consts += [("StrideBJ", coal_b), ("StrideBL", coal_b),
+        consts += [("StrideBJ", cfg.ld_b or coal_b), ("StrideBL", coal_b),
                    ("SizeJ", free_dim_size(cfg, "B"))]
     if any(t.swizzled_tdm for t in cfg.tensors):
         consts += [("SizeL", cfg.size_l)]
@@ -1119,11 +1134,13 @@ def build_kernel(cfg, with_prefetch=False, target=TARGET):
             if derefs_ptr_array(t, cfg):
                 # export the low word (the host subtracts the batch base), or -1 on a wrong high word
                 if cfg.saddr:
-                    # rebuild the 64-bit address; a_hi is free until the store below
+                    # rebuild the 64-bit address; the offset is signed, so sign-extend it.
+                    # a_lo/a_hi are free until the store below
                     sbase = w.sgprs[f"GL2PrefetchBase{t.tc}"]
+                    epi.add(TextBlock("  v_ashrrev_i32 v%d, 31, v%d\n" % (a_lo, addr)))
                     epi.add(TextBlock("  v_add_co_u32 v%d, vcc_lo, s%d, v%d\n" % (val, sbase, addr)))
                     epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (a_hi, sbase + 1)))
-                    epi.add(TextBlock("  v_add_co_ci_u32 v%d, vcc_lo, v%d, 0, vcc_lo\n" % (a_hi, a_hi)))
+                    epi.add(TextBlock("  v_add_co_ci_u32 v%d, vcc_lo, v%d, v%d, vcc_lo\n" % (a_hi, a_hi, a_lo)))
                     hi_vgpr = a_hi
                 else:
                     epi.add(TextBlock("  v_mov_b32 v%d, v%d\n" % (val, addr)))
@@ -1355,6 +1372,9 @@ def _footprint_geometry(spec, cfg, stage, batch, group):
     else:
         # StrideAL (TLU) / StrideAI (nTLU): the folded leading dim.
         perp_stride = coal
+        if cfg.ld_b is not None and spec.tc == "B":
+            assert not spec.tlu, f"{cfg.name}: ld_b is the row stride of a non-TLU B"
+            perp_stride = cfg.ld_b
         edge = size_free - 1
     k_iter = gsu_start_iter(cfg, group) + (cfg.skip_iters + stage) * gsu_iter_stride(cfg)
     k_iter += cfg.k_start or 0
@@ -1519,6 +1539,23 @@ class TestGL2PrefetchOffset:
     def test_gl2_prefetch_offset(self, cfg, tmp_path):
         errors = run_config(cfg, str(tmp_path))
         assert not errors, f"Config {cfg.name}: " + "; ".join(errors)
+
+    def test_saddr_offset_past_2g_misses(self, tmp_path):
+        """One element more of row stride sets the last row's sign bit: in every stage and
+        batch, B's last row alone gets a wrong high address word, exported as -1."""
+        cfg = _SADDR_ABOVE_2G
+        spec_b = next(t for t in cfg.tensors if t.tc == "B")
+        want = []
+        for stage in range(cfg.n_inc + 1):
+            for batch in range(cfg.num_batches):
+                last_row = max(expected_offsets(spec_b, cfg, stage, batch))
+                wrong_high = (0xFFFF_FFFF - ptr_array_base("B", batch)) & 0xFFFF_FFFF
+                want += [f"B[s{stage}b{batch}]: missing {[last_row]}",
+                         f"B[s{stage}b{batch}]: unexpected {[wrong_high]}"]
+        errors = run_config(cfg, str(tmp_path))
+        # the lost row is also reported as not prefetched, which adds nothing here
+        got = [e for e in errors if "not fully prefetched" not in e]
+        assert sorted(got) == sorted(want), errors
 
 
 def _assemble_for_target(asm, obj_path):

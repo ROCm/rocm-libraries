@@ -1748,8 +1748,9 @@ namespace TensileLite
             };
 
             // PrefetchGL2SAddr holds each lane's offset into the GL2 prefetch
-            // footprint in one VGPR, computed in elements before the bpe scaling,
-            // so the element and the byte offset must both fit in 32 bits. MX
+            // footprint in one VGPR. The kernel computes it in elements with
+            // unsigned 32-bit math, then scales it to bytes. The byte offset is
+            // signed, so it must fit in 31 bits; the elements may use all 32. MX
             // scales and TLU metadata step by the whole free size per row, so for a
             // K-contiguous A or B they can overflow while the data offset fits.
             struct GL2PrefetchSAddrOffsetLimitCheck
@@ -1788,6 +1789,26 @@ namespace TensileLite
                     return (perp - 1) * tensor.strides()[1] + (coal - 1);
                 }
 
+                // A swizzled operand (TN only) stores blocks of 16 free-dimension rows,
+                // each K long with K padded to 64 bytes. A block's DepthU slice is
+                // contiguous, and the kernel prefetches the last block whole even if
+                // the tensor fills only part of it.
+                static size_t maxSwizzledOffsetElements(size_t freeSize,
+                                                        size_t boundSize,
+                                                        size_t depthU,
+                                                        size_t clusterMT,
+                                                        float  elementBytes)
+                {
+                    constexpr size_t blockRows = 16;
+                    constexpr size_t padBytes  = 64;
+                    size_t           rows      = std::min(clusterMT, freeSize);
+                    if(rows == 0 || boundSize == 0 || depthU == 0)
+                        return 0;
+                    size_t padK    = static_cast<size_t>(padBytes / elementBytes);
+                    size_t paddedK = (boundSize + padK - 1) / padK * padK;
+                    return (rows - 1) / blockRows * blockRows * paddedK + blockRows * depthU - 1;
+                }
+
                 // Scales are stored K-block-major whatever the data layout: a row
                 // holds mxUnit scales for each of the ceil(Size / MXBlockFree)
                 // scale rows, and the tile spans DepthU / MatrixInstK rows. The
@@ -1815,11 +1836,12 @@ namespace TensileLite
                     return (perp - 1) * pitch + (coal - 1);
                 }
 
-                static bool fits32(size_t elements, float elementBytes)
+                static bool offsetFits(size_t elements, float elementBytes)
                 {
+                    const uint64_t TWO_POW_31 = 2147483648;
                     const uint64_t TWO_POW_32 = 4294967296;
                     return elements < TWO_POW_32
-                           && multiplyElementSize(elements, elementBytes) < TWO_POW_32;
+                           && multiplyElementSize(elements, elementBytes) < TWO_POW_31;
                 }
 
                 // The kernel walks the sparse operand with the compressed strides.
@@ -1835,12 +1857,24 @@ namespace TensileLite
 
                 size_t maxOffsetA(ContractionProblemGemm const& problem) const
                 {
+                    if(problem.swizzleTensorA())
+                        return maxSwizzledOffsetElements(problem.freeSizeA(0),
+                                                         problem.boundSize(0),
+                                                         value.depthUA,
+                                                         value.clusterMT0,
+                                                         problem.a().elementBytes());
                     return maxOffsetElements(
                         tensorA(problem), value.tluA, value.depthUA, value.clusterMT0);
                 }
 
                 size_t maxOffsetB(ContractionProblemGemm const& problem) const
                 {
+                    if(problem.swizzleTensorB())
+                        return maxSwizzledOffsetElements(problem.freeSizeB(0),
+                                                         problem.boundSize(0),
+                                                         value.depthUB,
+                                                         value.clusterMT1,
+                                                         problem.b().elementBytes());
                     return maxOffsetElements(
                         tensorB(problem), value.tluB, value.depthUB, value.clusterMT1);
                 }
@@ -1888,13 +1922,13 @@ namespace TensileLite
 
                 virtual bool operator()(ContractionProblemGemm const& problem) const override
                 {
-                    return fits32(maxOffsetA(problem), problem.a().elementBytes())
-                           && fits32(maxOffsetB(problem), problem.b().elementBytes())
-                           && fits32(maxOffsetMXSA(problem), scaleBytes(problem.mxsa()))
-                           && fits32(maxOffsetMXSB(problem), scaleBytes(problem.mxsb()))
+                    return offsetFits(maxOffsetA(problem), problem.a().elementBytes())
+                           && offsetFits(maxOffsetB(problem), problem.b().elementBytes())
+                           && offsetFits(maxOffsetMXSA(problem), scaleBytes(problem.mxsa()))
+                           && offsetFits(maxOffsetMXSB(problem), scaleBytes(problem.mxsb()))
                            && (!checksMetadata(problem)
-                               || fits32(maxOffsetMetadata(problem),
-                                         problem.metadata().elementBytes()));
+                               || offsetFits(maxOffsetMetadata(problem),
+                                             problem.metadata().elementBytes()));
                 }
 
                 virtual std::string toString() const override
@@ -1941,14 +1975,14 @@ namespace TensileLite
                     bool               rv = (*this)(problem);
                     std::ostringstream details;
                     details << "A:" << maxOffsetA(problem) << "*" << problem.a().elementBytes()
-                            << "<2^32, B:" << maxOffsetB(problem) << "*"
+                            << "<2^31, B:" << maxOffsetB(problem) << "*"
                             << problem.b().elementBytes()
-                            << "<2^32, MXSA:" << maxOffsetMXSA(problem) << "*"
+                            << "<2^31, MXSA:" << maxOffsetMXSA(problem) << "*"
                             << scaleBytes(problem.mxsa())
-                            << "<2^32, MXSB:" << maxOffsetMXSB(problem) << "*"
-                            << scaleBytes(problem.mxsb()) << "<2^32";
+                            << "<2^31, MXSB:" << maxOffsetMXSB(problem) << "*"
+                            << scaleBytes(problem.mxsb()) << "<2^31";
                     if(checksMetadata(problem))
-                        details << ", Metadata:" << maxOffsetMetadata(problem) << "<2^32";
+                        details << ", Metadata:" << maxOffsetMetadata(problem) << "<2^31";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                     return rv;
                 }

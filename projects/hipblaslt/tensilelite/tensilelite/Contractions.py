@@ -760,7 +760,7 @@ class ProblemPredicate(Properties.Predicate):
         if 'BufferStore' in state and state['BufferStore'] == True:
             rv += [cls('BufferStoreOffsetLimitCheck', value=state['MacroTile1'])]
 
-        # PrefetchGL2SAddr keeps each lane's prefetch offset in 32 bits. The cluster
+        # PrefetchGL2SAddr keeps each lane's prefetch offset in a signed 32-bit VGPR. The cluster
         # prefetches all ClusterDim tiles it consumes, so the free extent is
         # MacroTile * ClusterDim. See Components/GL2Prefetch.py for the footprint.
         if state.get('PrefetchGL2', 0) > 0 and state.get('PrefetchGL2SAddr', False):
