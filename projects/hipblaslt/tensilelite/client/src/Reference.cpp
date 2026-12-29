@@ -979,6 +979,10 @@ namespace TensileLite
                     return static_cast<T>(std::min(val, args[1]));
                 return static_cast<T>(std::min(static_cast<T>(0.0), args[1]));
             }
+            else if(new_type == ActivationType::Clamp)
+            {
+                return std::max(args[0], std::min(val, args[1]));
+            }
             else if(new_type == ActivationType::Relu)
             {
                 return static_cast<T>(std::max(static_cast<T>(0.0), val));
