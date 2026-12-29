@@ -20,7 +20,7 @@ import pytest
 
 from rocisa.code import Label, Module
 from rocisa.container import ContinuousRegister, DSModifiers, sgpr, vgpr
-from rocisa.instruction import DSLoadB64, DSStoreB32, GirActionKind, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCLongBranchScc1, SCmpEQU32, SCmpLeU32, SLongBranchNegative, SLongBranchPositive, SLShiftRightB32, SNop, TensorLoadToLds, VReadfirstlaneB32
+from rocisa.instruction import DSLoadB64, DSStoreB32, GirActionKind, Instruction, SAndB32, SBarrier, SBfeU32, SBranch, SBitcmp1B32, SCBranchSCC1, SCLongBranchScc1, SCmpEQU32, SCmpLeU32, SLongBranchNegative, SLongBranchPositive, SLShiftRightB32, SMovB32, SNop, TensorLoadToLds, VReadfirstlaneB32
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.GirFrame import Recorder
@@ -516,6 +516,39 @@ def test_a_masked_argtype_domain_test_is_not_a_wave_index():
     assert [x for x in fillGroup.items() if isinstance(x, SBarrier)], \
         "a barrier was hoisted out of a branch the whole workgroup takes, because the " \
         "domain test it compares names ArgType in its comment"
+
+
+def _packed(*insts):
+    module = Module("wave index taken out of ArgType")
+    for inst in insts:
+        module.add(inst)
+    return module
+
+
+@pytest.mark.parametrize("compare, divergent", [
+    (lambda: SBitcmp1B32(src0=sgpr("ArgType"), src1=9, comment=""), True),
+    # The host's pure-gemm bit, which the whole workgroup reads the same.
+    (lambda: SBitcmp1B32(src0=sgpr("ArgType"), src1=29, comment=""), False),
+    (lambda: _packed(SLShiftRightB32(dst=sgpr(_WAVE_TEMP), shiftHex=8, src=sgpr("ArgType"), comment=""),
+                     SAndB32(dst=sgpr(_WAVE_TEMP), src0=sgpr(_WAVE_TEMP), src1=hex(3), comment=""),
+                     SCmpEQU32(src0=sgpr(_WAVE_TEMP), src1=1, comment="")), True),
+    (lambda: _packed(SBfeU32(dst=sgpr(_WAVE_TEMP), src0=sgpr("ArgType"), src1="0x20008", comment=""),
+                     SCmpEQU32(src0=sgpr(_WAVE_TEMP), src1=1, comment="")), True),
+    (lambda: _packed(SMovB32(dst=sgpr(_WAVE_TEMP), src=sgpr("WaveIdx"), comment=""),
+                     SCmpEQU32(src0=sgpr(_WAVE_TEMP), src1=1, comment="")), True),
+    (lambda: _packed(SMovB32(dst=sgpr(_WAVE_TEMP), src=sgpr("WaveIdx"), comment=""),
+                     SMovB32(dst=sgpr(_WAVE_TEMP), src=sgpr("LoopCounterK"), comment=""),
+                     SCmpEQU32(src0=sgpr(_WAVE_TEMP), src1=1, comment="")), False),
+    # An s_and leaves whether its result is nonzero in SCC.
+    (lambda: SAndB32(dst=sgpr(_WAVE_TEMP), src0=sgpr("WaveIdx"), src1=1, comment=""), True),
+], ids=["wave_bit", "pure_gemm_bit", "shifted_and_masked", "bit_field", "copied", "reused",
+        "scc_of_an_and"])
+def test_a_barrier_leaves_a_branch_exactly_when_it_tests_the_wave_index(compare, divergent):
+    root, _guarded, fillGroup = _guardedFillTree(compare)
+    _runPass(_waveParityKernel(), root)
+    assert len(_barriers(root)) == 1
+    inside = [x for x in fillGroup.items() if isinstance(x, SBarrier)]
+    assert bool(inside) is not divergent
 
 
 def _seq(*leaves):

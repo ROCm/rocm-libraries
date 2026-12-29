@@ -13921,7 +13921,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return range(dst.regIdx, dst.regIdx + max(dst.regNum, 1))
 
     def _readsAnySgprNumber(leaf, numbers):
-      leaf = sched_rocisa_view(leaf)
       for src in (getattr(leaf, "srcs", None) or []):
         if isinstance(src, RegisterContainer) and src.regType == "s" and \
            src.regName is None and src.regIdx >= 0 and \
@@ -13930,7 +13929,28 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           return True
       return False
 
-    sgprNumberPattern = re.compile(r"\bs\[?(\d+)")
+    from .KernelWriterAssembly import KernelWriterAssembly
+    packedWaveIdxBits = (1 << KernelWriterAssembly.PureGemmArgBit) - (1 << 8)
+
+    def _readsPackedWaveIdx(leaf):
+      # ArgType holds the released WaveIdx from bit 8 up, which never reaches the host's pure-gemm
+      # bit. A test of that bit, or of the domain in the low byte, comes out alike for every wave.
+      srcs = [str(src) for src in (getattr(leaf, "srcs", None) or [])]
+      if not any("sgprArgType" in src for src in srcs):
+        return False
+      className = type(leaf).__name__
+      if not className.startswith(("SBitcmp", "SAnd")):
+        return True
+      for src in srcs:
+        try:
+          bits = int(src, 0)
+        except ValueError:
+          continue
+        return bool((1 << bits if className.startswith("SBitcmp") else bits) & packedWaveIdxBits)
+      return True
+
+    # The numbered sgprs that hold a value computed from the wave index: WaveIdx, its copy in
+    # ArgType, or v_readfirstlane_b32(vgprSerial).
     waveIdSgprs = set()
     guardEndByIndex = {}
     sccIsWaveDivergent = False
@@ -13947,22 +13967,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           guardEndByIndex[idx] = endIdx
         continue
       className = type(leafView).__name__
-      if className.startswith(sccCompareClassPrefixes):
-        text = str(leafView)
-        # ArgType bits 8+ are the released WaveIdx; domain tests mask into a temp, naming it in a comment only.
-        sccIsWaveDivergent = "WaveIdx" in text or "sgprArgType" in text or \
-            any(int(n) in waveIdSgprs for n in sgprNumberPattern.findall(text))
-      elif className.startswith(sccClobberClassPrefixes):
-        sccIsWaveDivergent = False
-
-      # Track numbered sgpr temporaries that hold a recomputed WaveIdx between
-      # v_readfirstlane_b32(vgprSerial) and the parity compare that consumes them.
-      written = _writtenSgprNumbers(leaf)
-      if written:
-        if isinstance(leafView, VReadfirstlaneB32) and "vgprSerial" in str(leafView):
-          waveIdSgprs.update(written)
-        elif not _readsAnySgprNumber(leaf, waveIdSgprs):
-          waveIdSgprs.difference_update(written)
+      fromWaveIdx = _readsPackedWaveIdx(leafView) \
+          or any("sgprWaveIdx" in str(src) for src in (getattr(leafView, "srcs", None) or [])) \
+          or _readsAnySgprNumber(leafView, waveIdSgprs) \
+          or (isinstance(leafView, VReadfirstlaneB32) and "vgprSerial" in str(leafView)) \
+          or (sccIsWaveDivergent and className.startswith("SCSelect"))
+      if className.startswith(sccCompareClassPrefixes + sccClobberClassPrefixes):
+        sccIsWaveDivergent = fromWaveIdx
+      if fromWaveIdx:
+        waveIdSgprs.update(_writtenSgprNumbers(leaf))
+      else:
+        waveIdSgprs.difference_update(_writtenSgprNumbers(leaf))
 
     def _detectLoopHeadInfo():
       # Returns beginLabelName -> {token: [firstAccess, tailState, firstInst]} where:
