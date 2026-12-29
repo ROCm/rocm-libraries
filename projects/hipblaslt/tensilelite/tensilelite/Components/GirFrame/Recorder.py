@@ -37,8 +37,9 @@ call, naming the slot each token names as an absolute phase, and an `ActionRecor
 marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
 program order and derives the frame contract from the marked swaps.
 
-A kernel whose tokens nothing reads gets none (`Mode.writesTokens`): its entry points put only the
-action data on their instructions, and `checkNoTokens` refuses one that has a token anyway.
+A kernel whose tokens nothing reads, or whose contract gives them back to StinkyTofu (Lower), gets
+none (`Mode.writesTokens`): its entry points put only the action data on their instructions, and
+`checkNoTokens` refuses one that has a token anyway.
 
 The barrier planner runs on the finished kernel and asks which LDS buffers each instruction names
 (`buffersOf`). The record of an instruction's action says it; an instruction StinkyTofu is told

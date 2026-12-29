@@ -81,7 +81,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import handOver, nameActions
+from .Components.GirFrame.Finalize import checkLowering, handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, NOTE, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, checkNoTokens, dropNotes, recorderOf)
@@ -9124,6 +9124,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         checkNoTokens(moduleKernelBody.body, self.states.kernelName)
       if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
         handOver(legacyFrame)
+      if legacyFrame is not None and girFrameMode == GirFrameMode.LOWER:
+        checkLowering(legacyFrame, self.girActions.records)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)

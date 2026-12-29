@@ -221,7 +221,16 @@ def test_a_kernel_carries_tokens_only_where_something_reads_them(monkeypatch):
     """The barrier planner and StinkyTofu do at O3, and below it for the DCP token gate and where
     StinkyTofu inserts the waits. A loop-model writer takes its tokens from GIR."""
     belowO3 = dict(TDM2_PGR2, _StinkyTofuOptLevel=0)
-    assert Mode.writesTokens(TDM3)
+    assert Mode.writesTokens(TDM3) and Mode.girFrameMode(TDM3) == Mode.OWN
+    # The contract of a lowered kernel gives StinkyTofu its tokens; the planner still reads which
+    # buffers it names. One that cannot be lowered keeps them.
+    assert Mode.readsTokens(TDM2_PGR2) and not Mode.writesTokens(TDM2_PGR2)
+    for keeps in NOT_YET_RECORDED + [{"PrefetchAcrossPersistent": True, "HalfPLR": True},
+                                     {"GirFrameMode": Mode.OFF}]:
+        assert Mode.writesTokens(dict(TDM2_PGR2, **keeps))
+    with monkeypatch.context() as off:
+        _force(off, "off")
+        assert Mode.writesTokens(TDM2_PGR2)
     assert not Mode.readsTokens(belowO3) and not Mode.writesTokens(belowO3)
     assert not Mode.writesTokens(dict(TDM2_PGR2, _ScheduleIterAlg=3))
     assert Mode.writesTokens(dict(belowO3, UseLoopModel=True))

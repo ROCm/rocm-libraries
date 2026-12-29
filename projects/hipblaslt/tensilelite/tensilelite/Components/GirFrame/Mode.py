@@ -3,9 +3,9 @@
 """The GIR frame mode StinkyTofu runs a kernel in: its `GirFrameMode` module option.
 
 Off imports no contract: the kernel is ordered by the memory tokens its writer put on it. Lower
-imports the contract and derives those tokens from it, then drops it, so the kernel comes out as
-one written with tokens. Own hands LDS ordering to GIR: its hazards order the schedule, and it
-places the fences and waits.
+imports the contract and derives the tokens from it, then drops it. Its writer puts none on the
+kernel, which comes out as one written with them. Own hands LDS ordering to GIR: its hazards order
+the schedule, and it places the fences and waits.
 
 The solution parameter GirFrameMode asks for one of them, or leaves the choice to `selectMode` (-1).
 `whyNot` alone says which modes a solution can be written in: Solution rejects one that asks for a
@@ -57,9 +57,11 @@ def readsTokens(kernel):
 
 
 def writesTokens(kernel):
-    """Whether the instructions of `kernel` carry memory tokens: where something reads them, and in
-    a UseLoopModel kernel, whose writer takes them from GIR."""
-    return bool(kernel.get("UseLoopModel")) or readsTokens(kernel)
+    """Whether the instructions of `kernel` carry memory tokens: where something reads them and the
+    contract does not give them back to StinkyTofu (Lower), and in a UseLoopModel kernel, whose
+    writer takes them from GIR."""
+    return bool(kernel.get("UseLoopModel")) \
+        or (readsTokens(kernel) and girFrameMode(kernel) != LOWER)
 
 
 def _tokensMisname(kernel):

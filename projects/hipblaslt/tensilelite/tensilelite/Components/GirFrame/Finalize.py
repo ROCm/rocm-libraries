@@ -695,6 +695,31 @@ def checkFences(span, records, kernelName=""):
                                  % (kernelName, len(wrong), wrong[:3]))
 
 
+def checkLowering(frame, records):
+    """The contract gives StinkyTofu every token of a lowered kernel, so each instruction must get
+    from it the LDS buffers the recorder noted, which the barrier planner went by. This derives the
+    tokens as `GirLowerToMemTokenPass` does: each access of a generation from its block's text frame
+    and its own delta, any other from its slot. `records` maps each provisional action id to its
+    ActionRecord."""
+    phase = {(text.anchor, text.gen): text.phase for text in frame.contract.texts}
+    wrong = []
+    for block in frame.blocks:
+        stamped = [(inst, inst.getGirActionData()) for inst in block.instructions]
+        stamped = [(inst, data) for inst, data in stamped if data is not None]
+        for (_, provisional), (inst, data) in zip(block.actions, stamped, strict=True):
+            given = {access["absolute"] if access["absolute"] >= 0
+                     else (phase[(data["anchor_action"], access["gen"])] + access["gdelta"])
+                     % access["ring"] for access in data["accesses"]}
+            noted = set(records[provisional].buffers or ())
+            if given != noted:
+                wrong.append("%s: the contract gives tokens %s but the recorder %s"
+                             % (_text(inst), sorted(given), sorted(noted)))
+    if wrong:
+        raise GirFrameCheckError("%s: %d instruction(s) of a lowered kernel would get the token of "
+                                 "another LDS buffer than they name, such as %s"
+                                 % (frame.kernelName, len(wrong), wrong[:3]))
+
+
 def _labelParents(module):
     """`(module holding it, index, label)` for every label under `module`, in program order."""
     from rocisa.code import Label, Module
