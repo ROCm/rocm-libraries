@@ -1,8 +1,9 @@
 # WmmaHiPrec
 
-`WmmaHiPrec` is a TensileLite kernel parameter for gfx1250 FP8 / BF8 / FP4 GEMMs, MX types included.
-It controls the signs of the WMMA operands and accumulators along K. The kernel flips signs in the
-main loop and restores them before the epilogue. The flips are exact, so only the rounding changes.
+`WmmaHiPrec` is a TensileLite kernel parameter for gfx1250 GEMMs with FP8, BF8 or FP4 inputs, MX
+types included. At most one of A and B can be FP4. It controls the signs of the WMMA operands and
+accumulators along K. The kernel flips signs in the main loop and restores them before the epilogue.
+The flips are exact, so only the rounding changes.
 
 | Value | What the kernel does | Cost |
 |---|---|---|
@@ -76,11 +77,11 @@ a random coin.
 | C negate | rocisa `MFMAInstruction.negAcc`, `MXMFMAInstruction.negAcc` | Prints `neg_lo:[0,0,1]`, after the matrix reuse hints as the assembler requires. |
 | C negate in StinkyTofu | `LogicalInstructionData.hpp`, `ToStinkyTofuUtils.cpp`, `ToStinkyAsmPass.cpp` | `negAcc` of the MFMA and MX MFMA data becomes `negLo = {0, 0, 1}`. |
 
-Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; an accumulator other
-than FP32; sparse; complex; WMMA
-shapes other than 16x16 or 32x16; DirectToVgpr; `UseSubtileImpl`; `numSubTiles > 1`,
-`ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation; ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8
-without MX blocks or with MX block 32 on both sides.
+Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; A and B both FP4;
+an accumulator other than FP32; sparse; complex; WMMA shapes other than 16x16; DirectToVgpr;
+`UseSubtileImpl`; `numSubTiles > 1`, `ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation;
+ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8 without MX blocks or with MX block 32
+on both sides.
 
 StreamK is supported. A tile split along K is safe: each
 part sets its signs up at its own start and restores them before it stores its partial sum.

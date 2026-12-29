@@ -691,13 +691,14 @@ def _wmmaHiPrecRejectReason(state):
     return "gfx1250 WMMA only"
   if not all(pt["DataType%s" % tc].is8bitFloat() or pt["DataType%s" % tc].isFloat4() for tc in ("A", "B")):
     return "FP8/BF8/FP4 A and B only (MX allowed)"
+  if pt["DataTypeA"].isFloat4() and pt["DataTypeB"].isFloat4():
+    return "A and B must not both be FP4"
   if not pt["ComputeDataType"].isSingle():
     return "FP32 accumulator only"
   if pt["Sparse"] or pt["DataType"].isComplex():
     return "no sparse or complex"
-  if min(state["MatrixInstM"], state["MatrixInstN"]) != 16 or max(state["MatrixInstM"], state["MatrixInstN"]) not in (16, 32) \
-       or state["MatrixInstB"] != 1:
-    return "16x16 or 32x16 WMMA only"
+  if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstB"]) != (16, 16, 1):
+    return "16x16 WMMA only"  # 32x16 exists for FP4 x FP4 only
   if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
     return "no DirectToVgpr"
   if state.get("UseSubtileImpl"):
