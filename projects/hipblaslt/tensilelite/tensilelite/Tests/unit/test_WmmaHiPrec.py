@@ -19,6 +19,7 @@ import yaml
 
 from config_harness import assert_assembles, assert_config_rejects, emit_kernels_from_config
 from tensilelite.Common.DataType import DataType
+from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 from tensilelite.SolutionStructs.Naming import getKernelNameMin, getSolutionNameFull, getSolutionNameMin
@@ -313,7 +314,7 @@ def test_accumulator_signs_are_restored(kernels, value, tile, depthU):
 
 # ---- Register reuse -----------------------------------------------------------------------------
 
-def _emitVariant(tmp_path, problem, value, group, **params):
+def _emitVariant(tmp_path, problem, value, group, arch="gfx1250", **params):
   """The assembly of one kernel: problem `problem` of the config with other parameters."""
   config = yaml.safe_load(_CONFIG.read_text())
   forks = config["BenchmarkProblems"][problem][1]["ForkParameters"]
@@ -321,7 +322,7 @@ def _emitVariant(tmp_path, problem, value, group, **params):
   forks[:] = [f for f in forks if not set(f) & set(params)] + [{k: [v]} for k, v in params.items()]
   path = tmp_path / "variant.yaml"
   path.write_text(yaml.safe_dump(config))
-  (name, source, error), = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False,
+  (name, source, error), = emit_kernels_from_config(path, limit=1, arch=arch, canonical=False,
                                                     problem_index=problem, expected_fork_count=1)
   assert error == 0, name  # also an SGPR or VGPR overflow
   assert_assembles(source, name)
@@ -354,14 +355,18 @@ def _accesses(lines, kind, symbols):
 
 @pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
 @pytest.mark.parametrize("waveTile", [(1, 1), (2, 1)], ids=str)
-@pytest.mark.parametrize("override,slots", [(None, 3), (0, 3), (12, 12)])
-def test_sign_restore_keeps_its_distance_from_its_wmma(tmp_path, value, waveTile, override, slots):
+@pytest.mark.parametrize("arch,override,slots", [("gfx1250", None, 3), ("gfx1250", 0, 3), ("gfx1250", 12, 12),
+                                                 ("gfx1250-strict", None, 8), ("gfx1250-strict", 3, 8)])
+def test_sign_restore_keeps_its_distance_from_its_wmma(tmp_path, monkeypatch, value, waveTile, arch, override,
+                                                       slots):
   """The first restore touches the D of the last WMMA at wave tile 1x1, and of the one before it at
-  2x1. A tuning override of the slots in between can raise them, not lower them."""
+  2x1. A tuning override of the slots in between can raise them, not lower them. gfx1250-strict runs
+  FP8 WMMAs at half rate and keeps more of them."""
+  monkeypatch.setitem(globalParameters, "StinkyTofuArchName", arch)
   tune = {} if override is None else {"StinkyTofuParameters": {"WmmaDToValuMinSlots": override}}
   source = _emitVariant(tmp_path, 0, value,
                         {"MatrixInstruction": [16, 16, 128, 1, 1, *waveTile, 2, 2], "DepthU": 256,
-                         "HalfPLR": 0}, **tune)
+                         "HalfPLR": 0}, arch=arch, **tune)
   ops = [a for a in _accesses(source.splitlines(), "v", {}) if a[0].startswith("v_")]
   last = max(i for i, (line, _, _) in enumerate(ops) if line.startswith("v_wmma"))
   restore = next(i for i in range(last, len(ops))

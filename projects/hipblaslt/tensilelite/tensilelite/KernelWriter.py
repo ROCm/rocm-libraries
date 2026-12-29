@@ -9055,9 +9055,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # wmmaHiPrecUnsign touches the accumulators right after the last WMMAs. A VALU needs at most 3
         # slots behind the WMMAs that WmmaHiPrec accepts (FP8, BF8, FP4). The coexec rule of
         # InsertCoexecHazardPass gives them behind the nearest WMMA only; this also covers an
-        # accumulator that an older one writes. Overrides can only raise it.
+        # accumulator that an older one writes. gfx1250-strict runs FP8 / BF8 WMMAs at half rate, over
+        # 16 cycles; keep the 8 slots of a 16-cycle WMMA there. Overrides can only raise it.
+        minSlots = 8 if globalParameters.get("StinkyTofuArchName") == "gfx1250-strict" else 3
         stinky_module_options["WmmaDToValuMinSlots"] = \
-          max(3, stinky_module_options.get("WmmaDToValuMinSlots", 0))
+          max(minSlots, stinky_module_options.get("WmmaDToValuMinSlots", 0))
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
