@@ -793,7 +793,7 @@ void hipsparseInit(std::vector<T>& A, int M, int N)
     {
         for(int j = 0; j < N; ++j)
         {
-            A[i + j] = random_generator<T>();
+            A[i + M * j] = random_generator<T>();
         }
     }
 };
