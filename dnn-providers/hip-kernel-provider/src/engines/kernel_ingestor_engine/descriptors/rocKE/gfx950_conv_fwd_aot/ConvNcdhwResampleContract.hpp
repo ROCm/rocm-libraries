@@ -9,7 +9,8 @@
 /// The launch contracts of ConvNcdhwGather16, ConvNcdhwScatter16 and ConvNcdhwPlanes16
 /// (ConvNcdhwResample.cpp), shared by the kernels and by the conv AOT native packs
 /// (packs/ConvNchwTranspose.hpp) that launch them. Every tensor holds 16-bit elements and is
-/// 16-byte aligned; the arguments are src, dst, then the struct's fields in order as i32s.
+/// 16-byte aligned; the arguments are src, dst, then the struct's fields in order as i32s, or
+/// for ConvNcdhwPlanes16 one PlaneLaunch by value.
 namespace hkp_conv_ncdhw_resample
 {
 
@@ -62,6 +63,13 @@ constexpr int64_t gridBlocks(const Args& args)
 /// With rows = C, cols = D, run = H * W it stores an NCDHW volume's planes as packed NCHW
 /// images; with rows = D, cols = C it stores such images back. dstRows > rows zero-pads the
 /// channels of such images, srcCols > cols drops the last channels of the source.
+///
+/// taps > 1 stacks the depth taps of a filter as channels, so one image holds every plane an
+/// output plane reads; lead is the depth padding, and planes outside the volume are zero:
+///   gather (sum 0): rows = C * taps, cols = Do, srcCols = Di
+///     dst[b][o][c * taps + t] = src[b][c][o - lead + t],
+///   sum (sum 1), its adjoint, from fp32 images into fp16: rows = Do, cols = C, dstRows = Di
+///     dst[b][c][d] = sum over t of src[b][d + lead - t][c * taps + t].
 struct PlaneArgs
 {
     int32_t batch;
@@ -70,8 +78,10 @@ struct PlaneArgs
     int32_t run;
     int32_t dstRows;
     int32_t srcCols;
+    int32_t taps = 1;
+    int32_t lead = 0;
+    int32_t sum = 0;
 };
-constexpr int32_t PLANE_ARG_COUNT = 6;
 /// The vectors each thread moves.
 constexpr int32_t PLANE_VECTORS = 4;
 
@@ -94,6 +104,36 @@ constexpr int64_t planeGridBlocks(const PlaneArgs& args)
     }
     constexpr int64_t PER_BLOCK = int64_t{BLOCK_THREADS} * PLANE_VECTORS;
     return (int64_t{args.dstRows} * args.cols * vectors + PER_BLOCK - 1) / PER_BLOCK;
+}
+
+/// One plane copy of a launch, on the blocks from the previous task's blockEnd to its own.
+struct PlaneTask
+{
+    const void* src;
+    void* dst;
+    PlaneArgs args;
+    int32_t blockEnd;
+};
+constexpr int32_t PLANE_TASKS = 2;
+constexpr int64_t PLANE_ZERO_UNIT_BYTES = 16;
+
+/// ConvNcdhwPlanes16's argument: up to PLANE_TASKS copies (an absent one ends where the task
+/// before it does), then on the blocks left zeroUnits 16-byte units zeroed at zero.
+struct PlaneLaunch
+{
+    // The kernel argument block is a plain struct of the launch ABI.
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    PlaneTask tasks[PLANE_TASKS];
+    void* zero;
+    int64_t zeroUnits;
+};
+static_assert(sizeof(PlaneTask) == 56 && sizeof(PlaneLaunch) == 128, "conv NCDHW plane launch ABI");
+
+/// The blocks that zero @p units units.
+constexpr int64_t planeZeroBlocks(int64_t units)
+{
+    constexpr int64_t PER_BLOCK = int64_t{BLOCK_THREADS} * PLANE_VECTORS;
+    return (units + PER_BLOCK - 1) / PER_BLOCK;
 }
 
 } // namespace hkp_conv_ncdhw_resample

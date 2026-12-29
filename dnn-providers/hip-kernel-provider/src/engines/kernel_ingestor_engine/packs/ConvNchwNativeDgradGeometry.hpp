@@ -78,6 +78,8 @@ struct DgradInstance
     bool wTail = false;
     /// w_kcyx: the kernel reads the graph's KCYX filter (no per-call repack).
     bool wKcyx = false;
+    /// fp32_out: the kernel stores dX as fp32 (partial images summed by a later launch).
+    bool fp32Out = false;
     // DirectNchwPatchDgradSpec
     int64_t tm = 2;
     int64_t tn = 2;
@@ -200,6 +202,7 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
         read.flag("c_tail", instance.cTail);
         read.flag("w_tail", instance.wTail);
         read.flag("w_kcyx", instance.wKcyx);
+        read.flag("fp32_out", instance.fp32Out);
         for(const auto* name : {"atom", "lds_pad", "stage_group", "row_bands"})
         {
             read.compileOnly(name);
@@ -605,13 +608,14 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
     default:
         return std::nullopt;
     }
-    if(!launchFits(plan.conv) || dyBytes > OOB_BASE || dxBytes > OOB_BASE
+    const auto dxOutBytes = instance.fp32Out ? 2 * dxBytes : dxBytes;
+    if(!launchFits(plan.conv) || dyBytes > OOB_BASE || dxOutBytes > OOB_BASE
        || plan.weightBytes > OOB_BASE)
     {
         return std::nullopt;
     }
     plan.convArgs = directKernargs(p.n, p.h, p.w, ho, wo, p.groups, p.c, p.k);
-    plan.convBytes = {dyBytes, plan.weightBytes, dxBytes};
+    plan.convBytes = {dyBytes, plan.weightBytes, dxOutBytes};
     plan.graphBytes = {dyBytes, ELEMENT_BYTES * p.k * p.cpg() * taps, dxBytes};
     return plan;
 }

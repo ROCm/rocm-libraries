@@ -183,9 +183,51 @@ __device__ void storeScattered(const Args& a, const Tile& t, uint16_t* dst, uint
     }
 }
 
+/// The sum over the depth taps of vector @p offset of the fp32 images of output plane
+/// @p plane and channel @p channel in volume @p batch, rounded to fp16 once.
+template <int32_t WIDTH>
+__device__ Pack<WIDTH> sumTaps(const PlaneArgs& a,
+                               const uint16_t* src,
+                               uint32_t batch,
+                               uint32_t channel,
+                               uint32_t plane,
+                               uint32_t offset)
+{
+    struct alignas(WIDTH > 4 ? 16 : 4 * WIDTH) Floats
+    {
+        float v[WIDTH];
+    };
+    const auto* images = reinterpret_cast<const float*>(src);
+    float sums[WIDTH]{};
+    for(int32_t t = 0; t < a.taps; ++t)
+    {
+        const int32_t image = static_cast<int32_t>(plane) + a.lead - t;
+        if(image < 0 || image >= a.rows)
+        {
+            continue;
+        }
+        const int64_t line
+            = static_cast<int64_t>(batch * a.rows + image) * a.srcCols + channel * a.taps + t;
+        const Floats part
+            = *reinterpret_cast<const Floats*>(images + line * a.run + offset * WIDTH);
+#pragma unroll
+        for(int32_t i = 0; i < WIDTH; ++i)
+        {
+            sums[i] += part.v[i];
+        }
+    }
+    Pack<WIDTH> pack;
+#pragma unroll
+    for(int32_t i = 0; i < WIDTH; ++i)
+    {
+        pack.v[i] = __builtin_bit_cast(uint16_t, static_cast<_Float16>(sums[i]));
+    }
+    return pack;
+}
+
 /// ConvNcdhwPlanes16's block, WIDTH elements per access: consecutive vectors of dst.
 template <int32_t WIDTH>
-__device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
+__device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst, uint32_t block)
 {
     const uint32_t runs = static_cast<uint32_t>(a.run / WIDTH);
     const uint32_t rows = static_cast<uint32_t>(a.dstRows);
@@ -196,7 +238,7 @@ __device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
     // Every load is issued before the first one's data is needed.
     Pack<WIDTH> packs[PLANE_VECTORS];
     const uint32_t first
-        = blockIdx.x * static_cast<uint32_t>(BLOCK_THREADS * PLANE_VECTORS) + threadIdx.x;
+        = block * static_cast<uint32_t>(BLOCK_THREADS * PLANE_VECTORS) + threadIdx.x;
 #pragma unroll
     for(int32_t u = 0; u < PLANE_VECTORS; ++u)
     {
@@ -208,10 +250,26 @@ __device__ void swapAxes(const PlaneArgs& a, const uint16_t* src, uint16_t* dst)
             const uint32_t row = line - column * rows;
             const uint32_t batch = column / cols;
             packs[u] = Pack<WIDTH>{};
-            if(row < static_cast<uint32_t>(a.rows))
+            const uint32_t offset = i - line * runs;
+            if(a.sum != 0)
+            {
+                packs[u] = sumTaps<WIDTH>(a, src, batch, column - batch * cols, row, offset);
+            }
+            else if(a.taps > 1)
+            {
+                const uint32_t channel = row / static_cast<uint32_t>(a.taps);
+                const int32_t plane = static_cast<int32_t>(column - batch * cols) - a.lead
+                                      + static_cast<int32_t>(row - channel * a.taps);
+                if(row < static_cast<uint32_t>(a.rows) && plane >= 0 && plane < a.srcCols)
+                {
+                    packs[u] = in[((batch * (a.rows / a.taps) + channel) * a.srcCols + plane) * runs
+                                  + offset];
+                }
+            }
+            else if(row < static_cast<uint32_t>(a.rows))
             {
                 packs[u] = in[((batch * a.rows + row) * a.srcCols + (column - batch * cols)) * runs
-                              + (i - line * runs)];
+                              + offset];
             }
         }
     }
@@ -330,27 +388,45 @@ extern "C" __global__ void __launch_bounds__(BLOCK_THREADS)
     }
 }
 
-extern "C" __global__ void __launch_bounds__(BLOCK_THREADS)
-    ConvNcdhwPlanes16(const uint16_t* __restrict__ src,
-                      uint16_t* __restrict__ dst,
-                      int32_t batch,
-                      int32_t rows,
-                      int32_t cols,
-                      int32_t run,
-                      int32_t dstRows,
-                      int32_t srcCols)
+extern "C" __global__ void __launch_bounds__(BLOCK_THREADS) ConvNcdhwPlanes16(PlaneLaunch launch)
 {
-    const PlaneArgs a{batch, rows, cols, run, dstRows, srcCols};
-    switch(planeWidth(run))
+    const int32_t block = static_cast<int32_t>(blockIdx.x);
+    int32_t begin = 0;
+#pragma unroll
+    for(int32_t t = 0; t < PLANE_TASKS; ++t)
     {
-    case 8:
-        swapAxes<8>(a, src, dst);
-        break;
-    case 4:
-        swapAxes<4>(a, src, dst);
-        break;
-    default:
-        swapAxes<1>(a, src, dst);
-        break;
+        const int32_t end = launch.tasks[t].blockEnd;
+        if(block >= begin && block < end)
+        {
+            const PlaneArgs a = launch.tasks[t].args;
+            const auto* src = static_cast<const uint16_t*>(launch.tasks[t].src);
+            auto* dst = static_cast<uint16_t*>(launch.tasks[t].dst);
+            const auto local = static_cast<uint32_t>(block - begin);
+            switch(planeWidth(a.run))
+            {
+            case 8:
+                swapAxes<8>(a, src, dst, local);
+                break;
+            case 4:
+                swapAxes<4>(a, src, dst, local);
+                break;
+            default:
+                swapAxes<1>(a, src, dst, local);
+                break;
+            }
+            return;
+        }
+        begin = end;
+    }
+    auto* zero = static_cast<Pack<8>*>(launch.zero);
+#pragma unroll
+    for(int32_t u = 0; u < PLANE_VECTORS; ++u)
+    {
+        const int64_t i = (static_cast<int64_t>(block - begin) * PLANE_VECTORS + u) * BLOCK_THREADS
+                          + threadIdx.x;
+        if(i < launch.zeroUnits)
+        {
+            zero[i] = Pack<8>{};
+        }
     }
 }

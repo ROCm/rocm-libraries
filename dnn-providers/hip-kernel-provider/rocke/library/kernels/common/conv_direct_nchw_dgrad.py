@@ -112,7 +112,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from rocke.core.ir import I32, IRBuilder, KernelDef, Value
+from rocke.core.ir import F32 as _F32, I32, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
@@ -247,6 +247,10 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     # tg_ng form: dY chunks staged one after the other into one LDS slot.
     # 0 is 1, as the C++ normalized() reads a zero-filled spec.
     tg_kchunks: int = 1
+    # Store dX as fp32 (the accumulators, unrounded): the partial images of a
+    # 3-D stem's depth taps, which one later launch sums and rounds once.
+    # Not with tap_gemm / w_tail (their epilogues read or write dX in dtype).
+    fp32_out: bool = False
 
     def __post_init__(self) -> None:
         if self.tg_kchunks == 0:
@@ -383,6 +387,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             f"tg{self.tap_gemm}" if self.tap_gemm else "",
             f"ng{self.tg_ng}" if self.tg_ng else "",
             f"kc{self.tg_kchunks}" if self.tg_kchunks != 1 else "",
+            "fo" if self.fp32_out else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -390,6 +395,8 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
         p = self.problem
         if (self.tg_ng or self.tg_kchunks != 1) and not self.tap_gemm:
             raise ValueError("tg_ng / tg_kchunks take tap_gemm")
+        if self.fp32_out and (self.tap_gemm or self.w_tail):
+            raise ValueError("fp32_out: no tap_gemm / w_tail")
         if self.tap_gemm:
             from kernels.common.conv_direct_nchw_dgrad_tapgemm import tapgemm_reason
 
@@ -449,6 +456,8 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
         eb = 2
         if max_operand_bytes(p, eb) + eb * self.ck * p.Ho * p.Wo > _OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
+        if self.fp32_out and 4 * p.N * p.total_c * p.H * p.W > _OOB_BASE:
+            raise ValueError("fp32 dX must fit below the masked-access offset")
 
 
 def is_valid_direct_nchw_dgrad_spec(spec: DirectNchwDgradSpec, arch: str = "gfx950"):
@@ -928,6 +937,8 @@ def build_direct_conv_nchw_dgrad(
     dx_img = b.mul(n_img, dx_n_stride)
     lane_j = b.mul(lane_hi, b.const_i32(4))
     VW = 4 * S  # elements per lane per quad
+    F32 = spec.fp32_out
+    c_oeb = b.const_i32(4) if F32 else c_eb
     for mt in range(MT_W):
         c_out = b.add(b.add(c_wave, b.const_i32(mt * AT)), lane_lo)
         c_ok = b.cmp_lt(c_out, C)
@@ -943,9 +954,11 @@ def build_direct_conv_nchw_dgrad(
                 row_off = b.add(c_off, b.mul(h, p_Wi))
                 for cb in range(NCB):
                     vals_pw = [
-                        _trunc_f32(b, dtype, accs_out[acc_idx[(ph, pw, row, cb, mt)]])
+                        accs_out[acc_idx[(ph, pw, row, cb, mt)]]
                         for pw in range(S)
                     ]
+                    if not F32:
+                        vals_pw = [_trunc_f32(b, dtype, v) for v in vals_pw]
                     for q in range(QUADS):
                         j = b.add(
                             j0, b.add(b.const_i32(cb * AT + q * (AT // 4)), lane_j)
@@ -955,7 +968,7 @@ def build_direct_conv_nchw_dgrad(
                             b.vec_extract(vals_pw[e % S], 4 * q + e // S)
                             for e in range(VW)
                         ]
-                        vec = b.vec_pack(comps, io)
+                        vec = None if F32 else b.vec_pack(comps, io)
                         d_el = b.add(row_off, w0)
                         full = b.land(
                             hc_ok, b.cmp_lt(b.add(w0, b.const_i32(VW - 1)), p_Wi)
@@ -963,22 +976,35 @@ def build_direct_conv_nchw_dgrad(
                         br = b.scf_if_else(full)
                         with br as (then_ctx, else_ctx):
                             with then_ctx:
-                                _buf_store_vN(
-                                    b,
-                                    dtype,
-                                    dx_rsrc,
-                                    b.mul(d_el, c_eb),
-                                    c0,
-                                    vec,
-                                    VW // 2,
-                                )
+                                if F32:
+                                    for e in range(0, VW, 4):
+                                        de = b.add(d_el, b.const_i32(e)) if e else d_el
+                                        b.buffer_store_vN_f32(
+                                            dx_rsrc,
+                                            b.mul(de, c_oeb),
+                                            c0,
+                                            b.vec_pack(comps[e : e + 4], _F32),
+                                            4,
+                                        )
+                                else:
+                                    _buf_store_vN(
+                                        b,
+                                        dtype,
+                                        dx_rsrc,
+                                        b.mul(d_el, c_eb),
+                                        c0,
+                                        vec,
+                                        VW // 2,
+                                    )
                             with else_ctx:
                                 for e in range(VW):
                                     we = b.add(w0, b.const_i32(e)) if e else w0
                                     ok_e = b.land(hc_ok, b.cmp_lt(we, p_Wi))
                                     de = b.add(d_el, b.const_i32(e)) if e else d_el
-                                    o = b.select(ok_e, b.mul(de, c_eb), oob)
-                                    if dtype == "bf16":
+                                    o = b.select(ok_e, b.mul(de, c_oeb), oob)
+                                    if F32:
+                                        b.buffer_store_f32(dx_rsrc, o, c0, comps[e])
+                                    elif dtype == "bf16":
                                         b.buffer_store_bf16(dx_rsrc, o, c0, comps[e])
                                     else:
                                         b.buffer_store_f16(dx_rsrc, o, c0, comps[e])

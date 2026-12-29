@@ -669,8 +669,10 @@ std::optional<StagedPlan> aotKernelPlanAs(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf(kernel, scratch);
-    if(!prepared.instance || prepared.instance->dtype != dtypeName(matched.dtype))
+    if(!prepared.instance || prepared.instance->dtype != dtypeName(matched.dtype)
+       || matched.depth.taps != 1)
     {
+        // X's stacked planes (DepthFold::taps) are packed NCHW images only.
         return std::nullopt;
     }
     // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
@@ -763,7 +765,7 @@ conv_nchw::Staging planeCopies(const MatchedProblem& matched, int64_t base)
     images.workspaceBytes = base;
     conv_aot::stagePlaneCopy(
         images, matched.depth, matched.layouts[0], 0, true, p.n, p.k, g.ho * g.wo);
-    conv_aot::stagePlaneCopy(
+    conv_aot::stageImageCopy(
         images, matched.depth, matched.layouts[1], 1, true, p.n, p.c, p.hi * p.wi);
     return images;
 }
@@ -778,9 +780,12 @@ std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
         // X's samples are staged NHWC only.
         return std::nullopt;
     }
-    auto plan = native::nativeKernelPlan<&preparedOf,
-                                         &wgrad::deriveGeometry,
-                                         native::NativeFloatDw::NOT_MATCHED>(matched, kernel);
+    auto plan = native::
+        nativeKernelPlan<&preparedOf, &wgrad::deriveGeometry, native::NativeFloatDw::NOT_MATCHED>(
+            // A stack of depth taps is a stem of as many channels as it has planes.
+            matched,
+            kernel,
+            matched.depth.taps > 1 ? matched.problem.c : native::STEM_MAX_C);
     if(plan
        && !conv_nchw::stagingVariants(
            ENGINE_NAME, archiveOf(kernel), planeCopies(matched, plan->workspaceBytes)))
@@ -801,6 +806,7 @@ std::optional<native::WgradMatch> matchNative(const MatchContext& context,
     {
         match->images = planeCopies(*matched, match->plan.workspaceBytes);
         match->plan.workspaceBytes = match->images.workspaceBytes;
+        match->plan.graphBytes = conv_nchw::graphBytes(match->images, match->plan.graphBytes);
     }
     return match;
 }

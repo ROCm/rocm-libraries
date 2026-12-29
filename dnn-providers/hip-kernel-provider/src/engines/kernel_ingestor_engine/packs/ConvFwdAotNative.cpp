@@ -1645,7 +1645,7 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     }
     launch.staging.workspaceBytes = staged.workspaceBytes;
     // A folded 3-D graph's planes, as the packed images the kernel addresses.
-    conv_aot::stagePlaneCopy(
+    conv_aot::stageImageCopy(
         launch.staging, matched.depth, matched.layouts[0], 0, true, p.n, p.c, p.hi * p.wi);
     conv_aot::stagePlaneCopy(launch.staging,
                              matched.depth,
@@ -1655,6 +1655,7 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
                              p.n,
                              p.k,
                              matched.geometry.ho * matched.geometry.wo);
+    plan->graphBytes = conv_nchw::graphBytes(launch.staging, plan->graphBytes);
     launch.nativePlan = plan;
     return launch;
 }
@@ -1860,6 +1861,10 @@ std::optional<ConvLaunch> aotKernelFitsAs(const MatchedProblem& matched,
     }
     if(!launch->nativePlan)
     {
+        if(matched.depth.taps != 1)
+        {
+            return std::nullopt; // X's stacked planes are packed NCHW images only
+        }
         launch->staging = stagingOf(matched, launch->workspaceBytes, outNchw > 0);
     }
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
