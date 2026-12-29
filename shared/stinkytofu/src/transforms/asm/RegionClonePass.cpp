@@ -624,7 +624,8 @@ bool hiPrecReadsScc(const StinkyInstruction& inst) {
 }
 
 /// True when any CFG path starting right after \p toggle reads SCC before another non-erased
-/// instruction writes it. Erased toggles do not kill SCC because they are removed too.
+/// instruction writes it. Erased toggles do not kill SCC because they are removed too. A path that
+/// leaves \p func with SCC unwritten counts as a read: the code behind it is not visible here.
 bool hiPrecSccLiveAfter(Function& func, StinkyInstruction* toggle,
                         const std::unordered_set<const StinkyInstruction*>& erasedToggles) {
     BasicBlock* startBB = toggle->getParent();
@@ -650,11 +651,9 @@ bool hiPrecSccLiveAfter(Function& func, StinkyInstruction* toggle,
             }
             if (isBranch(*inst)) {
                 const std::string target = getBranchTarget(*inst);
-                if (!target.empty()) {
-                    if (BasicBlock* tb = findBlockByLabel(func, target)) {
-                        if (visited.insert(tb).second) work.emplace_back(tb, tb->begin());
-                    }
-                }
+                BasicBlock* tb = target.empty() ? nullptr : findBlockByLabel(func, target);
+                if (tb == nullptr) return true;
+                if (visited.insert(tb).second) work.emplace_back(tb, tb->begin());
                 if (!isConditionalBranch(*inst)) {
                     killed = true;
                     break;
@@ -668,7 +667,8 @@ bool hiPrecSccLiveAfter(Function& func, StinkyInstruction* toggle,
         const bool fallsThrough =
             lastInst == nullptr || !((isBranch(*lastInst) && !isConditionalBranch(*lastInst)) ||
                                      isEndOfFunction(*lastInst));
-        if (fallsThrough && bb->getNext() != nullptr) {
+        if (fallsThrough) {
+            if (bb->getNext() == nullptr) return true;
             if (visited.insert(bb->getNext()).second)
                 work.emplace_back(bb->getNext(), bb->getNext()->begin());
         }

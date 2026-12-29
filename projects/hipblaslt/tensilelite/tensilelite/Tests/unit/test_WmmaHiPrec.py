@@ -314,9 +314,10 @@ def test_accumulator_signs_are_restored(kernels, value, tile, depthU):
 
 # ---- Register reuse -----------------------------------------------------------------------------
 
-def _emitVariant(tmp_path, problem, value, group, arch="gfx1250", **params):
-  """The assembly of one kernel: problem `problem` of the config with other parameters."""
+def _emitVariant(tmp_path, problem, value, group, arch="gfx1250", types=None, **params):
+  """The assembly of one kernel: problem `problem` of the config with other parameters and types."""
   config = yaml.safe_load(_CONFIG.read_text())
+  config["BenchmarkProblems"][problem][0].update(types or {})
   forks = config["BenchmarkProblems"][problem][1]["ForkParameters"]
   params = {"WmmaHiPrec": value, "Groups": [group], **params}
   forks[:] = [f for f in forks if not set(f) & set(params)] + [{k: [v]} for k, v in params.items()]
@@ -378,6 +379,23 @@ def test_sign_restore_keeps_its_distance_from_its_wmma(tmp_path, monkeypatch, va
 
 
 @pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+@pytest.mark.parametrize("problem,literals", [(2, _FLIP_LITERALS), (3, {"0x88888888", "-2004318072"})],
+                         ids=["bf8", "fp4_fp8"])
+def test_bf8_and_fp4_kernels_flip_their_sign_bits(tmp_path, value, problem, literals):
+  """C is negated on every WMMA, and the flips use the sign bits of the type of A."""
+  source = _emitVariant(tmp_path, problem, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, 8, 8, 2, 2], "DepthU": 256,
+                         "HalfPLR": 1})
+  wmmas = _wmmas(source.splitlines())
+  assert wmmas and all("neg_lo:[0,0,1]" in l for l in wmmas)
+  loop = _loop(source)
+  flips = _flips(loop)
+  assert flips and {m for m, _ in flips} <= literals
+  signs = Counter(_wmmaSigns(loop))
+  assert all(signs[c, True] == signs[c, False] for c, _ in signs)
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
 def test_lsu_reuses_the_accumulators_after_their_last_read(tmp_path, value):
   """LocalSplitU returns the VGPRs of the accumulators once they are in LDS. From there on, in this
   tile and in the next one of the persistent loop, each of them is written before it is read."""
@@ -410,13 +428,14 @@ def test_lsu_reuses_the_accumulators_after_their_last_read(tmp_path, value):
     written |= writes
 
 
-def test_streamk_mapping_borrows_the_gl2_prefetch_base(tmp_path):
+@pytest.mark.parametrize("types", [{}, {"DataType": "B8"}], ids=["f8", "bf8"])
+def test_streamk_mapping_borrows_the_gl2_prefetch_base(tmp_path, types):
   """Clustered StreamK with MX operands: FlipNegate's mask leaves too few SGPRs for the work-group
   mapping, so the mapping uses the GL2 prefetch base of MXSB, which is set behind it."""
   source = _emitVariant(tmp_path, 1, "FlipNegate",
                         {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 2, 2, 2], "DepthU": 256,
                          "HalfPLR": 1},
-                        TileProcessingStrategy="StreamK", GlobalSplitU=0, PrefetchGL2=2,
+                        types=types, TileProcessingStrategy="StreamK", GlobalSplitU=0, PrefetchGL2=2,
                         PrefetchGL2SAddr=True, PrefetchGL2Inc64Bit=True, ForceDisableShadowInit=True)
   lines, symbols = source.splitlines(), {}
   name = "sgprGL2PrefetchBaseMXSB"

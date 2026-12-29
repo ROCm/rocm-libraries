@@ -296,3 +296,27 @@ st.func @scc_live_after_toggle_at_exit() {
   s11 = "st.s_cselect_b32"(1, 0, SCC0)
   "st.s_endpgm"()
 }
+
+# @scc_unknown_after_function_end: the function ends without an s_endpgm while a toggle's SCC may still
+# be read by the code behind it: nothing changes.
+# CHECK: s_mov_b32 s9, 10
+# CHECK-NOT: WmmaHiPrecPhase
+# CHECK-COUNT-2: s_xor_b32 s5, s5, -2139062144
+# CHECK: s_mov_b32 s11, 1
+
+st.func @scc_unknown_after_function_end() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "5")
+  s9 = "st.s_mov_b32"(10)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s5, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  v56 = "st.v_xor_b32"(s5, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s5, SCC0 = "st.s_xor_b32"(s5, -2139062144)
+  "st.s_cbranch_execnz"(label_LoopBeginL)
+^label_LoopEndL:
+  s11 = "st.s_mov_b32"(1)
+}

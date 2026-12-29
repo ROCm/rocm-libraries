@@ -5654,7 +5654,7 @@ class KernelWriterAssembly(KernelWriter):
     base = "GL2PrefetchBaseMXSB"
     pt = kernel["ProblemType"]
     lendBase = (self._hiPrecFlipNegate(kernel)
-                and all(pt["DataType%s" % tc].isFloat8() for tc in ("A", "B"))
+                and all(pt["DataType%s" % tc].is8bitFloat() for tc in ("A", "B"))
                 and pt["MXBlockA"] == pt["MXBlockB"] == 32
                 and pt["MXBlockFreeA"] == pt["MXBlockFreeB"] == 1
                 and isStreamKSpatialCluster(kernel)

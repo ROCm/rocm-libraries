@@ -45,7 +45,7 @@ differ in the last bits.
 | Coin | `KernelWriterAssembly.wmmaHiPrecSetup`, called from `KernelWriter.setupNewTile` | Draws the coin and sets `sgprHiPrecParity`, the mask of the next K step. This is a dedicated SGPR: a temporary in the loop could overlap `sgprMulticastMask` and corrupt loads. |
 | Flips | `KernelWriterAssembly.mfmaIter` | XORs each fragment with the mask before its first WMMA use, then toggles the mask. |
 | Sign restore | `KernelWriterAssembly.wmmaHiPrecUnsign`, first in `endSummation` | Runs before anything reads or moves the accumulators. `WmmaDToValuMinSlots` (section 5) keeps it far enough behind the last WMMA. |
-| One loop per coin | StinkyTofu `RegionClonePass`, job `WmmaHiPrecPhase` | Gives each coin its own main loop. The XORs with a zero mask and the toggles are removed, so only every other K step has XORs. The pass leaves the loop unchanged when it has an odd number of K steps. |
+| One loop per coin | StinkyTofu `RegionClonePass`, job `WmmaHiPrecPhase` | Gives each coin its own main loop. The XORs with a zero mask and the toggles are removed, so only every other K step has XORs. The pass leaves the loop unchanged when it cannot do this safely, e.g. with an odd number of K steps per iteration, a wave-split loop, or SCC of a toggle that is still read. On large loops it also hoists XORs (section 5). |
 
 ## 2. DoubleStep
 
@@ -79,7 +79,7 @@ a random coin.
 
 Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; A and B both FP4;
 an accumulator other than FP32; sparse; complex; WMMA shapes other than 16x16; DirectToVgpr;
-`UseSubtileImpl`; `numSubTiles > 1`, `ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation;
+`UseSubtileImpl`; `UseLoopModel`; `numSubTiles > 1`, `ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation;
 ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8 without MX blocks or with MX block 32
 on both sides.
 
@@ -110,7 +110,8 @@ write. Kernels with `WmmaHiPrec` 0 keep their allocation.
 ## 5. StinkyTofu scheduling options
 
 These are module options (`include/stinkytofu/bindings/python/Module.hpp`). All defaults keep the
-previous schedule. `KernelWriter.py` sets them for FlipNegate and DoubleStep, and a yaml can override them:
+previous schedule of kernels with `WmmaHiPrec` 0. `KernelWriter.py` or the StinkyTofu heuristics set them for
+FlipNegate and DoubleStep, and a yaml can override them:
 
 ```yaml
 ForkParameters:
@@ -130,10 +131,18 @@ A ready VALU that feeds a WMMA goes before ds_loads and other fillers, but not b
 prefetches and tensor_loads. It is only useful together with a larger lead. KernelWriter sets it for
 DoubleStep, with the lead of 48.
 
+### `WmmaHiPrecPhaseHoistXors` (int, default -1 = heuristic)
+
+FlipNegate only. In the coin 1 loop, up to this many flip XORs at the start of a block move into the
+blocks that run before it, so they no longer delay the first WMMAs of the block. The heuristic hoists 64
+in large loops without a no-load loop: at least 128 WMMAs, or 96 with MX. With the hoist it also turns
+`DsLoadForRegionValuFirst` on and `DsSpread` off. See
+`shared/stinkytofu/docs/user/scheduler-tuning-parameters.md`.
+
 ### `WmmaDToValuMinSlots` (int, default 0 = off)
 
 After the loop the first VALU that restores the accumulators can follow the WMMA that writes them.
 `InsertCoexecHazardPass` then puts `v_nop`s in between until N VALUs separate the two. Its coexec rule
 does that behind the nearest WMMA only; this option also covers older ones. KernelWriter sets 3 for
-FlipNegate and DoubleStep, the most that an FP8, BF8 or FP4 WMMA needs. A yaml can raise it, not lower
-it.
+FlipNegate and DoubleStep, the most that an FP8, BF8 or FP4 WMMA needs, and 8 on gfx1250-strict, which
+runs FP8 and BF8 WMMAs at half rate. A yaml can raise it, not lower it.
