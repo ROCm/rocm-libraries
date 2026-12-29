@@ -397,6 +397,24 @@ namespace
     }
 }
 
+TEST_F(lifecycle_hip_fault, sort_releases_its_permutation_workspace)
+{
+    rocalution::init_rocalution();
+    ASSERT_TRUE(rocalution::_rocalution_available_accelerator());
+
+    auto input  = rocalution_unit::make_local_vector<float>(Backend::Accelerator, {3, 1, 2});
+    auto sorted = rocalution_unit::make_local_vector<float>(Backend::Accelerator, {0, 0, 0});
+    auto perm   = rocalution_unit::make_local_vector<int>(Backend::Accelerator, {0, 0, 0});
+
+    // Count only the backend's own calls, not changes in free memory on a shared device.
+    const auto before = rocalution_unit::hip_allocation_counts();
+    input->Sort(sorted.get(), perm.get());
+    const auto after = rocalution_unit::hip_allocation_counts();
+    EXPECT_GT(after.allocations, before.allocations);
+    EXPECT_EQ(after.allocations - before.allocations, after.frees - before.frees);
+    EXPECT_EQ(rocalution_unit::values_of(*perm), (std::vector<int>{1, 2, 0}));
+}
+
 TEST_F(lifecycle_hip_fault, device_count_query_fails)
 {
     std::string out = init_with(HipFault::device_count_fails);
