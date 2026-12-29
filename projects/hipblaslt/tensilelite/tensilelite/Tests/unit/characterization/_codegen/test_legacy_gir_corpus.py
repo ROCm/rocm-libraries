@@ -154,7 +154,7 @@ def test_limit_0_digests_every_kernel_of_a_config(monkeypatch, tmp_path):
 def _withoutTdm():
     """The manifest entry of the kernel without TDM."""
     return next(entry for entry in corpus.MANIFEST
-                if (Families.OUT_OF_SCOPE, Families.NOT_PERSISTENT) in entry.expect)
+                if (Families.LOCAL_WRITE, Families.NOT_PERSISTENT) in entry.expect)
 
 
 def test_a_manifest_digest_that_misses_an_expected_family_exits_1(monkeypatch, tmp_path, capsys):

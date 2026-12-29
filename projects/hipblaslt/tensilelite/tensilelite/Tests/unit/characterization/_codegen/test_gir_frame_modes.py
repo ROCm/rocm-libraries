@@ -32,6 +32,9 @@ _LOWERED = {
     "tdm_store": ("tensilelite/Tests/common/gemm/gfx12/tdm_store_beta_gfx1250.yaml", 4, 1),
     "a2a_gemm": ("tensilelite/Tests/common/comm/gfx1250/a2a_gemm.yaml", 0, 6),
     "gemm_a2a": ("tensilelite/Tests/common/comm/gfx1250/gemm_a2a.yaml", 0, 1),
+    # Local writes fill the buffers, the second time with ExpandPointerSwap.
+    "local_write": (corpus.CORPUS_CONFIG, 5, 1),
+    "local_write_eps": (_ZGEMM, 0, 2),
     # Two copies of the compute section without a loop, and one with it.
     "rap": ("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 11, 2),
     # DataParallel, then StreamK.

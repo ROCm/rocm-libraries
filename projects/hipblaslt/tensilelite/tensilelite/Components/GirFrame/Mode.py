@@ -39,7 +39,7 @@ OWNABLE_FAMILIES = frozenset()
 #: The families whose contract describes their memory tokens, less the kernels of
 #: `notYetRecorded` and `_tokensMisname`. The rest stay Off until the recorder describes them.
 LOWERED_FAMILIES = frozenset({Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM2_EPS,
-                              Families.TDM2_PAP})
+                              Families.TDM2_PAP, Families.LOCAL_WRITE})
 
 
 def ownedFamilies():

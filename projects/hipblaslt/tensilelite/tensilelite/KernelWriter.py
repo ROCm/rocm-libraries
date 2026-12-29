@@ -4880,7 +4880,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       for _, localWriteCode in self.codes.perIterLocalWrite:
         for item in localWriteCode.flatitems():
           if sched_is_ds_store(item):
-            recorderOf(self).ldsAccess(item, LOCAL_WRITES, WRITE)
+            recorder.retagWrite(item)
             # Keep debug/comment text aligned with the actual updated memory token.
             if isinstance(item.comment, str):
               syncComment = "sync LDS%u"%(self.states.ldsTokens.writeIdx)

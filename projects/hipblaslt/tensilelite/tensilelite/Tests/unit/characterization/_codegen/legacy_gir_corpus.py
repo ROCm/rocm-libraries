@@ -80,7 +80,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
-    Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
+    Entry(CORPUS_CONFIG, 5, 1, {(Families.LOCAL_WRITE, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}),
     Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}),
     Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}),

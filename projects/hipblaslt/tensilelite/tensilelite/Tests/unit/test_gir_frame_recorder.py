@@ -381,6 +381,26 @@ def test_a_lowered_or_owned_kernel_is_recorded_and_a_lowered_one_with_its_barrie
         assert not Recorder.recordsKernel({"UseLoopModel": True})
 
 
+def test_a_local_write_built_earlier_takes_the_token_of_the_write_cursor():
+    """The no-load loop refreshes the writes built for the main loop; the operand each fills and
+    how far ahead it reaches stay."""
+    states, recorder = recorded()
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("B"), Recorder.WRITE, ahead=1)
+    recorder.cursor.swapWrite()
+    assert recorder.retagWrite(write) is write
+    data = write.getGirActionData()
+    assert list(write.getMemToken().tokens) == [1]
+    assert [(a["operand"], a["absolute"]) for a in data["accesses"]] == [(1, 1)]
+    assert recorder.actions.records[data["action_id"]].ahead == 1
+    recorder.endRegion()
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("A"), Recorder.WRITE)
+    recorder.cursor.swapWrite()
+    assert list(recorder.retagWrite(write).getMemToken().tokens) == [0]
+    assert write.getGirActionData() is None
+
+
 def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():
     states, recorder = recorded()
     Recorder.LdsCursor(states).swapRead()

@@ -59,6 +59,8 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ProblemType=FUSED_A2A)) == Mode.LOWER
     assert Mode.girFrameMode(dict(TDM2_PGR2, ReuseAcrossPersistent=1)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, enableTDMA=False, enableTDMB=False)) == Mode.LOWER
+    assert Mode.girFrameMode(dict(TDM2_PGR2, enableTDMB=False)) == Mode.OFF
     for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
