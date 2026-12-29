@@ -13,7 +13,8 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 
 | Component | File |
 | --- | --- |
-| `GirFrameContractImportPass`, `GirFrameContractDropPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
+| `GirFrameContractImportPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
+| `GirLowerToMemTokenPass` | `src/transforms/asm/GirLowerToMemTokenPass.cpp` |
 | `GirFrameEdgeCheckPass` | `src/transforms/asm/GirFrameEdgeCheckPass.cpp` |
 | `GirFrameDumpPass`, `GirFrameCoverageDumpPass` | `src/transforms/asm/GirFrameDumpPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
@@ -37,8 +38,8 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFencePlacementPass();
 flowchart TD
   imp["GirFrameContractImportPass"] --> dump["GirFrameDumpPass (with GirFrameDumpPath)"]
   dump --> edge["GirFrameEdgeCheckPass"]
-  edge -->|Observe| cover["GirFrameCoverageDumpPass (with GirFrameDumpPath)"]
-  cover --> drop["GirFrameContractDropPass, then the same passes as Off"]
+  edge -->|Lower| cover["GirFrameCoverageDumpPass (with GirFrameDumpPath)"]
+  cover --> lower["GirLowerToMemTokenPass, then the same passes as Off"]
   edge -->|Own| region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
   region --> fence["GirFencePlacementPass"]
   fence --> dep["StinkyBuildImplicitDependencyPass (barrier memory tokens)"]
@@ -49,18 +50,17 @@ flowchart TD
 
 `GirFrameContractImportPass` runs before ST region scheduling and only moves
 data: it copies the module's contract onto each function as struct metadata.
-Under Own it fails loudly when the module carries no contract or no instruction
-carries an action tag; under Observe both are warnings. See
+It fails loudly when the module carries no contract or no instruction carries an
+action tag. See
 [How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function).
 
 `GirFrameEdgeCheckPass` runs right after the import and the dump. When the
 contract carries `edge` records, a physical anchor-to-anchor transition that is
-not one of them is fatal under Own: a branch GIR has no edge for would otherwise
-leave the frame unchanged on that path. Under Observe it is a warning, since the
-contract is dropped before anything reads it. It runs after the dump so the dump
-is still written.
+not one of them is fatal: a branch GIR has no edge for would otherwise leave the
+frame unchanged on that path. It runs after the dump so the dump is still
+written.
 
-`GirFrameCoverageDumpPass` runs under Observe only, after the edge check, when
+`GirFrameCoverageDumpPass` runs under Lower only, after the edge check, when
 `GirFrameDumpPath` is set. It appends to the function's dump section what the
 GIR passes would synchronize next to what the code already does:
 
@@ -77,10 +77,31 @@ coverage kind=RAW prod=10 cons=11 gap=1 storage=0 paths=1 unfenced=0 fences=loop
 raw-fence at=loop:2 tensor=1 action=11
 ```
 
-It only reads the analyses and records no `GirFenceCoverage`, so the drop still
-leaves the kernel exactly as with Off. For a kernel written without the loop
-model, TensileLite's `FrameDiff` reads these records: an uncovered cross-agent
-hazard means the frame and the kernel's own barriers disagree.
+It only reads the analyses and records no `GirFenceCoverage`, so it changes no
+code. For a kernel written without the loop model, TensileLite's `FrameDiff`
+reads these records: an uncovered cross-agent hazard means the frame and the
+kernel's own barriers disagree.
+
+`GirLowerToMemTokenPass` turns the contract into memory tokens and removes it.
+A token names an LDS buffer by its index, shared by every operand, along the
+order the code is written in. The contract's `text` records give the phase each
+generation has on that path at the start of a block, so every access of an
+action gets
+
+```text
+token = (text[anchor][gen] + gdelta) mod ring      (or its absolute phase)
+```
+
+and an instruction carries the tokens of all its accesses. A workgroup barrier
+is a `fence` action, whose accesses name the buffers it guards, and gets its
+tokens the same way. The pass aborts rather than guess:
+
+- the instruction already carries tokens, and they are not the derived ones, or
+  no access explains them;
+- a workgroup barrier is not a `fence` action;
+- a generation has no text phase in the block, or no path of `GirFrameAnalysis`
+  enters the block with that phase;
+- the ring has three or more buffers, which no token can order.
 
 Fence placement runs before wait insertion. `StinkyWaitCntInsertionPass` then
 emits register def-use waits and, with `girFrameWaits`, adds the GIR waits last
@@ -103,24 +124,23 @@ The `GirFrameMode` module option (`ModuleOptions::girFrameMode()`) selects one
 of three modes:
 
 - **Off** (0): no contract is imported.
-- **Observe** (1): the contract is imported, dumped and its edges checked, its
-  coverage dumped, then `GirFrameContractDropPass` removes it. A contract on the
-  function changes scheduler region cuts, DAG edges, barrier pairing and waits
-  by its presence alone, so nothing after the drop may see it, and the kernel
-  comes out exactly as with Off. The exception is a `tdm3` kernel TensileLite
-  writes under a forced Observe: it keeps TDMPlusLdsBuf's third LDS buffer,
-  which only GIR's waits can order, so that the recorder has a three-buffer
-  kernel to describe. With the contract dropped that kernel races on hardware;
-  use it for analysis only.
+- **Lower** (1): the contract is imported, dumped and its edges checked, its
+  coverage dumped, then `GirLowerToMemTokenPass` derives the memory tokens from
+  it and removes it. A contract on the function changes scheduler region cuts,
+  DAG edges, barrier pairing and waits by its presence alone, so nothing after
+  that pass may see it. The kernel is then ordered by its tokens and comes out
+  exactly as one the producer wrote with tokens.
 - **Own** (2): GIR owns LDS ordering, as below.
 
-TensileLite sets Own for UseLoopModel kernels and for the kernels of the
-legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, `tdm3` by default,
-where `Mode.ownable` holds), and Off for the others; its
-`StinkyTofuGirFrameMode` global forces Off or Observe. For an owned legacy
-kernel, and under Observe, it hands a contract for the kernels written without
-the loop model that its GIR frame recorder describes (the `tdm3` family),
-derived from the LDS-address swaps the recorder marked; see
+TensileLite's `girFrameMode` (`Components/GirFrame/Mode.py`) picks the mode of
+each kernel: Own for a UseLoopModel kernel and for one with three LDS buffers
+(`tdm3`), Lower for a two-buffer kernel whose LDS accesses its GIR frame
+recorder describes (the `tdm2_pgr2` family, less what `Mode.notYetRecorded`
+names), and Off for the others. `StinkyTofuGirFrameOwnFamilies` moves a family
+from Lower to Own; none is open yet. The `StinkyTofuGirFrameMode` global forces
+Off, or Lower wherever a kernel can be lowered. The contract of a kernel written
+without the loop model is derived from the LDS-address swaps the recorder
+marked; see
 [Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all

@@ -11,7 +11,7 @@ import pytest
 
 import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
-from tensilelite.Components.GirFrame import Families, Mode
+from tensilelite.Components.GirFrame import Families
 
 pytestmark = pytest.mark.unit
 
@@ -23,12 +23,6 @@ _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 
 def _mode(value):
     return {"StinkyTofuGirFrameMode": value}
-
-
-@pytest.fixture
-def lowered(monkeypatch):
-    """Lower the tdm2_pgr2 kernels."""
-    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR2}))
 
 
 def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
@@ -45,8 +39,7 @@ def test_a_forced_lower_changes_the_kernels_with_three_buffers_alone(tmp_path):
 
 
 @pytest.mark.parametrize("skipped", [1, 2])
-def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(lowered, monkeypatch, capsys,
-                                                                     skipped):
+def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys, skipped):
     """The storage check cannot see this fault: it takes its candidates from the cursor that is
     wrong. K6 compares the tokens with the swaps of the read address."""
     from tensilelite.Components.GirFrame import Recorder
@@ -67,7 +60,7 @@ def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(lowered, m
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
 
 
-def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(lowered):
+def test_every_read_ahead_names_the_buffer_the_read_address_moved_to():
     """A trip that prefetches two or three sub-iterations of the next one moves its read address
     once, so all of those reads name one buffer. K6 refuses a kernel whose tokens move again."""
     entry = corpus.configEntries(_TDM)[7]
@@ -99,8 +92,7 @@ def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled()
         assert filled == {trip[-1][1]} and trip[0][1] not in filled, base
 
 
-def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(lowered,
-                                                                                     tmp_path):
+def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_agree(tmp_path):
     """Lowering takes the recorder, Finalize, the contract StinkyTofu imports, the tokens it derives
     and both frame dumps through a real kernel. StinkyTofu refuses a kernel whose derived tokens
     are not its writer's, and FrameDiff finds TensileLite's frame and StinkyTofu's in agreement."""

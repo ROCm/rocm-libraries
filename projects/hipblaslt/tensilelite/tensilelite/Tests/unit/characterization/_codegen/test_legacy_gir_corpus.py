@@ -116,8 +116,9 @@ def test_a_digest_records_the_mode_each_kernel_was_written_in(manifest):
     _dumps, digest = manifest
     assert {kernel["entry"] for kernel in digest["kernels"]} \
         == {corpus.entryName(entry) for entry in corpus.MANIFEST}
+    modes = {Families.TDM3: "own", Families.TDM2_PGR2: "lower"}
     for kernel in digest["kernels"]:
-        assert kernel["mode"] == ("own" if kernel["family"] == Families.TDM3 else "off"), kernel
+        assert kernel["mode"] == modes.get(kernel["family"], "off"), kernel
     # An entry may force a mode of its own, which the digest must see too.
     entry = next(entry for entry in corpus.MANIFEST if (Families.TDM3, "none") in entry.expect)
     forced = corpus.digestManifest((entry._replace(overrides={"StinkyTofuGirFrameMode": "off"}),),

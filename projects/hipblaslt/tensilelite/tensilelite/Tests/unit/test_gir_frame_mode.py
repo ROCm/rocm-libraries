@@ -40,13 +40,6 @@ def defaults(monkeypatch):
         monkeypatch.setitem(globalParameters, key, defaultGlobalParameters[key])
 
 
-@pytest.fixture
-def lowered(monkeypatch):
-    """Lower tdm2_pgr2 kernels, and let GIR take the family over."""
-    monkeypatch.setattr(Mode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR2}))
-    monkeypatch.setattr(Mode, "OWNABLE_FAMILIES", frozenset({Families.TDM2_PGR2}))
-
-
 def _force(monkeypatch, value):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
 
@@ -65,24 +58,26 @@ def test_gir_owns_loop_model_kernels_and_three_buffers_in_every_build(monkeypatc
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(TDM3) == Mode.OWN
     assert Mode.keepsLegacyTripleBuffer(TDM3)
-    for kernel in (LEGACY, TDM2_PGR2, {}):
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
+    for kernel in (LEGACY, {}):
         assert Mode.girFrameMode(kernel) == Mode.OFF
 
 
-def test_a_kernel_the_contract_describes_is_lowered(lowered):
-    assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
+def test_a_family_the_recorder_does_not_describe_yet_keeps_its_writer_s_tokens():
     assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchGlobalRead=1)) == Mode.OFF
+    assert Mode.girFrameMode(dict(TDM2_PGR2, PrefetchAcrossPersistent=True)) == Mode.OFF
 
 
 @pytest.mark.parametrize("overrides", NOT_YET_RECORDED + [
     # Nothing reads a token or a contract below StinkyTofu's O3.
     {"_ScheduleIterAlg": 3}, {"_StinkyTofuOptLevel": 0}])
-def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(lowered, overrides):
+def test_a_kernel_no_contract_describes_yet_keeps_its_writer_s_tokens(overrides):
     assert Mode.girFrameMode(dict(TDM2_PGR2, **overrides)) == Mode.OFF
 
 
 @pytest.mark.parametrize("families", [["tdm2_pgr2"], ["TDM2_PGR2 "], "tdm2_pgr2", "tdm2_pgr2,"])
-def test_a_listed_family_is_owned_instead_of_lowered(lowered, monkeypatch, families):
+def test_a_listed_family_is_owned_instead_of_lowered(monkeypatch, families):
+    monkeypatch.setattr(Mode, "OWNABLE_FAMILIES", frozenset({Families.TDM2_PGR2}))
     _own(monkeypatch, families)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.OWN
     assert Mode.girFrameMode(dict(TDM2_PGR2, TDMStoreInst=True)) == Mode.OFF
@@ -130,7 +125,7 @@ def test_a_kernel_gir_cannot_order_falls_back_to_two_buffers(overrides):
     assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
 
 
-def test_a_forced_off_turns_every_kernel_off(lowered, monkeypatch):
+def test_a_forced_off_turns_every_kernel_off(monkeypatch):
     _force(monkeypatch, "off")
     for kernel in (LOOP_MODEL, LEGACY, TDM2_PGR2):
         assert Mode.girFrameMode(kernel) == Mode.OFF
@@ -138,7 +133,7 @@ def test_a_forced_off_turns_every_kernel_off(lowered, monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["lower", " Lower "])
-def test_a_forced_lower_leaves_what_it_cannot_lower(lowered, monkeypatch, value):
+def test_a_forced_lower_leaves_what_it_cannot_lower(monkeypatch, value):
     _force(monkeypatch, value)
     assert Mode.girFrameMode(TDM2_PGR2) == Mode.LOWER
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
@@ -155,7 +150,7 @@ def test_any_other_value_is_refused(monkeypatch, value):
         Mode.keepsLegacyTripleBuffer(LEGACY)
 
 
-def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own(lowered):
+def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own():
     assert Mode.ownsLegacyLds(TDM3)
     assert not Mode.ownsLegacyLds(TDM2_PGR2)
     assert not Mode.ownsLegacyLds(LOOP_MODEL)

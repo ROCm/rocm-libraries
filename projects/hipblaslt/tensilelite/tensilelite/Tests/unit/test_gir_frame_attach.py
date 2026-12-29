@@ -9,7 +9,7 @@ import types
 import pytest
 
 from tensilelite.Common.GlobalParameters import globalParameters
-from tensilelite.Components.GirFrame import Attach, Families, Finalize, LegacyDump
+from tensilelite.Components.GirFrame import Attach, Finalize, LegacyDump
 from tensilelite.Components.GirFrame import Mode as GirFrameMode
 from tensilelite.Components.LoopModel import Program
 from tensilelite.SolutionStructs import Naming
@@ -20,19 +20,12 @@ _REGION_PIPELINE = {"OptLevel": 3, "EnableWaitCntInsertion": False}
 
 
 def _kernel(**overrides):
-    """A tdm2_pgr2 kernel written without the loop model."""
+    """A tdm2_pgr2 kernel written without the loop model: it is lowered, so it is recorded."""
     kernel = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
               "ProblemType": {}, "NumThreads": 128, "WavefrontSize": 32, "ISA": (12, 5, 0),
               "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3}
     kernel.update(overrides)
     return kernel
-
-
-@pytest.fixture
-def recorded(monkeypatch):
-    """Lower the tdm2_pgr2 kernels, which records them."""
-    monkeypatch.setattr(GirFrameMode, "LOWERED_FAMILIES", frozenset({Families.TDM2_PGR2}))
-    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
 
 
 @pytest.fixture
@@ -53,7 +46,7 @@ class _Module:
         self.contracts.append(contract)
 
 
-def test_a_recorded_kernel_dumps_both_halves_over_any_earlier_dump(recorded, dumpDir):
+def test_a_recorded_kernel_dumps_both_halves_over_any_earlier_dump(dumpDir):
     options = dict(_REGION_PIPELINE)
     front, back = Attach.frameDumpPaths(_kernel(), False, options)
     assert (front, back) == (str(dumpDir / "kernel_k.frontend.gfd"),
@@ -68,7 +61,7 @@ def test_a_recorded_kernel_dumps_both_halves_over_any_earlier_dump(recorded, dum
 
 @pytest.mark.parametrize("why", ["not recorded", "no directory", "no region pipeline"])
 def test_no_dump_without_a_recorded_kernel_a_directory_and_the_region_pipeline(
-        recorded, dumpDir, monkeypatch, why):
+        dumpDir, monkeypatch, why):
     options = dict(_REGION_PIPELINE)
     kernel = _kernel()
     if why == "not recorded":

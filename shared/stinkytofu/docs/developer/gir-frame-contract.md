@@ -58,7 +58,9 @@ The module-scoped portion contains:
 - `incomings`: phase assignment or relative advance on a CFG edge
 - `requires_`: phase constraints that make CFG edges feasible or infeasible
 - `cfgEdges`: optional; when present, every CFG edge between two anchors, so
-  that an undeclared physical transition is fatal (a warning under Observe)
+  that an undeclared physical transition is fatal
+- `texts`: optional; the phase of each generation along the written order of the
+  code, which only the lowering to memory tokens reads
 
 The instruction-scoped portion contains:
 
@@ -97,19 +99,16 @@ it. Both routes produce the same `GirFrameContract` consumed by the analysis.
 `StinkyModifiers.hpp:1116`
 
 ```cpp
-enum class GirActionKind : uint8_t { Other, Read, Copy, Fence, Wmma, WaitCnt };
+enum class GirActionKind : uint8_t { Other, Ds, Tensor, Wmma, Fence };
 ```
 
 | Value | Meaning |
 | --- | --- |
 | `Other` | Carries no GIR role |
-| `Read` | Shared to register (`ds_read`) |
-| `Copy` | Global to shared (`tensor_load_to_lds`, `ds_write`) |
-| `Fence` | Orders other actions; owns barrier pieces |
+| `Ds` | An LDS read or write by a DS instruction |
+| `Tensor` | Global to shared (`tensor_load_to_lds`) |
 | `Wmma` | Matrix multiply consuming read results |
-| `WaitCnt` | An already-existing wait represented as an action |
-
-`isGirFence(inst)` (`StinkyAsmIR.hpp:860`) tests `kind == Fence`.
+| `Fence` | A workgroup barrier the producer placed. Its accesses name the buffers it guards; it touches none of them, so no hazard starts or ends at it |
 
 ### `GirActionData`
 
@@ -159,9 +158,8 @@ The reader applies these rules:
 - If `abs >= 0`, the access is absolute and `gen`/`gdelta` do not select its
   phase.
 - If `abs < 0`, `gen` must name a declared generation.
-- A `read` action contributes accesses only on a DS-read instruction.
-- A `copy` action contributes accesses only on `tensor_load_to_lds` or a
-  DS-write instruction.
+- The accesses of a `fence` action name the buffers it guards and contribute no
+  access.
 
 Do not leave gaps such as `access0_`, `access2_`: `access2_` will not be read.
 Kind names are exact lowercase strings; an unknown name becomes `other`.
@@ -195,7 +193,7 @@ module.setGirFrameContract(
 ```
 
 The structured module contract normally supplies `loaded`, `generations`,
-`incomings`, `requires_` and `cfgEdges`. Instruction modifiers supply the action
+`incomings`, `requires_`, `cfgEdges` and `texts`. Instruction modifiers supply the action
 and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
 
 Handing a contract over from Python (`setGirFrameContract`, through
@@ -222,7 +220,7 @@ The first non-comment record must be the exact marker
 `gir-frame-contract`. Empty lines and lines whose first non-space character is
 `#` are ignored. Do not use trailing comments on records.
 
-Only four record tags are accepted:
+Only five record tags are accepted:
 
 | Record | Required spelling | Meaning |
 | --- | --- | --- |
@@ -230,6 +228,7 @@ Only four record tags are accepted:
 | Edge assignment | `incoming dst=DST src=SRC gen=G value=V [relative=1]` | On edge `SRC -> DST`, assign phase `V`, or add `V` modulo the ring when relative. |
 | Edge guard | `requires dst=DST src=SRC gen=G values=V0,V1,...` | Permit edge `SRC -> DST` only for the listed phases. |
 | CFG edge | `edge src=SRC dst=DST back=0\|1` | Anchor `DST` is entered from anchor `SRC`, across a back edge when `back=1`. |
+| Text phase | `text anchor=A gen=G phase=P` | Generation `G` has phase `P` where the written order of the code enters the block of anchor `A`. |
 
 `ring` must be positive. `incoming` values are normalized modulo the generation
 ring. Write `requires` values in canonical range `0 <= value < ring`; its parser
@@ -341,11 +340,24 @@ edge src=20 dst=20 back=1
 A physical edge with no `incoming` forwards the frame unchanged, so a branch the
 producer has no edge for would silently give that path wrong slots. When a
 contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
-physical anchor-to-anchor transition that is not declared fatal, and names it.
-Under GirFrameMode Observe, which drops the contract before anything reads it,
-the transition is a warning instead. A contract without `edge` records is not
-checked. TensileLite states them for UseLoopModel kernels and for the kernels its
-recorder frames. A declared edge with no physical transition is not an error.
+physical anchor-to-anchor transition that is not declared fatal, and names it. A
+contract without `edge` records is not checked. TensileLite states them for
+UseLoopModel kernels and for the kernels its recorder frames. A declared edge
+with no physical transition is not an error.
+
+### Text records
+
+```text
+text anchor=20 gen=0 phase=1
+```
+
+Paths can enter a block with different phases, but a memory token is one number.
+The producer therefore picks one path to number the buffers along, the order the
+code is written in, and a `text` record states the phase a generation has where
+that path enters the block of `anchor`. `GirLowerToMemTokenPass` needs one for
+every generation an action of the block names, and checks that some path does
+enter the block with that phase. Nothing else reads these records, and a
+contract for GirFrameMode Own needs none.
 
 ---
 
@@ -604,7 +616,7 @@ instructions with `CHECK-NEXT`. See
 - Leaving an access-number gap.
 - Misspelling `kind`; an unknown value is read as `other`.
 - Reusing an action id with a different access list.
-- Tagging a DS read as `copy`, or a tensor/DS write as `read`.
+- Leaving `access<N>_write` out on a tensor load or a DS write.
 - Pointing `incoming src=` or `dst=` at an action id instead of the block's
   anchor id.
 - Forgetting an incoming for one predecessor of a phase-changing join.
@@ -619,12 +631,10 @@ instructions with `CHECK-NEXT`. See
 TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
 kernel written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
-emits. It does so for the `tdm3` family. Under Own, which TensileLite sets for
-a kernel of an owned family (`tdm3` by default, where `Mode.ownable` holds),
-StinkyTofu orders the kernel's LDS from the contract. Under a forced Observe it
-imports, dumps, checks and drops the contract, and the kernel comes out as with
-Off, except that a forced Observe keeps TDMPlusLdsBuf's third LDS buffer (see
-[Enabling](gir-frame-passes.md#enabling)).
+emits. It does so for the kernels of GirFrameMode Own, which StinkyTofu orders
+from the contract (the `tdm3` family), and for those of Lower, whose memory
+tokens it derives from the contract (the `tdm2_pgr2` family); see
+[Enabling](gir-frame-passes.md#enabling).
 
 **Actions and anchors.** The span StinkyTofu analyses runs from the first
 prefetch load through the last no-load loop body. In it, each recorder entry
@@ -656,6 +666,15 @@ it by a back edge, so it runs every loop once. The swaps on that path before the
 block are its text frame, and an access is written as
 `gdelta = (token - text frame) mod ring` of its generation.
 
+The same text frames are the contract's `text` records.
+
+**Barriers.** Under Lower the writer keeps its barriers, and each workgroup
+barrier of the span becomes a `fence` action. The barrier planner places one
+because an access conflicts with an earlier one, so the barrier takes the
+operand, the stream and the buffer of the accesses it is placed for, written
+with the text frame of its own block. One the writer places by hand names its
+storage instead. Under Own GIR places the fences, and the writer's go.
+
 **Relative incomings and edges.** Every anchor transition is an `edge` record and
 carries a `relative=1` incoming of the swaps made in the block it leaves. One
 that moves no phase is left out, except into the rotating loop, where it maps the
@@ -671,6 +690,7 @@ on the reference path.
 - the token of a TDM fill or an LDS read is not the buffer its descriptor or read
   address points at: the block-entry phase of its stream moved on by the swaps the
   block makes before the access (K6);
+- the tokens of a barrier are not exactly the buffers its `fence` action guards;
 - an action lies outside the span, or where control never reaches;
 - the swaps lie in more than one loop, the loop's header holds no action, or a
   generation's accesses do not tie it to that loop.

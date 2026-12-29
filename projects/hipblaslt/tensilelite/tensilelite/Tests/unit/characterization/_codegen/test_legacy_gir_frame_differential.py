@@ -28,7 +28,7 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family == Families.TDM3 for family, _ in entry.expect)]
+            if any(family in (Families.TDM2_PGR2, Families.TDM3) for family, _ in entry.expect)]
 
 
 def _emit(config, problem, limit, directory):
@@ -148,9 +148,7 @@ def _lowered(change):
     kernel after `Finalize`, until it returns true for one instruction."""
     import rocisa
     from rocisa.instruction import GirActionKind
-    from tensilelite.Components.GirFrame import Mode
 
-    Mode.LOWERED_FAMILIES = frozenset({Families.TDM2_PGR2})
     original = rocisa.toStinkyTofuModule
 
     def convert(body, *args, **kwargs):
