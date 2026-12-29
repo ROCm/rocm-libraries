@@ -31,12 +31,20 @@ From ``rocke/library``::
     python tests/conv_coverage.py which kernels/conv/direct_aot_jobs.py
     python tests/conv_coverage.py which direct_nongrouped
     python tests/conv_coverage.py evidence --records DIR [DIR ...]
+    python tests/conv_coverage.py check [--base REF]
 
 The registration comes from a configure-only listing of this source tree
 (CMake and the monorepo's shared category parser; a few seconds), from an
 installed tree (``--ctest-dir <install>/bin/hip_kernel_provider``) or from a
 saved ``ctest --show-only=json-v1`` listing (``--listing``); ``--no-ctest``
 leaves it out. Records come from any run with ``ROCKE_RUN_RECORDS_DIR`` set.
+
+``check`` also reads the registration (unless ``--no-ctest``) to confirm that
+every ``ctest:<entry>`` declaration names an entry that exists, and, with
+``--base REF``, compares the holes and ``HOLE_FLOOR`` with the declarations at
+``REF`` (``git show``): the floor may not rise, nor the holes grow. Without a
+listable registration, a ``--base``, or git, that part is skipped and the
+output says it was not compared.
 
 A cell reads ``<state><tests>``: ``C`` a CI job runs the evidence for this
 row's arch, ``S`` a standard entry selects it but no CI runner has the arch,
@@ -50,19 +58,22 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import fnmatch
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 LIBRARY = TESTS.parent
+DECLARATIONS_FILE = "conv_coverage_declarations.py"
 ROCKE = LIBRARY.parent
 _PLATFORM_PYTHON = ROCKE / "platform" / "python"
 
@@ -395,10 +406,13 @@ def ratchet_problems(
     declarations: Sequence[Covers],
     holes: Sequence[Hole],
     floor: int,
+    registered: Collection[str] | None = None,
 ) -> list[str]:
     """What the committed map gets wrong, one sentence each; empty when it
-    holds. Every conv test file is declared; every declaration names a file,
-    known families, directions, a level and an oracle; every catalog
+    holds. Every conv test file is declared; every declaration names a file
+    (a ``ctest:`` one an entry of ``registered``, when that is given: the
+    ``ctest:<entry>`` keys of a registration), known families, directions, a
+    level and an oracle; every catalog
     ``(arch, direction, algorithm)`` has numeric (L2 or higher) evidence
     declared on its arch or a hole; every hole is still open; and the holes
     number exactly ``floor``, which may only go down."""
@@ -417,6 +431,14 @@ def ratchet_problems(
         where = f"declaration {c.tests!r}"
         if not claim.files and not c.tests.startswith("ctest:"):
             problems.append(f"{where} matches no conv test file: remove or fix it")
+        if registered is not None and c.tests.startswith("ctest:"):
+            if c.tests not in registered:
+                near = difflib.get_close_matches(c.tests, sorted(registered), n=1)
+                hint = f" (did you mean {near[0]!r}?)" if near else ""
+                problems.append(
+                    f"{where} names no registered CTest entry{hint}: fix the name "
+                    "or remove it"
+                )
         if c.level not in LEVELS:
             problems.append(f"{where} has level {c.level}, expected one of {LEVELS}")
         if c.oracle not in ORACLES:
@@ -471,6 +493,60 @@ def ratchet_problems(
             f"to {len(holes)}"
         )
     return problems
+
+
+def declared_ratchet(source: str) -> tuple[int, int] | None:
+    """``(number of holes, HOLE_FLOOR)`` read from the text of a declarations
+    file; None when it has no literal ``HOLES`` tuple or ``HOLE_FLOOR`` int."""
+    holes = floor = None
+    for node in ast.parse(source).body:
+        if not (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            continue
+        name, value = node.targets[0].id, node.value
+        if name == "HOLES" and isinstance(value, (ast.Tuple, ast.List)):
+            holes = len(value.elts)
+        if name == "HOLE_FLOOR" and isinstance(value, ast.Constant):
+            floor = value.value
+    return (holes, floor) if holes is not None and isinstance(floor, int) else None
+
+
+def base_problems(holes: int, floor: int, base_source: str, base: str) -> list[str]:
+    """What the working tree's ``holes`` and ``floor`` get wrong against the
+    declarations text at ``base``: the floor and the hole count only go down.
+    Empty when the base text has neither to compare."""
+    before = declared_ratchet(base_source)
+    if before is None:
+        return []
+    problems = []
+    if floor > before[1]:
+        problems.append(
+            f"HOLE_FLOOR is {floor}, above {before[1]} at {base}: the floor only "
+            "goes down; declare the test that launches the family instead"
+        )
+    if holes > before[0]:
+        problems.append(
+            f"{holes} holes, more than the {before[0]} at {base}: holes are only "
+            "closed, not added; declare the test that launches the family instead"
+        )
+    return problems
+
+
+def declarations_at(base: str) -> str | None:
+    """The text of ``tests/conv_coverage_declarations.py`` at git ref ``base``;
+    None when there is no git, no such ref or no such file there."""
+    try:
+        return subprocess.run(
+            ["git", "-C", str(TESTS), "show", f"{base}:./{DECLARATIONS_FILE}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1471,14 +1547,47 @@ def _evidence(arguments: argparse.Namespace) -> int:
 
 
 def _ratchet(arguments: argparse.Namespace) -> int:
-    problems = ratchet_problems(
-        all_rows(), conv_test_files(), DECLARATIONS, HOLES, HOLE_FLOOR
+    registration = load_registration(arguments)
+    registered = (
+        None
+        if registration is None
+        else {key for key in registration if key.startswith("ctest:")}
     )
+    problems = ratchet_problems(
+        all_rows(), conv_test_files(), DECLARATIONS, HOLES, HOLE_FLOOR, registered
+    )
+    compared = False
+    if arguments.base:
+        base_source = declarations_at(arguments.base)
+        if base_source is None:
+            print(
+                f"conv coverage check: holes and HOLE_FLOOR not compared with "
+                f"{arguments.base}: no git, or no declarations there",
+                file=sys.stderr,
+            )
+        else:
+            compared = True
+            problems += base_problems(
+                len(HOLES), HOLE_FLOOR, base_source, arguments.base
+            )
     for problem in problems:
         print(problem)
     if not problems:
-        print(ratchet_summary(all_rows(), conv_test_files(), HOLES, HOLE_FLOOR))
+        print(
+            ratchet_summary(all_rows(), conv_test_files(), HOLES, HOLE_FLOOR)
+            + _ratchet_scope(registered, compared)
+        )
     return 1 if problems else 0
+
+
+def _ratchet_scope(registered: Collection[str] | None, compared: bool) -> str:
+    """What ``check`` did not compare, for the end of its summary line."""
+    left_out = []
+    if registered is None:
+        left_out.append("ctest: names")
+    if not compared:
+        left_out.append("holes and floor with a base")
+    return f"; not compared: {', '.join(left_out)}" if left_out else ""
 
 
 def ratchet_summary(
@@ -1524,6 +1633,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         sub.set_defaults(run=run)
         if name == "which":
             sub.add_argument("target", help="a .py file under rocke/ or a family name")
+        if name == "check":
+            sub.add_argument(
+                "--base",
+                help="a git ref: the holes and HOLE_FLOOR may not exceed theirs "
+                "there (e.g. origin/develop)",
+            )
         if name == "evidence":
             sub.add_argument(
                 "--records",
