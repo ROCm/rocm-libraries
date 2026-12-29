@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "8cdfc426-a037-586f-84d7-f80913a7a288",
+  "name": "gfx1250 sdpa grouped bwd kernel match",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx1250_sdpa_grouped_bwd.kernel_match"
+}

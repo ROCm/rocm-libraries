@@ -97,8 +97,7 @@ TEST_P(TestGpuFlydslSdpaBwdSplitParity, MatchesTheReferenceOrIsDeclined)
 
 INSTANTIATE_TEST_SUITE_P(Standard, TestGpuFlydslSdpaBwdSplitParity, parityIndices(), parityName);
 
-/// The split engine on a gfx12 device, on the head dims past 256 the gfx12 catalog has the wide
-/// rungs for (gfx12WideParityCases()).
+/// The split engine on devices using the gfx12-generic wide ladder.
 class TestGpuFlydslSdpaBwdSplitGfx12WideParity : public FlydslSdpaBwdDevice,
                                                  public ::testing::WithParamInterface<size_t>
 {
@@ -116,10 +115,9 @@ protected:
             return;
         }
         const auto arch = packedArchDeviceProperties().gcnArchName;
-        if(arch.rfind("gfx12", 0) != 0)
+        if(arch.rfind("gfx12", 0) != 0 || arch == "gfx1250")
         {
-            GTEST_SKIP() << "the wide head dim cases follow the gfx12 catalog; " << arch
-                         << " is not a gfx12 device";
+            GTEST_SKIP() << "the wide cases require the gfx12-generic catalog; got " << arch;
         }
     }
 };

@@ -17,6 +17,7 @@
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -2520,6 +2521,324 @@ TEST(TestProblemSpace, AProgressReportThatThrowsStopsTheSearchAndReachesTheCalle
     const std::vector<ProblemOracle> oracles(
         3, [&slow](const ProblemPoint& point) { return slow(point); });
     EXPECT_THROW(exploreProblemSpace(modes(64), request, oracles), std::runtime_error);
+}
+
+TEST(TestProblemSpace, NeighbourhoodQuotaIsSharedAcrossAnchorsInsteadOfStarvingConstrainedOnes)
+{
+    // Two anchors: one passes every perturbation (100%), the other passes only 1 of 10 steps
+    // (10%). Under a single shared rejection loop the easy anchor takes ~91% of the neighbourhood;
+    // per-anchor allocation gives each anchor its share before spilling unfillable budget.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "uneven_neighbourhood",
+      "parameters": {
+        "kind": { "type": "int64", "range": [1, 2] },
+        "x":    { "type": "int64", "range": [1, 100] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "constraints": [
+        { "or": [ { "==": ["$q.kind", 1] }, { "==": [{ "%": ["$q.x", 10] }, 0] } ] }
+      ],
+      "archetypes": [
+        { "name": "easy", "values": { "kind": [1], "x": [20], "y": [50] } },
+        { "name": "hard", "values": { "kind": [2], "x": [20], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "x": { "kind": "multiple", "of": 1, "steps": [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5] },
+        "y": {
+          "kind": "multiple",
+          "of": 1,
+          "steps": [
+            -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+          ]
+        }
+      },
+      "mixture": { "archetypes": 0.2, "neighbourhood": 0.6, "exploration": 0.2 }
+    })");
+
+    ExplorationRequest request;
+    request.pointsPerCombination = 40;
+    request.seed = 5;
+
+    const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
+    ASSERT_EQ(corpus.combinations.size(), 1U);
+    const auto& combination = corpus.combinations.front();
+    ASSERT_EQ(combination.fromNeighbourhood, 24);
+
+    size_t easyNearby = 0;
+    size_t hardNearby = 0;
+    const auto start = static_cast<size_t>(combination.fromArchetypes);
+    const auto end = start + static_cast<size_t>(combination.fromNeighbourhood);
+    for(size_t i = start; i < end && i < combination.problems.size(); ++i)
+    {
+        const auto kind = std::get<int64_t>(combination.problems[i].at("kind"));
+        easyNearby += kind == 1 ? 1U : 0U;
+        hardNearby += kind == 2 ? 1U : 0U;
+    }
+    EXPECT_EQ(easyNearby + hardNearby, 24U);
+    EXPECT_GE(hardNearby, 10U) << "constrained anchor was starved: easy=" << easyNearby
+                               << " hard=" << hardNearby;
+    EXPECT_LE(easyNearby, 14U) << "unconstrained anchor took an unfair share: easy=" << easyNearby
+                               << " hard=" << hardNearby;
+
+    // When the constrained anchor has zero feasible neighbours, its share spills to the other
+    // anchor so the neighbourhood quota is still met.
+    const ProblemOracle refuseHard = [](const ProblemPoint& point) {
+        return std::get<int64_t>(point.at("kind")) == 1
+               || (std::get<int64_t>(point.at("x")) == 20
+                   && std::get<int64_t>(point.at("y")) == 50);
+    };
+    const auto spilled = exploreProblemSpace(metadata, request, refuseHard);
+    ASSERT_EQ(spilled.combinations.size(), 1U);
+    EXPECT_EQ(spilled.combinations.front().fromNeighbourhood, 24)
+        << "unfillable anchor share should spill to productive anchors";
+}
+
+TEST(TestProblemSpace, NeighbourhoodSubAnchorQuotasRotateAndSpillAcrossMultipleAnchors)
+{
+    // 1. Sub-anchor quota (neighbourhoodQuota < anchorCount): 4 anchors across 12 combinations
+    //    with pointsPerCombination = 10 (archetypeQuota = 4 via floor, neighbourhoodQuota = 2:
+    //    baseShare = 0, extra = 2). startOffset must rotate across combinations so every anchor
+    //    receives draws, and constrained anchors are not starved by extra slots falling through.
+    const auto rotating = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "sub_anchor_rotate",
+      "parameters": {
+        "mode": { "type": "enum", "values": ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11"] },
+        "kind": { "type": "int64", "range": [1, 4] },
+        "x":    { "type": "int64", "range": [1, 100] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "constraints": [
+        { "or": [ { "!=": ["$q.kind", 4] }, { "==": [{ "%": ["$q.x", 10] }, 0] } ] }
+      ],
+      "archetypes": [
+        { "name": "a1", "values": { "kind": [1], "x": [20], "y": [50] } },
+        { "name": "a2", "values": { "kind": [2], "x": [20], "y": [50] } },
+        { "name": "a3", "values": { "kind": [3], "x": [20], "y": [50] } },
+        { "name": "a4", "values": { "kind": [4], "x": [20], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "x": { "kind": "multiple", "of": 1, "steps": [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5] },
+        "y": { "kind": "multiple", "of": 1, "steps": [-10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
+      },
+      "mixture": { "archetypes": 0.4, "neighbourhood": 0.2, "exploration": 0.4 }
+    })");
+
+    ExplorationRequest subReq;
+    subReq.pointsPerCombination = 10; // archetypeQuota = 4, neighbourhoodQuota = 2 (< 4 anchors)
+    subReq.seed = 9;
+    const auto subCorpus = exploreProblemSpace(rotating, subReq, ACCEPT_EVERYTHING);
+    ASSERT_EQ(subCorpus.combinations.size(), 12U);
+    std::array<size_t, 5> kindCounts{};
+    for(const auto& combination : subCorpus.combinations)
+    {
+        ASSERT_EQ(combination.fromArchetypes, 4);
+        ASSERT_EQ(combination.fromNeighbourhood, 2);
+        const auto start = static_cast<size_t>(combination.fromArchetypes);
+        const auto end = start + static_cast<size_t>(combination.fromNeighbourhood);
+        for(size_t i = start; i < end; ++i)
+        {
+            const auto kind
+                = static_cast<size_t>(std::get<int64_t>(combination.problems[i].at("kind")));
+            ++kindCounts[kind];
+        }
+    }
+    for(size_t k = 1; k <= 4; ++k)
+    {
+        EXPECT_GE(kindCounts[k], 2U) << "sub-anchor quota rotation starved anchor kind=" << k;
+    }
+
+    // 2. Multi-anchor spill (active.size() == 2): 4 anchors with neighbourhoodQuota = 24
+    //    (baseShare = 6 each). Anchor 1 has 0 feasible neighbours, anchor 2 has only 2, and
+    //    anchors 3 and 4 are productive; partial draws from anchor 2 are retained and the 10
+    //    unfillable draws spill across BOTH anchors 3 and 4 to meet the quota.
+    const auto spillMeta = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "multi_anchor_spill",
+      "parameters": {
+        "kind": { "type": "int64", "range": [1, 4] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "archetypes": [
+        { "name": "a1", "values": { "kind": [1], "y": [50] } },
+        { "name": "a2", "values": { "kind": [2], "y": [50] } },
+        { "name": "a3", "values": { "kind": [3], "y": [50] } },
+        { "name": "a4", "values": { "kind": [4], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "y": {
+          "kind": "multiple",
+          "of": 1,
+          "steps": [
+            -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+          ]
+        }
+      },
+      "mixture": { "archetypes": 0.2, "neighbourhood": 0.6, "exploration": 0.2 }
+    })");
+    ExplorationRequest spillReq;
+    spillReq.pointsPerCombination = 40; // archetypeQuota = 8 (4 admitted), neighbourhoodQuota = 24
+    spillReq.seed = 3;
+    const ProblemOracle partialOracle = [](const ProblemPoint& point) {
+        const auto kind = std::get<int64_t>(point.at("kind"));
+        const auto y = std::get<int64_t>(point.at("y"));
+        if(y == 50)
+        {
+            return true; // admit all 4 anchors
+        }
+        if(kind == 1)
+        {
+            return false; // 0 feasible neighbours
+        }
+        if(kind == 2)
+        {
+            return y == 51 || y == 52; // only 2 feasible neighbours
+        }
+        return true;
+    };
+    const auto spillCorpus = exploreProblemSpace(spillMeta, spillReq, partialOracle);
+    ASSERT_EQ(spillCorpus.combinations.size(), 1U);
+    const auto& spillComb = spillCorpus.combinations.front();
+    ASSERT_EQ(spillComb.fromNeighbourhood, 24);
+    std::array<size_t, 5> spillCounts{};
+    const auto sStart = static_cast<size_t>(spillComb.fromArchetypes);
+    const auto sEnd = sStart + static_cast<size_t>(spillComb.fromNeighbourhood);
+    for(size_t i = sStart; i < sEnd; ++i)
+    {
+        const auto kind = static_cast<size_t>(std::get<int64_t>(spillComb.problems[i].at("kind")));
+        ++spillCounts[kind];
+    }
+    EXPECT_EQ(spillCounts[1], 0U);
+    EXPECT_EQ(spillCounts[2], 2U);
+    EXPECT_GE(spillCounts[3], 9U);
+    EXPECT_GE(spillCounts[4], 9U);
+    EXPECT_EQ(spillCounts[3] + spillCounts[4], 22U);
+
+    // 3. Fixed-order combination-0 rotation across seeds (kills startOffset = 0) and post-floor
+    //    even-archetype parity balance (kills reusing firstArchetype's tieKey for startOffset):
+    //    with 4 archetypes and neighbourhoodQuota = 1, combination 0 always fills anchored in
+    //    fixed declaration order [1, 2, 3, 4], so varying seed must visit every anchor; and on
+    //    post-floor combinations (index >= 1), both even (1, 3) and odd (2, 4) archetypes must
+    //    receive neighbourhood draws.
+    const auto parityMeta = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "sub_anchor_parity",
+      "parameters": {
+        "mode": { "type": "enum", "values": [
+          "m0","m1","m2","m3","m4","m5","m6","m7","m8","m9",
+          "m10","m11","m12","m13","m14","m15","m16","m17","m18","m19"
+        ] },
+        "kind": { "type": "int64", "range": [1, 4] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "archetypes": [
+        { "name": "a1", "values": { "kind": [1], "y": [50] } },
+        { "name": "a2", "values": { "kind": [2], "y": [50] } },
+        { "name": "a3", "values": { "kind": [3], "y": [50] } },
+        { "name": "a4", "values": { "kind": [4], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "y": { "kind": "multiple", "of": 1, "steps": [-3, -2, -1, 1, 2, 3] }
+      },
+      "mixture": { "archetypes": 0.4, "neighbourhood": 0.1, "exploration": 0.5 }
+    })");
+    std::array<size_t, 5> comb0Kinds{};
+    size_t postFloorEven = 0;
+    size_t postFloorOdd = 0;
+    for(uint64_t seed = 0; seed < 24; ++seed)
+    {
+        ExplorationRequest pReq;
+        pReq.pointsPerCombination = 10; // archetypeQuota = 4, neighbourhoodQuota = 1
+        pReq.seed = seed;
+        const auto pCorpus = exploreProblemSpace(parityMeta, pReq, ACCEPT_EVERYTHING);
+        ASSERT_EQ(pCorpus.combinations.size(), 20U);
+        const auto& c0 = pCorpus.combinations[0];
+        ASSERT_EQ(c0.fromArchetypes, 4);
+        ASSERT_EQ(c0.fromNeighbourhood, 1);
+        ++comb0Kinds[static_cast<size_t>(std::get<int64_t>(c0.problems[4].at("kind")))];
+        if(seed == 0)
+        {
+            for(size_t ci = 1; ci < pCorpus.combinations.size(); ++ci)
+            {
+                const auto& comb = pCorpus.combinations[ci];
+                ASSERT_EQ(comb.fromArchetypes, 4);
+                ASSERT_EQ(comb.fromNeighbourhood, 1);
+                const auto kind = std::get<int64_t>(comb.problems[4].at("kind"));
+                postFloorEven += (kind == 1 || kind == 3) ? 1U : 0U;
+                postFloorOdd += (kind == 2 || kind == 4) ? 1U : 0U;
+            }
+        }
+    }
+    for(size_t k = 1; k <= 4; ++k)
+    {
+        EXPECT_GE(comb0Kinds[k], 1U)
+            << "combination-0 startOffset never rotated to anchor kind=" << k;
+    }
+    EXPECT_GE(postFloorEven, 4U) << "post-floor even archetypes starved";
+    EXPECT_GE(postFloorOdd, 4U)
+        << "post-floor odd archetypes starved (startOffset parity collapse)";
+
+    // 4. Sub-anchor spill priority (extra > 0): with 4 anchors and neighbourhoodQuota = 2
+    //    (baseShare = 0, extra = 2), exhausting one of the two pass-1 anchors must spill its
+    //    slot to an untouched (0-share) anchor rather than giving a 2nd draw to the other
+    //    already-served anchor.
+    ExplorationRequest subSpillReq;
+    subSpillReq.pointsPerCombination = 10; // archetypeQuota = 4, neighbourhoodQuota = 2
+    subSpillReq.seed = 0;
+    const auto subSpillMeta = metadataFor(R"({
+      "schema_version": "1.1",
+      "operation": "sub_anchor_spill_order",
+      "parameters": {
+        "kind": { "type": "int64", "range": [1, 4] },
+        "y":    { "type": "int64", "range": [1, 100] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "archetypes": [
+        { "name": "a1", "values": { "kind": [1], "y": [50] } },
+        { "name": "a2", "values": { "kind": [2], "y": [50] } },
+        { "name": "a3", "values": { "kind": [3], "y": [50] } },
+        { "name": "a4", "values": { "kind": [4], "y": [50] } }
+      ],
+      "neighbourhood": {
+        "y": { "kind": "multiple", "of": 1, "steps": [-3, -2, -1, 1, 2, 3] }
+      },
+      "mixture": { "archetypes": 0.4, "neighbourhood": 0.2, "exploration": 0.4 }
+    })");
+    // Refuse neighbours for whichever anchor is at startOffset (combination 0 fills [1,2,3,4]).
+    const auto baselineSub = exploreProblemSpace(subSpillMeta, subSpillReq, ACCEPT_EVERYTHING);
+    ASSERT_EQ(baselineSub.combinations.size(), 1U);
+    ASSERT_EQ(baselineSub.combinations[0].fromNeighbourhood, 2);
+    const auto firstServedKind
+        = std::get<int64_t>(baselineSub.combinations[0].problems[4].at("kind"));
+    const ProblemOracle refuseFirst = [firstServedKind](const ProblemPoint& point) {
+        return std::get<int64_t>(point.at("y")) == 50
+               || std::get<int64_t>(point.at("kind")) != firstServedKind;
+    };
+    const auto subSpilled = exploreProblemSpace(subSpillMeta, subSpillReq, refuseFirst);
+    ASSERT_EQ(subSpilled.combinations.size(), 1U);
+    const auto& subSpillComb = subSpilled.combinations[0];
+    ASSERT_EQ(subSpillComb.fromNeighbourhood, 2);
+    const auto spilledKind0 = std::get<int64_t>(subSpillComb.problems[4].at("kind"));
+    const auto spilledKind1 = std::get<int64_t>(subSpillComb.problems[5].at("kind"));
+    EXPECT_NE(spilledKind0, spilledKind1)
+        << "spilled sub-anchor slot went to already-served anchor instead of an untouched anchor";
 }
 
 } // namespace hipdnn_corpus_gen
