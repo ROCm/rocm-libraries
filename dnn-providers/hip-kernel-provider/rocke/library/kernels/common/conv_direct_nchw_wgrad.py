@@ -131,7 +131,11 @@ from rocke.helpers.magic_division import (
 )
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
-from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_grouped import (
+    DirectConvProblem,
+    DirectConvProblem3d,
+    _depth_reason,
+)
 
 # Masked loads are redirected past every operand's num_records (reads zero).
 from kernels.common.conv_direct_nchw_common import I32_MAX as _I32_MAX
@@ -257,12 +261,22 @@ class DirectNchwWgradSpec(WideHalo):
     # the split's order beyond fp32 rounding), and Stage 2 -- rocKE's
     # ``direct_wgrad_reduce`` at one replica -- casts it into the 16-bit dW.
     two_stage: bool = False
+    # A 3-D problem (``DirectConvProblem3d``, NCDHW operands, ``two_stage``
+    # only): a workgroup computes the taps of one filter plane ``z``; the tile
+    # list walks the output planes of every image as if each were an image, the
+    # split axis of the grid carries ``KD`` planes per split, and split ``i``
+    # stores its partials whole into slab ``i`` of an fp32 ``[split][K][C][ZYX]``
+    # workspace (no atomics, no zero fill); Stage 2 sums the slabs.
 
     # ---- derived ----------------------------------------------------------
 
     @property
     def S(self) -> int:
         return self.problem.stride
+
+    @property
+    def is_3d(self) -> bool:
+        return isinstance(self.problem, DirectConvProblem3d)
 
     @property
     def rows_per_group(self) -> int:
@@ -389,7 +403,8 @@ class DirectNchwWgradSpec(WideHalo):
     @property
     def n_tiles(self) -> int:
         nh, nw = self.n_tiles_hw()
-        return self.problem.N * nh * nw
+        planes = self.problem.Do if self.is_3d else 1
+        return self.problem.N * planes * nh * nw
 
     @property
     def c_k_per_group(self) -> Tuple[int, int]:
@@ -403,6 +418,8 @@ class DirectNchwWgradSpec(WideHalo):
     def grid(self, split: int) -> Tuple[int, int, int]:
         """The 3-D (c x y-group, k, split) tile grid; see :meth:`launch_grid`."""
         p = self.problem
+        if self.is_3d:
+            split *= p.KD
         if self.grouped:
             # Group-major k tiles: (k tiles of one group) * groups.
             cg, kg = self.c_k_per_group
@@ -433,7 +450,7 @@ class DirectNchwWgradSpec(WideHalo):
         p = self.problem
         return kernel_name_join(
             self.name,
-            f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
+            (f"f{p.KD}x" if self.is_3d else "f") + f"{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
             f"d{p.dil_h}x{p.dil_w}" if p.is_dilated else "",
             f"t{self.tile_m}x{self.tile_c}",
             f"s{self.tile_h}x{self.tile_w}",
@@ -466,7 +483,17 @@ class DirectNchwWgradSpec(WideHalo):
 
             pp_validate(self)
             return
-        check_nchw_problem(p, grouped=self.grouped)
+        check_nchw_problem(p, grouped=self.grouped, depth=self.is_3d)
+        if self.is_3d:
+            why = _depth_reason(p)
+            if why is None and p.up:
+                why = "a transposed problem has no wgrad"
+            if why is None and not (
+                self.two_stage and self.grouped and self.epilogue == "direct"
+            ):
+                why = "the 3-D wgrad is two_stage, grouped, with the direct epilogue"
+            if why is not None:
+                raise ValueError(why)
         if p.PAD_W < 0:
             raise ValueError("negative column padding")
         if self.w_tail:
@@ -516,7 +543,7 @@ class DirectNchwWgradSpec(WideHalo):
             n_t = p.KH * p.KW
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
-            if not (cc % _RUN or kk % _RUN):
+            if not (cc % _RUN or kk % _RUN) and not self.is_3d:
                 raise ValueError(
                     f"c_mask binaries serve C or K % {_RUN} != 0 only "
                     f"(K {kk}, C {cc})"
@@ -719,6 +746,8 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
     if spec.grouped:
         # Grouped binaries only: C / K are the totals, this the group count.
         sig = sig.scalar("groups", "i32")
+    if spec.is_3d:
+        sig = sig.scalar("Di", "i32").scalar("Do", "i32")
     return sig.build()
 
 
@@ -794,9 +823,10 @@ def check_direct_nchw_wgrad_launch(
     C and K kernargs."""
     p = spec.problem
     eb = 2
+    di, do = (p.D, p.Do) if spec.is_3d else (1, 1)
     for name, have, want in (
-        ("dY_bytes", dY_bytes, eb * p.N * p.total_k * p.Ho * p.Wo),
-        ("X_bytes", X_bytes, eb * p.N * p.total_c * p.H * p.W),
+        ("dY_bytes", dY_bytes, eb * p.N * p.total_k * do * p.Ho * p.Wo),
+        ("X_bytes", X_bytes, eb * p.N * p.total_c * di * p.H * p.W),
     ):
         if isinstance(have, bool) or not isinstance(have, int) or have != want:
             raise ValueError(f"{name} {have!r} != {want} implied by the spec")
@@ -864,6 +894,8 @@ def direct_nchw_wgrad_launch_values(
     }
     if spec.grouped:
         out["groups"] = int(p.groups)
+    if spec.is_3d:
+        out["Di"], out["Do"] = int(p.D), int(p.Do)
     return out
 
 
@@ -942,15 +974,24 @@ def build_direct_conv_nchw_wgrad(
         n_groups = b.param("groups", I32)
         C = b.div(C_img, n_groups)
         K = b.div(K_img, n_groups)
+    D3 = spec.is_3d
+    if D3:
+        Di, Do = b.param("Di", I32), b.param("Do", I32)
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
 
     c0, c1 = ci(0), ci(1)
     HW, HoWo = b.mul(H, W), b.mul(Ho, Wo)
+    if D3:
+        # One plane; HW / HoWo stay the distance between two channels.
+        HW_plane, HoWo_plane = HW, HoWo
+        HW, HoWo = b.mul(HW, Di), b.mul(HoWo, Do)
     NHT = b.div(b.add(Ho, ci(TH - 1)), ci(TH))
     NWT = b.div(b.add(Wo, ci(TW - 1)), ci(TW))
     N_TILES = b.mul(N, b.mul(NHT, NWT))
+    if D3:
+        N_TILES = b.mul(N_TILES, Do)
     # The (c x y-group, k) tile grid of :meth:`DirectNchwWgradSpec.grid`.
     if CT:
         GX = b.mul(b.div(b.add(C, ci(TC - 1)), ci(TC)), ci(spec.y_groups))
@@ -989,6 +1030,8 @@ def build_direct_conv_nchw_wgrad(
         n_xy = b.mul(GX, GY)
         lin = b.block_id_x()
         n_blocks = b.mul(split, n_xy)
+        if D3:
+            n_blocks = b.mul(n_blocks, ci(p.KD))
         lin = xcd_remap(b, lin, n_blocks, num_xcds)
         bx = b.mod(lin, GX)
         rest = b.div(lin, GX)
@@ -996,6 +1039,9 @@ def build_direct_conv_nchw_wgrad(
         z = b.div(rest, GY)
     else:
         bx, by, z = b.block_id_x(), b.block_id_y(), b.block_id_z()
+    if D3:
+        kz = b.mod(z, ci(p.KD))
+        z = b.div(z, ci(p.KD))
     if spec.y_groups > 1:
         y_grp = b.mod(bx, ci(spec.y_groups))
         c_tile = b.div(bx, ci(spec.y_groups))
@@ -1160,10 +1206,18 @@ def build_direct_conv_nchw_wgrad(
     def issue_loads(t: Value):
         n, ho0, wo0 = tile_origin(t)
         live = b.cmp_lt(t, t_hi)
+        if D3:
+            # The tile's image index counts output planes.
+            plane, n = n, b.div(n, Do)
+            d_out = b.sub(plane, b.mul(n, Do))
+            d_in = b.add(b.sub(b.mul(d_out, ci(S)), ci(P)), kz)
         # dY
         dy_n = b.mul(n, b.mul(K_img, HoWo))
         if GR:
             dy_n = b.add(dy_n, dy_g)
+        if D3:
+            dy_n = b.add(dy_n, b.mul(d_out, HoWo_plane))
+            d_ok = b.land(b.cmp_ge(d_in, c0), b.cmp_lt(d_in, Di))
         dy_img = b.add(dy_n, b.add(b.mul(ho0, Wo), wo0))
         dys = []
         for ui, (src, row, v, _dst, in_tile) in enumerate(dy_units):
@@ -1184,6 +1238,9 @@ def build_direct_conv_nchw_wgrad(
         x_n = b.mul(n, b.mul(C_img, HW))
         if GR:
             x_n = b.add(x_n, x_g)
+        if D3:
+            x_n = b.add(x_n, b.mul(d_in, HW_plane))
+            live = b.land(live, d_ok)
         x_img = b.add(b.add(x_n, b.mul(h0, W)), w0)
         xs = []
         for ui, (src, wr, kind, _elems, _dsts, width, in_tile) in enumerate(
@@ -1222,6 +1279,40 @@ def build_direct_conv_nchw_wgrad(
                 xs.append(b.buffer_load_vN(x_rsrc, o, x_soff[g], io, width))
         return dys, xs
 
+    if D3:
+        last_grp = b.cmp_eq(grp, b.sub(n_groups, c1))
+        dy_end = tail_end_load(b, dtype, dy_rsrc, dY_bytes)
+        x_end = tail_end_load(b, dtype, x_rsrc, X_bytes)
+
+        def _dy_last(ui, last_img, do1, ho0) -> Value:
+            """dY unit ``ui`` is the last row of the last channel and plane."""
+            row = dy_units[ui][1]
+            k = b.add(m_base, b.div(b.div(_unit_id(ui), ci(NVY)), ci(TH)))
+            at = b.land(
+                b.cmp_eq(k, b.sub(K, c1)), b.cmp_eq(b.add(ho0, row), b.sub(Ho, c1))
+            )
+            return b.land(
+                b.land(at, last_grp), b.land(last_img, b.cmp_eq(do1, b.sub(Do, c1)))
+            )
+
+        def _unit_id(ui) -> Value:
+            return b.add(tid, ci(ui * THREADS)) if ui else tid
+
+        x_first = []  # first channel of each X unit
+        for units in (x_body, x_halo):
+            per_pass = {}
+            for unit in units:
+                side = unit[2][0] if isinstance(unit[2], tuple) else "b"
+                j = per_pass.get(side, 0)
+                per_pass[side] = j + 1
+                u = _unit_id(j)
+                cg = b.mod(b.div(u, ci(NVW)) if side == "b" else u, ci(NCG))
+                x_first.append(b.add(c_base, b.mul(cg, ci(G))))
+
+        def _x_last_c(ui, g) -> Value:
+            """Channel ``g`` of X unit ``ui`` is X's last channel."""
+            return b.land(last_grp, b.cmp_eq(b.add(x_first[ui], ci(g)), b.sub(C, c1)))
+
     def commit(dys, xs, yo=None, xo=None, t=None) -> None:
         """Stage one tile's loads; ``yo`` / ``xo``: runtime buffer offsets.
         ``t``: the tile the loads belong to (``w_tail`` masks)."""
@@ -1231,22 +1322,43 @@ def build_direct_conv_nchw_wgrad(
             _n, _h, wo0 = tile_origin(t)
             w0 = b.mul(wo0, ci(S))
             zero = b.vec_extract(b.zero_vec(io, 2), 0)
+            if D3:
+                np1 = b.div(_n, Do)
+                do1 = b.sub(_n, b.mul(np1, Do))
+                di1 = b.add(b.sub(b.mul(do1, ci(S)), ci(P)), kz)
+                last_img = b.cmp_eq(np1, b.sub(N, c1))
+                h1 = b.add(b.sub(b.mul(_h, ci(S)), ci(P)), y0)
+
+            def _ends(vals, rem, last, tail):
+                """3-D: ``vals`` with the tensor's last element, which its run
+                may read as zero (tail_end_load), put back in the run that
+                ends the tensor (``last``)."""
+                at = b.sub(rem, c1)
+                return [
+                    b.select(b.land(last, b.cmp_eq(ci(e), at)), tail, x)
+                    for e, x in vals
+                ]
 
             def _masked(vals, rem):
                 return [
                     b.select(b.cmp_lt(ci(e), rem), x, zero) for e, x in enumerate(vals)
                 ]
 
-        for (_s, _r, v, dst, _it), val in zip(dy_units, dys):
+        for ui, ((_s, _r, v, dst, _it), val) in enumerate(zip(dy_units, dys)):
             d = dst if yo is None else b.add(dst, yo)
             if WT:
                 rem = b.sub(Wo, b.add(wo0, b.mul(v, ci(_RUN))))
                 vals = [b.vec_extract(val, e) for e in range(_RUN)]
+                if D3:
+                    vals = _ends(
+                        enumerate(vals), rem, _dy_last(ui, last_img, do1, _h), dy_end
+                    )
                 val = b.vec_pack(_masked(vals, rem), io)
             b.smem_store_vN(dy_lds, [c0, d], val, _RUN)
         i = 0
         for _s, _wr, kind, elems, dsts, _w, _it in x_body + x_halo:
             runs = xs[i : i + G]
+            ui = i // G
             i += G
             if WT:
                 if isinstance(kind, tuple):  # halo: (side, column offset)
@@ -1256,6 +1368,15 @@ def build_direct_conv_nchw_wgrad(
                 rem = b.sub(W, col)
             for e, d in zip(elems, dsts):
                 vals = [b.vec_extract(r, e) for r in runs]
+                if WT and D3:
+                    x_last = b.land(
+                        b.land(last_img, b.cmp_eq(di1, b.sub(Di, c1))),
+                        b.cmp_eq(b.add(h1, _wr), b.sub(H, c1)),
+                    )
+                    vals = [
+                        _ends([(e, x)], rem, b.land(x_last, _x_last_c(ui, g)), x_end)[0]
+                        for g, x in enumerate(vals)
+                    ]
                 if WT:
                     keep = b.cmp_lt(ci(e), rem)
                     vals = [b.select(keep, x, zero) for x in vals]
@@ -1766,6 +1887,8 @@ def build_direct_conv_nchw_wgrad(
                     b.add(ci(ct * _ATOM), lane_lo),
                 )
                 ctap = b.add(b.mul(c, ci(T)), t0)
+                if D3:
+                    ctap = b.add(b.mul(c, ci(p.KD * T)), b.add(b.mul(kz, ci(T)), t0))
                 if not CM:
                     odd = b.cmp_ne(b.mod(ctap, ci(2)), c0)
                 for mt in range(MT_W):
@@ -1774,7 +1897,12 @@ def build_direct_conv_nchw_wgrad(
                             b.add(m_wave, ci(mt * _ATOM + i)), b.mul(lane_g, ci(4))
                         )
                         k_row = b.add(g_k0, k) if GR else k
-                        flat0 = b.add(b.mul(k_row, b.mul(C, ci(T))), ctap)
+                        if D3:
+                            # Slab z of the workspace, [K][C][ZYX].
+                            slab_k = b.add(b.mul(z, K_img), k_row)
+                            flat0 = b.add(b.mul(slab_k, b.mul(C, ci(p.KD * T))), ctap)
+                        else:
+                            flat0 = b.add(b.mul(k_row, b.mul(C, ci(T))), ctap)
                         if TS:
                             # One f32 atomic per tap (no pairing).
                             live = (
@@ -1784,11 +1912,12 @@ def build_direct_conv_nchw_wgrad(
                             )
                             with live:
                                 for t in range(TPW):
-                                    b.global_atomic_add(
-                                        dW,
-                                        b.add(flat0, ci(t)) if t else flat0,
-                                        b.vec_extract(accs_out[acc_i(mt, t, ct)], i),
-                                    )
+                                    at = b.add(flat0, ci(t)) if t else flat0
+                                    v = b.vec_extract(accs_out[acc_i(mt, t, ct)], i)
+                                    if D3:
+                                        b.global_store(dW, at, v, align=4)
+                                    else:
+                                        b.global_atomic_add(dW, at, v)
                             continue
                         vals = [
                             _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
@@ -1806,7 +1935,7 @@ def build_direct_conv_nchw_wgrad(
                             live_kc = b.scf_if(b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
                         with live_kc:
                             _direct_pairs(_v, odd, flat0)
-    if WT:
+    if WT and not D3:  # 3-D: put back as the runs are staged
         tail_end_fix()
     return b.kernel
 

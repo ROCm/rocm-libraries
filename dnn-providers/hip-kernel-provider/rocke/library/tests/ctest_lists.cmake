@@ -123,6 +123,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_direct_nchw_dgrad_fprop.py"
     "test_conv_direct_nchw_dw_fwd.py"
     "test_conv_direct_nchw_kcyx.py"
+    "test_convolution_grouped_3d.py"
     "test_convolution_nchw_native_packaging.py"
     "test_convolution_dense_3d.py"
     "test_convolution_wgrad_3d.py"

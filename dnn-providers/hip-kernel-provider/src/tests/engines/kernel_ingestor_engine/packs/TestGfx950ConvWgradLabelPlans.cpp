@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 
+#include "engines/kernel_ingestor_engine/packs/Conv3dGroupedGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvWgradTestCatalog.hpp"
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
@@ -616,6 +617,16 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
         auto values = kernel.metadata;
         values.insert(loaded.defaults.begin(), loaded.defaults.end()); // KMD defaults
         const ShippedMetadata metadata{values};
+        if(kernel.pack.find("_3d_grouped") != std::string::npos)
+        {
+            // The 3-D grouped pack reads its own labels and launches no helper of the bundle's.
+            const auto* id = metadata.stringField("instance_id");
+            ASSERT_TRUE(
+                id != nullptr
+                && hip_kernel_provider::kernel_ingestor_engine::conv3d_grouped::parseInstance(*id))
+                << "the engine cannot parse " << kernel.pack << " " << kernel.name;
+            continue;
+        }
         auto instance = wgrad::parseAotInstance(metadata);
         ASSERT_TRUE(instance) << "the engine cannot parse " << kernel.pack << " " << kernel.name;
         if(const auto* id = metadata.stringField("instance_id"))

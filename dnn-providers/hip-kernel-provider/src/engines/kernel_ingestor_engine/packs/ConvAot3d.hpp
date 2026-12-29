@@ -365,11 +365,28 @@ inline bool servesDenseWgrad3d(const Match3d& match)
            && p.dilationH == 1 && p.dilationW == 1;
 }
 
+/// The problems of the 3-D grouped packs (Conv3dGroupedNative.cpp), of every direction: fp16
+/// NCDHW tensors, 4, 8, 16 or 32 channels per group on both sides, a 3x3x3 filter, padding 1,
+/// no dilation and one stride of 1 or 2 on all three axes.
+inline bool servesGrouped3d(const Match3d& match)
+{
+    const auto& p = match.problem;
+    const auto cpg = p.c / p.groups;
+    return match.dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::HALF
+           && match.layouts == std::array<Layout, 3>{Layout::NCHW, Layout::NCHW, Layout::NCHW}
+           && p.groups > 1 && p.c == p.k && (cpg == 4 || cpg == 8 || cpg == 16 || cpg == 32)
+           && p.z == 3 && p.y == 3 && p.x == 3 && p.padD == 1 && p.padH == 1 && p.padW == 1
+           && p.dilationD == 1 && p.dilationH == 1 && p.dilationW == 1
+           && (p.strideD == 1 || p.strideD == 2) && p.strideH == p.strideD
+           && p.strideW == p.strideD;
+}
+
 /// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
 /// A 3-D pack adds its own condition here, one line per pack.
 inline bool trueConv3dServed(const Match3d& match)
 {
-    return servesDense3d(match) || servesDenseWgrad3d(match) || conv_dw3d::serves(match);
+    return servesDense3d(match) || servesDenseWgrad3d(match) || conv_dw3d::serves(match)
+           || servesGrouped3d(match);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot

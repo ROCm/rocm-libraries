@@ -842,6 +842,172 @@ class DirectConvProblem:
 
 
 @dataclass(frozen=True)
+class DirectConvProblem3d(DirectConvProblem):
+    """A cubic ``KD x KH x KW`` grouped problem for the 4c / 8c / 16c / 32c kernels.
+
+    Layouts: A ``[N, D, H, W, groups*cpg]``, B ``[groups*kpg, KD, KH, KW, cpg]``,
+    D ``[N, Do, Ho, Wo, groups*kpg]``. ``PAD`` and ``stride`` hold for all three
+    axes. A separate class rather than fields of :class:`DirectConvProblem`, so
+    every 2-D kernel identity stays what it is.
+
+    ``up > 0`` is the transposed problem of a dgrad with stride ``up`` (forward
+    padding ``PAD``): A is dY, which the kernel reads as if ``up - 1`` zeros sat
+    between its planes, rows and columns, D is dX, whose extents are
+    ``out_dhw``, and the taps of B run backwards.
+    """
+
+    D: int = 1
+    KD: int = 3
+    up: int = 0
+    out_dhw: Tuple[int, int, int] = (0, 0, 0)
+
+    def _out(self, axis: int, n: int, k: int) -> int:
+        if self.up:
+            return self.out_dhw[axis]
+        return (n + 2 * self.PAD - k) // self.stride + 1
+
+    @property
+    def Do(self) -> int:
+        return self._out(0, self.D, self.KD)
+
+    @property
+    def Ho(self) -> int:
+        return self._out(1, self.H, self.KH)
+
+    @property
+    def Wo(self) -> int:
+        return self._out(2, self.W, self.KW)
+
+    def short(self) -> str:
+        up = f"up{self.up}" if self.up else f"s{self.stride}"
+        return (
+            f"N{self.N}D{self.D}H{self.H}W{self.W}_g{self.groups}"
+            f"_c{self.cpg}k{self.kpg}_z{self.KD}{up}"
+        )
+
+
+def _depth(p: "DirectConvProblem") -> int:
+    """Filter planes of ``p``: 1 for a 2-D problem."""
+    return getattr(p, "KD", 1)
+
+
+def _upsample(p: "DirectConvProblem") -> int:
+    """Zero-dilation of A (a dgrad's stride), 0 for a forward problem."""
+    return getattr(p, "up", 0)
+
+
+def _depth_reason(p: "DirectConvProblem") -> Optional[str]:
+    """Why the fixed-width kernels cannot stream the 3-D problem ``p``."""
+    if not isinstance(p, DirectConvProblem3d):
+        return None
+    if (p.KD, p.KH, p.KW, p.PAD) != (3, 3, 3, 1):
+        return "the 3-D kernels compute a 3x3x3 filter with padding 1"
+    if p.dtype not in ("fp16", "bf16"):
+        return f"the 3-D kernels take fp16 / bf16 (got {p.dtype!r})"
+    if p.stride not in (1, 2) or p.up not in (0, 1, 2) or (p.up and p.stride != 1):
+        return f"unsupported stride {p.stride} / upsampling {p.up}"
+    return None
+
+
+def _tile_h_reason(spec) -> Optional[str]:
+    """Why ``spec.tile_h`` is not a row band of a 3-D kernel (0: whole planes)."""
+    if spec.tile_h and _depth(spec.problem) == 1:
+        return "tile_h applies to the 3-D kernels only"
+    if spec.tile_h < 0 or spec.tile_h % max(1, _upsample(spec.problem)):
+        return f"tile_h must be a multiple of the upsampling (got {spec.tile_h})"
+    return None
+
+
+class _DepthStream:
+    """What a 3-D problem adds to a row-streaming builder.
+
+    The planes of A and D are contiguous, so the ``n`` coordinate of the 2-D
+    descriptors becomes the plane index ``n * depth + d`` and block id z walks
+    output planes (times the ``tile_h``-row bands of a plane, the band running
+    fastest). Every staged row holds the ``KD`` input planes of the output plane
+    one after the other. Row indices of the builder are relative to the band.
+    """
+
+    def __init__(self, b: IRBuilder, p: "DirectConvProblem3d", params, tile_h: int):
+        self.b, self.p, self.params = b, p, params
+        self.up = max(1, p.up)
+        self.p_Di = b.param("p_Di", I32)
+        self.p_Do = b.param("p_Do", I32)
+        #: Output rows the row loop walks, in the coordinates of its flush row.
+        self.p_rows = params["p_Ho"] if p.up else params["p_Hi"]
+        self.plane = b.block_id_z()
+        self.y0 = self.ho0 = b.const_i32(0)
+        if tile_h:
+            c_th = b.const_i32(tile_h)
+            bands = b.div(b.add(params["p_Ho"], b.const_i32(tile_h - 1)), c_th)
+            self.ho0 = b.mul(b.mod(self.plane, bands), c_th)
+            self.plane = b.div(self.plane, bands)
+            self.y0 = b.mul(self.ho0, b.const_i32(p.stride))
+            left = b.sub(self.p_rows, self.y0)
+            c_rows = b.const_i32(tile_h * p.stride)
+            self.p_rows = b.select(b.cmp_lt(left, c_rows), left, c_rows)
+        n = b.div(self.plane, self.p_Do)
+        d = b.mod(self.plane, self.p_Do)
+        self.first = b.mul(n, self.p_Di)
+        self.d0 = b.sub(b.mul(d, b.const_i32(p.stride)), b.const_i32(p.PAD))
+
+    def _undilate(self, x: Value, extent: Value) -> Tuple[Value, Value]:
+        """``x`` on the zero-dilated axis -> (index into A, holds an element)."""
+        b = self.b
+        ok = b.cmp_ge(x, b.const_i32(0))
+        if self.up > 1:
+            c_up = b.const_i32(self.up)
+            ok = b.land(ok, b.cmp_eq(b.mod(x, c_up), b.const_i32(0)))
+            x = b.div(x, c_up)
+        return x, b.land(ok, b.cmp_lt(x, extent))
+
+    def a_offset(self, *, z, y_iter, q_pos, W_lds_pos, c) -> Tuple[Value, Value]:
+        """Element offset of A for a staged element, and whether it exists."""
+        b, p, params = self.b, self.p, self.params
+        pad = b.const_i32(p.PAD)
+        d, d_ok = self._undilate(b.add(self.d0, z), self.p_Di)
+        h, h_ok = self._undilate(b.sub(b.add(y_iter, self.y0), pad), params["p_Hi"])
+        w, w_ok = self._undilate(
+            b.sub(b.add(b.mul(q_pos, b.const_i32(p.stride)), W_lds_pos), pad),
+            params["p_Wi"],
+        )
+        off = b.add(
+            b.add(
+                b.mul(b.add(self.first, d), params["p_A_stride_n"]),
+                b.mul(h, params["p_A_stride_hi"]),
+            ),
+            b.add(b.mul(w, params["p_A_stride_wi"]), c),
+        )
+        return off, b.land(d_ok, b.land(h_ok, w_ok))
+
+    def row_is_zero(self, j: int) -> bool:
+        """Input row ``j`` of the unrolled body falls between two dY rows."""
+        return (j - self.p.PAD) % self.up != 0
+
+    def tap_is_dead(self, j: int, r: int) -> bool:
+        """Row ``j`` through tap ``r`` adds to nothing: a row of zeros, or an
+        output row a strided convolution does not have."""
+        return self.row_is_zero(j) or (j - r) % self.p.stride != 0
+
+
+def _tap_rows(p: "DirectConvProblem") -> List[Tuple[int, int, int]]:
+    """``(z, r, row)``: tap plane and row, and its row in B's flattened
+    ``KD * KH`` tap rows (reversed for a transposed problem)."""
+    kd = _depth(p)
+    last = kd * p.KH - 1
+    return [
+        (z, r, last - (z * p.KH + r) if _upsample(p) else z * p.KH + r)
+        for z in range(kd)
+        for r in range(p.KH)
+    ]
+
+
+def _tap_col(p: "DirectConvProblem", s: int) -> int:
+    """Column of B that tap ``s`` reads."""
+    return p.KW - 1 - s if _upsample(p) else s
+
+
+@dataclass(frozen=True)
 class DirectConv16cSpec:
     """Direct grouped convolution kernel for `cpg = kpg = 16`.
 
@@ -872,6 +1038,8 @@ class DirectConv16cSpec:
     wave_size: int = 64
     double_buffer: bool = True
     fold_k32: bool = True
+    # 3-D only: output rows per block (0: a block streams the whole plane).
+    tile_h: int = 0
 
     @property
     def threads_per_block(self) -> int:
@@ -889,7 +1057,7 @@ class DirectConv16cSpec:
             self.name,
             p.short(),
             f"bq{self.block_q}",
-            f"bg{self.block_groups}",
+            f"bg{self.block_groups}" + (f"_th{self.tile_h}" if self.tile_h else ""),
             "db" if self.double_buffer else "sb",
             flags={
                 "k32": self.fold_k32,
@@ -930,10 +1098,15 @@ def _grid_z_reason(grid_z: int) -> Optional[str]:
     return None
 
 
-def channel_totals_reason(p: "DirectConvProblem") -> Optional[str]:
+def channel_totals_reason(
+    p: "DirectConvProblem", *, takes_3d: bool = False
+) -> Optional[str]:
     """Why ``p``'s channel totals (``groups * cpg``, ``groups * kpg``) do not
     fit the i32 the direct-conv kernels keep them in. Every validator whose
-    C++ builder stores a total in an ``int`` checks this first."""
+    C++ builder stores a total in an ``int`` checks this first. A 3-D problem
+    is refused unless the kernel says it ``takes_3d``."""
+    if isinstance(p, DirectConvProblem3d) and not takes_3d:
+        return "this kernel computes a 2-D convolution"
     if p.total_c > I32_MAX or p.total_k > I32_MAX:
         return (
             f"groups * cpg = {p.total_c} and groups * kpg = {p.total_k} "
@@ -951,6 +1124,8 @@ def problem_dims_reason(p: "DirectConvProblem") -> Optional[str]:
     negative one passes the divisibility and tensor-size checks (zero bytes)
     but gives an empty or negative grid, so those validators check this
     before any of them."""
+    if isinstance(p, DirectConvProblem3d):
+        return "this kernel computes a 2-D convolution"
     for name in PROBLEM_DIMS:
         value = getattr(p, name)
         if value < 1:
@@ -1034,7 +1209,7 @@ def forward_padding_reason(p: "DirectConvProblem") -> Optional[str]:
     The dgrad kernels are not bound by this: they bound their rows against
     ``p_Ho`` explicitly. None of these kernels is dilated either.
     """
-    why = dilation_reason(p)
+    why = dilation_reason(p) or _depth_reason(p)
     if why is not None:
         return why
     if p.KH % 2 == 0 or p.KW % 2 == 0:
@@ -1104,7 +1279,7 @@ def is_valid_spec_16c(
     exact fp32 the non-fold kernel issues fewer MFMAs (fold_k32 zero-pads the
     s=2 residual).
     """
-    why = channel_totals_reason(spec.problem)
+    why = channel_totals_reason(spec.problem, takes_3d=True)
     if why is not None:
         return False, why
     from rocke.core.arch import ArchTarget
@@ -1118,7 +1293,7 @@ def is_valid_spec_16c(
         return False, (
             f"unsupported dtype {p.dtype!r}; expected 'fp16', 'bf16', 'fp32' or 'tf32'"
         )
-    why = forward_padding_reason(p)
+    why = forward_padding_reason(p) or _tile_h_reason(spec)
     if why is not None:
         return False, why
     # the fold_k32 16c kernel folds taps s=0/1 into one MFMA atom and handles s=2 as a
@@ -1128,7 +1303,7 @@ def is_valid_spec_16c(
             False,
             f"the fold_k32 16c kernel is built for a 3-wide filter (got KW={p.KW})",
         )
-    if p.stride != 1:
+    if p.stride != 1 and _depth(p) == 1:
         return False, f"stride > 1 is not supported (got {p.stride})"
     if p.cpg != 16 or p.kpg != 16:
         return False, f"DirectConv16cSpec expects cpg=kpg=16 (got {p.cpg}, {p.kpg})"
@@ -1183,7 +1358,7 @@ def build_direct_conv_16c(
     Ho = p.Ho
     Wo = p.Wo
     LDS_W = (BLOCK_Q - 1) * p.stride + p.KW
-    LDS_ROW_FP16 = LDS_W * BLOCK_GROUPS * p.cpg
+    LDS_ROW_FP16 = _depth(p) * LDS_W * BLOCK_GROUPS * p.cpg
     LOAD_VEC = 4
     NUM_VEC4 = LDS_ROW_FP16 // LOAD_VEC
 
@@ -1240,7 +1415,11 @@ def build_direct_conv_16c(
     #   bz = batch index n
     bx = b.block_id_x()
     by = b.block_id_y()
-    n = b.block_id_z()
+    # 3-D: a block computes one output plane from KD staged input planes.
+    KD = _depth(p)
+    depth = _DepthStream(b, p, params, spec.tile_h) if KD > 1 else None
+    n = b.block_id_z() if depth is None else depth.plane
+    p_rows = p_Hi if depth is None else depth.p_rows
 
     g_tile = by
     g = b.add(b.mul(g_tile, c_BG), wave_id)  # absolute group for this wave
@@ -1291,7 +1470,7 @@ def build_direct_conv_16c(
     # fusion / boundary-check additions easier.
     b_desc = TensorDescriptor.naive(
         "B",
-        lengths=[p.total_k, p.KH, p.KW, p.cpg],
+        lengths=[p.total_k, KD * p.KH, p.KW, p.cpg],
         coord_names=("k_out", "r", "s", "c"),
     )
     k_out_val = b.add(b.mul(g, c_kpg), q_in_lane)
@@ -1306,15 +1485,18 @@ def build_direct_conv_16c(
     lane_in_lo_half = b.cmp_lt(c4, b.const_i32(2))
     fp16x8_zero = b.zero_vec(io_type, 8)
     if spec.fold_k32:
-        for r_const in range(p.KH):
-            r_i = b.const_i32(r_const)
+        s_main = (
+            s_lane_k32 if not _upsample(p) else b.sub(b.const_i32(p.KW - 1), s_lane_k32)
+        )
+        for _, _, tap_row in _tap_rows(p):
+            r_i = b.const_i32(tap_row)
             # Fold S=0 and S=1 into one K=32 MFMA. Each lane reads
             # <8 x half> at s_lane_k32*cpg + ch_lane_k32.
             w_off_k32, _ = b_desc.offset(
                 b,
                 k_out=k_out_val,
                 r=r_i,
-                s=s_lane_k32,
+                s=s_main,
                 c=ch_lane_k32,
             )
             weights_k32.append(
@@ -1327,16 +1509,16 @@ def build_direct_conv_16c(
                 b,
                 k_out=k_out_val,
                 r=r_i,
-                s=b.const_i32(2),
+                s=b.const_i32(_tap_col(p, 2)),
                 c=ch_lane_k32,
             )
             w_s2 = _load_elems(b, p.dtype, b_rsrc, b.mul(w_off_s2, c_half_bytes), c0, 8)
             weights_s2_k32.append(b.select(lane_in_lo_half, w_s2, fp16x8_zero))
     else:
-        for r_const in range(p.KH):
+        for _, _, tap_row in _tap_rows(p):
             for s_const in range(p.KW):
-                r_i = b.const_i32(r_const)
-                s_i = b.const_i32(s_const)
+                r_i = b.const_i32(tap_row)
+                s_i = b.const_i32(_tap_col(p, s_const))
                 w_off, _ = b_desc.offset(
                     b,
                     k_out=k_out_val,
@@ -1377,13 +1559,13 @@ def build_direct_conv_16c(
     # turns the documentation-only ``chunk_desc`` into the live decode.
     chunk_desc = TensorDescriptor.naive(
         "chunk_unmerge",
-        lengths=[LDS_W, BLOCK_GROUPS, 4],
+        lengths=[KD * LDS_W, BLOCK_GROUPS, 4],
         coord_names=("W_lds", "group_in_wg", "ch_block"),
     ).transform(
         unmerge_magic(
             "chunk_idx",
             into=("W_lds", "group_in_wg", "ch_block"),
-            dims=[LDS_W, BLOCK_GROUPS, 4],
+            dims=[KD * LDS_W, BLOCK_GROUPS, 4],
         ),
     )
     chunk_meta = []
@@ -1455,14 +1637,24 @@ def build_direct_conv_16c(
                 b.mul(cm["abs_group"], c_cpg),
                 b.mul(cm["ch_block"], b.const_i32(4)),
             )
-            a_off_elems, addr_valid = a_desc.offset(
-                b,
-                n=n,
-                y_iter=y_iter_val,
-                q_pos=q_tile_start,
-                W_lds_pos=cm["W_lds"],
-                c=c_val,
-            )
+            if depth is not None:
+                c_lds_w = b.const_i32(LDS_W)
+                a_off_elems, addr_valid = depth.a_offset(
+                    z=b.div(cm["W_lds"], c_lds_w),
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=b.mod(cm["W_lds"], c_lds_w),
+                    c=c_val,
+                )
+            else:
+                a_off_elems, addr_valid = a_desc.offset(
+                    b,
+                    n=n,
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=cm["W_lds"],
+                    c=c_val,
+                )
             valid = b.land(addr_valid, cm["in_bounds"])
             a_off_bytes = b.mul(a_off_elems, c_half_bytes)
             safe_off = b.select(valid, a_off_bytes, oob_sentinel)
@@ -1480,7 +1672,7 @@ def build_direct_conv_16c(
 
     q_subtiles = BLOCK_Q // 16
 
-    def lds_read_input(q_subtile: int, s_const: int, lds: Value) -> Value:
+    def lds_read_input(q_subtile: int, s_const: int, lds: Value, z: int = 0) -> Value:
         """Per-lane <4 x half> read from LDS for the s-th filter column.
 
         LDS layout: (W_lds, group_in_wg, channel) row-major, stride BG*cpg
@@ -1491,7 +1683,7 @@ def build_direct_conv_16c(
         """
         W_lds_idx = b.add(
             b.mul(b.add(q_in_lane, b.const_i32(q_subtile * 16)), b.const_i32(c_stride)),
-            b.const_i32(s_const),
+            b.const_i32(z * LDS_W + s_const),
         )
         lds_idx = b.add(
             b.add(
@@ -1502,7 +1694,7 @@ def build_direct_conv_16c(
         )
         return b.smem_load_vN(lds, c0, lds_idx, dtype=io_type, n=4)
 
-    def lds_read_input_k32(q_subtile: int, lds: Value) -> Value:
+    def lds_read_input_k32(q_subtile: int, lds: Value, z: int = 0) -> Value:
         """Per-lane <8 x half> read for the folded K=32 MFMA.
 
         ``s_lane_k32 = c4 // 2`` selects filter column 0 or 1 within the
@@ -1511,7 +1703,7 @@ def build_direct_conv_16c(
         """
         W_lds_idx = b.add(
             b.mul(b.add(q_in_lane, b.const_i32(q_subtile * 16)), b.const_i32(c_stride)),
-            s_lane_k32,
+            s_lane_k32 if z == 0 else b.add(s_lane_k32, b.const_i32(z * LDS_W)),
         )
         lds_idx = b.add(
             b.add(
@@ -1522,7 +1714,7 @@ def build_direct_conv_16c(
         )
         return _smem_load_elems(b, p.dtype, lds, c0, lds_idx, 8)
 
-    def lds_read_input_s2_k32(q_subtile: int, lds: Value) -> Value:
+    def lds_read_input_s2_k32(q_subtile: int, lds: Value, z: int = 0) -> Value:
         """Per-lane <8 x half> input read for the S=2 residual, promoted to
         a zero-padded K=32 atom.
 
@@ -1535,7 +1727,7 @@ def build_direct_conv_16c(
         """
         W_lds_idx = b.add(
             b.mul(b.add(q_in_lane, b.const_i32(q_subtile * 16)), b.const_i32(c_stride)),
-            b.const_i32(2),
+            b.const_i32(z * LDS_W + 2),
         )
         lds_idx = b.add(
             b.add(
@@ -1577,7 +1769,7 @@ def build_direct_conv_16c(
     # below drops any row outside ``[0, H)``.
     UNROLL = direct_row_loop_unroll(p.KH)
     c_unroll = b.const_i32(UNROLL)
-    n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
+    n_iters_v = b.add(p_rows, b.const_i32(p.KH - 1))
 
     # Output descriptor: D[N, Ho, Wo, total_k] in NHWK. Built ONCE outside
     # the loop so each iteration only pays one ``d_desc.offset`` emission.
@@ -1603,12 +1795,21 @@ def build_direct_conv_16c(
             # are issued until the next time it becomes `nxt`.
             if spec.fold_k32:
                 inputs_by_q = [
-                    (lds_read_input_k32(qt, cur), lds_read_input_s2_k32(qt, cur))
+                    [
+                        (
+                            lds_read_input_k32(qt, cur, z),
+                            lds_read_input_s2_k32(qt, cur, z),
+                        )
+                        for z in range(KD)
+                    ]
                     for qt in range(q_subtiles)
                 ]
             else:
                 inputs_by_q = [
-                    [lds_read_input(qt, s, cur) for s in range(p.KW)]
+                    [
+                        [lds_read_input(qt, s, cur, z) for s in range(p.KW)]
+                        for z in range(KD)
+                    ]
                     for qt in range(q_subtiles)
                 ]
 
@@ -1616,10 +1817,16 @@ def build_direct_conv_16c(
             # MFMAs, and commit them to the next LDS buffer afterwards, so the
             # VMEM latency overlaps this row's compute. Rows past the image
             # zero-fill through the descriptor bound, so this is unconditional.
-            loads_next = issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            loads_next = (
+                []
+                if depth is not None and depth.row_is_zero(j + 1)
+                else issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            )
 
             for qt in range(q_subtiles):
-                for r_const in range(p.KH):
+                for tap, (z, r_const, _) in enumerate(_tap_rows(p)):
+                    if depth is not None and depth.tap_is_dead(j, r_const):
+                        continue
                     # y_base is 0 mod KH (the step is a multiple of KH), so
                     # the rotating slot index collapses to a constant.
                     p_idx = (j - r_const) % p.KH
@@ -1631,19 +1838,19 @@ def build_direct_conv_16c(
                         # Every physical MFMA of a kernel is one atom, so the
                         # same-width accumulator rule below holds too.
                         if spec.fold_k32:
-                            input_k32, input_s2 = inputs_by_q[qt]
+                            input_k32, input_s2 = inputs_by_q[qt][z]
                             pairs = [
-                                (weights_k32[r_const], input_k32),
-                                (weights_s2_k32[r_const], input_s2),
+                                (weights_k32[tap], input_k32),
+                                (weights_s2_k32[tap], input_s2),
                             ]
                         else:
                             pairs = [
-                                (weights[r_const * p.KW + s], inputs_by_q[qt][s])
+                                (weights[tap * p.KW + s], inputs_by_q[qt][z][s])
                                 for s in range(p.KW)
                             ]
                         acc_in = _mma_f32_chain(b, arch, p.dtype, 16, pairs, acc_in)
                     elif spec.fold_k32:
-                        input_k32, input_s2 = inputs_by_q[qt]
+                        input_k32, input_s2 = inputs_by_q[qt][z]
                         # CORRECTNESS-CRITICAL: both folded MFMAs are the
                         # *same* width (wide K=32). S=0/1 fold into one
                         # 16x16x32 atom; the S=2 residual is promoted to a
@@ -1661,7 +1868,7 @@ def build_direct_conv_16c(
                             b,
                             p.dtype,
                             "16x16x32",
-                            weights_k32[r_const],
+                            weights_k32[tap],
                             input_k32,
                             acc_in,
                         )
@@ -1669,14 +1876,14 @@ def build_direct_conv_16c(
                             b,
                             p.dtype,
                             "16x16x32",
-                            weights_s2_k32[r_const],
+                            weights_s2_k32[tap],
                             input_s2,
                             acc_in,
                         )
                     else:
-                        inputs = inputs_by_q[qt]
+                        inputs = inputs_by_q[qt][z]
                         for s_const in range(p.KW):
-                            w_idx = r_const * p.KW + s_const
+                            w_idx = tap * p.KW + s_const
                             acc_in = _mfma(
                                 b,
                                 p.dtype,
@@ -1712,7 +1919,7 @@ def build_direct_conv_16c(
             p_flush_v = b.add(y_base, b.const_i32(j - (p.KH - 1)))
             # Row is real when 0 <= p_flush < H, and for stride > 1 only when
             # it lands on an output position.
-            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_Hi))
+            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_rows))
             if c_stride > 1:
                 c_stride_v = b.const_i32(c_stride)
                 row_ok = b.land(row_ok, b.cmp_eq(b.mod(p_flush_v, c_stride_v), c0))
@@ -1721,6 +1928,8 @@ def build_direct_conv_16c(
                 ho_row_v = p_flush_v
             # Clamp the row index so an out-of-range flush cannot build a
             # wild descriptor offset before the store predicate drops it.
+            if depth is not None:
+                ho_row_v = b.add(ho_row_v, depth.ho0)
             ho_row_v = b.select(row_ok, ho_row_v, c0)
 
             for qt in range(q_subtiles):
@@ -1785,6 +1994,8 @@ class DirectConv4cSpec:
     # stage_rows only: waves per workgroup along q (4 columns each), so
     # block_q == 4 * waves_q. Every wave reads the shared staged row.
     waves_q: int = 1
+    # 3-D only: output rows per block (0: a block streams the whole plane).
+    tile_h: int = 0
 
     @property
     def threads_per_block(self) -> int:
@@ -1798,7 +2009,7 @@ class DirectConv4cSpec:
             self.name,
             p.short(),
             f"bq{self.block_q}",
-            f"bg{self.block_groups}",
+            f"bg{self.block_groups}" + (f"_th{self.tile_h}" if self.tile_h else ""),
             flags={
                 "bf16": p.dtype == "bf16",
                 "fw": self.dgrad_fused_weights and not self.dgrad_weights_lds,
@@ -1943,7 +2154,7 @@ def is_valid_spec_4c(spec: DirectConv4cSpec, arch: str = "gfx950") -> Tuple[bool
     MMA catalog of any arch, so those requests belong to the generic
     :class:`DirectConvSpec` (cpg=4 as a partial K-atom).
     """
-    why = channel_totals_reason(spec.problem)
+    why = channel_totals_reason(spec.problem, takes_3d=True)
     if why is not None:
         return False, why
     from rocke.core.arch import ArchTarget
@@ -1957,11 +2168,18 @@ def is_valid_spec_4c(spec: DirectConv4cSpec, arch: str = "gfx950") -> Tuple[bool
         return False, _DIRECT_4C_F32_WHY.format(dtype=p.dtype)
     if p.dtype not in ("fp16", "bf16"):
         return False, f"unsupported dtype {p.dtype!r}; expected 'fp16' or 'bf16'"
-    why = forward_padding_reason(p)
+    why = forward_padding_reason(p) or _tile_h_reason(spec)
     if why is not None:
         return False, why
-    if p.stride != 1:
+    if p.stride != 1 and _depth(p) == 1:
         return False, f"stride > 1 is not supported (got {p.stride})"
+    if _depth(p) > 1 and (
+        p.stride != 1 or _upsample(p) > 1 or spec.dgrad_fused_weights or spec.stage_rows
+    ):
+        return (
+            False,
+            "the 3-D 4c kernel computes stride 1 with neither weight nor row staging",
+        )
     if p.cpg != 4 or p.kpg != 4:
         return False, f"DirectConv4cSpec expects cpg=kpg=4 (got {p.cpg}, {p.kpg})"
     if spec.block_groups % 16 != 0:
@@ -2364,7 +2582,11 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
 
     bx = b.block_id_x()
     by = b.block_id_y()
-    n = b.block_id_z()
+    # 3-D: a block computes one output plane from KD staged input planes.
+    KD = _depth(p)
+    depth = _DepthStream(b, p, params, spec.tile_h) if KD > 1 else None
+    n = b.block_id_z() if depth is None else depth.plane
+    p_rows = p_Hi if depth is None else depth.p_rows
     q_tile_start = b.mul(bx, b.const_i32(spec.block_q))
     group_in_wg = b.add(b.mul(wave_id, b.const_i32(16)), batch)
     g = b.add(b.mul(by, b.const_i32(spec.block_groups)), group_in_wg)
@@ -2382,7 +2604,7 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
     # group per lane.
     b_desc = TensorDescriptor.naive(
         "B",
-        lengths=[p.total_k, p.KH, p.KW, p.cpg],
+        lengths=[p.total_k, KD * p.KH, p.KW, p.cpg],
         coord_names=("k_out", "r", "s", "c"),
     )
     weights: List[Value] = []
@@ -2440,13 +2662,13 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
                 weights.append(b.vec_pack(elems, io_type))
     else:
         k_out_val = b.add(b.mul(g, c_kpg), lane_q)
-        for r_const in range(p.KH):
+        for _, _, tap_row in _tap_rows(p):
             for s_const in range(p.KW):
                 w_off, _ = b_desc.offset(
                     b,
                     k_out=k_out_val,
-                    r=b.const_i32(r_const),
-                    s=b.const_i32(s_const),
+                    r=b.const_i32(tap_row),
+                    s=b.const_i32(_tap_col(p, s_const)),
                     c=c0,
                 )
                 weights.append(
@@ -2489,7 +2711,7 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
     # descriptor's ``0 <= h < H`` bound and the flush predicate drops them.
     UNROLL = direct_row_loop_unroll(p.KH, lds_ping_pong=False)
     c_unroll = b.const_i32(UNROLL)
-    n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
+    n_iters_v = b.add(p_rows, b.const_i32(p.KH - 1))
 
     acc_args = [
         (f"acc_q{qt}_p{pi}", zero_acc)
@@ -2512,15 +2734,24 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
                 q_base = b.add(q_tile_start, b.const_i32(qt * 4))
                 q_pos = b.add(q_base, lane_q)
                 inputs: List[Value] = []
-                for s_idx, s_val in enumerate(s_consts):
-                    a_off, valid = a_desc.offset(
-                        b,
-                        n=n,
-                        y_iter=y_iter,
-                        wo=q_pos,
-                        s=s_val,
-                        c=c_val_groupc,
-                    )
+                for z, s_val in ((z, s) for z in range(KD) for s in s_consts):
+                    if depth is not None:
+                        a_off, valid = depth.a_offset(
+                            z=b.const_i32(z),
+                            y_iter=y_iter,
+                            q_pos=q_pos,
+                            W_lds_pos=s_val,
+                            c=c_val_groupc,
+                        )
+                    else:
+                        a_off, valid = a_desc.offset(
+                            b,
+                            n=n,
+                            y_iter=y_iter,
+                            wo=q_pos,
+                            s=s_val,
+                            c=c_val_groupc,
+                        )
                     safe_a = b.select(valid, b.mul(a_off, c_half_bytes), oob_sentinel)
                     vec = _buf_load_vN(b, p.dtype, a_rsrc, safe_a, c0, 2)
                     vec = b.select(valid, vec, io_vec4_zero)
@@ -2529,7 +2760,7 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
 
             for qt in range(q_tiles_per_wave):
                 inputs = inputs_by_qtile[qt]
-                for r_const in range(p.KH):
+                for tap, (z, r_const, _) in enumerate(_tap_rows(p)):
                     # y_base is 0 mod KH, so the rotating slot collapses to j.
                     p_idx = (j - r_const) % p.KH
                     flat = _acc_index(qt, p_idx)
@@ -2539,8 +2770,8 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
                             b,
                             p.dtype,
                             "4x4x4",
-                            weights[r_const * p.KW + s_const],
-                            inputs[s_const],
+                            weights[tap * p.KW + s_const],
+                            inputs[z * p.KW + s_const],
                             acc,
                         )
                     accs_flat[flat] = acc
@@ -2551,13 +2782,15 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
             # flushes.
             P_FLUSH = (j - (p.KH - 1)) % p.KH
             p_flush_v = b.add(y_base, b.const_i32(j - (p.KH - 1)))
-            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_Hi))
+            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_rows))
             if c_stride_4c > 1:
                 c_stride_v = b.const_i32(c_stride_4c)
                 row_ok = b.land(row_ok, b.cmp_eq(b.mod(p_flush_v, c_stride_v), c0))
                 ho_row_v = b.div(p_flush_v, c_stride_v)
             else:
                 ho_row_v = p_flush_v
+            if depth is not None:
+                ho_row_v = b.add(ho_row_v, depth.ho0)
             ho_row_v = b.select(row_ok, ho_row_v, c0)
 
             k_out_base = b.mul(g, c_kpg)
@@ -2629,6 +2862,8 @@ class DirectConv8cSpec:
     block_groups: int = 8
     wave_size: int = 64
     double_buffer: bool = True
+    # 3-D only: output rows per block (0: a block streams the whole plane).
+    tile_h: int = 0
 
     @property
     def threads_per_block(self) -> int:
@@ -2642,7 +2877,7 @@ class DirectConv8cSpec:
             self.name,
             p.short(),
             f"bq{self.block_q}",
-            f"bg{self.block_groups}",
+            f"bg{self.block_groups}" + (f"_th{self.tile_h}" if self.tile_h else ""),
             "db" if self.double_buffer else "sb",
             flags={"bf16": p.dtype == "bf16", **_mfma_dtype_flags(p.dtype)},
         )
@@ -2674,7 +2909,7 @@ def is_valid_spec_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Tuple[bool
     atoms per filter row through :func:`_mma_f32_chain`: on gfx950 TF32 they
     pair into one emulated 16x16x32 atom (s=0/1 and s=2, no padding).
     """
-    why = channel_totals_reason(spec.problem)
+    why = channel_totals_reason(spec.problem, takes_3d=True)
     if why is not None:
         return False, why
     from rocke.core.arch import ArchTarget
@@ -2688,14 +2923,14 @@ def is_valid_spec_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Tuple[bool
         return False, (
             f"unsupported dtype {p.dtype!r}; expected 'fp16', 'bf16', 'fp32' or 'tf32'"
         )
-    why = forward_padding_reason(p)
+    why = forward_padding_reason(p) or _tile_h_reason(spec)
     if why is not None:
         return False, why
     # the 8c kernel folds taps s=0/1 into one MFMA atom and handles s=2 as a
     # separate residual, so the filter has to be exactly three wide.
     if p.KW != 3:
         return False, f"the 8c kernel is built for a 3-wide filter (got KW={p.KW})"
-    if p.stride != 1:
+    if p.stride != 1 and _depth(p) == 1:
         return False, f"stride > 1 is not supported (got {p.stride})"
     if p.cpg != 8 or p.kpg != 8:
         return False, f"DirectConv8cSpec expects cpg=kpg=8 (got {p.cpg}, {p.kpg})"
@@ -2756,7 +2991,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     Wo = p.Wo
     LDS_W = (BLOCK_Q - 1) * p.stride + p.KW
     # LDS row: (LDS_W positions) × (BLOCK_GROUPS groups) × (cpg=8 channels)
-    LDS_ROW_FP16 = LDS_W * BLOCK_GROUPS * p.cpg
+    LDS_ROW_FP16 = _depth(p) * LDS_W * BLOCK_GROUPS * p.cpg
     LOAD_VEC = 4
     NUM_VEC4 = LDS_ROW_FP16 // LOAD_VEC
     PASSES = (NUM_VEC4 + THREADS - 1) // THREADS
@@ -2807,7 +3042,11 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     # Grid: bx=Q-tile, by=group-tile, bz=batch
     bx = b.block_id_x()
     by = b.block_id_y()
-    n = b.block_id_z()
+    # 3-D: a block computes one output plane from KD staged input planes.
+    KD = _depth(p)
+    depth = _DepthStream(b, p, params, spec.tile_h) if KD > 1 else None
+    n = b.block_id_z() if depth is None else depth.plane
+    p_rows = p_Hi if depth is None else depth.p_rows
     g_tile = by
     g = b.add(b.mul(g_tile, c_BG), wave_id)
     q_tile_start = b.mul(bx, c_BQ)
@@ -2841,7 +3080,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     # load values never reach the output.
     b_desc = TensorDescriptor.naive(
         "B",
-        lengths=[p.total_k, p.KH, p.KW, p.cpg],
+        lengths=[p.total_k, KD * p.KH, p.KW, p.cpg],
         coord_names=("k_out", "r", "s", "c"),
     )
     k_out_val = b.add(b.mul(g, c_kpg), q_in_lane)
@@ -2849,16 +3088,17 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     weights_main: List[Value] = []  # one per r: s=0+s=1 folded into K=16
     weights_s2: List[Value] = []  # one per r: s=2 zero-padded residual
 
-    for r_const in range(p.KH):
-        r_i = b.const_i32(r_const)
+    s_main = s_lane if not _upsample(p) else b.sub(b.const_i32(p.KW - 1), s_lane)
+    for _, _, tap_row in _tap_rows(p):
+        r_i = b.const_i32(tap_row)
         # Main atom: s_lane selects s=0 (c4 ∈ {0,1}) or s=1 (c4 ∈ {2,3}).
-        w_off_main, _ = b_desc.offset(b, k_out=k_out_val, r=r_i, s=s_lane, c=ch_lane)
+        w_off_main, _ = b_desc.offset(b, k_out=k_out_val, r=r_i, s=s_main, c=ch_lane)
         weights_main.append(
             _load_elems(b, p.dtype, b_rsrc, b.mul(w_off_main, c_half_bytes), c0, 4)
         )
         # Residual s=2: valid only for c4 ∈ {0,1} (lower half of K).
         w_off_s2, _ = b_desc.offset(
-            b, k_out=k_out_val, r=r_i, s=b.const_i32(2), c=ch_lane
+            b, k_out=k_out_val, r=r_i, s=b.const_i32(_tap_col(p, 2)), c=ch_lane
         )
         w_s2 = _load_elems(b, p.dtype, b_rsrc, b.mul(w_off_s2, c_half_bytes), c0, 4)
         weights_s2.append(b.select(lane_in_lo_half, w_s2, fp16x4_zero))
@@ -2868,13 +3108,13 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     # selects 4 out of 8 channels — hence 2 ch_blocks (not 4 as in 16c).
     chunk_desc = TensorDescriptor.naive(
         "chunk_unmerge",
-        lengths=[LDS_W, BLOCK_GROUPS, 2],
+        lengths=[KD * LDS_W, BLOCK_GROUPS, 2],
         coord_names=("W_lds", "group_in_wg", "ch_block"),
     ).transform(
         unmerge_magic(
             "chunk_idx",
             into=("W_lds", "group_in_wg", "ch_block"),
-            dims=[LDS_W, BLOCK_GROUPS, 2],
+            dims=[KD * LDS_W, BLOCK_GROUPS, 2],
         ),
     )
     chunk_meta = []
@@ -2908,14 +3148,24 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
                 b.mul(cm["abs_group"], c_cpg),
                 b.mul(cm["ch_block"], b.const_i32(4)),
             )
-            a_off_elems, addr_valid = a_desc.offset(
-                b,
-                n=n,
-                y_iter=y_iter_val,
-                q_pos=q_tile_start,
-                W_lds_pos=cm["W_lds"],
-                c=c_val,
-            )
+            if depth is not None:
+                c_lds_w = b.const_i32(LDS_W)
+                a_off_elems, addr_valid = depth.a_offset(
+                    z=b.div(cm["W_lds"], c_lds_w),
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=b.mod(cm["W_lds"], c_lds_w),
+                    c=c_val,
+                )
+            else:
+                a_off_elems, addr_valid = a_desc.offset(
+                    b,
+                    n=n,
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=cm["W_lds"],
+                    c=c_val,
+                )
             valid = b.land(addr_valid, cm["in_bounds"])
             a_off_bytes = b.mul(a_off_elems, c_half_bytes)
             safe_off = b.select(valid, a_off_bytes, oob_sentinel)
@@ -2931,7 +3181,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
 
     q_subtiles = BLOCK_Q // 16
 
-    def lds_read_input_main(q_subtile: int, lds) -> Value:
+    def lds_read_input_main(q_subtile: int, lds, z: int = 0) -> Value:
         """Per-lane <4 x half> read from LDS for the s-folded K=16 main atom.
 
         Lane ``q_in_lane`` owns output column ``q_subtile*16 + q_in_lane``.
@@ -2942,7 +3192,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
             b.mul(
                 b.add(q_in_lane, b.const_i32(q_subtile * 16)), b.const_i32(c_stride_8c)
             ),
-            s_lane,
+            s_lane if z == 0 else b.add(s_lane, b.const_i32(z * LDS_W)),
         )
         ch_block_idx = b.div(ch_lane, b.const_i32(4))
         lds_idx = b.add(
@@ -2954,7 +3204,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
         )
         return b.smem_load_vN(lds, c0, lds_idx, dtype=io_type, n=4)
 
-    def lds_read_input_s2(q_subtile: int, lds) -> Value:
+    def lds_read_input_s2(q_subtile: int, lds, z: int = 0) -> Value:
         """Per-lane <4 x half> read from LDS for the s=2 residual.
 
         LDS offset: ``(q_in_lane + q_subtile*16) * stride + 2``.
@@ -2964,7 +3214,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
             b.mul(
                 b.add(q_in_lane, b.const_i32(q_subtile * 16)), b.const_i32(c_stride_8c)
             ),
-            b.const_i32(2),
+            b.const_i32(z * LDS_W + 2),
         )
         ch_block_idx = b.div(ch_lane, b.const_i32(4))
         lds_idx = b.add(
@@ -2988,7 +3238,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
     # runtime. See direct_row_loop_unroll.
     UNROLL = direct_row_loop_unroll(p.KH)
     c_unroll = b.const_i32(UNROLL)
-    n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
+    n_iters_v = b.add(p_rows, b.const_i32(p.KH - 1))
 
     d_desc = direct_d_descriptor_dynamic(b, params)
 
@@ -3008,18 +3258,28 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
             nxt = B_smem if (j % 2 == 0 or not spec.double_buffer) else A_smem
 
             inputs_main_by_q = [
-                lds_read_input_main(qt, cur) for qt in range(q_subtiles)
+                [lds_read_input_main(qt, cur, z) for z in range(KD)]
+                for qt in range(q_subtiles)
             ]
-            inputs_s2_by_q = [lds_read_input_s2(qt, cur) for qt in range(q_subtiles)]
+            inputs_s2_by_q = [
+                [lds_read_input_s2(qt, cur, z) for z in range(KD)]
+                for qt in range(q_subtiles)
+            ]
 
             # Rows past the image zero-fill through the descriptor bound, so
             # the next-row prefetch needs no guard.
-            loads_next = issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            loads_next = (
+                []
+                if depth is not None and depth.row_is_zero(j + 1)
+                else issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            )
 
             for qt in range(q_subtiles):
-                inp_main = inputs_main_by_q[qt]
-                inp_s2 = inputs_s2_by_q[qt]
-                for r_const in range(p.KH):
+                for w_idx, (z, r_const, _) in enumerate(_tap_rows(p)):
+                    if depth is not None and depth.tap_is_dead(j, r_const):
+                        continue
+                    inp_main = inputs_main_by_q[qt][z]
+                    inp_s2 = inputs_s2_by_q[qt][z]
                     # y_base is 0 mod KH, so the rotating slot collapses to j.
                     p_idx = (j - r_const) % p.KH
                     flat = _acc_index(qt, p_idx)
@@ -3033,8 +3293,8 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
                             p.dtype,
                             16,
                             [
-                                (weights_main[r_const], inp_main),
-                                (weights_s2[r_const], inp_s2),
+                                (weights_main[w_idx], inp_main),
+                                (weights_s2[w_idx], inp_s2),
                             ],
                             acc_in,
                         )
@@ -3042,11 +3302,11 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
                         continue
                     # Main atom: s=0 and s=1 folded into K=16.
                     acc_in = _mfma(
-                        b, p.dtype, "16x16x16", weights_main[r_const], inp_main, acc_in
+                        b, p.dtype, "16x16x16", weights_main[w_idx], inp_main, acc_in
                     )
                     # Residual atom: s=2, zero-padded to K=16 (upper lanes zero).
                     acc_in = _mfma(
-                        b, p.dtype, "16x16x16", weights_s2[r_const], inp_s2, acc_in
+                        b, p.dtype, "16x16x16", weights_s2[w_idx], inp_s2, acc_in
                     )
                     accs_flat[flat] = acc_in
 
@@ -3058,13 +3318,15 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
 
             P_FLUSH = (j - (p.KH - 1)) % p.KH
             p_flush_v = b.add(y_base, b.const_i32(j - (p.KH - 1)))
-            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_Hi))
+            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_rows))
             if c_stride_8c > 1:
                 c_stride_v = b.const_i32(c_stride_8c)
                 row_ok = b.land(row_ok, b.cmp_eq(b.mod(p_flush_v, c_stride_v), c0))
                 ho_row_v = b.div(p_flush_v, c_stride_v)
             else:
                 ho_row_v = p_flush_v
+            if depth is not None:
+                ho_row_v = b.add(ho_row_v, depth.ho0)
             ho_row_v = b.select(row_ok, ho_row_v, c0)
 
             for qt in range(q_subtiles):
@@ -3137,10 +3399,15 @@ class DirectConv32cSpec:
     block_groups: int = 4
     wave_size: int = 64
     double_buffer: bool = True
+    # 3-D only: output rows per block (0: a block streams the whole plane).
+    tile_h: int = 0
+    # 3-D only: 16-column tiles on the 16x16x32 atom, two waves per group (16
+    # filters each), for images much narrower than the 32x32x8 atom's 32 columns.
+    narrow_q: bool = False
 
     @property
     def threads_per_block(self) -> int:
-        return self.block_groups * self.wave_size
+        return self.block_groups * self.wave_size * (2 if self.narrow_q else 1)
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -3150,7 +3417,9 @@ class DirectConv32cSpec:
             self.name,
             p.short(),
             f"bq{self.block_q}",
-            f"bg{self.block_groups}",
+            f"bg{self.block_groups}"
+            + (f"_th{self.tile_h}" if self.tile_h else "")
+            + ("_nq" if self.narrow_q else ""),
             "db" if self.double_buffer else "sb",
             flags={"bf16": p.dtype == "bf16", **_mfma_dtype_flags(p.dtype)},
         )
@@ -3167,7 +3436,7 @@ class DirectConv32cSpec:
             raise ValueError(
                 f"groups {p.groups} not divisible by block_groups {self.block_groups}"
             )
-        if self.block_q % 32 != 0:
+        if self.block_q % (16 if self.narrow_q else 32) != 0:
             raise ValueError("DirectConv32cSpec block_q must be a multiple of 32")
 
 
@@ -3183,7 +3452,7 @@ def is_valid_spec_32c(
     32x32 atoms through :func:`_mma_f32_chain`; on gfx950 TF32 consecutive
     channel atoms pair into one emulated 32x32x16 atom (no padding).
     """
-    why = channel_totals_reason(spec.problem)
+    why = channel_totals_reason(spec.problem, takes_3d=True)
     if why is not None:
         return False, why
     from rocke.core.arch import ArchTarget
@@ -3197,10 +3466,12 @@ def is_valid_spec_32c(
         return False, (
             f"unsupported dtype {p.dtype!r}; expected 'fp16', 'bf16', 'fp32' or 'tf32'"
         )
-    why = forward_padding_reason(p)
+    why = forward_padding_reason(p) or _tile_h_reason(spec)
     if why is not None:
         return False, why
-    if p.stride != 1:
+    if spec.narrow_q and _depth(p) == 1:
+        return False, "narrow_q applies to the 3-D kernels only"
+    if p.stride != 1 and _depth(p) == 1:
         return False, f"stride > 1 is not supported (got {p.stride})"
     if p.cpg != 32 or p.kpg != 32:
         return False, f"DirectConv32cSpec expects cpg=kpg=32 (got {p.cpg}, {p.kpg})"
@@ -3209,7 +3480,7 @@ def is_valid_spec_32c(
             False,
             f"groups {p.groups} not divisible by block_groups {spec.block_groups}",
         )
-    if spec.block_q % 32 != 0:
+    if spec.block_q % (16 if spec.narrow_q else 32) != 0:
         return False, "DirectConv32cSpec block_q must be a multiple of 32"
     if _is_f32_storage(p.dtype):
         why = _fixed_cpg_f32_reason(spec, arch, m=32, frag=4)
@@ -3255,7 +3526,7 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
     Ho = p.Ho
     Wo = p.Wo
     LDS_W = (BLOCK_Q - 1) * p.stride + p.KW
-    LDS_ROW_FP16 = LDS_W * BLOCK_GROUPS * p.cpg
+    LDS_ROW_FP16 = _depth(p) * LDS_W * BLOCK_GROUPS * p.cpg
     LOAD_VEC = 4
     NUM_VEC4 = LDS_ROW_FP16 // LOAD_VEC
     PASSES = (NUM_VEC4 + THREADS - 1) // THREADS
@@ -3291,12 +3562,23 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
     # Lane decomposition for mfma_f32_32x32x8_{f16,bf16} (wave64):
     #   q_in_lane = lane % 32 → M row (k_out within group) and N col (output W)
     #   k_blk     = lane // 32 → K-block (0 → ch=0..3, 1 → ch=4..7 within each atom)
-    q_in_lane = b.mod(lane, b.const_i32(32))
-    k_blk = b.div(lane, b.const_i32(32))
+    # narrow_q (16x16x32): q_in_lane = lane % 16, k_blk = lane // 16 selects 8
+    # channels, and the two waves of a group take filters 0..15 and 16..31.
+    Q_ATOM, N_ATOMS, FRAG = (16, 1, 8) if spec.narrow_q else (32, 4, 4)
+    q_in_lane = b.mod(lane, b.const_i32(Q_ATOM))
+    k_blk = b.div(lane, b.const_i32(Q_ATOM))
+    m_base = None
+    if spec.narrow_q:
+        m_base = b.mul(b.mod(wave_id, b.const_i32(2)), b.const_i32(16))
+        wave_id = b.div(wave_id, b.const_i32(2))
 
     bx = b.block_id_x()
     by = b.block_id_y()
-    n = b.block_id_z()
+    # 3-D: a block computes one output plane from KD staged input planes.
+    KD = _depth(p)
+    depth = _DepthStream(b, p, params, spec.tile_h) if KD > 1 else None
+    n = b.block_id_z() if depth is None else depth.plane
+    p_rows = p_Hi if depth is None else depth.p_rows
     g_tile = by
     g = b.add(b.mul(g_tile, c_BG), wave_id)
     q_tile_start = b.mul(bx, c_BQ)
@@ -3314,36 +3596,40 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
     d_rsrc = b.buffer_rsrc(D, D_bytes)
 
     fp16x4_zero = b.zero_vec(io_type, 4)
-    zero_acc = b.zero_vec_f32(16)
+    zero_acc = b.zero_vec_f32(4 if spec.narrow_q else 16)
 
     # Weight loads: per (r, s, atom_idx), each lane loads 4 elements at
     #   weight[k_out_val, r, s, ch_start + k_blk*4 .. ch_start + k_blk*4 + 3]
     # where ch_start = atom_idx * 8, k_out_val = g*kpg + q_in_lane.
     b_desc = TensorDescriptor.naive(
         "B",
-        lengths=[p.total_k, p.KH, p.KW, p.cpg],
+        lengths=[p.total_k, KD * p.KH, p.KW, p.cpg],
         coord_names=("k_out", "r", "s", "c"),
     )
     k_out_val = b.add(b.mul(g, c_kpg), q_in_lane)
-    ch_in_atom = b.mul(k_blk, b.const_i32(4))  # 0 or 4 within the 8-ch atom
+    if m_base is not None:
+        k_out_val = b.add(k_out_val, m_base)
+    ch_in_atom = b.mul(k_blk, b.const_i32(FRAG))  # 0 or 4 within the 8-ch atom
 
     weights: List[List[List[Value]]] = []
-    for r_const in range(p.KH):
+    for _, _, tap_row in _tap_rows(p):
         weights_r = []
         for s_const in range(p.KW):
             weights_rs = []
-            for atom_idx in range(4):
+            for atom_idx in range(N_ATOMS):
                 ch_start = atom_idx * 8
                 ch_off = b.add(b.const_i32(ch_start), ch_in_atom)
                 w_off, _ = b_desc.offset(
                     b,
                     k_out=k_out_val,
-                    r=b.const_i32(r_const),
-                    s=b.const_i32(s_const),
+                    r=b.const_i32(tap_row),
+                    s=b.const_i32(_tap_col(p, s_const)),
                     c=ch_off,
                 )
                 weights_rs.append(
-                    _load_elems(b, p.dtype, b_rsrc, b.mul(w_off, c_half_bytes), c0, 4)
+                    _load_elems(
+                        b, p.dtype, b_rsrc, b.mul(w_off, c_half_bytes), c0, FRAG
+                    )
                 )
             weights_r.append(weights_rs)
         weights.append(weights_r)
@@ -3351,13 +3637,13 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
     # LDS loader: chunk_idx → (W_lds, group_in_wg, ch_block) with ch_block ∈ {0..7}.
     chunk_desc = TensorDescriptor.naive(
         "chunk_unmerge",
-        lengths=[LDS_W, BLOCK_GROUPS, N_CH_BLOCKS],
+        lengths=[KD * LDS_W, BLOCK_GROUPS, N_CH_BLOCKS],
         coord_names=("W_lds", "group_in_wg", "ch_block"),
     ).transform(
         unmerge_magic(
             "chunk_idx",
             into=("W_lds", "group_in_wg", "ch_block"),
-            dims=[LDS_W, BLOCK_GROUPS, N_CH_BLOCKS],
+            dims=[KD * LDS_W, BLOCK_GROUPS, N_CH_BLOCKS],
         ),
     )
     chunk_meta = []
@@ -3391,14 +3677,24 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
                 b.mul(cm["abs_group"], c_cpg),
                 b.mul(cm["ch_block"], b.const_i32(4)),
             )
-            a_off_elems, addr_valid = a_desc.offset(
-                b,
-                n=n,
-                y_iter=y_iter_val,
-                q_pos=q_tile_start,
-                W_lds_pos=cm["W_lds"],
-                c=c_val,
-            )
+            if depth is not None:
+                c_lds_w = b.const_i32(LDS_W)
+                a_off_elems, addr_valid = depth.a_offset(
+                    z=b.div(cm["W_lds"], c_lds_w),
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=b.mod(cm["W_lds"], c_lds_w),
+                    c=c_val,
+                )
+            else:
+                a_off_elems, addr_valid = a_desc.offset(
+                    b,
+                    n=n,
+                    y_iter=y_iter_val,
+                    q_pos=q_tile_start,
+                    W_lds_pos=cm["W_lds"],
+                    c=c_val,
+                )
             valid = b.land(addr_valid, cm["in_bounds"])
             a_off_bytes = b.mul(a_off_elems, c_half_bytes)
             safe_off = b.select(valid, a_off_bytes, oob_sentinel)
@@ -3412,7 +3708,9 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
         for a_vec, lds_idx in loads:
             b.smem_store_vN(lds, [c0, lds_idx], a_vec, 4)
 
-    def lds_read_input(q_subtile: int, s_const: int, atom_idx: int, lds) -> Value:
+    def lds_read_input(
+        q_subtile: int, s_const: int, atom_idx: int, lds, z: int = 0
+    ) -> Value:
         """Per-lane <4 x half/bfloat> read from LDS for one K-atom of the 32c kernel.
 
         Lane ``q_in_lane`` owns output column ``q_subtile*32 + q_in_lane``.
@@ -3422,11 +3720,12 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
         ch_start = atom_idx * 8
         W_lds_idx = b.add(
             b.mul(
-                b.add(q_in_lane, b.const_i32(q_subtile * 32)), b.const_i32(c_stride_32c)
+                b.add(q_in_lane, b.const_i32(q_subtile * Q_ATOM)),
+                b.const_i32(c_stride_32c),
             ),
-            b.const_i32(s_const),
+            b.const_i32(z * LDS_W + s_const),
         )
-        ch_off = b.add(b.const_i32(ch_start), b.mul(k_blk, b.const_i32(4)))
+        ch_off = b.add(b.const_i32(ch_start), b.mul(k_blk, b.const_i32(FRAG)))
         lds_idx = b.add(
             b.add(
                 b.mul(W_lds_idx, c_BG_cpg),
@@ -3434,9 +3733,9 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
             ),
             ch_off,
         )
-        return b.smem_load_vN(lds, c0, lds_idx, dtype=io_type, n=4)
+        return b.smem_load_vN(lds, c0, lds_idx, dtype=io_type, n=FRAG)
 
-    q_subtiles = BLOCK_Q // 32
+    q_subtiles = BLOCK_Q // Q_ATOM
 
     store_to_lds(issue_dram_load(c0), A_smem)
     b.sync()
@@ -3447,7 +3746,7 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
     # line up with the body boundary. See direct_row_loop_unroll.
     UNROLL = direct_row_loop_unroll(p.KH)
     c_unroll = b.const_i32(UNROLL)
-    n_iters_v = b.add(p_Hi, b.const_i32(p.KH - 1))
+    n_iters_v = b.add(p_rows, b.const_i32(p.KH - 1))
 
     d_desc = direct_d_descriptor_dynamic(b, params)
 
@@ -3469,19 +3768,28 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
             inputs_by_q = [
                 [
                     [
-                        lds_read_input(qt, s_const, atom_idx, cur)
-                        for atom_idx in range(4)
+                        [
+                            lds_read_input(qt, s_const, atom_idx, cur, z)
+                            for atom_idx in range(N_ATOMS)
+                        ]
+                        for s_const in range(p.KW)
                     ]
-                    for s_const in range(p.KW)
+                    for z in range(KD)
                 ]
                 for qt in range(q_subtiles)
             ]
 
             # Rows past the image zero-fill through the descriptor bound.
-            loads_next = issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            loads_next = (
+                []
+                if depth is not None and depth.row_is_zero(j + 1)
+                else issue_dram_load(b.add(y_base, b.const_i32(j + 1)))
+            )
 
             for qt in range(q_subtiles):
-                for r_const in range(p.KH):
+                for tap, (z, r_const, _) in enumerate(_tap_rows(p)):
+                    if depth is not None and depth.tap_is_dead(j, r_const):
+                        continue
                     # y_base is 0 mod KH, so the rotating slot collapses to j.
                     p_idx = (j - r_const) % p.KH
                     flat = _acc_index(qt, p_idx)
@@ -3496,24 +3804,24 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
                             32,
                             [
                                 (
-                                    weights[r_const][s_const][atom_idx],
-                                    inputs_by_q[qt][s_const][atom_idx],
+                                    weights[tap][s_const][atom_idx],
+                                    inputs_by_q[qt][z][s_const][atom_idx],
                                 )
                                 for s_const in range(p.KW)
-                                for atom_idx in range(4)
+                                for atom_idx in range(N_ATOMS)
                             ],
                             acc_in,
                         )
                         accs_flat[flat] = acc_in
                         continue
                     for s_const in range(p.KW):
-                        for atom_idx in range(4):
+                        for atom_idx in range(N_ATOMS):
                             acc_in = _mfma(
                                 b,
                                 p.dtype,
-                                "32x32x8",
-                                weights[r_const][s_const][atom_idx],
-                                inputs_by_q[qt][s_const][atom_idx],
+                                "16x16x32" if spec.narrow_q else "32x32x8",
+                                weights[tap][s_const][atom_idx],
+                                inputs_by_q[qt][z][s_const][atom_idx],
                                 acc_in,
                             )
                     accs_flat[flat] = acc_in
@@ -3526,24 +3834,36 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
 
             P_FLUSH = (j - (p.KH - 1)) % p.KH
             p_flush_v = b.add(y_base, b.const_i32(j - (p.KH - 1)))
-            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_Hi))
+            row_ok = b.land(b.cmp_ge(p_flush_v, c0), b.cmp_lt(p_flush_v, p_rows))
             if c_stride_32c > 1:
                 c_stride_v = b.const_i32(c_stride_32c)
                 row_ok = b.land(row_ok, b.cmp_eq(b.mod(p_flush_v, c_stride_v), c0))
                 ho_row_v = b.div(p_flush_v, c_stride_v)
             else:
                 ho_row_v = p_flush_v
+            if depth is not None:
+                ho_row_v = b.add(ho_row_v, depth.ho0)
             ho_row_v = b.select(row_ok, ho_row_v, c0)
 
             for qt in range(q_subtiles):
                 flat = _acc_index(qt, P_FLUSH)
                 acc_to_flush = accs_flat[flat]
-                out_q = b.add(b.add(q_tile_start, b.const_i32(qt * 32)), q_in_lane)
+                out_q = b.add(b.add(q_tile_start, b.const_i32(qt * Q_ATOM)), q_in_lane)
                 store_ok = b.land(row_ok, b.cmp_lt(out_q, c_W))
 
                 # C output layout for mfma_f32_32x32x8_f16 (wave64), 16 slots:
                 #   slot i: row = (i//4)*8 + k_blk*4 + (i%4),  col = q_in_lane
                 k_base = b.add(b.mul(g, c_kpg), b.mul(k_blk, b.const_i32(4)))
+                if m_base is not None:
+                    d_base, _ = d_desc.offset(
+                        b, n=n, h=ho_row_v, w=out_q, k=b.add(k_base, m_base)
+                    )
+                    safe_d_off = b.select(
+                        store_ok, b.mul(d_base, c_half_bytes), oob_sentinel
+                    )
+                    _store_from_f32(b, p.dtype, d_rsrc, safe_d_off, c0, acc_to_flush, 4)
+                    accs_flat[flat] = zero_acc
+                    continue
                 for octant in range(4):
                     octant_row_base = octant * 8
                     for half in range(2):
