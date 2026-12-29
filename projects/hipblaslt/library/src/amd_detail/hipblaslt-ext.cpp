@@ -912,10 +912,7 @@ namespace hipblaslt_ext
         rocblaslt::Debug::Instance().markerStart("hipblasLtIsAlgoSupportedCpp");
         auto                    gemmType = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
-        // -1 inherits the value setProblem resolved from the matmul descriptor.
-        // Applying the handle here would clear an explicit descriptor 0.
-        if(m_uniform_summation_order != -1)
-            applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
+        applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
         auto                    rocalgo  = toInternalAlgo(algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
         auto                    status = RocBlasLtStatusToHIPStatus(rocblaslt_is_algo_supported_cpp(
@@ -938,10 +935,7 @@ namespace hipblaslt_ext
         rocblaslt::Debug::Instance().markerStart("hipblasLtIsAlgoSupportedTuningV2Cpp");
         auto gemmType  = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
-        // -1 inherits the value setProblem resolved from the matmul descriptor.
-        // Applying the handle here would clear an explicit descriptor 0.
-        if(m_uniform_summation_order != -1)
-            applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
+        applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
         auto rocalgo   = toInternalAlgo(algo);
         auto roctuning = reinterpret_cast<rocblaslt::RocTuningV2*>(tuning.pimpl.get());
         auto status
@@ -987,6 +981,8 @@ namespace hipblaslt_ext
         const auto              rocalgo  = toInternalAlgo(algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
         applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
+        // A setProblem after the query can have rebuilt the problem without the override.
+        applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
@@ -1022,6 +1018,8 @@ namespace hipblaslt_ext
         const auto rocalgo   = toInternalAlgo(algo);
         auto       roctuning = reinterpret_cast<const rocblaslt::RocTuningV2*>(tuning.pimpl.get());
         applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
+        // A setProblem after the query can have rebuilt the problem without the override.
+        applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,

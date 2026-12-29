@@ -4012,10 +4012,7 @@ rocblaslt_status
     // tensile_host.cpp (its body needs the TensileDataGemm /
     // TensileDataGroupedGemm types).
     applyStreamKTileSchedulingMode(gemmData, gemmType, streamKTileSchedulingMode);
-    // -1 keeps what the problem already resolved from its descriptor and the handle. Applying the
-    // handle here would clear an explicit descriptor 0.
-    if(uniformSummationOrder != -1)
-        applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrder);
+    applyUniformSummationOrder(gemmData, gemmType, uniformSummationOrder);
     rocblaslt_status status = rocblaslt_status_success;
     try
     {

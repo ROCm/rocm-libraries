@@ -9,6 +9,7 @@
 
 #include <iterator>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -103,6 +104,62 @@ TEST(HostUnitFastAccumVariant, smoke_AGroupSharesTheVariantThatMeetsEveryMember)
     // Sharing again follows a changed request rather than the variant shared before.
     grouped.gemms[0].setParams().setUniformSummationOrder(0);
     expectShared(WmmaHiPrec::FlipNegate, std::size(groups));
+}
+
+// A preference replaces the order only while it is set. Without one, the kernel follows the
+// descriptor again, also after an earlier preference on the same problem.
+TEST(HostUnitFastAccumVariant, smoke_ClearingThePreferenceRestoresTheOrder)
+{
+    const auto variantFor = [](int order) {
+        return order == 0 ? WmmaHiPrec::FlipNegate : WmmaHiPrec::DoubleStep;
+    };
+    for(int order : {0, 1})
+        for(int preference : {0, 1})
+        {
+            SCOPED_TRACE("order " + std::to_string(order) + ", preference "
+                         + std::to_string(preference));
+            auto        problem = problemOf(DataType::Float8, DataType::Float8, false, order);
+            auto&       set     = problem.setParams();
+            const auto& params  = problem.getParams();
+            set.setUniformSummationOrderOverride(preference);
+            EXPECT_EQ(params.uniformSummationOrder(), preference);
+            EXPECT_EQ(params.wmmaHighPrecisionVariant(), variantFor(preference));
+            // The problem is set again, as for new buffers: the preference stays.
+            set.setUniformSummationOrder(order);
+            EXPECT_EQ(params.uniformSummationOrder(), preference);
+            set.setUniformSummationOrderOverride(-1);
+            EXPECT_EQ(params.uniformSummationOrder(), order);
+            EXPECT_EQ(params.wmmaHighPrecisionVariant(), variantFor(order));
+        }
+}
+
+TEST(HostUnitFastAccumVariant, smoke_ClearingThePreferenceRestoresEveryMemberOfAGroup)
+{
+    for(const auto& [first, second] : {std::pair{0, 0}, {0, 1}, {1, 0}, {1, 1}})
+        for(int preference : {0, 1})
+        {
+            SCOPED_TRACE("orders " + std::to_string(first) + " " + std::to_string(second)
+                         + ", preference " + std::to_string(preference));
+            TensileLite::ContractionProblemGroupedGemm grouped;
+            for(int order : {first, second})
+                grouped.gemms.push_back(
+                    problemOf(DataType::Float8, DataType::Float8, false, order));
+            const auto prefer = [&grouped](int value) {
+                for(auto& gemm : grouped.gemms)
+                    gemm.setParams().setUniformSummationOrderOverride(value);
+                grouped.shareFastAccum();
+            };
+            prefer(preference);
+            for(const auto& gemm : grouped.gemms)
+                EXPECT_EQ(gemm.getParams().wmmaHighPrecisionVariant(),
+                          preference ? WmmaHiPrec::DoubleStep : WmmaHiPrec::FlipNegate);
+            prefer(-1);
+            EXPECT_EQ(grouped.gemms[0].getParams().uniformSummationOrder(), first);
+            EXPECT_EQ(grouped.gemms[1].getParams().uniformSummationOrder(), second);
+            for(const auto& gemm : grouped.gemms)
+                EXPECT_EQ(gemm.getParams().wmmaHighPrecisionVariant(),
+                          first || second ? WmmaHiPrec::DoubleStep : WmmaHiPrec::FlipNegate);
+        }
 }
 
 // A library without the precise kernels must not serve FAST_ACCUM 0 silently.

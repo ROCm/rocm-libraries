@@ -163,7 +163,7 @@ namespace TensileLite
 
         void resetInternalArgs()
         {
-            // m_uniformSummationOrder is deliberately not reset: it is a
+            // The uniform summation order is deliberately not reset: it is a
             // correctness request from the user, not a tuning override.
             m_gsu = 0;
         }
@@ -205,7 +205,8 @@ namespace TensileLite
             return m_streamKTileSchedulingMode == 2 && m_smCountTarget <= 0;
         }
 
-        // HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT.
+        // What the descriptor (HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT) and the handle
+        // ask for.
         void setUniformSummationOrder(int uniformSummationOrder)
         {
             if(uniformSummationOrder < -1 || uniformSummationOrder > 1)
@@ -215,9 +216,20 @@ namespace TensileLite
             m_uniformSummationOrder = uniformSummationOrder;
         }
 
+        // A caller's preference, which replaces the order above while it is set; -1 for none.
+        void setUniformSummationOrderOverride(int uniformSummationOrder)
+        {
+            if(uniformSummationOrder < -1 || uniformSummationOrder > 1)
+            {
+                throw std::invalid_argument("uniform summation order must be -1, 0, or 1");
+            }
+            m_uniformSummationOrderOverride = uniformSummationOrder;
+        }
+
         int uniformSummationOrder() const
         {
-            return m_uniformSummationOrder;
+            return m_uniformSummationOrderOverride != -1 ? m_uniformSummationOrderOverride
+                                                         : m_uniformSummationOrder;
         }
 
         // HIPBLASLT_MATMUL_DESC_FAST_ACCUM.
@@ -242,7 +254,7 @@ namespace TensileLite
                 return m_groupWmmaHighPrecisionVariant;
             if(m_fastAccum)
                 return WmmaHiPrec::Default;
-            return m_uniformSummationOrder == 0 ? WmmaHiPrec::FlipNegate : WmmaHiPrec::DoubleStep;
+            return uniformSummationOrder() == 0 ? WmmaHiPrec::FlipNegate : WmmaHiPrec::DoubleStep;
         }
 
         // The variant that the whole grouped call of this gemm runs, which replaces the gemm's
@@ -314,6 +326,7 @@ namespace TensileLite
         int              m_smCountTarget = 0;
         bool             m_deviceScalarAlpha = false; // correctness request; not reset by tuning
         int              m_uniformSummationOrder = -1; // default value
+        int              m_uniformSummationOrderOverride = -1; // see setUniformSummationOrderOverride
         int              m_groupWmmaHighPrecisionVariant = -1; // see setGroupWmmaHighPrecisionVariant
         bool             m_fastAccum             = true; // correctness request; not reset by tuning
         void*            m_occupancyProbeAddr    = nullptr;
