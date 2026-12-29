@@ -661,7 +661,10 @@ static void scheduleRegionWithMovableSideEffects(
                         }
                         if (!isMatrixInstruction(*uu)) continue;
                         userIsParentValu = true;
-                        q.push_back(uu);
+                        if (readyQueue.getPassContext()
+                                .getPassFeatureConfig()
+                                .dagFeatures.dsLoadForRegionValuFirst)
+                            q.push_back(uu);
                         const int k = matrixInputKindOfValu(*uu, *u);
                         if (k >= 0 && (inferredKind < 0 || k < inferredKind)) inferredKind = k;
                     }

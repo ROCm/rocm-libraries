@@ -262,6 +262,20 @@ TEST(SchedulingKnobHeuristics, HiPrecHoistThresholdDependsOnScaledWmma) {
     expectHoist(resolve(384, true, /*noLoadLoop=*/true), false);
 }
 
+// Without a WmmaHiPrecPhase clone nothing is hoisted, so a large loop keeps its ds_load knobs.
+TEST(SchedulingKnobHeuristics, HiPrecHoistKnobsNeedThePhaseClone) {
+    HeuristicSchedulingKnobPolicy policy;
+    for (const bool scaled : {false, true}) {
+        SchedulingFeatures features = makeFeatures(/*wmma=*/256, /*ds=*/128);
+        features.stats.hasScaledWmma = scaled;
+        features.hasHiPrecPhaseClone = false;
+        const ResolvedSchedulingKnobs r = resolveSchedulingKnobs(features, {}, policy);
+        EXPECT_EQ(r.wmmaHiPrecPhaseHoistXors, 0);
+        EXPECT_TRUE(r.dsSpread);
+        EXPECT_FALSE(r.dsLoadForRegionValuFirst);
+    }
+}
+
 TEST(SchedulingKnobHeuristics, DsSpreadUserOverrideIsIndependentOfTheHoist) {
     HeuristicSchedulingKnobPolicy policy;
     StinkyAsmModule::ModuleOptions opts{};

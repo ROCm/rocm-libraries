@@ -252,3 +252,43 @@ st.func @partial_overwrite_after_loop() {
   v1 = "st.v_mov_b32"(v72)
   "st.s_endpgm"()
 }
+
+# The second stage reads v72 before its XOR: in the block before, the XOR would change what that
+# v_mov reads. It stays, and the XOR of the loop header still moves.
+# CHECK-LABEL: .set sgprHiPrecParity, 31
+# CHECK: label_WmmaHiPrecPhase_0_entry:
+# CHECK-NEXT: v_xor_b32 v40, s31, v40
+# CHECK: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc1 label_LoopEndL
+# CHECK: v_mov_b32 v1, v72
+# CHECK-NEXT: v_xor_b32 v72, s31, v72
+# CHECK: s_endpgm
+
+st.func @register_read_before_xor() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "31")
+  s31 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s31, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s31, SCC0 = "st.s_xor_b32"(s31, -2139062144)
+  v56 = "st.v_xor_b32"(s31, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s31, SCC0 = "st.s_xor_b32"(s31, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc1"(label_LoopEndL, SCC0)
+^stage1:
+  s10, SCC0 = "st.s_add_u32"(s10, 1)
+  v1 = "st.v_mov_b32"(v72)
+  v72 = "st.v_xor_b32"(s31, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s31, SCC0 = "st.s_xor_b32"(s31, -2139062144)
+  v88 = "st.v_xor_b32"(s31, v88)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[88:103], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s31, SCC0 = "st.s_xor_b32"(s31, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s10, 8)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}

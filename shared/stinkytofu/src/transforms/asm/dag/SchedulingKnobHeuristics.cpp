@@ -139,6 +139,9 @@ ResolvedSchedulingKnobs HeuristicSchedulingKnobPolicy::propose(const SchedulingF
     // coin-1 flip XORs into the previous stage, prioritize their ds_loads, and
     // disable DsSpread so they arrive in time. Measured at MIWT 8x8 (F8, MXF8) and
     // 4x4: MXF8 (96 WMMAs) gains there, F8 (64 WMMAs) loses.
+    // This runs before the clone and the hoist, so the two ds_load knobs follow the request, not
+    // the result: they stay set when RegionClonePass refuses the loop or moves no XOR. That can
+    // cost speed only.
     const int minHoistWmmas = features.stats.hasScaledWmma ? 96 : 128;
     const bool hoistHiPrecXors = features.hasHiPrecPhaseClone && !features.hasNoLoadLoop &&
                                  features.stats.wmmaCount >= minHoistWmmas;

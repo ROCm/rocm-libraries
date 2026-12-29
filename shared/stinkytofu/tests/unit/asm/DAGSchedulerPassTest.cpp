@@ -2624,6 +2624,117 @@ TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstOutranksDsLoadsButNotTensorLoads
     EXPECT_LT(on.tensorLoad, on.valu) << scheduleOrder(*bb);
 }
 
+// Every rule above wmmaParentValuFirst in the priority chain (dag/AGENTS.md) still wins when a
+// ready VALU that feeds a WMMA competes with it in the same WMMA window. The WMMAs of
+// this test have a VALU slot in every cycle: with the real slots the rivals win the first cycles
+// of a window by default, and a wrong order of the rules would not show.
+TEST_F(DAGSchedulerPassTest, WmmaParentValuFirstYieldsToHigherLevels) {
+    // `valus` VALUs become ready in each window, for the WMMA
+    // `lead` windows later. createRival(i) runs after WMMA i and returns the rival once. A rival
+    // that lost comes behind all VALUs of its window or, with 6 of them, behind the last VALU of
+    // the loop.
+    auto check = [&](const char* name, int wmmas, int lead, int valus, auto&& createRival,
+                     auto&& configure, int rivalWindow = -1) {
+        am.clear();
+        func = std::make_unique<Function>("parent_valu_yields");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("loop_body");
+        bb->addSuccessor(bb);
+        std::unordered_set<const StinkyInstruction*> parents;
+        const StinkyInstruction* rival = nullptr;
+        for (int i = 0; i < wmmas; ++i) {
+            for (int k = 0; k < valus && i >= lead; ++k) {
+                AsmIRBuilder builder(*bb, arch);
+                StinkyInstruction* valu = builder.create(getMCIDByUOp(GFX::v_xor_b32, arch));
+                valu->addDestReg(StinkyRegister("v", 3000 + i * 16 + k, 1));
+                valu->addSrcReg(StinkyRegister("v", 3000 + i * 16 + k, 1));
+                valu->addSrcReg(StinkyRegister("v", 5900, 1));
+                parents.insert(valu);
+            }
+            createWmmaScaleF8(/*destStart=*/1000 + i * 16, /*src0Start=*/3000 + i * 16)
+                ->coIssueWindow = 0xff;
+            if (const StinkyInstruction* r = createRival(i)) rival = r;
+        }
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.wmmaParentValuLeadWindows = lead;
+        pfc.dagFeatures.wmmaParentValuFirst = true;
+        configure(pfc);
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        // VALUs in the window of the rival, before and after it.
+        int before = 0, after = 0, window = 0;
+        bool seen = false;
+        for (const IRBase& ir : *bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            if (isMatrixInstruction(*inst)) {
+                if (seen) break;
+                before = 0;
+                ++window;
+            }
+            seen |= inst == rival;
+            if (parents.count(inst) != 0) ++(seen ? after : before);
+        }
+        if (rivalWindow >= 0)
+            EXPECT_EQ(window, rivalWindow) << name << scheduleOrder(*bb);
+        else
+            EXPECT_TRUE(valus < 6 ? before == 0 : after > 0) << name << scheduleOrder(*bb);
+    };
+    using Rival = const StinkyInstruction*;
+    auto none = [](PassFeatureConfig&) {};
+    check(
+        "tensor_load", 32, 4, 6,
+        [&](int i) -> Rival {
+            return i == 1 ? createMovableTensorLoad(bb, 220, 224, /*ldsToken=*/2) : nullptr;
+        },
+        none);
+    // The prefetch is planned 20 WMMAs before the end of the loop, so after WMMA 12, and goes
+    // behind the VALUs of that window. If the VALUs had priority, it would miss the window.
+    check(
+        "pinned prefetch", 32, 4, 8,
+        [&](int i) -> Rival {
+            if (i != 31) return nullptr;
+            createMovableDsLoad(/*destReg=*/100, /*addrReg=*/800, /*ldsToken=*/9);
+            Rival prefetch =
+                createGlobalPrefetchB8(bb, /*vaddrReg=*/1000 + 14 * 16, /*saddrReg=*/60);
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+            createMovableTensorLoad(bb, 40, 44, /*ldsToken=*/9);
+            return prefetch;
+        },
+        [](PassFeatureConfig& pfc) {
+            pfc.dagFeatures.prefetchLeadWmmas = 20;
+            pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        },
+        /*rivalWindow=*/12);
+    check(
+        "barrier", 22, 2, 2,
+        [&](int i) -> Rival {
+            if (i == 11)
+                createMovableDsLoad(/*destReg=*/100, /*addrReg=*/1000 + 11 * 16, /*ldsToken=*/9);
+            if (i != 21) return nullptr;
+            Rival signal = createMovableWorkgroupBarrier(bb, /*ldsToken=*/9).first;
+            createUnrelatedDsLoads(21);
+            return signal;
+        },
+        none);
+    check(
+        "last ds_load", 32, 4, 6,
+        [&](int i) -> Rival {
+            if (i != 12) return nullptr;
+            Rival ds =
+                createMovableDsLoad(/*destReg=*/100, /*addrReg=*/1000 + 12 * 16, /*ldsToken=*/9);
+            createMovableWorkgroupBarrier(bb, /*ldsToken=*/9);
+            return ds;
+        },
+        [](PassFeatureConfig& pfc) { pfc.dagFeatures.dsSpread = true; });
+}
+
 // ---------------------------------------------------------------------------
 // tensor_load_to_lds bounded in-flight credit pool
 // (dagFeatures.globalReadQueueDepth / globalReadDrainLatency). The throttle is
