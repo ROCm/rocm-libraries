@@ -360,7 +360,11 @@ namespace
             HIPSPARSE_STATUS_NOT_SUPPORTED);
     }
 
-    TEST(pre_checkin_SddmmBatchedInvalidArgs, IncompatibleBatchCounts)
+    class SddmmBatchedInvalidArgs : public ::testing::TestWithParam<int>
+    {
+    };
+
+    TEST_P(SddmmBatchedInvalidArgs, IncompatibleBatchCounts)
     {
         hipsparseLocalHandle_t  handle;
         DeviceBuffer<float>     d_dense;
@@ -401,6 +405,8 @@ namespace
                       HIPSPARSE_STATUS_INVALID_VALUE);
         }
     }
+
+    INSTANTIATE_TEST_SUITE_P(pre_checkin, SddmmBatchedInvalidArgs, ::testing::Values(0));
 
     INSTANTIATE_TEST_SUITE_P(pre_checkin,
                              SddmmInvalidArgs,
