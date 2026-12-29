@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <tuple>
 #include <vector>
@@ -507,6 +508,51 @@ TEST(PersistentArgumentLayout, ClusterStreamKPacksRaggedBatchedSchedule)
     EXPECT_EQ(decisions.skTiles(), 2u);
     EXPECT_TRUE(decisions.partialsPresent);
     EXPECT_EQ(decisions.requiredWorkspaceBytes, launch.workspaceBytes);
+}
+
+// ClusterAIDMapping kernels split their work between the AIDs with the XCC and AID counts of
+// the partition, which take the WGMXCC fields that cluster kernels do not use.
+TEST(PersistentArgumentLayout, ClusterKernelsPackXccAndAidCounts)
+{
+    struct Partition
+    {
+        size_t   xccs;
+        uint32_t aids;
+    };
+    for(bool streamK : {true, false})
+    for(auto partition : {Partition{8, 2}, Partition{6, 2}, Partition{4, 1}, Partition{1, 1}})
+    {
+        SCOPED_TRACE(::testing::Message() << (streamK ? "StreamK" : "DataParallel")
+                                          << ", XCCs=" << partition.xccs);
+        ContractionSolution solution;
+        if(streamK)
+            configureClusterStreamK(solution, 2, 2);
+        else
+        {
+            configurePersistentSolution(solution, 3, 1);
+            solution.sizeMapping.clusterDim = {2, 2, 1};
+        }
+
+        hip::HipAMDGPU device;
+        static_cast<AMDGPU&>(device) = persistentDevice(32);
+        device.analyticalHardware    = std::make_shared<origami::hardware_t>(
+            origami::hardware_t::architecture_t::gfx1250, 256, 163840, 262144, partition.xccs,
+            1.0, 1.0, 1.0, 4000000, 1.2, 1, std::make_tuple(0.0, 0.008, 0.0));
+
+        auto       problem = clusterProblem();
+        const auto launch  = solution.resolvePersistentSettings(problem, device);
+        const auto call    = solution.generateSingleCall<true>(
+            problem, clusterInputs(), device, launch, GSUSettings{});
+        const auto packed = static_cast<uint32_t>(value<int32_t>(call.args, "internalArgs1"));
+        EXPECT_EQ(packed >> 22, partition.aids);
+        EXPECT_EQ((packed >> 16) & 0x3F, partition.xccs);
+
+        // Without the device model the counts are unknown, and the kernel does not split.
+        device.analyticalHardware.reset();
+        const auto unknown = solution.generateSingleCall<true>(
+            problem, clusterInputs(), device, launch, GSUSettings{});
+        EXPECT_EQ(static_cast<uint32_t>(value<int32_t>(unknown.args, "internalArgs1")) >> 16, 0u);
+    }
 }
 
 TEST(PersistentArgumentLayout, ClusterStreamKRoundsBudgetToCompleteClusters)
