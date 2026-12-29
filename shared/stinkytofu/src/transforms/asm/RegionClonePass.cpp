@@ -399,21 +399,22 @@ void rewriteLabelRefsInBB(BasicBlock& bb, const std::string& oldLabel,
     }
 }
 
-/// Redirect pre-region forward entries from origStartBB to firstClonedBB.
-/// Loop-back branches (from BBs after origStartBB) are intentionally untouched.
+/// Redirect every forward entry of the region, i.e. every edge into origStartBB from a block in
+/// front of it, to firstClonedBB. The entry need not be the physical predecessor: the dispatch of a
+/// WmmaHiPrecPhase copy branches over the copy, whose tail then precedes the region but does not
+/// enter it. Back-edges (from origStartBB or later blocks) stay.
 void rerouteEntryPredToClonedRegion(Function& func, BasicBlock* origStartBB,
                                     BasicBlock* firstClonedBB, BasicBlock* prevPhysicalPred,
                                     const std::string& origStartLabel,
                                     const std::string& firstClonedLabel) {
-    if (!prevPhysicalPred) return;
-
     for (BasicBlock* bb = prevPhysicalPred; bb; bb = bb->getPrev()) {
         rewriteLabelRefsInBB(*bb, origStartLabel, firstClonedLabel);
+        const auto& succs = bb->getSuccessors();
+        if (std::find(succs.begin(), succs.end(), origStartBB) == succs.end()) continue;
+        bb->removeSuccessor(origStartBB);
+        origStartBB->removePredecessor(bb);
+        func.addEdge(bb, firstClonedBB);
     }
-
-    prevPhysicalPred->removeSuccessor(origStartBB);
-    origStartBB->removePredecessor(prevPhysicalPred);
-    func.addEdge(prevPhysicalPred, firstClonedBB);
 }
 
 //----------------------------------------------------------------------
