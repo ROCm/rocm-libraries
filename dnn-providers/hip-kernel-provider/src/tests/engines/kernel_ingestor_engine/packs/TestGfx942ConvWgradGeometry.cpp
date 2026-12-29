@@ -740,7 +740,7 @@ TEST(TestGfx942ConvWgradGeometry, TheKgroupKnobIsParsedAndDefaultsToZero)
     }
 }
 
-TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesSingleStageAndTwoStageKgroup)
+TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesSingleStageAndF32TwoStage)
 {
     wgrad::ImplicitInstance single{128, 128, 64, 2, 4};
     wgrad::ImplicitInstance twoStage = single;
@@ -752,22 +752,58 @@ TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesSingleStageAndTwoSt
     packedSingle.kgroup = 2;
 
     const auto single_limit = wgrad::SINGLE_STAGE_NUMERICS_REDUCTION;
-    const auto kgroup_limit = wgrad::KGROUP_TWO_STAGE_NUMERICS_REDUCTION;
-    // The measured failures: every single-stage one starts at 73728 terms, the two-stage
-    // kgroup ones at 4718592; the limits sit below them.
+    const auto f64_limit = wgrad::ACC_F64_REDUCTION;
+    // The measured failures: every single-stage one starts at 73728 terms, the f32
+    // two-stage ones at 4718592 (and kernels within a few percent of the tolerance at
+    // 4194304); the limits sit below them.
     EXPECT_LT(single_limit, 73728);
-    EXPECT_LT(kgroup_limit, 4718592);
+    EXPECT_LT(f64_limit, 4194304);
     for(const auto* instance : {&single, &packedSingle})
     {
         EXPECT_FALSE(wgrad::refusedOnLongReduction(*instance, single_limit - 1));
         EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, single_limit));
         EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, int64_t{4718592}));
     }
-    // A two-stage instance without the packed store is the numerics floor's, never refused here.
-    EXPECT_FALSE(wgrad::refusedOnLongReduction(twoStage, int64_t{4718592}));
-    EXPECT_FALSE(wgrad::refusedOnLongReduction(packed, kgroup_limit - 1));
-    EXPECT_TRUE(wgrad::refusedOnLongReduction(packed, kgroup_limit));
-    EXPECT_TRUE(wgrad::refusedOnLongReduction(packed, int64_t{4718592}));
+    // A two-stage instance with f32 slice sums, with or without the packed store, is the
+    // numerics floor's up to the f64 limit.
+    for(const auto* instance : {&twoStage, &packed})
+    {
+        EXPECT_FALSE(wgrad::refusedOnLongReduction(*instance, single_limit));
+        EXPECT_FALSE(wgrad::refusedOnLongReduction(*instance, f64_limit - 1));
+        EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, f64_limit));
+        EXPECT_TRUE(wgrad::refusedOnLongReduction(*instance, int64_t{4718592}));
+    }
+}
+
+TEST(TestGfx942ConvWgradGeometry, LongReductionsRunOnlyOnTheF64AccumulatorKernels)
+{
+    wgrad::ImplicitInstance f64{128, 128, 16, 4, 4};
+    f64.twoStage = true;
+    f64.splitK = 2;
+    f64.accF64 = true;
+    const auto limit = wgrad::ACC_F64_REDUCTION;
+    EXPECT_TRUE(wgrad::refusedOnLongReduction(f64, 1));
+    EXPECT_TRUE(wgrad::refusedOnLongReduction(f64, limit - 1));
+    EXPECT_FALSE(wgrad::refusedOnLongReduction(f64, limit));
+    EXPECT_FALSE(wgrad::refusedOnLongReduction(f64, int64_t{4718592}));
+}
+
+TEST(TestGfx942ConvWgradGeometry, TheAccF64KnobIsParsedAndDefaultsToOff)
+{
+    const auto plain = wgrad::parseAotInstance(implicitMetadata());
+    ASSERT_TRUE(plain && plain->implicit);
+    EXPECT_FALSE(plain->implicit->accF64);
+    auto m = implicitMetadata();
+    m.fields["acc_f64"] = int64_t{1};
+    const auto f64 = wgrad::parseAotInstance(m);
+    ASSERT_TRUE(f64 && f64->implicit);
+    EXPECT_TRUE(f64->implicit->accF64);
+    m.fields["acc_f64"] = int64_t{0};
+    const auto off = wgrad::parseAotInstance(m);
+    ASSERT_TRUE(off && off->implicit);
+    EXPECT_FALSE(off->implicit->accF64);
+    m.fields["acc_f64"] = int64_t{2};
+    EXPECT_FALSE(wgrad::parseAotInstance(m));
 }
 
 TEST(TestGfx942ConvWgradGeometry, TheLongReductionRuleRefusesNativeDenseKernelsOnLongChains)
@@ -960,12 +996,13 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
         // The gfx942 catalog (gfx942_wgrad.json, reduced to the instances that keep every
         // brad-corpus graph within 5% of the full catalog's best, plus the transpose-pack
         // (kgroup) kernels that beat that catalog by more than 5% on a wgrad corpus graph,
-        // and the helpers its pipelines launch): fp16 is 46 implicit GEMM and the two-stage
-        // Stage 2; bf16 is 41 implicit GEMM, a direct_wgrad_dw_cols and its fold, cast and
-        // the Stage 2. These track the catalog: a re-pruned one updates them (and
+        // the f64-accumulator (acc_f64) kernels of the longest reductions and the helpers
+        // its pipelines launch): fp16 is 52 implicit GEMM and the two-stage Stage 2; bf16
+        // is 44 implicit GEMM, a direct_wgrad_dw_cols and its fold, cast and the Stage 2.
+        // These track the catalog: a re-pruned one updates them (and
         // test_make_gfx942_conv_wgrad_aot_config.py's).
         const bool fp16 = std::string_view(dtype) == "fp16";
-        EXPECT_EQ(implicitCount, fp16 ? 46U : 41U) << dtype;
+        EXPECT_EQ(implicitCount, fp16 ? 52U : 44U) << dtype;
         EXPECT_EQ(helpers, fp16 ? 1U : 3U) << dtype;
         size_t directTotal = 0;
         for(const auto& [variant, count] : directByVariant)
@@ -974,7 +1011,7 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
         }
         EXPECT_EQ(directTotal, fp16 ? 0U : 1U) << dtype;
         EXPECT_EQ(directByVariant["direct_wgrad_dw_cols"], directTotal) << dtype;
-        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 47U : 45U) << dtype;
+        EXPECT_EQ(catalog::catalog(dtype).size(), fp16 ? 53U : 48U) << dtype;
     }
 }
 
@@ -1029,6 +1066,20 @@ TEST(TestGfx942ConvWgradGeometry, TheTwoStageNumericsFloorHoldsEachSliceToTheMea
         raised += floor > ck ? 1 : 0;
     }
     EXPECT_GT(raised, 0U) << "no case where the floor raises the CK request";
+    // An f64-accumulator instance takes the CK request as it is: its slices' length does
+    // not bound its error.
+    auto f64 = instance;
+    f64.accF64 = true;
+    for(const auto& [n, hw] :
+        std::vector<std::pair<int64_t, int64_t>>{{8, 65}, {32, 128}, {16, 256}, {1, 1449}})
+    {
+        const Problem p{n, 128, 128, hw, hw, 1, 1, 1, 1, 0, 0, 1, 1, 1, FP16};
+        const auto g = wgrad::deriveGeometry(p);
+        ASSERT_TRUE(g) << describe(p);
+        EXPECT_EQ(wgrad::resolveTwoStageSplitK(p, *g, f64),
+                  std::optional<int64_t>(requested(p, *g)))
+            << describe(p);
+    }
     // 1449 x 1449 pixels pass 2048 * 1024 rows: the floor stops at its cap.
     EXPECT_EQ(wgrad::twoStageNumericsFloor(int64_t{1449} * 1449), 1024);
 
@@ -1845,8 +1896,7 @@ TEST(TestGfx942ConvWgradNative, TheCandidateFilterDropsTheListedKernelsOfTheBoun
 
 // The engine's candidate filter applies the long-reduction rule to the bound problem: a
 // single-stage instance goes from SINGLE_STAGE_NUMERICS_REDUCTION terms on, a two-stage
-// transpose-pack one from KGROUP_TWO_STAGE_NUMERICS_REDUCTION on, a plain two-stage one
-// stays (the numerics floor bounds its chains).
+// one with f32 slice sums (plain or transpose-pack) from ACC_F64_REDUCTION on.
 TEST(TestGfx942ConvWgradNative, TheCandidateFilterAppliesTheLongReductionRule)
 {
     auto packedTwoStage = twoStageMetadata();
@@ -1870,7 +1920,33 @@ TEST(TestGfx942ConvWgradNative, TheCandidateFilterAppliesTheLongReductionRule)
     EXPECT_EQ(keepOn(Problem{64, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}),
               (std::vector<bool>{false, true, true}));
     EXPECT_EQ(keepOn(Problem{2048, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}),
-              (std::vector<bool>{false, true, false}));
+              (std::vector<bool>{false, false, false}));
+}
+
+// The filter keeps the f32 two-stage kernels below ACC_F64_REDUCTION and only the
+// f64-accumulator ones from it on.
+TEST(TestGfx942ConvWgradNative, TheCandidateFilterOffersTheF64KernelsOnLongReductions)
+{
+    auto plain = twoStageMetadata();
+    plain.fields["dtype"] = std::string("bf16");
+    auto f64 = plain;
+    f64.fields["acc_f64"] = int64_t{1};
+    std::vector<KernelDefinition> kernels{kernelOf(plain, 1, 96), kernelOf(f64, 2, 96)};
+    prepareAll(kernels);
+    const std::vector<const KernelDefinition*> candidates{&kernels[0], &kernels[1]};
+    const auto filter = hipdnn_plugin_sdk::ingestor::CandidateFilterRegistry::resolve(
+        std::string(GFX942_CONV_WGRAD_AOT.kernelMatcher));
+    const auto keepOn = [&](const Problem& p) {
+        const auto fixture = wgradFixture(p, false);
+        const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound);
+        return bound ? filter(fixture.context(), *bound, candidates) : std::vector<bool>{};
+    };
+    // N * Ho * Wo: 64 * 32 * 32 (below 2097152) and 2048 * 32 * 32 (at it).
+    EXPECT_EQ(keepOn(Problem{64, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, BF16}),
+              (std::vector<bool>{true, false}));
+    EXPECT_EQ(keepOn(Problem{2048, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, BF16}),
+              (std::vector<bool>{false, true}));
 }
 
 /// NCHW operands run through NHWC copies in the caller's workspace, after the plan's own

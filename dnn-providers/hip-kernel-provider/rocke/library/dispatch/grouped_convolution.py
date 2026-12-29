@@ -1269,27 +1269,33 @@ def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
 #: The long-reduction numerics rule of the gfx942 wgrad engine
 #: (``wgrad::refusedOnLongReduction`` of its native pack). On a long reduction
 #: (N * Ho * Wo) a dW element near zero can land outside the strict 16-bit tolerance of a
-#: float64 reference whatever the accumulation order, and the (problem, kernel) pairs that do
-#: change with the input data, so beyond these lengths the engine does not offer the kernels
-#: that sum the reduction in one chain (single-stage instances; every measured failure starts
-#: at 73728 terms) or the two-stage ones of the transpose-pack store (``kgroup``; the
-#: measured failures are the 4718592-term reductions).
+#: float64 reference, and the (problem, kernel) pairs that do change with the input data,
+#: so beyond these lengths the engine does not offer the kernels that sum the reduction in
+#: one f32 chain (single-stage instances; every measured failure starts at 73728 terms)
+#: nor, from :data:`GFX942_ACC_F64_REDUCTION` on, any two-stage instance whose slices sum
+#: in f32 (measured failures on every such kernel of the 4718592-term reductions, and
+#: kernels within a few percent of the tolerance on 4194304 and 7372800). From that length
+#: on only the f64-accumulator instances (``acc_f64``) serve, and, slower, they are
+#: offered nowhere else.
 GFX942_SINGLE_STAGE_NUMERICS_REDUCTION = 49152
-GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION = 2097152
+GFX942_ACC_F64_REDUCTION = 2097152
 
 
 def gfx942_wgrad_refused_on_long_reduction(
     identity: KernelIdentity, problem: ConvProblem
 ) -> bool:
     """Whether the gfx942 wgrad engine refuses the implicit-GEMM ``identity`` on
-    ``problem``'s long reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`).
+    ``problem``'s reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`): an
+    f64-accumulator instance below :data:`GFX942_ACC_F64_REDUCTION`, a single-stage one
+    from the single-stage limit, and a two-stage one with f32 slice sums from the f64
+    limit.
     """
     reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
+    if identity.acc_f64:
+        return reduction < GFX942_ACC_F64_REDUCTION
     if not identity.two_stage:
         return reduction >= GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
-    return (
-        identity.kgroup != 0 and reduction >= GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION
-    )
+    return reduction >= GFX942_ACC_F64_REDUCTION
 
 
 def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
@@ -1337,7 +1343,9 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
         epilogue=None if identity.two_stage else identity.epilogue,
         allow_unsplit=not identity.two_stage,
     )
-    if not identity.two_stage:
+    if not identity.two_stage or identity.acc_f64:
+        # An f64-accumulator instance rounds each slice's sum to f32 once, so the
+        # length of a slice does not bound its error: no numerics floor.
         return resolved.split_k
     # A long reduction runs at least at the numerics floor, within the grid's z budget.
     from kernels.common.conv_split_k import MAX_GRID_DIM_Z

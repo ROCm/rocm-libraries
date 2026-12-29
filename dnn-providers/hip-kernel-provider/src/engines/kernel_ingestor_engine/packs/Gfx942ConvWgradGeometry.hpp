@@ -388,6 +388,10 @@ struct ImplicitInstance
     /// The transpose-pack LDS store (WgradConvSpec.kgroup): 0 (the scatter store), 2 or 4. It
     /// changes no launch value, only which kernels the long-reduction numerics rule refuses.
     int64_t kgroup = 0;
+    /// f64 accumulators in the K loop (WgradConvSpec.acc_f64): each slice's sum is rounded
+    /// to f32 once. Changes no launch value; it lifts the two-stage numerics floor and
+    /// decides which kernels the long-reduction rule offers.
+    bool accF64 = false;
 };
 
 /// WgradConvSpec's default ws_replicas (_DEFAULT_WS_REPLICAS).
@@ -661,8 +665,19 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
             }
             kgroup = *value;
         }
+        // acc_f64: absent in a descriptor that predates the knob (0).
+        bool accF64 = false;
+        if(const auto value = metadata.intField("acc_f64"))
+        {
+            if(*value != 0 && *value != 1)
+            {
+                return std::nullopt;
+            }
+            accF64 = *value == 1;
+        }
         ImplicitInstance instance{tuning[0], tuning[1], tuning[2], tuning[3], tuning[4]};
         instance.kgroup = kgroup;
+        instance.accF64 = accF64;
         instance.vectorA = vectors[0];
         instance.vectorB = vectors[1];
         instance.vectorC = vectors[2];
@@ -1230,25 +1245,31 @@ inline int64_t twoStageNumericsFloor(int64_t reduction)
 }
 
 /// The long-reduction numerics rule. A dW element near zero on a long reduction can land
-/// outside the strict 16-bit tolerance of a float64 reference whatever the accumulation
-/// order, and which (problem, kernel) pairs do is not stable across input data, so a table
-/// measured on one input cannot close it. Beyond these lengths of the reduction
-/// (N * Ho * Wo) the engine does not offer the kernels that sum it in one chain
-/// (single-stage instances: every measured failure of one starts at 73728) or, with the
-/// transpose-pack store, past the two-stage floor's reach (two-stage kgroup instances: the
-/// measured failures are the 4718592 reductions). The limits sit well below those.
+/// outside the strict 16-bit tolerance of a float64 reference, and which (problem, kernel)
+/// pairs do is not stable across input data, so a table measured on one input cannot close
+/// it. Beyond these lengths of the reduction (N * Ho * Wo) the engine does not offer the
+/// kernels that sum it in one f32 chain (single-stage instances: every measured failure of
+/// one starts at 73728) nor, from ACC_F64_REDUCTION on, any two-stage instance whose slices
+/// sum in f32: there the slice sums miss the tolerance whatever the split (the measured
+/// failures cover every such kernel of the 4718592-term reductions, and kernels within a
+/// few percent of it on 4194304 and 7372800). From that length on only the f64-accumulator
+/// instances (ImplicitInstance::accF64) serve, and, slower, they are offered nowhere else.
 constexpr int64_t SINGLE_STAGE_NUMERICS_REDUCTION = 49152;
-constexpr int64_t KGROUP_TWO_STAGE_NUMERICS_REDUCTION = 2097152;
+constexpr int64_t ACC_F64_REDUCTION = 2097152;
 
 /// Whether the long-reduction rule refuses @p instance on a @p reduction (N * Ho * Wo) long
 /// problem. Direct and helper instances are not implicit GEMM and are never refused here.
 inline bool refusedOnLongReduction(const ImplicitInstance& instance, int64_t reduction)
 {
+    if(instance.accF64)
+    {
+        return reduction < ACC_F64_REDUCTION;
+    }
     if(!instance.twoStage)
     {
         return reduction >= SINGLE_STAGE_NUMERICS_REDUCTION;
     }
-    return instance.kgroup != 0 && reduction >= KGROUP_TWO_STAGE_NUMERICS_REDUCTION;
+    return reduction >= ACC_F64_REDUCTION;
 }
 
 /// The same rule for the native NCHW dense wgrad kernels (direct_nchw_wgrad), whose
@@ -1293,7 +1314,9 @@ inline std::optional<int64_t>
                                            instance.tileN,
                                            gridGroups,
                                            instance.warpM * instance.warpN * WAVE_SIZE);
-    const auto floor = twoStageNumericsFloor(p.n * g.ho * g.wo);
+    // An f64-accumulator instance rounds each slice's sum to f32 once, so the length of a
+    // slice does not bound its error: no numerics floor.
+    const auto floor = instance.accF64 ? int64_t{1} : twoStageNumericsFloor(p.n * g.ho * g.wo);
     if(floor > zCap)
     {
         // Clamping the floor to the z budget would run slices longer than the chain the

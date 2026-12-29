@@ -332,7 +332,7 @@ class TestLongReductionRule(unittest.TestCase):
 
         return ConvProblem(N=n, Hi=ho, Wi=ho, C=64, K=64, Y=3, X=3, pH=1, pW=1)
 
-    def test_single_stage_and_two_stage_kgroup_limits(self):
+    def test_single_stage_and_two_stage_limits(self):
         from dispatch import grouped_convolution as gc
 
         single = self._identity()
@@ -344,16 +344,18 @@ class TestLongReductionRule(unittest.TestCase):
             epilogue="default", two_stage=True, split_k=2, ws_replicas=8, kgroup=2
         )
         self.assertLess(gc.GFX942_SINGLE_STAGE_NUMERICS_REDUCTION, 73728)
-        self.assertLess(gc.GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION, 4718592)
+        self.assertLess(gc.GFX942_ACC_F64_REDUCTION, 4718592)
         short = self._problem(8, 64)  # 32768
         long = self._problem(8, 96)  # 73728
         huge = self._problem(8, 768)  # 4718592
         for identity in (single, packed_single):
             self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(identity, short))
             self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(identity, long))
-        self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(two_stage, huge))
-        self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(packed, long))
-        self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(packed, huge))
+        # A two-stage kernel, with or without the packed store, gives way to the
+        # f64-accumulator kernels on the longest reductions (test_conv_wgrad_acc_f64.py).
+        for identity in (two_stage, packed):
+            self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(identity, long))
+            self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(identity, huge))
 
 
 if __name__ == "__main__":

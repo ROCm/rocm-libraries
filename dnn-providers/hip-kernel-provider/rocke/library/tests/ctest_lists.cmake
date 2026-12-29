@@ -95,6 +95,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_prefetch_addr.py"
     "test_conv_wgrad_prefetch_global_regs.py"
     "test_conv_wgrad_kgroup.py"
+    "test_conv_wgrad_acc_f64.py"
     "test_conv_fwd_prefetch_global_regs.py"
     "test_conv_dgrad_spec_policy.py"
     "test_streamk_sweep_launch.py"

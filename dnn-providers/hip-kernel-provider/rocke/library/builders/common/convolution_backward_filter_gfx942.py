@@ -186,6 +186,7 @@ _DIRECT_PLACEHOLDERS = {
     "prefetch_addr": 0,
     "prefetch_global_regs": 0,
     "kgroup": 0,
+    "acc_f64": 0,
     "async_dma": 0,
     "unroll_k": 0,
     "lds_k_pad": 0,
@@ -586,6 +587,7 @@ class Gfx942ConvWgradAotSpec:
     prefetch_addr: int = 0
     prefetch_global_regs: int = 0
     kgroup: int = 0
+    acc_f64: int = 0
     split_k: int = 1
     two_stage: int = 0
     kernel_family: int = KERNEL_FAMILY_IMPLICIT_GEMM
@@ -771,6 +773,7 @@ class Gfx942ConvWgradAotSpec:
             "two_stage",
             "async_dma",
             "unroll_k",
+            "acc_f64",
         )
         return KernelIdentity(
             direction="wgrad",
@@ -831,6 +834,7 @@ class Gfx942ConvWgradAotSpec:
             prefetch_addr=bool(self.prefetch_addr),
             prefetch_global_regs=bool(self.prefetch_global_regs),
             kgroup=self.kgroup,
+            acc_f64=bool(self.acc_f64),
             split_k=self.split_k,
             two_stage=bool(self.two_stage),
             ws_replicas=_wgrad.wgrad_ws_replicas(self.ws_replicas),
@@ -1135,6 +1139,7 @@ def supports_gfx942_conv_wgrad_aot(
         "async_dma",
         "unroll_k",
         "two_stage",
+        "acc_f64",
     ):
         value = getattr(spec, name)
         if type(value) is not int or value not in (0, 1):
@@ -1699,6 +1704,7 @@ _IMPLICIT_FLAGS = (
     "two_stage",
     "async_dma",
     "unroll_k",
+    "acc_f64",
 )
 
 
