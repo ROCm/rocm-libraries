@@ -22,6 +22,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1552,10 +1553,28 @@ protected:
     static constexpr std::array<std::pair<int64_t, int64_t>, 4> PACK_GRAPH_RUNGS{
         {{64, 16}, {256, 16}, {192, 16}, {256, 48}}};
 
+    /// The value of @p kernel's integer knob @p id, 0 when it has none.
+    static int64_t knobValue(const CatalogKernel& kernel, std::string_view id)
+    {
+        for(const auto& knob : kernel.knobs)
+        {
+            if(knob.knobId() == id)
+            {
+                const auto* value = std::get_if<int64_t>(&knob.value());
+                return value == nullptr ? 0 : *value;
+            }
+        }
+        return 0;
+    }
+
     /// The graph a pack-carried kernel's baked capability names at @p rung of
     /// PACK_GRAPH_RUNGS: its filter, stride, padding and dilation (a runtime 0 filter is 3x3
     /// p1, a runtime stride or dilation 1), the rung's channels each side (grouped 4 ways at
-    /// baked per-group channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
+    /// baked per-group channels, or block_groups ways for a kernel that walks block_groups
+    /// groups per workgroup and so serves only a multiple of them; depthwise at 1/1), on a
+    /// batch of 2 at the rung's extent. A patch kernel with a runtime filter (one GEMM over
+    /// the filter's taps, which serves only a patch embedding: no padding, a stride at least
+    /// the filter) takes a 2x2 filter at stride 2.
     static DgradProblem packGraphOf(const CatalogKernel& kernel, size_t rung)
     {
         const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
@@ -1572,6 +1591,13 @@ protected:
         problem.strideW = or1(kernel.strideW);
         problem.dilationH = or1(kernel.dilationH);
         problem.dilationW = or1(kernel.dilationW);
+        if(knobValue(kernel, "patch") == 1 && kernel.filterH <= 0 && kernel.filterW <= 0)
+        {
+            constexpr int64_t PATCH = 2;
+            problem.y = problem.x = PATCH;
+            problem.strideH = problem.strideW = PATCH;
+            problem.padH = problem.padW = 0;
+        }
         problem.c = channels;
         problem.k = channels;
         problem.groups = 1;
@@ -1579,7 +1605,9 @@ protected:
         {
             const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
             const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
-            problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+            problem.groups = cpg == 1 && kpg == 1
+                                 ? 64
+                                 : std::max<int64_t>(4, knobValue(kernel, "block_groups"));
             problem.c = cpg * problem.groups;
             problem.k = kpg * problem.groups;
         }
