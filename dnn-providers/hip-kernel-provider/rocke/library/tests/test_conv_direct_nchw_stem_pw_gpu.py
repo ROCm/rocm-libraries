@@ -51,7 +51,7 @@ from rocke.numeric import storage
 from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-from rocke.tests.lanes import skip_needing_arch
+from rocke.tests.lanes import SOURCE_TREE, skip_needing_arch, skip_until
 
 from builders.common.convolution_nchw_native import (
     Gfx950ConvNchwNativeAotSpec,
@@ -674,7 +674,10 @@ _PACKS = {
 def test_tables_are_the_shipped_instances(pack, dtype):
     path = _DESCRIPTORS / pack.format(dt=dtype)
     if not path.is_file():
-        pytest.skip(f"{path.name} not checked out (dvc pull its artifacts.dvc)")
+        skip_until(
+            SOURCE_TREE,
+            reason=f"{path.name} not checked out (dvc pull its artifacts.dvc)",
+        )
     kdp = json.loads(path.read_text(encoding="utf-8"))
     shipped = {kd["metadata"]["instance_id"] for kd in kdp["kernelDescriptors"]}
     assert shipped == {iid.format(dt=dtype) for iid in _PACKS[pack]}
