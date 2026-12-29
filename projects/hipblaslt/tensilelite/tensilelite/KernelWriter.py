@@ -7177,6 +7177,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                      skipLabel=self.a2aLoopSkipLabel(kernel, nta, ntb)))
       module.add(self.emitHalfPlrPrefetchAcrossPersistentBlock(
           kernel, tensorParametersA, tensorParametersB))
+      if self.states.pglwState:
+        # Not before: the loop enters the block above and comes back, so the block must not reuse what the loop holds.
+        self.states.pglwState.release(self)
+        self.states.pglwState = None
 
     if kernel["AdaptiveGemmNTAB"] == 0:
       _kernelBody(pack, packPre, 0, 0)

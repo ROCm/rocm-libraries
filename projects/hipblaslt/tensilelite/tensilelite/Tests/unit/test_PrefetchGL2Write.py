@@ -40,8 +40,12 @@ def _rejectState(isa=(12, 5, 0), **overrides):
 @pytest.mark.parametrize("isa, overrides, reason", [
     ((12, 5, 0), {}, None),
     ((12, 5, 1), {}, "requires gfx1250"),
-    ((12, 5, 0), {"TileProcessingStrategy": "DataParallel"}, "persistent"),
-    ((12, 5, 0), {"TileProcessingStrategy": "StreamK"}, "persistent"),
+    ((12, 5, 0), {"TileProcessingStrategy": "DataParallel"}, None),
+    ((12, 5, 0), {"TileProcessingStrategy": "StreamK"}, None),
+    ((12, 5, 0), {"TileProcessingStrategy": "StreamK", "WorkAssignment": "DynamicWorkQueue"}, "static"),
+    ((12, 5, 0), {"TileProcessingStrategy": "StreamK", "WorkAssignment": "Hybrid"}, "static"),
+    ((12, 5, 0), {"TileProcessingStrategy": "StreamK", "StreamKAtomic": 1}, "StreamKAtomic"),
+    ((12, 5, 0), {"TileProcessingStrategy": "StreamK", "ReuseAcrossPersistent": 1}, "ReuseAcrossPersistent"),
     ((12, 5, 0), {"GlobalSplitU": 2}, "compile-time GlobalSplitU > 1"),
     ((12, 5, 0), {"enableTDMB": False}, "tensor loads of A and B"),
     ((12, 5, 0), {"PrefetchGlobalRead": 0}, "ahead of the unroll loop"),
@@ -237,8 +241,9 @@ class _Code:
 
     def __init__(self, asm):
         self.code, self.labels, self.sgprs, symbols, target = [], {}, {}, {}, None
+        self.comments = []
         for line in asm.splitlines():
-            text = line.split("//")[0].strip()
+            text, _, comment = map(str.strip, line.partition("//"))
             symbol = re.match(r"^\.set (\w+), (.+)$", text)
             if symbol:
                 name, value = symbol.group(1), self._number(symbol.group(2), symbols)
@@ -252,6 +257,7 @@ class _Code:
                 target = next((o for o in operands if not isinstance(o, int) and o[0].startswith("label_")), target)
                 # A long branch: s_getpc_b64, the distance to the label added, s_setpc_b64.
                 self.code.append((mnemonic, [target] if mnemonic == "s_setpc_b64" else operands, text))
+                self.comments.append(comment)
         self.preload = int(re.search(r"kernarg_preload_length (\d+)", asm).group(1))
         self.args = [(name, int(size) // 4, int(offset) // 4) for name, size, offset in
                      re.findall(r"- \.name:\s+(\S.*?)\s*\n\s+\.size:\s+(\d+)\n\s+\.offset:\s+(\d+)", asm)]
@@ -284,8 +290,10 @@ _SALU = {
     "mul_i32": (lambda scc, a, b: a * b, KEEP), "mul_hi_u32": (lambda scc, a, b: a * b >> 32, KEEP),
     "bfm": (lambda scc, a, b: (1 << (a & 31)) - 1 << (b & 31), KEEP),
     "add_u32": (lambda scc, a, b: a + b, CARRY), "addc_u32": (lambda scc, a, b: a + b + scc, CARRY),
-    "sub_u32": (lambda scc, a, b: a - b, CARRY), "sub_u64": (lambda scc, a, b: a - b, KEEP),
+    "sub_u32": (lambda scc, a, b: a - b, CARRY), "subb_u32": (lambda scc, a, b: a - b - scc, CARRY),
+    "add_u64": (lambda scc, a, b: a + b, KEEP), "sub_u64": (lambda scc, a, b: a - b, KEEP),
     "and": (lambda scc, a, b: a & b, NONZERO), "or": (lambda scc, a, b: a | b, NONZERO),
+    "xor": (lambda scc, a, b: a ^ b, NONZERO),
     "lshl": (lambda scc, a, b: a << (b & 63), NONZERO), "lshr": (lambda scc, a, b: a >> (b & 63), NONZERO),
     "bfe_u32": (lambda scc, a, b: a >> (b & 31) & (1 << (b >> 16 & 0x7f)) - 1, NONZERO),
     "abs_i32": (lambda scc, a: abs(_signed(a)), NONZERO), "ff1_i32": (lambda scc, a: (a & -a).bit_length() - 1, KEEP),
@@ -355,9 +363,9 @@ class _Wave:
             registers = {"s": self.s, "v": self.v}.get(kind, {})
             registers.update(dict.fromkeys(range(first, first + count)))
 
-    def run(self, stops):
-        """To one of the labels stops, or to the end of the kernel: whether it got to a label."""
-        at, ends = self.code.labels["label_Preload_Offset_Start"], {self.code.labels.get(label) for label in stops}
+    def run(self, stops, start="label_Preload_Offset_Start"):
+        """From start to one of the labels stops, or to the end of the kernel: whether it got to a label."""
+        at, ends = self.code.labels[start], {self.code.labels.get(label) for label in stops}
         while at not in ends:
             mnemonic, operands, line = self.code.code[at]
             at += 1
@@ -430,7 +438,8 @@ class _Wave:
             function, flag = _SALU.get(base, (None, UNKNOWN))
             sources = [self.get(o, wide and not (i and base in ("lshl", "lshr"))) for i, o in enumerate(operands[1:])]
             sources += [self.get(operands[0])] if base == "cmov" else []
-            unknown = not function or None in sources or (self.scc is None and base in ("addc_u32", "cselect", "cmov"))
+            unknown = not function or None in sources or (
+                self.scc is None and base in ("addc_u32", "subb_u32", "cselect", "cmov"))
             value = None if unknown else function(self.scc, *sources)
             self.put(operands[0], value, wide)
             if flag != KEEP:
@@ -438,16 +447,22 @@ class _Wave:
                     value & (M64 if wide else M32) != 0
 
 
+def _arguments(code, M, N, K, ldd, D, batches, strideD2, **more):
+    """The kernel's arguments of a launch, by dword."""
+    values = {"Gemm info": 1, "kernel info0": 1, "kernel info1": 1, "SizesFree0": M, "SizesFree1": N,
+              "SizesFree2": batches, "SizesSum0": K, "D": D, "C": D, "A": 1 << 41, "B": 1 << 42, "alpha": 0x3f800000,
+              "beta": 0x3f800000, "strideD0": ldd, "strideD1": strideD2, "strideA0": K, "strideA1": K * M,
+              "strideB0": K, "strideB1": K * N, **more}
+    return {at + i: values.get(name, 0) >> 32 * i & M32 for name, size, at in code.args for i in range(size)}
+
+
 def _launch(code, sol, M, N, K, ldd, D=1 << 40, batches=1, strideD2=None, cluster=None, gsu=1, argType=0, groups=None):
     """Runs the work-groups `groups` (along M, N and the batches; default the launch's) of a launch in clusters of
     cluster[0] x cluster[1] work-groups (default ClusterDim; (1, 1): no clusters). Returns [((WorkGroup0, 1, 2),
     touches)]; the ids are the kernel's, None for a work-group without work (it pads a cluster)."""
     cx, cy = cluster = tuple(cluster or sol["ClusterDim"])
-    values = {"Gemm info": argType << 30 | 1, "kernel info0": gsu, "kernel info1": 1, "SizesFree0": M, "SizesFree1": N,
-              "SizesFree2": batches, "SizesSum0": K, "D": D, "C": D, "A": 1 << 41, "B": 1 << 42, "alpha": 0x3f800000,
-              "beta": 0x3f800000, "strideD0": ldd, "strideD1": ldd * N if strideD2 is None else strideD2,
-              "strideA0": K, "strideA1": K * M, "strideB0": K, "strideB1": K * N}
-    args = {at + i: values.get(name, 0) >> 32 * i & M32 for name, size, at in code.args for i in range(size)}
+    args = _arguments(code, M, N, K, ldd, D, batches, ldd * N if strideD2 is None else strideD2,
+                      **{"Gemm info": argType << 30 | 1, "kernel info0": gsu})
     size = ceil(M / sol["MacroTile0"]), ceil(N / sol["MacroTile1"])
     tiles = ceil(K / sol["DepthU"]) if sol["NoTailLoop"] else K // sol["DepthU"]
     stops = ["label_LoopEndL"] if sol["SuppressNoLoadLoop"] else \
@@ -467,6 +482,57 @@ def _launch(code, sol, M, N, K, ldd, D=1 << 40, batches=1, strideD2=None, cluste
                 assert wave.counter == min(tiles - 1, sol["PrefetchGlobalRead"]) if sol["SuppressNoLoadLoop"] \
                     else "load" not in wave.events[wave.events.index("touch"):], wave.events
         out.append((ids.pop(), sorted(address for wave in waves for address in wave.touches)))
+    return out
+
+
+# Instructions whose first operand is not a destination.
+_NO_RESULT = re.compile(r"^s_(cmp|bitcmp|c?branch|wait|barrier|nop|prefetch|setreg|set|delay|clause)|^tensor_|"
+                        r"^(ds|global|buffer)_(store|atomic|prefetch)")
+
+
+def _persistentLaunch(code, sol, M, N, K, ldd, D, batches, grid, parts):
+    """Runs a launch of a persistent kernel on `grid` workers (clusters of ClusterDim), or, for parts > 0, as a parallel
+    reduction of `parts` per tile. Returns the tiles of each work-group, [(WorkGroup0-2, first K-tile, K-tiles, whether
+    it only pads the cluster, touches)]. The stores between two tiles are not run: what they write becomes unknown."""
+    (cx, cy), iters = sol["ClusterDim"], ceil(K / sol["DepthU"])
+    blocks = ceil(ceil(M / sol["MacroTile0"]) / cx) * ceil(ceil(N / sol["MacroTile1"]) / cy) * batches
+    grid = blocks * parts or grid
+    split = parts or (grid if blocks % grid == 0 else blocks % grid if blocks > grid else blocks)
+    args = _arguments(code, M, N, K, ldd, D, batches, ldd * N, numWG=grid * cx * cy, PersistentGrid=grid * cx * cy,
+                      ItersPerTile=iters, skGrid=grid, skTiles=split, AddressFlags=0 if parts else 1 << 43,
+                      SKItersPerWG=iters // parts if parts else split * iters // grid,
+                      # x / iters = (x * number >> 32) + (x with bit 31 of the shift)
+                      MagicNumberItersPerTile=-(-(1 << 32) // iters) & M32, MagicShiftItersPerTile=(iters == 1) << 31)
+    written = [operands[0] for mnemonic, operands, _ in
+               code.code[code.labels["label_LoopEndL"]:code.labels["label_PersistentLoopClose"]]
+               if operands and isinstance(operands[0], tuple) and not _NO_RESULT.match(mnemonic)]
+    stops = ["label_LoopEndL"] if sol["SuppressNoLoadLoop"] else \
+        ["label_PrefetchGlobalLastIterEnd", "label_toPGR1end_OrdNLL"]
+    value = lambda wave, name, default=0: wave.s[code.sgprs["sgpr" + name]] if "sgpr" + name in code.sgprs else default
+    out = []
+    for worker in range(grid):
+        for peer in range(cx * cy):
+            ttmp = {"ttmp9": worker, "ttmp7": 0,
+                    "ttmp6": peer % cx | peer // cx << 4 | (cx - 1) << 12 | (cy - 1) << 16 if cx * cy > 1 else 0}
+            waves = []
+            for i in range(sol["NumThreads"] // 32):
+                wave, tiles, start = _Wave(code, args, i, ttmp, int(cx * cy > 1)), [], "label_Preload_Offset_Start"
+                while wave.run(stops, start):
+                    assert wave.exec == M32, "EXEC not restored after the touch"
+                    first = value(wave, "StreamKLocalStart")
+                    tiles.append(((tuple(value(wave, "WorkGroup%u" % j) for j in range(3)), first,
+                                   value(wave, "StreamKLocalEnd", iters) - first,
+                                   bool(value(wave, "PersistentPhantomTile"))), wave.touches))
+                    wave.touches, start = [], "label_PersistentLoopClose"
+                    for operand in written:
+                        wave.forget([operand])
+                    if "sgprPersistentPrefetchState" in code.sgprs:
+                        # PrefetchAcrossPersistent: the first loads of the next tile not issued, issued into either bank
+                        wave.s[code.sgprs["sgprPersistentPrefetchState"]] = (0, 1, 3)[len(tiles) % 3]
+                waves.append(tiles)
+            assert len({tuple(tile for tile, _ in tiles) for tiles in waves}) == 1
+            out.append([(*sames[0][0], sorted(address for _, touches in sames for address in touches))
+                        for sames in zip(*waves)])
     return out
 
 
@@ -558,6 +624,46 @@ def test_touches_the_lines_of_the_rule(gfx1250_iim, assembler, shape):
     assert touched
 
 
+_STREAMK = {"StreamK": 3, "GlobalSplitU": 0}
+_DATA_PARALLEL = dict(_STREAMK, StreamKForceDPOnly=1)
+_PAP = dict(_NO_CLUSTERS, PrefetchAcrossPersistent=1)        # the next tile's first loads ahead of this one's stores
+# Scales of A and B, bias, scale of alpha and activation leave hardly any SGPR; tiles of 128 x 384 take three passes.
+_STREAMK_FEW_SGPRS = dict(
+    _STREAMK, ProblemType=dict(_MX["ProblemType"], UseBias=1, BiasDataTypeList=["s"], UseScaleAB="Tensor",
+                               UseScaleAlphaVec=1, Activation=True, ActivationType="hipblaslt_all"),
+    mi=[16, 16, 128, 1, 1, 4, 12, 2, 2], DepthU=256, ClusterDim=[2, 2], ForceDisableShadowInit=True, PrefetchGL2=2,
+    PrefetchGL2SAddr=True, SuppressNoLoadLoop=True)
+
+
+@pytest.mark.parametrize("overrides", [
+    _STREAMK, dict(_STREAMK, **_NO_CLUSTERS), dict(_STREAMK, **_HALF_PLR),
+    dict(_mi(2, 4), ClusterDim=[2, 2], **_STREAMK), dict(_STREAMK, PrefetchGlobalRead=1),
+    _STREAMK_FEW_SGPRS, _DATA_PARALLEL, dict(_DATA_PARALLEL, **_NO_CLUSTERS), dict(_STREAMK, **_PAP),
+    dict(_STREAMK, PrefetchGlobalRead=1, **_PAP), dict(_DATA_PARALLEL, HalfPLR=1, **_PAP),
+    dict(_DATA_PARALLEL, HalfPLR=2, PrefetchGlobalRead=1, **_PAP)],
+    ids=["streamk", "streamk_no_clusters", "streamk_half_plr", "streamk_mt0_64", "streamk_pgr1", "streamk_few_sgprs",
+         "data_parallel", "data_parallel_no_clusters", "streamk_pap", "streamk_pgr1_pap", "data_parallel_half_plr_pap",
+         "data_parallel_half_plr_pgr1_pap"])
+def test_persistent_kernels_touch_in_the_last_tile(gfx1250_iim, assembler, overrides):
+    """A work-group of a persistent kernel touches in its last tile only, the lines of the rule, and only when it stores
+    that tile: not when another work-group started the tile, in a parallel reduction or when it pads the cluster."""
+    sol, code = _kernel(gfx1250_iim, assembler, **overrides)
+    mt0, mt1, du, (cx, cy) = sol["MacroTile0"], sol["MacroTile1"], sol["DepthU"], sol["ClusterDim"]
+    M, N, batches, ldd, D = 2 * mt0 + 10, mt1 + 9, 2, 4 * mt0, 1 << 40
+    splits = "StreamKForceDPOnly" not in overrides           # a tile may be split among work-groups
+    blocks, kinds = ceil(3 / cx) * ceil(2 / cy) * batches, set()
+    # many tiles per work-group, one tile each, and for StreamK K split among work-groups and a parallel reduction
+    for grid, parts, n in [(1, 0, 4), (3, 0, 3), (blocks, 0, 2)] + [(3 * blocks, 0, 5), (0, 2, 4)] * splits:
+        for tiles in _persistentLaunch(code, sol, M, N, n * du, ldd, D, batches, grid, parts):
+            for left, (group, first, count, pads, got) in zip(range(len(tiles))[::-1], tiles):
+                stores = not (left or first or pads or parts) and count >= (2 if sol["SuppressNoLoadLoop"] else 1)
+                assert got == (_rule(sol, M, N, ldd, D, group, ldd * N) if stores else []), (grid, parts, n, group)
+                kinds |= {"touches"} if got else {k for k, x in (("tiles follow", left), ("started by another", first),
+                                                                ("pads", pads), ("parallel", parts)) if x}
+    assert kinds == {"touches", "tiles follow"} | ({"pads"} if cx * cy > 1 else set()) \
+        | ({"started by another", "parallel"} if splits else set())
+
+
 @pytest.mark.parametrize("M, touches", [(129, False), (130, True)])
 def test_a_line_that_holds_less_than_4_bytes_is_not_touched(gfx1250_iim, assembler, M, touches):
     """MacroTile0 192 of BF16: work-group 0 of a launch with M = 129 starts a line that holds 2 bytes of it, so the
@@ -586,12 +692,21 @@ def test_offsets_past_2gib_skip(gfx1250_iim, assembler, M, N, ldd, touches):
 
 @pytest.mark.parametrize("N, batches, touches", [(65536, 1, True), (65537, 1, False), (21846, 3, False)])
 def test_many_columns_are_not_touched_without_clusters(gfx1250_iim, assembler, N, batches, touches):
-    """A kernel without clusters touches nothing in a launch of more than 65536 columns of D (N * batches)."""
+    """A kernel without clusters touches nothing in a launch of more than 65536 columns of D (N * batches), unless it is
+    persistent."""
     for overrides in ({}, _NO_CLUSTERS):
         sol, code = _kernel(gfx1250_iim, assembler, **overrides)
         expected = _rule(sol, 100, N, 128, 1 << 40, (0, 0, 0)) if touches or not overrides else []
         for K in (64, 128):
             assert _launch(code, sol, 100, N, K, 128, batches=batches, groups=[(0, 0, 0)]) == [((0, 0, 0), expected)]
+
+
+def test_persistent_kernels_touch_in_launches_of_many_columns(gfx1250_iim, assembler):
+    """The limit of columns is for work-groups of one tile: one of a persistent kernel touches in its last tile, so many
+    columns do not mean many touches."""
+    sol, code = _kernel(gfx1250_iim, assembler, **_STREAMK, **_NO_CLUSTERS)
+    for tiles in _persistentLaunch(code, sol, 100, 128, 128, 128, 1 << 40, 520, 8, 0):
+        assert [len(touches) for *_, touches in tiles] == [0] * 64 + [128]
 
 
 @pytest.mark.parametrize("overrides", [{}, _REMAP, _HALF_PLR, {"AssertSummationElementMultiple": 128},
@@ -633,6 +748,47 @@ def test_touches_take_the_vgprs_that_tdm_leaves_unused(gfx1250_iim, assembler, s
         assert not [code.code[i][2] for i in users if i <= end and i not in ownUse]
         vgprs.append(int(re.search(r"\.amdhsa_next_free_vgpr (\d+)", asm).group(1)))
     assert vgprs[0] == vgprs[1]
+
+
+@pytest.mark.parametrize("overrides", [
+    _HALF_PLR, dict(_REMAP, HalfPLR=2), dict(_STREAMK, **_HALF_PLR), dict(_DATA_PARALLEL, HalfPLR=1, **_PAP),
+    dict(_DATA_PARALLEL, HalfPLR=2, PrefetchGlobalRead=1, **_PAP)],
+    ids=["half_plr", "half_plr_remap", "streamk_half_plr", "data_parallel_half_plr_pap",
+         "data_parallel_half_plr_pgr1_pap"])
+def test_only_the_decision_writes_the_trigger(gfx1250_iim, assembler, overrides):
+    """From every hook in the unroll loop back along all paths, also through the code that the loop enters out of line
+    and comes back from (HalfPLR with PrefetchAcrossPersistent), each write of the trigger is the decision's own."""
+    code = _kernel(gfx1250_iim, assembler, **overrides)[1]
+    before = [[i - 1] if i and not code.code[i - 1][0].startswith(("s_branch", "s_setpc", "s_endpgm")) else []
+              for i in range(len(code.code))]
+    hooks = []
+    for i, (mnemonic, operands, _) in enumerate(code.code):
+        if mnemonic.startswith(("s_branch", "s_cbranch", "s_setpc")):
+            before[code.labels[operands[0][0]]].append(i)
+            if re.match(r"^label_PGLW_Touch(_\d+)?$", operands[0][0]):
+                hooks.append(next(j for j in range(i, 0, -1) if code.code[j][0] == "s_cmp_eq_u32"))
+    assert hooks
+    for hook in hooks:
+        trigger = code.code[hook][1][1]
+        todo, seen, writes = [hook], set(), set()
+        while todo:
+            for i in set(before[todo.pop()]) - seen:
+                seen.add(i)
+                mnemonic, operands, _ = code.code[i]
+                if operands and not isinstance(operands[0], int) and not _NO_RESULT.match(mnemonic) and \
+                        operands[0][0] == "s" and operands[0][1] <= trigger[1] < operands[0][1] + operands[0][2]:
+                    writes.add(code.comments[i])
+                else:
+                    todo.append(i)
+        assert writes and all(x.startswith(("PrefetchGL2Write: no touch", "trigger: ")) for x in writes), writes
+
+
+def test_touches_fit_in_a_kernel_near_the_sgpr_limit(gfx1250_iim, assembler):
+    """Persistent kernels with scales come close to the 106 SGPRs of the hardware, and a library must not lose a kernel
+    to the touches: here they take none beyond those the kernel has without them."""
+    sgprs = [int(re.search(r"\.amdhsa_next_free_sgpr (\d+)", _emit(
+        gfx1250_iim, assembler, PrefetchGL2Write=value, **_STREAMK_FEW_SGPRS)[1]).group(1)) for value in (0, 1)]
+    assert 104 <= sgprs[0] == sgprs[1], sgprs
 
 
 def _memorySkeleton(asm):

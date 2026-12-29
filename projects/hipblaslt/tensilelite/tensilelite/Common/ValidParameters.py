@@ -363,8 +363,8 @@ validParameters = { # we need to make sure this matches develop
     # Touch (global_atomic_add_u32 of 0) of the 256 B lines of D that a work-group starts and does not fill, well before
     # its stores, gfx1250 only (Components/GL2WritePrefetch.py). -1: auto, the default: on in the kernels that support it,
     # else off; off on gfx1250-strict. 0: off. 1: on, rejected where unsupported (a line of D shared by work-groups that
-    # are not in one cluster, persistent, compile-time GlobalSplitU > 1, no tensor loads of A and B, D stores that are
-    # non-temporal in GL2). A gfx1250 kernel name carries PGLW1 when it is on.
+    # are not in one cluster, persistent without a static grid, compile-time GlobalSplitU > 1, no tensor loads of A and
+    # B, D stores that are non-temporal in GL2). A gfx1250 kernel name carries PGLW1 when it is on.
     "PrefetchGL2Write": [-1, 0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead

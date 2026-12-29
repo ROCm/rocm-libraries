@@ -27,6 +27,7 @@ BenchmarkProblems:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
         - MaxOccupancy: [40]
+        - PrefetchGL2Write: [0]
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]

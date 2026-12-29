@@ -26,6 +26,8 @@ When: behind the work-group's last tensor load, which depends on its K-tiles n:
             at the end of the unroll loop copy whose decremented counter equals the trigger min(n - 1,
             PrefetchGlobalRead): it issued the last load. One K-tile does not touch.
 
+A work-group of a persistent kernel touches in its last tile only: nobody waits for the stores of the others.
+
 Except at entry a wave decides in the prologue, right behind its last tensor load there, where the wait for the first
 K-tile hides the work (decide). Up to the touch it keeps one SGPR: whether it touches or, with SuppressNoLoadLoop=1, the
 trigger. The touch computes the lanes, the offsets and the address itself, in registers that are free there. The
@@ -33,7 +35,9 @@ decide takes two temporary SGPRs and the touch three: kernels with scales have f
 
 Skipped at run time for ArgType != 0, GSU > 1 (the work-group stores partial sums), D or LDD * bpe not 256 B aligned,
 M * bpe of 2^31 or more, LDD * bpe * NumThreads of 2^31 or more, at entry for a launch without clusters of the
-compile-time ClusterDim, and in a kernel without clusters for a launch of more than MAX_COLUMNS columns of D.
+compile-time ClusterDim, in a kernel that is neither persistent nor has clusters for a launch of more than MAX_COLUMNS
+columns of D, and in a persistent kernel for a tile that another work-group started, a parallel reduction and a tile
+that pads the cluster.
 """
 
 from contextlib import contextmanager
@@ -43,12 +47,14 @@ from rocisa.code import Label, Module
 from rocisa.container import EXEC, GLOBALModifiers, sgpr, vgpr
 from rocisa.enum import CacheScope
 from rocisa.instruction import GlobalAtomicAddU32SaddrNoRet, SAddCU32, SAddU32, SAndB32, SBfeU32, SBitcmp1B32, \
-    SBranch, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32, SCmpGeI32, SCmpGeU32, SCmpGtU32, SCmpLeI32, \
-    SCmpLeU32, SCmpLgU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SMinI32, SMinU32, SMovB32, \
-    SMulHIU32, SMulI32, SOrB32, SSubI32, SSubU32, SWaitCnt, VAndB32, VCmpLtI32, VLShiftRightB32, VMadU32U24, VMovB32, \
-    VMulLOU32, VReadfirstlaneB32
+    SBranch, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32, SCmpEQU64, SCmpGeI32, SCmpGeU32, SCmpGtU32, \
+    SCmpLeI32, SCmpLeU32, SCmpLgU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SMinI32, SMinU32, \
+    SMovB32, SMulHIU32, SMulI32, SOrB32, SSubI32, SSubU32, SWaitCnt, VAndB32, VCmpLtI32, VLShiftRightB32, VMadU32U24, \
+    VMovB32, VMulLOU32, VReadfirstlaneB32
 
-from ..ExecutionPolicy import isPersistent
+from ..Common import persistentSpatialCluster
+from ..Component import Component
+from ..ExecutionPolicy import hasStaticAssignment, isPersistent, isStreamK
 from . import GL2EntryPrefetch
 
 # PrefetchGL2Write=-1, an input only: resolve() turns it into 1 or 0 per kernel (autoRule).
@@ -58,7 +64,8 @@ LINE = 256
 TOUCH_BYTES = 4
 # Columns of D (N * batches) up to which a kernel without clusters touches. Only the last stores of a launch are waited
 # for, so in a launch of many columns the touches mostly add HBM traffic. Measured: slower from about this many columns
-# on, while kernels with clusters still gain with four times as many.
+# on, while kernels with clusters still gain with four times as many. Not for persistent kernels, which touch in the
+# last tiles only.
 MAX_COLUMNS = 1 << 16
 # TemporalHintD of the stores that are non-temporal in GL2: NT, NT_RT, NT_HT, NT_WB.
 NT_IN_GL2 = (1, 4, 6, 7)
@@ -100,8 +107,10 @@ def rejectReason(state, isa):
     pt = state["ProblemType"]
     if tuple(isa) != (12, 5, 0):
         return "PrefetchGL2Write requires gfx1250"
-    if isPersistent(state):
-        return "PrefetchGL2Write does not support persistent kernels"
+    if isPersistent(state) and (not hasStaticAssignment(state) or state.get("StreamKAtomic")
+                                or state.get("ReuseAcrossPersistent")):
+        return "PrefetchGL2Write requires a static work assignment of a persistent kernel, without StreamKAtomic and " \
+               "ReuseAcrossPersistent"
     if state["GlobalSplitU"] > 1:
         return "PrefetchGL2Write does not support a compile-time GlobalSplitU > 1: D holds partial sums"
     if not (state["enableTDMA"] and state["enableTDMB"] and state["PrefetchGlobalRead"]):
@@ -184,16 +193,27 @@ def _skipFullLastLine(module, kernel, sTmp, done):
 
 
 def _skipUnlessPlainStore(module, writer, kernel, sTmp, done, argTypeRawSgpr=None):
-    """Branch to done unless the work-group stores its tile of the GEMM's D: ArgType 0 and GSU 1. argTypeRawSgpr: the
-    raw ArgType, at entry."""
+    """Branch to done unless the work-group stores its tile of the GEMM's D: ArgType 0 and GSU 1; a tile of a persistent
+    kernel has to be its own to store. argTypeRawSgpr: the raw ArgType, at entry."""
     if argTypeRawSgpr is not None:
         module.add(SCmpLgU32(src0=sgpr(argTypeRawSgpr), src1=0, comment="ArgType != 0: skip"))
     else:
         module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("ArgType"), src1=hex(0xff), comment="ArgType != 0: skip"))
     module.add(SCBranchSCC1(labelName=done.getLabelName()))
-    module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="GSU"))
-    module.add(SCmpGtU32(src0=sgpr(sTmp), src1=1, comment="GSU > 1 (partial sums): skip"))
-    module.add(SCBranchSCC1(labelName=done.getLabelName()))
+    if kernel["GlobalSplitU"] != 0:
+        module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="GSU"))
+        module.add(SCmpGtU32(src0=sgpr(sTmp), src1=1, comment="GSU > 1 (partial sums): skip"))
+        module.add(SCBranchSCC1(labelName=done.getLabelName()))
+    if isPersistent(kernel) and persistentSpatialCluster(kernel):
+        module.add(SCmpLgU32(src0=sgpr("PersistentPhantomTile"), src1=0, comment="pads the cluster, no store: skip"))
+        module.add(SCBranchSCC1(labelName=done.getLabelName()))
+    if isStreamK(kernel):
+        # The work-group that starts a tile stores it; the others leave their part of the sum in the workspace.
+        module.add(SCmpLgU32(src0=sgpr("StreamKLocalStart"), src1=0, comment="does not start the tile: skip"))
+        module.add(SCBranchSCC1(labelName=done.getLabelName()))
+        module.add(SCmpEQU64(src0=sgpr("AddressFlags", 2), src1=0,
+                             comment="parallel reduction (D is a workspace): skip"))
+        module.add(SCBranchSCC1(labelName=done.getLabelName()))
 
 
 def _tileEnd(module, kernel, wg0, dst):
@@ -429,10 +449,15 @@ def decide(writer, kernel, state, where):
     with writer.allocTmpSgpr(2, tag="PrefetchGL2Write decide") as tmp:
         t = tmp.idx
         # First the tests that most tiles fail: a work-group that does not touch leaves after a few instructions.
+        if isPersistent(kernel):
+            # Nobody waits for the stores of the tiles before the last one. The cursor is at the next tile already.
+            work = Component.TileProcessingStrategy.find(writer).staticPartition()
+            module.add(SCmpLtU32(src0=sgpr(work.cursor), src1=sgpr(work.bound), comment="more tiles follow: skip"))
+            module.add(SCBranchSCC1(labelName=done.getLabelName()))
         if lastRowOnly(kernel):
             _skipFullLastLine(module, kernel, t, done)
         _skipWithoutLine(module, kernel, sgpr("WorkGroup0"), t, done)
-        if kernel["ClusterDim"] == [1, 1]:
+        if kernel["ClusterDim"] == [1, 1] and not isPersistent(kernel):
             module.add(SMulI32(dst=sgpr(t), src0=sgpr("SizesFree+1"), src1=sgpr("SizesFree+2"), comment="columns of D"))
             module.add(SCmpGtU32(src0=sgpr(t), src1=MAX_COLUMNS))
             module.add(SCBranchSCC1(labelName=done.getLabelName(), comment="too many: no touch in the launch"))
@@ -517,7 +542,7 @@ def loopEndHook(writer, kernel, state):
 def entryReady(writer, kernel, cVgprBase):
     """Whether the block at entry can be emitted: preloaded operands, the C VGPRs from cVgprBase and the SGPRs."""
     c = writer.states.c
-    return GL2EntryPrefetch.idsFinalAtEntry(kernel) \
+    return not isPersistent(kernel) and GL2EntryPrefetch.idsFinalAtEntry(kernel) \
         and writer.preloadedArgs(("SizesFree", 2), ("SizesSum", 1), ("AddressD", 2), ("StridesD", 2)) \
         and c.startVgprValu + c.numVgprValu >= cVgprBase + NUM_VGPRS and writer.tmpSgprFits(NUM_ENTRY_SGPRS, 2)
 

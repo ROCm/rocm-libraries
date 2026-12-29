@@ -13459,12 +13459,9 @@ class KernelWriterAssembly(KernelWriter):
 
       if (not tailLoop) or needTailEndCode:
         module.add(loopLabelEnd)
-        if pglw:
-          # PrefetchGL2Write's last hook, the touch of the no-load loop: its registers are free from here on.
-          if not kernel["SuppressNoLoadLoop"]:
-            module.add(GL2WritePrefetch.loopEndHook(self, kernel, pglw))
-          pglw.release(self)
-          self.states.pglwState = None
+        if pglw and not kernel["SuppressNoLoadLoop"]:
+          # PrefetchGL2Write's last hook, the touch of the no-load loop.
+          module.add(GL2WritePrefetch.loopEndHook(self, kernel, pglw))
       elif tailloopInNll:
         module.add(SBranch(labelName=loopLabelEnd.getLabelName(), \
                   comment="End of tailloopInNll. Jump to the end of TailLoop"))
