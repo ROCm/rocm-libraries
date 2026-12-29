@@ -1124,18 +1124,25 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                                   : wait->second.dsCount;
         };
 
+        // What the plan says as it stands, kept from one refused merge to the next: only a merge
+        // that is made changes it.
+        std::optional<GirPlanFenceCoverage> standingCover;
+        std::optional<waitcnt::WaitInsertionPlan> standingWaits;
+        const auto waitsAsPlanned = [&]() {
+            return waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
+        };
+
         const auto tryMergeInto = [&](const StinkyInstruction* first,
-                                      const StinkyInstruction* candidate, bool requireUnchangedDs) {
+                                      const StinkyInstruction* candidate) {
             auto candidateCoverage = markerCoverage.find(candidate);
             if (candidateCoverage == markerCoverage.end()) return false;
 
             std::vector<size_t> ownedHazards;
-            const GirPlanFenceCoverage shrinkPlan =
-                buildGirPlanFenceCoverage(frames, hazards, marked);
+            if (!standingCover) standingCover = buildGirPlanFenceCoverage(frames, hazards, marked);
             for (size_t h = 0; h < hazards.hazards.size(); ++h) {
                 const GirFrameHazard& hazard = hazards.hazards[h];
                 if (!coversHazard(candidateCoverage->second, hazard)) continue;
-                const GirHazardFenceCover& cover = shrinkPlan.byHazard[h];
+                const GirHazardFenceCover& cover = standingCover->byHazard[h];
                 if (std::any_of(cover.owners.begin(), cover.owners.end(),
                                 [&](const GirHazardFenceOwner& owner) {
                                     return owner.anchor == candidate;
@@ -1144,15 +1151,9 @@ class GirFencePlacementPass final : public StinkyInstPass {
             }
             if (ownedHazards.empty()) return false;
 
-            const int baselineDs = requireUnchangedDs
-                                       ? dsCountAt(waitcnt::buildGirFrameWaitPlan(
-                                                       function, frames, reps, covers, marked),
-                                                   first)
-                                       : waitcnt::WaitCountSpec::kUnused;
             markers.erase(candidate);
             // The plan just changed under us, so ask what the REMAINING fences cover.
-            const GirPlanFenceCoverage adoptPlan =
-                buildGirPlanFenceCoverage(frames, hazards, marked);
+            GirPlanFenceCoverage adoptPlan = buildGirPlanFenceCoverage(frames, hazards, marked);
             HazardClasses adopted;
             bool legal = true;
             for (size_t h : ownedHazards) {
@@ -1170,15 +1171,17 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 if (!legal) break;
                 adopted.insert(&hazard);
             }
-            if (legal && requireUnchangedDs) {
-                const waitcnt::WaitInsertionPlan trial =
-                    waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
-                legal = dsCountAt(trial, first) == baselineDs;
-            }
             if (!legal) {
                 markers.insert(candidate);
                 return false;
             }
+            waitcnt::WaitInsertionPlan trial = waitsAsPlanned();
+            markers.insert(candidate);
+            if (!standingWaits) standingWaits = waitsAsPlanned();
+            if (dsCountAt(trial, first) != dsCountAt(*standingWaits, first)) return false;
+            markers.erase(candidate);
+            standingCover = std::move(adoptPlan);
+            standingWaits = std::move(trial);
 
             markerCoverage.erase(candidate);
             markerCoverage[first].insert(adopted.begin(), adopted.end());
@@ -1207,7 +1210,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     const StinkyInstruction* first = ordered[firstIndex];
                     if (first->getParent() != candidate->getParent()) break;
                     if (!mandatoryRawMarkers.count(first)) continue;
-                    merged = tryMergeInto(first, candidate, true);
+                    merged = tryMergeInto(first, candidate);
                     break;
                 }
             }
@@ -1243,7 +1246,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                                    [](const GirFrameHazard* h) { return isLdsRaw(*h); });
             };
             waitcnt::WaitInsertionPlan virtualWaits =
-                waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
+                standingWaits ? *std::exchange(standingWaits, std::nullopt) : waitsAsPlanned();
 
             const auto waitsForDs = [&](const StinkyInstruction* fence) {
                 return dsCountAt(virtualWaits, fence) != waitcnt::WaitCountSpec::kUnused;

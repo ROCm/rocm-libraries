@@ -1085,6 +1085,41 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     return *std::move(result);
 }
 
+GirFrameDistances::GirFrameDistances(const GirFrameAnalysis::Result& frames) {
+    for (const auto& [node, successors] : frames.edges)
+        for (const GirFrameNode& successor : successors)
+            incoming[successor].emplace_back(node,
+                                             frames.insideOneGirBlock(node, successor) ? 0 : 1);
+}
+
+GirFrameDistances::Steps GirFrameDistances::to(const std::vector<GirFrameNode>& targets) const {
+    // An edge inside one GIR block costs nothing, so this is a 0-1 BFS: a node may be relaxed
+    // after its visit.
+    Steps best;
+    std::deque<GirFrameNode> work;
+    for (const GirFrameNode& target : targets)
+        if (best.try_emplace(target, 0).second) work.push_back(target);
+    while (!work.empty()) {
+        const GirFrameNode node = std::move(work.front());
+        work.pop_front();
+        const int steps = best.at(node);
+        auto from = incoming.find(node);
+        if (from == incoming.end()) continue;
+        for (const auto& [predecessor, advance] : from->second) {
+            auto [slot, fresh] = best.try_emplace(predecessor, steps + advance);
+            if (!fresh) {
+                if (slot->second <= steps + advance) continue;
+                slot->second = steps + advance;
+            }
+            if (advance == 0)
+                work.push_front(predecessor);
+            else
+                work.push_back(predecessor);
+        }
+    }
+    return best;
+}
+
 namespace {
 /// What the walks of one plan coverage read of the function: the fences of each block and the nodes
 /// it runs under. Each hazard walks the same blocks, so these are looked up once.
@@ -1098,7 +1133,7 @@ class FenceIndex {
 
     FenceIndex(const GirFrameAnalysis::Result& frames,
                const std::function<bool(const StinkyInstruction&)>& alsoFences)
-        : alsoFences(alsoFences) {
+        : alsoFences(alsoFences), distances(frames) {
         const auto remember = [&](const GirFrameNode& node) {
             std::vector<GirFrameNode>& of = nodes[node.block];
             if (std::find(of.begin(), of.end(), node) == of.end()) of.push_back(node);
@@ -1113,6 +1148,18 @@ class FenceIndex {
         static const std::vector<GirFrameNode> none;
         auto found = nodes.find(block);
         return found == nodes.end() ? none : found->second;
+    }
+
+    /// The steps from each node to the nearest one \p block runs under \p frame.
+    const GirFrameDistances::Steps& stepsTo(const BasicBlock* block, const GirFrame& frame) {
+        auto [entry, fresh] = steps.try_emplace({block, frame});
+        if (fresh) {
+            std::vector<GirFrameNode> targets;
+            for (const GirFrameNode& node : nodesOf(block))
+                if (node.frame == frame) targets.push_back(node);
+            entry->second = distances.to(targets);
+        }
+        return entry->second;
     }
 
     const std::vector<Fence>& fencesOf(BasicBlock* block) {
@@ -1133,6 +1180,8 @@ class FenceIndex {
 
    private:
     const std::function<bool(const StinkyInstruction&)>& alsoFences;
+    GirFrameDistances distances;
+    std::map<std::pair<const BasicBlock*, GirFrame>, GirFrameDistances::Steps> steps;
     std::unordered_map<const BasicBlock*, std::vector<GirFrameNode>> nodes;
     std::unordered_map<const BasicBlock*, std::vector<Fence>> fences;
 };
@@ -1243,6 +1292,8 @@ static GirHazardFenceCover coverOfHazard(const GirFrameAnalysis::Result& frames,
                         step.anchorGap};
     };
     for (const Step& step : work) seen.insert(keyOf(step));
+    const GirFrameDistances::Steps& toConsumer =
+        fences.stepsTo(hazard.consumer->getParent(), hazard.consumerFrame);
 
     while (!work.empty()) {
         Step step = std::move(work.front());
@@ -1280,7 +1331,11 @@ static GirHazardFenceCover coverOfHazard(const GirFrameAnalysis::Result& frames,
         if (successors == frames.edges.end()) continue;
         for (const GirFrameNode& successor : successors->second) {
             const int advance = frames.insideOneGirBlock(step.node, successor) ? 0 : 1;
-            if (step.gap + advance > hazard.gap) continue;
+            // A path that cannot be at the consumer by then answers nothing. In an unrolled loop
+            // that is nearly all of them.
+            auto left = toConsumer.find(successor);
+            if (left == toConsumer.end() || step.gap + advance + left->second > hazard.gap)
+                continue;
             Step next{step.producerNode, successor,     0, step.gap + advance, step.anchor,
                       step.anchorNode,   step.anchorGap};
             if (seen.insert(keyOf(next)).second) work.push_back(std::move(next));

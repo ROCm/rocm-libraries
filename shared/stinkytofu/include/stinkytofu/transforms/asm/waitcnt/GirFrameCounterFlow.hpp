@@ -50,6 +50,7 @@ struct GirPlannerWork {
     size_t blockScans = 0;   ///< Blocks read instruction by instruction for the span walks.
     size_t walks = 0;        ///< Walks of the frame graph from a producer to its anchor.
     size_t detourWalks = 0;  ///< The walks that also looked past the hazard's own distance.
+    size_t walkSteps = 0;    ///< The states those walks went through.
 };
 STINKYTOFU_EXPORT GirPlannerWork& girPlannerWork();
 
