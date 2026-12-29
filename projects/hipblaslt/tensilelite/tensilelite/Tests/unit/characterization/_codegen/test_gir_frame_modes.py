@@ -17,6 +17,7 @@ pytestmark = pytest.mark.unit
 
 _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
 _TDM = "tensilelite/Tests/common/gemm/gfx12/tdm_gfx1250.yaml"
+_ZGEMM = "tensilelite/Tests/common/gemm/gfx12/zgemm_gfx1250.yaml"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 _OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
 
@@ -112,6 +113,24 @@ def test_every_read_ahead_names_the_buffer_the_read_address_moved_to(monkeypatch
             assert err == 0 and src, base
             seen.add(kernel["PrefetchLocalRead"])
     assert seen == {2, 3}
+
+
+def test_the_trip_after_an_expand_pointer_swap_loop_reads_the_buffer_it_filled():
+    """The even exit of an ExpandPointerSwap loop moves the local-write address on by one buffer and
+    the offset back by one. The write token must stay with them: the trip after the loop reads what
+    it wrote, so its stores and its last reads name one buffer, and its first reads the other."""
+    results = emit_kernels_from_config(_ZGEMM, limit=2, arch="gfx1250", canonical=False,
+                                       problem_index=0, with_kernels=True)
+    assert results
+    for base, src, err, kernel in results:
+        assert err == 0 and kernel["ExpandPointerSwap"] and kernel["PrefetchGlobalRead"] == 2, base
+        start = src.index("\nlabel_LoopEndL:")
+        trip = re.findall(r"^ds_(store|load)_\w+ .*sync LDS(\d)", src[start:src.index(
+            "\nlabel_", start + 1)], re.M)
+        kinds = [kind for kind, _token in trip]
+        assert kinds[0] == kinds[-1] == "load" and "store" in kinds, base
+        filled = {token for kind, token in trip if kind == "store"}
+        assert filled == {trip[-1][1]} and trip[0][1] not in filled, base
 
 
 def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_agree(monkeypatch,

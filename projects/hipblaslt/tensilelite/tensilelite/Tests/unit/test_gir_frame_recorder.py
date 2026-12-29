@@ -111,16 +111,6 @@ def test_a_read_or_tensor_swap_moves_the_side_cursors_and_a_write_swap_does_not(
     assert (t.sideIdx["tensor"]["A"], t.sideIdx["read"]["A"]) == (1, 1)
 
 
-def test_the_even_exit_toggles_two_buffers_even_when_three_rotate():
-    states = installed(3, TDMPlusLdsBuf=1)
-    cursor = Recorder.LdsCursor(states)
-    cursor.swapWrite()
-    cursor.swapWrite()
-    assert states.ldsTokens.writeIdx == 2
-    cursor.toggleWrite()
-    assert states.ldsTokens.writeIdx == 0
-
-
 def test_a_locked_read_cursor_stays_on_its_buffer():
     states = installed()
     cursor = Recorder.LdsCursor(states)

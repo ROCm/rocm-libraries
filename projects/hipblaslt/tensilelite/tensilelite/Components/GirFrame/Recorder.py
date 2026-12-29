@@ -444,12 +444,6 @@ class LdsCursor:
                 stages = t.dcp[side]
                 t.sideIdx[kind][side] = stages[1] if current == stages[0] else stages[0]
 
-    def toggleWrite(self):
-        """The ExpandPointerSwap even exit's write swap: the two-buffer toggle, also when tokens
-        rotate over three buffers."""
-        t = self.states.ldsTokens
-        t.writeIdx = t.buffer1 if t.writeIdx == t.buffer0 else t.buffer0
-
     def lockRead(self):
         """Freeze the read cursor: from the OptNLL body on, every read stays on one buffer."""
         self.states.ldsTokens.lockReadSwap = True
