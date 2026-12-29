@@ -101,11 +101,20 @@ inline vfloat8 wabs(vfloat8 x) {
 inline vfloat8 wsqrt(vfloat8 x) {
     return {_mm256_sqrt_ps(x.v)};
 }
-inline vfloat8 wexp(vfloat8 x) {
-    alignas(32) float lanes[8];
-    _mm256_store_ps(lanes, x.v);
-    for (float& l : lanes) l = std::exp(l);
-    return {_mm256_load_ps(lanes)};
+// e^x by the Cephes polynomial, within a few ulp. x is limited to the range whose result is a
+// normal float, so very negative x gives about 1e-38 rather than 0.
+inline vfloat8 wexp(vfloat8 a) {
+    __m256 x = _mm256_min_ps(_mm256_max_ps(a.v, _mm256_set1_ps(-87.3f)), _mm256_set1_ps(88.0f));
+    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504089f)),
+                                     _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    x = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693359375f), x);
+    x = _mm256_fnmadd_ps(n, _mm256_set1_ps(-2.12194440e-4f), x);
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    for (float c : {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f, 1.6666665459e-1f,
+                    5.0000001201e-1f, 1.0f, 1.0f})
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(c));
+    const __m256i exponent = _mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127));
+    return {_mm256_mul_ps(y, _mm256_castsi256_ps(_mm256_slli_epi32(exponent, 23)))};
 }
 
 // Math beyond + - * for op functors, overloaded for float (scalar tails) and vfloat8.

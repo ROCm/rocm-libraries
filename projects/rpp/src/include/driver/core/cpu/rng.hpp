@@ -116,20 +116,6 @@ inline void rng_normals(RngKey key, int x, int y, int z, int c, vfloat8 (&n)[R])
     }
 }
 
-// e^x for x in [-kPoissonNormalAbove, 0], by the Cephes polynomial.
-inline __m256 rng_exp_ps(__m256 x) {
-    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504089f)),
-                                     _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    x = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693359375f), x);
-    x = _mm256_fnmadd_ps(n, _mm256_set1_ps(-2.12194440e-4f), x);
-    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
-    for (float a : {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f, 1.6666665459e-1f,
-                    5.0000001201e-1f, 1.0f, 1.0f})
-        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(a));
-    const __m256i exponent = _mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127));
-    return _mm256_mul_ps(y, _mm256_castsi256_ps(_mm256_slli_epi32(exponent, 23)));
-}
-
 // Replaces the rates of the 8 * R pixels from x with Poisson counts, as the float4 form in
 // driver/core/rng.hpp does. The registers advance together, which hides the latency of the sums.
 template <int R>
@@ -153,7 +139,7 @@ inline void rng_poisson(RngKey key, int x, int y, int c, vfloat8 (&rate)[R]) {
         for (int k = 0; k < R; k++) {
             // Lanes above the limit are masked off, so their terms do not matter.
             term[k] =
-                rng_exp_ps(_mm256_sub_ps(_mm256_setzero_ps(), _mm256_min_ps(rate[k].v, limit)));
+                wexp({_mm256_sub_ps(_mm256_setzero_ps(), _mm256_min_ps(rate[k].v, limit))}).v;
             cdf[k] = term[k];
             active[k] = _mm256_and_ps(small[k], _mm256_cmp_ps(u[k].v, cdf[k], _CMP_GT_OQ));
             any |= _mm256_movemask_ps(active[k]);
