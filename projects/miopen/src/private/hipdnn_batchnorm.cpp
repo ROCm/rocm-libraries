@@ -761,7 +761,8 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         variantPack,
         nullptr,
         0,
-        scratch);
+        scratch,
+        /*warnOnWorkspaceFallback=*/false);
 }
 
 size_t ElementCount(const TensorInfo& info)
@@ -816,8 +817,8 @@ miopenStatus_t ForwardTraining(miopenHandle_t handle,
                                void* saveInvVariance,
                                miopenActivationDescriptor_t activDesc)
 {
-    if(!IsAvailable())
-        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    if(const auto failure = EnsureAvailableForCall(handle))
+        return *failure;
 
     BnProblem problem;
     problem.kind     = GraphKind::BnFwdTraining;
@@ -925,8 +926,8 @@ miopenStatus_t ForwardInference(miopenHandle_t handle,
                                nullptr,
                                activDesc);
 
-    if(!IsAvailable())
-        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    if(const auto failure = EnsureAvailableForCall(handle))
+        return *failure;
 
     BnProblem problem;
     problem.kind    = epsilon ? GraphKind::BnFwdInference : GraphKind::BnFwdInferenceInvVar;
@@ -1046,8 +1047,8 @@ miopenStatus_t Backward(miopenHandle_t handle,
                         const void* savedInvVariance,
                         miopenActivationDescriptor_t activDesc)
 {
-    if(!IsAvailable())
-        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    if(const auto failure = EnsureAvailableForCall(handle))
+        return *failure;
 
     BnProblem problem;
     problem.bnMode = bnMode;
