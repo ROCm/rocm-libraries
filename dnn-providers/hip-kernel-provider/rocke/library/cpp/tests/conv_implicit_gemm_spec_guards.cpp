@@ -79,7 +79,7 @@ void run_refused(const Refused& r)
         ++g_failures;
         return;
     }
-    printf("ok   refused %s (%s): %s\n", r.label, arch, reason);
+    printf("ok   refused %s (%s): %s\n", r.label, arch != NULL ? arch : "NULL", reason);
 }
 
 void ukd_3d(rocke_implicit_gemm_conv_spec_t* s, const char**)
@@ -116,6 +116,31 @@ void lxs_tile_k_48(rocke_implicit_gemm_conv_spec_t* s, const char**)
 {
     s->lds_swizzle = true;
     s->tile_k = 48;
+}
+/* The paths that would ignore the swizzle's XOR. */
+void lxs_async_dma(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->lds_swizzle = true;
+    s->async_dma = true;
+}
+void lxs_wavelet(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->lds_swizzle = true;
+    s->pipeline = "wavelet";
+}
+void lxs_gfx950(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+{
+    *arch = "gfx950";
+    s->wave_size = 64;
+    s->tile_k = 64;
+    s->warp_tile_k = 32;
+    s->lds_swizzle = true;
+}
+/* A NULL arch means gfx950, so it never admits an RDNA4 knob. */
+void lxs_null_arch(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+{
+    lxs_gfx950(s, arch);
+    *arch = NULL;
 }
 void gfr_wavelet(rocke_implicit_gemm_conv_spec_t* s, const char**)
 {
@@ -372,6 +397,14 @@ int main()
         {"ukd_gfx1151",
          ukd_gfx1151,
          "uniform_k_decode is enabled only on the gfx12 RDNA targets (got gfx11_rdna)"},
+        {"lxs_async_dma", lxs_async_dma, "WMMA conv does not support async_dma on gfx1201"},
+        {"lxs_wavelet", lxs_wavelet, "lds_swizzle is wired for the WMMA mem pipeline only"},
+        {"lxs_gfx950",
+         lxs_gfx950,
+         "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx950)"},
+        {"lxs_null_arch",
+         lxs_null_arch,
+         "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx950)"},
         {"lxs_gfx1250",
          lxs_gfx1250,
          "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},

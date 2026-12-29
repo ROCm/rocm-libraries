@@ -125,6 +125,31 @@ _REFUSED = (
         _ARCH,
         "lds_swizzle needs tile_k in 16/32/64/128 (got 48)",
     ),
+    # The paths that would ignore the swizzle's XOR.
+    (
+        "lxs_async_dma",
+        dict(lds_swizzle=True, async_dma=True),
+        _ARCH,
+        "does not support async_dma",
+    ),
+    (
+        "lxs_wavelet",
+        dict(lds_swizzle=True, pipeline="wavelet"),
+        _ARCH,
+        "lds_swizzle is wired for the WMMA mem pipeline only",
+    ),
+    (
+        "lxs_mfma",
+        dict(lds_swizzle=True, wave_size=64, tile_k=64, warp_tile_k=32),
+        "gfx950",
+        "lds_swizzle is enabled only on the gfx12 RDNA targets",
+    ),
+    (
+        "lxs_unknown_arch",
+        dict(lds_swizzle=True),
+        "gfx9999",
+        "unknown gfx target",
+    ),
     (
         "gfr_wavelet",
         dict(group_fast_raster=True, pipeline="wavelet"),
