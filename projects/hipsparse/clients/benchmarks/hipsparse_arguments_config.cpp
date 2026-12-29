@@ -1038,9 +1038,6 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
     check_nonnegative("boosttol", boosttol);
     check_scalar("boostval", boostval);
     check_scalar("boostvali", boostvali);
-    // BSR ILU divides by the boosted diagonal without a second pivot check.
-    if(function_name == "bsrilu02" && numericboost && boostval == 0 && boostvali == 0)
-        invalid_value("boostval", boostval, "a nonzero boost for bsrilu02 with --numericboost 1");
     check_positive("slice_size", slice_size);
     if(generated && function_name == "sellmv" && slice_size > M)
         invalid_value("slice_size", slice_size, "at most --sizem for sellmv");

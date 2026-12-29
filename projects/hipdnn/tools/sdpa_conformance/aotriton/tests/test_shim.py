@@ -414,6 +414,7 @@ def varlen_fwd(
     seq1k=None,
     lse_layout="HT",
     causal=False,
+    b=None,
 ):
     empty = torch.empty(0, dtype=torch.uint64)
     return flash.attn_fwd_varlen(
@@ -426,7 +427,7 @@ def varlen_fwd(
         max_k,
         seq1q,
         seq1k,
-        torch.empty(0, 0, 0, 0),
+        torch.empty(0, 0, 0, 0) if b is None else b,
         0.5,
         M,
         o,
@@ -699,3 +700,78 @@ def test_varlen_reference_forward_matches_per_sequence_dense_reference(
         assert (
             torch.allclose(op[z : z + 1, :, :sq], want) and (op[z, :, sq:] == 0).all()
         )
+
+
+@pytest.mark.parametrize(
+    "shape,expand_to_dense",
+    [
+        (None, False),
+        ((2, 3, 5, 4), False),
+        ((1, 3, 5, 4), False),
+        ((2, 1, 5, 4), False),
+        ((2, 3, 1, 4), False),
+        ((2, 3, 5, 1), False),
+        ((1, 1, 1, 1), False),
+        ((1, 3, 5, 4), True),
+        ((2, 1, 5, 4), True),
+        ((2, 3, 1, 4), True),
+        ((2, 3, 5, 1), True),
+        ((1, 1, 1, 1), True),
+    ],
+)
+def test_varlen_reference_forward_preserves_bias_axes(
+    fake_sdpa, mode_record, shape, expand_to_dense
+):
+    """Padded varlen under a declined forward slices 4-D bias (size-1 and expand stride-0)."""
+    fake_sdpa.decline["fwd"] = "varlen unsupported"
+    torch.manual_seed(2)
+    Z, H, max_sq, max_sk, D = 2, 3, 5, 4, 8
+    seq_q, seq_k = [3, 5], [4, 2]
+    q = torch.randn(Z, H, max_sq, D)
+    k = torch.randn(Z, H, max_sk, D)
+    v = torch.randn(Z, H, max_sk, D)
+    o = torch.zeros_like(q)
+    M = torch.zeros(Z * H, max_sq)
+    bias = None
+    if shape is not None:
+        bias = torch.randn(*shape)
+        if expand_to_dense:
+            bias = bias.expand(Z, H, max_sq, max_sk)
+    varlen_fwd(
+        "padded",
+        q,
+        k,
+        v,
+        M,
+        o,
+        i32(0, 3, 8),
+        i32(0, 4, 6),
+        max_sq,
+        max_sk,
+        lse_layout="HT",
+        b=bias,
+    )
+    for z, (sq, sk) in enumerate(zip(seq_q, seq_k)):
+        bz = (
+            None
+            if bias is None
+            else bias[
+                slice(None) if bias.shape[0] == 1 else slice(z, z + 1),
+                :,
+                slice(None) if bias.shape[2] == 1 else slice(0, sq),
+                slice(None) if bias.shape[3] == 1 else slice(0, sk),
+            ]
+        )
+        want, lse = flash.reference_attention(
+            q[z : z + 1, :, :sq],
+            k[z : z + 1, :, :sk],
+            v[z : z + 1, :, :sk],
+            0.5,
+            None,
+            bias=bz,
+        )
+        assert torch.allclose(o[z : z + 1, :, :sq], want)
+        assert torch.allclose(M[z * H : (z + 1) * H, :sq], lse[0])
+        if sq < max_sq:
+            assert (o[z, :, sq:] == 0).all()
+    assert mode_record == [("fwd", "ref", "varlen unsupported")]

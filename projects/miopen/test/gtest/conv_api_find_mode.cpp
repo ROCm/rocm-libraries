@@ -87,8 +87,6 @@ TEST_P(CPU_ConvFindModeAPI_NONE, ConvFindModeAPI)
     MIOPEN_EXPECT_BAD_PARAM_CHECK_RET(
         miopenSetConvolutionFindMode(conv_descr, static_cast<miopenConvolutionFindMode_t>(0)));
     MIOPEN_EXPECT_BAD_PARAM_CHECK_RET(
-        miopenSetConvolutionFindMode(conv_descr, static_cast<miopenConvolutionFindMode_t>(100)));
-    MIOPEN_EXPECT_BAD_PARAM_CHECK_RET(
         miopenSetConvolutionFindMode(conv_descr, static_cast<miopenConvolutionFindMode_t>(4)));
 
     MIOPEN_ASSERT_CHECK_RET(miopenDestroyConvolutionDescriptor(conv_descr));

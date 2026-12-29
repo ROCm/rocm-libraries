@@ -23,14 +23,15 @@
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <limits>
 #include <optional>
-#include <random>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -69,7 +70,6 @@ constexpr const char* kSkipLabelPrefixLCL = "label_skipCBPreSignal_LCL_";
 constexpr const char* kDrainBypassLabelSuffix = "_skipCBWait";
 constexpr const char* kWaveIdxSymbol = "sgprWaveIdx";
 constexpr const char* kLoopCounterLSymbol = "sgprLoopCounterL";
-constexpr size_t kHashLen = 16;
 constexpr const char* kGSU1LabelName = "label_GSU_1";
 constexpr const char* kOpenLoopLabelName = "label_openLoopL";
 constexpr const char* kTailLoopMarker = "Tail Loop";
@@ -93,18 +93,48 @@ constexpr uint32_t kReducedClusterBarrierIntervalCycles = 2000;
 /// would need per-edge accounting for no extra overlap.
 constexpr int kMaxSegmentHops = 1;
 
-std::string makeRandomHash() {
-    static thread_local std::mt19937_64 engine{std::random_device{}()};
-    static constexpr char kAlphabet[] =
-        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    static constexpr size_t kAlphaSize = sizeof(kAlphabet) - 1;
-    std::uniform_int_distribution<size_t> dist(0, kAlphaSize - 1);
-
-    std::string out;
-    out.reserve(kHashLen);
-    for (size_t i = 0; i < kHashLen; ++i) out.push_back(kAlphabet[dist(engine)]);
-    return out;
+/// The number a label this pass named ends with, if any.
+std::optional<uint32_t> labelNumberOf(std::string_view label) {
+    if (!label.starts_with(kSkipLabelPrefix) &&
+        label.find(kWaveNzLabelInfix) == std::string_view::npos)
+        return std::nullopt;
+    const std::string_view digits = label.substr(label.rfind('_') + 1);
+    uint32_t number = 0;
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+    if (ec != std::errc{} || end != digits.data() + digits.size()) return std::nullopt;
+    return number;
 }
+
+/// Numbers the labels one run of the pass inserts, so the same input always
+/// gets the same assembly text. Numbering starts past every number already in
+/// the function, so a second run cannot reuse a name from the first. A name
+/// only has to be unique within the function: each kernel is assembled on its
+/// own, as the fixed names the generator emits (label_GSU_1) assume.
+class LabelCounter {
+   public:
+    explicit LabelCounter(Function& func) {
+        for (BasicBlock& bb : func) {
+            note(bb.getLabel());
+            for (IRBase& node : bb) {
+                auto* inst = dyn_cast<StinkyInstruction>(&node);
+                if (inst == nullptr) continue;
+                if (const auto* labelData = inst->getModifier<LabelData>()) note(labelData->label);
+            }
+        }
+    }
+
+    std::string next() {
+        return std::to_string(next_++);
+    }
+
+   private:
+    void note(std::string_view label) {
+        if (const auto number = labelNumberOf(label))
+            next_ = std::max(next_, uint64_t{*number} + 1);
+    }
+
+    uint64_t next_ = 0;
+};
 
 /// An SGPR identified only by its `.set` symbol. The index is a placeholder
 /// that names a real register, so `resolveSymbolicOperands` at the end of `run`
@@ -444,9 +474,9 @@ void insertSccRestoreBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBu
 
 /// The signal goes above the `s_wait_dscnt` run in front of \p anchor.
 void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId,
-                                          bool preserveLiveScc = true) {
+                                          LabelCounter& counter, bool preserveLiveScc = true) {
     anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
-    const std::string labelName = kSkipLabelPrefix + makeRandomHash();
+    const std::string labelName = kSkipLabelPrefix + counter.next();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = preserveLiveScc && anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -514,8 +544,8 @@ std::pair<StinkyInstruction*, StinkyInstruction*> insertWorkgroupBarrierSyncBefo
 }
 
 void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
-                                           GfxArchID archId) {
-    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + makeRandomHash();
+                                           GfxArchID archId, LabelCounter& counter) {
+    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + counter.next();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -541,7 +571,8 @@ void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuild
 
     insertWorkgroupBarrierSyncBefore(anchor, irBuilder, archId);
     // The outer Rule 1 gate already owns SCC preservation for the complete nested handshake.
-    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, /*preserveLiveScc=*/false);
+    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, counter,
+                                         /*preserveLiveScc=*/false);
 
     static const HwInstDesc labelMCID{
         GFX::LABEL, GFX::LABEL, 0, 0, 0, 0, "LABEL", makeFlagSet({InstFlag::IF_HasSideEffect})};
@@ -562,8 +593,8 @@ void insertClusterBarrierWaitBefore(IRBase* anchor, const char* comment, AsmIRBu
 /// WaveIdx-gated cluster signal at \p signalAnchor, then wait at \p waitAnchor
 /// (the trigger).
 void insertRule3HandshakeBefore(IRBase* signalAnchor, IRBase* waitAnchor, AsmIRBuilder& irBuilder,
-                                GfxArchID archId) {
-    insertClusterBarrierSignalOnlyBefore(signalAnchor, irBuilder, archId);
+                                GfxArchID archId, LabelCounter& counter) {
+    insertClusterBarrierSignalOnlyBefore(signalAnchor, irBuilder, archId, counter);
     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder, archId);
 }
 
@@ -1512,7 +1543,7 @@ void retargetBranch(StinkyInstruction& branch, const std::string& newLabel) {
 /// them on a token nobody posted, so they are routed past it instead.
 bool emitLoopCarriedCompensation(StinkyInstruction* loopHead, const std::string& exitLabelName,
                                  const PreLoopSignalAnchor& pre, BasicBlock& preLoopBlock,
-                                 Function& func, GfxArchID archId) {
+                                 Function& func, GfxArchID archId, LabelCounter& counter) {
     if (exitLabelName.empty() || loopHead == nullptr) return false;
 
     // The exit label may be an instruction inside a block or the header of the
@@ -1651,7 +1682,7 @@ bool emitLoopCarriedCompensation(StinkyInstruction* loopHead, const std::string&
         if (pre.needsWorkgroupBarrier) {
             insertWorkgroupBarrierSyncBefore(pre.anchor, entryBuilder, archId);
         }
-        insertClusterBarrierSignalOnlyBefore(pre.anchor, entryBuilder, archId);
+        insertClusterBarrierSignalOnlyBefore(pre.anchor, entryBuilder, archId, counter);
     }
     return true;
 }
@@ -1760,17 +1791,18 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 ///
 ///     label_Loop:
 ///       s_cmp_eq_u32 s[sgprWaveIdx], 0
-///       s_cbranch_scc0 label_skipCBPreSignal_<hash>   // other waves -> loop 1
+///       s_cbranch_scc0 label_skipCBPreSignal_<N>      // other waves -> loop 1
 ///     label_Loop_CBWave0:                             // wave 0, signal only
 ///       <original body, latch retargeted here>
 ///       s_branch <exit>
-///     label_skipCBPreSignal_<hash>:                  // loop 1, wait only
+///     label_skipCBPreSignal_<N>:                     // loop 1, wait only
 ///       <copy, every internal label renamed>
 ///     <exit>
 ///
 /// SCC live at the entrance keeps the original single loop: the compare would
 /// clobber it. A head this function already produced is left alone.
-void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId) {
+void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId,
+                         LabelCounter& counter) {
     const auto* headData = loopHead->getModifier<LabelData>();
     if (headData == nullptr || isSplitWaveLoopHeadName(headData->label)) return;
     StinkyInstruction* latch = findLatchBranchFor(loopHead);
@@ -1792,8 +1824,8 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
 
     const std::string headName = headData->label;
     const std::string wave0Name = headName + kWave0HeadSuffix;
-    const std::string waveNzName = std::string(kSkipLabelPrefix) + makeRandomHash();
-    const std::string tag = makeRandomHash();
+    const std::string waveNzName = std::string(kSkipLabelPrefix) + counter.next();
+    const std::string tag = counter.next();
 
     std::unordered_map<std::string, std::string> labelMap;
     labelMap.emplace(headName, waveNzName);
@@ -2035,6 +2067,7 @@ class InsertClusterBarrierPassImpl : public Pass {
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& AM) override {
         const auto& arch = passCtx.getGemmTileConfig().arch;
         const GfxArchID archId = getGfxArchID(arch[0], arch[1], arch[2]);
+        LabelCounter counter(func);
 
         static const std::unordered_map<const StinkyInstruction*, uint32_t> kEmptyCycleMap;
         const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap =
@@ -2060,7 +2093,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             if (gsu1Anchors.empty()) continue;
             AsmIRBuilder irBuilder(bb, archId);
             for (IRBase* anchor : gsu1Anchors) {
-                insertRule1ClusterBarrierSignalBefore(anchor, irBuilder, archId);
+                insertRule1ClusterBarrierSignalBefore(anchor, irBuilder, archId, counter);
             }
         }
 
@@ -2096,7 +2129,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             // Each copy then gets its own handshake: signal only, or wait only.
             if (splitWaveLoop_) {
                 for (StinkyInstruction* head : collectOuterRule3LoopHeads(bb))
-                    splitLoopBodyByWave(head, bb, archId);
+                    splitLoopBodyByWave(head, bb, archId, counter);
             }
 
             // Collect every trigger in the block before any search runs. A scan that
@@ -2390,14 +2423,15 @@ class InsertClusterBarrierPassImpl : public Pass {
                     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder,
                                                    archId);
                 } else {
-                    insertRule3HandshakeBefore(signalAnchor, waitAnchor, irBuilder, archId);
+                    insertRule3HandshakeBefore(signalAnchor, waitAnchor, irBuilder, archId,
+                                               counter);
                 }
                 (void)trigger;
             }
             // kRule3CrossLoop true only: drain / skipCBWait for hoisted loops.
             for (const LoopCompensation& comp : hoistedLoops) {
                 emitLoopCarriedCompensation(comp.head, comp.exitLabel, comp.preLoopSignal, bb, func,
-                                            archId);
+                                            archId, counter);
             }
             // Producer-side drain right after each cooperative tensor_load
             // group (retire the async cooperative load before the back-edge so
@@ -2408,7 +2442,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             if (tailWait != nullptr) {
                 IRBase* anchor =
                     (tailWaitNextIt != bb.end()) ? tailWaitNextIt.getNodePtr() : nullptr;
-                insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId);
+                insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, counter);
             }
             if (tailTL != nullptr) {
                 insertClusterBarrierWaitBefore(hoistAboveLeadingWaitCnts(tailTL),

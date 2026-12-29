@@ -552,18 +552,26 @@ if(HIPSPARSELT_BUILD_COVERAGE OR BUILD_CODE_COVERAGE)
     find_program(LLVM_PROFDATA llvm-profdata HINTS ${_llvm_tool_hints} REQUIRED)
     find_program(LLVM_COV llvm-cov HINTS ${_llvm_tool_hints} REQUIRED)
 
+    # Only include hipsparselt source files in the coverage report.
+    # Without this filter, headers from external dependencies (e.g. Tensile, origami)
+    # that are compiled into libhipsparselt.so would dilute the coverage percentage.
+    # The binary must be the first positional arg (not via -object), followed by the
+    # source directory as a source filter. Using -object would cause llvm-cov to
+    # interpret the source directory as another object file.
     add_custom_target(
         coverage
         DEPENDS code_cov_tests
         COMMAND
             ${LLVM_PROFDATA} merge -sparse "${_coverage_dir}/profraw/hipsparselt-coverage_*.profraw"
             -o "${_coverage_dir}/hipsparselt.profdata"
-        COMMAND ${LLVM_COV} report -object $<TARGET_FILE:hipsparselt>
+        COMMAND ${LLVM_COV} report $<TARGET_FILE:hipsparselt>
                 -instr-profile="${_coverage_dir}/hipsparselt.profdata"
+                "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMAND
-            ${LLVM_COV} show -object $<TARGET_FILE:hipsparselt>
+            ${LLVM_COV} show $<TARGET_FILE:hipsparselt>
             -instr-profile="${_coverage_dir}/hipsparselt.profdata" -format=html
             -output-dir="${_coverage_dir}"
+            "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Generating coverage... report can be found in ${_coverage_dir}/index.html"
     )
 endif()

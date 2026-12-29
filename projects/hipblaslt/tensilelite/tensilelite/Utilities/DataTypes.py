@@ -142,5 +142,21 @@ TYPE_PROPERTIES = MappingProxyType(
         "Int4": _TypeProperties(
             char="I4", nameAbbrev="i4", miOutTypeNameAbbrev="f32", reg=0.125, hip="tensile_int4x2"
         ),
+        "ComplexHalf": _TypeProperties(
+            char="CH",
+            nameAbbrev="f16c",
+            miOutTypeNameAbbrev="f32",
+            reg=1,
+            hip="TensileComplexHalf",
+            isComplex=True,
+        ),
+        "ComplexBFloat16": _TypeProperties(
+            char="CBF",
+            nameAbbrev="bf16c",
+            miOutTypeNameAbbrev="f32",
+            reg=1,
+            hip="TensileComplexBFloat16",
+            isComplex=True,
+        ),
     }
 )

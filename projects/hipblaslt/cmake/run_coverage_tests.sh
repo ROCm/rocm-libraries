@@ -14,10 +14,12 @@
 #   3. smoke matmul tests with all logging enabled;
 #   4. smoke matmul tests with HIPBLASLT_CHECK_NUMERICS enabled.
 #
-# A pass gates (its failure fails this script) when it is the only place that
-# configuration runs. Passes 3 and 4 are the only runs of HIPBLASLT_LOG_MASK and
-# HIPBLASLT_CHECK_NUMERICS over the matmul suite, so they gate. Pass 2 does not:
-# its tests all run unfiltered in the Math CI precheckin job, which gates there.
+# Passes 1, 3 and 4 gate (a failure fails this script). Passes 3 and 4 are the
+# coverage build's runs of HIPBLASLT_LOG_MASK and HIPBLASLT_CHECK_NUMERICS over
+# the matmul suite; the DebugEnvMatmul_pre_checkin cases in hipblaslt-test run
+# the same two configurations in TheRock's standard tier and skip in a coverage
+# build. Pass 2 does not gate: its tests all run unfiltered in the Math CI
+# precheckin job, which gates there.
 
 set -uo pipefail
 

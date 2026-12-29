@@ -4692,18 +4692,11 @@ int host_csrilu0(int                  m,
 
                 // The previous row's diagonal was already boosted when it was finalized.
                 const T diag_val = val[diag_j];
+
+                // A pivot that is zero after the optional boost is a numerical zero.
                 if(diag_val == make_DataType<T>(0.0))
                 {
-                    if(!boost)
-                    {
-                        return col_j + idx_base;
-                    }
-#ifndef __HIP_PLATFORM_NVIDIA__
-                    // rocSPARSE stops processing dependencies but still boosts this row's diagonal.
-                    j        = nnz_entries[ai];
-                    has_diag = j != 0;
-                    break;
-#endif
+                    return col_j + idx_base;
                 }
 
                 // multiplication factor
@@ -4745,17 +4738,11 @@ int host_csrilu0(int                  m,
             {
                 val[j] = host_ilu0_boost_value(val[j], boost_tol, boost_val);
             }
-            else
+
+            // A pivot that is zero after the optional boost is a numerical zero.
+            if(val[j] == make_DataType<T>(0))
             {
-                const bool is_diag = (j >= 0) && (col[j] == (ai + idx_base));
-
-                const bool is_zero_diag = is_diag && (val[j] == make_DataType<T>(0));
-
-                // check for zero diagonal
-                if(is_zero_diag)
-                {
-                    return ai + idx_base;
-                }
+                return ai + idx_base;
             }
         }
 
@@ -4920,14 +4907,12 @@ inline void host_bsrilu02(hipsparseDirection_t    dir,
                     diag = host_ilu0_boost_value(diag, boost_tol, boost_val);
                     bsr_val[BSR_IND(j, bi, bi, dir)] = diag;
                 }
-                else
+
+                // A pivot that is zero after the optional boost is a numerical zero.
+                if(diag == make_DataType<T>(0))
                 {
-                    // Check for numeric pivot
-                    if(diag == make_DataType<T>(0))
-                    {
-                        *numeric_pivot = std::min(*numeric_pivot, bsr_col_ind[j]);
-                        continue;
-                    }
+                    *numeric_pivot = std::min(*numeric_pivot, bsr_col_ind[j]);
+                    continue;
                 }
 
                 // Process all rows within the BSR block after bi-th row

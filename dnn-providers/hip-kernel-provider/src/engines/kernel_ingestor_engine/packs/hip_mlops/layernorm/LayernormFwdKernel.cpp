@@ -80,7 +80,7 @@ ProblemDescription fwdProblem(const LayernormFwdParams& params)
 LayernormFwdConfig defaultLayernormFwdConfig(const LayernormFwdParams& params)
 {
     const auto problem = fwdProblem(params);
-    return {defaultFwdLocalSize(problem.innerSize(), problem.stride())};
+    return {defaultFwdLocalSize(problem.innerSize(), problem.stride(), problem.elementBytes())};
 }
 
 std::vector<KernelLaunchShape> layernormFwdLaunchShapes(const LayernormFwdParams& params,
@@ -137,7 +137,8 @@ LayernormKernelBuild buildLayernormFwdKernel(const LayernormFwdParams& params,
     options.add("HIP_PLUGIN_LAYERNORM_STRIDE", stride);
     options.add("HIP_PLUGIN_LAYERNORM_LOCAL_SIZE", block.x);
     options.add("HIP_PLUGIN_LAYERNORM_BLOCK_Y", block.y);
-    options.add("HIP_PLUGIN_LAYERNORM_VEC_SIZE", rowVectorSize(innerSize, stride));
+    options.add("HIP_PLUGIN_LAYERNORM_VEC_SIZE",
+                rowVectorSize(innerSize, stride, problem.elementBytes()));
     options.add("HIP_PLUGIN_LAYERNORM_INPUT_TYPE", inputTypeString);
     options.add("HIP_PLUGIN_LAYERNORM_OUTPUT_TYPE", outputTypeString);
     options.add("HIP_PLUGIN_LAYERNORM_SCALE_BIAS_TYPE", scaleBiasTypeString);

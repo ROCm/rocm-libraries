@@ -45,11 +45,13 @@ namespace rocwmma
 
         // FP8 and BF8 share the packed input layout but keep distinct types for
         // instruction selection. All other layout parameters must still match.
+        // The host pass accepts them too: it compiles the kernels of every
+        // target, and the device pass of each target checks the operation.
         template <uint32_t MmaDim, typename A, typename B, bool Interleaved,
                   RegisterLayout::Format Fmt>
         struct is_mixed_fp8_wmma_layout<RegisterLayout::MmaInput<MmaDim, A, Interleaved, Fmt>,
                                         RegisterLayout::MmaInput<MmaDim, B, Interleaved, Fmt>>
-            : bool_constant<ROCWMMA_ARCH_GFX12
+            : bool_constant<(ROCWMMA_ARCH_GFX12 || ROCWMMA_ARCH_HOST)
                             && ((is_same_v<A, float8_t> && is_same_v<B, bfloat8_t>)
                                 || (is_same_v<A, bfloat8_t> && is_same_v<B, float8_t>))>
         {

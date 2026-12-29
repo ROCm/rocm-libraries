@@ -1721,7 +1721,12 @@ TEST(GirFrameAnalysisTest, PredecessorPromotionRerunsDownstreamCounterflow) {
     a->addModifier<GirActionData>(
         GirActionData{1, 1, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
     createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 32, 40);
-    createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    AsmIRBuilder shortBuilder(*shortPath, GfxArchID::Gfx1250);
+    StinkyInstruction* shortAnchor =
+        shortBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    shortAnchor->addModifier<GirActionData>(GirActionData{4, 4, GirActionKind::Other, {}});
+    StinkyInstruction* fullLoad = createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 48, 56);
+    fullLoad->addModifier<GirActionData>(GirActionData{5, 5, GirActionKind::Tensor, {}});
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 64, 72);
     createTensorLoadInBlock(fullPath, GfxArchID::Gfx1250, 80, 88);
 
@@ -1936,6 +1941,76 @@ TEST(GirFrameAnalysisDeathTest, AnActionNoInstructionRealizesIsFatal) {
     registerAllAnalyses(analyses);
     EXPECT_DEATH((void)analyses.getResult<GirFrameAnalysis>(function),
                  "none of its instructions performs that access");
+}
+
+// Two REQUIRES records for the same `(block, sourceAction, genId)` with different value sets used
+// to be unioned together, silently widening a guard constraint (e.g. when an unanchored empty GIR
+// block forwarded two incompatible edges onto one pair). Match INCOMING and treat a conflicting
+// duplicate as fatal instead.
+TEST(GirFrameAnalysisDeathTest, ConflictingRequiresForPhysicalBlockIsFatal) {
+    constexpr const char* kConflictingRequiresContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=3 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n"
+        "requires  dst=2 src=1 gen=0 values=2\n";
+
+    Function function("conflicting_requires");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* mid = function.createBasicBlock("mid");
+    BasicBlock* sink = function.createBasicBlock("sink");
+    function.addEdge(entry, mid);
+    function.addEdge(mid, sink);
+
+    StinkyInstruction* produce = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    produce->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    AsmIRBuilder midBuilder(*mid, GfxArchID::Gfx1250);
+    StinkyInstruction* anchor = midBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    anchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* consume = createDsReadB128InBlock(sink, GfxArchID::Gfx1250, 0, 20);
+    consume->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 2, -1, 0, 0, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kConflictingRequiresContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH((void)analyses.getResult<GirFrameAnalysis>(function),
+                 "conflicting REQUIRES values for physical block");
+}
+
+TEST(GirFrameAnalysisTest, IdenticalDuplicateRequiresIsAccepted) {
+    constexpr const char* kDuplicateRequiresContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=3 entry=0\n"
+        "incoming  dst=1 src=0 gen=0 value=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n"
+        "requires  dst=2 src=1 gen=0 values=1\n";
+
+    Function function("duplicate_requires");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* mid = function.createBasicBlock("mid");
+    BasicBlock* sink = function.createBasicBlock("sink");
+    function.addEdge(entry, mid);
+    function.addEdge(mid, sink);
+
+    StinkyInstruction* produce = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    produce->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    AsmIRBuilder midBuilder(*mid, GfxArchID::Gfx1250);
+    StinkyInstruction* anchor = midBuilder.create(getMCIDByUOp(GFX::s_nop, GfxArchID::Gfx1250));
+    anchor->addModifier<GirActionData>(GirActionData{1, 1, GirActionKind::Other, {}});
+    StinkyInstruction* consume = createDsReadB128InBlock(sink, GfxArchID::Gfx1250, 0, 20);
+    consume->addModifier<GirActionData>(
+        GirActionData{2, 2, GirActionKind::Ds, {GirAccessData{false, 0, 2, -1, 0, 0, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kDuplicateRequiresContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_FALSE(frames.frames(sink).empty());
 }
 
 // The plan coverage answers, per hazard, which fences stand on its paths and whether any path is

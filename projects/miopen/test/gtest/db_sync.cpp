@@ -1292,7 +1292,11 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          std::make_pair("gfx942", 228),
                                          std::make_pair("gfx950", 256),
                                          std::make_pair("gfx1030", 36),
-                                         std::make_pair("gfx1100", 0),
+                                         // Only the 96-CU (48-WGP) gfx1100 ships a system DB
+                                         // (gfx110060). 48 makes StaticFDBSync skip other CU
+                                         // counts, such as 80-CU (40-WGP) parts, instead of
+                                         // failing on a missing file.
+                                         std::make_pair("gfx1100", 48),
                                          // Only the 54-CU (27-WGP) gfx1101 ships a system DB
                                          // (gfx110136). 27 makes StaticFDBSync skip the 24- and
                                          // 30-WGP parts instead of failing on a missing file.

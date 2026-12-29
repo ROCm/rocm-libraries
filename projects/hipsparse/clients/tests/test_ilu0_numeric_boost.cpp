@@ -82,18 +82,18 @@ namespace
 
     TEST_P(ilu0_numeric_boost, csrilu02_zero_boost_dependency)
     {
-        // The third row must skip its second dependency but still boost its own diagonal.
+        // Boosting the first diagonal to zero stops factorization before the dependent rows.
         const int row_ptr[] = {base, base + 1, base + 3, base + 6};
         const int col_ind[] = {base, base, base + 1, base, base + 1, base + 2};
         float     val[]     = {1, 1, 2, 1, 4, 1};
 
-        ASSERT_EQ(host_csrilu0(3, row_ptr, col_ind, val, base, true, 1.0, 0.0f), -1);
+        ASSERT_EQ(host_csrilu0(3, row_ptr, col_ind, val, base, true, 1.0, 0.0f), base);
         EXPECT_EQ(val[0], 0);
         EXPECT_EQ(val[1], 1);
         EXPECT_EQ(val[2], 2);
         EXPECT_EQ(val[3], 1);
         EXPECT_EQ(val[4], 4);
-        EXPECT_EQ(val[5], 0);
+        EXPECT_EQ(val[5], 1);
     }
 
     INSTANTIATE_TEST_SUITE_P(pre_checkin,

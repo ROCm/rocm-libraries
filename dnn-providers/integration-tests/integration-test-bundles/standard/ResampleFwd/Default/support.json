@@ -50,6 +50,25 @@
             "linux"
           ]
         }
+      },
+      {
+        "cases": [
+          "1_300_4_4_fp32_nhwc_padding_modeneg_inf_pad_postpad0x0_prepad0x0",
+          "1_5_4_4_fp32_nhwc_padding_modezero_pad_postpad0x2_prepad2x1",
+          "1_64_7_7_fp16_nhwc_padding_modezero_pad_postpad1x1_prepad1x1",
+          "1_8_6_7_fp32_nhwc_padding_modezero_pad_postpad2x2_prepad2x2",
+          "1_9_4_2_6_fp32_ndhwc_padding_modeneg_inf_pad_postpad0x1x0_prepad1x0x1",
+          "2_17_5_6_fp32_nhwc_padding_modeneg_inf_pad_postpad1x1_prepad1x1",
+          "2_1_5_5_fp16_nhwc_padding_modeneg_inf_pad_postpad1x1_prepad1x1",
+          "2_24_4_4_fp32_nhwc_padding_modeneg_inf_pad_postpad1x1_prepad0x0",
+          "2_33_3_4_bfp16_nhwc_padding_modeneg_inf_pad_postpad0x0_prepad0x0",
+          "2_40_7_7_fp32_nhwc_padding_modeneg_inf_pad_postpad0x0_prepad0x0"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
       }
     ]
   },

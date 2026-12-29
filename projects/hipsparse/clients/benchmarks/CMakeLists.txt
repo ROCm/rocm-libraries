@@ -130,8 +130,6 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         -f bsrmm --bench-x --transposeA N T)
     hipsparse_test_preflight(bsrmm-transposeB "Invalid value for --transposeB.*N or T for bsrmm"
         -f bsrmm --bench-x --transposeB N C)
-    hipsparse_test_preflight(bsrilu02-zero-boost "nonzero boost for bsrilu02"
-        -f bsrilu02 -m 2 --blockdim 2 --boosttol 1 -v 1 --bench-x --numericboost 0 1)
     # Even when the routine is unavailable, the second sample must fail argument validation.
     hipsparse_test_preflight(csrgemm-transposeB "Invalid value for --transposeB.*N for csrgemm"
         -f csrgemm --bench-x --transposeB N T)
@@ -149,6 +147,10 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         hipsparse_test_bench(csrilu02-zero-pivot
             "skipped +csrilu02" "returned without recording a timing result"
             -f csrilu02 -m 2 -v 1 -i 1)
+        # One nonempty diagonal block ensures a numerical rather than structural zero pivot.
+        hipsparse_test_bench(bsrilu02-zero-boost
+            "skipped +bsrilu02" "returned without recording a timing result"
+            -f bsrilu02 -m 50 --blockdim 50 --numericboost 1 --boosttol 10 --boostval 0 -v 1 -i 1)
         hipsparse_test_bench(csr2csr-compress-empty
             "yes +csr2csr_compress" "returned without recording a timing result"
             -f csr2csr_compress --tol 1e9 -v 1 -i 1)

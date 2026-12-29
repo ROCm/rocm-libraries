@@ -31,6 +31,8 @@
 #include "rocblaslt_secure_env.hpp"
 #include "rocroller_host.hpp"
 
+#include <Tensile/Tensile.hpp>
+
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cctype>
@@ -133,7 +135,8 @@ _rocblaslt_handle::_rocblaslt_handle()
     rocroller_handle.reset(rocroller);
 #endif
     const char* rocRollerEnvVal = std::getenv("HIPBLASLT_USE_ROCROLLER");
-    if((std::string(properties.gcnArchName).find("gfx1250") != std::string::npos))
+    // rocRoller is not used on gfx1250 or gfx1251, regardless of HIPBLASLT_USE_ROCROLLER.
+    if(arch.find("gfx1250") != std::string::npos || arch.find("gfx1251") != std::string::npos)
     {
         useRocRoller = 0;
     }
@@ -260,6 +263,11 @@ _rocblaslt_handle::_rocblaslt_handle()
 
     adaptive_sm = rocblaslt::adaptive_sm::Controller::create(
         c_syncSkStreamSlots, uint32_t(properties.multiProcessorCount), device);
+}
+
+void _rocblaslt_handle::reset_pending_comm_wait(size_t channels)
+{
+    pending_comm_wait.assign(channels, std::nullopt);
 }
 
 _rocblaslt_handle::~_rocblaslt_handle() = default;
