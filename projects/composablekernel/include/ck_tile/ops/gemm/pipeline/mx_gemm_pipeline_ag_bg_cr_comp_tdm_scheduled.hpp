@@ -1169,31 +1169,114 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// linear in K. HoistGl2 takes the address at K = 0 and the bytes per K atom, and a tile's
         /// address is one multiply-add. The two parities prefetch different lines only for rows
         /// that divide a line (GetGl2DataLines).
+        ///
+        /// On gfx1250, when no tensor uses 64-bit offsets (WideA/WideB) and every wave stays inside
+        /// one category (same tensor and K stride) in every round, each round's address splits into
+        /// a wave-uniform 64-bit SGPR base + SGPR K-stride and a loop-invariant 32-bit VGPR lane
+        /// offset, issuing global_prefetch_b8 in saddr mode with zero VALU and no gl2_address_wait.
         static constexpr bool kGl2SameLines = Policy::template GetGl2DataLines<Problem, 0>() ==
                                               Policy::template GetGl2DataLines<Problem, 1>();
+        template <index_t AheadParity>
+        CK_TILE_HOST_DEVICE static constexpr bool IsGl2WaveUniform()
+        {
+            if constexpr(kGl2Distance == 0)
+                return false;
+            constexpr auto counts       = gl2_counts<AheadParity>();
+            constexpr index_t starts[4] = {
+                0, counts[0], counts[0] + counts[1], counts[0] + counts[1] + counts[2]};
+            constexpr index_t total    = starts[3] + counts[3];
+            constexpr index_t pool     = kClusterX * kClusterY * kThreads;
+            constexpr index_t rounds   = (total + pool - 1) / pool;
+            constexpr index_t wave     = 32; // lanes per wave
+            for(index_t r = 0; r < rounds; ++r)
+            {
+                const index_t round_start = r * pool;
+                const index_t remaining   = total - round_start;
+                const index_t dup         = remaining >= pool ? 1 : pool / remaining;
+                const index_t round_end =
+                    round_start + (remaining >= pool ? pool : remaining);
+                for(index_t cat = 1; cat < 4; ++cat)
+                {
+                    if(counts[cat] > 0 && starts[cat] > round_start && starts[cat] < round_end)
+                    {
+                        if(((starts[cat] - round_start) * dup) % wave != 0)
+                            return false;
+                    }
+                }
+            }
+            return true;
+        }
+        static constexpr bool kGl2Scalar =
+#if defined(__gfx125__)
+            kGl2Pointers && !Traits::kWideA && !Traits::kWideB && IsGl2WaveUniform<0>() &&
+            (kGl2SameLines || IsGl2WaveUniform<1>());
+#else
+            false;
+#endif
         static constexpr index_t kGl2MaxRounds = 8;
-        struct Gl2State
+        struct Gl2StatePtr
         {
             array<array<const uint8_t*, kGl2MaxRounds>, 2> base;
             array<array<uint32_t, kGl2MaxRounds>, 2> stride;
         };
+        struct Gl2StateScalar
+        {
+            array<array<uint64_t, kGl2MaxRounds>, 2> base_s;
+            array<array<uint32_t, kGl2MaxRounds>, 2> stride_s;
+            array<array<uint32_t, kGl2MaxRounds>, 2> off_v;
+        };
+        using Gl2State = std::conditional_t<kGl2Scalar, Gl2StateScalar, Gl2StatePtr>;
         std::conditional_t<kGl2Pointers, Gl2State, null_type> gl2{};
-        using Gl2Address = array<const uint8_t*, kGl2MaxRounds>;
+        using Gl2Address =
+            std::conditional_t<kGl2Scalar, array<uint64_t, kGl2MaxRounds>,
+                               array<const uint8_t*, kGl2MaxRounds>>;
 
         CK_TILE_DEVICE void HoistGl2()
         {
-            static_for<0, kGl2SameLines ? 1 : 2, 1>{}([&](auto parity) {
-                gl2_lines<decltype(parity)::value>(0, [&](auto round, const uint8_t* pointer) {
-                    static_assert(decltype(round)::value < kGl2MaxRounds,
-                                  "comp_tdm_scheduled: more GL2 prefetches per tile than hoisted");
-                    gl2.base[parity][round] = pointer;
-                });
-                gl2_lines<decltype(parity)::value>(
-                    Policy::kAtomK, [&](auto round, const uint8_t* pointer) {
-                        gl2.stride[parity][round] =
-                            static_cast<uint32_t>(pointer - gl2.base[parity][round]);
+            if constexpr(kGl2Scalar)
+            {
+#if defined(__gfx125__)
+                static_for<0, kGl2SameLines ? 1 : 2, 1>{}([&](auto parity) {
+                    array<const uint8_t*, kGl2MaxRounds> lane_base{};
+                    gl2_lines<decltype(parity)::value>(0, [&](auto round, const uint8_t* pointer) {
+                        static_assert(
+                            decltype(round)::value < kGl2MaxRounds,
+                            "comp_tdm_scheduled: more GL2 prefetches per tile than hoisted");
+                        lane_base[round]  = pointer;
+                        const uint64_t p0 = reinterpret_cast<uint64_t>(pointer);
+                        const uint32_t lo =
+                            __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(p0));
+                        const uint32_t hi =
+                            __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(p0 >> 32));
+                        const uint64_t base0       = (static_cast<uint64_t>(hi) << 32) | lo;
+                        gl2.base_s[parity][round]  = base0;
+                        gl2.off_v[parity][round]   = static_cast<uint32_t>(p0 - base0);
                     });
-            });
+                    gl2_lines<decltype(parity)::value>(
+                        Policy::kAtomK, [&](auto round, const uint8_t* pointer) {
+                            const uint32_t st =
+                                static_cast<uint32_t>(pointer - lane_base[round]);
+                            gl2.stride_s[parity][round] = __builtin_amdgcn_readfirstlane(st);
+                        });
+                });
+#endif
+            }
+            else
+            {
+                static_for<0, kGl2SameLines ? 1 : 2, 1>{}([&](auto parity) {
+                    gl2_lines<decltype(parity)::value>(0, [&](auto round, const uint8_t* pointer) {
+                        static_assert(
+                            decltype(round)::value < kGl2MaxRounds,
+                            "comp_tdm_scheduled: more GL2 prefetches per tile than hoisted");
+                        gl2.base[parity][round] = pointer;
+                    });
+                    gl2_lines<decltype(parity)::value>(
+                        Policy::kAtomK, [&](auto round, const uint8_t* pointer) {
+                            gl2.stride[parity][round] =
+                                static_cast<uint32_t>(pointer - gl2.base[parity][round]);
+                        });
+                });
+            }
         }
 
         /// The addresses of the GL2 prefetch kGl2Distance tiles ahead of tile k0, for issue_gl2. A
@@ -1205,7 +1288,17 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             constexpr index_t ahead = (StaticParity + kGl2Distance) % 2;
             const index_t k         = k0 + kGl2Distance * kTileK;
             Gl2Address pointers{};
-            if constexpr(kGl2Pointers)
+            if constexpr(kGl2Scalar)
+            {
+                constexpr index_t slot = kGl2SameLines ? 0 : ahead;
+                const auto atom        = static_cast<uint32_t>(
+                    integer_divide_nonnegative<Policy::kAtomK>(min(k, K - kTileK)));
+                gl2_rounds<ahead>([&](auto round) {
+                    pointers[round] = gl2.base_s[slot][round] +
+                                      static_cast<uint64_t>(gl2.stride_s[slot][round]) * atom;
+                });
+            }
+            else if constexpr(kGl2Pointers)
             {
                 constexpr index_t slot = kGl2SameLines ? 0 : ahead;
                 const auto atom        = static_cast<uint32_t>(
@@ -1222,12 +1315,28 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             return pointers;
         }
         template <index_t StaticParity>
-        CK_TILE_DEVICE static void issue_gl2(const Gl2Address& pointers)
+        CK_TILE_DEVICE void issue_gl2(const Gl2Address& pointers) const
         {
-            gl2_rounds<(StaticParity + kGl2Distance) % 2>([&](auto round) {
-                amd_global_prefetch<kGl2PrefetchCoherence>(pointers[round]);
-                mx_tdm::gl2_address_wait(pointers[round]);
-            });
+            constexpr index_t ahead = (StaticParity + kGl2Distance) % 2;
+            if constexpr(kGl2Scalar)
+            {
+#if defined(__gfx125__)
+                constexpr index_t slot = kGl2SameLines ? 0 : ahead;
+                gl2_rounds<ahead>([&](auto round) {
+                    const uint32_t off   = gl2.off_v[slot][round];
+                    const uint64_t saddr = pointers[round];
+                    asm volatile("global_prefetch_b8 %0, %1 th:TH_LOAD_NT scope:SCOPE_SE"
+                                 :: "v"(off), "s"(saddr));
+                });
+#endif
+            }
+            else
+            {
+                gl2_rounds<ahead>([&](auto round) {
+                    amd_global_prefetch<kGl2PrefetchCoherence>(pointers[round]);
+                    mx_tdm::gl2_address_wait(pointers[round]);
+                });
+            }
         }
 
         // ---------------------------------------------------------------- Pipeline hooks
@@ -1497,12 +1606,13 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                             index_t buffer,
                                             index_t next_buffer) const
         {
-            // Gl2Pointers: the prefetch's addresses first, in a region of their own. With both a
-            // VALU and a WMMA in flight the compiler cannot count completions, and the next read
-            // that reuses a register waits for all of them (va_vdst(0)). Here few WMMAs are in
-            // flight, and the addresses are ready long before the prefetch.
+            // Gl2Pointers (VALU pointer path): compute the prefetch's addresses first, in a region
+            // of their own. With both a VALU and a WMMA in flight the compiler cannot count
+            // completions, and the next read that reuses a register waits for all of them
+            // (va_vdst(0)). With kGl2Scalar the address arithmetic is pure SALU so no early region
+            // is needed.
             [[maybe_unused]] Gl2Address gl2_next{};
-            if constexpr(kGl2Pointers)
+            if constexpr(kGl2Pointers && !kGl2Scalar)
             {
                 gl2_next = gl2_address<StaticParity>(k0);
                 sched_fence<>();
@@ -1525,7 +1635,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             war_safe_scheduler<(kRn + kHalf) * kReadsBFrag>();
 
             const ATile a3 = block_gemm.LocalPrefetchA(buffer, Steps - 1);
-            if constexpr(kGl2Pointers)
+            if constexpr(kGl2Pointers && !kGl2Scalar)
                 issue_gl2<StaticParity>(gl2_next);
             else
                 PrefetchAhead<StaticParity>(k0);
