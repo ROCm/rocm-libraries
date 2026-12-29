@@ -46,6 +46,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
@@ -1332,6 +1333,10 @@ double
 {
     // Deterministic fallback only; a trained ranker or BenchmarkPlan replaces it. Only
     // kernels the matcher admitted are scored, so a refusal (and every helper) ranks last.
+    if(const auto score = conv_dw3d::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound(E, context, bound);
     if(!matched)
     {
@@ -2575,6 +2580,7 @@ compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache()
 void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX950_ENGINE>(scope);
+    conv_dw3d::registerDgradSymbols(scope);
 }
 
 void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)

@@ -33,6 +33,17 @@
 /// read it back with match3dFromBound.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
+struct Match3d;
+}
+
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_dw3d
+{
+/// The native-NCDHW depthwise 3x3x3 pack (ConvDw3dNative.cpp).
+bool serves(const conv_aot::Match3d& match);
+}
+
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
+{
 
 /// The direction of a conv node.
 enum class Direction : int64_t
@@ -307,11 +318,10 @@ inline hipdnn_plugin_sdk::ingestor::BoundTokens
 }
 
 /// Whether a 3-D pack of the gfx950 engines serves @p match, a graph no 2-D fold covers.
-/// A 3-D pack adds its own condition here, one line per pack; none ships yet, so every such
-/// graph is refused.
-inline bool trueConv3dServed([[maybe_unused]] const Match3d& match)
+/// A 3-D pack adds its own condition here, one line per pack.
+inline bool trueConv3dServed(const Match3d& match)
 {
-    return false;
+    return conv_dw3d::serves(match);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot

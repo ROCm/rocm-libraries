@@ -39,6 +39,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDw3d.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
@@ -651,6 +652,10 @@ double
 {
     // Deterministic fallback only; a trained ranker replaces it. Only kernels the matcher
     // admitted are scored, so a refusal ranks last.
+    if(const auto score = conv_dw3d::fallbackScore(bound, kernel))
+    {
+        return *score;
+    }
     const auto matched = matchedFromBound(context, bound);
     if(!matched)
     {
@@ -1211,6 +1216,7 @@ void registerGfx950ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(SCORE_SYMBOL), &aotScore);
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
     registerNativeWgradSymbols(scope);
+    conv_dw3d::registerWgradSymbols(scope);
 }
 
 void resetGfx950ConvWgradAotModuleCache()

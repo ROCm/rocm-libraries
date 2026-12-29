@@ -67,6 +67,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvLabelGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvKernelRefusal.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvDw3dGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdAotSelection.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvFwdGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvFwdMatchers.cpp
