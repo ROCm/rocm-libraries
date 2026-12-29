@@ -209,9 +209,12 @@ namespace TensileLite
                 // Report problem context for timing correlation
                 if(auto gemm = dynamic_cast<ContractionProblemGemm*>(problem))
                 {
-                    if(m_freivalds && gemm->fusedA2A() == FusedA2A::GemmA2A)
+                    if(m_freivalds
+                       && (gemm->fusedA2A() == FusedA2A::GemmA2A
+                           || gemm->fusedA2A() == FusedA2A::GemmRS))
                         throw std::runtime_error(
-                            "Freivalds does not support fused GEMM all-to-all validation.");
+                            "Freivalds does not support fused GEMM all-to-all or reduce-scatter "
+                            "validation.");
                     if(m_freivalds && m_split != nullptr && gemm->outputPeerD())
                         throw std::runtime_error(
                             "Freivalds does not support OutputPeerD validation.");
