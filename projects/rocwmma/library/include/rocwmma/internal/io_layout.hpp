@@ -401,6 +401,27 @@ namespace rocwmma
             static constexpr uint32_t Result = 1u;
         };
 
+        // MmaDim for matrix_a and matrix_b interleaved layouts.
+        // Each thread holds BlockK * MmaDim / (WaveSize * SplitK) elements in the K direction.
+        // A wave-wide block (BlockDim == WaveSize) with a small BlockK has less than one
+        // element per thread in K with the selected MmaDim, so it has no valid layout.
+        // These blocks are register file fragments (see to_register_file), not mma operands.
+        // They use the larger MmaDim that gives one element per thread in K instead.
+        // Every other block keeps the selected MmaDim.
+        template <uint32_t BlockDim, uint32_t BlockK, typename DataT, uint32_t SplitK>
+        struct MmaDimInputSelector
+        {
+        private:
+            static constexpr uint32_t WaveSize       = Constants::AMDGCN_WAVE_SIZE;
+            static constexpr uint32_t SelectedMmaDim = MmaDimSelector<BlockDim, DataT>::Result;
+            static constexpr bool     UseWaveKDim
+                = (BlockDim == WaveSize) && (BlockK * SelectedMmaDim < WaveSize * SplitK);
+
+        public:
+            static constexpr uint32_t Result
+                = UseWaveKDim ? WaveSize * SplitK / BlockK : SelectedMmaDim;
+        };
+
     } // namespace detail
 
     /*! \struct IOLayoutInt
@@ -435,7 +456,8 @@ namespace rocwmma
         constexpr static uint32_t SplitK = SchedulerTraits::WaveCount;
 
         // Select an appropriate MmaDim
-        constexpr static uint32_t MmaDim = detail::MmaDimSelector<BlockDim, DataT>::Result;
+        constexpr static uint32_t MmaDim
+            = detail::MmaDimInputSelector<BlockDim, BlockK, DataT, SplitK>::Result;
 
         // DataLayout
         using DataLayout = DataLayout::template Array1d<DataLayoutT>;
@@ -491,7 +513,8 @@ namespace rocwmma
         constexpr static uint32_t SplitK = SchedulerTraits::WaveCount;
 
         // Select an appropriate MmaDim
-        constexpr static uint32_t MmaDim = detail::MmaDimSelector<BlockDim, DataT>::Result;
+        constexpr static uint32_t MmaDim
+            = detail::MmaDimInputSelector<BlockDim, BlockK, DataT, SplitK>::Result;
 
         // DataLayout
         using DataLayout = DataLayout::template Array1d<DataLayoutT>;
