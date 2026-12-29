@@ -153,6 +153,20 @@ def test_the_loop_of_a_kernel_without_a_prefetch_runs_back_into_the_region():
     assert loop in loop.successors
 
 
+def test_the_fenced_part_runs_to_the_branch_that_closes_the_loop_of_the_last_action():
+    """A barrier behind a PGR0 loop's last action orders its reads ahead of the next trip's fill; one
+    behind the loop does not."""
+    rec = _Recording()
+    body = _pgr0Kernel(rec)
+    loop = body.items()[-1]
+    items = loop.items()
+    loop.setItems(items[:-1] + [SBarrier(comment="inside")] + items[-1:])
+    body.add(_module("store", SBarrier(comment="behind")))
+    Finalize.takeLoopEntry(body)
+    fenced = Finalize.fencedItems(body.flatitems())
+    assert [item.comment for item in fenced if isinstance(item, SBarrier)] == ["inside"]
+
+
 def test_the_loop_label_stays_out_of_a_region_that_starts_ahead_of_the_loop():
     rec = _Recording()
     body = _module("body", _module("setupNewTile", rec.fill(0)),
@@ -840,6 +854,15 @@ def test_the_reference_path_comes_down_the_exit_the_tokens_follow():
         Finalize.nameActions(_writer(rec.records), _twoCopyLoop(rec, 0, detour=False))
 
 
+def test_a_kernel_gir_owns_leaves_its_tokens_behind():
+    rec, body, insts = _rotatingKernel()
+    Finalize.nameActions(_writer(rec.records), body)
+    assert insts and all(inst.getMemToken() is not None for inst in insts)
+    assert Finalize.leaveTokens(body) >= len(insts)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
 def _withLoopBarrier(barrier):
     """The frame of `_rotatingKernel` with `barrier` between the loop's read and its refill."""
     rec, body, insts = _rotatingKernel()
@@ -849,26 +872,14 @@ def _withLoopBarrier(barrier):
     return Finalize.nameActions(_writer(rec.records), body), insts
 
 
-def test_handing_the_region_over_to_gir_strips_its_tokens():
-    rec, body, insts = _rotatingKernel()
-    frame = Finalize.nameActions(_writer(rec.records), body)
-    assert all(inst.getMemToken() is not None for inst in insts)
-    span = [item for item, _ in Finalize.spanWithModules(body)]
-    tokened = sum(isinstance(item, Instruction) and item.getMemToken() is not None for item in span)
-    assert Finalize.handOver(frame) == tokened == len(insts)
-    assert all(inst.getMemToken() is None for inst in insts)
-    assert all(inst.getGirActionData() is not None for inst in insts)
-
-
 def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
     """GIR's fence placement would take it for a fence it did not place."""
     use_isa("gfx1250", 32)
     frame, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
     with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
         Finalize.handOver(frame)
-    frame, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    frame, _ = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
     Finalize.handOver(frame)
-    assert all(inst.getMemToken() is None for inst in insts)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

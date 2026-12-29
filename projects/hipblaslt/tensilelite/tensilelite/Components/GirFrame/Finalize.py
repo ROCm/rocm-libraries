@@ -166,9 +166,9 @@ def keptBarriers(body):
 def fencedItems(items):
     """The part of `items`, a kernel's or a region's in program order, whose LDS fences GIR places:
     from its first to its last action. The loop that takes control back ahead of the first action
-    belongs to it from its label on, as the main loop does at PGR0: a barrier there orders one trip's
-    reads ahead of the next trip's fill. The tile loop does not, and is still open when the writer
-    asks."""
+    belongs to it from its label on, and one that takes it back from behind the last action up to its
+    branch, as the main loop does at PGR0: a barrier there orders one trip's reads ahead of the next
+    trip's fill. The tile loop does not, and is still open when the writer asks."""
     from rocisa.code import Label
     from ...ir import sched_is_instruction
     actions = [index for index, item in enumerate(items)
@@ -180,15 +180,18 @@ def fencedItems(items):
              if sched_is_instruction(item) and isBranch(item)}
     entries = [index for index, item in enumerate(items[:first])
                if isinstance(item, Label) and item.getLabelName() in again]
-    return items[min(entries, default=first):actions[-1] + 1]
+    start = min(entries, default=first)
+    inside = {item.getLabelName() for item in items[start:actions[-1] + 1] if isinstance(item, Label)}
+    latches = [index for index, item in enumerate(items) if index > actions[-1]
+               and sched_is_instruction(item) and isBranch(item) and branchTarget(item) in inside]
+    return items[start:max(latches, default=actions[-1]) + 1]
 
 
 def handOver(frame, kept=()):
-    """Hand the region of `frame` to GIR, for a legacy kernel it owns: no workgroup barrier may be
-    left among its `fencedItems`, since GIR's fence placement would take it for a fence
-    it did not place, and the region's instructions lose their memory tokens, which the GIR action
-    data replaces. `kept` holds the ids of the barriers that stay (`keptBarriers`), which GIR takes
-    for the fences they are. Returns how many instructions lost their tokens."""
+    """Check that the region of `frame` is GIR's to order, for a legacy kernel it owns: no workgroup
+    barrier may be left among its `fencedItems`, since GIR's fence placement would take it for a
+    fence it did not place. `kept` holds the ids of the barriers that stay (`keptBarriers`), which
+    GIR takes for the fences they are."""
     from ...ir import sched_is_barrier, sched_rocisa_view
     left = [_text(item) for item in fencedItems(frame.span)
             if sched_is_barrier(item) and not sched_rocisa_view(item).clusterScope
@@ -196,7 +199,13 @@ def handOver(frame, kept=()):
     if left:
         raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
                                  "fences, such as %s" % (frame.kernelName, len(left), left[:3]))
-    return dropTokens([inst for block in frame.blocks for inst in block.instructions])
+
+
+def leaveTokens(body):
+    """Strip the memory tokens of `body`, a kernel whose LDS ordering is GIR's: the GIR action data
+    names what its instructions touch, and nothing orders them by tokens any more. Returns how many
+    instructions held one."""
+    return dropTokens(body)
 
 
 def branchTarget(inst):

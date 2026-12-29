@@ -82,7 +82,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import (GLOBAL_SYNC_BARRIERS, fencedItems, handOver,
-                                            keptBarriers, nameActions, takeLoopEntry)
+                                            keptBarriers, leaveTokens, nameActions, takeLoopEntry)
 from .Components.GirFrame.Divergence import UNCONDITIONAL_BRANCHES, waveDivergentBranches
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
@@ -8036,12 +8036,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # parameter or global that changed since then takes the kernel out of its reach.
       # UseLoopModel brings its own contract.
       self.states.overflowedResources = 13
-    self.postMainLoopBarrierCheckAndReset(kernel, module)
     if GirFrameMode.ownsLegacyLds(kernel):
       takeLoopEntry(module)
       removedCount = stripGirFencedBarriers(module)
       print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
              f"{removedCount} barrier(s) between its first and last action")
+    else:
+      self.postMainLoopBarrierCheckAndReset(kernel, module)
 
     if self.states.actualSummationLoops>1 and self.states.staggerUCode:
       module.addComment1("remove stagger offsets")
@@ -9047,8 +9048,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
-      if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
-        handOver(legacyFrame, keptBarriers(moduleKernelBody.body))
+      if girFrameMode == GirFrameMode.OWN:
+        if legacyFrame is not None:
+          handOver(legacyFrame, keptBarriers(moduleKernelBody.body))
+        leaveTokens(moduleKernelBody.body)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
@@ -13615,8 +13618,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   def _usesMainLoopTokenBarrierPlanner(self, kernel):
     # the loop model hands fence placement to GIR, so postMainLoopBarrierCheckAndReset strips
-    # and never re-inserts: the token planner this names does not run. A legacy kernel GIR owns
-    # keeps the planner's barriers outside GIR's actions only, so the main loop is GIR's too.
+    # and never re-inserts: the token planner this names does not run. Nor does it run for a legacy
+    # kernel GIR owns, whose barriers outside GIR's actions are the writer's own.
     if kernel.get("UseLoopModel", False) or GirFrameMode.ownsLegacyLds(kernel):
       return False
     scheduleIterAlg = kernel.get("_ScheduleIterAlg", self.states.scheduleIterAlg)
