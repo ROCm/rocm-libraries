@@ -982,11 +982,6 @@ try
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
-
     rocsparse::sddmm_preprocess_template_t sddmm_preprocess_function;
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::sddmm_preprocess_template_find(&sddmm_preprocess_function,
@@ -996,6 +991,11 @@ try
                                                   mat_A->data_type,
                                                   mat_B->data_type,
                                                   mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_preprocess_function(mat_C->format,
                                                         handle,
@@ -1456,11 +1456,6 @@ try
              || alg != rocsparse_sddmm_alg_default)),
         rocsparse_status_not_implemented);
 
-    if(mat_C->nnz == 0)
-    {
-        return rocsparse_status_success;
-    }
-
     rocsparse::sddmm_template_t sddmm_function;
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::sddmm_template_find(&sddmm_function,
@@ -1470,6 +1465,11 @@ try
                                        mat_A->data_type,
                                        mat_B->data_type,
                                        mat_C->data_type));
+
+    if(mat_C->nnz == 0)
+    {
+        return rocsparse_status_success;
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(sddmm_function(mat_C->format,
                                              handle,

@@ -521,6 +521,18 @@ TEST_F(GenericTypes, sddmm)
     }
 }
 
+TEST_F(GenericTypes, sddmm_empty_pattern)
+{
+    rocsparse_spmat_descr C = nullptr;
+    ASSERT_EQ(rocsparse_create_coo_descr(&C, N, N, 0, nullptr, nullptr, nullptr, I32, BASE, F32),
+              rocsparse_status_success);
+    spmats.push_back(C);
+
+    expect_stages("f32", sddmm(C, SUPPORTED), rocsparse_status_success);
+    constexpr Types unsupported = {"compute type f64", F32, F32, F32, F64};
+    expect_stages(unsupported.name, sddmm(C, unsupported), rocsparse_status_not_implemented);
+}
+
 TEST_F(GenericTypes, dense_to_sparse)
 {
     for(auto format :
