@@ -2128,6 +2128,83 @@ namespace
         expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
     }
 
+    // The summation order of a descriptor wins over the handle's, and a preference of -1 goes back
+    // to it after an override. This reads the order from the problem, because on many devices it
+    // changes no algorithm.
+    TEST_P(ClientScheduling, smoke_DescriptorOrderReturnsAfterAPreference)
+    {
+        const bool       grouped   = GetParam();
+        constexpr int    count     = 20;
+        constexpr size_t workspace = 32 * 1024 * 1024;
+        for(int32_t order : {0, 1})
+        {
+            SCOPED_TRACE("descriptor order " + std::to_string(order));
+            SchedulingProblem problem;
+            ASSERT_EQ(hipblasLtSetUniformSummationOrder(problem.handle, 1 - order),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(problem.desc,
+                                                HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT,
+                                                &order,
+                                                sizeof(order)),
+                HIPBLAS_STATUS_SUCCESS);
+            auto       gemm        = problem.make(grouped, false);
+            const auto expectOrder = [&](int32_t expected) {
+                for(size_t i = 0; i < gemm->getGemmCount(); ++i)
+                {
+                    int32_t actual = -42;
+                    ASSERT_TRUE(hipblaslt_gemm_uniform_summation_order_for_test(
+                        GemmDataAccess::data(*gemm), grouped, i, &actual));
+                    EXPECT_EQ(actual, expected) << "gemm " << i;
+                }
+            };
+            const auto indexes = [](std::vector<hipblasLtMatmulHeuristicResult_t>& results) {
+                std::vector<int> out;
+                for(auto& result : results)
+                    out.push_back(hipblaslt_ext::getIndexFromAlgo(result.algo));
+                return out;
+            };
+
+            // No setProblem between the queries: each has to undo the one before it.
+            hipblaslt_ext::GemmPreference pref;
+            pref.setMaxWorkspaceBytes(workspace);
+            std::vector<hipblasLtMatmulHeuristicResult_t> results;
+            for(int32_t preferred : {-1, 1 - order, -1})
+            {
+                SCOPED_TRACE("preference " + std::to_string(preferred));
+                pref.setUniformSummationOrder(preferred);
+                ASSERT_EQ(gemm->algoGetHeuristic(count, pref, results), HIPBLAS_STATUS_SUCCESS);
+                expectOrder(preferred == -1 ? order : preferred);
+                if(grouped || preferred != -1)
+                    continue;
+
+                // The C interface has to offer the same algorithms for this descriptor.
+                hipblaslt_local_preference limit;
+                ASSERT_EQ(
+                    hipblasLtMatmulPreferenceSetAttribute(limit,
+                                                          HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                          &workspace,
+                                                          sizeof(workspace)),
+                    HIPBLAS_STATUS_SUCCESS);
+                std::vector<hipblasLtMatmulHeuristicResult_t> viaC(count);
+                int                                           returned = 0;
+                ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(problem.handle,
+                                                          problem.desc,
+                                                          problem.layout,
+                                                          problem.layout,
+                                                          problem.layout,
+                                                          problem.layout,
+                                                          limit,
+                                                          count,
+                                                          viaC.data(),
+                                                          &returned),
+                          HIPBLAS_STATUS_SUCCESS);
+                viaC.resize(returned);
+                EXPECT_EQ(indexes(results), indexes(viaC));
+            }
+        }
+    }
+
     TEST_P(ClientScheduling, smoke_InitializeAppliesModeBeforeRejectingAnUnknownIndex)
     {
         SchedulingProblem     problem;
