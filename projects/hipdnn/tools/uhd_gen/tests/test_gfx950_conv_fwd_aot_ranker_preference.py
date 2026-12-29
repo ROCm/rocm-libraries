@@ -129,7 +129,16 @@ def test_vectorized_store_outranks_scalar_store_for_the_same_problem(model_dir):
     (descriptor_path,) = model_dir.glob("*.uhd.json")
     descriptor = json.loads(descriptor_path.read_text())
     signature = descriptor["features_signature"]
-    features = [reference.removeprefix("$") for reference in signature]
+    # A feature is a "$name" reference, or {"value_or_default": ["$name", value]}.
+    defaults: dict[str, float] = {}
+    features = []
+    for entry in signature:
+        if isinstance(entry, dict):
+            reference, default = entry["value_or_default"]
+            defaults[reference.removeprefix("$")] = float(default)
+        else:
+            reference = entry
+        features.append(reference.removeprefix("$"))
     categorical_encoding = {
         reference.removeprefix("$"): codes
         for reference, codes in descriptor["categorical_encoding"].items()
@@ -152,6 +161,8 @@ def test_vectorized_store_outranks_scalar_store_for_the_same_problem(model_dir):
         declared category) as a constant, shared code."""
         if feature in graph_features:
             return graph_features[feature]
+        if feature in defaults:
+            return defaults[feature]
         if feature.endswith("data_type"):
             return 1.0
         if feature in coherent_kernel:

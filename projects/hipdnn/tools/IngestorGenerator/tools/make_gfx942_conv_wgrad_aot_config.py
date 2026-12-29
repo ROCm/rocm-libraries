@@ -62,7 +62,7 @@ PRODUCT_ENGINE = "hipkernel:Gfx942ConvWgradAot"
 #: config carries both as engine.heuristics / engine.trained_catalog_sha256, and
 #: tests/test_trained_rankers.py fails when the shipped catalog moves away from the
 #: trained one: retrain (hipdnn-uhd skill) and update both, or drop the binding.
-TRAINED_RANKERS = {"gfx942": ["ae3dc037-19cf-4e86-ba82-cf5ed06edbb0"]}
+TRAINED_RANKERS = {"gfx942": ["21951d09-3c64-4920-b395-b4d0bcc4e86b"]}
 TRAINED_CATALOG_SHA256 = {
     "gfx942": "411b2e35a803fc44b5d149e227fb77ee7bb14ed84bc86e81a16c08177c0a2d9f"
 }

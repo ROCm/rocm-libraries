@@ -442,10 +442,12 @@ def test_the_ued_ranks_with_the_native_scorer_then_the_trained_ranker(name):
     for directory, model in models.values():
         assert model["trained_against"]["ued"]["id"] == ued["id"]
         assert model["trained_against"]["kmd"]["id"] == ued["metadata"]
-        artifact = directory / model["tree_data"]["artifact"]
+        # The model block is named by the adapter (tree_data, mlp_data, ...).
+        data = model[model["adapter"]]
+        artifact = directory / data["artifact"]
         assert artifact.is_file(), f"{artifact} not in this checkout"
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-        assert digest == model["tree_data"]["hash"], artifact
+        assert digest == data["hash"], artifact
 
 
 @pytest.mark.parametrize(

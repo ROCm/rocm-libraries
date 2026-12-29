@@ -365,18 +365,18 @@ def test_held_back_families_are_not_shipped_but_stay_in_the_instance_lists(tmp_p
 
 
 #: The shipped gfx950 sort_kernel_catalog ranker, keyed by its UHD id: the sha256
-#: of the sorted instance ids of the catalog it was trained against (rocKE's
-#: whole wgrad catalog, 245 per dtype), and its model.bin's DVC md5 and size.
+#: of the sorted instance ids of the catalog it was trained against (the shipped
+#: kernels plus the held-back ones), and its model.bin's DVC md5 and size.
 #: Stated here, not read from the bundle, so a retrain must update this table,
 #: and a catalog edit the ranker never saw fails
 #: test_the_shipped_ranker_has_seen_every_shipped_kernel.
 _TRAINED_RANKERS = {
-    "b1a72829-8c1b-4fac-b589-1d22870c1c9a": {
+    "a6881651-aace-4c70-819f-53ed2965097a": {
         "catalog_ids_sha256": (
-            "8e62ae1e5e8b6a2c3ebd3cff140b74b9aa4fd54e5ffa79cda18bb651869b817c"
+            "f6f2ad67d635d691a05728cd22cc641427620027d44b72dab3eaf70f5d83719b"
         ),
-        "model_md5": "bf83e65750a84263eb2722e03621cf89",
-        "model_size": 645296,
+        "model_md5": "c1216881a5b14df4cf7d354d20a8eb70",
+        "model_size": 643432,
     },
 }
 
@@ -388,20 +388,6 @@ def _bound_ranker():
     return uhd_id, path
 
 
-#: Why the bound ranker has not seen the shipped catalog yet. The check below is a
-#: strict xfail while this is set, so it turns red the moment the retrain lands (clear
-#: it then, recording the new ranker in _TRAINED_RANKERS); allow_skip because
-#: hipdnn_strict_skips fails an xfail like any other skip.
-_PENDING_RETRAIN = (
-    "the shipped gfx950 wgrad catalog has grown past the one its ranker was trained "
-    "on (stale on staging since #18258/#18269), and has since been reduced to the "
-    "instances that keep every brad-corpus graph within 5% of the full catalog's "
-    "best; it is retrained on the reduced catalog in a follow-up"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=_PENDING_RETRAIN)
-@pytest.mark.allow_skip(reason=_PENDING_RETRAIN)
 def test_the_shipped_ranker_has_seen_every_shipped_kernel(tmp_path):
     """The loader ties a ranker to the UED/KMD/UMD ids only. The bound ranker's
     training catalog is recorded (by instance id): the shipped kernels plus the
