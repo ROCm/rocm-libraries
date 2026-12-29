@@ -194,3 +194,18 @@ def test_a_loop_model_kernel_written_under_a_forced_off_warns_once(monkeypatch, 
     assert "StinkyTofuGirFrameMode=off" in capsys.readouterr().out
     Mode.warnForcedLoopModel(LOOP_MODEL)
     assert capsys.readouterr().out == ""
+
+
+def test_a_kernel_carries_tokens_only_where_something_reads_them(monkeypatch):
+    """The barrier planner and StinkyTofu do at O3, and below it for the DCP token gate and where
+    StinkyTofu inserts the waits. A loop-model writer takes its tokens from GIR."""
+    belowO3 = dict(TDM2_PGR2, _StinkyTofuOptLevel=0)
+    assert Mode.writesTokens(TDM3)
+    assert not Mode.readsTokens(belowO3) and not Mode.writesTokens(belowO3)
+    assert not Mode.writesTokens(dict(TDM2_PGR2, _ScheduleIterAlg=3))
+    assert Mode.writesTokens(dict(belowO3, UseLoopModel=True))
+    with monkeypatch.context() as gate:
+        gate.setattr(Mode, "dcpThickGateFromTokenPasses", lambda kernel: True)
+        assert Mode.writesTokens(belowO3)
+    monkeypatch.setitem(globalParameters, "DisableSTWaitCnt", False)
+    assert Mode.writesTokens(belowO3) and Mode.writesTokens(dict(belowO3, _ScheduleIterAlg=3))

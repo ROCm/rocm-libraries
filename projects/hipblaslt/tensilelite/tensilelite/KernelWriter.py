@@ -84,7 +84,7 @@ from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Finalize import handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, NOTE, WRITE, ActionLog, LdsStorageMap,
-                                            LdsTokenState, dropNotes, recorderOf)
+                                            LdsTokenState, checkNoTokens, dropNotes, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
@@ -767,6 +767,7 @@ class StateValues:
   ldsTokens: LdsTokenState               = field(default_factory=LdsTokenState)
   girRecording: bool                     = False
   girNoting: bool                        = False
+  girTagging: bool                       = True
   girRegionOpen: bool                    = False
   oneBufferScheduling: bool              = False
   doPackPreSchedulingThisLoop: bool      = False
@@ -9056,6 +9057,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       if legacyFrame is None and self.states.girNoting:
         dropNotes(moduleKernelBody.body, self.girActions.records)
+      if not self.states.girTagging:
+        checkNoTokens(moduleKernelBody.body, self.states.kernelName)
       if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
         handOver(legacyFrame)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",

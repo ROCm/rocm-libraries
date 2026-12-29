@@ -63,9 +63,16 @@ def _isStinkyTofuO3(kernel):
 
 def readsTokens(kernel):
     """Whether anything reads the LDS buffers `kernel`'s instructions name, the barrier planner or
-    StinkyTofu: at O3, and at every level where the DCP token gate rebuilds barriers and waits from
-    them."""
-    return _isStinkyTofuO3(kernel) or dcpThickGateFromTokenPasses(kernel)
+    StinkyTofu: at O3, at every level where the DCP token gate rebuilds barriers and waits from
+    them, and where `DisableSTWaitCnt` is off and StinkyTofu inserts the waits of every kernel."""
+    return _isStinkyTofuO3(kernel) or dcpThickGateFromTokenPasses(kernel) \
+        or not globalParameters.get("DisableSTWaitCnt", True)
+
+
+def writesTokens(kernel):
+    """Whether the instructions of `kernel` carry memory tokens: where something reads them, and in
+    a UseLoopModel kernel, whose writer takes them from GIR."""
+    return bool(kernel.get("UseLoopModel")) or readsTokens(kernel)
 
 
 def _tokensMisname(kernel):

@@ -30,6 +30,8 @@ def installed(numLDSBlk=2, **overrides):
                                    ldsTokens=Recorder.LdsTokenState(),
                                    unrollLoopCopies=1, kernelName="k")
     Recorder.LdsStorageMap.install(states, k)
+    # The tokens are what most tests here look at, and nothing reads those of this bare kernel.
+    states.girTagging = True
     return states
 
 
@@ -530,6 +532,50 @@ def test_the_recorder_says_which_buffers_each_instruction_names(recording, monke
     assert [inst.getGirActionData() is not None for inst in (read, permute, unnamed, guard, local,
                                                              store, noop)] \
         == [kind not in (None, note) for kind in kinds]
+
+
+@pytest.mark.parametrize("recording", [True, False], ids=["recorded", "off"])
+def test_a_kernel_written_without_tokens_still_names_its_buffers(recording, monkeypatch):
+    """Every entry point leaves its instructions without one: an access, a permute, a TDM load, a
+    staged-tile transfer, a barrier and a write retagged for the no-load loop."""
+    import tensilelite.Component  # noqa: F401  the package imports the TDM components this way
+    from tensilelite.Components.TensorDataMover import TensorDataMoverLoad, TensorDataMoverStore
+    monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+    use_isa("gfx1250", 32)
+    states, recorder = _noting(recording)
+    states.girTagging = False
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    permute = recorder.ldsAccess(DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2)),
+                                 Recorder.MAILBOX_LDS, Recorder.READ)
+    load = TensorDataMoverLoad()
+    recorder.tdmIssue(load, Recorder.operand("A"), [0])
+    (fill,) = load.issueLoad("tdmAGroup0", "tdmAGroup1", None, None).flatitems()
+    assert "sync LDS0" in str(fill)
+    (drain,) = recorder.tdmStore(TensorDataMoverStore()).issueStore("g0", "g1").flatitems()
+    write = recorder.ldsAccess(_write(), Recorder.operand("A"), Recorder.WRITE)
+    recorder.cursor.swapWrite()
+    recorder.retagWrite(write)
+    barrier = recorder.barrier(SBarrier(comment=""), [0], guards=[(read, 0)])
+    insts = [read, permute, fill, drain, write, barrier]
+    assert [inst.getMemToken() for inst in insts] == [None] * 6
+    assert [recorder.buffersOf(inst) for inst in insts] == [(0,)] * 4 + [(1,), (0,)]
+
+
+def test_a_token_left_in_a_kernel_written_without_is_refused(monkeypatch):
+    monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+    states, recorder = _noting()
+    states.girTagging = False
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    body, inner = Module("body"), Module("loop")
+    inner.add(read)
+    inner.add(TextBlock("// comment\n"))
+    body.add(inner)
+    Recorder.checkNoTokens(body, "k")
+    read.setMemToken(MemTokenData([0]))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction.*DSLoadB64"):
+        Recorder.checkNoTokens(body, "k")
+    with pytest.raises(Recorder.GirFrameCheckError, match="is recorded with buffers"):
+        recorder.buffersOf(read)
 
 
 def test_a_write_retagged_outside_the_region_notes_its_new_buffer():
