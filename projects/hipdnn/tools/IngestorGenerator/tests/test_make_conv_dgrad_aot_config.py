@@ -82,7 +82,7 @@ _PIPELINES = {
 }
 #: Per engine, the (dtype, family, capability) partitions its matched kernels span,
 #: and its implicit-GEMM kernels per dtype.
-_PARTITIONS = {"gfx942": 32, "gfx950": 20, "gfx1250": 46}
+_PARTITIONS = {"gfx942": 32, "gfx950": 22, "gfx1250": 46}
 _IMPLICIT_PER_DTYPE = {"gfx942": 32, "gfx950": 11, "gfx1250": 25}
 #: Per engine, whether it has the MFMA pipelines, whose instances launch
 #: weight-transform helpers of their own shard.
@@ -261,8 +261,8 @@ def test_every_engine_states_its_expectations():
         assert set(table) == set(ARCHES)
 
 
-def test_the_catalog_is_28_selectable_kernels_and_4_helpers_per_dtype(gfx950_specs):
-    """28 (11 implicit-GEMM + 17 direct) selectable kernels and 4 helpers per dtype:
+def test_the_catalog_is_29_selectable_kernels_and_4_helpers_per_dtype(gfx950_specs):
+    """29 (11 implicit-GEMM + 18 direct) selectable kernels and 4 helpers per dtype:
     the deliverable set for the gfx950 dgrad AOT catalog, one count per (kernel_family,
     direct_variant) pair."""
     by_dtype = collections.defaultdict(collections.Counter)
@@ -272,7 +272,7 @@ def test_the_catalog_is_28_selectable_kernels_and_4_helpers_per_dtype(gfx950_spe
         assert by_dtype[dtype] == {
             (0, "none"): 11,
             (1, "depthwise_dgrad"): 2,
-            (1, "depthwise_dgrad_win"): 6,
+            (1, "depthwise_dgrad_win"): 7,
             (1, "grouped_dgrad_fused"): 5,
             (1, "grouped_dgrad_mfma"): 2,
             (1, "grouped_dgrad_4c"): 1,
@@ -282,8 +282,8 @@ def test_the_catalog_is_28_selectable_kernels_and_4_helpers_per_dtype(gfx950_spe
             (2, "transpose_rtc"): 1,
             (2, "reorganize_rtc"): 1,
         }
-    assert sum(1 for s in gfx950_specs if not s.is_helper) == 56
-    assert len(gfx950_specs) == 64
+    assert sum(1 for s in gfx950_specs if not s.is_helper) == 58
+    assert len(gfx950_specs) == 66
 
 
 def test_instance_id_is_the_identity_stable_hash(identities):

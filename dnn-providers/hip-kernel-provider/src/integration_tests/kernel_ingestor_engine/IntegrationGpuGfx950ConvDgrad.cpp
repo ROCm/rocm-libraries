@@ -35,7 +35,7 @@ struct Gfx950Traits : MfmaDgradVariants
     static constexpr const char* ARCH = "gfx950";
     static constexpr const char* GRAPH_NAME = "gfx950_conv_dgrad";
     static constexpr const char* CACHE_TAG = "gfx950-conv-dgrad";
-    static constexpr size_t SELECTABLE_INSTANCES = 28;
+    static constexpr size_t SELECTABLE_INSTANCES = 29;
     static constexpr size_t HELPER_INSTANCES = 4;
 
     // variants(), singleKernelVariants() and mfmaVariants(): MfmaDgradVariants'.
@@ -84,7 +84,7 @@ struct Gfx950Traits : MfmaDgradVariants
             {"DepthwiseG200N1", {1, 200, 200, 9, 7, 3, 3, 1, 1, 1, 1, 1, 1, 200}, {0, 1, 2, 0, 0, 0, 0}, {0, 1, 2, 0, 0, 0, 0}},
             {"DepthwiseStridedG40OddH", {2, 40, 40, 17, 15, 3, 3, 2, 2, 1, 1, 1, 1, 40}, {0, 1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0}},
             {"DepthwiseStridedG8EvenH", {2, 8, 8, 16, 18, 3, 3, 2, 2, 1, 1, 1, 1, 8}, {0, 1, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0}},
-            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}},
+            {"Depthwise5x5G64", {3, 64, 64, 13, 11, 5, 5, 1, 1, 2, 2, 1, 1, 64}, {0, 0, 1, 0, 0, 0, 0}, {0, 0, 1, 0, 0, 0, 0}},
             {"Depthwise5x5StridedG32", {2, 32, 32, 15, 15, 5, 5, 2, 2, 2, 2, 1, 1, 32}, {0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}},
             {"Depthwise7x7Pad0G64", {2, 64, 64, 16, 16, 7, 7, 1, 1, 0, 0, 1, 1, 64}, {0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}},
             {"Depthwise7x7G72", {2, 72, 72, 13, 11, 7, 7, 1, 1, 3, 3, 1, 1, 72}, {0, 0, 4, 0, 0, 0, 0}, {0, 0, 4, 0, 0, 0, 0}},
@@ -220,18 +220,19 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
-    // The native dgrad kernels of a dtype these graphs run (129 of 236 when last raised).
-    constexpr size_t MINIMUM_KERNELS_RUN = 129;
+    // The native dgrad kernels of a dtype these graphs run (44 of 88 when last set, on the
+    // reduced catalog).
+    constexpr size_t MINIMUM_KERNELS_RUN = 44;
     everyNativeInstanceServingAGraphMatchesCpuReference(
         GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
 }
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryPackInstanceMatchesCpuReference)
 {
-    // The pack kernels of a dtype their own graphs ran when last raised: 265 of 293 fp16,
-    // 102 of 142 bf16 (the rest are declined on every rung; their graphs need shapes
-    // packGraphOf does not build).
-    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 265 : 102;
+    // The pack kernels of a dtype their own graphs ran when last set: 68 of 76 fp16,
+    // 60 of 77 bf16 on the reduced catalog (the rest are declined on every rung; their
+    // graphs need shapes packGraphOf does not build).
+    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 68 : 60;
     everyPackInstanceServingItsGraphMatchesCpuReference(GetParam(), minimumKernelsRun);
 }
 
