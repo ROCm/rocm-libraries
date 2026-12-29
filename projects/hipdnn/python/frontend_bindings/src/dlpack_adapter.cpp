@@ -208,6 +208,16 @@ std::string unsupportedDeviceText(int deviceType)
            + "; expected cpu (1), rocm (10), or rocm_host (11)";
 }
 
+// Whether value is a numpy.integer scalar. NumPy is not imported for the check: a
+// value can only be one when the module is already loaded.
+bool isNumpyInteger(nb::handle value)
+{
+    const nb::object modules = nb::module_::import_("sys").attr("modules");
+    const nb::object numpy = modules.attr("get")("numpy");
+    return !numpy.is_none()
+           && PyObject_IsInstance(value.ptr(), nb::object(numpy.attr("integer")).ptr()) == 1;
+}
+
 } // namespace
 
 void* toDataPointer(nb::handle value, const std::string& what)
@@ -237,7 +247,9 @@ void* toDataPointer(nb::handle value, const std::string& what)
             return reinterpret_cast<void*>(nb::cast<uintptr_t>(dataPtr()));
         }
     }
-    if(nb::hasattr(value, "__dlpack__"))
+    // A NumPy integer scalar is a value, like an int. Since NumPy 2.6 it also
+    // implements __dlpack__, which would give the scalar's own address.
+    if(!isNumpyInteger(value) && nb::hasattr(value, "__dlpack__"))
     {
         const nb::ndarray<nb::ro> array = importDlpack(value, what, /*noCopy=*/true);
         if(!isSupportedDevice(array.device_type()))
