@@ -36,6 +36,9 @@ _LOWERED = {
     # Local writes fill the buffers, the second time with ExpandPointerSwap.
     "local_write": (corpus.CORPUS_CONFIG, 5, 1),
     "local_write_eps": (_ZGEMM, 0, 2),
+    # The metadata of a sparse operand is one more storage: with TDM and without.
+    "sparse": ("tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_halfplr.yaml", 0, 4),
+    "sparse_local_write": (corpus.CORPUS_CONFIG, 13, 1),
     # Two copies of the compute section without a loop, and one with it.
     "rap": ("tensilelite/Tests/common/gemm/gfx12/rap_gfx1250.yaml", 11, 2),
     # DataParallel, then StreamK.
@@ -120,6 +123,29 @@ def test_a_lowered_kernel_comes_out_as_written_with_tokens_and_its_frame_dumps_a
     assert corpus.compareDigests(off, lower) == []
     reports = compare_directory(frames)
     assert reports and not [str(report) for report in reports if report.errors()]
+
+
+def test_lowering_keeps_the_gap_the_writer_leaves_with_one_lds_buffer(tmp_path):
+    """Each trip reads the one buffer and fills it again. The writer puts a barrier between the fill
+    and its reads, and none between the reads and the next fill, so a wave can fill the buffer while
+    another still reads it. Lower derives the tokens of what the writer wrote, and FrameDiff reports
+    that gap and nothing else."""
+    from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+    entry = corpus.Entry(corpus.CORPUS_CONFIG, 14, 2, frozenset())
+    frames = os.path.join(str(tmp_path), "frames")
+    off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
+                                overrides=_mode("off"))
+    lower = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "lower"),
+                                  overrides={"StinkyTofuGirFrameDumpDir": frames})
+    assert corpus.modeChanges(off, lower) == {("off", "lower"): 2}
+    assert corpus.compareDigests(off, lower) == []
+    reports = compare_directory(frames)
+    assert len(reports) == 2
+    for report in reports:
+        errors = [str(error) for error in report.errors()]
+        assert errors and all("cross-agent WAR" in error
+                              and "no barrier of the kernel covers" in error
+                              for error in errors), report
 
 
 @pytest.mark.parametrize("mode", ["off", "lower"])
