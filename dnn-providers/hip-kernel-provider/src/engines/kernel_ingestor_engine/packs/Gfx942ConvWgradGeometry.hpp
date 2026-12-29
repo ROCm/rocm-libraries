@@ -385,6 +385,9 @@ struct ImplicitInstance
     bool asyncDma = false;
     /// Scratch slabs per group of a two-stage binary; 0 is the builder default.
     int64_t wsReplicas = 0;
+    /// The transpose-pack LDS store (WgradConvSpec.kgroup): 0 (the scatter store), 2 or 4. It
+    /// changes no launch value, only which kernels the long-reduction numerics rule refuses.
+    int64_t kgroup = 0;
 };
 
 /// WgradConvSpec's default ws_replicas (_DEFAULT_WS_REPLICAS).
@@ -648,7 +651,18 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt;
         }
+        // kgroup: absent in a descriptor that predates the knob (0).
+        int64_t kgroup = 0;
+        if(const auto value = metadata.intField("kgroup"))
+        {
+            if(*value != 0 && *value != 2 && *value != 4)
+            {
+                return std::nullopt;
+            }
+            kgroup = *value;
+        }
         ImplicitInstance instance{tuning[0], tuning[1], tuning[2], tuning[3], tuning[4]};
+        instance.kgroup = kgroup;
         instance.vectorA = vectors[0];
         instance.vectorB = vectors[1];
         instance.vectorC = vectors[2];
@@ -1213,6 +1227,45 @@ inline int64_t twoStageNumericsFloor(int64_t reduction)
 {
     return std::min(TWO_STAGE_NUMERICS_MAX_SPLIT_K,
                     std::max<int64_t>(1, ceilDiv(reduction, TWO_STAGE_NUMERICS_CHAIN)));
+}
+
+/// The long-reduction numerics rule. A dW element near zero on a long reduction can land
+/// outside the strict 16-bit tolerance of a float64 reference whatever the accumulation
+/// order, and which (problem, kernel) pairs do is not stable across input data, so a table
+/// measured on one input cannot close it. Beyond these lengths of the reduction
+/// (N * Ho * Wo) the engine does not offer the kernels that sum it in one chain
+/// (single-stage instances: every measured failure of one starts at 73728) or, with the
+/// transpose-pack store, past the two-stage floor's reach (two-stage kgroup instances: the
+/// measured failures are the 4718592 reductions). The limits sit well below those.
+constexpr int64_t SINGLE_STAGE_NUMERICS_REDUCTION = 49152;
+constexpr int64_t KGROUP_TWO_STAGE_NUMERICS_REDUCTION = 2097152;
+
+/// Whether the long-reduction rule refuses @p instance on a @p reduction (N * Ho * Wo) long
+/// problem. Direct and helper instances are not implicit GEMM and are never refused here.
+inline bool refusedOnLongReduction(const ImplicitInstance& instance, int64_t reduction)
+{
+    if(!instance.twoStage)
+    {
+        return reduction >= SINGLE_STAGE_NUMERICS_REDUCTION;
+    }
+    return instance.kgroup != 0 && reduction >= KGROUP_TWO_STAGE_NUMERICS_REDUCTION;
+}
+
+/// The same rule for the native NCHW dense wgrad kernels (direct_nchw_wgrad), whose
+/// launch-time split divides the reduction among the workgroups: each one sums
+/// ceil(reduction / split) terms in fp32. A kernel that stores its sums once (split 1)
+/// takes the single-stage limit on that chain; a two-stage one, whose f32 atomics add
+/// every split's sums into the workspace, misses the tolerance on shorter chains (the
+/// measured failures start at 16384 terms per split), so its limit is lower.
+constexpr int64_t NATIVE_TWO_STAGE_NUMERICS_CHAIN = 8192;
+
+/// Whether the long-reduction rule refuses a native dense wgrad kernel with launch-time
+/// @p split (0 or 1: unsplit) and @p twoStage on a @p reduction long problem.
+inline bool nativeRefusedOnLongReduction(bool twoStage, int64_t split, int64_t reduction)
+{
+    const auto chain = ceilDiv(reduction, std::max<int64_t>(1, split));
+    return twoStage ? chain > NATIVE_TWO_STAGE_NUMERICS_CHAIN
+                    : chain >= SINGLE_STAGE_NUMERICS_REDUCTION;
 }
 
 /// gfx942_conv_wgrad_aot_split_k for a two-stage binary: resolve_conv_split_k("wgrad",

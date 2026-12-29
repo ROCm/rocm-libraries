@@ -1266,6 +1266,32 @@ def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
     return min(GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K, max(1, -(-reduction // chain)))
 
 
+#: The long-reduction numerics rule of the gfx942 wgrad engine
+#: (``wgrad::refusedOnLongReduction`` of its native pack). On a long reduction
+#: (N * Ho * Wo) a dW element near zero can land outside the strict 16-bit tolerance of a
+#: float64 reference whatever the accumulation order, and the (problem, kernel) pairs that do
+#: change with the input data, so beyond these lengths the engine does not offer the kernels
+#: that sum the reduction in one chain (single-stage instances; every measured failure starts
+#: at 73728 terms) or the two-stage ones of the transpose-pack store (``kgroup``; the
+#: measured failures are the 4718592-term reductions).
+GFX942_SINGLE_STAGE_NUMERICS_REDUCTION = 49152
+GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION = 2097152
+
+
+def gfx942_wgrad_refused_on_long_reduction(
+    identity: KernelIdentity, problem: ConvProblem
+) -> bool:
+    """Whether the gfx942 wgrad engine refuses the implicit-GEMM ``identity`` on
+    ``problem``'s long reduction (see :data:`GFX942_SINGLE_STAGE_NUMERICS_REDUCTION`).
+    """
+    reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
+    if not identity.two_stage:
+        return reduction >= GFX942_SINGLE_STAGE_NUMERICS_REDUCTION
+    return (
+        identity.kgroup != 0 and reduction >= GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION
+    )
+
+
 def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
     """The split-K degree a gfx942 implicit-GEMM wgrad instance runs
     ``problem`` at: the rule the packaged gfx942 wgrad engine

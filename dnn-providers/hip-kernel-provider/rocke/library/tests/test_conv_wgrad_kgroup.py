@@ -298,5 +298,63 @@ class TestKGroupGrid(unittest.TestCase):
             self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
 
 
+class TestLongReductionRule(unittest.TestCase):
+    def _identity(self, **kw):
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        base = dict(
+            arch="gfx942",
+            direction="wgrad",
+            algorithm="implicit_gemm",
+            dtype_a="bf16",
+            dtype_b="bf16",
+            dtype_d="bf16",
+            tile_m=128,
+            tile_n=128,
+            tile_k=64,
+            warp_m=2,
+            warp_n=4,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=16,
+            pipeline="mem",
+            epilogue="cshuffle",
+            wave_size=64,
+            vector_size_a=8,
+            vector_size_b=8,
+            vector_size_c=8,
+        )
+        base.update(kw)
+        return KernelIdentity(**base)
+
+    def _problem(self, n, ho):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        return ConvProblem(N=n, Hi=ho, Wi=ho, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+
+    def test_single_stage_and_two_stage_kgroup_limits(self):
+        from dispatch import grouped_convolution as gc
+
+        single = self._identity()
+        packed_single = self._identity(kgroup=2)
+        two_stage = self._identity(
+            epilogue="default", two_stage=True, split_k=2, ws_replicas=8
+        )
+        packed = self._identity(
+            epilogue="default", two_stage=True, split_k=2, ws_replicas=8, kgroup=2
+        )
+        self.assertLess(gc.GFX942_SINGLE_STAGE_NUMERICS_REDUCTION, 73728)
+        self.assertLess(gc.GFX942_KGROUP_TWO_STAGE_NUMERICS_REDUCTION, 4718592)
+        short = self._problem(8, 64)  # 32768
+        long = self._problem(8, 96)  # 73728
+        huge = self._problem(8, 768)  # 4718592
+        for identity in (single, packed_single):
+            self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(identity, short))
+            self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(identity, long))
+        self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(two_stage, huge))
+        self.assertFalse(gc.gfx942_wgrad_refused_on_long_reduction(packed, long))
+        self.assertTrue(gc.gfx942_wgrad_refused_on_long_reduction(packed, huge))
+
+
 if __name__ == "__main__":
     unittest.main()
