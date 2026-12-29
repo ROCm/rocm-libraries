@@ -16,6 +16,9 @@ compiler build listed in ``conv_instance_allocation_validated.json``; under
 any other they skip, waiting for the build-variant lane, and say which command
 validates a build. Under a build the health budgets know and that list does
 not they fail: whoever blessed the budgets for it owes the validation too.
+An instance the budgets record as one the loaded compiler cannot build is
+compiled all the same: it skips when its compile fails, as in the health
+check, and fails when it builds, because the entry is stale.
 
 ``ROCKE_CONV_HEALTH_IDS=<file>`` (one instance id per line) selects instances,
 as for ``test_conv_instance_health.py``. The rest of the file tests the check
@@ -86,23 +89,55 @@ def validated_compiler() -> dict:
 
 
 @pytest.fixture(scope="module")
-def cannot_build(validated_compiler) -> dict:
-    """The instances the health budgets record this compiler cannot build."""
-    return dict(
-        rules.budgets_for(rules.load_budgets(), validated_compiler).cannot_build
-    )
+def budgets(validated_compiler) -> rules.CompilerBudgets:
+    """The health budgets of the loaded compiler, for the instances they
+    record it cannot build."""
+    return rules.budgets_for(rules.load_budgets(), validated_compiler)
+
+
+def _known_cannot_build(
+    ref: collect.InstanceRef, record: dict, budgets: rules.CompilerBudgets
+) -> str | None:
+    """The recorded reason when ``record`` is the compile failure the budgets'
+    ``cannot_build`` entry of ``ref`` excuses, by the health check's own rule;
+    None when it is anything else. Fails when the instance has an entry and
+    its kernels compile."""
+    unjudged = [k for k in record["kernels"] if k["status"] == allocation.NOT_CHECKABLE]
+    uncompiled = [k for k in unjudged if k["stage"] == "compile"]
+    if ref.id in budgets.cannot_build and record["kernels"] and not uncompiled:
+        pytest.fail(
+            f"{ref.id} ({ref.label}) builds under the loaded compiler, but "
+            f"conv_instance_health_budgets.json lists it under cannot_build of "
+            f"{budgets.key} ({budgets.cannot_build[ref.id]}): a stale entry. Drop "
+            f"it: {rules.BLESS_COMMAND}",
+            pytrace=False,
+        )
+    if (
+        not uncompiled
+        or len(uncompiled) != len(unjudged)
+        or record["status"] == allocation.MISCOMPILED
+        or not collect._compiler_cannot_build(ref.llvm_flavor)
+    ):
+        return None
+    failed = {
+        "status": collect.COMPILER_CANNOT_BUILD,
+        "llvm_flavor": ref.llvm_flavor,
+        "error": record.get("why"),
+    }
+    return rules.check(ref.id, failed, budgets).known_cannot_build
 
 
 @pytest.mark.parametrize("ref", _SELECTED, ids=[r.id for r in _SELECTED])
-def test_instance_reloads_what_it_stored(ref: collect.InstanceRef, cannot_build):
+def test_instance_reloads_what_it_stored(ref: collect.InstanceRef, budgets):
     require_comgr_target(ref.arch)
-    if ref.id in cannot_build:
+    record = allocation.check_instance(ref.id)
+    known = _known_cannot_build(ref, record, budgets)
+    if known is not None:
         skip_until(
             BUILD_VARIANT,
-            reason=f"the loaded compiler cannot build {ref.id}, as recorded in "
-            f"conv_instance_health_budgets.json: {cannot_build[ref.id]}",
+            reason=f"the loaded compiler ({budgets.key}) cannot build {ref.id}, as "
+            f"recorded in conv_instance_health_budgets.json: {known}",
         )
-    record = allocation.check_instance(ref.id)
     assert (
         record["status"] == allocation.OK
     ), f"{ref.id} ({ref.label}) is {record['status']}: {record.get('why')}. " + (
@@ -743,6 +778,35 @@ def test_a_build_with_budgets_and_no_validation_fails_and_an_unknown_one_skips()
     for budgets in (exact, {"compilers": {"llvm24": {}}}):
         with pytest.raises(pytest.fail.Exception, match="alloc-check --validate"):
             _require_validated(build, budgets, other)
+
+
+def test_a_cannot_build_entry_excuses_a_compile_failure_only(monkeypatch):
+    ref = collect.InstanceRef("i", "label", "gfx950", "fwd", "a", "fp16", "llvm24")
+    listed = rules.CompilerBudgets("k", known=True, cannot_build={"i": "too new"})
+    unlisted = rules.CompilerBudgets("k", known=True)
+    older = {"llvm24": True}
+    monkeypatch.setattr(collect, "_compiler_cannot_build", lambda f: older[f])
+    uncompiled = _kernel("k", status="not_checkable", stage="compile", why="x")
+    failed = _instance(uncompiled)
+    assert _known_cannot_build(ref, failed, listed) == "too new"
+    assert _known_cannot_build(ref, failed, unlisted) is None
+    # It builds: the entry is stale, and says so instead of hiding the instance.
+    for built in (
+        _instance(_kernel("k")),
+        _instance(_kernel("k", status="miscompiled")),
+        _instance(_kernel("k", status="not_checkable", stage="dump", why="x")),
+    ):
+        with pytest.raises(pytest.fail.Exception, match="a stale entry"):
+            _known_cannot_build(ref, built, listed)
+        assert _known_cannot_build(ref, built, unlisted) is None
+    # Not the compiler's failure alone, so not excused: a miscompiled kernel
+    # beside it, IR that does not build, a compiler new enough for the IR.
+    beside = _instance(uncompiled, _kernel("k2", status="miscompiled"))
+    assert _known_cannot_build(ref, beside, listed) is None
+    no_ir = {"status": "not_checkable", "stage": "build", "why": "x", "kernels": []}
+    assert _known_cannot_build(ref, no_ir, listed) is None
+    older["llvm24"] = False
+    assert _known_cannot_build(ref, failed, listed) is None
 
 
 def test_the_validated_file_names_compiler_builds_and_fixtures():
