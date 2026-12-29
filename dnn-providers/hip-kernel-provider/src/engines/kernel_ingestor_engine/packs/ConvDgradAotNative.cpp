@@ -41,6 +41,7 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3dFold.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
@@ -184,6 +185,8 @@ constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "_gfx1250_conv_dgrad.problem",
                                 &gfx1250ConvDgradAotKpackModuleCache,
                                 ""};
+/// The binding, the problem, the dtype and the layouts; a folded 3-D graph's depth fold
+/// follows them (conv_aot::isProblemToken).
 constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 
 struct Binding
@@ -201,7 +204,51 @@ struct MatchedProblem
     data_objects::DataType dtype;
     /// How the graph stores dY, W and dX.
     std::array<conv_aot::Layout, 3> layouts;
+    /// How the operands of a folded 3-D graph are stored (conv_aot::foldTo2d); the default
+    /// for a 2-D graph.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_aot::DepthFold depth = {};
 };
+
+/// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
+/// every other graph.
+std::optional<MatchedProblem> matchFolded(const Engine& engine, const MatchContext& context)
+{
+    const auto match3d
+        = conv_aot::matchConv3d<data_objects::ConvolutionBwdAttributes,
+                                data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+            context, engine.target.arch, engine.target.waveSize);
+    const auto fold = match3d ? conv_aot::foldTo2d(*match3d) : std::nullopt;
+    if(!fold)
+    {
+        return std::nullopt;
+    }
+    const dgrad::Problem problem{fold->n,
+                                 fold->c,
+                                 fold->k,
+                                 fold->hi,
+                                 fold->wi,
+                                 fold->y,
+                                 fold->x,
+                                 fold->strideH,
+                                 fold->strideW,
+                                 fold->padH,
+                                 fold->padW,
+                                 1,
+                                 1,
+                                 1};
+    const auto geometry = dgrad::deriveGeometry(problem);
+    if(!geometry)
+    {
+        return std::nullopt;
+    }
+    return MatchedProblem{Binding{match3d->uids[2], match3d->uids[1], match3d->uids[0]},
+                          problem,
+                          *geometry,
+                          match3d->dtype,
+                          {fold->layouts[2], fold->layouts[1], fold->layouts[0]},
+                          fold->depth};
+}
 
 using conv_aot::packedLayout;
 
@@ -213,6 +260,13 @@ using conv_aot::packedLayout;
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
+    if(&engine == &GFX950_ENGINE)
+    {
+        if(auto folded = matchFolded(engine, context))
+        {
+            return folded;
+        }
+    }
     const auto* node
         = conv_aot::matchBackwardConvNode<data_objects::ConvolutionBwdAttributes,
                                           data_objects::NodeAttributes::ConvolutionBwdAttributes>(
@@ -309,32 +363,34 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
 }
 
 /// The problem token's value: the binding, the problem in dgrad::Problem's field order, the
-/// dtype, then the layouts of dY, W and dX. The geometry is derived from the problem again
-/// on reading.
+/// dtype, the layouts of dY, W and dX, then a folded 3-D graph's depth fold. The geometry
+/// is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
-    return {matched.binding.dy,
-            matched.binding.w,
-            matched.binding.dx,
-            p.n,
-            p.c,
-            p.k,
-            p.hi,
-            p.wi,
-            p.y,
-            p.x,
-            p.strideH,
-            p.strideW,
-            p.padH,
-            p.padW,
-            p.dilationH,
-            p.dilationW,
-            p.groups,
-            static_cast<int64_t>(matched.dtype),
-            static_cast<int64_t>(matched.layouts[0]),
-            static_cast<int64_t>(matched.layouts[1]),
-            static_cast<int64_t>(matched.layouts[2])};
+    std::vector<int64_t> values{matched.binding.dy,
+                                matched.binding.w,
+                                matched.binding.dx,
+                                p.n,
+                                p.c,
+                                p.k,
+                                p.hi,
+                                p.wi,
+                                p.y,
+                                p.x,
+                                p.strideH,
+                                p.strideW,
+                                p.padH,
+                                p.padW,
+                                p.dilationH,
+                                p.dilationW,
+                                p.groups,
+                                static_cast<int64_t>(matched.dtype),
+                                static_cast<int64_t>(matched.layouts[0]),
+                                static_cast<int64_t>(matched.layouts[1]),
+                                static_cast<int64_t>(matched.layouts[2])};
+    conv_aot::appendDepthFold(values, matched.depth);
+    return values;
 }
 
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
@@ -346,7 +402,7 @@ std::optional<MatchedProblem>
     const auto it = bound.find(std::string(engine.problemToken));
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
+    if(!conv_aot::isProblemToken(values, PROBLEM_TOKEN_SIZE))
     {
         return matchProblem(engine, context);
     }
@@ -363,7 +419,8 @@ std::optional<MatchedProblem>
         problem,
         *geometry,
         static_cast<data_objects::DataType>(v[17]),
-        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])}};
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])},
+        conv_aot::depthFoldOf(v, PROBLEM_TOKEN_SIZE)};
 }
 
 template <const Engine& E>
@@ -837,7 +894,12 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
     const auto& g = matched.geometry;
     return conv_nchw::stage(
         plan.workspaceBytes(),
-        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
+        {conv_nchw::Operand{matched.layouts[0],
+                            true,
+                            p.n / matched.depth.planes,
+                            p.k,
+                            g.ho * g.wo * matched.depth.planes,
+                            g.tensorBytes[0]},
          conv_nchw::Operand{wInPlace ? conv_aot::Layout::NHWC : matched.layouts[1],
                             true,
                             p.k,
@@ -848,10 +910,13 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
                             flipFromNhwc},
          conv_nchw::Operand{dxInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
-                            p.n,
+                            p.n / matched.depth.planes,
                             p.c,
-                            p.hi * p.wi,
-                            g.tensorBytes[2]}});
+                            p.hi * p.wi * matched.depth.planes,
+                            g.tensorBytes[2],
+                            false,
+                            false,
+                            matched.depth.samples}});
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -1168,6 +1233,22 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     }
     // A flex kernel that stores dX NCHW (onchw) writes the graph's dX in place.
     const auto outNchw = prepared.outNchw;
+    // A folded 3-D graph's NCDHW dX is not the 2-D problem's packed NCHW dX.
+    if(outNchw > 0 && !matched.depth.addressable())
+    {
+        return std::nullopt;
+    }
+    // The gfx950 scalar-width cells divide every channel count. They cover the folded 3-D
+    // graphs whose odd C and K no wider cell addresses, and are no candidate of any other.
+    const auto* gemm = prepared.instance && prepared.instance->implicit
+                           ? &*prepared.instance->implicit
+                           : nullptr;
+    if(E.target.arch == dgrad::GFX950.arch && gemm != nullptr && gemm->vectorA == 1
+       && gemm->vectorB == 1 && gemm->vectorC == 1
+       && (matched.depth.addressable() || matched.problem.c % 2 == 0 || matched.problem.k % 2 == 0))
+    {
+        return std::nullopt;
+    }
     if(prepared.flex && prepared.flex->onchw
        && (outNchw == 0 || prepared.flex->splitC != 1
            || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
@@ -1276,7 +1357,7 @@ std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
         return matched.layouts[operand] == conv_aot::Layout::NCHW
                || native::nhwcIsAlsoNchw(channels, pixels);
     };
-    if(!prepared.native || prepared.dtype != dtypeName(matched.dtype)
+    if(!prepared.native || matched.depth.samples || prepared.dtype != dtypeName(matched.dtype)
        || !readsNchw(0, p.k, g.ho * g.wo) || !readsNchw(1, p.c / p.groups, p.y * p.x)
        || !readsNchw(2, p.c, p.hi * p.wi))
     {
@@ -1304,6 +1385,11 @@ std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
              weights.transposeBytes});
     }
     staged.staging.workspaceBytes = weights.workspaceBytes;
+    // A folded 3-D graph's planes, as the packed images the kernel addresses.
+    conv_aot::stagePlaneCopy(
+        staged.staging, matched.depth, matched.layouts[0], 0, true, p.n, p.k, g.ho * g.wo);
+    conv_aot::stagePlaneCopy(
+        staged.staging, matched.depth, matched.layouts[2], 2, false, p.n, p.c, p.hi * p.wi);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staged.staging))
     {
         return std::nullopt;
@@ -1711,6 +1797,10 @@ public:
     {
         return _transposes;
     }
+    const conv_nchw::Staging& staging() const
+    {
+        return _staged.staging;
+    }
 
 private:
     Binding _binding;
@@ -1820,6 +1910,7 @@ void launchNative(const PreparedNativeDgrad& prepared,
 {
     const auto& plan = prepared.plan();
     const auto& weights = prepared.weights();
+    const auto workspaceBytes = prepared.staging().workspaceBytes;
     if(!dgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(tensors[0]),
                                          reinterpret_cast<uintptr_t>(tensors[1]),
                                          reinterpret_cast<uintptr_t>(tensors[2])},
@@ -1831,7 +1922,7 @@ void launchNative(const PreparedNativeDgrad& prepared,
                           "requires nonoverlapping gradient, filter, and input-gradient "
                           "storage"));
     }
-    if(weights.workspaceBytes > 0
+    if(workspaceBytes > 0
        && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1845,7 +1936,7 @@ void launchNative(const PreparedNativeDgrad& prepared,
                                              reinterpret_cast<uintptr_t>(tensors[2])},
                                             plan.graphBytes,
                                             reinterpret_cast<uintptr_t>(workspace),
-                                            weights.workspaceBytes))
+                                            workspaceBytes))
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1857,6 +1948,8 @@ void launchNative(const PreparedNativeDgrad& prepared,
     void* filter = weights.staged ? bytes + weights.kernelOffset : tensors[1];
     // W KCYX into its per-group [cpg*KH*KW][kpg] transpose, ahead of every launch.
     conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
+    // dY and dX, or their planes as packed images (a folded 3-D graph).
+    const auto images = conv_nchw::planeOperands(prepared.staging(), tensors, workspace);
     if(weights.pad)
     {
         // [G * cpg * KH * KW] rows of kpg channels into rows of the padded width; the pad
@@ -1879,17 +1972,17 @@ void launchNative(const PreparedNativeDgrad& prepared,
                  "native NCHW padded filter copy");
     }
     // The conv's own output: dX, or the split-C slab / dpw: dXs at the workspace start.
-    void* convOut = plan.reduce || plan.scatter ? static_cast<void*>(bytes) : tensors[2];
+    void* convOut = plan.reduce || plan.scatter ? static_cast<void*>(bytes) : images[2];
     launchNativeDirect(prepared.conv().kernelForStream(stream),
                        stream,
-                       {tensors[0], filter, convOut},
+                       {images[0], filter, convOut},
                        plan.convBytes,
                        plan.convArgs);
     if(plan.reduce)
     {
         launchNativeDirect(prepared.second()->kernelForStream(stream),
                            stream,
-                           {bytes, filter, tensors[2]},
+                           {bytes, filter, images[2]},
                            plan.reduceBytes,
                            plan.reduceArgs);
     }
@@ -1897,7 +1990,7 @@ void launchNative(const PreparedNativeDgrad& prepared,
     {
         // dX[:, :, ::2, ::2] = dXs, every other element of dX zero.
         void* xs = bytes;
-        void* dx = tensors[2];
+        void* dx = images[2];
         const auto& args = plan.scatter->args;
         std::array<void*, 2 + std::tuple_size_v<std::decay_t<decltype(args)>>> params{};
         params[0] = static_cast<void*>(&xs);
@@ -1908,6 +2001,7 @@ void launchNative(const PreparedNativeDgrad& prepared,
         }
         prepared.second()->kernelForStream(stream).launchWithParams(stream, params.data());
     }
+    conv_nchw::launchOutputTransposes(prepared.transposes(), stream, tensors, workspace);
 }
 
 /// launch() of a native-NCHW kernel: the graph's buffers (non-null, 16-byte aligned, as
@@ -2247,10 +2341,11 @@ public:
             }
         }
         const auto& bytes = dgradPrepared.bytes();
+        const auto graphBytes = conv_nchw::graphBytes(dgradPrepared.staging(), bytes);
         const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(dy),
                                                  reinterpret_cast<uintptr_t>(w),
                                                  reinterpret_cast<uintptr_t>(dx)};
-        if(!dgrad::bufferRangesDoNotOverlap(addresses, bytes))
+        if(!dgrad::bufferRangesDoNotOverlap(addresses, graphBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -2271,8 +2366,10 @@ public:
         // tensors: the steps below see only the copies, so they cannot tell that an input
         // transpose would write over an NCHW input not read yet, or that a record table
         // would land in a tensor.
-        if(!conv_aot::workspaceOverlapsNoTensor(
-               addresses, bytes, reinterpret_cast<uintptr_t>(workspace), staging.workspaceBytes))
+        if(!conv_aot::workspaceOverlapsNoTensor(addresses,
+                                                graphBytes,
+                                                reinterpret_cast<uintptr_t>(workspace),
+                                                staging.workspaceBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,

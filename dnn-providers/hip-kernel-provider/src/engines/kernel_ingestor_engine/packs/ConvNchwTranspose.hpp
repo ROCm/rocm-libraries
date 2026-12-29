@@ -26,6 +26,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwPrepContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
+#include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_fwd_aot/ConvNcdhwResampleContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_fwd_aot/ConvNchwTailContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
@@ -52,6 +53,7 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw
 
 using conv_aot::Layout;
 namespace contract = hkp_conv_nchw_transpose;
+namespace resample = hkp_conv_ncdhw_resample;
 using hipdnn_plugin_sdk::ingestor::KernelArgument;
 using hipdnn_plugin_sdk::ingestor::KernelDefinition;
 using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
@@ -94,6 +96,9 @@ struct Operand
     /// With flipFilter: the graph's filter is NHWC (KYXC), so the NHWC copy is made from it
     /// (an NCHW operand's copy is made from KCYX); the one operand of an NHWC graph staged.
     bool flipFromNhwc = false;
+    /// The input side of a strided 1x1x1 convolution (NCDHW): its NHWC copy holds the dense
+    /// samples only, moved by ConvNcdhwGather16 (an input) or ConvNcdhwScatter16 (an output).
+    std::optional<resample::Args> samples = std::nullopt;
 
     /// The transpose between the graph's NCHW tensor and its NHWC copy: NCHW to NHWC for
     /// an input, NHWC to NCHW for an output.
@@ -117,6 +122,10 @@ struct StagedOperand
     bool flip = false;
     /// With flip: the source filter is NHWC (KYXC).
     bool flipFromNhwc = false;
+    /// The copy holds a strided NCDHW tensor's dense samples (Operand::samples).
+    std::optional<resample::Args> samples = std::nullopt;
+    /// The copy is an NCDHW tensor's planes as packed NCHW images (planeCopy).
+    std::optional<resample::PlaneArgs> planes = std::nullopt;
 };
 
 /// The NHWC copies of a convolution's NCHW operands. The convolution's own workspace keeps
@@ -139,6 +148,23 @@ struct Staging
     }
 };
 
+/// The storage of a graph's tensors whose convolution takes @p bytes: a tensor staged as its
+/// dense samples (Operand::samples) spans its whole strided volume.
+inline std::array<int64_t, 3> graphBytes(const Staging& staging, std::array<int64_t, 3> bytes)
+{
+    constexpr int64_t ELEMENT_BYTES = 2;
+    for(const auto& operand : staging.operands)
+    {
+        if(operand.samples)
+        {
+            const auto& args = *operand.samples;
+            bytes[operand.operand]
+                = ELEMENT_BYTES * args.batch * args.channels * args.di * args.hi * args.wi;
+        }
+    }
+    return bytes;
+}
+
 /// The staging of @p operands after @p base bytes of the convolution's own workspace;
 /// workspaceBytes is @p base when every operand is NHWC.
 inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
@@ -159,7 +185,8 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
                                     offset,
                                     operand.bytes,
                                     operand.flipFilter,
-                                    operand.flipFromNhwc});
+                                    operand.flipFromNhwc,
+                                    operand.samples});
         end = offset + operand.bytes;
     }
     staging.workspaceBytes = end;
@@ -180,16 +207,18 @@ struct WgradExtents
 };
 
 /// The NHWC copies of a wgrad convolution's NCHW operands (dY, X, dW in @p layouts, of
-/// @p bytes each, dW at its graph tensor's width) after @p base bytes of its own workspace.
+/// @p bytes each, dW at its graph tensor's width) after @p base bytes of its own workspace;
+/// @p samples: X is a strided NCDHW tensor staged as its dense samples (Operand::samples).
 /// One rule for every wgrad engine (ConvWgradAotNative, Gfx942ConvWgradNative).
 inline Staging stageWgrad(int64_t base,
                           const std::array<Layout, 3>& layouts,
                           const WgradExtents& e,
-                          const std::array<int64_t, 3>& bytes)
+                          const std::array<int64_t, 3>& bytes,
+                          const std::optional<resample::Args>& samples = std::nullopt)
 {
     return stage(base,
                  {Operand{layouts[0], true, e.n, e.k, e.outPixels, bytes[0]},
-                  Operand{layouts[1], true, e.n, e.c, e.inPixels, bytes[1]},
+                  Operand{layouts[1], true, e.n, e.c, e.inPixels, bytes[1], false, false, samples},
                   Operand{layouts[2], false, e.k, e.cpg, e.taps, bytes[2]}});
 }
 
@@ -557,8 +586,79 @@ inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
     return isPipelineKernel(kernel, waveSize, "tail");
 }
 
+/// Every ConvNcdhwGather16 and ConvNcdhwScatter16 kernel the conv AOT engines have loaded:
+/// an engine bundle ships the one of its direction.
+inline HelperRegistry<BundleKey>& resampleRegistry()
+{
+    static HelperRegistry<BundleKey> s_registry;
+    return s_registry;
+}
+
+/// Every ConvNcdhwPlanes16 kernel the conv AOT engines have loaded.
+inline HelperRegistry<BundleKey>& planeRegistry()
+{
+    static HelperRegistry<BundleKey> s_registry;
+    return s_registry;
+}
+
+/// Stages operand @p operand of a native-NCHW kernel, an NCDHW activation of @p images images
+/// (@p planes per volume) of @p channels channels and @p pixels pixels, as packed NCHW images
+/// at the end of @p staging: ConvNcdhwPlanes16 copies an input's before the convolution and an
+/// output's after it.
+inline void planeCopy(Staging& staging,
+                      size_t operand,
+                      bool input,
+                      int64_t planes,
+                      int64_t images,
+                      int64_t channels,
+                      int64_t pixels)
+{
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    StagedOperand staged{
+        operand, input, {}, alignStaging(staging.workspaceBytes), 2 * images * channels * pixels};
+    staged.planes = resample::PlaneArgs{i32(images / planes),
+                                        i32(input ? channels : planes),
+                                        i32(input ? planes : channels),
+                                        i32(pixels)};
+    staging.workspaceBytes = staged.offset + staged.bytes;
+    staging.operands.push_back(staged);
+}
+
+/// The grid of the resample or plane-copy launch of @p operand; 0 when it cannot run.
+inline int64_t resampleGrid(const StagedOperand& operand)
+{
+    return operand.samples ? resample::gridBlocks(*operand.samples)
+                           : resample::planeGridBlocks(*operand.planes);
+}
+
+/// The kernel @p engine ships in @p archive that makes the copy of a sampled or plane-copied
+/// @p operand.
+inline std::optional<KernelDefinition> resampleKernel(std::string_view engine,
+                                                      const std::string& archive,
+                                                      const StagedOperand& operand)
+{
+    return (operand.samples ? resampleRegistry() : planeRegistry())
+        .find(BundleKey{std::string(engine), archive});
+}
+
+/// The arguments of a resample launch as the kernels take them, in resample::Args' order.
+inline std::array<int32_t, resample::ARG_COUNT> resampleValues(const resample::Args& args)
+{
+    return {args.batch,
+            args.channels,
+            args.di,
+            args.hi,
+            args.wi,
+            args.strideD,
+            args.strideH,
+            args.strideW,
+            args.dout,
+            args.ho,
+            args.wo};
+}
+
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
-/// its ConvNchwPrep or ConvNchwTail kernel; returns whether it was one.
+/// its ConvNchwPrep, ConvNchwTail or NCDHW resample kernel; returns whether it was one.
 inline bool fileTranspose(std::string_view engine, int64_t waveSize, const KernelDefinition& kernel)
 {
     if(isPrepKernel(kernel, waveSize))
@@ -569,6 +669,17 @@ inline bool fileTranspose(std::string_view engine, int64_t waveSize, const Kerne
     if(isTailKernel(kernel, waveSize))
     {
         tailRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
+        return true;
+    }
+    if(isPipelineKernel(kernel, waveSize, "gather3d")
+       || isPipelineKernel(kernel, waveSize, "scatter3d"))
+    {
+        resampleRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
+        return true;
+    }
+    if(isPipelineKernel(kernel, waveSize, "planes3d"))
+    {
+        planeRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     const auto variant = transposeVariantOf(kernel, waveSize);
@@ -600,6 +711,16 @@ inline std::optional<std::vector<Variant>>
             chosen.push_back(Variant{Shape::TILE, 1});
             continue;
         }
+        if(operand.samples || operand.planes)
+        {
+            // No transpose kernel: the resample kernels make the copy (placeholder).
+            if(!resampleKernel(engine, archive, operand) || resampleGrid(operand) < 1)
+            {
+                return std::nullopt;
+            }
+            chosen.push_back(Variant{Shape::TILE, 1});
+            continue;
+        }
         const auto variant = selectVariant(operand.transpose, available);
         if(!variant)
         {
@@ -622,7 +743,41 @@ inline const std::vector<KernelArgument>& transposeSignature()
     return s_signature;
 }
 
-/// One staged operand ready to launch: its loaded transpose and its i32 arguments.
+/// The ABI of ConvNcdhwGather16 and ConvNcdhwScatter16 (ConvNcdhwResampleContract.hpp).
+inline const std::vector<KernelArgument>& resampleSignature()
+{
+    static const std::vector<KernelArgument> s_signature
+        = conv_aot::kernelSignature({{"src", true},
+                                     {"dst", true},
+                                     {"batch", false},
+                                     {"channels", false},
+                                     {"di", false},
+                                     {"hi", false},
+                                     {"wi", false},
+                                     {"strideD", false},
+                                     {"strideH", false},
+                                     {"strideW", false},
+                                     {"dout", false},
+                                     {"ho", false},
+                                     {"wo", false}});
+    return s_signature;
+}
+
+/// The ABI of ConvNcdhwPlanes16 (ConvNcdhwResampleContract.hpp).
+inline const std::vector<KernelArgument>& planeSignature()
+{
+    static const std::vector<KernelArgument> s_signature
+        = conv_aot::kernelSignature({{"src", true},
+                                     {"dst", true},
+                                     {"batch", false},
+                                     {"rows", false},
+                                     {"cols", false},
+                                     {"run", false}});
+    return s_signature;
+}
+
+/// One staged operand ready to launch: its loaded transpose and its i32 arguments, or, for a
+/// sampled or plane-copied operand, that copy's kernel, whose arguments are the operand's own.
 struct PreparedTranspose
 {
     IngestorKernelCode code;
@@ -652,6 +807,23 @@ inline std::vector<PreparedTranspose>
         const auto& operand = staging.operands[i];
         if(operand.flip)
         {
+            continue;
+        }
+        if(operand.samples || operand.planes)
+        {
+            const auto kernel = resampleKernel(engine, archive, operand);
+            if(!kernel)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    std::string(engine) + " lost an NCDHW resample kernel it matched with");
+            }
+            auto code = buildIngestorKernelCode(
+                loader, context, *kernel, operand.samples ? resampleSignature() : planeSignature());
+            code.setBlockSize(static_cast<unsigned int>(resample::BLOCK_THREADS), 1, 1);
+            code.setGridSize(static_cast<unsigned int>(resampleGrid(operand)), 1, 1);
+            code.setSharedMemBytes(0);
+            prepared.push_back({std::move(code), operand, {}});
             continue;
         }
         const auto& variant = (*variants)[i];
@@ -729,8 +901,9 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
     for(size_t i = 0; i < staging.operands.size() && i < variants.size(); ++i)
     {
         const auto& operand = staging.operands[i];
-        if(!operand.input)
+        if(!operand.input || operand.samples)
         {
+            // A sampled input keeps its own launch (PreparedPrep::separate).
             continue;
         }
         if(operand.flip)
@@ -826,7 +999,37 @@ struct PreparedPrep
 {
     IngestorKernelCode code;
     PrepPlan plan;
+    /// The sampled inputs, which no prep task moves: launched on their own, before it.
+    std::vector<PreparedTranspose> separate;
 };
+
+namespace detail
+{
+
+/// Launches the resample or plane-copy kernel of @p prepared on @p stream from @p src to @p dst.
+inline void
+    launchResample(const PreparedTranspose& prepared, hipStream_t stream, void* src, void* dst)
+{
+    std::vector<int32_t> values;
+    if(prepared.operand.samples)
+    {
+        const auto args = resampleValues(*prepared.operand.samples);
+        values.assign(args.begin(), args.end());
+    }
+    else
+    {
+        const auto& args = *prepared.operand.planes;
+        values = {args.batch, args.rows, args.cols, args.run};
+    }
+    std::vector<void*> params{static_cast<void*>(&src), static_cast<void*>(&dst)};
+    for(auto& value : values)
+    {
+        params.push_back(&value);
+    }
+    prepared.code.kernelForStream(stream).launchWithParams(stream, params.data());
+}
+
+} // namespace detail
 
 /// Whether @p engine can make a flipped filter copy in @p archive: it ships ConvNchwPrep
 /// there (the copy has no separate launch).
@@ -862,7 +1065,17 @@ inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoa
     code.setGridSize(static_cast<unsigned int>(plan->blocks), 1, 1);
     // Every task stages through statically allocated LDS.
     code.setSharedMemBytes(0);
-    return PreparedPrep{std::move(code), std::move(*plan)};
+    Staging sampled;
+    for(const auto& operand : staging.operands)
+    {
+        if(operand.input && operand.samples)
+        {
+            sampled.operands.push_back(operand);
+        }
+    }
+    return PreparedPrep{std::move(code),
+                        std::move(*plan),
+                        prepareTransposes(loader, context, engine, archive, sampled)};
 }
 
 /// Launches @p prepared on @p stream: the staged inputs from @p tensors into their copies
@@ -874,6 +1087,13 @@ inline void launchPrep(const PreparedPrep& prepared,
                        void* zero,
                        void* table)
 {
+    for(const auto& sampled : prepared.separate)
+    {
+        detail::launchResample(sampled,
+                               stream,
+                               tensors[sampled.operand.operand],
+                               static_cast<char*>(workspace) + sampled.operand.offset);
+    }
     auto args = prepared.plan.args;
     for(size_t i = 0; i < prepared.plan.transposes.size(); ++i)
     {
@@ -982,7 +1202,7 @@ inline std::optional<TailPlan> planTail(const Staging& staging, const TailSource
             output = &operand;
         }
     }
-    if(output == nullptr)
+    if(output == nullptr || output->samples)
     {
         return std::nullopt;
     }
@@ -1107,8 +1327,9 @@ inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
                              const std::array<void*, 3>& tensors,
                              void* workspace)
 {
-    for(const auto& [code, operand, values] : prepared)
+    for(const auto& transpose : prepared)
     {
+        const auto& [code, operand, values] = transpose;
         if(operand.input != inputs)
         {
             continue;
@@ -1116,6 +1337,11 @@ inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
         void* copy = static_cast<char*>(workspace) + operand.offset;
         void* src = inputs ? tensors[operand.operand] : copy;
         void* dst = inputs ? copy : tensors[operand.operand];
+        if(operand.samples || operand.planes)
+        {
+            launchResample(transpose, stream, src, dst);
+            continue;
+        }
         std::array<void*, 5> params{static_cast<void*>(&src),
                                     static_cast<void*>(&dst),
                                     const_cast<int32_t*>(values.data()),
@@ -1146,6 +1372,22 @@ inline void launchOutputTransposes(const std::vector<PreparedTranspose>& prepare
                                    void* workspace)
 {
     detail::launchTransposes(prepared, stream, false, tensors, workspace);
+}
+
+/// @p tensors with each plane-copied operand of @p staging replaced by its packed NCHW copy in
+/// @p workspace: the activations a native-NCHW kernel addresses.
+inline std::array<void*, 3>
+    planeOperands(const Staging& staging, const std::array<void*, 3>& tensors, void* workspace)
+{
+    auto pointers = tensors;
+    for(const auto& operand : staging.operands)
+    {
+        if(operand.planes)
+        {
+            pointers[operand.operand] = static_cast<char*>(workspace) + operand.offset;
+        }
+    }
+    return pointers;
 }
 
 /// @p tensors with each staged operand replaced by its NHWC copy in @p workspace: the

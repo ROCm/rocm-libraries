@@ -37,6 +37,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAot3d.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAot3dFold.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradDispatch.hpp"
@@ -101,7 +102,7 @@ constexpr std::string_view X_TOKEN = "gfx950_conv_wgrad.x.uid";
 constexpr std::string_view DW_TOKEN = "gfx950_conv_wgrad.dw.uid";
 constexpr std::string_view PROBLEM_TOKEN = "_gfx950_conv_wgrad.problem";
 /// problemTokenValues' length: the binding (3), wgrad::Problem's 14 fields, the dtype (1),
-/// the layouts (3).
+/// the layouts (3), then a folded 3-D graph's depth fold.
 constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 constexpr std::string_view ARCH = "gfx950";
 
@@ -120,6 +121,10 @@ struct MatchedProblem
     data_objects::DataType dtype;
     /// How the graph stores dY, X and dW.
     std::array<conv_aot::Layout, 3> layouts;
+    /// How the operands of a folded 3-D graph are stored (conv_aot::foldTo2d); the default
+    /// for a 2-D graph.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    conv_aot::DepthFold depth = {};
 };
 
 using conv_aot::packedLayout;
@@ -151,6 +156,48 @@ std::optional<wgrad::Geometry> matchedGeometry(const wgrad::Problem& problem,
     return wgrad::deriveGeometry(slice);
 }
 
+/// The match of a 3-D graph that a 2-D problem computes (conv_aot::foldTo2d); nullopt for
+/// every other graph.
+std::optional<MatchedProblem> matchFolded(const MatchContext& context)
+{
+    const auto match3d
+        = conv_aot::matchConv3d<data_objects::ConvolutionWrwAttributes,
+                                data_objects::NodeAttributes::ConvolutionWrwAttributes>(
+            context, ARCH, wgrad::WAVE_SIZE);
+    const auto fold = match3d ? conv_aot::foldTo2d(*match3d) : std::nullopt;
+    if(!fold)
+    {
+        return std::nullopt;
+    }
+    const wgrad::Problem problem{fold->n,
+                                 fold->hi,
+                                 fold->wi,
+                                 fold->c,
+                                 fold->k,
+                                 fold->y,
+                                 fold->x,
+                                 fold->strideH,
+                                 fold->strideW,
+                                 fold->padH,
+                                 fold->padW,
+                                 1,
+                                 1,
+                                 1};
+    const std::array<conv_aot::Layout, 3> layouts{
+        fold->layouts[2], fold->layouts[0], fold->layouts[1]};
+    const auto geometry = matchedGeometry(problem, layouts);
+    if(!geometry)
+    {
+        return std::nullopt;
+    }
+    return MatchedProblem{Binding{match3d->uids[2], match3d->uids[0], match3d->uids[1]},
+                          problem,
+                          *geometry,
+                          match3d->dtype,
+                          layouts,
+                          fold->depth};
+}
+
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
 /// FLOAT accumulation, cross-correlation, 2-D padding that is symmetric per axis (pre ==
 /// post on H and on W, enforced by conv_aot::matchBackwardConvNode: wgrad::Problem carries
@@ -163,6 +210,10 @@ std::optional<wgrad::Geometry> matchedGeometry(const wgrad::Problem& problem,
 /// X.dims[1] / dW.dims[1] dividing dY's K.
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
+    if(auto folded = matchFolded(context))
+    {
+        return folded;
+    }
     const auto* node
         = conv_aot::matchBackwardConvNode<data_objects::ConvolutionWrwAttributes,
                                           data_objects::NodeAttributes::ConvolutionWrwAttributes>(
@@ -258,32 +309,34 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 }
 
 /// The problem token's value: the binding, the problem in wgrad::Problem's field order, the
-/// dtype, then the layouts of dY, X and dW. The geometry is derived from the problem again
-/// on reading.
+/// dtype, the layouts of dY, X and dW, then a folded 3-D graph's depth fold. The geometry
+/// is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
-    return {matched.binding.dy,
-            matched.binding.x,
-            matched.binding.dw,
-            p.n,
-            p.hi,
-            p.wi,
-            p.c,
-            p.k,
-            p.y,
-            p.x,
-            p.strideH,
-            p.strideW,
-            p.padH,
-            p.padW,
-            p.dilationH,
-            p.dilationW,
-            p.groups,
-            static_cast<int64_t>(matched.dtype),
-            static_cast<int64_t>(matched.layouts[0]),
-            static_cast<int64_t>(matched.layouts[1]),
-            static_cast<int64_t>(matched.layouts[2])};
+    std::vector<int64_t> values{matched.binding.dy,
+                                matched.binding.x,
+                                matched.binding.dw,
+                                p.n,
+                                p.hi,
+                                p.wi,
+                                p.c,
+                                p.k,
+                                p.y,
+                                p.x,
+                                p.strideH,
+                                p.strideW,
+                                p.padH,
+                                p.padW,
+                                p.dilationH,
+                                p.dilationW,
+                                p.groups,
+                                static_cast<int64_t>(matched.dtype),
+                                static_cast<int64_t>(matched.layouts[0]),
+                                static_cast<int64_t>(matched.layouts[1]),
+                                static_cast<int64_t>(matched.layouts[2])};
+    conv_aot::appendDepthFold(values, matched.depth);
+    return values;
 }
 
 std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
@@ -292,9 +345,9 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto it = bound.find(std::string(PROBLEM_TOKEN));
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    // problemTokenValues' 21 values: the binding (3), wgrad::Problem's 14 fields, the dtype,
-    // the layouts (3).
-    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
+    // problemTokenValues' values: the binding (3), wgrad::Problem's 14 fields, the dtype, the
+    // layouts (3) and the depth fold.
+    if(!conv_aot::isProblemToken(values, PROBLEM_TOKEN_SIZE))
     {
         return matchProblem(context);
     }
@@ -312,7 +365,8 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
         problem,
         *geometry,
         static_cast<data_objects::DataType>(v[17]),
-        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])}};
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])},
+        conv_aot::depthFoldOf(v, PROBLEM_TOKEN_SIZE)};
 }
 
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -515,8 +569,15 @@ conv_nchw::Staging
     }
     return conv_nchw::stageWgrad(plan.workspaceBytes(),
                                  layouts,
-                                 {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
-                                 wgrad::tensorBytes(p, g, 2));
+                                 {p.n / matched.depth.planes,
+                                  p.c,
+                                  p.k,
+                                  g.cpg,
+                                  g.ho * g.wo * matched.depth.planes,
+                                  p.hi * p.wi * matched.depth.planes,
+                                  p.y * p.x},
+                                 wgrad::tensorBytes(p, g, 2),
+                                 matched.depth.samples);
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -595,7 +656,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         }
     }
     const bool nativeDy = prepared.instance->direct && prepared.instance->direct->ndy;
-    if(nativeDy && matched.layouts[0] != conv_nchw::Layout::NCHW)
+    if(nativeDy && (matched.layouts[0] != conv_nchw::Layout::NCHW || matched.depth.planes != 1))
     {
         return std::nullopt; // ndy reads an NCHW dY only
     }
@@ -619,14 +680,56 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
 
+/// The packed images a native-NCHW kernel reads as dY and X on a folded 3-D graph
+/// (conv_aot::stagePlaneCopy), after @p base bytes of its own workspace; none on a 2-D graph.
+conv_nchw::Staging planeCopies(const MatchedProblem& matched, int64_t base)
+{
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    conv_nchw::Staging images;
+    images.workspaceBytes = base;
+    conv_aot::stagePlaneCopy(
+        images, matched.depth, matched.layouts[0], 0, true, p.n, p.k, g.ho * g.wo);
+    conv_aot::stagePlaneCopy(
+        images, matched.depth, matched.layouts[1], 1, true, p.n, p.c, p.hi * p.wi);
+    return images;
+}
+
 /// The plan of native-NCHW @p kernel on @p matched (native::nativeKernelPlan); nullopt
 /// for every other kernel. The matcher admits no fp32 dW.
 std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
                                                   const KernelDefinition& kernel)
 {
-    return native::nativeKernelPlan<&preparedOf,
-                                    &wgrad::deriveGeometry,
-                                    native::NativeFloatDw::NOT_MATCHED>(matched, kernel);
+    if(matched.depth.samples)
+    {
+        // X's samples are staged NHWC only.
+        return std::nullopt;
+    }
+    auto plan = native::nativeKernelPlan<&preparedOf,
+                                         &wgrad::deriveGeometry,
+                                         native::NativeFloatDw::NOT_MATCHED>(matched, kernel);
+    if(plan
+       && !conv_nchw::stagingVariants(
+           ENGINE_NAME, archiveOf(kernel), planeCopies(matched, plan->workspaceBytes)))
+    {
+        return std::nullopt;
+    }
+    return plan;
+}
+
+/// native::matchWgrad of the engine's pieces, with the plane copies of a folded 3-D graph
+/// after the plan's workspace.
+std::optional<native::WgradMatch> matchNative(const MatchContext& context,
+                                              const KernelDefinition& kernel)
+{
+    auto match = native::matchWgrad<&matchProblem, &nativeKernelPlan, &preparedOf>(context, kernel);
+    const auto matched = match ? matchProblem(context) : std::nullopt;
+    if(matched)
+    {
+        match->images = planeCopies(*matched, match->plan.workspaceBytes);
+        match->plan.workspaceBytes = match->images.workspaceBytes;
+    }
+    return match;
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -981,7 +1084,7 @@ public:
            = wgrad::launchBuffersError({reinterpret_cast<uintptr_t>(dy),
                                         reinterpret_cast<uintptr_t>(x),
                                         reinterpret_cast<uintptr_t>(dw)},
-                                       bytes,
+                                       conv_nchw::graphBytes(staging, bytes),
                                        !workspaces.empty() || !staging.operands.empty(),
                                        reinterpret_cast<uintptr_t>(workspace),
                                        workspaceBytes))
@@ -1150,12 +1253,7 @@ private:
 void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
 {
     static const native::NativeWgradEngine s_engine{
-        ENGINE_NAME,
-        "wgrad AOT",
-        &native::matchWgrad<&matchProblem, &nativeKernelPlan, &preparedOf>,
-        DY_TOKEN,
-        X_TOKEN,
-        DW_TOKEN};
+        ENGINE_NAME, "wgrad AOT", &matchNative, DY_TOKEN, X_TOKEN, DW_TOKEN};
     static const compilation::KpackKernelLoader s_loader(gfx950ConvWgradAotKpackModuleCache());
     static const native::WgradDispatchHandlers s_handlers(s_engine, s_loader);
     s_handlers.registerSymbols(scope, "hipkernel.gfx950_conv_wgrad_aot");
