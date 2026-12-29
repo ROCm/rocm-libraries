@@ -32,6 +32,15 @@ void add_device_grouped_conv2d_fwd_xdl_nhwgc_gkyxc_nhwgk_f16_comp_large_tensors_
                                                                  NHWGK,
                                                                  F16,
                                                                  ConvFwdDefault>{});
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_fwd_xdl_comp_instances_gfx1250_large_tensors<2,
+                                                                         NHWGC,
+                                                                         GKYXC,
+                                                                         Empty_Tuple,
+                                                                         NHWGK,
+                                                                         F16,
+                                                                         ConvFwdDefault>{});
 }
 
 } // namespace instance

@@ -32,6 +32,15 @@ void add_device_grouped_conv2d_bwd_data_xdl_v3_nhwgk_gkyxc_nhwgc_f16_large_tenso
                                                                    NHWGC,
                                                                    F16,
                                                                    ConvBwdDataDefault>{});
+    add_device_operation_instances(
+        instances,
+        device_grouped_conv_bwd_data_xdl_v3_large_tensor_gfx1250_instances<2,
+                                                                           NHWGK,
+                                                                           GKYXC,
+                                                                           Empty_Tuple,
+                                                                           NHWGC,
+                                                                           F16,
+                                                                           ConvBwdDataDefault>{});
 }
 
 } // namespace instance
