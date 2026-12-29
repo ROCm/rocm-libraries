@@ -88,8 +88,12 @@ SchedulingFeatures schedulingFeaturesFromModule(const StinkyAsmModule& module) {
     features.waveGroup1 = opts.WaveGroup1;
     features.prefetchGlobalRead = opts.PrefetchGlobalRead;
     features.prefetchLocalRead = opts.PrefetchLocalRead;
+    // The backend cannot hoist without wait insertion or with a wave-split loop, so the knobs that
+    // go with the hoist must not be proposed there either.
+    const bool canHoist =
+        opts.EnableWaitCntInsertion && !(opts.ClusterBarrier && opts.ClusterBarrierSplitWaveLoop);
     for (const CloneSpec& spec : opts.CloneList) {
-        if (spec.name == "WmmaHiPrecPhase") {
+        if (canHoist && spec.name == "WmmaHiPrecPhase") {
             features.hasHiPrecPhaseClone = true;
             break;
         }

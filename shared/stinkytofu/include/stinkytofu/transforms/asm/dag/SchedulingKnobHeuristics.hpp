@@ -91,6 +91,7 @@ struct SchedulingFeatures {
     int waveGroup1 = 0;
     int prefetchGlobalRead = 0;
     int prefetchLocalRead = 0;
+    /// A WmmaHiPrecPhase clone that runs early enough to hoist its flip XORs.
     bool hasHiPrecPhaseClone = false;
     bool hasNoLoadLoop = false;
 };

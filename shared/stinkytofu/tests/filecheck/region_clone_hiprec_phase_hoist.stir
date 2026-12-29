@@ -92,3 +92,82 @@ st.func @operand_read_after_loop() {
   v1 = "st.v_mov_b32"(v72)
   "st.s_endpgm"()
 }
+
+# The first stage can skip the second one, and the skip path reads its operand v72. An XOR moved in
+# front of the branch would flip v72 on the skip path too, so nothing may move.
+# CHECK-LABEL: .set sgprHiPrecParity, 21
+# CHECK: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: s_cbranch_scc1 label_WmmaHiPrecPhase_0_label_stageB
+# CHECK: s_add_u32 s10, s10, 1
+# CHECK-NEXT: v_xor_b32 v72, s21, v72
+# CHECK: s_endpgm
+
+st.func @operand_read_on_skip_path() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "21")
+  s21 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s21, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s21, SCC0 = "st.s_xor_b32"(s21, -2139062144)
+  v56 = "st.v_xor_b32"(s21, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s21, SCC0 = "st.s_xor_b32"(s21, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc1"(label_stageB, SCC0)
+^stageA:
+  s10, SCC0 = "st.s_add_u32"(s10, 1)
+  v72 = "st.v_xor_b32"(s21, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s21, SCC0 = "st.s_xor_b32"(s21, -2139062144)
+  v88 = "st.v_xor_b32"(s21, v88)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[88:103], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s21, SCC0 = "st.s_xor_b32"(s21, -2139062144)
+^label_stageB:
+  v1 = "st.v_mov_b32"(v72)
+  SCC0 = "st.s_cmp_eq_u32"(s10, 8)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}
+
+# A branch to the next block gives two edges from the same block. The XOR moves there once: twice
+# would undo the flip.
+# CHECK-LABEL: .set sgprHiPrecParity, 25
+# CHECK: label_WmmaHiPrecPhase_0_label_LoopBeginL:
+# CHECK: s_cmp_eq_u32 s9, 4
+# CHECK-NEXT: v_xor_b32 v72, s25, v72
+# CHECK-NEXT: s_cbranch_scc1 label_WmmaHiPrecPhase_0_label_stage1
+# CHECK: s_add_u32 s10, s10, 1
+# CHECK-NEXT: v_wmma_f32_16x16x128_fp8_fp8 v[0:7], v[72:87]
+# CHECK: s_endpgm
+
+st.func @branch_to_next_block() {
+^entry:
+  "st.asm_directive"(".set", "sgprHiPrecParity", "25")
+  s25 = "st.s_mov_b32"(0)
+^label_LoopBeginL:
+  s9, SCC0 = "st.s_add_u32"(s9, 1)
+  v40 = "st.v_xor_b32"(s25, v40)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[40:55], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s25, SCC0 = "st.s_xor_b32"(s25, -2139062144)
+  v56 = "st.v_xor_b32"(s25, v56)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[56:71], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s25, SCC0 = "st.s_xor_b32"(s25, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s9, 4)
+  "st.s_cbranch_scc1"(label_stage1, SCC0)
+^label_stage1:
+  s10, SCC0 = "st.s_add_u32"(s10, 1)
+  v72 = "st.v_xor_b32"(s25, v72)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[72:87], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s25, SCC0 = "st.s_xor_b32"(s25, -2139062144)
+  v88 = "st.v_xor_b32"(s25, v88)
+  v[0:7] = "st.v_wmma_f32_16x16x128_fp8_fp8"(v[88:103], v[16:31], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false, negLo = [0,0,1], negHi = [0,0,0], numNegSrcs = 3 } }
+  s25, SCC0 = "st.s_xor_b32"(s25, -2139062144)
+  SCC0 = "st.s_cmp_eq_u32"(s10, 8)
+  "st.s_cbranch_scc0"(label_LoopBeginL, SCC0)
+^label_LoopEndL:
+  "st.s_endpgm"()
+}

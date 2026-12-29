@@ -221,6 +221,25 @@ TEST(SchedulingKnobHeuristics, ModuleOptionsSentinelsMapToOverrides) {
     EXPECT_EQ(*tensorOff.tensorLoadDsLoadGapCycles, 0);
 }
 
+// The hoist needs the wait insertion behind it and a phase clone that runs before the scheduler,
+// which a wave-split loop rules out.
+TEST(SchedulingKnobHeuristics, HiPrecPhaseCloneCountsOnlyWhenItCanHoist) {
+    auto canHoist = [](bool waits, bool clusterBarrier, bool splitWaveLoop) {
+        StinkyAsmModule::ModuleOptions opts{};
+        CloneSpec spec;
+        spec.name = "WmmaHiPrecPhase";
+        opts.CloneList.push_back(spec);
+        opts.EnableWaitCntInsertion = waits;
+        opts.ClusterBarrier = clusterBarrier;
+        opts.ClusterBarrierSplitWaveLoop = splitWaveLoop;
+        return schedulingFeaturesFromModule(StinkyAsmModule("test", kGfx1250, opts))
+            .hasHiPrecPhaseClone;
+    };
+    EXPECT_TRUE(canHoist(true, true, false));
+    EXPECT_FALSE(canHoist(false, true, false));
+    EXPECT_FALSE(canHoist(true, true, true));
+}
+
 TEST(SchedulingKnobHeuristics, TensorLoadUserOverrideWinsOverPolicy) {
     HeuristicSchedulingKnobPolicy policy;
     SchedulingKnobOverrides overrides;

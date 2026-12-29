@@ -688,16 +688,15 @@ const std::string* labelOf(const StinkyInstruction& inst) {
     return ld ? &ld->label : nullptr;
 }
 
-/// True when code that can run after the loop copy reads one of \p vgprs before writing it.
-/// Follows the CFG from every edge that leaves \p loopBBs. Code outside the function the pass runs
-/// on (the scheduled region) is not seen: whoever enables the move has to rule that out.
-bool readAfterLoop(const std::unordered_set<BasicBlock*>& loopBBs,
-                   const std::unordered_set<uint32_t>& vgprs) {
+/// True when a path that leaves \p pred for a block other than \p target reads one of \p vgprs
+/// before writing it, inside the loop or after it. Code outside the function the pass runs on (the
+/// scheduled region) is not seen: whoever enables the move has to rule that out.
+bool readOnOtherPath(BasicBlock* pred, BasicBlock* target,
+                     const std::unordered_set<uint32_t>& vgprs) {
     std::unordered_map<BasicBlock*, std::unordered_set<uint32_t>> seen;
     std::vector<std::pair<BasicBlock*, std::unordered_set<uint32_t>>> work;
-    for (BasicBlock* bb : loopBBs)
-        for (BasicBlock* succ : bb->getSuccessors())
-            if (loopBBs.count(succ) == 0) work.emplace_back(succ, vgprs);
+    for (BasicBlock* succ : pred->getSuccessors())
+        if (succ != target) work.emplace_back(succ, vgprs);
     while (!work.empty()) {
         auto [bb, live] = std::move(work.back());
         work.pop_back();
@@ -738,9 +737,10 @@ bool readAfterLoop(const std::unordered_set<BasicBlock*>& loopBBs,
 ///
 /// An XOR `v ^= parity` leaves its block only when nothing in front of it in the block touches v,
 /// and only when every predecessor is in the copy. It is then executed once on every path into the
-/// block. It also runs on a path that leaves the loop from a predecessor, so nothing is moved when
-/// code after the loop reads an operand (readAfterLoop), e.g. a no-load loop. The XORs of the loop
-/// header go both into the back-edge block and into \p entryBB, the new block in front of the copy.
+/// block. It also runs when a predecessor goes elsewhere: to another stage or out of the loop. So
+/// nothing is moved when such a path reads an operand first (readOnOtherPath), e.g. a no-load loop.
+/// The XORs of the loop header go both into the back-edge block and into \p entryBB, the new block
+/// in front of the copy.
 size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryBB, int parity,
                      int maxPerBlock) {
     const std::unordered_set<BasicBlock*> copySet(copyBBs.begin(), copyBBs.end());
@@ -778,15 +778,20 @@ size_t hoistFlipXors(const std::vector<BasicBlock*>& copyBBs, BasicBlock* entryB
         if (!xors.empty()) plan.emplace_back(bb, std::move(xors));
     }
 
-    std::unordered_set<uint32_t> operands;
-    for (const auto& [bb, xors] : plan)
+    for (const auto& [bb, xors] : plan) {
+        std::unordered_set<uint32_t> operands;
         for (const StinkyInstruction* x : xors) operands.insert(x->getDestRegs()[0].reg.idx);
-    if (readAfterLoop(copySet, operands)) return 0;
+        for (BasicBlock* pred : bb->getPredecessors())
+            if (readOnOtherPath(pred, bb, operands)) return 0;
+    }
 
     // Planned on the untouched blocks, so an XOR is moved over one block boundary only.
     size_t moved = 0;
     for (auto& [bb, xors] : plan) {
+        // A branch to the next block makes two edges from one predecessor: flip once, not twice.
+        std::unordered_set<BasicBlock*> done;
         for (BasicBlock* pred : bb->getPredecessors()) {
+            if (!done.insert(pred).second) continue;
             // In front of the branches that end the block.
             BasicBlock::iterator pos = pred->end();
             for (auto it = pred->begin(); it != pred->end(); ++it) {

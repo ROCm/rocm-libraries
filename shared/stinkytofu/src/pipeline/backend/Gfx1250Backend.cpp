@@ -101,8 +101,8 @@ bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt
 /// be controlled by OptLevel.
 void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptLevel optLevel,
                             bool enableWaitCnt, bool runScheduler, bool disableWaitCntRemoval,
-                            std::vector<CloneSpec> earlyPhaseClones = {},
-                            int hiPrecParitySgpr = -1, int hiPrecHoistXors = 0) {
+                            std::vector<CloneSpec> earlyPhaseClones = {}, int hiPrecParitySgpr = -1,
+                            int hiPrecHoistXors = 0) {
     // Verify IR integrity before running any passes
     // This catches IR corruption early before it propagates through optimization
     pm.addPass(createStinkyIRVerifierPass());
@@ -111,8 +111,8 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
     if (runScheduler && !earlyPhaseClones.empty()) {
         // Run WmmaHiPrecPhase before DAG scheduling so coin=0 and coin=1 loop
         // bodies are each scheduled with their actual (post-deletion) v_xor set.
-        pm.addPass(createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr,
-                                         hiPrecHoistXors));
+        pm.addPass(
+            createRegionClonePass(std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors));
     }
     if (module.getModuleOptions().EnableGirFramePipeline)
         pm.addPass(createGirFrameContractImportPass(module));
@@ -199,10 +199,18 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // PASS_DEBUG gated: StinkyTofuDebugPass: "SchedulingKnobHeuristics"
         logResolvedSchedulingKnobsIfDebug(module.getName(), schedulingFeatures, resolvedKnobs);
 
+        // A wave split of both coins would leave the non-wave-0 loops with labels that
+        // InsertClusterBarrierPass cannot pair, so their handshakes could land in different
+        // segments. Keep the phase clone late then: it refuses a wave-split loop.
+        const bool splitsWaveLoop =
+            moduleOptions.ClusterBarrier && moduleOptions.ClusterBarrierSplitWaveLoop;
+        // Only the wait insertion after the move guards a moved XOR against its ds_load.
+        const int hiPrecHoistXors =
+            moduleOptions.EnableWaitCntInsertion ? resolvedKnobs.wmmaHiPrecPhaseHoistXors : 0;
         std::vector<CloneSpec> earlyPhaseClones;
         std::vector<CloneSpec> lateClones;
         for (const CloneSpec& spec : moduleOptions.CloneList) {
-            if (runScheduler && spec.name == "WmmaHiPrecPhase") {
+            if (runScheduler && !splitsWaveLoop && spec.name == "WmmaHiPrecPhase") {
                 earlyPhaseClones.push_back(spec);
             } else {
                 lateClones.push_back(spec);
@@ -290,8 +298,7 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 shouldInsertGirFrameWaits(module, moduleOptions.EnableWaitCntInsertion);
             addGfx1250RegionPasses(innerPM, module, optLevel, moduleOptions.EnableWaitCntInsertion,
                                    runScheduler, moduleOptions.DisableWaitCntRemoval,
-                                   std::move(earlyPhaseClones), hiPrecParitySgpr,
-                                   resolvedKnobs.wmmaHiPrecPhaseHoistXors);
+                                   std::move(earlyPhaseClones), hiPrecParitySgpr, hiPrecHoistXors);
             PB.applyExtensionPoint(PipelineExtensionPoint::InnerRegionEnd, innerPM, module);
             if (moduleOptions.EnableWaitCntInsertion) {
                 WaitCntInsertionOptions waitCntOptions;
