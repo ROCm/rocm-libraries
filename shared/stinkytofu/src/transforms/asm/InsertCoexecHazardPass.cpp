@@ -265,7 +265,8 @@ class InsertCoexecHazardPass : public StinkyInstPass {
                 } else if (isCoexecutableVALU(*inst)) {
                     toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA,
                                                             /*consumerIsWmma=*/false));
-                    // The floor counts every earlier WMMA, not only the nearest one.
+                    // The rule above stops at the nearest WMMA. The floor holds for every WMMA
+                    // whose D the VALU touches, so the order of the last WMMAs does not matter.
                     if (minWmmaDToValuSlots_ > 0)
                         toInsert = std::max(toInsert, hazardFor(bb, *inst, ProducerKind::WMMA_D,
                                                                 /*consumerIsWmma=*/false));

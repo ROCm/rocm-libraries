@@ -78,8 +78,8 @@ a random coin.
 
 Rejected configurations: other targets than gfx1250; A or B not FP8 / BF8 / FP4; an accumulator other
 than FP32; sparse; complex; WMMA
-shapes other than 16x16 or 32x16; DirectToVgpr; `numSubTiles > 1`, `ForceUnrollSubIter`,
-`InnerUnroll != 1`; F32X emulation; ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8
+shapes other than 16x16 or 32x16; DirectToVgpr; `UseSubtileImpl`; `numSubTiles > 1`,
+`ForceUnrollSubIter`, `InnerUnroll != 1`; F32X emulation; ReuseAcrossPersistent; `MIWaveTile` above 16, except for FP8
 without MX blocks or with MX block 32 on both sides.
 
 StreamK is supported. A tile split along K is safe: each
@@ -155,5 +155,7 @@ KernelWriter sets 12 for FlipNegate with MX blocks at MIWaveTile 8x8.
 ### `WmmaDToValuMinSlots` (int, default 0 = off)
 
 After the loop the first VALU that restores the accumulators can follow the WMMA that writes them.
-`InsertCoexecHazardPass` then puts `v_nop`s in between until N VALUs separate the two. KernelWriter
-sets 8 for FlipNegate and DoubleStep, which covers every WMMA type.
+`InsertCoexecHazardPass` then puts `v_nop`s in between until N VALUs separate the two. Its coexec rule
+does that behind the nearest WMMA only; this option also covers older ones. KernelWriter sets 3 for
+FlipNegate and DoubleStep, the most that an FP8, BF8 or FP4 WMMA needs. A yaml can raise it, not lower
+it.

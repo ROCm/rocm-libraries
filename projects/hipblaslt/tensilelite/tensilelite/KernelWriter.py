@@ -9029,9 +9029,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Only FlipNegate and DoubleStep kernels read MIWaveTile; kernels without it (e.g. non-MI) must not.
       wmmaHiPrec = kernel.get("WmmaHiPrec", 0)
       if wmmaHiPrec:
-        # wmmaHiPrecUnsign touches the accumulators right after the last WMMAs. 8 slots between
-        # those cover every WMMA type.
-        stinky_module_options["WmmaDToValuMinSlots"] = 8
         miwt = kernel["MIWaveTile"]
         if wmmaHiPrec == "DoubleStep" and min(miwt[0], miwt[1]) >= 4:
           stinky_module_options["WmmaParentValuLeadWindows"] = 48
@@ -9065,6 +9062,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         stinky_module_options["MxScaleInterleavePlan"] = ";".join(entries)
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       stinky_module_options.update(stinky_overrides)
+      if wmmaHiPrec:
+        # wmmaHiPrecUnsign touches the accumulators right after the last WMMAs. A VALU needs at most 3
+        # slots behind the WMMAs that WmmaHiPrec accepts (FP8, BF8, FP4). The coexec rule of
+        # InsertCoexecHazardPass gives them behind the nearest WMMA only; this also covers an
+        # accumulator that an older one writes. Overrides can only raise it.
+        stinky_module_options["WmmaDToValuMinSlots"] = \
+          max(3, stinky_module_options.get("WmmaDToValuMinSlots", 0))
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only

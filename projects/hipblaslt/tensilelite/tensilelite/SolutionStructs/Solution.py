@@ -700,6 +700,8 @@ def _wmmaHiPrecRejectReason(state):
     return "16x16 or 32x16 WMMA only"
   if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
     return "no DirectToVgpr"
+  if state.get("UseSubtileImpl"):
+    return "no UseSubtileImpl"
   if state.get("numSubTiles", 1) > 1 or state.get("ForceUnrollSubIter") or state.get("InnerUnroll", 1) != 1:
     return "each operand fragment must be loaded once per K step"
   if state.get("UseF32XEmulation") or state.get("ReuseAcrossPersistent", 0):

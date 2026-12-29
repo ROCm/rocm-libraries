@@ -14900,8 +14900,9 @@ class KernelWriterAssembly(KernelWriter):
       module.addComment1("WmmaHiPrec FlipNegate: restore the accumulator signs")
     else:
       module.addComment1("WmmaHiPrec DoubleStep: the accumulators hold -2 * A*B; scale by -0.5")
-    # No drain here: this only touches ValuC, and WmmaDToValuMinSlots (KernelWriter) keeps the v_nops
-    # that a VALU needs after the WMMA that writes its register.
+    # No drain here: this only touches ValuC. Two rules of InsertCoexecHazardPass put v_nops between a
+    # WMMA and a VALU on its D: the coexec rule behind the nearest WMMA, and WmmaDToValuMinSlots
+    # (KernelWriter) behind the older ones too.
     accs = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] // kernel["WavefrontSize"] * kernel["MIRegPerOut"]
     nBlocks = kernel["MIWaveTile"][0] * kernel["MIWaveTile"][1]
     if flipNegate:

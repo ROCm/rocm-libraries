@@ -353,6 +353,26 @@ def _accesses(lines, kind, symbols):
 
 
 @pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
+@pytest.mark.parametrize("waveTile", [(1, 1), (2, 1)], ids=str)
+@pytest.mark.parametrize("override,slots", [(None, 3), (0, 3), (12, 12)])
+def test_sign_restore_keeps_its_distance_from_its_wmma(tmp_path, value, waveTile, override, slots):
+  """The first restore touches the D of the last WMMA at wave tile 1x1, and of the one before it at
+  2x1. A tuning override of the slots in between can raise them, not lower them."""
+  tune = {} if override is None else {"StinkyTofuParameters": {"WmmaDToValuMinSlots": override}}
+  source = _emitVariant(tmp_path, 0, value,
+                        {"MatrixInstruction": [16, 16, 128, 1, 1, *waveTile, 2, 2], "DepthU": 256,
+                         "HalfPLR": 0}, **tune)
+  ops = [a for a in _accesses(source.splitlines(), "v", {}) if a[0].startswith("v_")]
+  last = max(i for i, (line, _, _) in enumerate(ops) if line.startswith("v_wmma"))
+  restore = next(i for i in range(last, len(ops))
+                 if ops[i][0].startswith(("v_xor_b32", "v_mul_f32")) and "vgprValuC" in ops[i][0])
+  wmma = max(i for i in range(restore)
+             if ops[i][0].startswith("v_wmma") and ops[i][2] & ops[restore][2])
+  assert last - wmma == waveTile[0] * waveTile[1] - 1
+  assert restore - wmma - 1 == slots
+
+
+@pytest.mark.parametrize("value", ["FlipNegate", "DoubleStep"])
 def test_lsu_reuses_the_accumulators_after_their_last_read(tmp_path, value):
   """LocalSplitU returns the VGPRs of the accumulators once they are in LDS. From there on, in this
   tile and in the next one of the persistent loop, each of them is written before it is read."""
@@ -451,6 +471,7 @@ def test_supported_configurations_pass(changes):
   (dict(MatrixInstB=2), "16x16 or 32x16 WMMA only"),
   (dict(DirectToVgprA=True), "no DirectToVgpr"),
   (dict(DirectToVgprB=True), "no DirectToVgpr"),
+  (dict(UseSubtileImpl=True), "no UseSubtileImpl"),
   (dict(numSubTiles=2), "each operand fragment must be loaded once per K step"),
   (dict(ForceUnrollSubIter=True), "each operand fragment must be loaded once per K step"),
   (dict(InnerUnroll=2), "each operand fragment must be loaded once per K step"),
