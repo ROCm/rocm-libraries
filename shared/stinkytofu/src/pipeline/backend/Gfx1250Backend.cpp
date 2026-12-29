@@ -384,7 +384,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     // (each function owns its VGPR MSB hardware state).
     mpm.addPass(createFunctionToModuleAdaptor(createInsertVgprMsbPass()));
 
-    // Rebuild the CFG on every function.
+    // Build the CFG of every function that is still flat. CFGBuilderPass leaves a function that is
+    // already split into blocks alone, so passes that add blocks must keep the edges correct.
     mpm.addPass(createFunctionToModuleAdaptor(createCFGBuilderPass()));
 
     // A v_nop after every tensor op, per function, once scheduling and VGPR MSB placement are
