@@ -1196,6 +1196,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_fwd_split_k.py::TestSplitKNumerics"
     "test_conv_fwd_split_k.py::TestSplitKPrefetchGlobalRegsNumerics"
     "test_conv_fwd_pgr_patch_gpu.py"
+    "test_conv_fwd_group_fast_raster_gpu.py"
     "test_conv_fwd_split_k.py::TestSplitKAutoNumerics"
     "test_conv_fwd_split_k.py::TestClusterSplitKNumerics"
     "test_dgrad_stem_wmma.py::TestStemGpu"

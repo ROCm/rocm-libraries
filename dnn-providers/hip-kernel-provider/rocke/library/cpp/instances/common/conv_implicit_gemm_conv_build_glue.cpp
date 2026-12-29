@@ -656,6 +656,15 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                 b, ROCKE_ERR_VALUE, "lds_swizzle does not support loader / operand overrides");
             return false;
         }
+        /* Only the sync tile stores and the WMMA fragment reads apply the XOR; any
+         * other path would swizzle one side of the tile alone. */
+        if(!ctx->is_wmma || spec->async_dma || ctx->lds_k_outer || spec->pipeline == NULL
+           || strcmp(spec->pipeline, "mem") != 0)
+        {
+            rocke_i_set_err(
+                b, ROCKE_ERR_VALUE, "lds_swizzle needs the WMMA mem pipeline with sync loaders");
+            return false;
+        }
         if(rocke_lds_col_xor_params(ctx->block_k, 8, ctx->lds_col_xor) != ROCKE_OK)
         {
             rocke_i_set_err(

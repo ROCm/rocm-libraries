@@ -1110,12 +1110,13 @@ def fwd_rdna4_knob_reason(spec: ImplicitGemmConvSpec, target=None) -> Optional[s
     ``uniform_k_decode``, ``regt_prefetch``, ``lds_swizzle`` and
     ``group_fast_raster`` are written for, and only checked on, the gfx12 RDNA
     targets (gfx1200 / gfx1201 / gfx12-generic). Other WMMA targets
-    (gfx11, gfx1250) and the MFMA targets are refused. ``target`` (an
-    ``ArchTarget``) gates that when given.
+    (gfx11, gfx1250) and the MFMA targets are refused. ``target`` is an
+    ``ArchTarget``; without one (an unresolved arch) a knob that is on is refused
+    too, since nothing then shows that its paths are the ones being built.
     """
-    if target is None or target.target_family == "gfx12_rdna":
+    family = None if target is None else target.target_family
+    if family == "gfx12_rdna":
         return None
-    family = target.target_family
     for flag, label in (
         (spec.uniform_k_decode, "uniform_k_decode"),
         (spec.regt_prefetch, "regt_prefetch (fwd)"),
@@ -1415,6 +1416,8 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
             (spec.problem.is_3d, "3-D convolution"),
             (spec.problem.is_pointwise, "the pointwise fast path"),
             (spec.group_merge > 1, "group_merge"),
+            # patch has its own A/B addressing, which this loop would bypass.
+            (spec.patch, "the patch GEMM"),
         ):
             if flag:
                 return False, f"uniform_k_decode does not support {label}"
@@ -2030,6 +2033,12 @@ def _build_implicit_gemm_conv_impl(
         a_load_override is not None or a_operand_override is not None
     ):
         raise ValueError("lds_swizzle does not support loader / operand overrides")
+    if lds_col_xor is not None and (
+        op.family != "wmma" or spec.async_dma or spec.pipeline != "mem"
+    ):
+        # Only the sync tile stores and the WMMA fragment reads apply the XOR;
+        # any other path would swizzle one side of the tile alone.
+        raise ValueError("lds_swizzle needs the WMMA mem pipeline with sync loaders")
     A_smem = b.smem_alloc(
         ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem"
     )

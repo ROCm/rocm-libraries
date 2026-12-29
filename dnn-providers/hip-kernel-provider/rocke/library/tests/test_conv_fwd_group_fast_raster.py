@@ -148,6 +148,15 @@ class TestRdna4OnlyKnobs(unittest.TestCase):
                 self.assertIn(knob, why)
         self.assertIsNone(fwd_rdna4_knob_reason(_spec(), ArchTarget.from_gfx("gfx950")))
 
+    def test_an_unresolved_target_refuses(self):
+        """No target means no proof the knob's paths are built: refused."""
+        from kernels.common.conv_implicit_gemm import fwd_rdna4_knob_reason
+
+        for kw in (*({k: True} for k in self._KNOBS), dict(regt_prefetch=1)):
+            why = fwd_rdna4_knob_reason(_spec(**kw), None)
+            self.assertIn("only on the gfx12 RDNA targets (got None)", why)
+        self.assertIsNone(fwd_rdna4_knob_reason(_spec(), None))
+
 
 class TestIdentity(unittest.TestCase):
     def test_label_round_trip_and_hash(self):

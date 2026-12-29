@@ -155,6 +155,18 @@ void gfr_split_k(rocke_implicit_gemm_conv_spec_t* s, const char**)
     s->group_fast_raster = true;
     s->split_k = 2;
 }
+void gfr_split_k_cluster(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->group_fast_raster = true;
+    s->split_k = 2;
+    s->split_k_cluster = 2;
+}
+void ukd_patch(rocke_implicit_gemm_conv_spec_t* s, const char**)
+{
+    s->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
+    s->patch = true;
+    s->uniform_k_decode = true;
+}
 
 void run(const Case& c)
 {
@@ -347,6 +359,10 @@ int main()
         {"gfr_split_k",
          gfr_split_k,
          "group_fast_raster does not support split-K (z carries the slice)"},
+        {"gfr_split_k_cluster",
+         gfr_split_k_cluster,
+         "group_fast_raster does not support split-K (z carries the slice)"},
+        {"ukd_patch", ukd_patch, "uniform_k_decode does not support the patch GEMM"},
         {"gfr_gfx950",
          gfr_gfx950,
          "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx950)"},

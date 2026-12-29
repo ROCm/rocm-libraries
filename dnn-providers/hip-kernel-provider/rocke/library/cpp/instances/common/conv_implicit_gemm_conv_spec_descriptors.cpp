@@ -1436,12 +1436,10 @@ static bool rocke_conv_fwd_rdna4_knob_ok(const rocke_implicit_gemm_conv_spec_t* 
         {s->group_fast_raster, "group_fast_raster"},
     };
     size_t i;
-    if(arch == NULL)
-        return true;
-    target = rocke_arch_target_from_gfx(arch);
-    if(target == NULL)
-        return true;
-    tf = target->target_family;
+    /* An arch that does not resolve refuses a knob that is on (got None): nothing
+     * then shows that the knob's paths are the ones being built. */
+    target = arch != NULL ? rocke_arch_target_from_gfx(arch) : NULL;
+    tf = target != NULL ? target->target_family : NULL;
     if(tf != NULL && strcmp(tf, "gfx12_rdna") == 0)
         return true;
     for(i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i)
@@ -1790,6 +1788,8 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
             {s->problem.is_3d, "3-D convolution"},
             {rocke_conv_problem_is_pointwise(&s->problem), "the pointwise fast path"},
             {s->group_merge > 1, "group_merge"},
+            /* patch has its own A/B addressing, which this loop would bypass. */
+            {s->patch, "the patch GEMM"},
         };
         for(size_t i = 0; i < sizeof(ukd_flags) / sizeof(ukd_flags[0]); ++i)
         {

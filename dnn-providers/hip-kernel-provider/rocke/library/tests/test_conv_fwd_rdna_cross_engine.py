@@ -56,6 +56,7 @@ _P3D = ConvProblem(
     N=2, Hi=8, Wi=8, C=64, K=128, Y=3, X=3, pH=1, pW=1, Di=8, Z=3, sD=1, pD=1, dD=1
 )
 _PDW = ConvProblem(N=2, Hi=14, Wi=14, C=32, K=32, Y=3, X=3, pH=1, pW=1, groups=32)
+_PPATCH = ConvProblem(N=1, Hi=16, Wi=8, C=128, K=64, Y=2, X=1, sH=2, sW=1)
 
 # Specs both validators refuse: (label, spec overrides, arch, reason text).
 # Each case is refused by its own knob's check (the reason pins which), not by
@@ -85,6 +86,13 @@ _REFUSED = (
         ),
         _ARCH,
         "uniform_k_decode does not support group_merge",
+    ),
+    (
+        # patch has its own A/B addressing, which the uniform loop would bypass.
+        "ukd_patch",
+        dict(uniform_k_decode=True, patch=True, problem=_PPATCH),
+        _ARCH,
+        "uniform_k_decode does not support the patch GEMM",
     ),
     ("rtp2", dict(regt_prefetch=2), _ARCH, "regt_prefetch (fwd) must be 0 or 1"),
     (
@@ -126,6 +134,12 @@ _REFUSED = (
     (
         "gfr_split_k",
         dict(group_fast_raster=True, groups=2, split_k=2),
+        _ARCH,
+        "group_fast_raster does not support split-K",
+    ),
+    (
+        "gfr_split_k_cluster",
+        dict(group_fast_raster=True, groups=2, split_k=2, split_k_cluster=2),
         _ARCH,
         "group_fast_raster does not support split-K",
     ),
