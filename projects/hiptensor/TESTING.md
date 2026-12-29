@@ -33,7 +33,7 @@ cmake --install <build_dir> --component tests
 | Any C++ source | `ctest` | Build tree | No (GPU-dependent tests will fail) |
 | Contraction / elementwise / reduction logic | `ctest -L '^quick$'` | `<prefix>/bin/hiptensor` | Yes |
 | Kernel selection or data types | `ctest -L '^standard$'` | `<prefix>/bin/hiptensor` | Yes |
-| Performance-sensitive path | `ctest -V -O bench.log` | `<prefix>/bin/hiptensor/bench` | Yes |
+| Performance-sensitive path | `./hiptensor_bench.py run --output-dir <dir> --label bench-quick` | `<prefix>/bin/hiptensor/bench/scripts` | Yes |
 
 > **Run in parallel:** add `-j$(nproc)` (or `-j <N>`) to any validation run — e.g. `ctest -L '^standard$' -j$(nproc)` — to run test binaries concurrently. Do **not** parallelize the `bench` tier: concurrent runs contend for the GPU and corrupt timing measurements.
 
@@ -258,7 +258,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 |---|---|
 | Stack layer | Expansion SDK |
 | Metrics measured | TFLOP/s and GB/s per problem; mean, median, minimum, maximum and standard deviation of the per-call times (an event is recorded between consecutive calls, so each call is timed from the end of the previous one; at most 10000 calls are timed); plan creation time; the backend and kernel that serve the plan (the Composable Kernel backend selects elementwise and reduction kernels at the first execution and reports `selected at the first execution` for them); device bytes of the operands; problem class (`canonical`, `gemm-transposed`, `interleaved` or `stride1-conflict` for contractions; `identity`, `stride1-kept`, `reversed` or `general` for elementwise; `full`, `fastest-kept` or `fastest-reduced` for reductions). FLOPs and bytes of contractions are found from the modes, and complex contractions count 8 FLOPs per multiply-add. `--min_bench_ms` keeps the timed loop running until it reaches a minimum time. `--flush_batch_count <n>` or `--flush_memory_size <bytes>` make the loop cycle through copies of the operands so they are evicted from the caches between uses (as in rocblas-bench and hipblas-bench). The copies are capped to nine tenths of the free device memory, less the memory complex contractions allocate on each call; `OperandCopies` reports the copies used. With `HIPTENSOR_BENCH_FREQ` (or `HIPTENSOR_BENCH_FREQ_ALL`, per XCD), the engine and memory clocks sampled with AMD SMI during the timed calls are added in MHz, with the column names of rocblas-bench, hipblas-bench and hipblaslt-bench, so results can be scaled to the clocks they ran at (the first sample is taken 5 ms into the timed calls: shorter loops report 0) |
-| How benchmarks are run | `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` (5 hot runs, 1 cold run per config, validation off via `-v OFF`; the contraction configs select kernels with `HIPTENSOR_ALGO_DEFAULT`, which with the Composable Kernel backend times every candidate kernel on every run, unless a `--plan_cache_file` keeps the selections, as `hiptensor_bench.py` does; `-V` prints GFLOP/s output, `-O` saves it to a file); alternatively via `scripts/performance/hiptensor_bench.py run`, which also runs the GEMM baseline of the contractions, and `hiptensor_plot.py`, which plots the results against the theoretical ceilings (see `scripts/performance/README.md`) |
+| How benchmarks are run | `scripts/performance/hiptensor_bench.py run` (installed to `<prefix>/bin/hiptensor/bench/scripts`), which runs the bench CTest entries with validation off, writes one CSV per entry, keeps the contraction kernel selections in a plan cache file, sets the timing, flushing and clock options, and runs the GEMM baseline of the contractions; `hiptensor_plot.py` plots the results against the theoretical ceilings and compares two result sets (see `scripts/performance/README.md`). `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` also runs the entries (5 hot runs, 1 cold run per config, `-v OFF`), but writes no CSV, sets no `--min_bench_ms` (so `HIPTENSOR_BENCH_FREQ` mostly reports 0), and with no plan cache file the contraction configs, which select kernels with `HIPTENSOR_ALGO_DEFAULT`, time every candidate kernel on every run |
 | Baseline stored per architecture | Yes — baselines must not be aggregated across GFX targets |
 | Where results are stored | Log files written by the benchmark scripts; no centralized DB currently (known gap) |
 | Regression threshold | Not automated — manual review (known gap) |
@@ -397,7 +397,7 @@ hipTensor's test coverage surface is wide: 6 tensor ranks × multiple data types
 Beyond PR validation, nightly runs add:
 
 - `comprehensive` and `full` tier validation on all supported ASIC targets (gfx908, gfx90a, gfx942, gfx950, gfx11xx, gfx12xx).
-- Benchmark runs (`ctest` from `<prefix>/bin/hiptensor/bench`) with 5 hot runs and validation off (`-v OFF`); results retained for manual comparison. `scripts/performance/hiptensor_bench.py` runs the same entries outside CTest, and `hiptensor_plot.py compare` compares two result sets.
+- Benchmark runs (`hiptensor_bench.py run` from `<prefix>/bin/hiptensor/bench/scripts`, or `ctest` from `<prefix>/bin/hiptensor/bench`) with validation off (`-v OFF`); results retained for manual comparison, and `hiptensor_plot.py compare` compares two result sets.
 - FFM simulator full suite (`ffm-full`) for pre-silicon targets.
 - Cross-component smoke: downstream consumers (e.g., libraries built on top of hipTensor) are validated separately by those components' nightly suites.
 
@@ -464,7 +464,7 @@ There is no client-side known-bug list (analogous to `known_bugs.yaml` in other 
 | Change to shared state (solution registries and `*Solution` classes, plan cache, autotune manager, plan objects) | Run `concurrency_test`; if the change adds a new execute path or operation, add a case to it |
 | Bug fix | A regression test (unit if CPU-side, integration config entry if GPU-side) that fails before the fix |
 | New data type or tensor rank | Config entries across all relevant validation tiers; empty config file for tiers where the test is already covered. Also add entries to `emulation/quick` **and** `emulation/full` (the FFM tiers do not nest, so `ffm-full` does not inherit `ffm-quick`), to `bench`, and a case in the op's host CPU-reference test (e.g. `elementwise_cpu_test`) where one exists |
-| Performance-sensitive change | Run `ctest -V -O bench.log` from `<prefix>/bin/hiptensor/bench` before and after; include the comparison in the PR description. `scripts/performance/hiptensor_bench.py run` and `hiptensor_plot.py compare` produce it. |
+| Performance-sensitive change | Run `hiptensor_bench.py run` from `<prefix>/bin/hiptensor/bench/scripts` before and after, into two output directories, and include the `hiptensor_plot.py compare` result in the PR description. |
 | New GPU architecture | Validate on that target; update the Supported Configurations table |
 
 ---
