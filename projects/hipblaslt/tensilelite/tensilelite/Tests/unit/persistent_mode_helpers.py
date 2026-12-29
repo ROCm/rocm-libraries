@@ -36,8 +36,8 @@ POLICIES = {
 PERSISTENT_MODES = (DATA_PARALLEL, STREAMK)
 THREE_MODES = (NON_PERSISTENT,) + PERSISTENT_MODES
 
-# What a persistent kernel needs next to its mode. Solution rejects a persistent kernel that splits K across
-# workgroups (GlobalSplitU other than 0) or that does not schedule its iteration with ScheduleIterAlg 4.
+# What a persistent kernel gets next to its mode. Solution sets GlobalSplitU to 0 on every persistent kernel, so
+# it is spelled out here. It accepts other values of ScheduleIterAlg; these tests use 4.
 PERSISTENT_REQUIRED = {"GlobalSplitU": 0, "ScheduleIterAlg": 4}
 # The non-persistent kernel of the comparison keeps the iteration schedule and does not split K either.
 NON_PERSISTENT_BASELINE = {"GlobalSplitU": 1, "ScheduleIterAlg": 4}
@@ -59,7 +59,7 @@ def is_persistent(mode):
 
 
 def mode_settings(mode, legacy=False, **extra):
-    """The parameters that put a kernel in ``mode``: the policy, its required co-settings, then ``extra``."""
+    """The parameters that put a kernel in ``mode``: the policy, its co-settings, then ``extra``."""
     settings = dict((LEGACY_POLICIES if legacy else POLICIES)[mode])
     settings.update(PERSISTENT_REQUIRED if is_persistent(mode) else NON_PERSISTENT_BASELINE)
     settings.update(extra)
