@@ -12,6 +12,7 @@ emitted, nothing runs on a GPU.
 """
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -20,15 +21,15 @@ import warnings
 import pytest
 
 from config_harness import emit_kernels_from_config
-from legacy_gir_corpus import (CORPUS_CONFIG, DCP, HALF_PLR, LOCAL_WRITE, MANIFEST, ONE_BUFFER, PAP, RAP,
-                               SPARSE, entryName)
+from legacy_gir_corpus import (CORPUS_CONFIG, DCP, HALF_PLR, LOCAL_WRITE, MANIFEST, ONE_BUFFER, PAP,
+                               RAP, RAP_OFF, SPARSE, entryName)
 from tensilelite.Components.GirFrame import Families
 from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if entry in HALF_PLR + PAP + RAP + LOCAL_WRITE + SPARSE + DCP
+            if entry in HALF_PLR + PAP + RAP_OFF + LOCAL_WRITE + SPARSE + DCP
             or (entry.config, entry.problem) == (CORPUS_CONFIG, 15)
             or any(family in (Families.TDM3, Families.TDM2_EPS) for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
@@ -43,10 +44,13 @@ def _emit(config, problem, limit, directory):
 
 def _analysed(kernel):
     """Whether StinkyTofu runs the GIR frame passes on `kernel`, a kernel of a recorded family: they
-    run in its region pipeline, which OptLevel 0 (a ScheduleIterAlg other than 4) leaves off."""
+    run in its region pipeline, which OptLevel 0 (a ScheduleIterAlg other than 4) leaves off. Observe
+    leaves out a kernel whose last PrefetchAcrossPersistent fill lies behind that region."""
     from tensilelite.Components.GirFrame import Recorder
+    behindRegion = kernel["PrefetchAcrossPersistent"] and (kernel["HalfPLR"]
+                                                           or kernel["ReuseAcrossPersistent"])
     return (Families.classify(kernel) in Recorder.RECORDED_FAMILIES
-            and kernel["_StinkyTofuOptLevel"] != 0)
+            and kernel["_StinkyTofuOptLevel"] != 0 and not behindRegion)
 
 
 @pytest.mark.parametrize("entry", _ENTRIES, ids=[entryName(entry) for entry in _ENTRIES])
@@ -64,6 +68,28 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
     for report in reports:
         for finding in report.warnings():
             warnings.warn("%s: %s" % (report.kernel, finding))
+
+
+def test_the_two_copies_of_a_rap_kernel_are_ordered_behind_the_region(tmp_path):
+    # The barrier that ends the first copy's accesses closes the tile loop, behind the region, so
+    # StinkyTofu finds the reuse copy's two pre-loop fills unfenced against the first copy. That is all
+    # it finds, and the barrier is there, ahead of the jump to the reuse copy.
+    [entry] = RAP
+    results = _emit(entry.config, entry.problem, entry.limit, str(tmp_path))
+    assert results and not [base for base, _src, err, _kernel in results if err]
+    described = {base: (src, kernel) for base, src, _err, kernel in results if _analysed(kernel)}
+    reports = {report.kernel: report for report in compare_directory(str(tmp_path))}
+    assert set(reports) == set(described)
+    assert {kernel["ReuseAcrossPersistent"] for _src, kernel in described.values()} == {0, 1}
+    for base, (src, kernel) in described.items():
+        errors = [str(error) for error in reports[base].errors()]
+        if not kernel["ReuseAcrossPersistent"]:
+            assert not errors, reports[base]
+            continue
+        assert all("no barrier of the kernel covers" in error for error in errors), reports[base]
+        assert len({re.search(r"-> (\d+) on storage", error).group(1) for error in errors}) == 2
+        close = src[src.index("\nlabel_PersistentLoopClose:"):]
+        assert "s_barrier_wait -1" in close[:close.index("branch to label_RAP_IterN")], base
 
 
 def test_the_writer_leaves_one_buffer_unfenced_against_its_next_fill(tmp_path):

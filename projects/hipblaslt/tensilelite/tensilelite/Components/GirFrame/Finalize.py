@@ -139,6 +139,32 @@ def takeLoopEntry(body):
     return True
 
 
+def takeTrailingFills(body):
+    """Move what `body` holds from behind its last `loopBody` up to its last action into that module,
+    when no no-load loop follows. PrefetchAcrossPersistent then fills the next tile's first buffer
+    there: ReuseAcrossPersistent behind its reuse copy, HalfPLR in one block behind its loop, which
+    the copies of the loop body jump to. StinkyTofu's region ends with the last `loopBody`, so it
+    would not see that fill. Only for a kernel GIR owns, as `takeLoopEntry`. Returns how many items
+    it moved."""
+    from rocisa.code import Module
+    from ...ir import sched_is_instruction
+    top = body.items()
+    names = [item.name if isinstance(item, Module) else "" for item in top]
+    if "loopBody" not in names or any("noLoadLoopBody" in inner
+                                      for item in top for _, inner in _walk(item)):
+        return 0
+    last = len(names) - 1 - names[::-1].index("loopBody")
+    acting = [index for index in range(last + 1, len(top))
+              if any(sched_is_instruction(leaf) and leaf.getGirActionData() is not None
+                     for leaf, _ in _walk(top[index]))]
+    if not acting:
+        return 0
+    for item in top[last + 1:acting[-1] + 1]:
+        top[last].add(item)
+    body.setItems(top[:last + 1] + top[acting[-1] + 1:])
+    return acting[-1] - last
+
+
 #: The comments of the workgroup barriers by which fused all-to-all orders global memory: every wave's
 #: stores have landed before one of them tells the SDMA engine, or a peer rank, that they have.
 GLOBAL_SYNC_BARRIERS = ("SDMA handshake sync", "every wave passed its last flag wait")

@@ -82,7 +82,7 @@ HALF_PLR = (
 )
 
 #: The kernels that prefetch the next persistent tile's first buffer: with a cluster handshake ahead
-#: of that fill at PGR1 and at PGR2, and without a cluster at both.
+#: of that fill at PGR1 and at PGR2, and without a cluster at both; with HalfPLR as well.
 PAP = (
     Entry(os.path.join(_DESIGNED, "streamk_pap_cluster_multicast.yaml"), 0, 4,
           {(Families.TDM2_PAP, _DP)}),
@@ -90,6 +90,7 @@ PAP = (
           {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
     Entry(CORPUS_CONFIG, 16, 1, {(Families.TDM2_EPS, _SK)}),
+    Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
     Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 8,
           {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
     Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 1, 2, {(Families.TDM2_PAP, _SK)}),
@@ -123,8 +124,14 @@ FUSED_A2A = (
     Entry(_COMM + "gemm_a2a.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
 )
 
-#: ReuseAcrossPersistent: two copies of the compute section, neither with a loop.
+#: ReuseAcrossPersistent: two copies of the compute section, neither with a loop. The four kernels are
+#: with and without it, each with and without PrefetchAcrossPersistent.
 RAP = (
+    Entry(_COMMON + "rap_gfx1250.yaml", 12, 8, {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
+)
+
+#: The same shape without ReuseAcrossPersistent, at other tile sizes.
+RAP_OFF = (
     Entry(_COMMON + "rap_gfx1250.yaml", 0, 8, {(Families.TDM2_PGR2, _DP), (Families.TDM2_PAP, _DP)}),
     Entry(_COMMON + "rap_gfx1250.yaml", 9, 2, {(Families.TDM2_PGR2, _DP)}),
 )
@@ -175,8 +182,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 13, 1, {(Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 14, 1, {(Families.TDM2_PGR1, _NONE)}),
     Entry(CORPUS_CONFIG, 15, 1, {(Families.TDM2_PGR2, _NONE)}),
-    Entry(CORPUS_CONFIG, 17, 1, {(Families.TDM2_PAP, _DP)}),
-) + HALF_PLR + PAP + FUSED_A2A + RAP + LOCAL_WRITE + ONE_BUFFER + SPARSE + DCP
+) + HALF_PLR + PAP + FUSED_A2A + RAP + RAP_OFF + LOCAL_WRITE + ONE_BUFFER + SPARSE + DCP
 
 
 def entryName(entry):

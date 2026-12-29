@@ -167,6 +167,7 @@ class _ClassicPapWriter:
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._papWriteBuffer = KernelWriter._papWriteBuffer
+_ClassicPapWriter._papWriteBuffers = KernelWriter._papWriteBuffers
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -1182,6 +1183,20 @@ def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, te
     assert writer.states.ldsTokens.tensorIdx == recorderOf(writer).cursor.next(tensor_token)
 
 
+@pytest.mark.parametrize("kernel, copy_buffer, written", [
+    ({}, None, (0,)), ({}, 1, (1,)), ({"ReuseAcrossPersistent": 1}, None, (0, 1)),
+], ids=["loop", "halfplr-copy", "rap"])
+def test_gir_is_told_every_bank_a_pap_group_can_write(kernel, copy_buffer, written):
+    """A HalfPLR copy's own body writes that copy's bank. A ReuseAcrossPersistent group follows any
+    number of k-tiles, each of which moved the descriptor on, so it can write either bank."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = 0
+    writer.states.ldsTokens.readIdx = 0
+    writer.states.numLDSBlk = 2
+    writer.states.halfPlrPapBuffer = copy_buffer
+    assert writer._papWriteBuffers(kernel) == written
+
+
 @pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
 def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     """A DataParallel spatial cluster orders the group behind its cluster
@@ -1207,7 +1222,7 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
 
     assert len(tags) == 2 and set(tags) == {1}
-    assert fills == [0, 0] and writer.states.ldsTokens.fillIdx is None
+    assert fills == [(0,), (0,)] and writer.states.ldsTokens.fillIdx is None
     assert writer.states.ldsTokens.tensorIdx == recorderOf(writer).cursor.next(1)
 
 

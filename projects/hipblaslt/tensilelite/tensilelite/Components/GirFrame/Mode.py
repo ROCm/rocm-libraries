@@ -81,14 +81,16 @@ def ownershipBlockers(state, family=None):
     PrefetchAcrossPersistent fills the next tile's first buffer in the last no-load loop, and that
     tile branches past its own first fill. GIR sees the two tiles as one region without the edge
     between them. The fence and the storage wait it places for the first fill lie behind the join of
-    both paths, so they serve the tile that was prefetched as well. HalfPLR emits that fill once
-    for all copies of its loop body, behind the loop: which buffer it writes depends on the copy
-    that jumps to it, and the region ends before it, so the two together stay out.
+    both paths, so they serve the tile that was prefetched as well. HalfPLR jumps out of a copy of
+    its loop body to that fill and back, and which buffer it writes depends on the copy, so each
+    copy has a fill of its own in a kernel GIR owns. Without a no-load loop the region would end
+    ahead of the fill; `takeTrailingFills` puts it in.
 
     ReuseAcrossPersistent emits the compute section twice, a first and a reuse copy, each of which
     sets its LDS addresses and unrolls its main loop. The swaps lie in no loop, so every access keeps
-    the buffer it goes to and needs no generation. With PrefetchAcrossPersistent the reuse copy fills
-    the next tile's first buffer behind the region, so the two together stay out."""
+    the buffer it goes to and needs no generation. With PrefetchAcrossPersistent each copy fills the
+    next tile's first buffer at its end, and which one that is depends on how many k-tiles ran, so
+    that fill is named as every buffer."""
     family = Families.classify(state) if family is None else family
     if family not in _OWNABLE_PGR:
         yield "family %s" % family
@@ -103,12 +105,8 @@ def ownershipBlockers(state, family=None):
         yield "ExpandPointerSwap"
     if state["UnrollLoopSwapGlobalReadOrder"] == 1 and family == Families.TDM3:
         yield "UnrollLoopSwapGlobalReadOrder"
-    if state.get("PrefetchAcrossPersistent") and state.get("HalfPLR"):
-        yield "HalfPLR with PrefetchAcrossPersistent"
     if pgrLevelsForTensors(state)[0] and not decoupledSingleBuffered(state):
         yield "decoupled PGR"
-    if state.get("ReuseAcrossPersistent") and state.get("PrefetchAcrossPersistent"):
-        yield "ReuseAcrossPersistent with PrefetchAcrossPersistent"
 
 
 def ownable(state, family=None):

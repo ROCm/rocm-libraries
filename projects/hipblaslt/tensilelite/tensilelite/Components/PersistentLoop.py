@@ -13,7 +13,8 @@ from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
-from .GirFrame.Recorder import LdsTokenState
+from .GirFrame import Mode as GirFrameMode
+from .GirFrame.Recorder import LdsTokenState, recorderOf
 import abc
 
 class PersistentKernelState:
@@ -84,12 +85,19 @@ class PersistentKernelState:
       module.add(SCBranchSCC1(
           labelName=self.halfPlrPrefetchAcrossPersistentEntryLabel(loopCopy).getLabelName(),
           comment="short branch to out-of-line PAP entry when LoopCounter == 1"))
+      if not hasattr(self.states, "halfPlrPapBuffers"):
+        self.states.halfPlrPapBuffers = {}
+      self.states.halfPlrPapBuffers[loopCopy] = self._papWriteBuffer()
       module.add(self.halfPlrPrefetchAcrossPersistentReturnLabel(loopCopy))
       return module
 
     def emitHalfPlrPrefetchAcrossPersistentBlock(
         self, kernel, tensorParametersA, tensorParametersB):
-      """Emit one PAP body shared by all three rotating HalfPLR loop copies."""
+      """Emit one PAP body shared by all three rotating HalfPLR loop copies.
+
+      Which LDS bank the body fills depends on the copy that jumps to it. StinkyTofu follows every
+      path through the shared body, also from one copy back into another, so a kernel whose LDS
+      ordering GIR owns gets a body per copy, each of which fills one bank."""
       module = Module("halfPlrPrefetchAcrossPersistentBlock")
       if not (kernel["_HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
         return module
@@ -103,6 +111,22 @@ class PersistentKernelState:
       assert entryLabels, "no HalfPLR loop copy registered a PAP entry"
       assert set(entryLabels) == set(returnLabels), \
           "every HalfPLR PAP entry needs its own return label"
+      if GirFrameMode.ownsLegacyLds(kernel):
+        # `_papWriteBuffer` answers with the bank of the copy whose body is being emitted.
+        cursor = recorderOf(self).cursor
+        start = cursor.mark()
+        for loopCopy in sorted(entryLabels):
+          cursor.rewindTo(start)
+          self.states.halfPlrPapBuffer = self.states.halfPlrPapBuffers[loopCopy]
+          module.add(entryLabels[loopCopy])
+          module.add(self.prefetchAcrossPersistent(
+              kernel, tensorParametersA, tensorParametersB, skipBarrier=False))
+          module.add(SBranch(
+              labelName=returnLabels[loopCopy].getLabelName(),
+              comment="return to HalfPLR loop copy %u" % loopCopy))
+        self.states.halfPlrPapBuffer = None
+        module.add(afterLabel)
+        return module
       # The selector is live from an entry trampoline, through the shared body, to the
       # return dispatch, so hold it across all of them; nested PAP code then cannot
       # reuse it.

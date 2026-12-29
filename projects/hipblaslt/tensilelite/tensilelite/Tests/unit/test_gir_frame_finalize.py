@@ -153,6 +153,27 @@ def test_the_loop_of_a_kernel_without_a_prefetch_runs_back_into_the_region():
     assert loop in loop.successors
 
 
+def test_a_fill_behind_the_last_loop_body_joins_the_region():
+    """`takeTrailingFills` moves the code up to the last fill, and leaves what follows it."""
+    rec = _Recording()
+    refill, between, behind = rec.fill(0), SNop(0, "between"), SNop(0, "behind")
+    body = _module("body", _module("setupNewTile", rec.fill(0)), _module("loopBody", rec.read(0)),
+                   _module("closeLoop", between), _module("prefetch", refill), _module("store", behind))
+    assert Finalize.takeTrailingFills(body) == 2 and Finalize.takeTrailingFills(body) == 0
+    assert [item.name for item in body.items()] == ["setupNewTile", "loopBody", "store"]
+    span = [item for item, _ in Finalize.spanWithModules(body)]
+    assert refill in span and between in span and behind not in span
+    assert refill in [inst for block in Finalize.nameActions(_writer(rec.records), body).blocks
+                      for inst in block.instructions]
+
+
+def test_a_no_load_loop_ends_the_region_behind_its_own_fills():
+    rec = _Recording()
+    body = _module("body", _module("loopBody", rec.fill(0), rec.read(0)),
+                   _module("noLoadLoop", _module("noLoadLoopBody", rec.fill(0))))
+    assert Finalize.takeTrailingFills(body) == 0 and len(body.items()) == 2
+
+
 def test_the_fenced_part_runs_to_the_branch_that_closes_the_loop_of_the_last_action():
     """A barrier behind a PGR0 loop's last action orders its reads ahead of the next trip's fill; one
     behind the loop does not."""

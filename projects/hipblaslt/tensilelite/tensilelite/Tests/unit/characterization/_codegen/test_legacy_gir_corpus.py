@@ -70,9 +70,9 @@ def test_owners_agrees_with_the_mode_and_says_why_a_kernel_is_on_tokens():
     assert all(kernel["tokens"] for kernel in off["kernels"])
     text = corpus.renderOwners(result)
     owned = sum(not kernel["tokens"] for kernel in result["kernels"])
-    assert 0 < owned < len(result["kernels"])
-    assert text.startswith("%d kernels: GIR orders %d, tokens order %d\n"
-                           % (len(result["kernels"]), owned, len(result["kernels"]) - owned))
+    # The corpus holds one kernel of every kind GIR has to order, and it orders them all.
+    assert owned == len(result["kernels"]) > 0
+    assert text.startswith("%d kernels: GIR orders %d, tokens order 0\n" % (owned, owned))
 
 
 def test_every_ownership_blocker_keeps_a_kernel_on_tokens():

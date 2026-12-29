@@ -49,6 +49,7 @@ comes from the slot cursors of its side (`LdsTokenState.slotIdx`) instead.
 
 import os
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
@@ -145,8 +146,8 @@ class LdsTokenState:
     dcpTokenGate: bool = False
     readIdx: int = 0
     tensorIdx: int = 0
-    # The token of the buffer a TDM fill writes where `tensorIdx` names another (`tensorTagged`).
-    fillIdx: Optional[int] = None
+    # The buffers a TDM fill can write where `tensorIdx` names another (`tensorTagged`).
+    fillIdx: Optional[tuple] = None
     writeIdx: int = 0
     directToLdsIdx: int = 0
     # Under the DCP token gate, the read and tensor cursors of each side.
@@ -199,14 +200,17 @@ def checking():
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
     Observe or Own, for the families in RECORDED_FAMILIES. Local writes fill the buffers on every
-    architecture, but only gfx1250's reach the frame passes. HalfPLR emits the fill of
-    PrefetchAcrossPersistent once for all copies of its loop body, behind the region, where
-    StinkyTofu takes no action, so a kernel with both is not described."""
+    architecture, but only gfx1250's reach the frame passes. With HalfPLR or ReuseAcrossPersistent
+    the last fill of PrefetchAcrossPersistent lies behind the region, where StinkyTofu takes no
+    action. Own moves it in (`Finalize.takeTrailingFills`); Observe leaves the code as it is, and so
+    does not describe such a kernel."""
     family = Families.classify(kernel)
-    return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
+    mode = GirFrameMode.girFrameMode(kernel)
+    return mode in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
         and family in RECORDED_FAMILIES \
         and (family != Families.LOCAL_WRITE or tuple(kernel["ISA"]) == (12, 5, 0)) \
-        and not (kernel.get("PrefetchAcrossPersistent") and kernel.get("HalfPLR"))
+        and not (mode == GirFrameMode.OBSERVE and kernel.get("PrefetchAcrossPersistent")
+                 and (kernel.get("HalfPLR") or kernel.get("ReuseAcrossPersistent")))
 
 
 def _stamp(inst, data):
@@ -500,17 +504,27 @@ class LdsCursor:
         """Freeze the read cursor: from the OptNLL body on, every read stays on one buffer."""
         self.states.ldsTokens.lockReadSwap = True
 
+    def mark(self):
+        """Where every cursor stands, for `rewindTo`."""
+        return deepcopy(self.states.ldsTokens)
+
+    def rewindTo(self, mark):
+        """Set every cursor back to `mark`, ahead of code that control enters where the code marked
+        did, such as the next of several bodies of which one runs."""
+        self.states.ldsTokens = deepcopy(mark)
+
     @contextmanager
-    def tensorTagged(self, token, buffer):
+    def tensorTagged(self, token, buffers):
         """Tag the tensor loads issued inside the block with `token`, then restore the cursor.
 
         A PAP prefetch group writes the bank its own token names, not the one the tensor cursor
-        holds, and the cursor is the same afterwards. `buffer` is the token of the bank the group
-        does write, which StinkyTofu is told: a spatial cluster's `token` names another.
+        holds, and the cursor is the same afterwards. `buffers` are the tokens of the banks the group
+        can write, which StinkyTofu is told: a spatial cluster's `token` names another, and which
+        one ReuseAcrossPersistent's group writes depends on how many k-tiles ran.
         """
         t = self.states.ldsTokens
         previous = t.tensorIdx, t.fillIdx
-        t.tensorIdx, t.fillIdx = token, buffer
+        t.tensorIdx, t.fillIdx = token, tuple(buffers)
         try:
             yield
         finally:
@@ -650,7 +664,9 @@ class GirFrameRecorder:
         crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
             and (rotating or role not in (WRITE, FILL))
         if rotating and role == FILL and self.states.ldsTokens.fillIdx is not None:
-            tokens = (self.states.ldsTokens.fillIdx,)
+            tokens = self.states.ldsTokens.fillIdx
+            # A fill that can write any of several buffers follows no rotation: it is named as all.
+            rotating = len(tokens) == 1
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
                           "ring": self.storages.ringOf(member), "gen": -1, "gdelta": 0,
                           "absolute": slot, "cross_agent": crossAgent}

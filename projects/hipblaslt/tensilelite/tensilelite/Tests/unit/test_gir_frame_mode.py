@@ -209,6 +209,7 @@ def test_gir_does_not_own_a_tdm2_eps_kernel_it_cannot_order(auto, overrides):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"PrefetchGlobalRead": 1}, {"UnrollLoopSwapGlobalReadOrder": 1}, {"NumThreads": 32},
+    {"HalfPLR": True}, {"ReuseAcrossPersistent": 1}, {"ReuseAcrossPersistent": 2},
     {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
 ])
 def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
@@ -220,11 +221,7 @@ def test_gir_owns_a_tdm2_pap_kernel_it_can_order(auto, overrides):
 
 
 @pytest.mark.parametrize("overrides", [
-    {"_ScheduleIterAlg": 3},
-    # All copies of the loop body share one prefetch, which writes the buffer of the copy it left.
-    {"HalfPLR": True},
-    # The reuse copy fills the next tile's first buffer behind the region.
-    {"ReuseAcrossPersistent": 1},
+    {"_ScheduleIterAlg": 3}, {"_StinkyTofuOptLevel": 0}, {"PrefetchGlobalRead": 0},
 ])
 def test_gir_does_not_own_a_tdm2_pap_kernel_it_cannot_order(auto, overrides):
     auto(["tdm2_pap"])

@@ -447,9 +447,11 @@ def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop(
     # Each trip reads the tile the trip before loaded, so the loop waits for all but the newest
     # fill. Only the arm that skips the second prefetch drains, before it joins the loop's entry.
     # A HalfPLR loop reads the first half of that fill a trip early: the test below is for those.
+    # ReuseAcrossPersistent unrolls its main loop.
     kernels = [(base, src, _severalWaves(kernel)) for entry in _PGR2_ENTRIES
                for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
-               if not err and _ownablePgr2(kernel) and not kernel["_HalfPLR"]]
+               if not err and _ownablePgr2(kernel) and not kernel["_HalfPLR"]
+               and not kernel["ReuseAcrossPersistent"]]
     assert {fenced for _base, _src, fenced in kernels} == {True, False}
     for base, src, fenced in kernels:
         assert ("GIR fence" in src) == fenced, base
@@ -495,6 +497,22 @@ def test_an_owned_pap_kernel_orders_the_first_fill_on_both_paths_into_the_tile()
         ahead = src[joined:src.index("\nds_load", joined)]
         assert "GIR fence (RAW)" in ahead, base
         assert "s_wait_tensorcnt" in ahead[:ahead.index("GIR fence (RAW)")], base
+
+
+def test_an_owned_pap_kernel_fences_each_prefetch_of_the_next_tile():
+    """HalfPLR has such a prefetch for each copy of its loop body, and ReuseAcrossPersistent one behind
+    each copy of the compute section. Each refills a buffer the waves may still be reading."""
+    emitted = [(base, src, kernel) for entry in corpus.PAP + corpus.RAP
+               for base, src, err, kernel in _emitEntry(entry, _OWN_PAP)
+               if not err and kernel["PrefetchAcrossPersistent"] and Mode.ownsLegacyLds(kernel)
+               and (kernel["_HalfPLR"] or kernel["ReuseAcrossPersistent"])]
+    assert {bool(kernel["_HalfPLR"]) for _, _, kernel in emitted} == {False, True}
+    for base, src, kernel in emitted:
+        prefetches = re.split(r"^label_PersistentSkipPrefetch\w*:", src, flags=re.M)[:-1]
+        assert len(prefetches) == (4 if kernel["_HalfPLR"] else 2), base
+        for ahead in prefetches:
+            fill = ahead[ahead.rindex("s_cbranch_scc1 label_PersistentSkipPrefetch"):]
+            assert "GIR fence" in fill[:fill.index("tensor_load_to_lds")], base
 
 
 def test_an_owned_cluster_pap_kernel_drains_its_waves_before_it_signals_the_cluster():
