@@ -112,6 +112,38 @@ std::vector<T> poison_outside_roi(const std::vector<T>& src, const RpptDesc& d, 
     return out;
 }
 
+// Varied values strictly on one side of zero (sign < 0 negative, sign > 0 positive), so a result
+// slot left at 0 beats the true extreme. The range holds them.
+inline RoiValueRange one_sided_range(DType dt, int sign) {
+    if (dt == DType::I8) return sign < 0 ? RoiValueRange{-127.0, -1.0} : RoiValueRange{1.0, 126.0};
+    return sign < 0 ? RoiValueRange{-1.0, -0.01} : RoiValueRange{0.01, 1.0};
+}
+
+template <typename T>
+void make_one_sided(std::vector<T>& v, DType dt, int sign) {
+    for (T& x : v) {
+        const double d = std::fabs(to_double(x));
+        const double m =
+            dt == DType::I8 ? 1.0 + std::fmod(d, 126.0) : 0.01 + 0.98 * std::min(d, 1.0);
+        x = from_double<T>(sign < 0 ? -m : m);
+    }
+}
+
+// Sets every ROI element to a value that grows with the ROI row (increasing) or shrinks with it,
+// across `range`, so the extreme sits in the last row. A reduction that ignores the lower rows
+// returns the wrong value.
+template <typename T>
+void make_row_gradient(std::vector<T>& v, const RpptDesc& d, const RpptROI* roi, RpptRoiType type,
+                       RoiValueRange range, bool increasing) {
+    for_each_roi_io(
+        d, roi, type, [&](Rpp32u n, Rpp32u, Rpp32u j, Rpp32u, std::size_t srcIdx, std::size_t) {
+            const double rows = roi_bounds(roi[n], type).h;
+            const double t = (j + 1) / rows;
+            v[srcIdx] = from_double<T>(increasing ? range.lo + (range.hi - range.lo) * t
+                                                  : range.hi - (range.hi - range.lo) * t);
+        });
+}
+
 }  // namespace rpptest
 
 #endif  // RPP_TEST_REDUCTION_H

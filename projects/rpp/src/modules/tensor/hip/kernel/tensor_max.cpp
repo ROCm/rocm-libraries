@@ -39,39 +39,41 @@ __global__ void tensor_max_grid_3channel_result_hip(float* srcPtr, uint xBufferL
     __shared__ float
         partialBMax_smem[256];  // 1024 floats of src reduced to 256 in a 256 x 1 thread block
 
-    uint srcIdx = (id_z * xBufferLength) * 3;
-    partialRMax_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx];  // initialization of LDS for R channel to start of R channel using all 256
-                         // x 1 threads
-    partialGMax_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx + 1];  // initialization of LDS for G channel to start of G channel using all
-                             // 256 x 1 threads
-    partialBMax_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx + 2];  // initialization of LDS for B channel to start of B channel using all
-                             // 256 x 1 threads
+    const uint srcBase = (id_z * xBufferLength) * 3;
+    float partialRMax = srcPtr[srcBase];  // seeds: the first partial result of each channel
+    float partialGMax = srcPtr[srcBase + 1];
+    float partialBMax = srcPtr[srcBase + 2];
 
-    if (id_x >= xBufferLength) return;
+    // One pass covers 256 threads x 8 partial results; step over the rest.
+    for (; id_x < xBufferLength; id_x += 256 * 8) {
+        uint srcIdx = srcBase + id_x * 3;
 
-    srcIdx += id_x * 3;
-
-    d_float24 src_f24;
-    if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
-        if (id_x + 8 > xBufferLength)
-            srcIdx -= (id_x + 8 - xBufferLength) * 3;  // step back, stays inside this image
-        rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &src_f24);
-    } else {
-        // fewer than 8 partial results: load each, repeat the first in the unused lanes
-        for (int i = 0; i < 8; i++) {
-            uint j = srcIdx + ((i < xBufferLength) ? i : 0) * 3;
-            src_f24.f8[0].f1[i] = srcPtr[j];
-            src_f24.f8[1].f1[i] = srcPtr[j + 1];
-            src_f24.f8[2].f1[i] = srcPtr[j + 2];
+        d_float24 src_f24;
+        if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
+            if (id_x + 8 > xBufferLength)
+                srcIdx -= (id_x + 8 - xBufferLength) * 3;  // step back, stays inside this image
+            rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &src_f24);
+        } else {
+            // fewer than 8 partial results: load each, repeat the first in the unused lanes
+            for (int i = 0; i < 8; i++) {
+                uint j = srcIdx + ((i < xBufferLength) ? i : 0) * 3;
+                src_f24.f8[0].f1[i] = srcPtr[j];
+                src_f24.f8[1].f1[i] = srcPtr[j + 1];
+                src_f24.f8[2].f1[i] = srcPtr[j + 2];
+            }
         }
-    }
 
-    rpp_hip_math_max8(&src_f24.f8[0], &partialRMax_smem[hipThreadIdx_x]);
-    rpp_hip_math_max8(&src_f24.f8[1], &partialGMax_smem[hipThreadIdx_x]);
-    rpp_hip_math_max8(&src_f24.f8[2], &partialBMax_smem[hipThreadIdx_x]);
+        float chunkR, chunkG, chunkB;
+        rpp_hip_math_max8(&src_f24.f8[0], &chunkR);
+        rpp_hip_math_max8(&src_f24.f8[1], &chunkG);
+        rpp_hip_math_max8(&src_f24.f8[2], &chunkB);
+        partialRMax = fmaxf(partialRMax, chunkR);
+        partialGMax = fmaxf(partialGMax, chunkG);
+        partialBMax = fmaxf(partialBMax, chunkB);
+    }
+    partialRMax_smem[hipThreadIdx_x] = partialRMax;
+    partialGMax_smem[hipThreadIdx_x] = partialGMax;
+    partialBMax_smem[hipThreadIdx_x] = partialBMax;
     __syncthreads();  // syncthreads after max compute
 
     // Reduction of 256 floats on 256 threads per block in x dimension
@@ -106,24 +108,28 @@ __global__ void tensor_max_grid_result_hip(float* srcPtr, uint xBufferLength, T*
     __shared__ float
         partialMax_smem[256];  // 1024 floats of src reduced to 256 in a 256 x 1 thread block
 
-    uint srcIdx = (id_z * xBufferLength);
-    partialMax_smem[hipThreadIdx_x] =
-        srcPtr[srcIdx];  // initialization of LDS to start of buffer using all 256 x 1 threads
+    const uint srcBase = id_z * xBufferLength;
+    float partialMax = srcPtr[srcBase];  // seed: the first partial result
 
-    if (id_x >= xBufferLength) return;
+    // One pass covers 256 threads x 8 partial results; step over the rest.
+    for (; id_x < xBufferLength; id_x += 256 * 8) {
+        uint srcIdx = srcBase + id_x;
 
-    srcIdx += id_x;
-
-    d_float8 src_f8;
-    if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
-        if (id_x + 8 > xBufferLength)
-            srcIdx -= (id_x + 8 - xBufferLength);  // step back, stays inside this image
-        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
-    } else {
-        // fewer than 8 partial results: load each, repeat the first in the unused lanes
-        for (int i = 0; i < 8; i++) src_f8.f1[i] = srcPtr[srcIdx + ((i < xBufferLength) ? i : 0)];
+        d_float8 src_f8;
+        if ((id_x + 8 <= xBufferLength) || (xBufferLength >= 8)) {
+            if (id_x + 8 > xBufferLength)
+                srcIdx -= (id_x + 8 - xBufferLength);  // step back, stays inside this image
+            rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+        } else {
+            // fewer than 8 partial results: load each, repeat the first in the unused lanes
+            for (int i = 0; i < 8; i++)
+                src_f8.f1[i] = srcPtr[srcIdx + ((i < xBufferLength) ? i : 0)];
+        }
+        float chunkMax;
+        rpp_hip_math_max8(&src_f8, &chunkMax);
+        partialMax = fmaxf(partialMax, chunkMax);
     }
-    rpp_hip_math_max8(&src_f8, &partialMax_smem[hipThreadIdx_x]);
+    partialMax_smem[hipThreadIdx_x] = partialMax;
     __syncthreads();  // syncthreads after max compute
 
     // Reduction of 256 floats on 256 threads per block in x dimension
@@ -176,8 +182,17 @@ __global__ void tensor_max_pkd3_hip(T* srcPtr, uint2 srcStridesNH, float* maxArr
                              // using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            int idx =
+                ((hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x) * 3;
+            maxArr[idx] = partialRMaxRowPtr_smem[0];
+            maxArr[idx + 1] = partialGMaxRowPtr_smem[0];
+            maxArr[idx + 2] = partialBMaxRowPtr_smem[0];
+        }
         return;
+    }
 
     srcIdx = (id_z * srcStridesNH.x) +
              ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
@@ -279,8 +294,17 @@ __global__ void tensor_max_pln3_hip(T* srcPtr, uint3 srcStridesNCH, float* maxAr
                                                // of R channel using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            int idx =
+                ((hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x) * 3;
+            maxArr[idx] = partialRMaxRowPtr_smem[0];
+            maxArr[idx + 1] = partialGMaxRowPtr_smem[0];
+            maxArr[idx + 2] = partialBMaxRowPtr_smem[0];
+        }
         return;
+    }
 
     srcIdx = (id_z * srcStridesNCH.x) +
              ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNCH.z) +
@@ -366,8 +390,14 @@ __global__ void tensor_max_pln1_hip(T* srcPtr, uint2 srcStridesNH, float* maxArr
         srcPtr[srcIdx];  // initialization of LDS to start value using all 16 x 16 threads
 
     if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
+        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth)) {
+        // A block wholly outside the ROI still fills its slot, with the ROI's first pixel.
+        if ((hipThreadIdx_x == 0) && (hipThreadIdx_y == 0)) {
+            maxArr[(hipBlockIdx_z * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x] =
+                partialMaxRowPtr_smem[0];
+        }
         return;
+    }
 
     srcIdx = (id_z * srcStridesNH.x) +
              ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
