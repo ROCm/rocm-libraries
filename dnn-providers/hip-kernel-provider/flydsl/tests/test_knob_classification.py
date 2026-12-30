@@ -252,8 +252,9 @@ def test_a_field_in_two_sets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 ROCKE_DESCRIPTORS = DESCRIPTORS.parent / "rocKE"
-# Verified on gfx950 (CDNA engines, SDPA backward merged and split), gfx1101 (SDPA backward
-# split), gfx1152 and gfx1201 (RDNA engines), and gfx1250 (gfx1250 forward engines). The note is
+# Verified on gfx950 (CDNA engines, SDPA backward merged and split, the conv wgrad AOT
+# engine), gfx1101 (SDPA backward split), gfx1152 and gfx1201 (RDNA engines), and gfx1250
+# (gfx1250 forward engines). The note is
 # engine-level (the host dispatch path is arch-independent), so it covers every target an
 # engine ships for.
 CAPTURE_SAFE = {
@@ -273,7 +274,9 @@ CAPTURE_SAFE = {
     "sdpa_bwd_selective",
     "sdpa_bwd_decode",
     "gfx950_attention_dense",
+    "gfx950_conv_wgrad_aot",
     "gfx1151_wmma_attention",
+    "gfx942_conv_dgrad_aot",
     "gfx1151_wmma_attention_decode",
 }
 

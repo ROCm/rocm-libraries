@@ -1,0 +1,25 @@
+# Native-NCHW backward-weight labels of the tool and harness tests: one or more of every
+# pack the engine ships (single-launch split-1, two-stage dense with its row-pipelined (pp)
+# and grouped forms, depthwise / patch with the fold, and the pw: / pwf: / stem: recipes),
+# taken from the bundle's catalogs; small enough for a quick geometry harness run.
+wgrad-direct_nchw_dw_wgrad-fp16-2d-f1x31-p0x15-s1x1-d1x1-c1k1-planes=8-rows=1-target_blocks=2048-tile_h=1-tile_w=128-vec=4-wave64-gfx950-llvm24
+wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=1-rows=2-target_blocks=2048-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm24
+wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=32-rows=2-target_blocks=2048-tile_h=8-tile_w=8-vec=4-wave64-gfx950-llvm24
+wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=4-rows=2-target_blocks=2048-tile_h=16-tile_w=32-vec=4-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-grouped=true-tile_c=16-tile_h=8-tile_m=16-tile_w=16-waves_c=1-waves_m=1-waves_t=3-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-tile_c=32-tile_h=8-tile_m=32-tile_w=16-waves_c=1-waves_m=1-waves_t=3-wave64-gfx950-llvm24
+pwf:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=64-tile_h=1-tile_m=128-tile_w=64-two_stage=true-wave64-gfx950-llvm24
+pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-tile_h=8-tile_m=64-tile_w=16-two_stage=true-waves_c=1-wave64-gfx950-llvm24
+pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=64-tile_h=8-tile_m=128-tile_w=16-two_stage=true-wave64-gfx950-llvm24
+pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=64-tile_h=8-tile_m=64-tile_w=16-two_stage=true-wave64-gfx950-llvm24
+stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-lds_buffers=2-tile_c=16-tile_h=4-tile_m=32-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24
+stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-waves_t=2-wave64-gfx950-llvm24
+stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-epilogue=lds-tile_c=16-tile_h=4-tile_m=64-two_stage=true-waves_c=1-waves_m=2-waves_t=2-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-pp=true-tile_c=64-tile_h=0-tile_m=128-tile_w=32-two_stage=true-waves_c=2-waves_m=4-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-pp=true-tile_c=64-tile_h=0-tile_m=64-tile_w=32-two_stage=true-waves_c=2-waves_m=2-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-c_mask=true-grouped=true-tile_c=16-tile_h=8-tile_m=16-tile_w=16-two_stage=true-waves_c=1-waves_m=1-waves_t=3-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-c_tail=true-grouped=true-tile_c=16-tile_h=8-tile_m=16-tile_w=16-two_stage=true-w_tail=true-waves_c=1-waves_m=1-waves_t=3-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s2x2-d1x1-c0k0-c_tail=true-two_stage=true-w_tail=true-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s2x2-d1x1-c0k0-kmap=2row-lds_pad=8-lds_wpad=2-tile_h=2-tile_w=16-two_stage=true-w_tail=true-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s2x2-d1x1-c0k0-c_tail=true-tile_c=32-two_stage=true-wave64-gfx950-llvm24
+wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-tile_h=8-tile_m=64-tile_w=16-two_stage=true-waves_c=1-wave64-gfx950-llvm24

@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "92d688a8-7da2-5988-8d7c-eedce53b31e8",
+  "name": "Gfx942ConvWgradAot native NCHW pw_ts dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv_wgrad_aot.nchw_pw_ts_dispatch"
+}

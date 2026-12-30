@@ -956,7 +956,11 @@ legal only under its reviewed binding or matcher-only classification.
 **Names.** The name must encode everything that varies; the loader rejects an expansion
 producing two kernels with the same name. A slot is a spec field, an `md_<field>` metadata
 mirror, the arm's `{tag}`, or `{ordinal}`. A shape sets its serial with `ordinal:`;
-each arm shifts it with `ordinal_offset:`.
+each arm shifts it with `ordinal_offset:`. A shape may set its kernels' catalog `priority:`
+(an integer, default 0; higher is tried first, ties by kernel id ascending). The SDK ranks
+an engine's admitted kernels in that declared order when no model matches the
+architecture (`UhdKernelHeuristic.hpp`) or when a scorer throws (`IKernelHeuristic.hpp`);
+a native heuristic whose score returns the kernel's priority uses it directly.
 
 **Arch restriction.** A group may carry its own `arch`, emitted as each expanded kernel's
 UKD `arch` exactly like a hand-authored kernel's: it must be a subset of the pack's, and an
@@ -1092,6 +1096,10 @@ catalog change, retrain on the new catalog and record the new fingerprint:
 python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 ```
 
+A config with several packs passes every pack's KDP: one ranker serves them all, so the
+fingerprint, and the test's check, is over their kernels together (a KDP named twice counts
+once).
+
 The catalog fingerprint hashes descriptor fields only, so an edit to a builder, a helper it
 calls or rocKE's lowering that changes the code a kernel emits under an unchanged spec does
 not move it. For a rocke catalog, `engine.trained_codegen` records, per bound arch, the
@@ -1108,6 +1116,16 @@ python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch g
 
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
+
+The dgrad AOT engines commit no config, so `tests/test_trained_rankers.py` does not cover
+their rankers: `_TRAINED_CATALOG_SHA256` in `tests/test_make_conv_dgrad_aot_config.py`
+records each one's fingerprint instead, over every shard of its bundle
+(`python3 tools/catalog_fingerprint.py <bundle>/artifacts/*.kdp.json`).
+The forward AOT engines commit no product config either: `_TRAINED_CATALOG_SHA256` in
+`tests/test_make_conv_aot_config.py` records the fingerprint of the catalog
+`hipkernel:Gfx942ConvFwdAot`'s ranker was trained on, over every shard of its bundle
+(`python3 tools/catalog_fingerprint.py <bundle>/artifacts/*.kdp.json`), and
+`_SHIPS_A_RANKER` there states which forward bundles ship a ranker.
 
 A slotted engine records the same two facts per slot, as `slots[].heuristics` and
 `slots[].trained_catalog_sha256` (see "Slotted engines"). A slot ranker is trained on every

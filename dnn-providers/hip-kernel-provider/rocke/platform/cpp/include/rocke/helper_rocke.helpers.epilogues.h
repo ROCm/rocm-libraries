@@ -180,7 +180,56 @@ typedef struct rocke_cshuffle_epilogue
      * exclusive LDS bytes (not aliased onto A/B) and the step-0 reuse barrier is
      * elided. Default false keeps the aliased/low-LDS behavior (byte-identical). */
     bool no_alias; /* default false */
+    /* M-major store (0 = off, the default N-major store): the C tile is staged
+     * transposed ([tile_n][tile_m + ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD]) and each
+     * thread stores m_major_vec consecutive GEMM-M elements of one GEMM-N
+     * column (an NCHW Y / dX). addr_fn returns the first element's offset.
+     * MFMA only, 16-bit output. Mirrors CShuffleEpilogue.m_major_vec. */
+    int m_major_vec; /* default 0 */
+    /* M-major store with an interleave (0 = off): runs of m_major_x adjacent
+     * staged GEMM-N rows are one output row's interleaved columns (patch dgrad:
+     * a filter row's taps); a stored vector is m_major_vec / m_major_x GEMM-M
+     * positions times those columns, position major. Mirrors
+     * CShuffleEpilogue.m_major_x. */
+    int m_major_x; /* default 0 */
+    /* atomic_store step 3 as lane-contiguous bf16 pairs (Python
+     * atomic_pair_lanes, the checked form). Default false. */
+    bool atomic_pair_lanes;
+    /* Stage the C tile in m_chunks slabs of tile_m / m_chunks rows (Python
+     * m_chunks; MFMA bf16 / fp32-store output). Default 1 (0 reads as 1). */
+    int m_chunks;
+    /* Workgroup barriers of the epilogue as LDS-only barriers (Python
+     * lds_barriers -> sync_lds_only). Default false. */
+    bool lds_barriers;
+    /* atomic_pair_lanes: every pair's LDS read issued first, and (rows
+     * wave-uniform, one iteration per lane at most) the rows' map done once
+     * and read back with v_readlane (Python atomic_row_batch). Default false. */
+    bool atomic_row_batch;
+    /* atomic_pair_lanes: a workgroup whose tile is wholly in bounds skips the
+     * per-pair checks and walks its pairs at a constant row step (Python
+     * atomic_fast_full). Default false. */
+    bool atomic_fast_full;
+    /* store(): when fast_ok (an i1 the caller computes: tile in bounds and D
+     * rows fast_row_pitch elements apart, offset = m * pitch + n +
+     * fast_col_base) holds, the bf16 wide stores walk the tile at a constant
+     * row step (Python fast_ok / fast_row_pitch / fast_col_base). NULL off. */
+    rocke_value_t* fast_ok;
+    rocke_value_t* fast_row_pitch;
+    rocke_value_t* fast_col_base;
+    /* atomic_store's packed bf16 atomics: LLVM sync scope (NULL = system,
+     * the default; "agent" = device scope). Python atomic_syncscope. */
+    const char* atomic_syncscope;
+    /* atomic_store(row_map=): the destination row of tile row m (NULL = m).
+     * Read by the atomic_pair_lanes paths. Default NULL. */
+    rocke_value_t* (*atomic_row_map)(rocke_ir_builder_t* b, rocke_value_t* m, void* user);
+    void* atomic_row_map_user;
 } rocke_cshuffle_epilogue_t;
+
+/* CShuffleEpilogue.M_MAJOR_LDS_PAD: the row pad (elements) of the transposed
+ * M-major staging tile: 16-byte aligned rows, each shifted 4 banks, so a
+ * 16x16 MFMA atom's 16 column-writers take distinct banks (a 32x32 atom's 32
+ * take 16: lanes l and l + 16 share one). */
+#define ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD 8
 
 /* Construct with the Python defaults (store_vec=8, smem_name_hint="C_smem",
  * out_dtype="f16", war_barriers=1). */
@@ -237,6 +286,18 @@ void rocke_cshuffle_epilogue_atomic_store(rocke_ir_builder_t* b,
                                           rocke_value_t* wg_N,
                                           rocke_value_t* bounds_m, /* NULL => no bounds */
                                           rocke_value_t* bounds_n);
+/* atomic_store(..., col_offset=): col_offset (NULL => none) is added to every
+ * destination offset after the bounds check (e.g. a conv group's
+ * output-channel slab base when wg_N is the full row stride). */
+void rocke_cshuffle_epilogue_atomic_store_ex(rocke_ir_builder_t* b,
+                                             const rocke_cshuffle_epilogue_t* epi,
+                                             rocke_value_t* const* accs,
+                                             int num_accs,
+                                             rocke_value_t* dw_ptr,
+                                             rocke_value_t* wg_N,
+                                             rocke_value_t* bounds_m,
+                                             rocke_value_t* bounds_n,
+                                             rocke_value_t* col_offset);
 
 /* CShuffleEpilogue.atomic_store(b, accs, dw_ptr, wg_N=None, bounds=None, addr_fn=...).
  * As rocke_cshuffle_epilogue_atomic_store, with an optional addr_fn for an

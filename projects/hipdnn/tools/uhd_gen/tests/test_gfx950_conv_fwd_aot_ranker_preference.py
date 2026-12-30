@@ -9,7 +9,7 @@ stand-in.
 Nothing else exercised the trained ranker's relative preference between two candidates
 for the same problem; every existing test either checks self-consistency (prepared vs.
 plain) or the *deterministic* fallback score (``aotScore``, which explicitly "nothing
-yet measures which wins where" for most family pairs -- see ``Gfx950ConvFwdNative.cpp``).
+yet measures which wins where" for most family pairs -- see ``ConvFwdAotNative.cpp``).
 This test scores the real shipped `model.bin` artifact instead.
 
 The two rows differ only in `$kernel.vector_size_c`: 8 (a full vectorized store) vs. 1
@@ -32,6 +32,7 @@ pd = pytest.importorskip("pandas")
 
 from uhd_gen import train_uhd  # noqa: E402
 from uhd_gen.evaluate import _flatbuffer_scorer  # noqa: E402
+from uhd_gen.optional import feature_name  # noqa: E402
 
 _HEURISTICS_ROOT = (
     Path(__file__).resolve().parents[5]
@@ -129,7 +130,8 @@ def test_vectorized_store_outranks_scalar_store_for_the_same_problem(model_dir):
     (descriptor_path,) = model_dir.glob("*.uhd.json")
     descriptor = json.loads(descriptor_path.read_text())
     signature = descriptor["features_signature"]
-    features = [reference.removeprefix("$") for reference in signature]
+    # An entry is a reference, or one read through value_or_default: its name either way.
+    features = [feature_name(entry, i) for i, entry in enumerate(signature)]
     categorical_encoding = {
         reference.removeprefix("$"): codes
         for reference, codes in descriptor["categorical_encoding"].items()

@@ -1106,7 +1106,7 @@ def main(argv=None) -> int:
     ap.add_argument("--arch", default=None)
     conv_fill.add_argument(ap)
     args = ap.parse_args(argv)
-    conv_fill.set_mode(args.fill)
+    conv_fill.set_mode(args.fill, args.fill_normal)
 
     if args.graph == "on":
         # time_graph captures with torch: let it claim the HIP context first.

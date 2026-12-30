@@ -94,23 +94,44 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_wgrad_cached_candidate_filter.py"
     "test_conv_wgrad_prefetch_addr.py"
     "test_conv_wgrad_prefetch_global_regs.py"
+    "test_conv_fwd_prefetch_global_regs.py"
     "test_conv_dgrad_spec_policy.py"
     "test_streamk_sweep_launch.py"
     "test_conv_build_signatures.py"
     "test_img2col_spec.py"
     "test_conv_aot_grid_limits.py"
+    "test_conv_wgrad_aot_probe.py"
+    "test_conv_wgrad_aot_no_16bit_atomic.py"
+    "test_conv_wgrad_aot_dw_dtype.py"
     "test_dgrad_stem_wmma.py"
     "test_fwd_small_wmma.py"
     "test_fwd_small_mfma.py"
+    "test_dgrad_smallc_mfma.py"
     "test_direct_dw_fwd_wmma.py"
     "test_direct_fwd_gstream_wmma.py"
     "test_direct_fwd_tapouter_wmma.py"
     "test_direct_dgrad_wmma.py"
+    "test_direct_wgrad_wmma.py"
     "test_direct_dgrad_pp_mfma.py"
+    "test_direct_grouped_dw_gfx950.py"
     "test_direct_fwd_wmma.py"
     "test_direct_fwd_pp_mfma.py"
     "test_direct_fwd_flex_mfma.py"
+    "test_direct_fwd_rr_tap1d.py"
+    "test_conv_direct_nchw_validation.py"
+    "test_conv_direct_nchw_dgrad_fprop.py"
+    "test_conv_direct_nchw_dw_fwd.py"
+    "test_conv_direct_nchw_kcyx.py"
+    "test_convolution_nchw_native_packaging.py"
+    "test_convolution_label_builders.py"
+    "test_conv_nchw_native_wgrad_gates.py"
+    "test_direct_fwd_flex_knobs.py"
     "test_conv_fwd_split_k.py"
+    "test_conv_fwd_patch_offsets.py"
+    "test_conv_direct_wide_offsets.py"
+    "test_conv_direct_wgrad_tiled_l64_offsets.py"
+    "test_conv_direct_wgrad_tiled_d16.py"
+    "test_conv_direct_rr_selection.py"
     "test_conv_winograd_fwd_cpu.py"
     "test_conv_winograd_fwd_rt_cpu.py"
     "test_conv_winograd_gemm_wmma.py"
@@ -119,13 +140,22 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "dispatch/test_conv_winograd_dispatch.py"
     "dispatch/test_conv_winograd_aot_dispatch.py"
     "test_direct_kernel_cache.py"
+    "test_nchw_conv_ref.py"
     "test_direct_wgrad_refusals.py"
     "test_direct_depthwise_wgrad_cachepolicy.py"
+    "test_direct_dw_wgrad_wmma.py"
     "test_conv_tr_lane_map.py"
     "test_direct_depthwise_fwd_cpl.py"
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
+    "test_conv_engine_bridge_python_lowerer.py"
+    "test_conv_engine_bridge_cpp_refusals.py"
+    "test_conv_spec_flags.py"
+    "test_direct_lds_dma_mfma_caps.py"
+    "test_direct_fwd_rr_family_refusals.py"
     "test_direct_wgrad_specs.py"
+    "test_direct_wgrad_tiled_gather.py"
+    "test_direct_grouped_wgrad_wmma.py"
     "test_conv_gradient_contract.py"
     "test_builder_signature_contract.py"
     "test_library_layering.py"
@@ -135,17 +165,34 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_capability_keys.py"
     "test_module_cache.py"
     "test_run_conv_shards.py"
+    "test_run_norm_shards.py"
     "test_convolution_backward_data_aot_packaging.py"
+    "test_convolution_backward_filter_aot_packaging.py"
+    "test_convolution_backward_filter_gfx942_aot_packaging.py"
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"
+    "test_conv_out_nchw.py"
     "test_conv_dgrad_uniform_k_decode.py"
+    "test_conv_reg_knobs.py"
     "test_conv_fwd_group_merge_gate.py"
+    "test_conv_implicit_gemm_gfx950_variants.py"
     "test_conv_implicit_gemm_vector_width.py"
     "test_conv_wgrad_group_merge_gate.py"
+    "test_conv_wgrad_identity_split_k.py"
+    "test_conv_wgrad_aot_zero_dw.py"
+    "test_conv_wgrad_aot_ws_store.py"
+    "test_conv_wgrad_grid_reason.py"
+    # gfx950 wgrad (#18258, #18269): the ws_store binding (skips without the
+    # C++ engine), the label-carried packaging predicate and the patch view.
+    "test_conv_wgrad_ws_store_binding.py"
+    "test_convolution_wgrad_label.py"
+    "test_convolution_wgrad_patch_view.py"
     "test_direct_depthwise_col_validate.py"
+    "test_direct_wgrad_small_k.py"
     "test_fwd_merge_window.py"
-    "test_kernel_label.py")
+    "test_kernel_label.py"
+    "test_gfx1250_conv_fwd_aot_packaging.py")
 # pytest-timeout applies per test item and is intentionally well below the
 # CTest limit so a hung import or structural check produces pytest diagnostics.
 # CTest remains the hard backstop for collection, cumulative runtime, and
@@ -183,16 +230,47 @@ rocke_library_pytest_entry(rocke_library_host_pytest
   LABELS ckc python host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# Library conv pin and route table CPU tests (no GPU): every label of the
+# shipped tables rebuilds its kernel IR from the label alone, the tables load,
+# refuse what their kernels cannot serve and dispatch, and the kernel job read
+# off an identity is the one the AOT generators build. Their own entry, with
+# the conv entry's PYTHONPATH, so building IR for every pinned case does not
+# share rocke_library_conv_pytest's CTest budget. Not smoke: it starts at the
+# standard tier (python-standard in ROCKE_ENGINE_test_categories_external.yaml).
+rocke_library_pytest_entry(rocke_library_conv_tables_pytest
+  TESTS test_aot_jobs_from_identity.py
+    test_conv_dgrad_identity_filters.py
+    test_conv_fwd_identity_launch.py
+    test_conv_pin_table.py
+    test_conv_routes.py
+    test_conv_pins_dispatch.py
+    test_derive_conv_pins.py
+  ARGUMENTS -v -rs --timeout=120
+  LABELS ckc python conv host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
 # The forward AOT-packaging cross-check gets its own entry: it samples far more of
 # the sweep's identity space than the other conv files above, so its slowest cases
 # (building and comparing IR for a sampled instance) exceed the shared entry's
 # per-test pytest-timeout; the dgrad twin above stays in the shared entry only
 # because its own sample is smaller. Its exhaustive items (the whole bf16 sweep)
-# run in rocke_library_conv_exhaustive_pytest above.
+# run in rocke_library_conv_exhaustive_pytest above. It prints every test's time,
+# so check_entry_times.py record can read each from a CI log: the time check places
+# this entry's cases by them.
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
-  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600
-  LABELS ckc python conv host
+  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600 --durations=0 --durations-min=0
+  LABELS ckc python conv host comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# The gfx942 forward AOT-packaging check (hipkernel:Gfx942ConvFwdAot) builds and
+# compares the IR of every instance of the gfx942 forward list. It has its own
+# entry, so the entry above keeps its time and CI places this one on whichever
+# shard has room.
+rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_gfx942_pytest WORKERS
+  TESTS test_convolution_forward_aot_packaging_gfx942.py
+  ARGUMENTS -v -rs --timeout=600
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library conv IR golden, platform-regression, split-K planner, ceil_div and
@@ -207,12 +285,73 @@ set(_ROCKE_LIBRARY_CONV_IR_TESTS
     "test_conv_split_k_planner.py"
     "test_conv_split_k_wgrad.py"
     "test_ceil_div_callers.py"
+    "test_launch_limits.py"
     "test_verify_dsl_docs_conv.py")
 rocke_library_pytest_entry(rocke_library_conv_ir_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_IR_TESTS}
   ARGUMENTS -v -rs --timeout=30
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# Library 3-D NDHWC conv CPU tests (no GPU): the 3-D forward / dgrad / wgrad
+# knobs and their validators, the C++ binding's knob forwarding, the dgrad
+# interior / box plans, the 3-D Winograd family, and the shipped gfx942 pin and
+# route tables with their dispatch. Several files also hold GPU classes
+# (marked gpu); -m "not gpu" leaves those to rocke_library_conv3d_gpu_pytest.
+# Their own entry, so they do not share rocke_library_conv_pytest's budget.
+# Not smoke: ROCKE_ENGINE_test_categories_external.yaml lists it under
+# python-standard (the standard tier and later).
+set(_ROCKE_LIBRARY_CONV3D_TESTS
+    "test_benchmark_conv_compare_cli.py"
+    "test_benchmark_det_pins.py"
+    "test_benchmark_num_cus_seed.py"
+    "test_conv_cpp_binding_knobs.py"
+    "test_conv_det_check.py"
+    "test_conv_dgrad_box_det.py"
+    "test_conv_dgrad_box_plan.py"
+    "test_conv_dgrad_cpp_validator.py"
+    "test_conv_dgrad_interior.py"
+    "test_conv_dgrad_interior_cpp.py"
+    "test_conv_dgrad_interior_verify.py"
+    "test_conv_dgrad_pingpong.py"
+    "test_conv_dgrad_pp_boxes.py"
+    "test_conv_dgrad_tapk_pp_knobs.py"
+    "test_conv_dgrad_xhalo_knobs.py"
+    "test_conv_dgrad_xhalo_lds_knobs.py"
+    "test_conv_dgrad_xhalo_yring.py"
+    "test_conv_fwd_3d_fxd.py"
+    "test_conv_fwd_3d_kloop_knobs.py"
+    "test_conv_fwd_3d_lds_knobs.py"
+    "test_conv_fwd_3d_xpd.py"
+    "test_conv_fwd_3d_xyr.py"
+    "test_conv_fwd_pingpong.py"
+    "test_conv_fwd_split_det.py"
+    "test_conv_fwd_split_store.py"
+    "test_conv_m_band.py"
+    "test_conv_route_check.py"
+    "test_conv_route_exec_workspaces.py"
+    "test_conv_shipped_tables_gpu.py"
+    "test_conv_small_grid_knobs.py"
+    "test_conv_step_replay.py"
+    "test_conv_wgrad_gates.py"
+    "test_conv_wgrad_lds_bswz.py"
+    "test_conv_wgrad_split_k_device_cus.py"
+    "test_conv_wgrad_stage2_policy.py"
+    "test_conv_wgrad_xwin.py"
+    "test_conv_winograd3d.py"
+    "test_det_classify.py")
+# The 3-D NDHWC conv targets gfx942 and its host tests are platform-neutral
+# Python: like rocke_library_conv_tf32_lowering_pytest, the entry is not
+# registered on Windows, whose CI shards run close to their step limit.
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_conv3d_pytest not registered on Windows (CI shard time; see comment above)")
+else()
+  rocke_library_pytest_entry(rocke_library_conv3d_pytest
+    TESTS ${_ROCKE_LIBRARY_CONV3D_TESTS}
+    ARGUMENTS -m "not gpu" -v -rs --timeout=60
+    LABELS ckc python conv host standard
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
 
 # Library conv TF32 tests (no GPU required), as two entries:
 #
@@ -238,9 +377,9 @@ rocke_library_pytest_entry(rocke_library_conv_ir_pytest
 # test_conv_direct_grouped_backend_parity.py runs in
 # rocke_library_conv_pytest, not here. Their own entries rather than part
 # of rocke_library_conv_pytest: the build-and-lower matrices take tens of
-# seconds, past that entry's per-test timeout. Both run in the standard tier
-# (ROCKE_ENGINE_test_categories_external.yaml), and both bake in the standard
-# label so `ctest -L standard` finds them without that file's labelling.
+# seconds, past that entry's per-test timeout. Both run in the comprehensive
+# tier (ROCKE_ENGINE_test_categories_external.yaml), and both bake in its labels
+# so `ctest -L comprehensive` finds them without that file's labelling.
 set(_ROCKE_LIBRARY_CONV_TF32_TESTS
     "test_conv_fwd_tf32.py"
     "test_conv_dgrad_tf32.py"
@@ -260,7 +399,7 @@ rocke_library_pytest_entry(rocke_library_conv_tf32_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
   ARGUMENTS -m "not gpu" -k "not Gpu and not (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
             -v -rs --timeout=60
-  LABELS ckc python conv host standard
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 if(WIN32)
   message(STATUS "rocKE: rocke_library_conv_tf32_lowering_pytest not registered on Windows (CI shard time; see comment above)")
@@ -269,7 +408,7 @@ else()
     TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
     ARGUMENTS -m "not gpu" -k "not Gpu and (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
               -v -rs --timeout=120
-    LABELS ckc python conv host standard
+    LABELS ckc python conv host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -506,7 +645,7 @@ else()
     ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
               -v -rs --timeout=60
-    LABELS ckc python attention host standard
+    LABELS ckc python attention host comprehensive full
     ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
@@ -926,7 +1065,7 @@ else()
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
     ARGUMENTS -m "not gpu" -v -rs --timeout=120
-    LABELS ckc python gdn host standard
+    LABELS ckc python gdn host comprehensive full
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -1102,6 +1241,20 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_dgrad_4c.py"
     "test_conv_dgrad_fused_weights.py"
     "test_direct_mfma_dgrad_correctness.py"
+    "test_direct_wgrad_tiled_gather.py::test_wgrad_matches_the_reference"
+    "test_conv_direct_nchw_fwd.py"
+    "test_conv_direct_nchw_dgrad.py"
+    "test_conv_direct_nchw_wgrad.py"
+    "test_conv_direct_nchw_dw_fwd.py::test_gpu_matches_reference"
+    "test_conv_direct_nchw_dw_fwd.py::test_gpu_opt_in_paths_match_reference"
+    "test_conv_direct_nchw_dw_bwd.py"
+    "test_conv_direct_nchw_dilated.py"
+    "test_conv_direct_nchw_dilated_wide.py"
+    "test_conv_direct_nchw_wgrad_per_axis.py"
+    "test_conv_direct_nchw_tails.py"
+    "test_conv_direct_nchw_patch.py"
+    "test_conv_direct_nchw_kcyx.py::TestKcyxGpu"
+    "test_conv_direct_nchw_stem_pw_gpu.py"
     "test_direct_dw_fwd_wmma.py::TestDwFwdWmmaGpu"
     "test_direct_fwd_gstream_wmma.py::TestFwdGstreamGpu"
     "test_direct_fwd_tapouter_wmma.py::TestTapOuterGpu"
@@ -1111,16 +1264,39 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_winograd_gen_gpu.py"
     "test_conv_winograd_dispatch_gpu.py"
     "test_conv_implicit_gemm_numeric.py"
+    "test_conv_implicit_gemm_gfx950_variants.py::test_dgrad_matches_the_reference"
+    "test_conv_implicit_gemm_gfx950_variants.py::test_fwd_matches_the_reference"
     "test_convolution_forward_aot_numeric.py"
     "test_conv_fwd_split_k.py::TestSplitKNumerics"
+    "test_conv_fwd_split_k.py::TestSplitKPrefetchGlobalRegsNumerics"
+    "test_conv_fwd_pgr_patch_gpu.py"
     "test_conv_fwd_split_k.py::TestSplitKAutoNumerics"
     "test_conv_fwd_split_k.py::TestClusterSplitKNumerics"
     "test_dgrad_stem_wmma.py::TestStemGpu"
     "test_direct_depthwise_fwd_cpl.py::TestDepthwiseFwdCplGpu"
     "test_direct_dgrad_pp_mfma.py::test_dgrad_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_pp_forward_valid_padding_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_pp_grouped_dgrad_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_spatial_row_tiles_match_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_wgrad_lds_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_wgrad_mfma_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_win_dgrad_matches_the_reference"
+    "test_direct_grouped_dw_gfx950.py::test_win_forward_matches_the_reference"
     "test_direct_dgrad_wmma.py::TestDgradWmmaGpu"
     "test_direct_fwd_flex_mfma.py::test_forward_matches_the_reference"
+    "test_direct_fwd_flex_knobs.py::test_forward_knob_class_matches_the_reference"
+    "test_direct_fwd_flex_knobs.py::test_forward_nchw_output_matches_the_reference"
+    "test_direct_fwd_flex_knobs.py::test_dgrad_through_forward_own_filter"
+    "test_direct_fwd_flex_knobs.py::test_dgrad_through_forward_tiled_transpose"
+    "test_direct_fwd_flex_knobs.py::test_strided_dgrad_in_one_launch"
+    "test_direct_fwd_flex_knobs.py::test_tiled_transpose_matches_the_flipped_transpose"
+    "test_direct_fwd_flex_mfma.py::test_grouped_knob_sets_match_the_reference"
     "test_direct_fwd_pp_mfma.py::test_forward_matches_the_reference"
+    "test_direct_fwd_rr_tap1d.py::test_rr_forward_matches_the_reference"
+    "test_direct_fwd_rr_tap1d.py::test_t8_weight_format_matches_the_granule_form"
+    "test_dgrad_smallc_mfma.py::TestDgradSmallcMfmaGpu"
+    "test_direct_fwd_rr_tap1d.py::test_tap1d_forward_matches_the_reference"
+    "test_direct_fwd_pp_mfma.py::test_valid_padding_matches_the_reference"
     "test_direct_fwd_wmma.py::TestFwdWmmaGpu"
     "test_fwd_small_mfma.py::TestSmallGpu"
     "test_fwd_small_wmma.py::TestSmallGpu"
@@ -1210,3 +1386,45 @@ rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# GPU numerics of the gfx950-only cells of the conv AOT grids (the direct
+# GFX950_EXTRA_CELLS, the windowed depthwise dense twins, the width-8 and
+# chiplet_swizzle patch dgrads): about 900 compiles. Scheduled CI only (the
+# comprehensive tier); skips off gfx950.
+rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
+  TESTS test_conv_gfx950_wip_cells_numeric.py
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# Library 3-D NDHWC conv GPU numeric tests: the kernels the shipped gfx942 pin
+# and route tables select, run through dispatch and the route binding against
+# an f32 reference on every launch and rerun (bitwise reruns for the
+# deterministic selections), and the GPU classes of the 3-D forward knob
+# suites. They skip without a gfx942 device. Their own entry, so they do not
+# eat into rocke_library_gpu_pytest's timeout.
+# GPU numeric tests that are not a published operation's pinned reference
+# lane: ROCKE_ENGINE_test_categories_external.yaml lists the entry under
+# python-gpu-standard (the standard tier and later).
+rocke_library_pytest_entry(rocke_library_conv3d_gpu_pytest GPU
+  TESTS test_conv_shipped_tables_gpu.py
+    test_conv_routes_gpu.py
+    test_conv_pin_table_gpu.py
+    test_conv_winograd3d_gpu.py
+    test_conv_fwd_3d_fxd.py::TestFwd3dXHaloDma
+    test_conv_fwd_3d_fxd.py::TestFwd3dMBandSplitTail
+    test_conv_fwd_3d_kloop_knobs.py::TestFwd3dKLoopKnobs
+    test_conv_fwd_3d_lds_knobs.py::TestFwd3dLdsKnobs
+    test_conv_fwd_3d_lds_knobs.py::TestFwd3dXHalo
+    test_conv_fwd_3d_lds_knobs.py::TestFwd3dQuadXposeEpilogue
+    test_conv_fwd_3d_lds_knobs.py::TestFwd3dXStrideM
+    test_conv_fwd_3d_lds_knobs.py::TestFwd3dMBand
+    test_conv_fwd_3d_xpd.py::TestFwd3dXHaloPad
+    test_conv_fwd_3d_xyr.py::TestFwd3dXHaloYRing
+    test_conv_fwd_pingpong.py::TestFwdPingPong
+    test_conv_fwd_split_det.py::TestFwdSplitDet
+    test_conv_fwd_split_store.py::TestFwdSplitStore
+    test_conv_fwd_split_store.py::TestFwdSplitFlags
+  ARGUMENTS -m gpu -v -rs
+  LABELS ckc python conv gpu standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})

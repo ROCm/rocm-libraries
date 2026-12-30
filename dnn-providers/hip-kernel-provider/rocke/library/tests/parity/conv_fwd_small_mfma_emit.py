@@ -38,6 +38,24 @@
 #  rejected by both engines:
 #  15  fwd_smallc_mfma on gfx1250 (wave32)
 #  16  fwd_smallk_mfma with C=36 (not a multiple of 8)
+#  small C, patch mode (non-overlapping patches, no LDS window):
+#  17  bf16, 4x4 s4, C=3, 1x4 waves, 4x2 tiles, 4x32 tile
+#  18  fp16, 4x4 s4, C=3, 1x1 waves, 8x4 tiles, 1x64 tile, 4 tiles per block
+#      + prefetch, nt
+#  19  bf16, 4x4 s4, C=3, 2x1 waves, 4x4 tiles, 2x32 tile, nt, quad
+#  20  fp16, 8x8 s8, C=4, K=96, 1x2 waves, 2x2 tiles, 1x64 tile, 3 tiles per
+#      block
+#  rejected by both engines:
+#  21  patch on a 3x3 s1 PAD 1 conv (stride != filter)
+#  22  nt without patch
+#  23  patch with K 68 (K % 8)
+#  24  patch, quad with K 68 (K % 8: quad needs no more)
+#  25  patch with a 3x3 s3 C=4 run (KH*KW*C % 8)
+#  26  patch, quad with tiles_k 2 (tiles_k % 4)
+#  28  patch, 8x8 tiles, 2 tiles per block, prefetch (the patch VGPR estimate)
+#  small C, patch mode, accepted:
+#  27  bf16, 4x4 s4, C=3, K=72, 37x67 (W*C odd), quad, 1x4 waves, 4x2 tiles,
+#      4x32 tile
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_mfma import (
@@ -46,6 +64,15 @@ from kernels.common.conv_fwd_small_mfma import (
     build_fwd_smallc_mfma,
     build_fwd_smallk_mfma,
 )
+
+#: Configs both engines must reject, with the reason each one pins.
+_EXPECTED_REJECTIONS = {
+    23: r"patch mode needs tiles_k % 2 \(quad: 4\) == 0 and K % 8 == 0",
+    24: r"patch mode needs tiles_k % 2 \(quad: 4\) == 0 and K % 8 == 0",
+    25: r"patch mode needs KH\*KW\*C % 8 == 0 and KW\*C % 4 == 0 \(got 36\)",
+    26: r"patch mode needs tiles_k % 2 \(quad: 4\) == 0 and K % 8 == 0",
+    28: r"~452 VGPRs of accumulators, weights and offsets",
+}
 
 
 def _p(*, K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16", H=32, W=40, KW=None, pad_w=-1):
@@ -191,6 +218,99 @@ def _spec(idx: int):
         ),
         15: C(problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16")),
         16: K(problem=_p(K=3, PAD=1, S=1, C=36, Kout=4, dtype="bf16")),
+        17: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="bf16", H=64, W=72),
+            waves_k=1,
+            waves_p=4,
+            tiles_k=4,
+            tiles_p=2,
+            out_h=4,
+            out_w=32,
+            patch=True,
+        ),
+        18: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="fp16", H=64, W=72),
+            waves_k=1,
+            waves_p=1,
+            tiles_k=8,
+            tiles_p=4,
+            out_h=1,
+            out_w=64,
+            tiles_per_block=4,
+            prefetch=True,
+            patch=True,
+            nt=True,
+        ),
+        19: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="bf16", H=64, W=72),
+            waves_k=2,
+            waves_p=1,
+            tiles_k=4,
+            tiles_p=4,
+            out_h=2,
+            out_w=32,
+            patch=True,
+            nt=True,
+            quad=True,
+        ),
+        20: C(
+            problem=_p(K=8, PAD=0, S=8, C=4, Kout=96, dtype="fp16", H=64, W=72),
+            waves_k=1,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=1,
+            out_w=64,
+            tiles_per_block=3,
+            patch=True,
+        ),
+        21: C(
+            problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16"),
+            tiles_k=2,
+            patch=True,
+        ),
+        22: C(problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16"), nt=True),
+        # patch-mode refusals: K % 8 (quad too), and the KH*KW*C % 8 run
+        23: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=68, dtype="bf16", H=64, W=72),
+            tiles_k=2,
+            patch=True,
+        ),
+        24: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=68, dtype="bf16", H=64, W=72),
+            tiles_k=4,
+            patch=True,
+            quad=True,
+        ),
+        25: C(
+            problem=_p(K=3, PAD=0, S=3, C=4, Kout=64, dtype="bf16", H=64, W=72),
+            tiles_k=2,
+            patch=True,
+        ),
+        26: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="bf16", H=64, W=72),
+            tiles_k=2,
+            patch=True,
+            quad=True,
+        ),
+        27: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=72, dtype="bf16", H=37, W=67),
+            tiles_k=4,
+            patch=True,
+            quad=True,
+        ),
+        28: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=128, dtype="bf16", H=64, W=64),
+            waves_k=1,
+            waves_p=1,
+            tiles_k=8,
+            tiles_p=8,
+            out_h=2,
+            out_w=64,
+            tiles_per_block=2,
+            prefetch=True,
+            patch=True,
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

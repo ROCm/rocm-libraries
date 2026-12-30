@@ -114,8 +114,36 @@ add (an auto-upgraded `seq_cst` intrinsic); see
 [the fp16 wgrad case study](wgrad_fp16_split_k_case_study.md). With the fence
 gone the fp16 atomic takes the bf16 constant.
 
-The packed 16-bit atomic is capped at 128: `--verify` fails broadly from 256
-up, while the workspace path passes at every degree.
+The packed 16-bit atomic was capped at 128: `--verify` fails broadly from 256
+up, while the workspace path passes at every degree. gfx950 wgrad now holds it
+to 64 (`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`, `wgrad_atomic_16bit_max_split_k`), a
+precautionary margin below the first measured failure: a later forced-degree
+sweep passed through 128, and the workspace-vs-atomic cost of the lower cap is
+not re-measured; degrees 65..128 go to the f32 workspace where it fits.
+
+Provenance of that forced-degree sweep:
+`benchmark_implicit_gemm_conv.py --direction wgrad --split-k N --two-stage never
+--verify` (JIT-built kernels, LLVM flavor `llvm22`, not the shipped `llvm24` AOT
+binaries) at degrees 32, 64, 128, 256 and 512, on a sample of the tile grid,
+fp16 and bf16, against a float64 reference at the 5e-2 peak-relative bound, on
+`n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1` (the shape that motivated the cap)
+and four nearby shapes, with the benchmark's own `--verify` inputs: signed
+`U(-1, 1)` data. fp16 and bf16 pass at 32, 64 and 128 (bf16 uses most of the
+bound at 128); bf16 fails from 256 on. The per-run output, the sampled tiles
+and the four nearby shapes are not recorded in the tree.
+
+Not covered: tiles outside the sample, larger reductions, the `llvm24` AOT
+binaries, and other data distributions. Signed zero-mean partials largely
+cancel their rounding; same-sign (for example all-positive) inputs do not, and
+their worst case grows with the degree: for bf16 (`u = 2**-8`) the same-sign
+bound is `gamma_d = d*u / (1 - d*u)`, valid for `d*u < 1` (the bound
+`README_conv_implicit_gemm_wgrad.md` applies on gfx1250). It passes the 5e-2
+tolerance from degree 13 (gfx1250's bf16 cap is 12, `atomic_rounding_degree_cap(7)`),
+and at degree 64 it is far over: the first-order `d*u` is 0.25, 5x the tolerance,
+and the exact `gamma_64` is 0.333. So 64 is a margin under the sampled
+distribution, not a bound for every input, and not the crossover for same-sign ones. The comment above
+`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` in `kernels/common/conv_split_k.py` states the
+same.
 
 ## Finding 5: a wave bound is as good as exact occupancy
 
@@ -178,12 +206,40 @@ F_it = 2*tm*tn*tk                     B_it = (min(tm,M) + min(tn,N)) * tk * byte
 
 tau(a)  = 1 + max(a*F_it/F, a*B_it/B)                 a = resident CTAs per CU
 t(s,r)  = floor(C/P) * i * tau(P/num_CUs) + [C mod P > 0] * i * tau(ceil((C mod P)/num_CUs))
-        + c*C + C*min(tm,M)*min(tn,N)*4/A_r + setup_r
+        + c*C + C*min(tm,M)*min(tn,N)*4/A_r + setup_r          (s > 1)
+t(1)    = the same without the A_r and setup_r terms            (unsplit: no reduction)
 setup_atomic    = dW_bytes / Fill
 setup_workspace = (2 * R * G*M*N*4 + dW_bytes) / Fill        (R workspace copies)
-choice  = argmin over s in {1} U {2, 4, ..., cap} and the buildable reductions r
-cap     = min(1024, kt, 65535 // G_on_z, 128 for the 16-bit atomic)
+cap     = min(max_split_k, kt, 65535 // G_z)
+cap_r   = min(cap, A_cap) for the 16-bit atomic;  cap_r = cap for the workspace
+choice  = argmin of t(s, r) over each buildable reduction r and s in D(cap_r),
+          and of t(1) when the instance may run unsplit
 ```
+
+`D(cap)` is `_degrees` in `kernels/conv/split_k_planner.py`, whose docstring lists
+its rules; only the delta is stated here. The powers of two up to `cap` are always
+candidates. The off-ladder rules (divisors and multiples of the CU count, the
+smallest degree per K-iteration count, the degrees that end a dispatch round) apply
+when the launch is ungrouped or its `tiles_per_group` is a multiple of the XCD
+count. On a grouped launch (`z_batch > 1`) whose `tiles_per_group` is not a multiple
+of 8, they do not apply: the off-ladder candidates are then only the XCD-aligned
+degrees of Finding 6. An off-ladder
+degree wins only when it beats the best ladder degree by `ladder_margin` (5%).
+`max_split_k` is the model's largest fitted degree, 1024
+(`SplitKCostModel.max_split_k`). `G_z` is the number of groups on the grid's z
+axis (`z_batch`), which the split multiplies into z: `groups / group_merge`
+for wgrad, and 1 for dgrad, whose groups ride grid y. `A_cap` is the 16-bit
+atomic reduction's own cap, `SplitKReduction.max_split_k` (the workspace
+reduction has none): `wgrad_atomic_16bit_max_split_k(arch)`, 64 on gfx950
+wgrad and 128 for dgrad and every other arch. `A_r` is reduction `r`'s
+atomic-add throughput in bytes per `L` for its accumulation dtype
+(`SplitKCostModel.atomic_bytes_per_latency`: fp32 for the workspace, the
+16-bit dtype for the packed atomic), a fitted constant unrelated to `A_cap`.
+
+The letters above are the model's (`C` CTAs, `c` the per-CTA cost, `K` the GEMM
+reduction length, `R` workspace copies, `B` the load throughput). They are not
+the shape-ID letters of the `n..c..H..W.._k..R..S..` names elsewhere in this
+document, where `c` and `k` are channel counts and `R`/`S` the filter.
 
 `F_it` counts the whole tile (the MFMA computes padded lanes); `B_it` only the
 real extent (out-of-bounds lanes load nothing), which is what makes a tiny
@@ -255,6 +311,9 @@ slowest at 0.79x).
 
 ## Caveats
 
+- The Results above predate the gfx950 wgrad 16-bit atomic cap of 64: they
+  were measured with the atomic capped at 128 and have not been re-measured at
+  64 (shapes whose pick was 65..128 now take a lower degree or the workspace).
 - The oracle is the best *measured* degree on the power-of-two grid up to 1024;
   some long reductions still improve at 1024, so the cap is the limit of
   validation, not of benefit.
@@ -283,7 +342,10 @@ python -m benchmarks.common.split_k_cost_fit fit --logs sweep_logs --arch gfx950
 ```
 
 `fit` prints the held-out comparison against the CK formula and the fitted
-`SplitKCostModel(...)` literal for `_COST_MODELS`. For the ladder margin, sweep
+`SplitKCostModel(...)` literal for `_COST_MODELS`. `split_k_cost_fit` now caps
+16-bit atomic curves at 64 on gfx950 wgrad, so a refit reflects that cap and
+will not reproduce the Results table above, which was measured at 128 (see
+Caveats). For the ladder margin, sweep
 a shape subset off the ladder too and score it:
 
 ```bash

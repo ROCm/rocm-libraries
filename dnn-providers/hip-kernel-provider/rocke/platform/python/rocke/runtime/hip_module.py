@@ -249,6 +249,7 @@ _hipMemGetInfo = _b(
     "hipMemGetInfo", ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
 )
 _hipDeviceSynchronize = _b("hipDeviceSynchronize")
+_hipSetDeviceFlags = _b("hipSetDeviceFlags", ctypes.c_uint)
 _hipStreamSynchronize = _b("hipStreamSynchronize", ctypes.c_void_p)
 _hipStreamCreate = _b("hipStreamCreate", ctypes.POINTER(ctypes.c_void_p))
 _hipStreamCreateWithFlags = _b(
@@ -485,6 +486,14 @@ def current_device() -> int:
     except (AttributeError, OSError):
         return 0
     return int(cur.value) if rc == HIP_SUCCESS and cur.value >= 0 else 0
+
+
+def set_device_flags(flags: int) -> int:
+    """``hipSetDeviceFlags(flags)`` (1 spin, 2 yield, 4 blocking sync): how the
+    host waits on the device. HIP applies it when the process creates its
+    context, so call it before the first launch or allocation. Returns HIP's
+    status code (``0``: success); a refusal is the caller's to report."""
+    return int(_hipSetDeviceFlags(ctypes.c_uint(int(flags))))
 
 
 def check_launch_cluster(

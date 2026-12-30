@@ -184,6 +184,36 @@ class TestDgradUniformKDecodeGate(unittest.TestCase):
         ok, why = is_valid_dgrad_spec(replace(spec, uniform_k_decode=False), "gfx1250")
         self.assertTrue(ok, why)
 
+    def test_rejects_prefetch_global_regs_on_the_wave32_wmma_loop(self):
+        # The register-prefetch loop is the wave64 MFMA uniform_k_decode loop
+        # only (convolution.md, SUPPORT_MATRIX): the wave32 WMMA loop refuses
+        # it, as the forward does. The C++ twin is pinned by parity config 78.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        for arch in ("gfx1151", "gfx1201", "gfx1250"):
+            with self.subTest(arch=arch):
+                spec = _spec(
+                    warp_tile_m=16,
+                    warp_tile_n=16,
+                    warp_tile_k=32 if arch == "gfx1250" else 16,
+                    wave_size=32,
+                    tile_k=32,
+                    epilogue="default",
+                    lds_k_outer=False,
+                    data=_spec().data.__class__(
+                        dtype_a="fp16", dtype_b="fp16", dtype_d="fp32"
+                    ),
+                    uniform_k_decode=True,
+                )
+                ok, why = is_valid_dgrad_spec(spec, arch)
+                self.assertTrue(ok, why)
+                pgr = replace(spec, prefetch_global_regs=True)
+                ok, why = is_valid_dgrad_spec(pgr, arch)
+                self.assertFalse(ok)
+                self.assertIn("prefetch_global_regs is a wave64 MFMA K loop", why)
+                with self.assertRaisesRegex(ValueError, "wave64 MFMA K loop"):
+                    pgr.validate()
+
 
 class TestDefaultUniformKDecode(unittest.TestCase):
     """The selection policy: a pure function of the binary's configuration."""
@@ -237,13 +267,18 @@ class TestDefaultUniformKDecode(unittest.TestCase):
         )
         self.assertTrue(jobs)
         for job in jobs:
-            # The stride-1 tap-outer variant replaces the decode loop.
+            # The stride-1 tap-outer variant replaces the decode loop; the
+            # split-K patch GEMMs (gfx950) do without it.
             tapk = job.spec_kwargs.get("tap_outer_k", False)
-            self.assertEqual(job.spec_kwargs["uniform_k_decode"], not tapk)
-            self.assertEqual(
-                job.identity.uniform_k_decode, job.spec_kwargs["uniform_k_decode"]
+            split_patch = (
+                job.spec_kwargs.get("patch", False)
+                and job.spec_kwargs.get("split_k", 1) > 1
             )
-            self.assertIn("tapk" if tapk else "ukd", job.identity.label())
+            ukd = job.spec_kwargs["uniform_k_decode"]
+            self.assertEqual(ukd, not (tapk or split_patch))
+            self.assertEqual(job.identity.uniform_k_decode, ukd)
+            if tapk or ukd:
+                self.assertIn("tapk" if tapk else "ukd", job.identity.label())
 
     def test_jit_sweep_worker_uses_the_policy(self):
         from benchmarks.common.benchmark_implicit_gemm_conv import (

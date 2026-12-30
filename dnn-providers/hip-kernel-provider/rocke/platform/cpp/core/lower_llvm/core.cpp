@@ -35,6 +35,7 @@
 #include "rocke/error.hpp" /* ckc::Error boundary translation */
 
 #include <exception>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -1283,7 +1284,18 @@ static void
         for(int r = 0; r < op->num_regions; r++)
         {
             int child_loop_end;
-            if(op->opcode == ROCKE_OP_SCF_FOR)
+            if(op->opcode == ROCKE_OP_SCF_FOR
+               && (rocke_attr_get_bool(&op->attrs, "smem_iter_local", false)
+                   || rocke_attr_get_bool(&op->attrs, "smem_per_iteration", false)
+                   || rocke_attr_get_bool(&op->attrs, "lds_iter_local", false)))
+            {
+                /* Mirrors Python: a loop whose body rewrites every allocation
+                 * it uses before reading it keeps straight-line intervals.
+                 * smem_iter_local is the attribute; smem_per_iteration and
+                 * lds_iter_local are accepted as aliases of it. */
+                child_loop_end = loop_end;
+            }
+            else if(op->opcode == ROCKE_OP_SCF_FOR)
             {
                 int own_last = idx + ll_subtree_size(op) - 1;
                 child_loop_end
@@ -1691,6 +1703,22 @@ const char* rocke_ll_lds_prov_get(rocke_lower_t* L, const rocke_value_t* v)
         if(L->lds_prov.data[i].value == v)
             return L->lds_prov.data[i].gname;
     return NULL;
+}
+
+void rocke_ll_rsrc_name_add(rocke_lower_t* L, const char* name)
+{
+    int rc;
+    rocke_vec_push(&L->arena, &L->rsrc_names, name, rc);
+    if(rc != 0)
+        rocke_ll_fail(L, ROCKE_ERR_OOM, "rsrc_names push");
+}
+
+bool rocke_ll_is_rsrc_name(const rocke_lower_t* L, const char* name)
+{
+    for(size_t i = 0; i < L->rsrc_names.len; i++)
+        if(strcmp(L->rsrc_names.data[i], name) == 0)
+            return true;
+    return false;
 }
 
 const char*
@@ -2386,8 +2414,10 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
         return ROCKE_ERR_VALUE;
     }
 
-    /* Build the dispatch table (idempotent across calls). */
-    ll_register_all();
+    /* Build the dispatch table once: the table is process-global, and a
+     * lowering on another thread reads it while this call would refill it. */
+    static std::once_flag dispatch_once;
+    std::call_once(dispatch_once, ll_register_all);
 
     rocke_lower_t L;
     memset(&L, 0, sizeof L);
@@ -2411,6 +2441,7 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
     rocke_vec_init(&L.smem_offsets);
     rocke_vec_init(&L.smem_sizes);
     rocke_vec_init(&L.lds_prov);
+    rocke_vec_init(&L.rsrc_names);
     rocke_vec_init(&L.loop_header_names);
     L.lds_aa = rocke_attr_get_bool(&kernel->attrs, "lds_alias_scopes", false);
     L.lds_aa_used = false;

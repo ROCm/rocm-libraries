@@ -24,6 +24,7 @@ from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nb
 from kernels.common.conv_split_k import (
     ATOMIC_16BIT_MAX_SPLIT_K,
     MAX_WGRAD_WS_BYTES,
+    WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
     parse_split_k_override,
     resolve_conv_split_k,
     select_split_k_wgrad,
@@ -230,19 +231,21 @@ def test_resolution_ignores_the_environment(monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_override_moves_a_16bit_atomic_past_its_limit_to_the_workspace(dtype):
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    # gfx950 wgrad holds to its own WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, not the
+    # shared ATOMIC_16BIT_MAX_SPLIT_K (see wgrad_atomic_16bit_max_split_k).
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     assert wgrad_atomic_epilogue_available(DENSE, dtype, None)[0]
-    at_cap = _wgrad(DENSE, dtype=dtype, override=ATOMIC_16BIT_MAX_SPLIT_K)
-    assert (at_cap.split_k, at_cap.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
+    at_cap = _wgrad(DENSE, dtype=dtype, override=WGRAD_ATOMIC_16BIT_MAX_SPLIT_K)
+    assert (at_cap.split_k, at_cap.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
     r = _wgrad(DENSE, dtype=dtype, override=over)
     assert (r.split_k, r.two_stage, r.requested) == (over, True, over)
 
 
 def test_override_holds_a_fixed_16bit_atomic_to_its_limit():
-    over = 2 * ATOMIC_16BIT_MAX_SPLIT_K
+    over = 2 * WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     r = _wgrad(DENSE, reduction="atomic", override=over)
     assert (r.split_k, r.two_stage, r.requested) == (
-        ATOMIC_16BIT_MAX_SPLIT_K,
+        WGRAD_ATOMIC_16BIT_MAX_SPLIT_K,
         False,
         over,
     )
@@ -494,12 +497,18 @@ def test_dgrad_fallback_does_not_clamp_fp32():
     assert result.split_k > ATOMIC_16BIT_MAX_SPLIT_K
 
 
-# 1x1, small channels, long N*H*W reduction: the CK formula asks for 608 on
-# gfx942 and 512 on gfx90a, far past the 16-bit atomic limit.
+# 1x1, small channels, long N*H*W reduction: the CK formula asks for 512 on
+# gfx90a, far past the 16-bit atomic limit. A 3-D gfx942 wgrad does not take
+# the CK formula: it resolves through its provisional cost model
+# (conv_split_k._WGRAD_COST_MODELS), so the 3-D gfx942 cost-model tests below
+# pin what it does instead; a 2-D gfx942 wgrad keeps the CK formula.
 FALLBACK_WGRAD = ConvProblem(N=256, Hi=28, Wi=28, C=32, K=32, Y=1, X=1)
+FALLBACK_WGRAD_3D = ConvProblem(
+    N=8, Di=28, Hi=28, Wi=28, C=32, K=32, Y=1, X=1, Z=1, sD=1, pD=0, dD=1
+)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
+@pytest.mark.parametrize("arch", ["gfx90a"])
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_wgrad_fallback_moves_a_16bit_atomic_past_its_limit_to_the_workspace(
     arch, dtype
@@ -509,7 +518,7 @@ def test_wgrad_fallback_moves_a_16bit_atomic_past_its_limit_to_the_workspace(
     assert (r.split_k, r.two_stage) == (r.requested, True)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx90a"])
+@pytest.mark.parametrize("arch", ["gfx90a"])
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_wgrad_fallback_holds_a_fixed_16bit_atomic_to_its_limit(arch, dtype):
     r = _wgrad(FALLBACK_WGRAD, arch, dtype, reduction="atomic")
@@ -518,18 +527,64 @@ def test_wgrad_fallback_holds_a_fixed_16bit_atomic_to_its_limit(arch, dtype):
 
 
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_wgrad_gfx942_cost_model_holds_a_fixed_16bit_atomic_to_its_limit(dtype):
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", dtype, reduction="atomic")
+    assert r.reason.startswith("cost model")
+    assert r.split_k <= ATOMIC_16BIT_MAX_SPLIT_K and not r.two_stage
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 def test_wgrad_fallback_holds_the_atomic_when_the_workspace_does_not_fit(dtype):
     # 4096 bytes per replica: 1 << 20 replicas overflow the i32 ws_bytes
     # kernarg, so auto has no workspace to move to and holds the atomic.
     assert wgrad_workspace_nbytes(FALLBACK_WGRAD, 1 << 20) > MAX_WGRAD_WS_BYTES
-    r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction="auto", ws_replicas=1 << 20)
+    r = _wgrad(FALLBACK_WGRAD, "gfx90a", dtype, reduction="auto", ws_replicas=1 << 20)
     assert r.requested > ATOMIC_16BIT_MAX_SPLIT_K
     assert (r.split_k, r.two_stage) == (ATOMIC_16BIT_MAX_SPLIT_K, False)
 
 
 def test_wgrad_fallback_does_not_clamp_fp32():
-    r = _wgrad(FALLBACK_WGRAD, "gfx942", "fp32", reduction="atomic")
+    r = _wgrad(FALLBACK_WGRAD, "gfx90a", "fp32", reduction="atomic")
+    assert r.reason.startswith("CK formula")
     assert r.split_k == r.requested > ATOMIC_16BIT_MAX_SPLIT_K
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp32"])
+def test_wgrad_gfx942_auto_resolves_through_its_cost_model(dtype):
+    # A 3-D gfx942 wgrad takes the provisional cost model, not the CK formula;
+    # a 16-bit atomic it picks stays within the atomic's limit.
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", dtype, reduction="auto")
+    assert r.reason.startswith("cost model")
+    assert r.two_stage or dtype == "fp32" or r.split_k <= ATOMIC_16BIT_MAX_SPLIT_K
+
+
+def test_wgrad_gfx942_cost_model_does_not_clamp_fp32():
+    r = _wgrad(FALLBACK_WGRAD_3D, "gfx942", "fp32", reduction="atomic")
+    assert r.reason.startswith("cost model")
+    assert r.split_k == r.requested > ATOMIC_16BIT_MAX_SPLIT_K
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp32"])
+@pytest.mark.parametrize("reduction", ["auto", "atomic"])
+def test_wgrad_gfx942_2d_keeps_the_ck_formula(dtype, reduction):
+    # The provisional model is fitted on 3-D sweeps only: a 2-D gfx942 wgrad
+    # resolves through the CK formula, as it did before the model existed.
+    r = _wgrad(FALLBACK_WGRAD, "gfx942", dtype, reduction=reduction)
+    assert r.reason.startswith("CK formula")
+    tile = (64, 32, 64, 512)
+    assert (
+        r.requested
+        == select_split_k_wgrad(
+            wg_M=_wg_M(FALLBACK_WGRAD),
+            wg_N=_wg_N(FALLBACK_WGRAD),
+            wg_K=_wg_K(FALLBACK_WGRAD),
+            tile_m=tile[0],
+            tile_n=tile[1],
+            tile_k=tile[2],
+            arch="gfx942",
+            block_size=tile[3],
+        ).split_k
+    )
 
 
 def test_benchmark_workers_skip_combos_the_resolver_cannot_serve():
@@ -864,3 +919,66 @@ def test_rdna_parts_size_the_wgrad_split_by_their_own_cus(arch, cus):
     assert d.split_k == WGRAD_ASSUMED_WAVES_PER_CU * cus
     # One die: a grouped launch needs no XCD snap.
     assert _ARCH_NUM_XCDS[arch] == 1
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx90a", "gfx1250"])
+def test_the_wgrad_16bit_atomic_cap_is_lowered_on_gfx950_only(arch):
+    from kernels.common.conv_split_k import wgrad_atomic_16bit_max_split_k
+
+    # Literal values, not the module's own symbols: reverting the gfx950
+    # lowering (or changing either cap) fails here, not just a renaming. The
+    # C++ mirror (packs/ConvWgradAotGeometry.hpp) is pinned to the same 64.
+    assert WGRAD_ATOMIC_16BIT_MAX_SPLIT_K == 64
+    assert ATOMIC_16BIT_MAX_SPLIT_K == 128
+    assert wgrad_atomic_16bit_max_split_k("gfx950") == 64
+    assert wgrad_atomic_16bit_max_split_k(arch) == 128
+
+
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_gfx950_wgrad_holds_a_fixed_16bit_atomic_to_its_own_limit(dtype):
+    # The override path on gfx950 (an explicit degree, not the cost model):
+    # a fixed 16-bit atomic is still held to the arch's own cap.
+    r = _wgrad(FALLBACK_WGRAD, "gfx950", dtype, reduction="atomic", override=512)
+    assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
+
+
+@pytest.mark.parametrize(("arch", "cap"), (("gfx950", 64), ("gfx942", 128)))
+def test_cost_fit_load_caps_a_16bit_atomic_curve_at_the_arch_cap(tmp_path, arch, cap):
+    """split_k_cost_fit._load gives a 16-bit single-stage split-K curve the
+    resolver's own cap for ``arch`` (64 on gfx950 wgrad, 128 elsewhere)."""
+    from benchmarks.common.split_k_cost_fit import _load
+    from dispatch import grouped_convolution as gc
+
+    ident = next(
+        e.identity
+        for e in gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+        if not e.identity.is_direct
+        and e.identity.split_k > 1
+        and not e.identity.two_stage
+        and e.identity.dtype_d == "bf16"
+    )
+    label = ident.label()
+    assert label.startswith("wgrad-"), label
+    cmd = (
+        "convbfp16 -n 2 -c 64 -H 14 -W 14 -k 64 -y 3 -x 3 -p 1 -q 1 "
+        "-u 1 -v 1 -l 1 -j 1 -g 1 -F 4"
+    )
+    (tmp_path / "shape.log").write_text(
+        f"# CMD {cmd}\n[ok] 1.0 TFLOPS 0.5 ms {label} @split_k=8\nBest: x\n"
+    )
+    (kernel,) = _load([str(tmp_path)], arch=arch)
+    assert (kernel.reduction.name, kernel.reduction.accum_dtype) == ("atomic", "bf16")
+    assert kernel.reduction.max_split_k == cap
+
+
+def test_fwd_wave_filling_split_ks():
+    from kernels.common.conv_split_k import fwd_wave_filling_split_ks
+
+    # 228 CUs (not a power of two), 32 output tiles: 7 slices (224 WGs) fill one wave.
+    assert fwd_wave_filling_split_ks(32, 228)[0] == 7
+    # 128 output tiles: 3, 5, 7, 8, 10, 12, 14.
+    assert fwd_wave_filling_split_ks(128, 228) == (3, 5, 7, 8, 10, 12, 14)
+    # A grid already over a wave offers nothing for n = 1.
+    assert fwd_wave_filling_split_ks(512, 228) == (2, 3)
+    assert fwd_wave_filling_split_ks(0, 228) == ()
+    assert fwd_wave_filling_split_ks(32, 0) == ()

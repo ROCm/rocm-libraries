@@ -491,7 +491,22 @@ def _dvc_md5(path: Path) -> str:
     data = path.read_bytes()
     if b"\0" not in data:
         data = data.replace(b"\r\n", b"\n")
-    return hashlib.md5(data).hexdigest()
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def dvc_dir_md5(folder: Path) -> str:
+    """The md5 DVC records for a directory output (``<md5>.dir`` in its ``.dvc`` file):
+    the md5 of the ``{md5, relpath}`` manifest of its files, sorted by relpath."""
+    manifest = [
+        {
+            "md5": _dvc_md5(file),
+            "relpath": file.relative_to(folder).as_posix(),
+        }
+        for file in sorted(folder.rglob("*"))
+        if file.is_file()
+    ]
+    manifest.sort(key=lambda item: item["relpath"])
+    return hashlib.md5(json.dumps(manifest).encode(), usedforsecurity=False).hexdigest()
 
 
 def dvc_mismatches(root: Path) -> list[str]:
@@ -512,16 +527,7 @@ def dvc_mismatches(root: Path) -> list[str]:
             if recorded.endswith(".dir"):
                 if not target.is_dir():
                     continue
-                manifest = [
-                    {
-                        "md5": _dvc_md5(file),
-                        "relpath": file.relative_to(target).as_posix(),
-                    }
-                    for file in sorted(target.rglob("*"))
-                    if file.is_file()
-                ]
-                manifest.sort(key=lambda item: item["relpath"])
-                actual = hashlib.md5(json.dumps(manifest).encode()).hexdigest() + ".dir"
+                actual = dvc_dir_md5(target) + ".dir"
             elif target.is_file():
                 actual = _dvc_md5(target)
             else:

@@ -194,3 +194,31 @@ def test_uniform_inputs_draw_x_then_w():
     w0 = rng.uniform(-1.0, 1.0, (16, 3, 1, 4)).astype(np.float32)
     np.testing.assert_array_equal(x, x0)
     np.testing.assert_array_equal(w, w0)
+
+
+def test_fill_normal_is_an_option_and_is_described():
+    import argparse
+
+    rng = np.random.default_rng(0)
+    conv_fill.set_mode("uniform", 0.5)
+    x = conv_fill.fill_x((65536,), rng)
+    # N(0, 0.5): unbounded, so values past the U(-1, 1) range appear
+    assert np.abs(x).max() > 1.0
+    assert abs(float(x.std()) - 0.5) < 0.02
+    assert conv_fill.describe() == "uniform, U(-1,1) as N(0,0.5)"
+    conv_fill.set_mode("uniform")
+    assert conv_fill.describe() == "uniform"
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="positive sigma"):
+            conv_fill.set_mode("uniform", bad)
+    parser = argparse.ArgumentParser()
+    conv_fill.add_argument(parser)
+    args = parser.parse_args(["--fill", "miopen", "--fill-normal", "0.577"])
+    assert (args.fill, args.fill_normal) == ("miopen", 0.577)
+    assert conv_fill.forwarded_args(args) == [
+        "--fill",
+        "miopen",
+        "--fill-normal",
+        "0.577",
+    ]
+    assert conv_fill.forwarded_args(parser.parse_args([])) == []

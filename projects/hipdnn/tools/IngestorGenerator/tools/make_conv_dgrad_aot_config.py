@@ -4,8 +4,8 @@
 """Turn rocKE AOT backward-data conv instances into a dgrad AOT engine config.
 
 One tool for every dgrad engine of the rocKE adapter's ``TARGETS``, chosen by
-``--arch`` (:func:`arches`): ``hipkernel:Gfx950ConvDgradAot`` (the default) and
-``hipkernel:Gfx1250ConvDgradAot``.
+``--arch`` (:func:`arches`): ``hipkernel:Gfx950ConvDgradAot`` (the default),
+``hipkernel:Gfx942ConvDgradAot`` and ``hipkernel:Gfx1250ConvDgradAot``.
 The input is JSON lists of rocKE ``KernelIdentity`` dicts (or objects carrying one
 under ``"identity"``); the output is a packaged-dialect generator config, followed by
 a ``--stabilize-ids`` step. The YAML dumper, variant layout and id derivation are the
@@ -13,20 +13,22 @@ conv AOT tools' shared ones (``conv_aot_common.py``), with each engine as its ow
 product engine: kernel ids are ``uuid5(INSTANCE_UUID_NAMESPACE, instance_id)`` and the
 bundle names its own native symbols (no ``native_symbols_from``).
 
-Every entry must be a dgrad identity of the engine's architecture in fp16 or bf16
-that the packaged launch runs: an implicit-GEMM identity of the dgrad AOT sweep
+Every entry must be a dgrad identity of the engine's architecture in fp16 or bf16 that
+the packaged launch runs: an implicit-GEMM identity of the dgrad AOT sweep
 (``benchmarks/common/kernel_sweep.py``; it carries ``lds_k_outer`` and
 ``max_sub_gemms``), or a dgrad identity of the direct sweep
 (``benchmarks/common/direct_kernel_sweep.py``) of a packaged algorithm
-(:func:`packaged_direct_algorithms`), including each gfx950 MFMA pipeline's
-weight-transform helpers (``direct_dgrad_helper``). The helpers are packaged as kernels of their own
-family (``kernel_family`` 2) that the kernel matcher never admits; the MFMA dispatch
-loads them from the same pack. Anything else is listed with its reason and the tool
-exits non-zero, unless ``--skip-unsupported`` is given.
+(:func:`packaged_direct_algorithms`), including each gfx950 and gfx942 MFMA pipeline's
+weight-transform helpers (``direct_dgrad_helper``). The helpers are packaged as kernels
+of their own family (``kernel_family`` 2) that the kernel matcher never admits; the MFMA
+dispatch loads them from the same pack. Anything else is listed with its reason and the
+tool exits non-zero, unless ``--skip-unsupported`` is given.
 
 An engine's shipped catalog is ``configs/<arch>_conv_dgrad_aot_<dtype>.instances.json``,
-written by ``tools/enumerate_conv_dgrad_aot_instances.py``::
+written by ``tools/enumerate_conv_dgrad_aot_instances.py``. Run under the catalog's
+own LLVM flavor (gfx950 and gfx942 ``llvm22``, gfx1250 ``llvm24``), e.g. for gfx942::
 
+    export ARCH=gfx942 ROCKE_LLVM_FLAVOR=llvm22
     python tools/make_conv_dgrad_aot_config.py --arch "$ARCH" --rocke-root "$ROCKE" \\
         --instances configs/"$ARCH"_conv_dgrad_aot_{fp16,bf16}.instances.json \\
         --output "$WORK"/dgrad_aot.yaml
@@ -43,7 +45,6 @@ from __future__ import annotations
 import argparse
 import collections
 import json
-import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -135,6 +136,12 @@ _CONSTANT = (
     "kpg",
     "block_h",
     "knobs",
+    # The register-prefetch K loop (DgradConvSpec.prefetch_global_regs): the
+    # gfx950 dgrad sweep builds a twin of each plain-loop kernel with it, but no
+    # packaged field carries it, so a twin would package as its plain sibling
+    # (same engine knobs, a different binary). Refused by name until the
+    # packaged launch models it.
+    "prefetch_global_regs",
 )
 #: Spec field order of an implicit-GEMM ConvDgradAotSpec; also its descriptor
 #: spec order (the KMD's required fields).
@@ -421,15 +428,7 @@ def instance_spec(identity_dict: dict):
 
 def instance_specs(identities: list, jobs: int = 1) -> list:
     """:func:`instance_spec` of each identity, in order, over ``jobs`` forked workers."""
-    if (
-        jobs <= 1
-        or len(identities) < 200
-        or "fork" not in multiprocessing.get_all_start_methods()
-    ):
-        return [instance_spec(identity) for identity in identities]
-    chunk = max(1, len(identities) // (jobs * 8))
-    with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        return pool.map(instance_spec, identities, chunksize=chunk)
+    return _common.map_identities(instance_spec, identities, jobs)
 
 
 def _checked(spec):

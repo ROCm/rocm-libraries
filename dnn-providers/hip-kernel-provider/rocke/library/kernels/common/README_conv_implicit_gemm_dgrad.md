@@ -298,16 +298,56 @@ filter tap, so every element's `k_out` is the tile's base `k_out` plus its
 column. The loop carries the tile's `(k_out, xdot, ydot)` as uniform iteration
 arguments, advances them with a compare-and-wrap, and splits each offset into a
 loop-invariant per-element part and a uniform per-tile part; the `dY` bounds
-compare the invariant `(ho, wo)` base against shifted uniform limits. It issues
-all of the tile's reads before its LDS writes. The plain loop is emitted as
-well and runs for every other `kpg`, so the binary serves the same problems.
-Both loops visit the same k values in the same order: with `split_k == 1`, `dX`
-is bit-identical to the plain loop's.
+compare the invariant `(ho, wo)` base against shifted uniform limits. By
+default (`stage_ab_sequential=False`), it issues all of the tile's reads before
+its LDS writes; setting `stage_ab_sequential=True` (`_seqab`) completes A's LDS
+store and emits `sched_barrier(0)` before issuing B's global loads to cap
+simultaneous staging registers. Optional `lds_frag_window > 0` (`_lfw<N>`,
+wave64 MFMA only, `< k_atoms_per_tile_k`) inserts `sched_barrier(0)` every `N`
+`kk`-steps in the MFMA phase. The plain loop is emitted as well and runs for
+every other `kpg`, so the binary serves the same problems. Both loops visit the
+same k values in the same order: with `split_k == 1`, `dX` is bit-identical to
+the plain loop's.
 
 Rejected with `pipeline="wavelet"`, which has its own K loop. **Not a knob**:
 the field defaults `False`, and the sweep driver and the AOT job generator take
 the value from `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size,
 pipeline)` (on for gfx950 wave64 outside the wavelet pipeline).
+
+### Single-tap tail peel and register prefetch of the uniform loop
+
+When `kpg % tile_k != 0` but the problem has one filter tap
+(`y_dot_slice == x_dot_slice == 1`, e.g. 1x1), every full K tile still lies
+inside the tap, so the uniform loop runs on the `floor((k_hi - k_lo) / tile_k)`
+full tiles and the plain loop peels the tail. A padded split-K slice may end
+past the real reduction, so `k_hi` is capped at `kpg` first: no full tile reads
+past it. Multi-tap problems with a ragged `kpg` keep the plain loop alone.
+
+`prefetch_global_regs=True` (tag `pgr`) is the register-prefetch form of the
+uniform loop: tile k+1's global reads are issued into VGPRs right after tile k
+is published to LDS and stay in flight under tile k's MFMAs, behind LDS-only
+barriers (the forward knob of the same name). It needs `uniform_k_decode` and is
+rejected with `async_dma`, `unroll_k`, `tap_outer_k`, `dy_halo` and the wavelet
+pipeline, and when a tile needs more than 32 global loads per thread per
+operand (each is a carried loop value; both engines share the limit, as in the
+forward knob). Default False.
+
+### Patch-embedding dgrad (`patch`, `dtl`, split-K)
+
+`patch=True` serves patch embeddings (stride >= filter, no padding or dilation,
+ungrouped, tilde path, one record). `split_k > 1` is admitted with the cshuffle
+epilogue, whose atomic store takes the tilde address function; the record's
+padded K is `roundup(dg_K, tile_k * split_k)` and each slice is whole K tiles
+(a slice wholly past K reads only the tail). `chiplet_swizzle` on a patch record
+remaps its `(m, n)` tiles in XCD groups. `dtl=True` (tag `dtl`, gfx950) is the
+two-stage DRAM-to-LDS DMA K loop on the K-outer patch GEMM (16-bit operands,
+wave64, 16-byte-chunk MFMA fragments, no split-K / `async_dma` / `unroll_k` /
+`pgr` / `uniform_k_decode` / `tap_outer_k` / `dy_halo`, `K` and `Y*X*C` divisible
+by 8, and an arch whose DMA moves 16 bytes per lane); it double-buffers both
+tiles. The AOT grid builds these on the `CACHE_DGRAD_VARIANT_GEOMETRIES`,
+`CACHE_DGRAD_PATCH_*` and `CACHE_DGRAD_A_PADS` (A row pad 16) covers on gfx950
+fp16 / bf16, cache-served only. Tests: `test_conv_dgrad_patch.py`,
+`test_conv_implicit_gemm_gfx950_variants.py`.
 
 ## Stride-1 record from kernargs
 
@@ -402,6 +442,58 @@ with one N tile shares no `dY` row between tiles) and `num_wgs >= 8`. The
 remap is a bijection of the launch grid, so correctness never depends on the
 decision. `xcd_tile_order=False` (name tag `_noxcd`) builds the launch-order
 kernel for an A/B comparison; the AOT grid does not sweep it.
+
+## Interior-only dX (`dx_interior`, `dx_interior_axes`) and the x-halo W mask (`xh_dx_wmask`)
+
+A *halo-form* problem (pad 0, stride 1, dilation 1, odd filter: the input is
+the output grown by `(F-1)/2` voxels per side) computes dX over the halo shell
+too. When the caller discards the shell's gradient (the shell came from a pad
+or a zero halo with no neighbour), `KernelIdentity.dx_interior` launches the
+same binary on the interior only. It is a **launch-time** identity field (no
+binary change, like `pp_box_cus`), default 0:
+
+| Value | Shell voxels | Name tag |
+|---|---|---|
+| `1` | not written (skip) | `dxi1` |
+| `2` | written as zeros by a small zero-fill kernel after the main launch(es) | `dxi2` |
+
+`dx_interior_axes` (bit mask 1 W, 2 H, 4 D; 0 = all; tag `dxa<n>`) limits the
+skipped shell to some axes, e.g. `3` keeps the D shell (a run split along D
+must compute its internal D faces' halo dX).
+
+The interior of the halo problem is itself a dgrad: voxel `(d+hd, h+hh, w+hw)`
+reads the dY pixels voxel `(d, h, w)` of the padded same-size problem reads
+(pads `(hd, hh, hw)`, input extents = output extents, same dY and W). Launch
+forms (`kernels/conv/conv_dgrad_interior.py`):
+
+- `pp_boxes` kernels keep the halo problem and get records over the interior
+  only (`pp_box_sub_gemms(..., interior=mask)`): their box epilogue stores
+  dense NDHWC, so it cannot be pointed at a strided view.
+- every other tap-outer kernel runs that **view problem** with its dX pointer
+  at the interior origin and the full tensor's dX strides (kernargs). The
+  x-halo loop serves `pW == 0` only, so its view keeps whole W rows: the two w
+  shell columns of interior rows are computed and stored (exact values) unless
+  the binary has `xh_dx_wmask`.
+- `pp_box_det` stage 2 stores by dense pixel index; under a view launch its
+  rows are mapped to full-tensor pixels (`pp_box_det_pack(pix_map=...)`).
+
+`xh_dx_wmask` (spec + identity field, tag `xwm`, default off; changes the
+binary): the x-halo cshuffle epilogue (`xh_epi >= 1`, 3-D) stores only
+`(X-1)/2 <= wi < Wi-(X-1)/2`, and with `xh_epi_lin` its linear store offset
+takes row and plane gaps (`m*sw + row*(sh - Wi*sw) + plane*(sd - Hi*sh)`).
+With `dx_interior` it makes the x-halo skip exact; without it the binary
+serves `pW == (X-1)/2` problems (the padded form) through their
+W-extended `pW = 0` view, whose dX origin sits `(X-1)/2` columns before dX's.
+
+`identity_supports_problem` enforces: `dx_interior` needs a tap-outer kernel,
+split-K only as `pp_box_det`, no stream-K, a halo-form problem on the masked
+axes, and the base identity serving the launch problem; an `xh_dx_wmask`
+binary without `dx_interior` serves `pW == (X-1)/2` problems only. The verify
+of the benchmark (`_verify_interior`) pre-fills dX with a sentinel and checks
+the computed voxels against the reference and the shell untouched / zero.
+AOT: `ROCKE_AOT_DGRAD_DXI` (modes) / `_DXI_SCOPE` / `ROCKE_AOT_DGRAD_DXA`
+(masks) add twins of the x-halo / tap-outer jobs; `xwm=1` in a
+`ROCKE_AOT_DGRAD_XHK` set builds the masked x-halo binary.
 
 ## Key Files
 

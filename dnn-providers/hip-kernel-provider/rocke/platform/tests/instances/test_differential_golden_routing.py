@@ -192,8 +192,9 @@ class TestConfigChunks(unittest.TestCase):
 
 
 # An emitter of 75 configs, each printing "config <index>"; each run appends its
-# pid and the config it ran to calls.txt beside it, so a test sees which process
-# ran which config. Config 50 ends its process when the file crash.txt is beside
+# pid and the config it ran to calls-<pid>.txt beside it (one file per process:
+# processes that append to one file at once lose lines on Windows), so a test
+# sees which process ran which config. Config 50 ends its process when the file crash.txt is beside
 # it.
 _CHUNKED_EMITTER = """
 import os
@@ -208,7 +209,7 @@ def main():
     if index >= 75:
         sys.stderr.write(f"unknown config {index}\\n")
         return 1
-    with open(HERE / "calls.txt", "a", encoding="ascii") as calls:
+    with open(HERE / f"calls-{os.getpid()}.txt", "a", encoding="ascii") as calls:
         calls.write(f"{os.getpid()} {index}\\n")
     if index == 50 and (HERE / "crash.txt").exists():
         os._exit(124)
@@ -253,9 +254,10 @@ class TestChunkedGoldenRun(unittest.TestCase):
             },
         )
         processes: dict[str, list[int]] = {}
-        for line in (self.parity / "calls.txt").read_text().splitlines():
-            pid, index = line.split()
-            processes.setdefault(pid, []).append(int(index))
+        for calls in self.parity.glob("calls-*.txt"):
+            for line in calls.read_text().splitlines():
+                pid, index = line.split()
+                processes.setdefault(pid, []).append(int(index))
         self.assertEqual(
             sorted(processes.values()),
             [list(range(0, 75, 2)), list(range(1, 75, 2))],

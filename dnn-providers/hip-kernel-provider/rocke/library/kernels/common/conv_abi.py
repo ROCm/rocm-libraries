@@ -184,6 +184,7 @@ def _wgrad_arg_names(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    ws_flags: bool = False,
 ) -> List[ArgSpec]:
     """Weight-gradient conv: ``dY`` (N[D]HWK), ``X`` (N[D]HWC), ``dW`` (K[Z]YXC).
 
@@ -254,6 +255,11 @@ def _wgrad_arg_names(
     out += [("ks", "i32"), ("ks_count", "i32")]
     if streamk in ("linear", "tree"):
         out += [("sk_flags", "i32*"), ("sk_partials", "f32*")]
+    if ws_flags:
+        # WgradConvSpec.ws_fuse: the per-tile counters of the fused reduction.
+        if not two_stage:
+            raise ValueError("ws_flags extends the wgrad two-stage ABI only")
+        out += [("sk_flags", "i32*")]
     if streamk is not None:
         out += [(name, "i32") for name in _STREAMK_SCALARS]
     return out
@@ -312,6 +318,10 @@ def conv_arg_names(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    split_k: bool = False,
+    split_tail: bool = False,
+    split_flags: bool = False,
+    split_det: bool = False,
 ) -> List[ArgSpec]:
     """The implicit-GEMM conv kernarg ABI for one direction.
 
@@ -330,7 +340,28 @@ def conv_arg_names(
     ``streamk`` (wgrad only) is the stream-K reduction, or ``None`` for a
     kernel without stream-K. Stream-K partitions K itself, so it excludes the
     two-stage split-K variant.
+
+    ``split_k`` (fwd only) selects the atomic (MFMA) forward split-K binary's
+    ABI: the problem block followed by ``ks`` (slice width, a multiple of
+    tile_k) and ``ks_count`` (slices; gridDim.z = groups * ks_count), no
+    workspace -- the slices add into D. wgrad always carries that pair, so the
+    flag is only meaningful for fwd; the workspace (WMMA) split is
+    ``two_stage``. ``split_tail`` (fwd split-K only) appends ``full_tiles``:
+    the tiles, in launch order, that run the whole reduction unsplit
+    (``ImplicitGemmConvSpec.split_tail``).
     """
+    if split_tail and not (split_k and direction == "fwd"):
+        raise ValueError("split_tail extends the fwd split-K ABI only")
+    if split_k and direction != "fwd":
+        raise ValueError(
+            f"split_k selects the fwd split-K ABI (got direction={direction!r}; "
+            f"wgrad always carries ks/ks_count)"
+        )
+    if split_k and two_stage:
+        raise ValueError(
+            "split_k (the atomic fwd split-K ABI) and two_stage (the workspace "
+            "fwd split-K ABI) are exclusive"
+        )
     if two_stage and direction not in ("wgrad", "fwd"):
         raise ValueError(
             f"two_stage is a wgrad / fwd split-K variant (got direction={direction!r})"
@@ -348,9 +379,34 @@ def conv_arg_names(
         if two_stage:
             raise ValueError("streamk and two_stage are exclusive: both partition K_wg")
     if direction == "fwd":
-        return _fwd_arg_names(is_3d=is_3d, split_k=two_stage)
+        out = _fwd_arg_names(is_3d=is_3d, split_k=two_stage)
+        if split_k:
+            out += [("ks", "i32"), ("ks_count", "i32")]
+        if split_tail:
+            out += [("full_tiles", "i32")]
+        if split_flags:
+            # ImplicitGemmConvSpec.split_flag_store: the per-tile flag pairs.
+            if not split_k:
+                raise ValueError("split_flags extends the fwd split-K ABI only")
+            out += [("sk_flags", "i32*")]
+        if split_det:
+            # ImplicitGemmConvSpec.split_det: the per-tile counters and the
+            # f32 partial-tile slots.
+            if not split_k or split_flags:
+                raise ValueError(
+                    "split_det extends the fwd split-K ABI only (no split_flags)"
+                )
+            out += [("sk_flags", "i32*"), ("sk_partials", "f32*")]
+        return out
+    if split_det:
+        raise ValueError("split_det is a fwd-only variant")
     if direction == "wgrad":
-        return _wgrad_arg_names(is_3d=is_3d, two_stage=two_stage, streamk=streamk)
+        return _wgrad_arg_names(
+            is_3d=is_3d,
+            two_stage=two_stage,
+            streamk=streamk,
+            **({"ws_flags": True} if split_flags else {}),
+        )
     if direction == "dgrad":
         return _dgrad_arg_names(is_3d=is_3d)
     raise ValueError(
@@ -491,6 +547,10 @@ def conv_args_signature(
     is_3d: bool = False,
     two_stage: bool = False,
     streamk: Optional[str] = None,
+    split_k: bool = False,
+    split_tail: bool = False,
+    split_flags: bool = False,
+    split_det: bool = False,
 ) -> List[Dict[str, Any]]:
     """Implicit-GEMM conv launch signature for one direction.
 
@@ -506,7 +566,14 @@ def conv_args_signature(
     """
     return _conv_signature(
         conv_arg_names(
-            direction=direction, is_3d=is_3d, two_stage=two_stage, streamk=streamk
+            direction=direction,
+            is_3d=is_3d,
+            two_stage=two_stage,
+            streamk=streamk,
+            split_k=split_k,
+            split_tail=split_tail,
+            split_flags=split_flags,
+            **({"split_det": True} if split_det else {}),
         ),
         dtype,
         dtype_b or dtype,
@@ -522,19 +589,35 @@ def conv_direct_output_dtype(dtype: str, direction: str = "fwd") -> str:
     return "fp32" if direction == "wgrad" else dtype
 
 
+def conv_direct_output_is_16bit(spec: Any) -> bool:
+    """Whether a direct wgrad ``spec``'s ``D`` is the 16-bit dW rather than the
+    fp32 one: ``dw16`` stores it whole and ``pk16`` adds packed 16-bit pairs
+    into it (``emit_direct_params(d16=, d16_atomic=)``). Specs without either
+    knob (every other family, the ``slab`` fold's fp32 scratch) keep fp32."""
+    return bool(getattr(spec, "dw16", False) or getattr(spec, "pk16", False))
+
+
 def conv_direct_args_signature(
-    dtype: str = "fp16", *, direction: str = "fwd"
+    dtype: str = "fp16",
+    *,
+    direction: str = "fwd",
+    dw16: bool = False,
+    spec: Any = None,
 ) -> List[Dict[str, Any]]:
     """Direct grouped-conv AOT launch signature.
 
     ``dtype`` is the activation/filter element type (``fp16`` or ``bf16``);
-    ``D`` carries :func:`conv_direct_output_dtype`.
+    ``D`` carries :func:`conv_direct_output_dtype`, or ``dtype`` for a wgrad
+    kernel whose ``D`` is the 16-bit dW: ``dw16``, or a ``spec`` that
+    :func:`conv_direct_output_is_16bit` says is one (keying the signature on
+    the spec keeps it in step with the kernel's own parameters).
     """
+    d16 = dw16 or (spec is not None and conv_direct_output_is_16bit(spec))
     return _conv_signature(
         conv_direct_arg_names(direction=direction),
         dtype,
         dtype,
-        conv_direct_output_dtype(dtype, direction),
+        dtype if d16 else conv_direct_output_dtype(dtype, direction),
     )
 
 
