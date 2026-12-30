@@ -6,7 +6,7 @@ the subtile schedulers, their passes and their checks."""
 
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import (
-    SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, SCBranchSCC0, SCBranchSCC1, SWaitCnt, SBarrier,
+    BranchInstruction, SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, SCBranchSCC0, SCBranchSCC1, SWaitCnt, SBarrier,
     MFMAInstruction, MXMFMAInstruction, LocalReadInstruction, LocalWriteInstruction,
     GlobalReadInstruction, GlobalWriteInstruction, CommonInstruction, SMemLoadInstruction,
 )
@@ -202,9 +202,7 @@ def _mayIncrementLgkm(inst) -> bool:
 
 
 def _isControlFlow(inst) -> bool:
-    name = type(inst).__name__
-    return (isinstance(inst, Label) or "Branch" in name
-            or name.startswith(("SSetPC", "SSwapPC", "SCall")))
+    return isinstance(inst, (Label, BranchInstruction))
 
 
 def _bodyLeaves(module):
@@ -230,6 +228,12 @@ def _vmCount(wait):
     return max(wait.vlcnt, 0) + max(wait.vscnt, 0)
 
 
+def _isSmem(inst) -> bool:
+    """A scalar memory instruction."""
+    return isinstance(inst, SMemLoadInstruction) or type(inst).__name__.startswith(
+        ("SLoad", "SBufferLoad", "SStore", "SAtomic"))
+
+
 def _issuedCounts(inst):
     """(lgkm, VMEM) counts inst may add, (None, None) for raw text.
 
@@ -238,8 +242,7 @@ def _issuedCounts(inst):
     if isinstance(inst, TextBlock):
         return (0, 0) if _isComment(inst) else (None, None)
     name = type(inst).__name__
-    if isinstance(inst, SMemLoadInstruction) or name.startswith(
-            ("SLoad", "SBufferLoad", "SStore", "SAtomic")):
+    if _isSmem(inst):
         return 2, 0
     if name.startswith("Flat"):
         return 1, 1

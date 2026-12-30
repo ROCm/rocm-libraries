@@ -5663,22 +5663,26 @@ class LogicalScheduler:
         tiles: per-tensor MFMATileRange, e.g. {'A': MFMATileRange(0, k, mn0, mn1), ...}
         A tensor omitted from `tiles` gets no placement, which is how the caller
         keeps a tensor out of the pre-loop entirely.
-
-        Uses the first MFMA's vgpr tile maps (the preloop loads data consumed
-        by the first MFMA, not the next subIterK like mainloop LRs).
         """
-        first_mfma = self._partitions[0][0].mfma
+        return self._make_lr_placements(
+            [(tensor, tiles[tensor]) for tensor in self.tensors if tensor in tiles])
 
+    def _make_lr_placements(self, ranges: list) -> List[LRPlacement]:
+        """Create LR placements for first partition from (tensor, MFMATileRange) pairs.
+
+        Uses the vgpr tile maps of the MFMA that consumes each range (the
+        preloop loads data consumed by the loop's first MFMAs, not the next
+        subIterK like mainloop LRs).
+        """
         placements = []
-        for tensor in self.tensors:
-            if tensor not in tiles:
-                continue
+        for tensor, tiles in ranges:
             lr = LRPlacement(
                 tensor=tensor, mtIteration=0,
-                tiles=tiles[tensor],
+                tiles=tiles,
                 subIterK_slot=0, partition=0)
-            if tensor in first_mfma.vgpr_tile_maps:
-                lr.vgpr_tile_map = copy.deepcopy(first_mfma.vgpr_tile_maps[tensor])
+            consumer = self._partitions[0][tiles.subIterK_start].mfma
+            if tensor in consumer.vgpr_tile_maps:
+                lr.vgpr_tile_map = copy.deepcopy(consumer.vgpr_tile_maps[tensor])
             placements.append(lr)
         return placements + self._make_entry_scale_seed_lrs()
 
@@ -7221,8 +7225,7 @@ class LogicalScheduler:
         the tail body needs.
         """
         from rocisa.code import Module
-        from rocisa.instruction import SXorB32
-        from rocisa.container import sgpr
+        from .SubtileLdsBuffers import advanceWriteBase
 
         module = Module("Pgr2TailLwAlign")
         # The tail LW_base parity re-align is only needed when the NLL drops the
@@ -7238,12 +7241,8 @@ class LogicalScheduler:
             tensors.extend(['MXSA', 'MXSB'])
         module.addComment1("PGR=2 tail entry: re-align LW_base parity with LR vgpr.")
         for tc in tensors:
-            lwName = f"LocalWriteBaseAddr{tc}"
-            swapName = f"Swap{tc}"
-            module.add(SXorB32(
-                dst=sgpr(lwName),
-                src0=sgpr(lwName),
-                src1=sgpr(swapName),
+            module.add(advanceWriteBase(
+                f"LocalWriteBaseAddr{tc}", f"Swap{tc}",
                 comment=f"PGR=2 tail align: parity-swap LW_base for {tc}"))
         return module
 
