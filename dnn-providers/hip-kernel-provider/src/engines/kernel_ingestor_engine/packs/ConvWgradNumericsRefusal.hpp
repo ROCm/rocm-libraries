@@ -25,10 +25,12 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_numerics_refus
 /// depends on their accumulation order, so the refusal is per problem and kernel:
 /// ConvWgradNumericsRefusalIds.inc lists {"problem key", "kernel id"} pairs (problemKey)
 /// measured to miss that tolerance, or to pass it with too small a margin, on the
-/// validation input, each followed by a comma. The list is taken from validation sweeps run
-/// outside this repository (no generator ships here): replace it from a new sweep rather
-/// than edit rows by hand. It covers only the problems swept. An empty list refuses
-/// nothing.
+/// validation input, each followed by a comma. IngestorGenerator's
+/// tools/make_conv_wgrad_numerics_refusal.py writes the list from the pairs' measurements
+/// (its docstring states the rules, the input format and the command); the sweeps
+/// themselves run outside this repository. It covers only the problems swept, on their own
+/// padding -- except the bf16 3x3 stride-1 ones, whose rows hold for every padding
+/// (anyPaddingKey). An empty list refuses nothing.
 struct Entry
 {
     const char* shape;
@@ -89,7 +91,24 @@ inline std::string problemKey(int64_t n,
     return key + dtype;
 }
 
-/// Drops the refused candidates of problem @p key from @p keep. Unlike the cold re-rank (conv_cold_refusal::dropRefused), this is a
+/// @p key (problemKey) with "*" for both paddings: the key of a row that refuses its kernel
+/// at every padding of the problem. A few rows of padding change neither the length of a
+/// reduction this long nor a kernel's accumulation order, so a kernel that misses the
+/// tolerance on one padding is not trusted on another.
+inline std::string anyPaddingKey(const std::string& key)
+{
+    constexpr int PADDING_FIELD = 9; // padH, then padW
+    size_t begin = 0;
+    for(int field = 0; field < PADDING_FIELD; ++field)
+    {
+        begin = key.find(',', begin) + 1;
+    }
+    const auto end = key.find(',', key.find(',', begin) + 1);
+    return key.substr(0, begin) + "*,*" + key.substr(end);
+}
+
+/// Drops the refused candidates of problem @p key (its rows and the any-padding ones) from
+/// @p keep. Unlike the cold re-rank (conv_cold_refusal::dropRefused), this is a
 /// correctness refusal: when every kept candidate is refused, none is kept, and another
 /// engine serves the problem.
 inline void
@@ -97,10 +116,13 @@ inline void
           const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
           std::vector<bool>& keep)
 {
-    const auto it = refused().find(key);
-    if(it != refused().end())
+    for(const auto& row : {key, anyPaddingKey(key)})
     {
-        conv_cold_refusal::clearRefused(it->second, candidates, keep);
+        const auto it = refused().find(row);
+        if(it != refused().end())
+        {
+            conv_cold_refusal::clearRefused(it->second, candidates, keep);
+        }
     }
 }
 

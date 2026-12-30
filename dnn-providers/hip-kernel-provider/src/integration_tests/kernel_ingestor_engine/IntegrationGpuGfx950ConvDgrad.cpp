@@ -107,9 +107,9 @@ struct Gfx950Traits : MfmaDgradVariants
     }
 
     // The graphs of the native NCHW suite (every operand NCHW): the dgrad through the
-    // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask, split-C), the
-    // strided dgrad and depthwise. The reduced catalog ships no native kernel for the
-    // pointwise stride-2, dilated, 1-D row, row-at-stride-(1, 8) and grouped G2 K24 shapes
+    // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask dense and
+    // grouped, split-C), the strided dgrad and depthwise. The reduced catalog ships no native
+    // kernel for the pointwise stride-2, dilated, 1-D row and row-at-stride-(1, 8) shapes
     // (they run through the transposes), so they are not graphs of this suite. The counts
     // are unused: the engine decides which native kernels serve.
     static const std::vector<DgradGraph>& nativeGraphs()
@@ -119,6 +119,9 @@ struct Gfx950Traits : MfmaDgradVariants
             {"NativeFprop3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeFprop3x3K12", {2, 64, 12, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeFprop3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}, {}, {}},
+            {"NativeFprop3x3G2K24", {2, 64, 24, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 2}, {}, {}},
+            // No kernel of the engine serves this one through the transposes.
+            {"NativeFprop3x3G4C16", {2, 16, 16, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}, {}, {}},
             {"NativeFprop3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeStrided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}, {}, {}},
             {"NativeDepthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {}, {}},
@@ -215,8 +218,8 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
-    // The native dgrad kernels of a dtype these graphs run (40 of 84 when last raised).
-    constexpr size_t MINIMUM_KERNELS_RUN = 40;
+    // The native dgrad kernels of a dtype these graphs run (41 of 85 when last raised).
+    constexpr size_t MINIMUM_KERNELS_RUN = 41;
     everyNativeInstanceServingAGraphMatchesCpuReference(
         GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
 }

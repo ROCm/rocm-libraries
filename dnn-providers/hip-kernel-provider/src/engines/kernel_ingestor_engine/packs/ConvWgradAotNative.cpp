@@ -1067,6 +1067,12 @@ public:
                     base += (*step.window)[2 * i];
                     size = (*step.window)[2 * i + 1];
                 }
+                if(step.wsWindow && step.buffers[i] == wgrad::Buffer::WS)
+                {
+                    // A batch-slice slab launch: the slabs of its own slice.
+                    base += (*step.wsWindow)[0];
+                    size = (*step.wsWindow)[1];
+                }
                 pointers[i] = base;
                 sizes[i] = static_cast<int32_t>(size);
             }

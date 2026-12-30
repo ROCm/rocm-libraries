@@ -533,6 +533,109 @@ TEST(TestGfx950ConvWgradLabelPlans, WsStoreAndCappedInstancesAreNotSliced)
     EXPECT_GT(capped, 0U);
 }
 
+// A slab instance stores (not adds) one fp32 slab per split, so its batch slices cannot
+// share one accumulator: each slice stores the slabs of its own slice into its own window of
+// the workspace, and one fold sums every slice's slabs into dW.
+TEST(TestGfx950ConvWgradLabelPlans, ASlabInstanceRunsAsBatchSlicesIntoSlabsOfTheirOwn)
+{
+    // 768 x 768 x 64 channels: past the i32 ABI whole, two slices of 16 images.
+    const wgrad::Problem whole{32, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 16);
+    auto half = whole;
+    half.n = 16;
+    for(const auto* knobs : {"slab=true", "sf_rot=1-slab=true", "sflush=true-slab=true"})
+    {
+        const auto slab = labelled(withKnobs(knobs));
+        ASSERT_TRUE(slab) << knobs;
+        const auto slice = wgrad::instancePlan(half, *slab);
+        ASSERT_TRUE(slice) << knobs;
+        ASSERT_EQ(slice->steps.size(), 2U) << knobs;
+        const auto sliceParts = slice->steps[1].values[0];
+        const auto nElems = slice->steps[1].values[1];
+        const auto plan = wgrad::batchSplitPlan(whole, *slab);
+        ASSERT_TRUE(plan) << knobs;
+        EXPECT_EQ(plan->launched.n, 32);
+        EXPECT_FALSE(plan->zeroWs || plan->zeroDw) << knobs;
+        // Two compute steps, one per slice, then the one fold.
+        ASSERT_EQ(plan->steps.size(), 3U) << knobs;
+        const int64_t image = int64_t{768} * 768 * 64 * 2;
+        const int64_t sliceBytes = int64_t{4} * sliceParts * nElems;
+        for(int64_t i = 0; i < 2; ++i)
+        {
+            const auto& step = plan->steps[static_cast<size_t>(i)];
+            EXPECT_EQ(step.kernel, wgrad::PlanKernel::SELF);
+            EXPECT_EQ(step.grid, slice->steps[0].grid);
+            EXPECT_EQ(step.values, slice->steps[0].values);
+            ASSERT_TRUE(step.window);
+            EXPECT_EQ(
+                *step.window,
+                (std::array<int64_t, 4>{i * 16 * image, 16 * image, i * 16 * image, 16 * image}));
+            ASSERT_TRUE(step.wsWindow);
+            EXPECT_EQ(*step.wsWindow, (std::array<int64_t, 2>{i * sliceBytes, sliceBytes}));
+        }
+        const auto& fold = plan->steps[2];
+        EXPECT_EQ(fold.kernel, wgrad::PlanKernel::HELPER_SLAB_FOLD);
+        EXPECT_FALSE(fold.window || fold.wsWindow);
+        EXPECT_EQ(fold.grid, slice->steps[1].grid);
+        EXPECT_EQ(fold.values,
+                  (std::vector<int32_t>{static_cast<int32_t>(2 * sliceParts),
+                                        static_cast<int32_t>(nElems)}));
+        ASSERT_EQ(plan->workspaces.size(), 1U);
+        EXPECT_EQ(plan->workspaceBytes(), 2 * sliceBytes);
+        // The fold helper is keyed on a slice, as the matcher keys it (helperExtras).
+        EXPECT_EQ(wgrad::helperExtras(half, *slab).first, wgrad::slabFoldSlices(sliceParts));
+    }
+}
+
+// A batch the slices do not divide evenly: the last slice holds fewer images and, where the
+// segments bound the split count, fewer slabs. Its window starts after the first slice's
+// slabs and spans only its own, and the fold sums and the workspace holds exactly both.
+TEST(TestGfx950ConvWgradLabelPlans, AShortLastBatchSliceStoresFewerSlabs)
+{
+    const wgrad::Problem whole{31, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 16);
+    auto slab = labelled(withKnobs("slab=true"));
+    ASSERT_TRUE(slab);
+    // Enough target blocks that the split count follows the images, not the block budget.
+    slab->direct->targetBlocks = 1024;
+    std::array<wgrad::Step, 2> folds{};
+    for(size_t i = 0; i < folds.size(); ++i)
+    {
+        auto slice = whole;
+        slice.n = i == 0 ? 16 : 15;
+        const auto plan = wgrad::instancePlan(slice, *slab);
+        ASSERT_TRUE(plan);
+        ASSERT_EQ(plan->steps.size(), 2U);
+        folds[i] = plan->steps[1];
+    }
+    const int64_t first = folds[0].values[0];
+    const int64_t last = folds[1].values[0];
+    const int64_t nElems = folds[0].values[1];
+    ASSERT_GT(first, last) << "the short slice stores as many slabs: the test tells nothing";
+    ASSERT_GT(last, 1);
+    ASSERT_EQ(folds[1].values[1], nElems);
+
+    const auto plan = wgrad::batchSplitPlan(whole, *slab);
+    ASSERT_TRUE(plan);
+    ASSERT_EQ(plan->steps.size(), 3U);
+    const int64_t image = int64_t{768} * 768 * 64 * 2;
+    ASSERT_TRUE(plan->steps[0].window && plan->steps[1].window);
+    EXPECT_EQ(*plan->steps[0].window, (std::array<int64_t, 4>{0, 16 * image, 0, 16 * image}));
+    EXPECT_EQ(*plan->steps[1].window,
+              (std::array<int64_t, 4>{16 * image, 15 * image, 16 * image, 15 * image}));
+    const int64_t slabBytes = 4 * nElems;
+    ASSERT_TRUE(plan->steps[0].wsWindow && plan->steps[1].wsWindow);
+    EXPECT_EQ(*plan->steps[0].wsWindow, (std::array<int64_t, 2>{0, first * slabBytes}));
+    EXPECT_EQ(*plan->steps[1].wsWindow,
+              (std::array<int64_t, 2>{first * slabBytes, last * slabBytes}));
+    EXPECT_EQ(plan->steps[2].kernel, wgrad::PlanKernel::HELPER_SLAB_FOLD);
+    EXPECT_EQ(
+        plan->steps[2].values,
+        (std::vector<int32_t>{static_cast<int32_t>(first + last), static_cast<int32_t>(nElems)}));
+    ASSERT_EQ(plan->workspaces.size(), 1U);
+    EXPECT_EQ(plan->workspaceBytes(), (first + last) * slabBytes);
+}
+
 TEST(TestGfx950ConvWgradLabelPlans, PatchViewReadsAPatchEmbeddingAsAStrideOneProblem)
 {
     // A ViT-style 16 x 16 patch embedding of a 3-channel 224 x 224 image.
@@ -772,8 +875,9 @@ TEST(TestGfx950ConvWgradLabelPlans, ShippedWsStoreTwinsRunTheDeviceCasesAtTheirD
 }
 
 // Every kernel id the numerics refusal table (ConvWgradNumericsRefusalIds.inc) lists names a
-// kernel of the shipped bundle: an id the catalog no longer holds refuses nothing and hides
-// that its measurement is stale.
+// kernel of the shipped bundle, of the dtype its problem key ends in: an id the catalog no
+// longer holds, or one of the other dtype, refuses nothing and hides that its measurement is
+// stale or misfiled.
 TEST(TestGfx950ConvWgradLabelPlans, EveryNumericsRefusalIdNamesAShippedKernel)
 {
     const auto& loaded = shipped::shippedCatalog(
@@ -782,10 +886,13 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryNumericsRefusalIdNamesAShippedKernel)
     {
         GTEST_SKIP() << shipped::notStaged("gfx950", "hipkernel:Gfx950ConvWgradAot");
     }
-    std::set<std::string> ids;
+    std::map<std::string, std::string> dtypes;
     for(const auto& kernel : loaded.kernels)
     {
-        ids.insert(kernel.id);
+        auto values = kernel.metadata;
+        values.insert(loaded.defaults.begin(), loaded.defaults.end());
+        const auto* dtype = ShippedMetadata{values}.stringField("dtype");
+        dtypes.emplace(kernel.id, dtype == nullptr ? std::string() : *dtype);
     }
     size_t listed = 0;
     for(const auto& [shape, refused] :
@@ -794,7 +901,14 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryNumericsRefusalIdNamesAShippedKernel)
         for(const auto& id : refused)
         {
             ++listed;
-            EXPECT_EQ(ids.count(id), 1U) << shape << " refuses " << id << ", no shipped kernel";
+            const auto kernel = dtypes.find(id);
+            if(kernel == dtypes.end())
+            {
+                ADD_FAILURE() << shape << " refuses " << id << ", no shipped kernel";
+                continue;
+            }
+            EXPECT_EQ(kernel->second, shape.substr(shape.rfind(',') + 1))
+                << shape << " refuses " << id << ", a kernel of the other dtype";
         }
     }
     EXPECT_GT(listed, 0U);
