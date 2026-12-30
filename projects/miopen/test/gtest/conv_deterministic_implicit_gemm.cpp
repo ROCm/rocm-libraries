@@ -408,6 +408,66 @@ using GPU_ConvDeterministicRejection_WrwV4R4Xdlops_BFP16 =
 // Test definitions
 // ============================================================================
 
+// IsApplicable() checks the solver's own config only. A config from the perf-db or from the search
+// can split K differently, so IsValidPerformanceConfig() must check determinism too.
+class GPU_ConvDeterministicPerfConfig_FP32 : public ::testing::TestWithParam<miopenDataType_t>
+{
+};
+
+TEST_P(GPU_ConvDeterministicPerfConfig_FP32, WrwV4R4XdlopsRejectsAtomicSplitK)
+{
+    const miopen::solver::conv::ConvHipImplicitGemmWrwV4R4Xdlops solver{};
+    auto& handle = get_handle();
+    auto ctx     = miopen::ExecutionContext{&handle};
+
+    const auto make_problem = [&](int deterministic) {
+        auto conv = miopen::ConvolutionDescriptor{
+            2, miopenConvolution, miopenPaddingDefault, {0, 0}, {1, 1}, {1, 1}};
+        conv.attribute.Set(MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC, deterministic);
+        const miopen::TensorDescriptor image{GetParam(), miopenTensorNCHW, {8, 1024, 4, 4}};
+        const miopen::TensorDescriptor filter{GetParam(), miopenTensorNCHW, {1024, 1024, 1, 1}};
+        auto problem = miopen::conv::ProblemDescription{
+            image, filter, image, conv, Direction::BackwardWeights};
+        problem.SetupFloats(ctx);
+        return problem;
+    };
+    const auto problem_default = make_problem(0);
+    const auto problem_det     = make_problem(1);
+    if(!problem_det.GetConv().attribute.deterministic ||
+       problem_default.GetConv().attribute.deterministic)
+        GTEST_SKIP() << "MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC is set";
+    if(!solver.IsApplicable(ctx, problem_default))
+        GTEST_SKIP() << solver.SolverDbId() << " is not applicable on this GPU";
+
+    const int max_grid_size = 20 * static_cast<int>(handle.GetMaxComputeUnits());
+    int atomic_configs      = 0;
+    int other_configs       = 0;
+    for(const int block : {16, 32, 64, 128})
+    {
+        for(const int wave : {16, 32, 64})
+        {
+            for(const int k_per_block : {1, 2, 4, 8})
+            {
+                const miopen::solver::conv::PerformanceImplicitGemmWrwV4R4Xdlops config{
+                    block, block, k_per_block, wave, wave, 4, false, false, false};
+                if(!solver.IsValidPerformanceConfig(ctx, problem_default, config))
+                    continue;
+
+                // Every split of the 8 images up to this bound that divides 8 is possible here.
+                const int max_k_blocks = max_grid_size / ((1024 / block) * (1024 / block));
+                const bool atomic      = max_k_blocks >= 4;
+                (atomic ? atomic_configs : other_configs)++;
+                EXPECT_EQ(solver.IsValidPerformanceConfig(ctx, problem_det, config), !atomic)
+                    << "block " << block << " wave " << wave << " k " << k_per_block;
+            }
+        }
+    }
+    EXPECT_GT(atomic_configs, 0);
+    EXPECT_GT(other_configs, 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_ConvDeterministicPerfConfig_FP32, testing::Values(miopenFloat));
+
 // Forward
 TEST_P(GPU_ConvDeterministic_FwdV4R1_BFP16, DeterministicTest) { this->RunTest(); };
 TEST_P(GPU_ConvDeterministic_FwdV4R4Xdlops_BFP16, DeterministicTest) { this->RunTest(); };

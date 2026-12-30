@@ -259,6 +259,13 @@ public:
         return _installed.Load(args...);
     }
 
+    /// Load() from the installed db only.
+    template <typename... U>
+    bool LoadInstalled(U&... args)
+    {
+        return _installed.Load(args...);
+    }
+
     template <typename... U>
     auto Remove(const U&... args)
     {
@@ -335,6 +342,12 @@ public:
     bool Load(U&... args)
     {
         return Measure("Load", [&]() { return inner.Load(args...); });
+    }
+
+    template <typename... U>
+    bool LoadInstalled(U&... args)
+    {
+        return Measure("LoadInstalled", [&]() { return inner.LoadInstalled(args...); });
     }
 
     template <typename... U>

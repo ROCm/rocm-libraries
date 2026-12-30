@@ -2157,6 +2157,9 @@ struct PerformanceImplicitGemmWrwV4R4Xdlops : PerfConfigBase<PerformanceImplicit
     bool IsReallyValid(const ExecutionContext&, const miopen::conv::ProblemDescription&) const;
     bool IsFastToBeUsedForTuning(const ExecutionContext&,
                                  const miopen::conv::ProblemDescription&) const;
+    /// False when deterministic mode is requested and this config's kernel is not deterministic.
+    bool SatisfiesDeterminism(const ExecutionContext&,
+                              const miopen::conv::ProblemDescription&) const;
 
     std::tuple<int, int, int, int, int, bool>
     CalculateGemmSizeAndGemmKBlock(const ExecutionContext&,
