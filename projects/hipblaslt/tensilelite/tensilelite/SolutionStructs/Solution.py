@@ -2279,6 +2279,11 @@ class Solution(collections.abc.Mapping):
     if state["ProblemType"]["MXBlockB"]:
       state["NonDTLTailLoopMXSB"] = False
 
+    # The gfx950 subtile global reads are always direct-to-LDS, so every DirectToLds request is the same kernel.
+    # UseSubtileImpl is not yet ISA-restricted here, hence the explicit gfx950 check.
+    if state["UseSubtileImpl"] and tuple(state["ISA"])[:2] == (9, 5):
+      state["DirectToLds"] = 1
+
     # Initialize DTLA, DTLB for tailLoopOpt/NonDTLTailLoop and initial calcLdsBlockSizePerPad() call
     state["DirectToLdsA"] = state["DirectToLds"] == 1 or state["DirectToLds"] == 2
     state["DirectToLdsB"] = state["DirectToLds"] == 1 or state["DirectToLds"] == 3
@@ -2596,13 +2601,12 @@ class Solution(collections.abc.Mapping):
         state["InternalSupportParams"]["SupportUserGSU"] = False
       if state["DebugStreamK"] != 0:
         reject(state, printRejectionReason, "UseSubtileImpl=1 does not support DebugStreamK (must be 0)")
+      # Subtile PAP gives wrong results on gfx950; the root cause is not pinned down. Suspect: the next-tile
+      # prefetch is emitted before the tail loop and has no checkpoint/restore of the SRDs, the local write
+      # base and the LDS bank 0, unlike the classic setupPrefetchAcrossPersistentLoads.
       if state["PrefetchAcrossPersistent"]:
-        if state["ISA"] != (9, 5, 0):
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent is currently audited only for gfx950")
-        if state["PrefetchGlobalRead"] != 2:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent requires PrefetchGlobalRead=2")
-        if state["DirectToVgprMXSA"] or state["DirectToVgprMXSB"]:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with DirectToVgpr MX scale tensors")
+        reject(state, printRejectionReason,
+               "UseSubtileImpl=1 PrefetchAcrossPersistent is not supported for subtile kernels (wrong results on gfx950)")
 
     if state["ClusterDim"] in ([16, 1], [1, 16]):
       reject(state, printRejectionReason,
@@ -8982,6 +8986,10 @@ class Solution(collections.abc.Mapping):
         state["DtlPlusLdsBuf"] = 0
       # SIA==3 only
       if state["_ScheduleIterAlg"] != 3:
+        state["DtlPlusLdsBuf"] = 0
+      # The subtile schedule toggles between exactly two LDS buffers for PGR 0, 1 and 2, so a spare one
+      # would only grow the LDS allocation and switch on the 3-buffer address update.
+      if state["UseSubtileImpl"]:
         state["DtlPlusLdsBuf"] = 0
       # restrict feature combinations
       if state["DtlPlusLdsBuf"]:

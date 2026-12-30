@@ -1,0 +1,140 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Persistent MXFP8 and plain F8 subtile kernels (gfx950, MT32x32, DepthU 512) whose work-groups run
+# several tiles each: N is large, so the grid holds many tiles per work-group, and K is an odd DepthU
+# count without a tail (1536), DepthU plus tail (640, 1152), exactly one DepthU (512) and a tail after
+# four DepthU (2176).  M covers a full scale row and partial rows (100, 48, 20, 17).  These are the
+# shapes where PrefetchAcrossPersistent miscompared a second tile, so it is rejected for every subtile
+# kernel and the persistent loop is pinned here at PrefetchAcrossPersistent 0, for StreamK and
+# DataParallel.  BoundsCheck 1 pads every tensor, the scales included, with NaN.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 2
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  BoundsCheck: 1
+  MXScaleFormat: 1
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]
+        - WorkGroup:
+          - [16, 16, 1]
+        - DepthU: [512]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LocalReadVectorWidth: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - WorkAssignment: [StaticGrid]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - PrefetchAcrossPersistent: [0]
+        - GlobalSplitU: [0]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [100, 32768, 1, 1536]
+          - Exact: [48, 18432, 1, 1152]
+          - Exact: [20, 32768, 1, 640]
+          - Exact: [17, 18432, 1, 512]
+          - Exact: [100, 18432, 1, 2176]
+          - Exact: [48, 32768, 1, 1536]
+          - Exact: [20, 18432, 1, 1152]
+          - Exact: [17, 32768, 1, 2176]
+          - Exact: [100, 32768, 1, 640]
+          - Exact: [48, 18432, 1, 512]
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: False
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]
+        - WorkGroup:
+          - [16, 16, 1]
+        - DepthU: [512]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LocalReadVectorWidth: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - WorkAssignment: [StaticGrid]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - PrefetchAcrossPersistent: [0]
+        - GlobalSplitU: [0]
+        - UseSubtileImpl: [True]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [100, 32768, 1, 1536]
+          - Exact: [48, 18432, 1, 1152]
+          - Exact: [20, 32768, 1, 640]
+          - Exact: [17, 18432, 1, 512]
+          - Exact: [100, 18432, 1, 2176]
+          - Exact: [48, 32768, 1, 1536]
+          - Exact: [20, 18432, 1, 1152]
+          - Exact: [17, 32768, 1, 2176]
+          - Exact: [100, 32768, 1, 640]
+          - Exact: [48, 18432, 1, 512]
+LibraryLogic:
+    ScheduleName: "gfx950"
+    DeviceNames: ["Device 75a0"]
+    ArchitectureName: "gfx950"
+    LibraryType: "Prediction"
+
+LibraryClient:

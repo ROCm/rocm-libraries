@@ -1818,18 +1818,19 @@ def test_modtile_beta_arm_loads_c_at_the_mod_tile(gp_gfx950, gfx950_iim, assembl
 def test_stream_k_kernel_with_an_odd_dimension(gp_gfx950, gfx950_iim, assembler):
     """Stream-K arms of a "modtile" kernel: the loop keeps the scheme and every arm that addresses a mod tile holds the distance."""
     even = [16, 16, 128, 1, 1, 4, 4, 2, 2]
-    for over in ({"StreamK": 3}, {"StreamK": 3, "PrefetchAcrossPersistent": 1}):
-        src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **dict(_DU128, **over))
-        ref = _emit(gfx950_iim, assembler, even, **dict(_DU128, **over))
-        assert len(_store_arms(src)) == len(_store_arms(ref)) > len(_store_arms(_emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)))
-        # the loop is the plain kernel's scheme
-        assert _uses_mod_tile(src, "MXSA") and _mod_fixups(_regions(src)["MAINLOOP_C0"], "MXSA")
-        # every arm that addresses a mod tile computes the distance at its entry, once
-        post = src[src.index("Start of post-loop code"):]
-        perArm = [_dist_entries(arm, 2, 5) for arm in _store_arms(src)]
-        assert sum(len(e) for e in perArm) == len(_dist_entries(post, 2, 5)) >= 2
-        assert all(len(e) <= 1 for e in perArm)
-        assert not _dist_entries(ref, 2, 5)
+    # PrefetchAcrossPersistent is rejected for every subtile kernel (test_subtile_pap_reject.py).
+    over = {"StreamK": 3}
+    src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **dict(_DU128, **over))
+    ref = _emit(gfx950_iim, assembler, even, **dict(_DU128, **over))
+    assert len(_store_arms(src)) == len(_store_arms(ref)) > len(_store_arms(_emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)))
+    # the loop is the plain kernel's scheme
+    assert _uses_mod_tile(src, "MXSA") and _mod_fixups(_regions(src)["MAINLOOP_C0"], "MXSA")
+    # every arm that addresses a mod tile computes the distance at its entry, once
+    post = src[src.index("Start of post-loop code"):]
+    perArm = [_dist_entries(arm, 2, 5) for arm in _store_arms(src)]
+    assert sum(len(e) for e in perArm) == len(_dist_entries(post, 2, 5)) >= 2
+    assert all(len(e) <= 1 for e in perArm)
+    assert not _dist_entries(ref, 2, 5)
 
 
 @_BOTH_PATHS

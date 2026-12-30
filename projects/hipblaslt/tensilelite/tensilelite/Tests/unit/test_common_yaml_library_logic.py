@@ -95,6 +95,7 @@ _MX_PREDICTION_REASON = (
     "Prediction logic write, library build and Origami selection for MX types"
 )
 _MX_PREDICTION_YAMLS = (
+    "common/gemm/gfx950/subtile_persistent_multi_round.yaml",
     "common/gemm/gfx950/mxfp8_residual_fail_classes_repro.yaml",
     "common/gemm/gfx950/mxfp8_verify_fail_repro.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression.yaml",
