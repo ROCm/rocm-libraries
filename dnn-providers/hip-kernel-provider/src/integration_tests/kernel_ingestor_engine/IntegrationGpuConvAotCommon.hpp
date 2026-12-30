@@ -371,6 +371,23 @@ inline std::vector<const CatalogKernel*> nativeNchwKernels(const ShippedCatalog&
     return natives;
 }
 
+/// The NCHW-output instances of @p dtype in @p catalog: implicit-GEMM kernels whose label
+/// carries an "-onchw<width>" token (conv_nchw::labelOutNchw) and which store the graph's
+/// NCHW output (forward Y, dgrad dX) themselves, so that operand takes no NHWC copy.
+inline std::vector<const CatalogKernel*> outNchwKernels(const ShippedCatalog& catalog,
+                                                        DataType dtype)
+{
+    std::vector<const CatalogKernel*> kernels;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtypeToken(dtype) && kernel.label.find("-onchw") != std::string::npos)
+        {
+            kernels.push_back(&kernel);
+        }
+    }
+    return kernels;
+}
+
 /// Whether a native instance pinned on a graph may refuse it: no engine serves the graph,
 /// the plugin does not offer the engine for it, or none of the engine's candidates carries
 /// the pinned knob values. Any other build error is a failure.

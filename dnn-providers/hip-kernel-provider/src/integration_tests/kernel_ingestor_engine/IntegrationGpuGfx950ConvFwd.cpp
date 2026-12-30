@@ -485,18 +485,6 @@ const std::vector<NativeFwdGraph>& nativeFwdGraphs()
 }
 // clang-format on
 
-/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
-/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
-/// over a long reduction keep the fp32 summation-order difference between the device
-/// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
-/// terms), so a fixed 0.001 fails on the data rather than on the kernel.
-float absoluteTolerance(const ConvProblem& p)
-{
-    const int64_t channelsPerGroup = p.c / p.groups;
-    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
-    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
-}
-
 /// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
 /// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
 /// in baked geometry share every knob, so pinning one on a graph it cannot serve would
@@ -655,7 +643,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
             }
             // executeAndVerifyStorage fills Y with a sentinel before the launch.
             executeAndVerifyStorage(
-                *graph, variant.dtype, seed++, absoluteTolerance(graphCase.problem));
+                *graph, variant.dtype, seed++, reductionAbsoluteTolerance(graphCase.problem));
             ++served;
             const auto splitC
                 = std::find_if(kernel->knobs.begin(), kernel->knobs.end(), [](const auto& knob) {
@@ -872,7 +860,8 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 }
                 SCOPED_TRACE(selected->name + (nchw ? " on NCHW operands" : " on NHWC operands"));
                 // executeAndVerifyStorage fills Y with a sentinel before the launch.
-                executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
+                executeAndVerifyStorage(
+                    *graph, variant.dtype, seed++, reductionAbsoluteTolerance(problem));
                 ++executions;
                 ran = true;
                 if(selected->id != kernel->id)
