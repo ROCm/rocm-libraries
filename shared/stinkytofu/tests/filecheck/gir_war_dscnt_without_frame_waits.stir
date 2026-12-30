@@ -2,7 +2,7 @@
 #
 # The companion of gir_war_dscnt_graded.stir: same IR, same contract, but the frame waits are NOT
 # derived from it. That configuration is real -- the backend imports the contract on
-# EnableGirFramePipeline alone, while emitting waits from it also needs
+# GirFrameMode Own alone, while emitting waits from it also needs
 # EnableGirFrameWaitCntInsertion -- so the relaxations keyed on the model must ask for BOTH.
 #
 # Keying only on "the model names this storage" (`girNamesStorage`, `GirFrameContract` loaded)

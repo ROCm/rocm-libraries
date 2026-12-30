@@ -5,6 +5,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "TestHelpers.hpp"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
@@ -16,6 +21,7 @@
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
+#include "stinkytofu/transforms/asm/GirLowerToMemTokenPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyBuildImplicitDependencyPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyWaitCntInsertionPass.hpp"
@@ -2432,6 +2438,65 @@ TEST(GirFrameAnalysisTest, ContractImportPassPutsTheModuleContractOnTheFunction)
     EXPECT_EQ(imported->generations.at(0).ring, 2);
 }
 
+// Neither mode can order LDS without the contract, so a kernel handed over without one, or without
+// an action on any instruction, is refused in both.
+TEST(GirFrameAnalysisDeathTest, LowerImportWithoutAContractOrActionsIsFatal) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Lower);
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    Function function("bare");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    function.createBasicBlock("entry");
+
+    StinkyAsmModule without("lower_without", {12, 5, 0}, options);
+    EXPECT_DEATH(createGirFrameContractImportPass(without)->run(function, context, analyses),
+                 "GirFrameMode Lower, but the module carries no frame contract");
+
+    StinkyAsmModule untagged("lower_untagged", {12, 5, 0}, options);
+    untagged.setGirFrameContract(declareGirFrameContract(GirFrameContract{}));
+    EXPECT_DEATH(createGirFrameContractImportPass(untagged)->run(function, context, analyses),
+                 "GirFrameMode Lower, but rocisa conversion produced no GIR action tags");
+}
+
+TEST(GirFrameAnalysisDeathTest, OwnImportWithoutAContractIsFatal) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
+    StinkyAsmModule module("own_without", {12, 5, 0}, options);
+    Function function("bare");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    function.createBasicBlock("entry");
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFrameContractImportPass(module)->run(function, context, analyses),
+                 "carries no frame contract");
+}
+
+TEST(GirFrameAnalysisDeathTest, AModeOutsideTheEnumIsFatal) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = 3;
+    EXPECT_DEATH((void)options.girFrameMode(), "GirFrameMode must be 0");
+}
+
+// A producer that predates GirFrameMode sets EnableGirFramePipeline for a kernel GIR owns.
+TEST(GirFrameAnalysisTest, EnableGirFramePipelineMeansOwn) {
+    StinkyAsmModule::ModuleOptions options{};
+    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Off);
+    options.EnableGirFramePipeline = true;
+    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Own);
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
+    EXPECT_EQ(options.girFrameMode(), GirFrameMode::Own);
+}
+
+TEST(GirFrameAnalysisDeathTest, EnableGirFramePipelineContradictsLower) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.EnableGirFramePipeline = true;
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Lower);
+    EXPECT_DEATH((void)options.girFrameMode(), "EnableGirFramePipeline means GirFrameMode 2");
+}
+
 // A handed-over contract with no record at all is still a contract: accesses that are all absolute
 // need no generation, and their hazards are found without one.
 TEST(GirFrameAnalysisTest, AContractWithoutRecordsOrdersAbsoluteAccesses) {
@@ -2588,6 +2653,153 @@ TEST(GirFrameAnalysisTest, EdgeCheckAcceptsDeclaredTransitions) {
                                    {girInternalActionId(1), girInternalActionId(1), true}}));
         createGirFrameEdgeCheckPass()->run(function, context, analyses);
     }
+}
+
+namespace {
+constexpr const char* kEnteredLoopText =
+    "gir-frame-contract\n"
+    "gen 0  ring=2 entry=0\n"
+    "incoming  dst=1 src=0 gen=0 value=0\n"
+    "incoming  dst=1 src=1 gen=0 value=1 relative=1\n"
+    "text anchor=1 gen=0 phase=0\n";
+
+/// What to change in the entered loop's contract facts, for the refusals below.
+struct LoweredLoop {
+    int readGdelta = 0;       ///< the read's delta; its token stays 0
+    int fenceGdelta = 1;      ///< the second barrier's delta; its token stays 1
+    bool secondFence = true;  ///< whether the second barrier is a fence at all
+    int ring = 2;
+    bool actions = true;  ///< whether the instructions carry GIR action data
+    bool tokens = true;   ///< whether the producer's tokens are on the instructions
+};
+
+// The entered loop shared by two waves, with a split barrier before the read and one after it,
+// ahead of the next trip's fill: the tokens the producer numbered along its text path.
+void buildBarrieredEnteredLoop(Function& function, const LoweredLoop& with = {}) {
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    const auto stamp = [&](StinkyInstruction* inst, uint64_t action, uint64_t anchor,
+                           GirActionKind kind, GirAccessData access, int token,
+                           bool tagged = true) {
+        if (with.actions && tagged)
+            inst->addModifier<GirActionData>(GirActionData{action, anchor, kind, {access}});
+        if (with.tokens) inst->addModifier<MemTokenData>(MemTokenData{std::vector<int>{token}});
+    };
+    stamp(createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8), 0, 0, GirActionKind::Tensor,
+          GirAccessData{true, 0, with.ring, -1, 0, 0, true}, 0);
+    AsmIRBuilder builder(*loop, GfxArchID::Gfx1250);
+    const auto barrier = [&](uint64_t action, GirAccessData guards, int token, bool tagged) {
+        for (const auto opcode : {GFX::s_barrier_signal, GFX::s_barrier_wait}) {
+            StinkyInstruction* half = builder.create(getMCIDByUOp(opcode, GfxArchID::Gfx1250));
+            half->addSrcReg(StinkyRegister(-1));
+            stamp(half, action, 1, GirActionKind::Fence, guards, token, tagged);
+        }
+    };
+    barrier(1, GirAccessData{false, 0, with.ring, 0, 0, -1, true}, 0, true);
+    stamp(createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20), 2, 1, GirActionKind::Ds,
+          GirAccessData{false, 0, with.ring, 0, with.readGdelta, -1, true}, 0);
+    barrier(3, GirAccessData{true, 0, with.ring, 0, with.fenceGdelta, -1, true}, 1,
+            with.secondFence);
+    stamp(createTensorLoadInBlock(loop, GfxArchID::Gfx1250, 0, 8), 4, 1, GirActionKind::Tensor,
+          GirAccessData{true, 0, with.ring, 0, 1, -1, true}, 1);
+}
+
+void lowerLoop(Function& function, const LoweredLoop& with, const char* contract) {
+    buildBarrieredEnteredLoop(function, with);
+    function.setStringMetaData(kGirFrameContractKey, contract);
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirLowerToMemTokenPass()->run(function, context, analyses);
+}
+}  // namespace
+
+// Lower hands the region on as a kernel written with tokens: after the import, the dump, the edge
+// check and the lowering, no later pass can tell the function from one that
+// never had a contract, whether or not its producer still wrote the tokens. Without the lowering a
+// function its producer left the tokens off comes out another way, so the comparison is not
+// vacuous.
+TEST(GirFrameAnalysisTest, LowerHandsTheRegionOnAsOneWrittenWithTokens) {
+    const std::string dumpPath = ::testing::TempDir() + "gir_frame_lower.gfd";
+    std::remove(dumpPath.c_str());
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Lower);
+    StinkyAsmModule module("lowered", {12, 5, 0}, options);
+    module.setGirFrameContract(parseGirFrameContract(kEnteredLoopText));
+    module.setPluginDataI64("gir.action_tag_count", 5);
+    const auto emit = [&](bool contract, bool lower, bool tokens) {
+        Function function("lowered");
+        LoweredLoop with;
+        with.tokens = tokens;
+        buildBarrieredEnteredLoop(function, with);
+        PassManager pm;
+        registerAllAnalyses(pm.getAnalysisManager());
+        pm.setGemmTileConfig(function.getGemmTileConfig());
+        if (contract) {
+            pm.addPass(createGirFrameContractImportPass(module));
+            pm.addPass(createGirFrameDumpPass(dumpPath));
+            pm.addPass(createGirFrameEdgeCheckPass());
+            if (lower) pm.addPass(createGirLowerToMemTokenPass());
+        }
+        pm.addPass(createStinkyBuildImplicitDependencyPass());
+        pm.run(function);
+        EXPECT_EQ(hasGirFrameContract(function), contract && !lower);
+        std::string text;
+        for (BasicBlock& block : function) {
+            for (IRBase& node : block) {
+                if (const auto* inst = dyn_cast<StinkyInstruction>(&node))
+                    text += toString(*inst) + "\n";
+            }
+        }
+        return text;
+    };
+    const std::string written = emit(/*contract=*/false, /*lower=*/false, /*tokens=*/true);
+    EXPECT_EQ(emit(/*contract=*/true, /*lower=*/true, /*tokens=*/true), written);
+    EXPECT_EQ(emit(/*contract=*/true, /*lower=*/true, /*tokens=*/false), written);
+    EXPECT_NE(emit(/*contract=*/true, /*lower=*/false, /*tokens=*/false), written);
+}
+
+// Each fact the lowering reads, broken on its own: the producer's tokens stay right, so the kernel
+// must be refused rather than written with either answer.
+TEST(GirFrameAnalysisDeathTest, LowerRefusesWhatTheContractDoesNotExplain) {
+    const auto refused = [](const LoweredLoop& with, const char* contract, const char* why) {
+        Function function("refused");
+        EXPECT_DEATH(lowerLoop(function, with, contract), why);
+    };
+    LoweredLoop with;
+    with.readGdelta = 1;
+    refused(with, kEnteredLoopText, "the contract gives tokens \\{1\\} but the producer \\{0\\}");
+    with = {};
+    with.fenceGdelta = 0;
+    refused(with, kEnteredLoopText, "the contract gives tokens \\{0\\} but the producer \\{1\\}");
+    with = {};
+    with.secondFence = false;
+    refused(with, kEnteredLoopText, "a workgroup barrier names no buffer it guards");
+    with = {};
+    with.actions = false;
+    refused(with, kEnteredLoopText, "but the producer \\{0\\}");
+    refused({}, kEnteredLoopFrames, "generation 0 has no text phase here");
+    with = {};
+    with.ring = 3;
+    refused(with, kEnteredLoopText, "no token names one of 3 rotating buffers");
+}
+
+// A text phase no path reaches cannot be the author's path, whatever tokens it gives.
+TEST(GirFrameAnalysisDeathTest, LowerRefusesATextPhaseNoPathReaches) {
+    Function function("unreached");
+    LoweredLoop with;
+    with.tokens = false;
+    EXPECT_DEATH(lowerLoop(function, with,
+                           "gir-frame-contract\n"
+                           "gen 0  ring=2 entry=0\n"
+                           "incoming  dst=1 src=0 gen=0 value=0\n"
+                           "incoming  dst=1 src=1 gen=0 value=0\n"
+                           "text anchor=1 gen=0 phase=1\n"),
+                 "no path enters the block with generation 0 at its text phase 1");
 }
 
 TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
