@@ -77,8 +77,8 @@ struct amdgcn_mma<AType, BType, fp32_t, 16u, 16u, 128u, CompilerTarget, MmaOpFam
             cVec,                                                                                                                                            \
             PackedDataTypeToFlag_v<AType>,                                                                                                                   \
             PackedDataTypeToFlag_v<BType>,                                                                                                                   \
-            0, 0,                                                                                                                                            \
-            0, 0)};                                                                                                                                          \
+            0, 127,                                                                                                                                          \
+            0, 127)};                                                                                                                                        \
     }                                                                                                                                                        \
 };
 
@@ -118,8 +118,8 @@ struct amdgcn_mma<AType, BType, fp32_t, 32u, 32u, 64u, CompilerTarget, MmaOpFami
             cVec,                                                                                                                                           \
             PackedDataTypeToFlag_v<AType>,                                                                                                                  \
             PackedDataTypeToFlag_v<BType>,                                                                                                                  \
-            0, 0,                                                                                                                                           \
-            0, 0)};                                                                                                                                         \
+            0, 127,                                                                                                                                         \
+            0, 127)};                                                                                                                                       \
     }                                                                                                                                                       \
 };
 

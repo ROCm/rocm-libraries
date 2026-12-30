@@ -560,9 +560,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 0, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 0, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -582,9 +582,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 1, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 1, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -604,9 +604,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 1, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 0, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -626,9 +626,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 0, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 1, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -654,9 +654,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 4, // cbsz
                 4, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -682,9 +682,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 2, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 2, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -710,9 +710,9 @@ struct intrin_mfma_f32_32x32x64f8f6f4<32, 32>
                 3, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 3, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1282,9 +1282,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 0, // cbsz {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 0, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1305,9 +1305,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 1, // cbsz {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 1, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1328,9 +1328,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 1, // cbsz {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 0, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1351,9 +1351,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 0, // cbsz {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 1, // blgp
                 0,
+                127,
                 0,
-                0,
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1378,9 +1378,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 4, // cbsz
                 4, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1405,9 +1405,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 2, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 2, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
@@ -1432,9 +1432,9 @@ struct intrin_mfma_f32_16x16x128f8f6f4<16, 16>
                 3, // cbsz  {0 FP8 E4M3; 1 FP8 E5M2; 2 FP6 E2M3; 3 FP6 E3M2; 4 FP4 E2M1}
                 3, // blgp
                 0, // OPSEL
-                0,
+                127,
                 0, // OPSEL
-                0);
+                127);
 #else
         ignore = reg_a;
         ignore = reg_b;
