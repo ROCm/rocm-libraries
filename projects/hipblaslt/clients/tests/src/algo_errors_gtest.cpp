@@ -1259,6 +1259,20 @@ namespace
                   HIPBLAS_STATUS_NOT_SUPPORTED);
     }
 
+    // A grouped problem reads its epilogue entry per group; none is refused, not read out of
+    // bounds.
+    TEST_F(AlgoErrors, smoke_ExtGroupedGemmRefusesNoEpilogue)
+    {
+        constexpr hipDataType      bf16 = HIP_R_16BF;
+        hipblaslt_ext::GroupedGemm grouped(
+            handle, HIPBLAS_OP_T, HIPBLAS_OP_N, bf16, bf16, bf16, bf16, HIPBLAS_COMPUTE_32F);
+        std::vector<int64_t>                     size(2, kSize), batch(2, 1);
+        std::vector<hipblaslt_ext::GemmEpilogue> epilogues;
+        std::vector<hipblaslt_ext::GemmInputs>   ins{inputs(), inputs()};
+        EXPECT_EQ(grouped.setProblem(size, size, size, batch, epilogues, ins),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
     // The extension API computes every layout as column-major, so a row-major A, B, C or D is
     // refused rather than multiplied as if it were column-major (ROCM-29960). The C API
     // rewrites a row-major A or B as its column-major transpose, but still refuses C and D
