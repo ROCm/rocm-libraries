@@ -65,7 +65,9 @@ def _make_min_dict_library() -> Library:
     return Library(data, "dict_test_lib.yaml")
 
 
-def _write_library_yaml(path: Path, lib_name: str = "lib.yaml") -> Path:
+def _write_library_yaml(
+    path: Path, lib_name: str = "lib.yaml", solutions: list | None = None, sizes: list | None = None
+) -> Path:
     data = [
         None,
         None,
@@ -78,16 +80,16 @@ def _write_library_yaml(path: Path, lib_name: str = "lib.yaml") -> Path:
             "DestDataType": 0,
             "ComputeDataType": 0,
         },
-        [{"SolutionIndex": 0, "StaggerU": 0}],
+        solutions or [{"SolutionIndex": 0, "StaggerU": 0}],
         [2, 3, 0, 1],
-        [[[16, 16, 1, 16], [0, 100.0]]],
+        sizes or [[[16, 16, 1, 16], [0, 100.0]]],
         None,
         None,
         "DeviceEfficiency",
         "Equality",
     ]
     p = path / lib_name
-    yaml.safe_dump(data, p.open("w"), sort_keys=False)
+    p.write_text(yaml.safe_dump(data, sort_keys=False))
     return p
 
 
@@ -1201,6 +1203,27 @@ def test_extract_solutions_ok_when_both_default_solution_none(tmp_path: Path) ->
     assert len(libs) == 1
 
 
+def _full_df_row(lib: str, m: int, winner: str) -> dict:
+    return {
+        "lib": lib,
+        "M": m,
+        "N": 16,
+        "K": 16,
+        "batch_count": 1,
+        "transA": "N",
+        "transB": "N",
+        "a_type": "f16_r",
+        "b_type": "f16_r",
+        "c_type": "f16_r",
+        "d_type": "f16_r",
+        "compute_type": "f32_r",
+        "scaleA": 1,
+        "scaleB": 1,
+        "winner": winner,
+        "solutionIdx_reference": 0,
+    }
+
+
 @pytest.mark.parametrize(
     "gflops_reference, expected",
     [
@@ -1215,27 +1238,55 @@ def test_from_full_dataframe_reference_speed(tmp_path: Path, gflops_reference, e
     lib_dir.mkdir()
     lib_path = _write_library_yaml(lib_dir, "a.yaml")
     match_table = _write_match_table(tmp_path, {0: [str(lib_path), 0]})
-    row = {
-        "lib": "a.yaml",
-        "N": 16,
-        "K": 16,
-        "batch_count": 1,
-        "transA": "N",
-        "transB": "N",
-        "a_type": "f16_r",
-        "b_type": "f16_r",
-        "c_type": "f16_r",
-        "d_type": "f16_r",
-        "compute_type": "f32_r",
-        "scaleA": 1,
-        "scaleB": 1,
-        "winner": "reference",
-        "solutionIdx_reference": 0,
-    }
-    df = pd.DataFrame([{**row, "M": 16 * (i + 1)} for i in range(2)])
+    df = pd.DataFrame([_full_df_row("a.yaml", 16 * (i + 1), "reference") for i in range(2)])
     if gflops_reference is not None:
         df["hipblaslt-Gflops_reference"] = gflops_reference
 
     libs = operations.from_full_dataframe(df, lib_dir, match_table)
 
     assert [size[1][1] for size in libs[0].sizes] == expected
+
+
+def test_from_full_dataframe_without_epilogues_leaves_out_reference_sizes(tmp_path: Path) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    two_solutions = [{"SolutionIndex": 0, "StaggerU": 0}, {"SolutionIndex": 1, "StaggerU": 8}]
+    _write_library_yaml(
+        lib_dir,
+        "a.yaml",
+        two_solutions,
+        [[[16, 16, 1, 16], [1, 100.0]], [[32, 16, 1, 16], [0, 90.0]], [[48, 16, 1, 16], [0, 80.0]]],
+    )
+    _write_library_yaml(lib_dir, "b.yaml", two_solutions, [[[64, 16, 1, 16], [0, 70.0]]])
+    match_table = _write_match_table(tmp_path, {})
+
+    df = pd.DataFrame(
+        [
+            _full_df_row("a.yaml", 48, "reference"),
+            _full_df_row("a.yaml", 16, "tuned"),
+            _full_df_row("a.yaml", 32, "tuned"),
+            _full_df_row("b.yaml", 64, "reference"),
+        ]
+    )
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table, epilogues=False)
+
+    assert [lib.name for lib in libs] == ["a.yaml"]
+    lib = libs[0]
+    assert [size[0][0] for size in lib.sizes] == [16, 32]
+    assert [sol["StaggerU"] for sol in lib.solutions] == [8, 0]
+    assert [sol["SolutionIndex"] for sol in lib.solutions] == [0, 1]
+    assert [size[1][0] for size in lib.sizes] == [0, 1]
+
+
+def test_from_full_dataframe_without_epilogues_all_reference_is_empty(tmp_path: Path) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    _write_library_yaml(lib_dir, "a.yaml")
+    match_table = _write_match_table(tmp_path, {})
+    df = pd.DataFrame([_full_df_row("a.yaml", 16, "reference")])
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table, epilogues=False)
+
+    assert len(libs) == 0
+    libs.dump(tmp_path / "out")

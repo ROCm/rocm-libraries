@@ -466,7 +466,7 @@ def run_configure(
 
     validate_mx_arch_support(gemm_configs, arch)
 
-    optim.configure(
+    config = optim.configure(
         hipblaslt_path,
         gemm_configs,
         tuning_dir,
@@ -481,6 +481,7 @@ def run_configure(
     logger.info("Configuration phase completed successfully!")
 
     state.configured = True
+    state.epilogues = bool((config or {}).get("EPILOGUES", True))
     state.dump(state_path)
 
 
@@ -623,7 +624,7 @@ def run_optimize(
 
     optim.process_duplicates(hipblaslt_path, input_dir, devices)
 
-    merged_libs = library.merge_solutions(input_dir, epilogues=True)
+    merged_libs = library.merge_solutions(input_dir, epilogues=state.epilogues)
 
     if lib_dir.is_dir():
         shutil.rmtree(lib_dir)
@@ -668,11 +669,17 @@ def run_optimize(
 
     logger.info("Creating full optimized libraries...")
     match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
+    if not state.epilogues:
+        n_left_out = int((full_df["winner"] == "reference").sum())
+        logger.info(
+            f"Epilogues are off: leaving out {n_left_out} sizes where the shipped kernel wins"
+        )
     library.from_full_dataframe(
-        full_df, 
+        full_df,
         lib_dir,
         match_table_path,
-        type_override="Equality"
+        type_override="Equality",
+        epilogues=state.epilogues,
     ).dump(full_output_dir)
     logger.info(f"Full optimized library available in: '{full_output_dir}'")
 
