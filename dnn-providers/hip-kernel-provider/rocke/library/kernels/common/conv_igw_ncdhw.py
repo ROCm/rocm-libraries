@@ -50,6 +50,7 @@ from rocke.helpers.magic_division import calculate_magic_numbers
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.spec import ceil_div, kernel_name_join
 from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.split_k import num_cus
 
 from kernels.common._conv_implicit_gemm_common import magic_divmod
 from kernels.common.conv_direct_nchw_common import WideKMfma, ncdhw_arch_reason
@@ -72,7 +73,6 @@ __all__ = [
 _WAVE = 64
 _RUN = 8  # elements of a 16-byte access
 _CHIPLETS = 8
-_CUS = 256
 _OOB = (1 << 31) - 1
 I32_MAX = (1 << 31) - 1
 
@@ -320,14 +320,20 @@ def igw_reason(spec: IgwSpec, p=None, arch: str = "gfx950") -> "str | None":
     return None
 
 
-def igw_pieces(spec: IgwSpec, p: IgwProblem) -> int:
-    """The pieces the engine deals the reduction to: as many per chiplet as bring
-    it nearest to one workgroup per compute unit; 0 when there are too few K tiles
-    for a piece per chiplet."""
+def igw_pieces(spec: IgwSpec, p: IgwProblem, arch: str = "gfx950") -> int:
+    """The pieces the engine deals the reduction to: as many per chiplet as bring it
+    nearest to one workgroup per compute unit; 0 when there are too few K tiles for a
+    piece per chiplet. gfx942 runs one round of workgroups, and a second one only where
+    the first leaves over a third of the units idle."""
     if not spec.split:
         return 1
     gn, gm, _ = spec.grid(p)
-    each = max(1, (_CUS // _CHIPLETS + gn * gm // 2) // (gn * gm))
+    units, tiles = num_cus(arch) // _CHIPLETS, gn * gm
+    if arch == "gfx942":
+        each = units // tiles
+        each += 3 * each * tiles < 2 * units
+    else:
+        each = max(1, (units + tiles // 2) // tiles)
     return _CHIPLETS * min(each, spec.tiles(p) // _CHIPLETS)
 
 

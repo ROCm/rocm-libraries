@@ -11,6 +11,7 @@ import pytest
 
 from builders.common.convolution3d_ncdhw_igw import (
     INSTANCES,
+    INSTANCES_GFX942,
     INSTANCES_V2,
     Gfx950Conv3dIgwAotSpec,
     build_gfx950_conv3d_ncdhw_igw_aot,
@@ -31,12 +32,13 @@ from kernels.common.conv_igw_ncdhw import (
     igw_reason,
 )
 
-_BUNDLE = "gfx950_conv_wgrad_aot"
 _DESCRIPTORS = (
     Path(__file__).resolve().parents[3]
     / "src/engines/kernel_ingestor_engine/descriptors/rocKE"
-    / _BUNDLE
 )
+_CATALOG = [("gfx950", label) for label in INSTANCES + INSTANCES_V2] + [
+    ("gfx942", label) for label in INSTANCES_GFX942
+]
 
 # (instance, (N, C, K, Di, Hi, Wi, Z, Y, X, sD, sH), grid, threads, int kernargs, the fold's
 # grid and int kernargs): the numbers TestConvIgw3dGeometry.cpp holds the engine's planner to.
@@ -106,17 +108,66 @@ LAUNCHES = (
         (8640, 128),
     ),
 )
+LAUNCHES_GFX942 = (
+    (
+        "conv3d_igw-fp16-f3x1-s1x1-t21x32-k4x112-w2x2-a16-pg1-single",
+        (2, 460, 256, 8, 14, 14, 3, 1, 1, 1, 1),
+        (8, 22, 1),
+        256,
+        (2885120, 1605632, 706560, 460, 256, 721280, 0, 1568, 196, 401408, 0, 1568, 196, 2, 8, 8, 196, 196, 8, 1, 2, 2, 1, 8, 22, 1, 0, 1, 1, 1, 1, 1, 0, 1, 3, 1952257862, 8),
+        None,
+        (),
+    ),
+    (
+        "conv3d_igw-fp16-f3x1-s1x1-t32x64-k4x32-w2x2-a16-pg2-split-u8b256y8",
+        (2, 230, 128, 16, 28, 28, 3, 1, 1, 1, 1),
+        (2, 8, 16),
+        256,
+        (11540480, 6422528, 5652480, 230, 128, 2885120, 0, 12544, 784, 1605632, 0, 12544, 784, 2, 16, 16, 784, 784, 200, 1, 4, 25, 16, 2, 8, 1, 0, 1, 2, 1202590843, 5, 1, 4, 1, 1, 1, 4),
+        (345, 1, 1),
+        (88320, 16),
+    ),
+    (
+        "conv3d_igw-fp16-f3x3-s1x1-t7x64-k4x32-w2x2-a32-pg1-split",
+        (2, 128, 230, 16, 28, 28, 1, 3, 3, 1, 1),
+        (4, 19, 8),
+        256,
+        (6422528, 11540480, 8478720, 128, 230, 1605632, 784, 12544, 28, 2885120, 784, 12544, 28, 2, 28, 28, 28, 28, 224, 16, 7, 1, 8, 4, 19, 1, 4, 613566757, 3, 1, 0, 1, 3, 1, 2, -1356305461, 7),
+        (130, 1, 1),
+        (264960, 8),
+    ),
+    (
+        "conv3d_igw-fp16-f3x3-s2x2-t7x128-k8x8-w2x2-a16-pg2-split",
+        (3, 128, 460, 9, 27, 28, 1, 3, 3, 2, 2),
+        (4, 19, 8),
+        256,
+        (5225472, 2704800, 16957440, 128, 460, 870912, 1512, 6804, 28, 450800, 196, 980, 14, 3, 27, 14, 28, 14, 60, 5, 2, 2, 8, 4, 19, -1717986918, 3, 1, 1, 1, 1, 1, 3, 1, 2, -1356305461, 7),
+        (259, 1, 1),
+        (529920, 8),
+    ),
+    (
+        "conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x16-w2x2-a16-pg2-split-u8b256y8",
+        (1, 3, 45, 16, 111, 112, 1, 7, 7, 1, 2),
+        (2, 1, 152),
+        256,
+        (1193472, 4515840, 4021920, 3, 45, 596736, 12432, 198912, 112, 2257920, 3136, 50176, 56, 1, 111, 56, 112, 56, 448, 16, 7, 4, 152, 2, 1, 1, 4, 613566757, 3, 1, 2, -1356305461, 8, 1, 1, 1, 1),
+        (26, 1, 1),
+        (6615, 152),
+    ),
+)
 # fmt: on
 
 
 @pytest.mark.parametrize(
-    "label, extents, grid, threads, args, fold_grid, fold_args", LAUNCHES
+    "arch, label, extents, grid, threads, args, fold_grid, fold_args",
+    [("gfx950", *launch) for launch in LAUNCHES]
+    + [("gfx942", *launch) for launch in LAUNCHES_GFX942],
 )
-def test_launch(label, extents, grid, threads, args, fold_grid, fold_args):
+def test_launch(arch, label, extents, grid, threads, args, fold_grid, fold_args):
     spec = Gfx950Conv3dIgwAotSpec(label).kernel_spec()
     problem = IgwProblem(*extents)
-    assert igw_reason(spec, problem) is None
-    pieces = igw_pieces(spec, problem)
+    assert igw_reason(spec, problem, arch) is None
+    pieces = igw_pieces(spec, problem, arch)
     assert spec.grid(problem, pieces) == grid
     assert spec.threads == threads
     values = igw_arg_values(spec, problem, pieces)
@@ -131,23 +182,35 @@ def test_launch(label, extents, grid, threads, args, fold_grid, fold_args):
         assert list(fold) == [n for n, _ in igw_fold_arg_names()[2:]]
 
 
-@pytest.mark.parametrize("label", INSTANCES + INSTANCES_V2)
-def test_builds(label):
+@pytest.mark.parametrize("arch, label", _CATALOG)
+def test_builds(arch, label):
     spec = Gfx950Conv3dIgwAotSpec(label)
     split = spec.kernel_spec().split
-    assert supports_gfx950_conv3d_ncdhw_igw_aot(spec) == (True, "ok")
-    kernel = build_gfx950_conv3d_ncdhw_igw_aot(spec)
+    assert supports_gfx950_conv3d_ncdhw_igw_aot(spec, arch=arch) == (True, "ok")
+    kernel = build_gfx950_conv3d_ncdhw_igw_aot(spec, arch=arch)
     assert [p.name for p in kernel.params] == [n for n, _ in igw_arg_names()]
-    assert supports_gfx950_conv3d_ncdhw_igw_aot_fold(spec)[0] == split
+    assert supports_gfx950_conv3d_ncdhw_igw_aot_fold(spec, arch=arch)[0] == split
     if split:
-        fold = build_gfx950_conv3d_ncdhw_igw_aot_fold(spec)
+        fold = build_gfx950_conv3d_ncdhw_igw_aot_fold(spec, arch=arch)
         assert [p.name for p in fold.params] == [n for n, _ in igw_fold_arg_names()]
 
 
-def test_catalog_is_the_descriptors():
+@pytest.mark.parametrize(
+    "arch, kinds, instances",
+    (
+        (
+            "gfx950",
+            ("single", "split", "single_v2", "split_v2"),
+            INSTANCES + INSTANCES_V2,
+        ),
+        ("gfx942", ("single", "split"), INSTANCES_GFX942),
+    ),
+)
+def test_catalog_is_the_descriptors(arch, kinds, instances):
     packed = {}
-    for kind in ("single", "split", "single_v2", "split_v2"):
-        path = _DESCRIPTORS / f"{_BUNDLE}_ncdhw_igw_{kind}_fp16.kdp.json"
+    bundle = f"{arch}_conv_wgrad_aot"
+    for kind in kinds:
+        path = _DESCRIPTORS / bundle / f"{bundle}_ncdhw_igw_{kind}_fp16.kdp.json"
         kind = kind.removesuffix("_v2")
         for kernel in json.loads(path.read_text())["kernelDescriptors"]:
             launches = kernel.get("sources") or {"conv": kernel["kernel_source"]}
@@ -156,7 +219,10 @@ def test_catalog_is_the_descriptors():
                 spec = Gfx950Conv3dIgwAotSpec(**launch["spec"])
                 assert spec.kernel_spec().split == (kind == "split")
                 packed[spec.instance_id] = kernel["metadata"]["threads"]
-    assert tuple(sorted(packed, key=packed.get)) == INSTANCES + INSTANCES_V2
+    assert tuple(sorted(packed, key=packed.get)) == instances
+
+
+def test_shared_gradient_launch():
     names = {
         build_gfx950_conv3d_ncdhw_igw_aot(Gfx950Conv3dIgwAotSpec(i)).name
         for i in INSTANCES + INSTANCES_V2
@@ -180,6 +246,11 @@ def test_refuses_rows_that_reach_past_an_odd_tensor():
         assert igw_reason(spec, dataclasses.replace(short, Wi=33)) is None
         for even in ({"N": 2}, {"C": 2}, {"Di": 8}, {"Wi": 10}):
             assert igw_reason(spec, dataclasses.replace(short, **even)) is None
+    for label in INSTANCES_GFX942[:4]:
+        spec = Gfx950Conv3dIgwAotSpec(label).kernel_spec()
+        problem = dataclasses.replace(short, Wi=spec.ct // 2 - 1)
+        assert igw_reason(spec, problem, "gfx942") == why
+        assert igw_reason(spec, dataclasses.replace(problem, N=2), "gfx942") is None
     # The other filters mask a row's end, or never use the element.
     image = Gfx950Conv3dIgwAotSpec(INSTANCES[4]).kernel_spec()
     assert igw_reason(image, IgwProblem(1, 3, 64, 9, 3, 3, 1, 3, 3)) is None
@@ -253,3 +324,25 @@ def test_refusals():
         ]
     other = Gfx950Conv3dIgwAotSpec(INSTANCES[0])
     assert not supports_gfx950_conv3d_ncdhw_igw_aot(other, arch="gfx90a")[0]
+
+
+def test_gfx942_fills_one_round():
+    """At most one round of workgroups on the 38 units of a chiplet, unless it leaves over a
+    third of them idle; gfx950 rounds to the nearest."""
+    spec = Gfx950Conv3dIgwAotSpec(INSTANCES_GFX942[-2]).kernel_spec()
+    assert spec.split and (spec.nc, spec.tile_n) == (3, 32)
+    for tiles, gfx942, gfx950 in (
+        (1, 38, 32),
+        (8, 4, 4),
+        (12, 3, 3),
+        (13, 2, 2),
+        (15, 2, 2),
+        (20, 2, 2),
+        (24, 2, 1),
+        (25, 2, 1),
+        (26, 1, 1),
+        (40, 1, 1),
+    ):
+        problem = IgwProblem(8, 3, 32 * tiles, 16, 112, 112, 1, 7, 7, 1, 2)
+        assert igw_pieces(spec, problem, "gfx942") == 8 * gfx942, tiles
+        assert igw_pieces(spec, problem) == 8 * gfx950, tiles
