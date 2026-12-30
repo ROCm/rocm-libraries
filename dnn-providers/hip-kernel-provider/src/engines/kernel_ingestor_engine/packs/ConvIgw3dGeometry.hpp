@@ -30,18 +30,20 @@ constexpr std::string_view INSTANCE_PREFIX = "conv3d_igw-";
 /// The launches of a split instance's `sources`.
 constexpr const char* CONV_LAUNCH = "conv";
 constexpr const char* FOLD_LAUNCH = "fold";
-/// IgwFoldSpec's threads, and the elements one of them folds.
+/// The default IgwFoldSpec's partials in flight and threads, and the elements a thread folds.
+constexpr int64_t FOLD_UNROLL = 8;
 constexpr int64_t FOLD_THREADS = 256;
 constexpr int64_t FOLD_RUN = 8;
 
 /// One packaged instance (IgwSpec), read off its instance_id.
 struct Instance
 {
+    int64_t filterPlanes = 1; ///< of an image filter
     int64_t filterRows = 0; ///< 3 with one column: the depth planes
     int64_t filterColumns = 0;
     int64_t strideRow = 0;
     int64_t strideColumn = 0;
-    int64_t channels = 0; ///< input channels of a tile
+    int64_t channels = 0; ///< input channels, times filter planes, of a tile
     int64_t tileN = 0;
     int64_t rows = 0; ///< output rows and pixels of a K tile
     int64_t pixels = 0;
@@ -50,6 +52,9 @@ struct Instance
     int64_t atomM = 0; ///< 32: 32x32x16, 16: 16x16x32
     int64_t ahead = 0;
     bool split = false;
+    int64_t foldUnroll = FOLD_UNROLL;
+    int64_t foldThreads = FOLD_THREADS;
+    int64_t foldWays = 1; ///< threads that share an element's partials
 
     bool depth() const
     {
@@ -87,18 +92,37 @@ inline std::optional<Instance> parseInstance(std::string_view id)
         return error == std::errc{} && value >= 1 && value <= conv_aot::MAX_BLOCK_THREADS;
     };
     Instance s;
-    if(!eat(INSTANCE_PREFIX) || !eat("fp16") || !number("-f", s.filterRows)
-       || !number("x", s.filterColumns) || !number("-s", s.strideRow)
-       || !number("x", s.strideColumn) || !number("-t", s.channels) || !number("x", s.tileN)
-       || !number("-k", s.rows) || !number("x", s.pixels) || !number("-w", s.warpM)
-       || !number("x", s.warpN) || !number("-a", s.atomM) || !number("-pg", s.ahead))
+    if(!eat(INSTANCE_PREFIX) || !eat("fp16"))
     {
         return std::nullopt;
     }
-    s.split = id == "-split";
+    constexpr std::string_view THREE_PLANES = "-f3x";
+    // "-f3x7x7", not "-f3x1".
+    if(id.substr(0, THREE_PLANES.size()) == THREE_PLANES && id.size() > THREE_PLANES.size() + 1
+       && id[THREE_PLANES.size() + 1] == 'x')
+    {
+        s.filterPlanes = 3;
+        id.remove_prefix(THREE_PLANES.size());
+    }
+    if(!number(s.filterPlanes == 3 ? "" : "-f", s.filterRows) || !number("x", s.filterColumns)
+       || !number("-s", s.strideRow) || !number("x", s.strideColumn) || !number("-t", s.channels)
+       || !number("x", s.tileN) || !number("-k", s.rows) || !number("x", s.pixels)
+       || !number("-w", s.warpM) || !number("x", s.warpN) || !number("-a", s.atomM)
+       || !number("-pg", s.ahead))
+    {
+        return std::nullopt;
+    }
+    s.split = eat("-split");
+    if(s.split && !id.empty()
+       && (!number("-u", s.foldUnroll) || !number("b", s.foldThreads) || !number("y", s.foldWays)
+           || !id.empty() || s.foldUnroll > 32 || s.foldThreads % s.foldWays != 0))
+    {
+        return std::nullopt;
+    }
     const auto odd = [](int64_t v) { return v % 2 == 1 && v <= 7; };
     return (s.split || id == "-single") && odd(s.filterRows) && odd(s.filterColumns)
                    && s.strideRow <= 2 && s.strideColumn <= 2 && (!s.depth() || s.strideColumn == 1)
+                   && (s.filterPlanes == 1 || s.filterColumns > 1)
                    && (s.atomM == 16 || s.atomM == 32)
                    && s.blockThreads() <= conv_aot::MAX_BLOCK_THREADS
                ? std::optional<Instance>(s)
@@ -107,8 +131,8 @@ inline std::optional<Instance> parseInstance(std::string_view id)
 
 /// Whether @p match is a graph the packaged instances cover: fp16, ungrouped, undilated,
 /// tensors packed NCDHW with "same" padding and one of these KCZYX filters: 3x1x1 at an
-/// in-plane stride of 1, 1xYxX at one stride of 1 or 2 on rows and columns, or 1x1x1 (the same
-/// bytes in both layouts) at stride 2 on every axis.
+/// in-plane stride of 1, 1x3x3, 1x7x7 or 3x7x7 at one stride of 1 or 2 on rows and columns, or
+/// 1x1x1 (the same bytes in both layouts) at stride 2 on every axis.
 inline bool covers(const conv_aot::Match3d& match)
 {
     using conv_aot::Layout;
@@ -130,8 +154,11 @@ inline bool covers(const conv_aot::Match3d& match)
     {
         return false;
     }
-    return p.z == 1 ? p.y == p.x && (p.y == 3 || p.y == 7)
-                    : p.z == 3 && p.y == 1 && p.x == 1 && p.strideH == 1;
+    if(p.y != p.x)
+    {
+        return false;
+    }
+    return p.z == 1 ? p.y == 3 || p.y == 7 : p.z == 3 && (p.y == 7 || (p.y == 1 && p.strideH == 1));
 }
 
 /// igw_arg_names(): three pointers, then these.
@@ -177,15 +204,17 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
         return std::nullopt;
     }
     const bool depth = s.depth();
-    if(depth ? p.z != 3 || p.strideD != s.strideRow
-             : p.z != 1 || p.y != s.filterRows || p.x != s.filterColumns || p.strideH != s.strideRow
-                   || p.strideW != s.strideColumn)
+    if(depth ? p.z != 3 || p.y != 1 || p.strideD != s.strideRow
+             : p.z != s.filterPlanes || p.y != s.filterRows || p.x != s.filterColumns
+                   || p.strideH != s.strideRow || p.strideW != s.strideColumn)
     {
         return std::nullopt;
     }
     const auto x = boundedProduct({2, p.n, p.c, p.di, p.hi, p.wi});
     const auto y = boundedProduct({2, p.n, p.k, p.dout, p.ho, p.wo});
-    const auto w = boundedProduct({2, p.k, p.c, s.taps()});
+    // A filter plane is a channel of its own.
+    const auto channels = p.c * s.filterPlanes;
+    const auto w = boundedProduct({2, p.k, channels, s.taps()});
     constexpr int64_t BYTES_MAX = conv_aot::I32_MAX - 64;
     if(!x || !y || !w || std::max({*x, *y, *w}) > BYTES_MAX)
     {
@@ -214,7 +243,7 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     }
     const auto tiles = p.n * images * rowTiles * columnTiles;
     const auto gridN = ceilDiv(p.k, s.tileN);
-    const auto gridM = ceilDiv(p.c, s.channels);
+    const auto gridM = ceilDiv(channels, s.channels);
     const auto outputs = gridN * gridM;
     int64_t pieces = 1;
     if(s.split)
@@ -245,7 +274,8 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
             return std::nullopt;
         }
         result.workspaceBytes = *partials;
-        result.fold = {{ceilDiv(elements, FOLD_RUN * FOLD_THREADS), 1, 1}, FOLD_THREADS};
+        result.fold
+            = {{ceilDiv(elements, FOLD_RUN * (s.foldThreads / s.foldWays)), 1, 1}, s.foldThreads};
     }
     const auto i32 = [](int64_t v) { return static_cast<int32_t>(v); };
     result.foldArgs = {i32(elements), i32(pieces)};
@@ -254,7 +284,7 @@ inline std::optional<Plan> plan(const Instance& s, const conv_aot::Match3d& matc
     result.args = {i32(ceilDiv(*x, 4) * 4),
                    i32(ceilDiv(*y, 4) * 4),
                    i32(s.split ? result.workspaceBytes : *w),
-                   i32(p.c),
+                   i32(channels),
                    i32(p.k),
                    i32(p.c * p.di * xPlane),
                    i32(depth ? 0 : p.strideD * xPlane),

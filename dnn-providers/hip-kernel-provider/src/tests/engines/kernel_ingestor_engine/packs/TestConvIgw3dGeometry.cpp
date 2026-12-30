@@ -117,6 +117,25 @@ TEST(TestConvIgw3dGeometry, PlansTheLaunchesOfTheBuilders)
           0,     1,     1,      1,  1,   1,     0,   1431655766, 2,  286331154, 4},
          {1, 1, 1},
          {}},
+        {"conv3d_igw-fp16-f3x7x7-s2x2-t9x64-k8x8-w2x2-a16-pg2-split-u16b256y4",
+         graph({2, 3, 65, 5, 55, 56, 3, 7, 7, 1, 2}),
+         {2, 1, 128},
+         256,
+         {184800, 1019200, 14676480, 9,  65, 46200, 3080, 15400, 56, 254800, 784, 3920, 28,
+          2,      55,      28,       56, 28, 160,   5,    4,     4,  128,    2,   1,    -1717986918,
+          3,      1,       2,        1,  2,  1,     7,    1,     1,  1,      1},
+         {56, 1, 1},
+         {28665, 128}},
+        {"conv3d_igw-fp16-f3x1-s1x1-t42x64-k4x64-w4x2-a32-pg1-split-u16b256y4",
+         graph({1, 45, 64, 16, 56, 56, 3, 1, 1, 1, 1}),
+         {1, 2, 128},
+         512,
+         {4515840, 6422528, 4423680, 45, 64, 2257920, 0,    50176, 3136, 3211264,
+          0,       50176,   3136,    1,  16, 16,      3136, 3136,  196,  1,
+          4,       49,      128,     1,  2,  1,       0,    1,     2,    1314785907,
+          6,       1,       7,       1,  0,  1,       1},
+         {17, 1, 1},
+         {8640, 128}},
     };
     for(const auto& expected : launches)
     {
@@ -197,6 +216,35 @@ TEST(TestConvIgw3dGeometry, RefusesWhatTheKernelsDoNotCover)
     ASSERT_TRUE(wide);
     EXPECT_FALSE(igw::plan(*wide, graph({1, 3, 64, 1, 10, 10, 1, 7, 7, 1, 1})));
     EXPECT_TRUE(igw::plan(*wide, graph({1, 3, 64, 1, 12, 12, 1, 7, 7, 1, 1})));
+}
+
+// A filter of three planes, and the fold an id may name.
+TEST(TestConvIgw3dGeometry, PlansFilterPlanesAndFolds)
+{
+    const std::string stem = "conv3d_igw-fp16-f3x7x7-s2x2-t9x64-k8x8-w2x2-a16-pg2-split";
+    const auto planes = igw::parseInstance(stem);
+    const auto shared = igw::parseInstance(stem + "-u16b256y4");
+    const auto image
+        = igw::parseInstance("conv3d_igw-fp16-f7x7-s2x2-t3x32-k8x8-w2x2-a16-pg2-split");
+    ASSERT_TRUE(planes && shared && image);
+    EXPECT_EQ(planes->filterPlanes, 3);
+    EXPECT_EQ(planes->foldThreads, 256);
+    EXPECT_EQ(planes->foldWays, 1);
+    EXPECT_EQ(shared->foldUnroll, 16);
+    EXPECT_EQ(shared->foldWays, 4);
+    EXPECT_EQ(image->filterPlanes, 1);
+    const auto graph3 = graph({2, 3, 64, 16, 112, 112, 3, 7, 7, 1, 2});
+    const auto graph1 = graph({2, 3, 64, 16, 112, 112, 1, 7, 7, 1, 2});
+    EXPECT_TRUE(igw::covers(graph3));
+    EXPECT_TRUE(igw::plan(*planes, graph3));
+    EXPECT_TRUE(igw::plan(*planes, graph({2, 3, 64, 16, 112, 112, 3, 7, 7, 2, 2})));
+    EXPECT_FALSE(igw::plan(*planes, graph1));
+    EXPECT_FALSE(igw::plan(*image, graph3));
+    EXPECT_TRUE(igw::plan(*image, graph1));
+    for(const auto* suffix : {"-u16b256y3", "-u64b256y4", "-u16b256", "-u16b256y4-x"})
+    {
+        EXPECT_FALSE(igw::parseInstance(stem + suffix)) << suffix;
+    }
 }
 
 // test_refuses_rows_that_reach_past_an_odd_tensor.

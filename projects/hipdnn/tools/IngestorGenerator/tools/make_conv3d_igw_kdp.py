@@ -4,9 +4,10 @@
 """Write the native-NCDHW implicit-GEMM descriptors of the gfx950 backward-weight AOT
 engine.
 
-The catalog is ``INSTANCES`` of rocKE's ``builders/common/convolution3d_ncdhw_igw.py``.
-``<bundle>_ncdhw_igw_{single,split}_fp16.kdp.json`` (one launch, or the gradient launch and
-its fold) and their ``.udd.json`` go into the bundle's root (small, kept in git). The
+The catalog is ``INSTANCES`` and ``INSTANCES_V2`` of rocKE's
+``builders/common/convolution3d_ncdhw_igw.py``.
+``<bundle>_ncdhw_igw_{single,split}[_v2]_fp16.kdp.json`` (one launch, or the gradient launch
+and its fold) and the two kinds' ``.udd.json`` go into the bundle's root (small, kept in git). The
 metadata fields the engine's matchers do not read are ranking features, at the depthwise
 3-D instances' neutral values but for the tile.
 
@@ -97,16 +98,19 @@ def main() -> None:
     ]
     names = [f["name"] for f in kmd["fields"]]
     spec_fields = [f.name for f in dataclasses.fields(igw.Gfx950Conv3dIgwAotSpec)]
-    packs: dict[str, list] = {"single": [], "split": []}
-    for ordinal, label in enumerate(igw.INSTANCES, 1):
+    packs: dict[tuple, list] = {
+        (kind, version): [] for version in ("", "_v2") for kind in ("single", "split")
+    }
+    for ordinal, label in enumerate(igw.INSTANCES + igw.INSTANCES_V2, 1):
         spec = igw.Gfx950Conv3dIgwAotSpec(label)
         ok, why = igw.supports_gfx950_conv3d_ncdhw_igw_aot(spec)
         if not ok:
             sys.exit(f"refused: {label}: {why}")
         kind = "split" if spec.kernel_spec().split else "single"
-        packs[kind].append(_kernel(bundle.name, neutral, spec, ordinal))
-    for kind, kernels in packs.items():
-        name = f"hipkernel:{bundle.name}_ncdhw_igw_{kind}_fp16"
+        version = "_v2" if label in igw.INSTANCES_V2 else ""
+        packs[kind, version].append(_kernel(bundle.name, neutral, spec, ordinal))
+    for (kind, version), kernels in packs.items():
+        name = f"hipkernel:{bundle.name}_ncdhw_igw_{kind}{version}_fp16"
         udd = {
             "version": "1.0",
             "id": _uuid(f"hipkernel:{bundle.name}_ncdhw_igw_{kind} dispatch"),
@@ -140,7 +144,7 @@ def main() -> None:
             },
             "kernelDescriptors": kernels,
         }
-        for stem, document in (("", udd), ("_fp16", kdp)):
+        for stem, document in (("", udd), (f"{version}_fp16", kdp)):
             suffix = "udd" if document is udd else "kdp"
             path = bundle / f"{bundle.name}_ncdhw_igw_{kind}{stem}.{suffix}.json"
             path.write_text(json.dumps(document, indent=2) + "\n")
