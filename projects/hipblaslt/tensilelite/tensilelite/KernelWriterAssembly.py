@@ -75,8 +75,8 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 
 from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
-  mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit
+from .Common.MxScaleLayout import isMx2DSubtileScale, isMxScaleLimitTracked, mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, \
+  mxHostScaleRowsPerGroup, mxTdmTile0, mxTdmTileM, mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
@@ -6947,7 +6947,7 @@ class KernelWriterAssembly(KernelWriter):
   def singleBlockSrdLimit(self, kernel, tP, tc, strideF, extraBytes, isMxSwizzledScaleLayout):
     module = Module("singleBlockSrdLimit")
     srd2 = sgpr("Srd%s+2"%tc)
-    if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
+    if isMxSwizzledScaleLayout and isMxScaleLimitTracked(kernel, tc):
       module.add(SMovB32(dst=srd2, src=strideF, comment="(numLine+1)*span buffer_load limit for %s, numLine is 0"%tc))
       return module
     if isMxSwizzledScaleLayout:
@@ -6999,7 +6999,8 @@ class KernelWriterAssembly(KernelWriter):
       mxBlock = kernel["ProblemType"]["MXBlock%s"%tcab]
       swizzleSize0 = 32 # M,N direction
       swizzleSize1 = 256 # K direction
-      swizzleBlockSize = swizzleSize0 * swizzleSize1 // mxBlock
+      # Scale bytes per 32-row group per swizzleSize1 K: one scale row per data row (1D) or one per group (2D).
+      swizzleBlockSize = mxHostScaleRowsPerGroup(kernel, tc) * swizzleSize1 // mxBlock
     else:
       if isSwizzledSubtile:
         # Only the 16-row block (SWIZZLE_BLOCK_ROWS, every dtype) matters: the K size cancels in
@@ -7126,18 +7127,12 @@ class KernelWriterAssembly(KernelWriter):
               # The SRD limit is 32 bits, so numLine * stride fits and the high word is dead.
               module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), \
                         strideF, comment="numLine * stride", lowOnly=True))
-              if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
-                # Dual-period MXFP8 only.  Full-tile coverage (numLine+1)*span
-                # rather than numLine*span + extra_bytes.  The scale GR base
-                # advances one full ScaleGroupSpan over the K-loop (sum of
-                # per-epoch +inc == K == one span) while emitScaleGRPtrUpdate
-                # shrinks Srd+2 by that same inc each epoch.  Starting one
-                # swizzle-group high (strideF == span of headroom) means the
-                # shrink never clamps a real top-group read yet tightens to
-                # exactly the tile end by the last real epoch, so the trailing
-                # phantom PGR prefetch (base one span past tile start on the final
-                # M/N-tile) is bounds-clamped to 0 instead of reading past the
-                # scale allocation and page-faulting at deep K.
+              if isMxSwizzledScaleLayout and isMxScaleLimitTracked(kernel, tc):
+                # Dual-period 1D and 2D A scales: limit = (numLine+1)*span, shrunk in lock-step with every
+                # base advance (emitScaleGRPtrUpdate, StreamK start offset, 2D multi-DU rewind restore) so
+                # base+limit stays at the tile's last scale row. The one-span headroom absorbs the K-loop
+                # advance; a trailing phantom prefetch (dual-period 1D) then sees exactly 0 and is clamped
+                # instead of reading past the scale allocation.
                 module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=strideF, comment="(numLine+1)*span buffer_load limit for %s"%tc))
               elif isMxSwizzledScaleLayout:
                 # Legacy swizzled-scale limit (e.g. MXFP4, non-dual-period):
@@ -7480,6 +7475,14 @@ class KernelWriterAssembly(KernelWriter):
         # always; host padding alone already covers the over-read.
         if depthU <= MX_PAD_K:
           return module
+        # The 2D A scale limit ends at the tile's last scale row, so subtracting delta_K would clip the
+        # real K of the earlier rows; it is a zero-fill boundary only for the last row. An earlier row's
+        # tail load can read past its K span (DepthU > 256) into the next row's scales. The data of those
+        # lanes is zero-filled by its own tightened limit, so the product is 0 unless the stray scale byte
+        # is the e8m0 NaN; the tail's K mask on the scale registers (emit_mask_k) zeroes it, which
+        # test_MXScale2DSubtile.py pins. The 32x1 scales keep the delta_K tighten, tracked or not.
+        if isMx2DSubtileScale(kernel, tc):
+          continue
         mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
         isMxSwizzledScale = mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
         # A swizzled scale is block-linear in K whatever the operand layout, as
@@ -7498,6 +7501,9 @@ class KernelWriterAssembly(KernelWriter):
         if self.isConstUnitStride(strideF):
           kRowStride = self.strideRef(tc, kernel["ProblemType"]["IndexUnroll"])
       tcKpadBpeList.append((tc, kPad, bpeForLimit, kRowStride))
+
+    if not tcKpadBpeList:
+      return module
 
     # Joint emission requires uniform kPad across all tPs (true for A/B and for
     # MXSA/MXSB scale pairs). bpe may differ between A and B with mixed MX

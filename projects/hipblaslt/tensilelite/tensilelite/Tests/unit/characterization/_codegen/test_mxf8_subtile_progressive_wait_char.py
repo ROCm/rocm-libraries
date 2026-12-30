@@ -38,7 +38,8 @@ _CONFIG = os.path.join(
 )
 
 (_EPI_OFF, _EPI_OFF_SWZ, _EPI_ON_SWZ, _EPI_ON, _CONTROL_PGR23,
- _ONE_BIAS_TYPE, _LOOKAHEAD, _LOCAL_SPLIT_U, _ODD_WAVE_TILE) = range(9)
+ _ONE_BIAS_TYPE, _LOOKAHEAD, _LOCAL_SPLIT_U, _ODD_WAVE_TILE,
+ _EPI_OFF_1020, _EPI_OFF_SWZ_1020, _EPI_ON_SWZ_1020, _EPI_ON_1020) = range(13)
 
 # Problem group -> (number of kernels, vector loads of the hoisted epilogue block that every run-time
 # path issues). With several BiasTypes the bias load sits behind a compare chain that falls through
@@ -54,9 +55,13 @@ _FORKS = {
     _LOOKAHEAD: (6, 1),
     _LOCAL_SPLIT_U: (4, 1),
     _ODD_WAVE_TILE: (2, 0),
+    _EPI_OFF_1020: (6, 0),
+    _EPI_OFF_SWZ_1020: (6, 0),
+    _EPI_ON_SWZ_1020: (6, 1),
+    _EPI_ON_1020: (6, 1),
 }
 _GATED = (_EPI_OFF, _EPI_OFF_SWZ, _EPI_ON_SWZ, _EPI_ON, _ONE_BIAS_TYPE, _LOOKAHEAD,
-          _LOCAL_SPLIT_U, _ODD_WAVE_TILE)
+          _LOCAL_SPLIT_U, _ODD_WAVE_TILE, _EPI_OFF_1020, _EPI_OFF_SWZ_1020, _EPI_ON_SWZ_1020, _EPI_ON_1020)
 
 _LOAD = re.compile(r"^\s*(buffer_load\w*)\s+(.*?)(?://.*)?$")
 _M0_ADD = re.compile(r"^\s*s_add_u32\s+m0,\s*(.*?)(?://.*)?$")

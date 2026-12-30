@@ -1,0 +1,33 @@
+# serializer version: 1
+# name: test_golden[dual_period]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_STA_BH_MO-SfTlGys7zNNEszeO2932N5pXY2H4wsQU58KwWgJg=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_golden[multi_du]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_STA_BH_Oh0F7VB2_5Zx2RvQFgLsliTE3TpHRwh2PoD0KE1JSxg=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_golden[odd_tile]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_STA_BH_BcpGfJtjtgEot-WXyNBBMFu7uLF6WSXuI8Ojv3l5Ud4=',
+      'err': 0,
+    }),
+  ])
+# ---
+# name: test_golden[plr2]
+  list([
+    dict({
+      'basename': 'Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_STA_BH_LClBnk3zGkyYAWXAseJptzDztgunckZWyx7vxj9q2zc=',
+      'err': 0,
+    }),
+  ])
+# ---

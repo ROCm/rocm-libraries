@@ -30,17 +30,19 @@ _MI_MT16 = [16, 16, 128, 1, 1, 1, 1, 1, 1]
 _PERSISTENT = dict(TileProcessingStrategy="DataParallel", WorkAssignment="StaticGrid")
 
 
-def _params(gfx950_iim, problem=None, persistent=True, **over):
+def _params(gfx950_iim, scale2D=False, problem=None, persistent=True, **over):
     over = dict(dict(DirectStoreEpilogue=True), **(_PERSISTENT if persistent else {}), **over)
     params = make_params(gfx950_iim, _MI_MT16, 512, 1, PrefetchLocalRead=1, WorkGroup=_WG_ONE_WAVE, **over)
     params.pop("StreamK", None)
     params["ProblemType"]["SwizzleTensorA"] = True
+    if scale2D:
+        params["ProblemType"]["MXBlockA"] = [32, 32]
     params["ProblemType"].update(problem or {})
     return params
 
 
-def _solve(gfx950_iim, assembler, capsys, problem=None, **over):
-    params = _params(gfx950_iim, problem, **over)
+def _solve(gfx950_iim, assembler, capsys, scale2D=False, problem=None, **over):
+    params = _params(gfx950_iim, scale2D, problem, **over)
     capsys.readouterr()
     sol = Solution(params, False, True, False, assembler, gfx950_iim)
     return sol, capsys.readouterr().out
@@ -49,10 +51,12 @@ def _solve(gfx950_iim, assembler, capsys, problem=None, **over):
 # ---------------------------------------------------------------------------
 # Validity.
 # ---------------------------------------------------------------------------
-def test_the_plain_subtile_kernel_is_valid(gp_gfx950, gfx950_iim, assembler, capsys):
-    sol, out = _solve(gfx950_iim, assembler, capsys, PlainLaunch=True)
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+def test_the_plain_subtile_kernel_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, PlainLaunch=True)
     assert sol["Valid"], out
     assert sol["PlainLaunch"] is True
+    assert (sol["ProblemType"]["MXBlockFreeA"] == 32) == scale2D
 
 
 # Each case violates one limit that DirectStoreEpilogue does not already enforce (a non-persistent
@@ -195,15 +199,22 @@ def test_name_marks_only_the_enabled_kernel():
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def sources(gp_gfx950, gfx950_iim, assembler):
-    def emit(**over):
-        sol = Solution(_params(gfx950_iim, **over), False, True, False, assembler, gfx950_iim)
+    def emit(scale2D, **over):
+        sol = Solution(_params(gfx950_iim, scale2D, **over), False, True, False, assembler, gfx950_iim)
         assert sol["Valid"]
-        return emit_solution(assembler, sol)
+        src = emit_solution(assembler, sol)
+        assert ("MXAE8B32x32" in src) == scale2D
+        return src
 
     return {
-        "off": emit(),
-        "on": emit(PlainLaunch=True),
+        "off-1001": emit(False),
+        "on-1001": emit(False, PlainLaunch=True),
+        "off-1020": emit(True),
+        "on-1020": emit(True, PlainLaunch=True),
     }
+
+
+_SCALES = ["1001", "1020"]
 
 
 def _count(src, pattern):
@@ -211,7 +222,7 @@ def _count(src, pattern):
 
 
 def test_the_preload_entry_keeps_the_arg_type_decode_when_off(sources):
-    src = sources["off"]
+    src = sources["off-1001"]
     assert _count(src, r"// Get arg type") == 2
     assert _count(src, r"// Get nums of gemm") == 2
     assert _count(src, r"// Is kernel argType == 3") == 2
@@ -219,7 +230,7 @@ def test_the_preload_entry_keeps_the_arg_type_decode_when_off(sources):
 
 
 def test_the_preload_entry_drops_the_arg_type_decode_when_on(sources):
-    src = sources["on"]
+    src = sources["on-1001"]
     # Only the legacy entry (kernel offset 0) decodes the argument type.
     assert _count(src, r"// Get arg type") == 1
     assert _count(src, r"// Get nums of gemm") == 1
@@ -232,7 +243,7 @@ def test_the_preload_entry_drops_the_arg_type_decode_when_on(sources):
 
 
 def test_the_grouped_gemm_entry_is_unreachable_when_on(sources):
-    off, on = sources["off"], sources["on"]
+    off, on = sources["off-1001"], sources["on-1001"]
     assert "grouped gemm args (out of line)" in off
     assert "grouped gemm args (out of line)" not in on
     assert _count(off, r"^s_cbranch_scc1 label_ArgType3_Routed_To_ArgType0") == 2
@@ -243,7 +254,7 @@ def test_the_grouped_gemm_entry_is_unreachable_when_on(sources):
 
 
 def test_the_persistent_batch_map_is_one_move_when_on(sources):
-    off, on = sources["off"], sources["on"]
+    off, on = sources["off-1001"], sources["on-1001"]
     assert "Tiles per batch" in off
     assert "label_PersistentBatch0" in off
     assert "TileID // tilesPerBatch" in off
@@ -258,8 +269,9 @@ def test_the_persistent_batch_map_is_one_move_when_on(sources):
         off, r"^s_mov_b32 s\[sgprWorkGroup2\], 0 +// Batch 0")
 
 
-def test_the_srds_have_no_batch_stride_term_when_on(sources):
-    off, on = sources["off"], sources["on"]
+@pytest.mark.parametrize("scale", _SCALES)
+def test_the_srds_have_no_batch_stride_term_when_on(sources, scale):
+    off, on = sources["off-" + scale], sources["on-" + scale]
     assert _count(on, r"// Stride\*WG") == 0
     assert _count(on, r"s\[sgprStride\w+K\], s\[sgprWorkGroup2\]") == 0
     assert _count(off, r"s\[sgprStride\w+K\], s\[sgprWorkGroup2\]") > 0
@@ -284,7 +296,7 @@ _KEPT = [
 
 
 def test_the_parameter_keeps_the_rest_of_the_kernel(sources):
-    off, on = sources["off"], sources["on"]
+    off, on = sources["off-1001"], sources["on-1001"]
     for pattern, what in _KEPT:
         assert _count(off, pattern) > 0, what
         assert _count(on, pattern) == _count(off, pattern), what
@@ -292,6 +304,6 @@ def test_the_parameter_keeps_the_rest_of_the_kernel(sources):
 
 def test_the_range_check_still_guards_the_initial_tile(sources):
     # The host grid can exceed the tile count, so a work-group may own no tile.
-    on = sources["on"]
+    on = sources["on-1001"]
     check = on.index("s_cmp_lt_u32 s[sgprNextTile], s[sgprTotalTiles]")
     assert "label_KernelEnd" in on[check:check + 600]

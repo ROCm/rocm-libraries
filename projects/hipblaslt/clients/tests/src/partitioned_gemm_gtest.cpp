@@ -1554,6 +1554,14 @@ TEST(pre_checkin_partitioned_gemm_ext, RefusesWhatCannotBeSliced)
     gfx950.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
     gfx950.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
     EXPECT_EQ(setWithEpilogue(gemm, SplitDim::Batch, gfx950, in, 4), HIPBLAS_STATUS_NOT_SUPPORTED);
+    // The 32x32 A scale mode (with its 32x8 B) is refused for every split too.
+    GemmEpilogue tile32x32;
+    tile32x32.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT);
+    tile32x32.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::M, tile32x32, in), HIPBLAS_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::N, tile32x32, in), HIPBLAS_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::Batch, tile32x32, in, 4),
+              HIPBLAS_STATUS_NOT_SUPPORTED);
 }
 
 // A slice of an fp4 matrix starts on a whole byte: with A not transposed, an M split moves A by

@@ -7,7 +7,7 @@
 # prefetch loads of the preloop, so the exact A waits of DirectToVgprA walk back through that chain (SubtileVmcntWait:
 # a join that skips a load is counted over every way in, the fewest wins). This file runs those kernels:
 #
-#   * scale mode 1001 (MXBlockA 32);
+#   * scale mode 1001 (MXBlockA 32), plus one 1020 (MXBlockA [32, 32]) group (DepthU 256, every wave/tile shape);
 #   * StreamK and DataParallel (both persistent), PGR 1 to 3, PLR 1 and 2 (PGR 2 has no hoist and is the control);
 #   * a one-wave MT16x16 tile, MT32x32 as 2x2, 2x1x1x2 and 1x2x2x1 wave/tile shapes, MT16x32 on two waves along N,
 #     and DepthU 512 on MT32x32 and on the two N waves;
@@ -142,6 +142,68 @@ BenchmarkProblems:
         - AssertSummationElementMultiple: [128]
         - AssertFree0ElementMultiple: [16]
         - DepthU: [512]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - GlobalSplitU: [0]
+        - PostLoopStoreInNll: [False]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1, 2]
+        - StaggerU: [0]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - WorkAssignment: [StaticGrid]
+        - WorkGroupMapping: [1]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 32, 1, 5120]
+          - Exact: [1136, 50, 1, 1280]
+          - Exact: [96, 17, 1, 3712]
+          - Exact: [64, 32, 2, 1408]
+          - Exact: [1152, 64, 1, 3968]
+          - Exact: [64, 32, 1, 256]
+          - Exact: [64, 32, 1, 128]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}
+  ########################################
+  # DepthU 256, scale mode 1020
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1] # MIWT 1x1, one wave, MT16x16
+          - [16, 16, 128, 1, 1, 1, 1, 2, 2] # MIWT 1x1, WG 2x2, MT32x32
+          - [16, 16, 128, 1, 1, 2, 1, 1, 2] # MIWT 2x1, WG 1x2, MT32x32
+          - [16, 16, 128, 1, 1, 1, 2, 2, 1] # MIWT 1x2, WG 2x1, MT32x32
+          - [16, 16, 128, 1, 1, 1, 1, 1, 2] # MIWT 1x1, WG 1x2, MT16x32, two waves along N
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - DepthU: [256]
         - DirectToLds: [1]
         - DirectToVgprA: [True]
         - GlobalSplitU: [0]

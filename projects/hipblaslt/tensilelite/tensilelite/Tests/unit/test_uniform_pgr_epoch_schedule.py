@@ -165,6 +165,7 @@ class _TileInfo:
     loadRatioGR = 1.0
     numGRTotal = 0
     subtileShape = (1, 1)
+    scaleRowsPerGroup = 32
 
 
 class _VgprPool:

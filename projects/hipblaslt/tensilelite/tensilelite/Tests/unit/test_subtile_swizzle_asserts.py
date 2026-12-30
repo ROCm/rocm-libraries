@@ -97,21 +97,26 @@ def _derive(gfx950_iim, assembler, dataType, mxBlockA, swizzle, asem, af0=1, af1
         "AssertSummationElementMultiple": asem,
         "AssertFree0ElementMultiple": af0, "AssertFree1ElementMultiple": af1,
     }
+    # The MI parameters only read the 1D scale block size, so a 2D A scale is applied afterwards.
+    miProblemType = dict(problemType, MXBlockA=32)
     params.update(matrixInstructionToMIParameters(
-        _MI16, isa, params["WavefrontSize"], problemType, params["WorkGroup"], gfx950_iim))
+        _MI16, isa, params["WavefrontSize"], miProblemType, params["WorkGroup"], gfx950_iim))
     sol = Solution(params, True, True, False, assembler, gfx950_iim)
     assert sol["Valid"]
     return sol
 
 
 _FP8 = ["F8", "B8"]
+_SCALES = [32, [32, 32]]
+_SCALE_IDS = ["scale1001", "scale1020"]
 
 
+@pytest.mark.parametrize("scale", _SCALES, ids=_SCALE_IDS)
 @pytest.mark.parametrize("dataType", _FP8)
 @pytest.mark.parametrize("givenAsem,expectedAsem", [(32, 128), (64, 128), (128, 128), (256, 256)])
-def test_fp8_swizzled_a_raises_k_and_m_asserts(_gp_gfx950, gfx950_iim, assembler, dataType,
+def test_fp8_swizzled_a_raises_k_and_m_asserts(_gp_gfx950, gfx950_iim, assembler, dataType, scale,
                                                givenAsem, expectedAsem):
-    sol = _derive(gfx950_iim, assembler, dataType, 32, "A", givenAsem)
+    sol = _derive(gfx950_iim, assembler, dataType, scale, "A", givenAsem)
     assert sol["AssertSummationElementMultiple"] == expectedAsem
     assert sol["AssertFree0ElementMultiple"] == 16
     assert sol["AssertFree1ElementMultiple"] == 1
@@ -127,11 +132,12 @@ def test_fp8_swizzled_b_raises_k_and_n_asserts(_gp_gfx950, gfx950_iim, assembler
     assert sol["AssertFree1ElementMultiple"] == 16
 
 
+@pytest.mark.parametrize("scale", _SCALES, ids=_SCALE_IDS)
 @pytest.mark.parametrize("dataType", _FP8)
 @pytest.mark.parametrize("givenAsem", [32, 64])
-def test_fp8_unswizzled_asserts_are_untouched(_gp_gfx950, gfx950_iim, assembler, dataType,
+def test_fp8_unswizzled_asserts_are_untouched(_gp_gfx950, gfx950_iim, assembler, dataType, scale,
                                               givenAsem):
-    sol = _derive(gfx950_iim, assembler, dataType, 32, "", givenAsem)
+    sol = _derive(gfx950_iim, assembler, dataType, scale, "", givenAsem)
     assert sol["AssertSummationElementMultiple"] == givenAsem
     assert sol["AssertFree0ElementMultiple"] == 1
     assert sol["AssertFree1ElementMultiple"] == 1

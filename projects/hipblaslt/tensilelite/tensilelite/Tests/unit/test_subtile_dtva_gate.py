@@ -178,7 +178,7 @@ def test_reasons_are_reported_in_a_fixed_order():
     assert _refusal(**args) is None
 
 
-def dtvaParams(gfx950_iim, **over):
+def dtvaParams(gfx950_iim, scale2D=False, **over):
     """Parameters of the accepted configuration: MT64x32x256 pre-shuffled MXFP8, PGR 1, PLR 1, no K tail by default."""
     over = dict(dict(PrefetchGlobalRead=1, PrefetchLocalRead=1, AssertSummationElementMultiple=256,
                      DirectToVgprA=True, GlobalReadVectorWidthA=16, LocalReadVectorWidth=32), **over)
@@ -187,18 +187,21 @@ def dtvaParams(gfx950_iim, **over):
     if "TileProcessingStrategy" in params:
         # The legacy StreamK key would conflict with the explicit strategy.
         del params["StreamK"]
+    if scale2D:
+        params["ProblemType"]["MXBlockA"] = [32, 32]
     return params
 
 
-def _solve(gfx950_iim, assembler, capsys, **over):
-    params = dtvaParams(gfx950_iim, **over)
+def _solve(gfx950_iim, assembler, capsys, scale2D=False, **over):
+    params = dtvaParams(gfx950_iim, scale2D, **over)
     capsys.readouterr()
     sol = Solution(params, False, True, False, assembler, gfx950_iim)
     return sol, capsys.readouterr().out
 
 
-def test_accepted_configuration_is_valid(gp_gfx950, gfx950_iim, assembler, capsys):
-    sol, out = _solve(gfx950_iim, assembler, capsys)
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+def test_accepted_configuration_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D)
     assert sol["Valid"], out
     assert (sol["MacroTile0"], sol["MacroTile1"]) == (64, 32)
     assert sol["DirectToVgprA"] is True
@@ -208,9 +211,10 @@ def test_accepted_configuration_is_valid(gp_gfx950, gfx950_iim, assembler, capsy
     assert sol["DirectToLds"]
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
 @pytest.mark.parametrize("pgr", [1, 2, 3])
-def test_every_prefetch_depth_picks_the_same_direct_to_lds_tensors(gp_gfx950, gfx950_iim, assembler, capsys, pgr):
-    sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=pgr)
+def test_every_prefetch_depth_picks_the_same_direct_to_lds_tensors(gp_gfx950, gfx950_iim, assembler, capsys, pgr, scale2D):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, PrefetchGlobalRead=pgr)
     assert sol["Valid"], out
     assert not sol["DirectToLdsA"]
     assert sol["DirectToLdsB"] and sol["DirectToLdsMXSA"] and sol["DirectToLdsMXSB"]
@@ -244,9 +248,10 @@ def test_solution_refuses_with_the_reason(gp_gfx950, gfx950_iim, assembler, caps
     assert reason in out
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
 @pytest.mark.parametrize("depthU, pgr", [(512, 2), (1024, 1)])
-def test_deeper_depthu_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, depthU, pgr):
-    sol, out = _solve(gfx950_iim, assembler, capsys, depthU=depthU, PrefetchGlobalRead=pgr,
+def test_deeper_depthu_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, depthU, pgr):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, depthU=depthU, PrefetchGlobalRead=pgr,
                       AssertSummationElementMultiple=128)
     assert sol["Valid"], out
     assert sol["DepthU"] == depthU
@@ -254,13 +259,14 @@ def test_deeper_depthu_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsy
     assert not sol["DirectToLdsA"]
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
 @pytest.mark.parametrize("mi, macroTile", [
     ([16, 16, 128, 1, 1, 2, 2, 1, 2], (32, 64)),
     ([16, 16, 128, 1, 1, 2, 2, 4, 2], (128, 64)),
     ([16, 16, 128, 1, 1, 3, 1, 2, 2], (96, 32)),
 ], ids=["WG1x2", "WG4x2", "WG2x2-modtile"])
-def test_waves_along_n_are_valid(gp_gfx950, gfx950_iim, assembler, capsys, mi, macroTile):
-    sol, out = _solve(gfx950_iim, assembler, capsys, mi=mi)
+def test_waves_along_n_are_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, mi, macroTile):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, mi=mi)
     assert sol["Valid"], out
     assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
     assert sol["DirectToVgprA"] is True
@@ -294,10 +300,11 @@ def test_solution_without_direct_to_vgpr_a_is_unchanged(gp_gfx950, gfx950_iim, a
     assert sol["DirectToVgprMXSA"] is False
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
 @pytest.mark.parametrize("depthU, plr", [(256, 2), (512, 3)])
-def test_deeper_local_read_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, depthU, plr):
+def test_deeper_local_read_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, depthU, plr):
     # A has no local reads, so the lookahead only deepens B and the scales.
-    sol, out = _solve(gfx950_iim, assembler, capsys, depthU=depthU, PrefetchLocalRead=plr,
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, depthU=depthU, PrefetchLocalRead=plr,
                       PrefetchGlobalRead=2, AssertSummationElementMultiple=128)
     assert sol["Valid"], out
     assert sol["PrefetchLocalRead"] == plr
@@ -325,9 +332,10 @@ def test_direct_to_vgpr_a_fuses_the_store_where_the_other_subtile_kernels_do(
     assert plain["PostLoopStoreInNll"] is fuses
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
 @pytest.mark.parametrize("hasTail", [False, True], ids=["no-tail", "tail"])
-def test_the_fused_store_is_kept_with_and_without_a_k_tail(gp_gfx950, gfx950_iim, assembler, capsys, hasTail):
-    sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=2,
+def test_the_fused_store_is_kept_with_and_without_a_k_tail(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, hasTail):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, PrefetchGlobalRead=2,
                       GlobalSplitUAlgorithm="SingleBuffer", AssertFree0ElementMultiple=16,
                       AssertSummationElementMultiple=128 if hasTail else 256)
     assert sol["Valid"], out

@@ -1220,7 +1220,8 @@ namespace
     // the UseScaleAB: '' ProblemType in the MX logic files, so it cannot be the only
     // source here. Block_32_UE8M0_32_8_EXT is indistinguishable from Block_32_UE8M0 at
     // this layer -- both set an E8 scale with block 32, and the pre-swizzled layout is a
-    // property of the selected solution -- so it is reported as the former.
+    // property of the selected solution -- so it is reported as the former. The 32x32
+    // A format is told apart by its free-dimension block; see benchScaleAFormat.
     inline int benchScaleFormat(rocisa::DataType   mxType,
                                 size_t             mxBlock,
                                 const std::string& useScaleAB)
@@ -1256,10 +1257,19 @@ namespace
     constexpr int kMXScaleFormatHostPreSwizzle128x4
         = static_cast<int>(TensileLite::MXScaleFormat::HostPreSwizzle128x4);
 
+    // True for the 32x32 A scale tile (free and K block both 32).
+    inline bool isBlock32x32Tile(const TensileLite::ContractionProblemGemm& problem)
+    {
+        return TensileLite::isMX32x32AScale(static_cast<int64_t>(problem.mxBlockFreeA()),
+                                            static_cast<int64_t>(problem.mxBlockA()));
+    }
+
     inline int benchScaleAFormat(const TensileLite::ContractionProblemGemm& problem)
     {
         if(problem.mxBlockA() && problem.mxScaleFormat() == kMXScaleFormatHostPreSwizzle128x4)
             return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
+        if(problem.mxBlockA() && isBlock32x32Tile(problem))
+            return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT;
         return benchScaleFormat(problem.mxTypeA(), problem.mxBlockA(), problem.useScaleAB());
     }
 
@@ -1267,6 +1277,9 @@ namespace
     {
         if(problem.mxBlockB() && problem.mxScaleFormat() == kMXScaleFormatHostPreSwizzle128x4)
             return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
+        // The 32x32 A scale only pairs with the pre-swizzled 32x8 B scale.
+        if(problem.mxBlockB() && isBlock32x32Tile(problem))
+            return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
         return benchScaleFormat(problem.mxTypeB(), problem.mxBlockB(), problem.useScaleAB());
     }
     /// True on the W4A16 group-scale path.
@@ -2165,11 +2178,20 @@ namespace
     }
 
     // A Block_32_UE8M0_32_8_EXT caller pre-swizzled its scales into the padded
-    // gfx950 layout the descriptor describes; every other MX caller passes its
-    // own packed buffer.
+    // gfx950 layout the descriptor describes, and a Block_32x32_UE8M0_EXT caller
+    // supplies the interleaved 2D layout padded in K only; every other MX caller
+    // passes its own packed buffer.
     bool hostMXScalesArePacked(RocblasltContractionProblem::ScalingFormat format)
     {
-        return format != RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT;
+        return format != RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT
+               && format != RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT;
+    }
+
+    // Free-dimension extent (M) of one A scale: 32 for the 32x32 format, else
+    // one scale per row.
+    static int32_t hostMXBlockFreeA(RocblasltContractionProblem::ScalingFormat format)
+    {
+        return format == RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT ? 32 : 1;
     }
 
     // MXScaleFormat id (tensilelite Contractions.py) that the caller's scale layout
@@ -2436,12 +2458,14 @@ namespace
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0:
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT:
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT:
+        case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
 	    // Block_32_UE8M0_32_8_EXT (commit fe9a04d) is pre-swizzled scale data in `32x8` tile
             rocblaslt::setHostMXScaleA(tensileProblem,
                                        rocisa::DataType::E8,
                                        32,
                                        padMXScaleTensorFreeDim,
-                                       hostMXScalesArePacked(prob.scaleAType));
+                                       hostMXScalesArePacked(prob.scaleAType),
+                                       hostMXBlockFreeA(prob.scaleAType));
             break;
         case RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0:
             rocblaslt::setHostMXScaleA(
@@ -2522,6 +2546,9 @@ namespace
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E5M3, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
+            assert(false && "rocblaslt_scale_pair_valid rejects a 32x32 scale on B");
+            break;
         }
 
         setTensileScaleAB(prob, tensileProblem);
@@ -2579,12 +2606,15 @@ namespace
 
         if(prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0 or
             prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT or
-            prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT)
+            prob.scaleAType
+                    == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT or
+            prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT)
           rocblaslt::setHostMXScaleA(tensileProblem,
                                      rocisa::DataType::E8,
                                      32,
                                      padMXScaleTensorFreeDim,
-                                     hostMXScalesArePacked(prob.scaleAType));
+                                     hostMXScalesArePacked(prob.scaleAType),
+                                     hostMXBlockFreeA(prob.scaleAType));
         if(prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0 or
             prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT or
             prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT)
@@ -2793,11 +2823,13 @@ namespace
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0:
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT:
         case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT:
+        case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
             rocblaslt::setHostMXScaleA(tensileProblem,
                                        rocisa::DataType::E8,
                                        32,
                                        padMXScaleTensorFreeDim,
-                                       hostMXScalesArePacked(prob.scaleAType));
+                                       hostMXScalesArePacked(prob.scaleAType),
+                                       hostMXBlockFreeA(prob.scaleAType));
             break;
         case RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0:
             rocblaslt::setHostMXScaleA(
@@ -2879,6 +2911,9 @@ namespace
             rocblaslt::setHostMXScaleB(
                 tensileProblem, rocisa::DataType::E5M3, 16, padMXScaleTensorFreeDim);
             break;
+        case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
+            assert(false && "rocblaslt_scale_pair_valid rejects a 32x32 scale on B");
+            break;
         }
 
         setTensileScaleAB(prob, tensileProblem);
@@ -2955,12 +2990,14 @@ namespace
 
 	if(prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0 or
    	   prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT or
-   	   prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT)
+   	   prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT or
+   	   prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT)
 	    rocblaslt::setHostMXScaleA(tensileProblem,
 	                               rocisa::DataType::E8,
 	                               32,
 	                               padMXScaleTensorFreeDim,
-	                               hostMXScalesArePacked(prob.scaleAType));
+	                               hostMXScalesArePacked(prob.scaleAType),
+	                               hostMXBlockFreeA(prob.scaleAType));
 	if(prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0 or
    	   prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT or
    	   prob.scaleBType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT)
@@ -3065,6 +3102,7 @@ namespace
 
         if(prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT
+            || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE4M3
             || prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_16_UE8M0
@@ -4623,6 +4661,10 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
     bool isFp8A = (prob.a_type == static_cast<hipDataType>(HIP_R_8F_E4M3));
     bool isFp8B = (prob.b_type == static_cast<hipDataType>(HIP_R_8F_E4M3));
     if(isFp8A && isFp8B && isShuffledScale)
+        return false;
+
+    // The 32x32 A scale format has no rocRoller kernel, whatever the routing request.
+    if(prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT)
         return false;
 
     // Nor for FP6 A + FP6 B with scales shuffled in 128-row by 4-K-block tiles

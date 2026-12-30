@@ -4,7 +4,7 @@
 # Alpha 0 with the first DirectToLds weight loads issued before the kernarg wait (gfx950, UseSubtileImpl, persistent
 # DataParallel static grid, pre-shuffled MXFP8 A). The kernel issues the A loads first and learns Alpha only after the
 # wait; it must then drain them and leave D = beta * C, with no K loop. K above, equal to and below DepthU, a batch and a
-# multi-tile work-group are covered.
+# multi-tile work-group are covered, with the 1001 A scale.
 
 TestParameters:
   marks: [skip-gfx1250, skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]

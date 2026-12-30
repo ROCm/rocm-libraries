@@ -7,10 +7,10 @@
 # least 352, mostly past one DepthU, so the read-ahead prologue never met a K that ends inside the
 # first DepthU.  Groups: the skinny one-wave tiles MT16x16 and MT16x32 at DepthU 1024, MT32x16 at
 # DepthU 512, and Stream-K at LocalSplitU 1 and 2 (subtile_mxfp8_deep_plr_localsplitu.yaml covers
-# LocalSplitU on its own), all with the 1D scale (MXBlockA: 32).  PrefetchLocalRead 1 is the control;
-# PrefetchGlobalRead 1 and 2 run where the generator accepts them.  Each group runs three K values
-# (the smallest, a middle one and one just under DepthU) with an odd workgroup count and a partial
-# last N tile, and with M below the tile.
+# LocalSplitU on its own), each with the 1D scale (MXBlockA: 32) and the 2D A scale
+# (MXBlockA: [32, 32]).  PrefetchLocalRead 1 is the control; PrefetchGlobalRead 1 to 3 run where the
+# generator accepts them.  Each group runs three K values (the smallest, a middle one and one just
+# under DepthU) with an odd workgroup count and a partial last N tile, and with M below the tile.
 # DestDataType is s (float32) ON PURPOSE: the client's BFloat16 tolerance hides ~20% errors.
 # The three K values above are the minimum: the 1D groups run seven (MT16x16 and MT16x32 at DepthU
 # 1024: 128, 256, 384, 480, 512, 768, 896), four (MT32x16: 128, 256, 384, 480) or six (LocalSplitU 2 and 4,
@@ -262,3 +262,229 @@ BenchmarkProblems:
           - Exact: [1168, 48, 1, 896]  # odd workgroup count, partial last N tile
           - Exact: [100, 16, 1, 896]  # M not a multiple of the tile
           - Exact: [17, 4, 1, 896]  # M below the tile
+  ########################################
+  # 2D A scale, LocalSplitU 1, MT16x16 and MT16x32, DepthU 1024
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16
+          - [16, 16, 128, 1, 1, 1, 2, 1, 1]  # MT16x32
+        - WorkGroup: [[16, 4, 1]]
+        - DepthU: [1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1, 2, 3]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 128]  # tuned M
+          - Exact: [1168, 48, 1, 128]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 128]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 128]  # M below the tile
+          - Exact: [1792, 16, 1, 256]  # tuned M
+          - Exact: [1168, 48, 1, 256]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 256]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 256]  # M below the tile
+          - Exact: [1792, 16, 1, 384]  # tuned M
+          - Exact: [1168, 48, 1, 384]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 384]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 384]  # M below the tile
+          - Exact: [1792, 16, 1, 512]  # tuned M
+          - Exact: [1168, 48, 1, 512]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 512]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 512]  # M below the tile
+          - Exact: [1792, 16, 1, 768]  # tuned M
+          - Exact: [1168, 48, 1, 768]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 768]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 768]  # M below the tile
+          - Exact: [1792, 16, 1, 896]  # tuned M
+          - Exact: [1168, 48, 1, 896]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 896]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 896]  # M below the tile
+          - Exact: [1792, 16, 1, 480]  # tuned M
+          - Exact: [1168, 48, 1, 480]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 480]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 480]  # M below the tile
+  ########################################
+  # 2D A scale, LocalSplitU 1, MT32x16 (two waves), DepthU 512
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 2, 1]  # MT32x16
+        - WorkGroup: [[16, 8, 1]]
+        - DepthU: [512]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1, 2, 3]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 128]  # tuned M
+          - Exact: [1168, 48, 1, 128]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 128]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 128]  # M below the tile
+          - Exact: [1792, 16, 1, 256]  # tuned M
+          - Exact: [1168, 48, 1, 256]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 256]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 256]  # M below the tile
+          - Exact: [1792, 16, 1, 384]  # tuned M
+          - Exact: [1168, 48, 1, 384]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 384]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 384]  # M below the tile
+          - Exact: [1792, 16, 1, 480]  # tuned M
+          - Exact: [1168, 48, 1, 480]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 480]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 480]  # M below the tile
+  ########################################
+  # 2D A scale, LocalSplitU 2 and 4, DepthU 1024
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16
+          - [16, 16, 128, 1, 1, 1, 2, 1, 1]  # MT16x32
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]  # MT32x32
+        - WorkGroup: [[16, 4, 2], [16, 4, 4]]
+        - DepthU: [1024]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 2, 3]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 128]  # tuned M
+          - Exact: [1168, 48, 1, 128]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 128]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 128]  # M below the tile
+          - Exact: [1792, 16, 1, 256]  # tuned M
+          - Exact: [1168, 48, 1, 256]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 256]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 256]  # M below the tile
+          - Exact: [1792, 16, 1, 512]  # tuned M
+          - Exact: [1168, 48, 1, 512]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 512]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 512]  # M below the tile
+          - Exact: [1792, 16, 1, 768]  # tuned M
+          - Exact: [1168, 48, 1, 768]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 768]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 768]  # M below the tile
+          - Exact: [1792, 16, 1, 896]  # tuned M
+          - Exact: [1168, 48, 1, 896]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 896]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 896]  # M below the tile
+          - Exact: [1792, 16, 1, 480]  # tuned M
+          - Exact: [1168, 48, 1, 480]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 480]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 480]  # M below the tile
+  ########################################
+  # 2D A scale, Stream-K, LocalSplitU 1 and 2, DepthU 1024
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16
+          - [16, 16, 128, 1, 1, 1, 2, 1, 1]  # MT16x32
+        - WorkGroup: [[16, 4, 1], [16, 4, 2]]
+        - DepthU: [1024]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1, 2, 3]
+        - StaggerU: [0]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 128]  # tuned M
+          - Exact: [1168, 48, 1, 128]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 128]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 128]  # M below the tile
+          - Exact: [1792, 16, 1, 256]  # tuned M
+          - Exact: [1168, 48, 1, 256]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 256]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 256]  # M below the tile
+          - Exact: [1792, 16, 1, 512]  # tuned M
+          - Exact: [1168, 48, 1, 512]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 512]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 512]  # M below the tile
+          - Exact: [1792, 16, 1, 768]  # tuned M
+          - Exact: [1168, 48, 1, 768]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 768]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 768]  # M below the tile
+          - Exact: [1792, 16, 1, 896]  # tuned M
+          - Exact: [1168, 48, 1, 896]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 896]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 896]  # M below the tile
+          - Exact: [1792, 16, 1, 480]  # tuned M
+          - Exact: [1168, 48, 1, 480]  # odd workgroup count, partial last N tile
+          - Exact: [100, 16, 1, 480]  # M not a multiple of the tile
+          - Exact: [17, 4, 1, 480]  # M below the tile
+
+LibraryLogic:
+    ScheduleName: "gfx950"
+    DeviceNames: ["Device 75a0"]
+    ArchitectureName: "gfx950"
+    LibraryType: "Prediction"
+
+LibraryClient:

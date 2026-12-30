@@ -61,9 +61,9 @@ def kernels(gp_gfx950, gfx950_iim, assembler):
     def swizzled(mi, work_group):
         return _solution(gfx950_iim, assembler, _swizzled_a(gfx950_iim, mi, work_group))
 
-    def dtva(**over):
+    def dtva(scale2D, **over):
         return _solution(gfx950_iim, assembler, dtvaParams(
-            gfx950_iim, mi=_MI_MT16, WorkGroup=_WG_ONE_WAVE, depthU=512,
+            gfx950_iim, scale2D, mi=_MI_MT16, WorkGroup=_WG_ONE_WAVE, depthU=512,
             AssertSummationElementMultiple=512, **over))
 
     def dual_period():
@@ -87,8 +87,9 @@ def kernels(gp_gfx950, gfx950_iim, assembler):
         "mt32": swizzled(_MI_MT32, _WG_ONE_WAVE),
         "mt64": swizzled(_MI_MT64, _WG_ONE_WAVE),
         "mt32w4": swizzled(_MI_MT32_W4, [16, 16, 1]),
-        "dtva": dtva(),
-        "dtva-multiwave": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim)),
+        "dtva-1001": dtva(False),
+        "dtva-1020": dtva(True),
+        "dtva-multiwave": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, False)),
     }
 
 
@@ -211,21 +212,30 @@ def test_low_only_mul_by_a_power_of_two_is_a_shift():
 # --- group span ------------------------------------------------------------------------------
 
 
-def _span(mx_block_a, mx_block_b):
-    from tensilelite.KernelWriter import KernelWriter
-    kernel = {"ProblemType": {"MXBlockA": mx_block_a, "MXBlockB": mx_block_b}}
-    module = KernelWriter.scaleGroupSpan(None, kernel)
+def _span(monkeypatch, mxBlockA, mxBlockB, rowsA, rowsB):
+    from tensilelite import KernelWriter
+    rows = {"MXSA": rowsA, "MXSB": rowsB}
+    monkeypatch.setattr(KernelWriter, "mxHostScaleRowsPerGroup", lambda kernel, tc: rows[tc])
+    kernel = {"ProblemType": {"MXBlockA": mxBlockA, "MXBlockB": mxBlockB}}
+    module = KernelWriter.KernelWriter.scaleGroupSpan(None, kernel)
     return [i for i in module.flatitems() if not isinstance(i, TextBlock) and "MXSB" in str(i)]
 
 
-def test_equal_blocks_copy_the_first_span():
-    items = _span(32, 32)
+def test_equal_rows_copy_the_first_span(monkeypatch):
+    items = _span(monkeypatch, 32, 32, 32, 32)
     assert [type(i) for i in items] == [SMovB32]
     assert "StridesMXSA" in str(items[0])
 
 
-def test_other_blocks_recompute_the_span():
-    items = _span(32, 16)
+def test_wider_second_rows_shift_the_first_span(monkeypatch):
+    items = _span(monkeypatch, 32, 32, 1, 32)
+    assert [type(i) for i in items] == [SLShiftLeftB32]
+    assert "s[sgprStridesMXSA], 5" in str(items[0])
+
+
+@pytest.mark.parametrize("mxBlockB, rowsA, rowsB", [(16, 32, 32), (32, 32, 1)], ids=["other-block", "narrower-rows"])
+def test_other_spans_are_recomputed(monkeypatch, mxBlockB, rowsA, rowsB):
+    items = _span(monkeypatch, 32, mxBlockB, rowsA, rowsB)
     assert len(items) == 5
     assert not any("StridesMXSA" in str(i) for i in items)
 
@@ -284,8 +294,9 @@ def test_scale_group_span_feeds_the_offset_multiply_directly(kernels):
     assert not _any(lines, r"s_lshl_b32 s\d+, s\[sgprScaleGroupSpanMXS[AB]\], 0$")
 
 
-def test_one_wave_dtv_offset_is_the_lane_shift(kernels):
-    src = kernels["dtva"]
+@pytest.mark.parametrize("name", ["dtva-1001", "dtva-1020"])
+def test_one_wave_dtv_offset_is_the_lane_shift(kernels, name):
+    src = kernels[name]
     lines = code_lines(src[src.index("GR Offset Calculation for Subtile"):])
     assert _any(lines, r"v_lshlrev_b32 v\d+, 0x4, v\[vgprSerial\]$")
     assert "A DTV: lane id" not in src
@@ -294,7 +305,7 @@ def test_one_wave_dtv_offset_is_the_lane_shift(kernels):
 
 
 def test_one_wave_dtv_rows_are_read_from_the_serial_id(kernels):
-    lines = _gr_offsets(kernels["dtva"])
+    lines = _gr_offsets(kernels["dtva-1001"])
     assert not _lane_masks(lines)
     assert not _any(lines, r"v_lshrrev_b32 v\d+, 0x6, v\[vgprSerial\]$"), "a wave id is still computed"
     # The B row id is the serial id divided by the 8 lanes of a row.

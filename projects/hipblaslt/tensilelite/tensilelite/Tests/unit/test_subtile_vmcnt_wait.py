@@ -1534,12 +1534,16 @@ def modelWaitCount(events, at):
 
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer"])
 @pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
 @pytest.mark.usefixtures("restoreGlobals")
-def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(pgr, algorithm):
+def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(scaleFree, pgr, algorithm):
     problemType = {"SwizzleTensorA": True}
+    if scaleFree:
+        problemType["MXBlockFreeA"] = scaleFree
     params = dict(_PARAMS, PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm)
     result = _codegenResult(_MI, [32, 4, 1], problemType, params)
     assert result.err == 0
+    assert ("MXAE8B32x32" in result.src) == bool(scaleFree), "the A scale must be 2D exactly in the scale-1020 cases"
     # Only SingleBuffer at PGR 2 fuses the store; the fused arms of that kernel are in the tests below.
     fuses = pgr == 2 and algorithm == "SingleBuffer"
     assert ("NLL_C0_FUSED start" in result.src) == ("NGLL_C0_INIT start" in result.src) == fuses
@@ -1661,13 +1665,17 @@ def fusedRun(monkeypatch):
 
 @pytest.mark.usefixtures("restoreGlobals")
 @pytest.mark.parametrize("plr, hasTail", [(1, False), (2, True)], ids=["plr1-no-tail", "plr2-tail"])
+@pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
 def test_generated_fused_kernel_counts_the_waits_of_its_arms_and_checks_their_paths(
-        fusedRun, plr, hasTail):
+        fusedRun, scaleFree, plr, hasTail):
     problemType = {"SwizzleTensorA": True}
+    if scaleFree:
+        problemType["MXBlockFreeA"] = scaleFree
     params = dict(_PARAMS, PrefetchGlobalRead=2, PrefetchLocalRead=plr, GlobalSplitUAlgorithm="SingleBuffer",
                   PostLoopStoreInNll=True, AssertSummationElementMultiple=128 if hasTail else 256)
     result = _codegenResult(_MI, [32, 4, 1], problemType, params)
     assert result.err == 0 and "_PLSIN1_" in result.src
+    assert ("MXAE8B32x32" in result.src) == bool(scaleFree), "the A scale must be 2D exactly in the scale-1020 cases"
     uf = 6
     # Both arms of every exit copy are emitted and none is left with the placeholder count of its tagged wait.
     for c in range(uf):
@@ -1689,11 +1697,15 @@ def test_generated_fused_kernel_counts_the_waits_of_its_arms_and_checks_their_pa
 
 
 @pytest.mark.usefixtures("restoreGlobals")
-def test_generated_fused_arms_wait_as_the_counter_model_does_on_the_asm():
+@pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
+def test_generated_fused_arms_wait_as_the_counter_model_does_on_the_asm(scaleFree):
     problemType = {"SwizzleTensorA": True}
+    if scaleFree:
+        problemType["MXBlockFreeA"] = scaleFree
     params = dict(_PARAMS, PrefetchGlobalRead=2, GlobalSplitUAlgorithm="SingleBuffer", PostLoopStoreInNll=True)
     result = _codegenResult(_MI, [32, 4, 1], problemType, params)
     assert result.err == 0
+    assert ("MXAE8B32x32" in result.src) == bool(scaleFree), "the A scale must be 2D exactly in the scale-1020 cases"
     copies = loopCopies(result.src)
     steady = [event for copy in copies * 2 for event in copy]
     checked = 0

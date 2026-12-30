@@ -210,8 +210,8 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         a second time.
     """
     from rocisa.code import Label
-    from rocisa.instruction import (DSLoadB32, LocalReadInstruction, LocalWriteInstruction,
-                                    SWaitCnt)
+    from rocisa.instruction import (DSLoadB32, DSLoadU16, LocalReadInstruction,
+                                    LocalWriteInstruction, SWaitCnt)
     from .InstructionPredicates import _issuedCounts, _lgkmInFlightAfter
     from .SubtileScaleEmit import OddScaleSchemeError
     from .WaitAluInsertion import scaleFixRegisters
@@ -222,7 +222,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     items = list(module.flatitems())
     scaleRegs = set()        # registers a fix-up or an MFMA's scale operand names
     fixAt = {}               # register -> indices of its fix-ups
-    readAt = {}              # register -> indices of its ds_read_b32
+    readAt = {}              # register -> indices of its ds_read_b32 (ds_read_u16 for the 2D A scale)
     for i, inst in enumerate(items):
         fix = scaleFixRegisters(inst, selectorVgprs)
         if fix is not None:
@@ -233,7 +233,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             fixAt.setdefault(dst, []).append(i)
         elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
             scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
-        elif isinstance(inst, DSLoadB32):
+        elif isinstance(inst, (DSLoadB32, DSLoadU16)):
             readAt.setdefault(inst.dst.regIdx, []).append(i)
     if not fixAt:
         return
@@ -244,7 +244,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     # (InstructionScheduler._relaxCrossedFences).  A scalar load may return out
     # of order: while one can be in flight, only a full drain covers a read.
     # inflight: the lgkm ops that can be in flight, in issue order, as the scale
-    # register a ds_read_b32 loads, SCALAR for a scalar load, None otherwise.
+    # register a ds_read_b32 (ds_read_u16 for the 2D A scale) loads, SCALAR for a scalar load, None otherwise.
     SCALAR = object()
     inflight, bound, fixed = [], None, set()
     pending = set()
@@ -261,7 +261,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             else:
                 issued = _issuedCounts(inst)[0]
                 if issued:
-                    if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+                    if isinstance(inst, (DSLoadB32, DSLoadU16)) and inst.dst.regIdx in scaleRegs:
                         entry = inst.dst.regIdx
                         fixed.discard(entry)
                     else:
@@ -269,7 +269,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
                     inflight.extend([entry] * issued)
             bound = after
         pending = {reg for reg in inflight if reg is not None and reg is not SCALAR}
-        if isinstance(inst, (Label, SWaitCnt, DSLoadB32)):
+        if isinstance(inst, (Label, SWaitCnt, DSLoadB32, DSLoadU16)):
             continue
         if scaleFixRegisters(inst, selectorVgprs) is not None:
             dst, src0, _ = scaleFixRegisters(inst, selectorVgprs)
@@ -314,7 +314,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
 
     A scale register is one an MFMA takes as a scale operand or a fix-up
     (v_perm_b32 with a selector of selectorVgprs) names.  From each
-    ds_read_b32 of one, on every path:
+    ds_read_b32 of one (ds_read_u16 for the 2D A scale), on every path:
 
       - completion before use: the first instruction that reads the
         register (an MFMA operand, a fix-up, any other instruction), or
@@ -363,7 +363,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
     is appended to it.
     """
     from rocisa.code import Label
-    from rocisa.instruction import DSLoadB32, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
+    from rocisa.instruction import DSLoadB32, DSLoadU16, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
     from .InstructionPredicates import (
         _MAX_LGKM_WAIT, _dsReadDstAddr, _instructionRegisterSpans, _isCodeModule, _isComment, _issuedCounts, _lgkmCount,
         _registerIndex, _registerSpan)
@@ -552,7 +552,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                 if follows and code[i]:
                     if address is not None and writes(i, address):
                         moved = True
-                    if isinstance(items[i], DSLoadB32) and items[i].dst.regIdx in partners.get(reg, ()):
+                    if isinstance(items[i], (DSLoadB32, DSLoadU16)) and items[i].dst.regIdx in partners.get(reg, ()):
                         other = items[i].dst.regIdx
                         partnerReads = tuple(sorted(
                             [entry for entry in partnerReads if entry[0] != other]
@@ -626,13 +626,13 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
             if i == 0 or (not predecessors[i] and isinstance(items[i], Label)):
                 return True
             for j in predecessors[i]:
-                if j not in seen and not (isinstance(items[j], DSLoadB32) and items[j].dst.regIdx == reg):
+                if j not in seen and not (isinstance(items[j], (DSLoadB32, DSLoadU16)) and items[j].dst.regIdx == reg):
                     seen.add(j)
                     stack.append(j)
         return False
 
     for p, inst in enumerate(items):
-        if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+        if isinstance(inst, (DSLoadB32, DSLoadU16)) and inst.dst.regIdx in scaleRegs:
             try:
                 followRead(p, inst.dst.regIdx)
             except _NextRead:
@@ -1547,7 +1547,8 @@ class ScaleFixOp(BaseOp):
     (not yet fixed), the register itself for the last pair of a dimension, or,
     for the last pair of a partition piece, the register holding the dword of
     the group behind the piece.  "modtile": one fix-up, of the mod tile's
-    register from itself.
+    register from itself.  A fix-up of a register from itself is not emitted
+    for the 2D A scale (scaleFixIsIdentity), only for the 1D scale.
     """
     fixes: Dict[str, List[List[Tuple[int, int, int]]]] = field(default_factory=dict)
 

@@ -178,6 +178,151 @@ BenchmarkProblems:
           - Exact: [2304, 96, 1, 1280]  # K iteration sweep
           - Exact: [2304, 96, 1, 1312]  # K iteration sweep
   ########################################
+  # 2D A scale (MXBlockA: [32, 32]): MT32x16x512, two waves
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 2, 1]  # MT32x16, WG 16x8
+        - WorkGroup:
+          - [16, 8, 1]
+        - PrefetchGlobalRead: [2, 3]
+        - PrefetchLocalRead: [1, 2, 3]  # 1 is the control
+        - DepthU: [512]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 5120]  # tuned shape
+          - Exact: [1152, 16, 1, 1280]  # smallest M, shortest K
+          - Exact: [2304, 4, 1, 6144]  # N = 4, deepest K
+          - Exact: [4096, 32, 1, 3072]  # N = 32
+          - Exact: [25600, 16, 1, 1280]  # many workgroups
+          - Exact: [1168, 16, 1, 5152]  # odd workgroup count (a workgroup starts mid 32-row group), K tail of 32
+          - Exact: [1296, 48, 1, 1376]  # K = 1280 + 96, partial last N tile
+          - Exact: [100, 16, 1, 3104]  # M not a multiple of the tile, K tail of 32
+          - Exact: [17, 4, 1, 1280]  # M below the tile
+          - Exact: [2304, 96, 1, 512]  # K iteration sweep
+          - Exact: [2304, 96, 1, 544]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1024]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1056]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1536]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1568]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2048]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2080]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2560]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2592]  # K iteration sweep
+  ########################################
+  # 2D A scale (MXBlockA: [32, 32]): MT32x64x256, one wave
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 4, 1, 1]  # MT32x64, WG 16x4
+        - WorkGroup:
+          - [16, 4, 1]
+        - PrefetchGlobalRead: [2, 3]
+        - PrefetchLocalRead: [1, 2, 3]  # 1 is the control
+        - DepthU: [256]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 5120]  # tuned shape
+          - Exact: [1152, 16, 1, 1280]  # smallest M, shortest K
+          - Exact: [2304, 4, 1, 6144]  # N = 4, deepest K
+          - Exact: [4096, 32, 1, 3072]  # N = 32
+          - Exact: [25600, 16, 1, 1280]  # many workgroups
+          - Exact: [1168, 16, 1, 5152]  # odd workgroup count (a workgroup starts mid 32-row group), K tail of 32
+          - Exact: [1296, 48, 1, 1376]  # K = 1280 + 96, partial last N tile
+          - Exact: [100, 16, 1, 3104]  # M not a multiple of the tile, K tail of 32
+          - Exact: [17, 4, 1, 1280]  # M below the tile
+          - Exact: [2304, 96, 1, 256]  # K iteration sweep
+          - Exact: [2304, 96, 1, 288]  # K iteration sweep
+          - Exact: [2304, 96, 1, 512]  # K iteration sweep
+          - Exact: [2304, 96, 1, 544]  # K iteration sweep
+          - Exact: [2304, 96, 1, 768]  # K iteration sweep
+          - Exact: [2304, 96, 1, 800]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1024]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1056]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1280]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1312]  # K iteration sweep
+  ########################################
+  # 2D A scale, bf16 destination: MT16x16x1024
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16, WG 16x4
+        - WorkGroup:
+          - [16, 4, 1]
+        - PrefetchGlobalRead: [2, 3]
+        - PrefetchLocalRead: [1, 2, 3]  # 1 is the control
+        - DepthU: [1024]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 5120]  # tuned shape
+          - Exact: [1152, 16, 1, 1280]  # smallest M, shortest K
+          - Exact: [2304, 4, 1, 6144]  # N = 4, deepest K
+          - Exact: [4096, 32, 1, 3072]  # N = 32
+          - Exact: [2304, 96, 1, 1024]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1056]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2048]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2080]  # K iteration sweep
+          - Exact: [2304, 96, 1, 3072]  # K iteration sweep
+          - Exact: [2304, 96, 1, 3104]  # K iteration sweep
+          - Exact: [2304, 96, 1, 4096]  # K iteration sweep
+          - Exact: [2304, 96, 1, 4128]  # K iteration sweep
+          - Exact: [2304, 96, 1, 5120]  # K iteration sweep
+          - Exact: [2304, 96, 1, 5152]  # K iteration sweep
+  ########################################
   # 1D scale (MXBlockA: 32), Stream-K: MT16x16x1024 and MT16x32x1024
   ########################################
   -
@@ -204,6 +349,57 @@ BenchmarkProblems:
         - WorkGroup:
           - [16, 4, 1]
         - PrefetchGlobalRead: [3]
+        - PrefetchLocalRead: [1, 2, 3]  # 1 is the control
+        - DepthU: [1024]
+        - TileProcessingStrategy: [StreamK]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1792, 16, 1, 5120]  # tuned shape
+          - Exact: [1152, 16, 1, 1280]  # smallest M, shortest K
+          - Exact: [2304, 4, 1, 6144]  # N = 4, deepest K
+          - Exact: [1168, 16, 1, 5152]  # odd workgroup count (a workgroup starts mid 32-row group), K tail of 32
+          - Exact: [1296, 48, 1, 1376]  # K = 1280 + 96, partial last N tile
+          - Exact: [100, 16, 1, 3104]  # M not a multiple of the tile, K tail of 32
+          - Exact: [2304, 96, 1, 1024]  # K iteration sweep
+          - Exact: [2304, 96, 1, 1056]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2048]  # K iteration sweep
+          - Exact: [2304, 96, 1, 2080]  # K iteration sweep
+          - Exact: [2304, 96, 1, 3072]  # K iteration sweep
+          - Exact: [2304, 96, 1, 3104]  # K iteration sweep
+          - Exact: [2304, 96, 1, 4096]  # K iteration sweep
+          - Exact: [2304, 96, 1, 4128]  # K iteration sweep
+          - Exact: [2304, 96, 1, 5120]  # K iteration sweep
+          - Exact: [2304, 96, 1, 5152]  # K iteration sweep
+  ########################################
+  # 2D A scale (MXBlockA: [32, 32]), Stream-K: MT16x16x1024 and MT16x32x1024
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16
+          - [16, 16, 128, 1, 1, 1, 2, 1, 1]  # MT16x32
+        - WorkGroup:
+          - [16, 4, 1]
+        - PrefetchGlobalRead: [2, 3]
         - PrefetchLocalRead: [1, 2, 3]  # 1 is the control
         - DepthU: [1024]
         - TileProcessingStrategy: [StreamK]

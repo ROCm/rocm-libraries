@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // Argument validation of host-pre-swizzled MX FP8 (HIPBLASLT_ORDER_COL16_4R16 with scale mode
-// 1001, HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT, on A and B) through the C, ext and
-// grouped ext APIs: K must be a multiple of 128 and the swizzled operand's free dimension a
-// multiple of 16. An invalid combination is refused before solution selection on every
+// 1001, HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT, on A and B, or 1020 on A) through the
+// C, ext and grouped ext APIs: K must be a multiple of 128 and the swizzled operand's free
+// dimension a multiple of 16. An invalid combination is refused before solution selection on every
 // architecture. A valid one is accepted whether or not a kernel exists; that search runs on
 // gfx950 only, so the valid cases run there. The grouped test runs two groups, so a case can
 // make the second one invalid.
@@ -25,6 +25,8 @@ namespace
     constexpr hipblasLtOrder_t             kSwzF4 = HIPBLASLT_ORDER_COL16_4R32;
     constexpr hipblasLtOrder_t             kCol   = HIPBLASLT_ORDER_COL;
     constexpr hipblasLtMatmulMatrixScale_t kMx = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
+    constexpr hipblasLtMatmulMatrixScale_t kBlk32
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT;
     constexpr hipblasLtMatmulMatrixScale_t kNone = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 
     struct MxCase
@@ -61,6 +63,12 @@ namespace
         int64_t strideB() const
         {
             return ldb() * n;
+        }
+        // Grouped GEMM refuses the BLK32x32 scale mode before any other check, so a case
+        // with it would pass vacuously there.
+        bool refusedByGrouped() const
+        {
+            return scaleA == kBlk32;
         }
         MxCase second() const
         {
@@ -118,6 +126,11 @@ static std::vector<MxCase> cases()
     v.back().typeA = v.back().typeB = HIP_R_4F_E2M1;
     v.back().orderA                 = kSwzF4;
     v.back().k                      = 96;
+    v.push_back(make("unswizzled_1020_any_m", true));
+    v.back().orderA = kCol;
+    v.back().scaleA = kBlk32;
+    v.back().m      = 136;
+    v.back().k      = 192;
 
     v.push_back(make("swizzled_a_k192", false));
     v.back().k = 192;
@@ -127,6 +140,17 @@ static std::vector<MxCase> cases()
     v.back().orderA = kCol;
     v.back().orderB = kSwz;
     v.back().n      = 136;
+    v.push_back(make("swizzled_a_1020_k192", false));
+    v.back().scaleA = kBlk32;
+    v.back().k      = 192;
+    v.push_back(make("swizzled_a_1020_m136", false));
+    v.back().scaleA = kBlk32;
+    v.back().m      = 136;
+    // Regression guard of the existing validateBlock32x32Args check, not of the new validator.
+    v.push_back(make("unswizzled_1020_k48", false));
+    v.back().orderA = kCol;
+    v.back().scaleA = kBlk32;
+    v.back().k      = 48;
     return v;
 }
 
@@ -333,6 +357,8 @@ namespace
 
     TEST_P(MxFp8SwizzleArgs_smoke, GroupedExtSetProblem)
     {
+        if(GetParam().refusedByGrouped())
+            GTEST_SKIP() << "grouped GEMM refuses the BLK32x32 scale mode";
         const MxCase&                  c  = GetParam();
         hipblaslt_ext::GemmProblemType pt = problemType();
         hipblaslt_ext::GroupedGemm     grouped(

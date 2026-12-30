@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 # The first DirectToVgpr weight loads of a pre-shuffled MXFP8 A issue before the kernarg wait (gfx950, UseSubtileImpl,
-# persistent DataParallel static grid; B and the scales are DirectToLds). The loads fill the stage-0 A tile registers
+# persistent DataParallel static grid; B and the scales are DirectToLds). Run with A scale mode 1001 (MXBlockA 32)
+# and, for a subset of the tiles, 1020 (MXBlockA [32, 32]). The loads fill the stage-0 A tile registers
 # while the kernel arguments are still in flight, so the B GR offset code and the scale set-up must keep clear of
 # those registers until the A waits. The tiles are those of the MXFP8 winners (MT16x16 to MT128x32, PGR 1 and 3,
 # DepthU 256 and 512, an odd N tile count). The shapes cover the early path and every fallback to the generic path: a
@@ -317,6 +318,161 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [1]
         - PrefetchLocalRead: [1]
         - DepthU: [512]
+        - AssertSummationElementMultiple: [128]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - WorkGroupMapping: [4]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 32, 1, 5120] # K well above DepthU, one tile per work-group
+          - Exact: [1152, 64, 1, 5120] # more tiles
+          - Exact: [1136, 50, 1, 2304] # ragged M and N, K tail after DepthU 512
+          - Exact: [96, 17, 1, 3712] # ragged N, K tail after DepthU 256 and 512
+          - Exact: [64, 32, 1, 128] # K below DepthU
+          - Exact: [64, 32, 1, 256] # K equal to DepthU 256, below DepthU 512
+          - Exact: [64, 32, 1, 512] # K equal to DepthU 512
+          - Exact: [64, 32, 1, 384] # one DepthU 256 and a tail, below DepthU 512
+          - Exact: [64, 32, 2, 1408] # batch 2: generic arm
+          - Exact: [96, 48, 3, 2304] # batch 3 with a K tail: generic arm
+          - Exact: [16, 16, 1, 1024] # one tile: the grid exceeds the tiles
+          - Exact: [96, 32768, 1, 1280] # many tiles per work-group: the grid is below the tiles
+  -
+    - # direct-to-VGPR A MT16x16, scale mode 1020
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1] # MIWT 1x1, one wave, MT16x16
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - AssertSummationElementMultiple: [128]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - WorkGroupMapping: [4]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 32, 1, 5120] # K well above DepthU, one tile per work-group
+          - Exact: [1152, 64, 1, 5120] # more tiles
+          - Exact: [1136, 50, 1, 2304] # ragged M and N, K tail after DepthU 512
+          - Exact: [96, 17, 1, 3712] # ragged N, K tail after DepthU 256 and 512
+          - Exact: [64, 32, 1, 128] # K below DepthU
+          - Exact: [64, 32, 1, 256] # K equal to DepthU 256, below DepthU 512
+          - Exact: [64, 32, 1, 512] # K equal to DepthU 512
+          - Exact: [64, 32, 1, 384] # one DepthU 256 and a tail, below DepthU 512
+          - Exact: [64, 32, 2, 1408] # batch 2: generic arm
+          - Exact: [96, 48, 3, 2304] # batch 3 with a K tail: generic arm
+          - Exact: [16, 16, 1, 1024] # one tile: the grid exceeds the tiles
+          - Exact: [96, 32768, 1, 1280] # many tiles per work-group: the grid is below the tiles
+  -
+    - # direct-to-VGPR A MT32x32, scale mode 1020
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 2, 2, 1] # MIWT 1x2, WG 2x1, MT32x32
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1] # MIWT 2x2, one wave, MT32x32
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - WorkGroupMapping: [4]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 32, 1, 5120] # K well above DepthU, one tile per work-group
+          - Exact: [1152, 64, 1, 5120] # more tiles
+          - Exact: [1136, 50, 1, 2304] # ragged M and N, K tail after DepthU 512
+          - Exact: [96, 17, 1, 3712] # ragged N, K tail after DepthU 256 and 512
+          - Exact: [64, 32, 1, 128] # K below DepthU
+          - Exact: [64, 32, 1, 256] # K equal to DepthU 256, below DepthU 512
+          - Exact: [64, 32, 1, 512] # K equal to DepthU 512
+          - Exact: [64, 32, 1, 384] # one DepthU 256 and a tail, below DepthU 512
+          - Exact: [64, 32, 2, 1408] # batch 2: generic arm
+          - Exact: [96, 48, 3, 2304] # batch 3 with a K tail: generic arm
+          - Exact: [16, 16, 1, 1024] # one tile: the grid exceeds the tiles
+          - Exact: [96, 32768, 1, 1280] # many tiles per work-group: the grid is below the tiles
+  -
+    - # direct-to-VGPR A MT64x32, scale mode 1020
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 1, 2, 4, 1] # MIWT 1x2, WG 4x1, MT64x32
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
         - AssertSummationElementMultiple: [128]
         - DirectToLds: [1]
         - DirectToVgprA: [True]

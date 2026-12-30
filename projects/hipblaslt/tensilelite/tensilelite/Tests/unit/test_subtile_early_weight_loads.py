@@ -43,47 +43,53 @@ def _solution(gfx950_iim, assembler, params):
     params.pop("StreamK", None)
     sol = Solution(params, False, True, False, assembler, gfx950_iim)
     assert sol.get("Valid")
-    return emit_solution(assembler, sol)
+    src = emit_solution(assembler, sol)
+    assert ("MXAE8B32x32" in src) == (params["ProblemType"]["MXBlockA"] == [32, 32])
+    return src
 
 
-def _dtlParams(gfx950_iim, pgr=1, **over):
+def _dtlParams(gfx950_iim, scale2D, pgr=1, **over):
     params = make_params(gfx950_iim, _MI_MT16, 512, pgr, PrefetchLocalRead=1, WorkGroup=_WG_ONE_WAVE, **over)
     params["ProblemType"]["SwizzleTensorA"] = True
+    if scale2D:
+        params["ProblemType"]["MXBlockA"] = [32, 32]
     return params
 
 
 @pytest.fixture(scope="module")
 def sources(gp_gfx950, gfx950_iim, assembler):
-    def dtl(**over):
-        return _solution(gfx950_iim, assembler, _dtlParams(gfx950_iim, **dict(_PERSISTENT, **over)))
+    def dtl(scale2D, **over):
+        return _solution(gfx950_iim, assembler, _dtlParams(gfx950_iim, scale2D, **dict(_PERSISTENT, **over)))
 
-    def dtva(**over):
+    def dtva(scale2D, **over):
         over = dict(dict(AssertSummationElementMultiple=128), **_PERSISTENT, **over)
-        return _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, **over))
+        return _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, scale2D, **over))
 
     return {
-        "dtl": dtl(),
-        "dtl-pgr2": dtl(pgr=2),
-        "dtva": dtva(),
-        "dtva-pgr2": dtva(PrefetchGlobalRead=2),
-        "dtva-pgr3": dtva(PrefetchGlobalRead=3),
-        "dtva-mt128-pgr1": dtva(mi=_MI_MT128, depthU=512, PrefetchGlobalRead=1),
+        "dtl-1001": dtl(False),
+        "dtl-1020": dtl(True),
+        "dtl-pgr2": dtl(False, pgr=2),
+        "dtva-1001": dtva(False),
+        "dtva-1020": dtva(True),
+        "dtva-pgr2": dtva(False, PrefetchGlobalRead=2),
+        "dtva-pgr3": dtva(False, PrefetchGlobalRead=3),
+        "dtva-mt128-pgr1": dtva(False, mi=_MI_MT128, depthU=512, PrefetchGlobalRead=1),
         # Not eligible.
-        "dtva-no-tail": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, **_PERSISTENT)),
-        "no-tail": dtl(AssertSummationElementMultiple=512),
+        "dtva-no-tail": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, False, **_PERSISTENT)),
+        "no-tail": dtl(False, AssertSummationElementMultiple=512),
         "unswizzled": _solution(gfx950_iim, assembler, make_params(
             gfx950_iim, _MI_MT16, 512, 1, PrefetchLocalRead=1, WorkGroup=_WG_ONE_WAVE, **_PERSISTENT)),
-        "ordinary": _solution(gfx950_iim, assembler, _dtlParams(gfx950_iim)),
+        "ordinary": _solution(gfx950_iim, assembler, _dtlParams(gfx950_iim, False)),
         "streamk": _solution(gfx950_iim, assembler, _dtlParams(
-            gfx950_iim, TileProcessingStrategy="StreamK", WorkAssignment="StaticGrid")),
+            gfx950_iim, False, TileProcessingStrategy="StreamK", WorkAssignment="StaticGrid")),
     }
 
 
-_DTL = ["dtl", "dtl-pgr2"]
-_DTVA = ["dtva", "dtva-pgr2", "dtva-pgr3", "dtva-mt128-pgr1"]
+_DTL = ["dtl-1001", "dtl-1020", "dtl-pgr2"]
+_DTVA = ["dtva-1001", "dtva-1020", "dtva-pgr2", "dtva-pgr3", "dtva-mt128-pgr1"]
 _EARLY = _DTL + _DTVA
 # DepthU of the sources that do not use 512.
-_DEPTHU = {"dtva": 256, "dtva-pgr2": 256, "dtva-pgr3": 256}
+_DEPTHU = {"dtva-1001": 256, "dtva-1020": 256, "dtva-pgr2": 256, "dtva-pgr3": 256}
 _PLAIN = ["dtva-no-tail", "no-tail", "unswizzled", "ordinary", "streamk"]
 
 

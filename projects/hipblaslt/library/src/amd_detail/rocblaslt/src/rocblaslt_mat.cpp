@@ -744,6 +744,10 @@ rocblaslt_status
                                             0,
                                             matmul_descr[i]->pointermode,
                                             matmul_descr[i]->scale_type);
+        if(rocblaslt_status status = validateGroupedScaleFormat(matmul_descr[i]->scaleAType,
+                                                                matmul_descr[i]->scaleBType);
+           status != rocblaslt_status_continue)
+            return status;
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -1281,6 +1285,14 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
             m,
             n,
             k);
+    if(status == rocblaslt_status_continue)
+        status = validateBlock32x32Args(
+            type_a,
+            type_b,
+            opA,
+            opB,
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_a_type),
+            k);
 
     void *      bias = nullptr, *scaleAlphaVec = nullptr, *E = nullptr;
     int64_t     lde = 0, batch_stride_e = 0;
@@ -1597,6 +1609,14 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                             strideB[i],
                                             strideC[i],
                                             strideD[i]);
+        const int64_t iIdx = std::min<int64_t>(i, static_cast<int64_t>(rocEpilogue.size()) - 1);
+        if(rocblaslt_status status = validateGroupedScaleFormat(
+               static_cast<RocblasltContractionProblem::ScalingFormat>(
+                   rocEpilogue[iIdx].scaling_a_type),
+               static_cast<RocblasltContractionProblem::ScalingFormat>(
+                   rocEpilogue[iIdx].scaling_b_type));
+           status != rocblaslt_status_continue)
+            return status;
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -1607,8 +1627,6 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
         void*       E             = nullptr;
         int64_t     lde, batch_stride_e;
         bool        gradient;
-
-        const int64_t iIdx = std::min<int64_t>(i, static_cast<int64_t>(rocEpilogue.size()) - 1);
 
         int                iIdx2    = (problemtype.size() <= i) ? problemtype.size() - 1 : i;
         rocblaslt_epilogue epilogue = rocEpilogue[iIdx].mode;

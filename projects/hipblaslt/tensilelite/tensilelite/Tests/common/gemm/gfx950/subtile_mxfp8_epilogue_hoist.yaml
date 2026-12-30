@@ -5,7 +5,7 @@
 #
 # With UseBias, UseScaleAlphaVec and scalar UseScaleAB on a persistent subtile kernel with PGR >= 1,
 # the bias, ScaleAlphaVec and ScaleA/ScaleB loads are issued in the pre-loop prefetch shadow and only
-# consumed by the epilogue. Two problem types (MX scale layout 1001, swizzled A off / on) are
+# consumed by the epilogue. Three problem types (MX scale layout 1001 with swizzled A off / on, 1020 with swizzled A off) are
 # each run over StreamK and DataParallel, DU 512/1024, PGR 1/2, WGM XCC 1/2 and a set of sizes that
 # cover the tile-address, batch, tail and partial-tile paths the hoisted loads depend on:
 #
@@ -166,6 +166,69 @@ BenchmarkProblems:
           - Exact: [1152, 61, 1, 2048]
           - Exact: [1024, 512, 1, 1024]
           - Exact: [1152, 64, 1, 1152]
+          - Exact: [512, 64, 1, 512]
+          - Exact: [1152, 64, 3, 2048]
+          - Exact: [64, 64, 1, 16384]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}
+  ########################################
+  # MXFP8 TN, mode 1020, SwizzleTensorA off, UseBias [s, b] + ScaleAlphaVec + scalar ScaleAB + beta
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [32]
+        - AssertFree0ElementMultiple: [1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkGroupMappingXCC: [1, 2]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [512, 1024]
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [0]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 64, 1, 5120]
+          - Exact: [1152, 61, 1, 2048]
+          - Exact: [1024, 512, 1, 1024]
+          - Exact: [1152, 64, 1, 1056]
           - Exact: [512, 64, 1, 512]
           - Exact: [1152, 64, 3, 2048]
           - Exact: [64, 64, 1, 16384]

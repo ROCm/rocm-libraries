@@ -115,3 +115,47 @@ TEST(HostUnitMXScaleSetup, smoke_PaddingArgumentReachesTheDescriptor)
     EXPECT_TRUE(unpadded.customKernelMXScaleAIsPacked());
     EXPECT_TRUE(unpadded.customKernelMXScaleBIsPacked());
 }
+
+// A 32x32 A scale tile has one scale row per 32 rows of A and no free-dimension
+// padding; K blocks are padded to a multiple of 8 as in the 1x32 layout.
+TEST(HostUnitMXScaleSetup, smoke_Tile32x32ScaleATensorIsNaturalAndDense)
+{
+    struct Case
+    {
+        size_t M, K, kbp;
+    };
+    for(const Case c : {Case{64, 96, 8}, Case{96, 256, 8}, Case{32, 32, 8}, Case{128, 288, 16}})
+    {
+        TensileLite::ContractionProblemGemm problem = mxProblem(c.M, 64, c.K);
+        rocblaslt::setHostMXScaleA(problem,
+                                   rocisa::DataType::E8,
+                                   32,
+                                   /*padFreeDim*/ true,
+                                   /*packed*/ false,
+                                   /*mxBlockFree*/ 32);
+        const size_t rows = c.M / 32;
+        EXPECT_EQ(problem.mxBlockA(), 32u);
+        EXPECT_EQ(problem.mxBlockFreeA(), 32u);
+        EXPECT_FALSE(problem.customKernelMXScaleAIsPacked());
+        ASSERT_EQ(problem.mxsa().sizes().size(), 3u);
+        EXPECT_EQ(problem.mxsa().sizes()[0], c.kbp) << "M=" << c.M << " K=" << c.K;
+        EXPECT_EQ(problem.mxsa().sizes()[1], rows) << "M=" << c.M << " K=" << c.K;
+        EXPECT_EQ(problem.mxsa().sizes()[2], 1u);
+        EXPECT_EQ(problem.mxsa().strides()[0], 1u);
+        EXPECT_EQ(problem.mxsa().strides()[1], c.kbp);
+        EXPECT_EQ(problem.mxsa().strides()[2], c.kbp * rows);
+        EXPECT_EQ(problem.mxsa().totalAllocatedElements(), c.kbp * rows);
+    }
+}
+
+// The default mxBlockFree keeps the 1x32 layout, whose free dimension is padded to 32 rows.
+TEST(HostUnitMXScaleSetup, smoke_DefaultMXBlockFreeKeepsTheRowPerScaleLayout)
+{
+    TensileLite::ContractionProblemGemm problem = mxProblem(96, 64, 256);
+    rocblaslt::setHostMXScaleA(problem, rocisa::DataType::E8, 32, /*padFreeDim*/ true);
+    EXPECT_EQ(problem.mxBlockFreeA(), 1u);
+    EXPECT_EQ(problem.mxsa().sizes()[0], 8u);
+    EXPECT_EQ(problem.mxsa().sizes()[1], 96u);
+    EXPECT_EQ(problem.mxsa().strides()[1], 8u);
+    EXPECT_EQ(problem.mxsa().strides()[2], 8u * 96u);
+}

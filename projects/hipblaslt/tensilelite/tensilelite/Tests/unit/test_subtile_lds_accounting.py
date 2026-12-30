@@ -39,6 +39,12 @@ def _localSplitU2(gfx950_iim, assembler):
     return Solution(params, False, True, False, assembler, gfx950_iim)
 
 
+def _scale2D(gfx950_iim, assembler):
+    params = make_params(gfx950_iim, [16, 16, 128, 1, 1, 2, 2, 2, 2], 256, 2, PrefetchLocalRead=1)
+    params["ProblemType"]["MXBlockFreeA"] = 32
+    return Solution(params, False, True, False, assembler, gfx950_iim)
+
+
 def _bf16(gfx950_iim, assembler):
     """An unscaled kernel: the layout has no scale regions."""
     params = make_params(gfx950_iim, _BF16_MI, 64, 2)
@@ -57,6 +63,7 @@ _BUILDERS = {
     "mxfp8-wavetile": lambda iim, asm: _mxfp8(iim, asm, [16, 16, 128, 1, 1, 2, 4, 2, 2], 128),
     "mxfp8-swizzled-a": _swizzledMxfp8,
     "mxfp8-localsplitu2": _localSplitU2,
+    "mxfp8-2d-a-scale": _scale2D,
     "bf16": _bf16,
 }
 
@@ -113,8 +120,8 @@ def test_validator_rejects_a_subtile_layout_that_overflows_lds(gp_gfx950, gfx950
     assert "Kernel Uses %u > %u bytes of LDS" % (layoutBytes, maxLds) in capsys.readouterr().out
 
 
-def _dtvaSolution(gfx950_iim, assembler, dtva):
-    params = dtvaParams(gfx950_iim, DirectToVgprA=dtva)
+def _dtvaSolution(gfx950_iim, assembler, scale2D, dtva):
+    params = dtvaParams(gfx950_iim, scale2D, DirectToVgprA=dtva)
     return Solution(params, False, True, False, assembler, gfx950_iim)
 
 
@@ -124,10 +131,11 @@ def _layoutOf(sol, gfx950_iim):
     return computeLdsLayout(tileInfos, sol, archCaps)
 
 
-def test_direct_to_vgpr_a_has_no_lds_region_and_the_rest_is_unchanged(gp_gfx950, gfx950_iim, assembler):
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+def test_direct_to_vgpr_a_has_no_lds_region_and_the_rest_is_unchanged(gp_gfx950, gfx950_iim, assembler, scale2D):
     """A is 0 bytes with DirectToVgprA; the validator total is the twin's minus A's bytes, B and scales untouched."""
-    twin = _dtvaSolution(gfx950_iim, assembler, False)
-    sol = _dtvaSolution(gfx950_iim, assembler, True)
+    twin = _dtvaSolution(gfx950_iim, assembler, scale2D, False)
+    sol = _dtvaSolution(gfx950_iim, assembler, scale2D, True)
     assert twin["Valid"] and sol["Valid"]
     twinLayout = _layoutOf(twin, gfx950_iim)
     layout = _layoutOf(sol, gfx950_iim)

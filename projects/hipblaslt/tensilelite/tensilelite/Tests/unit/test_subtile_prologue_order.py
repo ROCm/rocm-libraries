@@ -54,6 +54,9 @@ def sources(gp_gfx950, gfx950_iim, assembler):
         "dtva": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, **_PERSISTENT)),
         "dtva-tail": _solution(gfx950_iim, assembler, dtvaParams(
             gfx950_iim, AssertSummationElementMultiple=128, **_PERSISTENT)),
+        "dtva-1020": _solution(gfx950_iim, assembler, dtvaParams(gfx950_iim, True, **_PERSISTENT)),
+        "dtva-1020-tail": _solution(gfx950_iim, assembler, dtvaParams(
+            gfx950_iim, True, AssertSummationElementMultiple=128, **_PERSISTENT)),
         # PGR3 persistent static-grid kernels are only valid with direct-to-VGPR A.
         "dtva-pgr3": _solution(gfx950_iim, assembler, dtvaParams(
             gfx950_iim, PrefetchGlobalRead=3, **_PERSISTENT)),
@@ -69,9 +72,9 @@ def sources(gp_gfx950, gfx950_iim, assembler):
     }
 
 
-_TAIL = ["single", "dual", "dtva-tail", "dtva-pgr3-tail"]
+_TAIL = ["single", "dual", "dtva-tail", "dtva-pgr3-tail", "dtva-1020-tail"]
 # A kernel with no K tail (AssertSummationElementMultiple a multiple of DepthU) has no K < DepthU launch.
-_NO_TAIL = ["dtva", "dtva-pgr3"]
+_NO_TAIL = ["dtva", "dtva-pgr3", "dtva-1020"]
 _GATED = _TAIL + _NO_TAIL
 _UNGATED = ["streamk", "lsu", "ordinary"]
 
@@ -193,7 +196,7 @@ def _loaded_registers(line):
     return set(range(low, high + 1)), match.group(4)
 
 
-@pytest.mark.parametrize("name", ["dtva", "dtva-pgr3"])
+@pytest.mark.parametrize("name", ["dtva", "dtva-pgr3", "dtva-1020"])
 def test_direct_to_vgpr_a_state_survives_the_moved_temporaries(sources, name):
     lines, at = _positions(sources[name])
     offsets, inflight = set(), set()

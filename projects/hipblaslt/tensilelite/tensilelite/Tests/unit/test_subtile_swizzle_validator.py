@@ -102,8 +102,10 @@ def _derive(gfx950_iim, assembler, capsys, mi, dataType, dest, mxBlockA, mxBlock
         "AssertSummationElementMultiple": 256,
         **(overrides or {}),
     }
+    # The MI parameters only read the 1D scale block size, so a 2D A scale is applied afterwards.
+    miProblemType = dict(problemType, MXBlockA=mxBlockB) if mxBlockA else problemType
     params.update(matrixInstructionToMIParameters(
-        mi, isa, params["WavefrontSize"], problemType, params["WorkGroup"], gfx950_iim))
+        mi, isa, params["WavefrontSize"], miProblemType, params["WorkGroup"], gfx950_iim))
     sol = Solution(params, True, True, False, assembler, gfx950_iim)
     return sol, capsys.readouterr().out
 
@@ -147,10 +149,11 @@ def test_matrix_inst_32x32_swizzled_subtile_is_invalid(_gp_gfx950, gfx950_iim, a
 _ACCEPTED = [
     ("F8", "B", 32, "A"), ("F8", "B", 32, "B"), ("F8", "H", 32, "A"), ("F8", "s", 32, "AB"),
     ("F4", "B", 32, "AB"), ("F4", "s", 32, "A"), ("B8", "B", 32, "AB"),
+    ("F8", "B", [32, 32], "A"),
 ]
 _ACCEPTED_IDS = [
     "fp8-bf16-A", "fp8-bf16-B", "fp8-f16-A", "fp8-f32-AB", "fp4-bf16-AB", "fp4-f32-A",
-    "e5m2-bf16-AB",
+    "e5m2-bf16-AB", "fp8-bf16-A-scale32x32",
 ]
 
 
