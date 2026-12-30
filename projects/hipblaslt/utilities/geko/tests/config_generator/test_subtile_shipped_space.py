@@ -85,7 +85,11 @@ def test_shipped_param_values_are_searched(
 ) -> None:
     """Every value a shipped MXFP8 subtile kernel uses for this parameter is searched."""
     default = SHIPPED_PARAMS[name]
-    shipped = {_equivalent_value(name, s.get(name, default)) for s in shipped_solutions} - {None}
+    # TensileLite normalises DirectToLds to 3 for DirectToVgprA kernels, which the search sets through its twin groups.
+    solutions = [
+        s for s in shipped_solutions if not (name == "DirectToLds" and s.get("DirectToVgprA"))
+    ]
+    shipped = {_equivalent_value(name, s.get(name, default)) for s in solutions} - {None}
     assert shipped
     assert shipped <= _searched_values(large_space, name)
 
@@ -132,3 +136,29 @@ def test_direct_to_lds_is_not_a_search_dimension(large_space: Dict[str, Any]) ->
 def test_prefetch_local_read_searches_one_to_three(large_space: Dict[str, Any]) -> None:
     """PrefetchLocalRead 0 is not searched (it repeats 1); 2 and 3 are."""
     assert _searched_values(large_space, "PrefetchLocalRead") == {1, 2, 3}
+
+
+@pytest.mark.cg_components
+def test_skinny_depthu_1024_lsu1_mt16x16_group(tmp_path: Path) -> None:
+    """The single-wave MT16x16 DepthU 1024 LocalSplitU 1 tile that wins for 1152x16x5120 is emitted."""
+    fork_params = subtile_space(tmp_path, (1152, 16, 1, 5120))
+    groups = [
+        entry
+        for entry in fork_params["Groups"].values[0]
+        if entry["MatrixInstruction"].values == [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        and entry["DepthU"].values == [1024]
+    ]
+    # A LocalSplitU group carries an explicit WorkGroup.
+    assert [
+        entry
+        for entry in groups
+        if "WorkGroup" not in entry and entry["MatrixInstruction"].metadata["LSU"] == 1
+    ]
+    assert {0, 1, 2, 4, 8, 16} <= _searched_values(fork_params, "WorkGroupMapping")
+
+
+@pytest.mark.cg_components
+def test_direct_to_vgpr_a_is_not_searched_without_the_knob(large_space: Dict[str, Any]) -> None:
+    """The default space must not add a DirectToVgprA kernel."""
+    assert not large_space["DirectToVgprA"].active
+    assert not any("DirectToVgprA" in group for group in large_space["Groups"].values[0])

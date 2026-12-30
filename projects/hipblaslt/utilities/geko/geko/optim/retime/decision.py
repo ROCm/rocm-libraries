@@ -26,6 +26,9 @@ direct-store choice is kept only if it is ``RETIME_MIN_GAIN`` faster than the si
 on the plain launch and at most ``RETIME_BIAS_MAX_LOSS`` slower on the bias launch (a
 missing bias timing counts as slower); otherwise the sibling wins. An unusable sibling
 keeps the direct-store choice, and an unusable choice gives the sibling.
+
+A winner with DirectToVgprA keeps it in every variant: the variants are copies of the winner that only
+change the strategy and XCC, and TensileLite decides whether each is accepted.
 """
 
 from __future__ import annotations
