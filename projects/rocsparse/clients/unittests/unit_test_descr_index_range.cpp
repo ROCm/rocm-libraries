@@ -207,3 +207,91 @@ TEST(descr_index_range, block_sizes)
         EXPECT_EQ(CREATE(bsr, two, two, int64_t(0), dir, over / 2, p, p, p, i32, i64), ok);
     }
 }
+
+TEST(descr_index_range, spvec_size)
+{
+    for(int64_t size : {max32, over})
+    {
+        for(rocsparse_indextype t : {i32, i64})
+        {
+            const rocsparse_status expected = (size > max32 && t == i32) ? bad : ok;
+
+            rocsparse_spvec_descr x = nullptr;
+            EXPECT_EQ(
+                rocsparse_create_spvec_descr(
+                    &x, size, 1, p, p, t, rocsparse_index_base_zero, rocsparse_datatype_f32_r),
+                expected);
+            if(x != nullptr)
+            {
+                EXPECT_EQ(rocsparse_destroy_spvec_descr(x), ok);
+            }
+
+            rocsparse_const_spvec_descr cx = nullptr;
+            EXPECT_EQ(
+                rocsparse_create_const_spvec_descr(
+                    &cx, size, 1, p, p, t, rocsparse_index_base_zero, rocsparse_datatype_f32_r),
+                expected);
+            if(cx != nullptr)
+            {
+                EXPECT_EQ(rocsparse_destroy_spvec_descr(cx), ok);
+            }
+        }
+    }
+}
+
+namespace
+{
+    template <typename F, typename... Args>
+    rocsparse_status set_nnz(int64_t nnz, F create, Args... args)
+    {
+        rocsparse_spmat_descr A = nullptr;
+        EXPECT_EQ(create(&A, args..., rocsparse_index_base_zero, rocsparse_datatype_f32_r), ok);
+        int64_t                before = 0;
+        int64_t                after  = -1;
+        const rocsparse_status status = rocsparse_spmat_set_nnz(A, nnz);
+        EXPECT_EQ(rocsparse_spmat_get_nnz(A, &after), ok);
+        if(status != ok)
+        {
+            EXPECT_EQ(after, before);
+        }
+        EXPECT_EQ(rocsparse_destroy_spmat_descr(A), ok);
+        return status;
+    }
+}
+
+TEST(descr_index_range, set_nnz)
+{
+    constexpr int64_t big  = 100000;
+    constexpr int64_t zero = 0;
+
+    EXPECT_EQ(set_nnz(12, rocsparse_create_csr_descr, 3, 4, zero, p, p, p, i32, i32), ok);
+    EXPECT_EQ(set_nnz(13, rocsparse_create_csr_descr, 3, 4, zero, p, p, p, i32, i32), bad);
+    EXPECT_EQ(set_nnz(max32, rocsparse_create_csr_descr, big, big, zero, p, p, p, i32, i32), ok);
+    EXPECT_EQ(set_nnz(over, rocsparse_create_csr_descr, big, big, zero, p, p, p, i32, i32), bad);
+    EXPECT_EQ(set_nnz(over, rocsparse_create_csr_descr, big, big, zero, p, p, p, i64, i32), ok);
+
+    EXPECT_EQ(set_nnz(13, rocsparse_create_csc_descr, 3, 4, zero, p, p, p, i32, i32), bad);
+    EXPECT_EQ(set_nnz(over, rocsparse_create_csc_descr, big, big, zero, p, p, p, i32, i64), bad);
+    EXPECT_EQ(set_nnz(over, rocsparse_create_csc_descr, big, big, zero, p, p, p, i64, i32), ok);
+
+    EXPECT_EQ(
+        set_nnz(4, rocsparse_create_bsr_descr, 2, 2, zero, dir, int64_t(3), p, p, p, i32, i32), ok);
+    EXPECT_EQ(
+        set_nnz(5, rocsparse_create_bsr_descr, 2, 2, zero, dir, int64_t(3), p, p, p, i32, i32),
+        bad);
+    EXPECT_EQ(
+        set_nnz(over, rocsparse_create_bsr_descr, big, big, zero, dir, one, p, p, p, i32, i32),
+        bad);
+    EXPECT_EQ(
+        set_nnz(over, rocsparse_create_bsr_descr, big, big, zero, dir, one, p, p, p, i64, i32), ok);
+
+    EXPECT_EQ(set_nnz(12, rocsparse_create_coo_descr, 3, 4, zero, p, p, p, i32), ok);
+    EXPECT_EQ(set_nnz(13, rocsparse_create_coo_descr, 3, 4, zero, p, p, p, i32), bad);
+    EXPECT_EQ(set_nnz(over, rocsparse_create_coo_descr, big, big, zero, p, p, p, i32), ok);
+
+    EXPECT_EQ(set_nnz(12, rocsparse_create_coo_aos_descr, 3, 4, zero, p, p, i32), ok);
+    EXPECT_EQ(set_nnz(13, rocsparse_create_coo_aos_descr, 3, 4, zero, p, p, i32), bad);
+
+    EXPECT_EQ(set_nnz(8, rocsparse_create_sell_descr, 4, 4, zero, 2, 8, p, p, p, i32, i32), ok);
+    EXPECT_EQ(set_nnz(9, rocsparse_create_sell_descr, 4, 4, zero, 2, 8, p, p, p, i32, i32), bad);
+}

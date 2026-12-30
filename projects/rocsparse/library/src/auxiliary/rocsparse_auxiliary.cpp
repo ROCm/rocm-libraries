@@ -1618,6 +1618,7 @@ try
     ROCSPARSE_CHECKARG_ENUM(5, idx_type);
     ROCSPARSE_CHECKARG_ENUM(6, idx_base);
     ROCSPARSE_CHECKARG_ENUM(7, data_type);
+    ROCSPARSE_CHECKARG_INDEX_RANGE(1, size, idx_type);
 
     *descr = new _rocsparse_spvec_descr;
 
@@ -1666,6 +1667,7 @@ try
     ROCSPARSE_CHECKARG_ENUM(5, idx_type);
     ROCSPARSE_CHECKARG_ENUM(6, idx_base);
     ROCSPARSE_CHECKARG_ENUM(7, data_type);
+    ROCSPARSE_CHECKARG_INDEX_RANGE(1, size, idx_type);
 
     rocsparse_spvec_descr new_descr = new _rocsparse_spvec_descr;
 
@@ -4586,32 +4588,39 @@ try
     }
 
     case rocsparse_format_bsr:
+    case rocsparse_format_csr:
     {
+        ROCSPARSE_CHECKARG(1,
+                           nnz,
+                           exceeds_dense_size(nnz, descr->rows, descr->cols),
+                           rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG_INDEX_RANGE(1, nnz, descr->row_type);
         descr->nnz = nnz;
         break;
     }
     case rocsparse_format_csc:
     {
-        descr->nnz = nnz;
-        break;
-    }
-    case rocsparse_format_csr:
-    {
+        ROCSPARSE_CHECKARG(1,
+                           nnz,
+                           exceeds_dense_size(nnz, descr->rows, descr->cols),
+                           rocsparse_status_invalid_size);
+        ROCSPARSE_CHECKARG_INDEX_RANGE(1, nnz, descr->col_type);
         descr->nnz = nnz;
         break;
     }
     case rocsparse_format_coo:
-    {
-        descr->nnz = nnz;
-        break;
-    }
     case rocsparse_format_coo_aos:
     {
+        ROCSPARSE_CHECKARG(1,
+                           nnz,
+                           exceeds_dense_size(nnz, descr->rows, descr->cols),
+                           rocsparse_status_invalid_size);
         descr->nnz = nnz;
         break;
     }
     case rocsparse_format_sell:
     {
+        ROCSPARSE_CHECKARG(1, nnz, (nnz > descr->sell_colval_size), rocsparse_status_invalid_size);
         descr->nnz = nnz;
         break;
     }

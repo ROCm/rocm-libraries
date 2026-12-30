@@ -760,7 +760,8 @@ rocsparse_status rocsparse_destroy_color_info(rocsparse_color_info info);
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p indices, or \p values is invalid.
- *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid, or if \p size exceeds the largest
+ *          value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -826,7 +827,8 @@ rocsparse_status rocsparse_destroy_spvec_descr(rocsparse_const_spvec_descr descr
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr, \p indices, or \p values is invalid.
- *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p size or \p nnz is invalid, or if \p size exceeds the largest
+ *          value of \p idx_type.
  *  \retval rocsparse_status_invalid_value if \p idx_type, \p idx_base, or \p data_type is invalid.
  */
 /**@{*/
@@ -3040,7 +3042,10 @@ rocsparse_status rocsparse_spmat_get_nnz(rocsparse_const_spmat_descr descr, int6
  *
  *  \retval rocsparse_status_success the operation completed successfully.
  *  \retval rocsparse_status_invalid_pointer if \p descr is invalid.
- *  \retval rocsparse_status_invalid_size if \p nnz is invalid.
+ *  \retval rocsparse_status_invalid_size if \p nnz is invalid, if \p nnz exceeds the number of entries of the
+ *          matrix (of blocks for \ref rocsparse_format_bsr, of the column and value arrays for
+ *          \ref rocsparse_format_sell), or if \p nnz exceeds the largest value of the offset index type of a
+ *          CSR, CSC, or BSR matrix.
  *  \retval rocsparse_status_invalid_value if the format of \p descr is \ref rocsparse_format_ell or
  *          \ref rocsparse_format_bell.
  */
