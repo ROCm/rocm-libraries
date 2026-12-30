@@ -148,11 +148,14 @@ fi
 
 # Step 3d: Force-include the check of the MLA decode assembly if its kernels changed
 # The dependency map only knows executables, and this test reads what an object library leaves.
+# The smoke test links the same kernels: it is selected for every header they include.
 echo ""
 echo "Step 3d: Checking the ck_tile MLA kernels for changes..."
 MLA_KERNEL_PATTERN='projects/composablekernel/(include/ck_tile/(ops/mla/|core/arch/|ops/fmha/block/block_fmha_splitkv_cluster_combine)|(example/ck_tile/58_mla|test/ck_tile/mla)/)'
 
-if ! echo "${CHANGED_FILES}" | grep -qE "${MLA_KERNEL_PATTERN}"; then
+if ! echo "${CHANGED_FILES}" | grep -qE "${MLA_KERNEL_PATTERN}" \
+    && ! jq -e '.executables[] | select(endswith("test_ck_tile_mla_decode_smoke"))' \
+        tests_to_run.json >/dev/null; then
     echo "No ck_tile MLA kernel changes detected"
 elif ! ninja -t query tile_mla_decode_assembly >/dev/null 2>&1; then
     echo "ck_tile MLA kernels changed, but they are not configured - nothing to force"

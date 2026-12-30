@@ -36,10 +36,12 @@ import sys
 # v7, v7.l or v[4:7]; with 1024 registers the comment behind holds the real number
 REGISTER = re.compile(
     r"(?<!\w)v(?:(\d+)(?:\.[lh])?|\[(\d+):(\d+)\])"
-    r"(?:\s*/\*v(?:(\d+)|\[(\d+):(\d+)\])\*/)?"
+    r"(?:\s*/\*v(?:(\d+)(?:\.[lh])?|\[(\d+):(\d+)\])\*/)?"
 )
 VMEM = re.compile(r"(ds|global|flat|scratch|buffer)_")
 TRANS = re.compile(r"v_(s_)?(exp|log|rcp|rsq|sqrt|sin|cos)_")
+# these read their destination too: they add to it, swap it or keep the other lanes
+READS_DESTINATION = re.compile(r"v_(dual_|pk_)?(fmac|mac|dot\w*c|swap|writelane)_")
 VALU_KINDS = ("wmma", "trans", "alu")
 FAR = 1 << 20  # a distance past any wait count
 INDEXED = 32  # registers that a write with a run-time index is taken to reach
@@ -94,9 +96,9 @@ def decode(text):
     if op.startswith("v_"):
         writes, reads = set(), set()
         for half in rest.split("::"):
-            half = half.strip()
+            half, name = half.strip(), op
             if half.startswith("v_"):  # the second half of a dual instruction
-                half = half.partition(" ")[2]
+                name, _, half = half.partition(" ")
             args = operands(half)
             if op.startswith("v_cmpx"):
                 reads |= registers(half)
@@ -106,6 +108,8 @@ def decode(text):
                 reads |= packed_reads(args)
             else:
                 reads |= registers(",".join(args[1:]))
+            if READS_DESTINATION.match(name):
+                reads |= registers(args[0])
             if op.startswith("v_swap"):
                 writes |= registers(args[1])
             if op.startswith("v_movrel"):

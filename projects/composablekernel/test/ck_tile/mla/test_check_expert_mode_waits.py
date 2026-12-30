@@ -105,6 +105,31 @@ class Waits(unittest.TestCase):
         code = (exp, "s_cbranch_scc1 .LBB0_1", "s_wait_alu depctr_va_vdst(0)")
         self.assertEqual(fields(*code, ".LBB0_1:", read, "s_endpgm"), hazard)
 
+    # The destination is an operand too, in either half of a dual instruction.
+    def test_instructions_that_read_their_destination(self):
+        exp, wait = "v_exp_f32_e32 v5, v6", "s_wait_alu depctr_va_vdst(0)"
+        for read in (
+            "v_fmac_f32_e32 v5, v1, v2",
+            "v_dual_fmac_f32 v5, v1, v2 :: v_dual_mul_f32 v8, v1, v2",
+            "v_dual_mul_f32 v8, v1, v2 :: v_dual_fmac_f32 v5, v1, v2",
+            "v_dot2c_f32_f16_e32 v5, v1, v2",
+            "v_writelane_b32 v5, s0, 1",
+        ):
+            self.assertEqual(
+                fields(exp, read, "s_endpgm"), ["va_vdst(0) after TRANS"], read
+            )
+            self.assertEqual(fields(exp, wait, read, "s_endpgm"), [], read)
+        self.assertEqual(fields(exp, "v_mul_f32_e32 v5, v1, v2", "s_endpgm"), [])
+
+    # The comment names the register of a 16-bit half as well: v261 is not v5.
+    def test_halves_of_high_registers(self):
+        exp, read = "v_exp_f32_e32 v5, v6", "v_mul_f32_e32 v7, v5, v1"
+        write = "v_mov_b16_e32 v5.l /*v261.l*/, 0"
+        self.assertEqual(
+            fields(exp, write, read, "s_endpgm"), ["va_vdst(0) after TRANS"]
+        )
+        self.assertEqual(fields("v_exp_f32_e32 v5 /*v261*/, v6", write, "s_endpgm"), [])
+
     # A packed instruction can take one register of a pair for both of its halves.
     def test_packed_instructions_read_what_they_select(self):
         for which, first in ((":[0,1]", "v5"), (":[1,1]", "v5"), (":[0,1]", "v4")):
