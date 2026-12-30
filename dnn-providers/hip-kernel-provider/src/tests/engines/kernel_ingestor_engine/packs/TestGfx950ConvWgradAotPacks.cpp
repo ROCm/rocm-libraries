@@ -73,7 +73,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 16> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 18> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_wgrad_aot_bf16_direct",
     "hipkernel:gfx950_conv_wgrad_aot_bf16_implicit",
     "hipkernel:gfx950_conv_wgrad_aot_fp16_direct",
@@ -90,8 +90,10 @@ constexpr std::array<const char*, 16> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_single_fp16",
     "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_split_fp16",
     "hipkernel:gfx950_conv_wgrad_aot_ncdhw_dw_v2_fp16",
+    "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_single_v2_fp16",
+    "hipkernel:gfx950_conv_wgrad_aot_ncdhw_igw_split_v2_fp16",
 };
-constexpr std::array<const char*, 550> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 556> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_bf16_0061f3ab759a9eb70c3e622ed24964ef2993d709",
     "gfx950_conv_wgrad_aot_bf16_03a2045fa5bd73f7e46fbd0dbb8b6014f717f155",
     "gfx950_conv_wgrad_aot_bf16_04c041345d3719df1cdc92ff88ef3c68eda8e18f",
@@ -642,6 +644,12 @@ constexpr std::array<const char*, 550> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s2x2x2_p1x1x1_t4x16x16_b1x1x8_pl2_sz",
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s2x2x2_p1x1x1_t4x4x8_b1x1x4_pl2_sz",
     "gfx950_conv_wgrad_aot_conv3d_dw_wgrad_fp16_f3x3x3_s2x2x2_p1x1x1_t8x8x8_b1x1x8_pl2_sz",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f1x1_s2x2_t32x96_k8x16_w2x2_a16_pg2_split_u16b256y4",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s1x1_t32x32_k4x112_w2x2_a16_pg1_single",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x1_s1x1_t42x64_k4x64_w4x2_a32_pg1_split_u16b256y4",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x3_s2x2_t14x128_k4x32_w8x2_a16_pg1_split_u16b256y4",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f3x7x7_s2x2_t9x64_k8x8_w2x2_a16_pg2_split_u16b256y4",
+    "gfx950_conv_wgrad_aot_conv3d_igw_fp16_f7x7_s2x2_t3x32_k8x8_w2x2_a16_pg2_split_u16b256y4",
 };
 // clang-format on
 
