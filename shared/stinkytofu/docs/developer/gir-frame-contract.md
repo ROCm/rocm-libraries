@@ -342,8 +342,9 @@ A physical edge with no `incoming` forwards the frame unchanged, so a branch the
 producer has no edge for would silently give that path wrong slots. When a
 contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
 physical anchor-to-anchor transition that is not declared fatal, and names it. A
-contract without `edge` records is not checked. A declared edge with no physical
-transition is not an error.
+contract without `edge` records is not checked. TensileLite states them for
+UseLoopModel kernels and for the kernels its recorder frames. A declared edge
+with no physical transition is not an error.
 
 ### Text records
 
@@ -625,6 +626,79 @@ instructions with `CHECK-NEXT`. See
 - Reusing ids accidentally in another function covered by the same metadata.
 - Omitting `.stir` `Successors:` lists, so the frame graph does not match the
   intended CFG.
+
+## 2.8 Contracts from the TensileLite recorder
+
+TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
+kernel written without the loop model, its GIR frame recorder
+(`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
+emits. It does so for the kernels of GirFrameMode Lower, whose memory tokens
+StinkyTofu derives from the contract (`Mode.LOWERED_FAMILIES`); see
+[Enabling](gir-frame-passes.md#enabling). A kernel with three LDS buffers takes
+its contract from `GirContract.py` instead.
+
+**Actions and anchors.** The span StinkyTofu analyses runs from the first
+prefetch load through the last no-load loop body. In it, each recorder entry
+point stamps the instructions of one LDS access as one action. `nameActions`
+(`Finalize.py`) splits the span into the blocks `CFGBuilderPass` makes, a block
+starting at every label and after every branch, numbers the actions densely in
+program order, and anchors each at its block's first action. Code the writer
+emits twice from one snapshot gives two actions.
+
+**Swap marks.** The writer's helpers that move an LDS address mark the
+instructions they emit as one `other` action, recording the stream and the
+operands it moves: `tdmSwapLdsOffset` moves the tensor stream, the TDM LDS write
+address, and `localReadSwapOffsets` the read stream. The recorder can also mark
+the LDS-address writes of a TDM descriptor rebuild, as a rebuild that keeps their
+buffer or as a reset to buffer 0, after which no access of that stream may
+follow.
+
+**Generations.** Each stream of each operand is one generation, so the TDM fills
+and the reads of one operand rotate independently. Generation ids follow the
+operands (A, B, MXSA, MXSB, Metadata), then the streams (read, tensor, write); the
+ring is `numLDSBlk`. The phase of a generation on entering a block is the number
+of its swaps control has run through, which is what the hardware address says on
+every path.
+
+**Reference path and `gdelta`.** The recorder chose each access's token, an
+absolute buffer, along program order. A block's reference path comes from the
+predecessor latest in program order that control reaches and that does not reach
+it by a back edge, so it runs every loop once. The swaps on that path before the
+block are its text frame, and an access is written as
+`gdelta = (token - text frame) mod ring` of its generation.
+
+The same text frames are the contract's `text` records.
+
+**Barriers.** Under Lower the writer keeps its barriers, and each workgroup
+barrier of the span becomes a `fence` action. The barrier planner places one
+because an access conflicts with an earlier one, so the barrier takes the
+operand, the stream and the buffer of the accesses it is placed for, written
+with the text frame of its own block. One the writer places by hand names its
+storage instead.
+
+**Relative incomings and edges.** Every anchor transition is an `edge` record and
+carries a `relative=1` incoming of the swaps made in the block it leaves. One
+that moves no phase is left out, except into the rotating loop, where it maps the
+generation to that loop. A generation's `entry` is its phase at that loop's header
+on the reference path.
+
+**Checks before the hand-off.** `nameActions` refuses the kernel with
+`GirFrameCheckError` when:
+
+- an LDS instruction of the span carries no action data (K1);
+- an instruction not marked as a swap or rebuild writes an LDS address the frame
+  already follows, or an access follows its stream's reset (K5);
+- the token of a TDM fill or an LDS read is not the buffer its descriptor or read
+  address points at: the block-entry phase of its stream moved on by the swaps the
+  block makes before the access (K6);
+- the tokens of a barrier are not exactly the buffers its `fence` action guards;
+- an action lies outside the span, or where control never reaches;
+- the swaps lie in more than one loop, the loop's header holds no action, or a
+  generation's accesses do not tie it to that loop.
+
+`StinkyTofuGirFrameDumpDir` writes the frontend's view, `<kernel>.frontend.gfd`,
+next to StinkyTofu's `<kernel>.backend.gfd`, and
+`python -m tensilelite.Components.GirFrame.FrameDiff DIR` compares the two.
 
 ---
 

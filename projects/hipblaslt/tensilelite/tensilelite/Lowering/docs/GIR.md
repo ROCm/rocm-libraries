@@ -421,7 +421,8 @@ StinkyTofu refuses a kernel whose branches differ from the GIR CFG.
   the edge and still reach an exit (`TripDomains.live`).
 - `install_frame_contract(prog, stModule)` installs the contract as a struct
   through `install_contract`. That helper and the `FrameContract` type live in
-  `Lowering/gir/st_contract.py`. Production uses only this call.
+  `Lowering/gir/st_contract.py`, and a recorded legacy kernel's contract uses
+  both. Production uses only this call.
 
 The record layout, the `.stir` text, and the StinkyTofu use of the contract are
 in
