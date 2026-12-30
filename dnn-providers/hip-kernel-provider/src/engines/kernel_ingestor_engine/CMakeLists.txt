@@ -49,6 +49,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Conv3dDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Conv3dWgradNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDw3dNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvIg3dNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Conv3dGroupedNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
