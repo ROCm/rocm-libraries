@@ -3163,6 +3163,49 @@ TEST(GirFrameAnalysisTest, ClonedInnerLoopInsidePersistentOuterLoopResolvesByRel
     EXPECT_EQ(frames.clonedLoopGroups[0].realizations[1].front(), loop);
 }
 
+TEST(GirFrameAnalysisTest, IncomingsAtSeveralBlocksOfOneLoopMapTheGenerationToThatLoop) {
+    // Two loops of two blocks each hold as many accesses, so the votes tie. Every INCOMING lands
+    // in the first loop, at both of its blocks, which says that the generation rotates there.
+    constexpr const char* kTwoBlockLoopContract =
+        "gir-frame-contract\n"
+        "gen 0  ring=2 entry=0\n"
+        "incoming  dst=1 src=2 gen=0 value=1 relative=1\n"
+        "incoming  dst=2 src=1 gen=0 value=0 relative=1\n";
+
+    Function function("incomings_at_two_blocks");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* headA = function.createBasicBlock("head_a");
+    BasicBlock* latchA = function.createBasicBlock("latch_a");
+    BasicBlock* headB = function.createBasicBlock("head_b");
+    BasicBlock* latchB = function.createBasicBlock("latch_b");
+    BasicBlock* exit = function.createBasicBlock("exit");
+    function.addEdge(entry, headA);
+    function.addEdge(headA, latchA);
+    function.addEdge(latchA, headA);
+    function.addEdge(latchA, headB);
+    function.addEdge(headB, latchB);
+    function.addEdge(latchB, headB);
+    function.addEdge(latchB, exit);
+
+    unsigned action = 1;
+    for (BasicBlock* block : {headA, latchA, headB, latchB}) {
+        StinkyInstruction* read = createDsReadB128InBlock(block, GfxArchID::Gfx1250, 0, 20);
+        read->addModifier<GirActionData>(GirActionData{
+            action, action, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+        ++action;
+    }
+    function.setStringMetaData(kGirFrameContractKey, kTwoBlockLoopContract);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+    EXPECT_EQ(frames.frames(headA).size(), 2U);
+    // The second loop takes the phase it is entered with. Were the generation its own, it would
+    // restart at `entry` there and hold one frame.
+    EXPECT_EQ(frames.frames(headB).size(), 2U);
+}
+
 TEST(GirFrameAnalysisTest, DistinctLoopsTyingOnGenerationStillAbortAsAmbiguous) {
     constexpr const char* kNoIncomingContract =
         "gir-frame-contract\n"

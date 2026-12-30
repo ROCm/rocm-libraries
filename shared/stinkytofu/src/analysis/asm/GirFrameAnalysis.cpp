@@ -923,11 +923,16 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
                 if (in.relative) relByDest[in.destinationAction].insert(loop);
             }
         }
+        // A loop of several blocks can take an INCOMING at more than one of them: they agree when
+        // each names the same loop, or the same clones of it.
         const auto singleDisjointGroup =
             [&](const std::map<uint64_t, std::set<const Loop*>>& byDest)
             -> std::vector<const Loop*> {
-            if (byDest.size() != 1) return {};
-            std::vector<const Loop*> group = sortLoops(byDest.begin()->second);
+            if (byDest.empty()) return {};
+            const std::set<const Loop*>& named = byDest.begin()->second;
+            for (const auto& [_dest, landing] : byDest)
+                if (landing != named) return {};
+            std::vector<const Loop*> group = sortLoops(named);
             return areDisjointLoops(group) ? group : std::vector<const Loop*>{};
         };
 
