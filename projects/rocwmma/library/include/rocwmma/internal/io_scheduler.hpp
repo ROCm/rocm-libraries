@@ -49,7 +49,7 @@ namespace rocwmma
         //! @tparam TBlockX the X dimension of the cooperative thread-block. Must be a multiple of the
         //! wave size.
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY).
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1).
         template <uint32_t TBlockX, uint32_t TBlockY>
         struct RowMajor2d
         {
@@ -71,7 +71,7 @@ namespace rocwmma
         //! @tparam TBlockX the X dimension of the cooperative thread-block. Must be a multiple of the
         //! wave size.
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY).
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1).
         template <uint32_t TBlockX, uint32_t TBlockY>
         struct ColMajor2d
         {
@@ -94,7 +94,7 @@ namespace rocwmma
         //! @tparam TBlockX the X dimension of the cooperative thread-block. Must be a multiple of the
         //! wave size.
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY).
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1).
         template <uint32_t TBlockX, uint32_t TBlockY>
         struct RowSlice2d
         {
@@ -117,7 +117,7 @@ namespace rocwmma
         //! @tparam TBlockX the X dimension of the cooperative thread-block. Must be a multiple of the
         //! wave size.
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY).
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1).
         template <uint32_t TBlockX, uint32_t TBlockY>
         struct ColSlice2d
         {
@@ -135,7 +135,7 @@ namespace rocwmma
         //! @tparam TBlockX the X dimension of the cooperative thread-block. Must be a multiple of the
         //! wave size.
         //! @tparam TBlockY the Y dimension of the cooperative thread-block
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY).
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1).
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx = 0u>
         struct Single
         {

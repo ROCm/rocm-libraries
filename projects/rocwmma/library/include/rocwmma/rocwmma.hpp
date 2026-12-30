@@ -125,8 +125,9 @@ namespace rocwmma
         //! w2 = (1, 0),  w3 = (1, 1)
         //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY). Other launch sizes
-        //! are undefined behavior, for example extra waves can access memory outside of the fragment.
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_row_major_2d = IOScheduler::RowMajor2d<TBlockX, TBlockY>;
 
@@ -139,8 +140,9 @@ namespace rocwmma
         //! w1 = (1, 0),  w3 = (1, 1)
         //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY). Other launch sizes
-        //! are undefined behavior, for example extra waves can access memory outside of the fragment.
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_col_major_2d = IOScheduler::ColMajor2d<TBlockX, TBlockY>;
 
@@ -154,8 +156,9 @@ namespace rocwmma
         //! RowSlice1: w0 = (1, 0), w1 = (1, 1)
         //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY). Other launch sizes
-        //! are undefined behavior, for example extra waves can access memory outside of the fragment.
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_row_slice_2d = IOScheduler::RowSlice2d<TBlockX, TBlockY>;
 
@@ -170,8 +173,9 @@ namespace rocwmma
         //! w1 = (1, 0)    w1 = (1, 1)
         //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY). Other launch sizes
-        //! are undefined behavior, for example extra waves can access memory outside of the fragment.
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_col_slice_2d = IOScheduler::ColSlice2d<TBlockX, TBlockY>;
 
@@ -180,8 +184,9 @@ namespace rocwmma
         //! the thread block will participate.
         //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
-        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY). Other launch sizes
-        //! are undefined behavior, for example extra waves can access memory outside of the fragment.
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         //! @tparam WaveIdx the index of the wave which will participate
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx = 0u>
         using single = IOScheduler::Single<TBlockX, TBlockY, WaveIdx>;

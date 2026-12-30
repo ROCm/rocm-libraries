@@ -26,7 +26,7 @@
 // The opt-in device assert of the cooperative fragment schedulers (ROCM-37587).
 // CMakeLists.txt compiles this file with ROCWMMA_DEVICE_ASSERTS=1 and without
 // NDEBUG, so every cooperative load and store checks that blockDim equals the
-// scheduler's (TBlockX, TBlockY). Each scheduler kind copies a matrix_a and a
+// scheduler's (TBlockX, TBlockY, 1). Each scheduler kind copies a matrix_a and a
 // matrix_b tile through a cooperative fragment, launched with the right block
 // size. The check must not fire, and the data must be unchanged. This also keeps
 // the assert code building on every target, as the default build compiles it out.
