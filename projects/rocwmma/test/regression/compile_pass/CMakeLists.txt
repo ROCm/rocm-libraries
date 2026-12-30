@@ -56,3 +56,6 @@ endif()
 add_library(mfma_impl_instantiation_builds OBJECT
             ${CMAKE_CURRENT_SOURCE_DIR}/mfma_impl_instantiation.cpp)
 target_link_libraries(mfma_impl_instantiation_builds PRIVATE rocwmma)
+# fp8 fragments guarded by ROCWMMA_FP8 and ROCWMMA_FP8_FNUZ build for all GPU_TARGETS.
+add_library(fp8_guarded_all_targets_builds OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/fp8_guarded_all_targets.cpp)
+target_link_libraries(fp8_guarded_all_targets_builds PRIVATE rocwmma)

@@ -119,3 +119,20 @@ add_rocwmma_compile_fail_test(apply_fragment_scheduler_mismatch_fails
                               ${ROCWMMA_APPLY_FRAGMENT_SOURCE}
                               "apply_fragment: the source and destination fragments must have the same scheduler"
                               ROCWMMA_TEST_SCHEDULER_MISMATCH)
+# A fragment of an fp8 type that the target does not support names the supported targets.
+set(ROCWMMA_UNSUPPORTED_FP8_MESSAGE "rocWMMA: this fp8 data type is not supported on the current target")
+if(GPU_TARGETS MATCHES "gfx942")
+    add_rocwmma_compile_fail_test(fragment_fp8_ocp_gfx942_fails
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/fragment_fp8_ocp_gfx942.cpp
+                                  "${ROCWMMA_UNSUPPORTED_FP8_MESSAGE}")
+endif()
+if(GPU_TARGETS MATCHES "gfx950")
+    add_rocwmma_compile_fail_test(fragment_fp8_fnuz_gfx950_fails
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/fragment_fp8_fnuz_gfx950.cpp
+                                  "${ROCWMMA_UNSUPPORTED_FP8_MESSAGE}")
+endif()
+
+# A cooperative scheduler TBlockX that is not a multiple of the wave size fails on every target.
+add_rocwmma_compile_fail_test(coop_tblock_x_not_wave_multiple_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/coop_tblock_x_not_wave_multiple.cpp
+                              "rocWMMA: TBlockX of a cooperative fragment scheduler must be a multiple")

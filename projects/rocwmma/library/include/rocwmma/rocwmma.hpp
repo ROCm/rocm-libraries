@@ -123,8 +123,11 @@ namespace rocwmma
         //! E.g. (TBlockX, TBlockY) => 2x2 waves
         //! w0 = (0, 0),  w1 = (0, 1),
         //! w2 = (1, 0),  w3 = (1, 1)
-        //! @tparam TBlockX the size of the thread-block in the X dimension
+        //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_row_major_2d = IOScheduler::RowMajor2d<TBlockX, TBlockY>;
 
@@ -135,8 +138,11 @@ namespace rocwmma
         //! E.g. (TBlockX, TBlockY) => 2x2 waves
         //! w0 = (0, 0),  w2 = (0, 1),
         //! w1 = (1, 0),  w3 = (1, 1)
-        //! @tparam TBlockX the size of the thread-block in the X dimension
+        //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_col_major_2d = IOScheduler::ColMajor2d<TBlockX, TBlockY>;
 
@@ -148,8 +154,11 @@ namespace rocwmma
         //! E.g. (TBlockX, TBlockY) = 2x2 waves
         //! RowSlice0: w0 = (0, 0), w1 = (0, 1)
         //! RowSlice1: w0 = (1, 0), w1 = (1, 1)
-        //! @tparam TBlockX the size of the thread-block in the X dimension
+        //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_row_slice_2d = IOScheduler::RowSlice2d<TBlockX, TBlockY>;
 
@@ -162,8 +171,11 @@ namespace rocwmma
         //! ColSlice0:     ColSlice1:
         //! w0 = (0, 0),   w0 = (0, 1),
         //! w1 = (1, 0)    w1 = (1, 1)
-        //! @tparam TBlockX the size of the thread-block in the X dimension
+        //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY>
         using coop_col_slice_2d = IOScheduler::ColSlice2d<TBlockX, TBlockY>;
 
@@ -176,13 +188,27 @@ namespace rocwmma
         //! E.g. (TBlockX, TBlockY) => 2x2 waves
         //! w0 = (0, 0),  w2 = (0, 1),
         //! w1 = (1, 0),  w3 = (1, 1)
-        //! @tparam TBlockX the size of the thread-block in the X dimension
+        //! @tparam TBlockX the size of the thread-block in the X dimension. Must be a multiple of the wave size.
         //! @tparam TBlockY the size of the thread-block in the Y dimension
         //! @tparam WaveIdx the index of the wave which will participate, in [0, wave count)
+        //! @note The kernel must be launched with blockDim = (TBlockX, TBlockY, 1). Other launch
+        //! sizes are undefined behavior, for example extra waves can access memory outside of the
+        //! fragment.
         template <uint32_t TBlockX, uint32_t TBlockY, uint32_t WaveIdx = 0u>
         using single = IOScheduler::Single<TBlockX, TBlockY, WaveIdx>;
 
     } // namespace fragment_scheduler
+
+    namespace detail
+    {
+        //! The fp8 types are only available on the targets that support them: OCP fp8 when
+        //! ROCWMMA_FP8 is set and FNUZ fp8 when ROCWMMA_FP8_FNUZ is set.
+        template <typename DataT>
+        constexpr bool is_fragment_data_type_supported_v
+            = !((is_same_v<DataT, float8_t> || is_same_v<DataT, bfloat8_t>) && !(bool)ROCWMMA_FP8)
+              && !((is_same_v<DataT, float8_fnuz_t> || is_same_v<DataT, bfloat8_fnuz_t>)
+                   && !(bool)ROCWMMA_FP8_FNUZ);
+    } // namespace detail
 
     //! @class fragment
     //! @brief rocWMMA fragment class. This is the primary object used in block-wise decomposition of the matrix multiply-accumulate (mma)
@@ -208,6 +234,13 @@ namespace rocwmma
               typename Scheduler   = fragment_scheduler::default_schedule>
     class __align__(4) fragment
     {
+        static_assert(detail::is_fragment_data_type_supported_v<DataT>,
+                      "rocWMMA: this fp8 data type is not supported on the current target, or "
+                      "HIP does not support it. float8_t and bfloat8_t (OCP) need gfx950 or gfx12. "
+                      "float8_fnuz_t and bfloat8_fnuz_t (FNUZ) need gfx942. In a kernel that is "
+                      "built for other targets too, guard the code that uses the type with "
+                      "#if ROCWMMA_FP8 or #if ROCWMMA_FP8_FNUZ.");
+
     public:
         //! Input / output traits specific to AMDGCN architecture
         using IOTraits =
@@ -240,11 +273,14 @@ namespace rocwmma
         public:
             constexpr static uint32_t Size = IOTraits::UnpackedSize / WaveCount;
 
-            //! Unpacked data access view
-            using AccessT = VecT<UnpackedElementT, Size>;
-
             //! Packed data storage view
             using StorageT = VecT<PackedElementT, IOTraits::PackedSize / WaveCount>;
+
+            //! Unpacked data access view. Falls back to the storage view for an unsupported
+            //! data type, so that only the data type check in fragment fails to compile.
+            using AccessT = conditional_t<detail::is_fragment_data_type_supported_v<DataT>,
+                                          VecT<UnpackedElementT, Size>,
+                                          StorageT>;
 
             static_assert(IOTraits::UnpackedSize % IOTraits::PackedSize == 0,
                           "Unable to pack fragment elements");

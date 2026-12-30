@@ -229,6 +229,15 @@ static_assert(0, "Unsupported architecture");
 #define ROCWMMA_UNSUPPORTED_IMPL(MSG) __attribute__((deprecated(MSG)))
 #endif
 
+// Opt-in run-time checks of rocWMMA usage in device code, for example that a kernel using
+// a cooperative fragment scheduler is launched with the thread-block size given to the
+// scheduler. Define ROCWMMA_DEVICE_ASSERTS as 1 to enable them. They are off by default
+// because they add code to every cooperative load and store. The checks use assert, so
+// they also need NDEBUG to be undefined, and they are not available with hipRTC.
+#if !defined(ROCWMMA_DEVICE_ASSERTS)
+#define ROCWMMA_DEVICE_ASSERTS 0
+#endif // !defined(ROCWMMA_DEVICE_ASSERTS)
+
 #if defined(HIP_NO_HALF)
 #define ROCWMMA_NO_HALF 1
 #else

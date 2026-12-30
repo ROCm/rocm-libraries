@@ -96,6 +96,12 @@ if(REGRESSION_TEST_SOURCES)
     set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/hip_no_half.cpp
                                 PROPERTIES COMPILE_DEFINITIONS HIP_NO_HALF)
 
+    # coop_device_asserts.cpp runs the opt-in ROCWMMA_DEVICE_ASSERTS checks. They use
+    # assert, so NDEBUG, which Release builds define, must be undefined as well.
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/coop_device_asserts.cpp
+                                PROPERTIES COMPILE_DEFINITIONS ROCWMMA_DEVICE_ASSERTS=1
+                                           COMPILE_OPTIONS -UNDEBUG)
+
     # Add support to build the target's assembly files
     if(ROCWMMA_BUILD_ASSEMBLY)
         foreach(file_name ${REGRESSION_TEST_SOURCES})
