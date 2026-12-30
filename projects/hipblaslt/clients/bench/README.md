@@ -39,6 +39,7 @@ cd hipBLASLt; cd build/release
 --transA <value>           N = no transpose, T = transpose, C = conjugate                                       (Default value is: N)
 --transB <value>           N = no transpose, T = transpose, C = conjugate                                       (Default value is: N)
 --batch_count <value>      Number of matrices. Only applicable to batched and strided_batched routines          (Default value is: 1)
+--batch_mode <value>       Strided Batched GEMM or General Batched GEMM. 0 = Strided Batched GEMM, 1 = General Batched GEMM  (Default value is: 0)
 --HMM                      Parameter requesting the use of HipManagedMemory
 --verify |-v               Validate GPU results with CPU?
 --verify_strict            Exit with code 2 if a --verify check of D fails (norm_error above its limit, or allclose failed). Checks D only. Implies --verify. Computes a CPU reference per problem and copies and compares D on the host for each solution.
@@ -67,9 +68,12 @@ cd hipBLASLt; cd build/release
 --bias_type <value>        Precision of bias vector.Options: f16_r,bf16_r,f32_r,default(same with D type)
 --bias_source <value>      Choose bias source: a, b, d                                                          (Default value is: d)
 --bias_vector              Apply bias vector
---scaleA                   Apply scale for A buffer
---scaleB                   Apply scale for B buffer
+--scaleA <value>           Apply scale for A buffer. 0 = None, 1 = scalar, 2 = vector. --help lists the block formats and the w4a16 group scales.  (Default value is: 0)
+--scaleB <value>           Apply scale for B buffer. 0 = None, 1 = scalar, 2 = vector. --help lists the block formats.  (Default value is: 0)
+--scaleC <value>           Apply scale for C buffer. 0 = None, 1 = scalar                                       (Default value is: 0)
+--scaleD <value>           Apply scale for D buffer. 0 = None, 1 = scalar                                       (Default value is: 0)
 --scaleAlpha_vector        Apply scaleAlpha vector
+--device_scalar_alpha      Read alpha as one scalar from device memory
 --amaxScaleA               Apple scale for A buffer by abs max of A buffer
 --amaxScaleB               Apple scale for B buffer by abs max of B buffer
 --use_e                    Apply AUX output/ gradient input
