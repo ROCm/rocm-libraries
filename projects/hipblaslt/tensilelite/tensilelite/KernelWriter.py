@@ -81,8 +81,8 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, LdsStorageMap, LdsTokenState,
-                                            recorderOf)
+from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
+                                            LdsTokenState, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
@@ -734,6 +734,8 @@ class StateValues:
   unrollLoopCopies: int                  = 1
   IncLdsBufSwitch: bool                  = False
   ldsTokens: LdsTokenState               = field(default_factory=LdsTokenState)
+  girRecording: bool                     = False
+  girRegionOpen: bool                    = False
   oneBufferScheduling: bool              = False
   doPackPreSchedulingThisLoop: bool      = False
   doPackPreSchedulingNextLoop: bool      = False
@@ -6555,6 +6557,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # named "loopBody", so an extra level of nesting would hide it.
   ##############################################################################
   def _persistentComputeSection(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM):
+    recorderOf(self).beginRegion()
     module.add(self.setupNewTile(kernel, tensorParametersA, tensorParametersB, isOptNLL=False))
 
     if self.do["executeToPrefetchEnd"]:
@@ -7328,6 +7331,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               deepCopyPackPre = deepcopy(packPre)
             module.add(self.noLoadLoop(kernel, tensorParametersA, tensorParametersB, isOptNLL=False, isNGLL=False, pack=deepCopyPack, packPre=deepCopyPackPre, NLLindex=NLLindex, NLLnum=NLLnum))
             self.restoreLocalPointers(kernel, tensorParametersA, tensorParametersB)
+    recorderOf(self).endRegion()
     return pack
 
   ##############################################################################
@@ -9743,6 +9747,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                               self.states.ldsTokens.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
     self.girEdges = []
+    self.girActions = ActionLog()
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):
@@ -14061,11 +14066,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         waveIdSgprs.difference_update(_writtenSgprNumbers(leaf))
 
     def _detectLoopHeadInfo():
-      # Returns beginLabelName -> {token: [firstAccess, tailState]} where:
+      # Returns beginLabelName -> {token: [firstAccess, tailState, firstInst]} where:
       #   firstAccess: access ("read"/"write") of the token's FIRST occurrence in
       #                the body (what the back-edge feeds into).
       #   tailState:   phase ("reading"/"writing") of the token's LAST occurrence
       #                in the body (the phase the back-edge carries out).
+      #   firstInst:   the instruction of firstAccess.
       headInfo = {}
       for beginName, (beginIdx, branchIdx) in loopSpanByLabel.items():
         info = {}
@@ -14080,7 +14086,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           phase = _accessPhase(access)
           for token in tokens:
             if token not in info:
-              info[token] = [access, phase]  # [firstAccess, tailState]
+              info[token] = [access, phase, leaf]  # [firstAccess, tailState, firstInst]
             else:
               info[token][1] = phase          # update tail to the last access
         headInfo[beginName] = info
@@ -14164,7 +14170,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # label) instead of one that re-fires every iteration.
           prologueBarrierTokens = []
           tailStates = {token: info[1] for token, info in loopHeadInfo[labelName].items()}
-          for token, (firstAccess, _) in loopHeadInfo[labelName].items():
+          for token, (firstAccess, _, _) in loopHeadInfo[labelName].items():
             # Next iteration this token names the buffer that
             # ldsTokenBackEdgeMap[token] names now, so the phase the back edge
             # carries in is that token's tail phase. Without rotation the map is
@@ -14185,7 +14191,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                    "the loop prologue barrier for %s has to stay on the loop label, "
                    "which is inside a wave-divergent region" % labelName))
             plannedBarriers.append((owner, pos, sorted(set(prologueBarrierTokens)),
-                                    "auto token transition barrier (loop prologue)"))
+                                    "auto token transition barrier (loop prologue)",
+                                    [(loopHeadInfo[labelName][token][2], token)
+                                     for token in prologueBarrierTokens]))
         continue
 
       if not sched_is_instruction(item):
@@ -14232,8 +14240,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       if barrierTokens:
         uniqueTokens = sorted(set(barrierTokens))
+        # What the barrier guards: this access's buffers.
+        guards = [(item, token) for token in uniqueTokens]
         if not openGuards:
-          plannedBarriers.append((owner, pos, uniqueTokens, "auto token transition barrier"))
+          plannedBarriers.append((owner, pos, uniqueTokens, "auto token transition barrier",
+                                  guards))
         else:
           outer = openGuards[0]
           blockers = sorted(outer[4].intersection(uniqueTokens))
@@ -14245,7 +14256,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             reason = None
           if reason is None:
             plannedBarriers.append((outer[2], outer[3], uniqueTokens,
-                                    "auto token transition barrier (ahead of a wave-divergent branch)"))
+                                    "auto token transition barrier (ahead of a wave-divergent branch)",
+                                    guards))
           else:
             unsafeBarriers.append(
                 (uniqueTokens,
@@ -14269,16 +14281,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Two transitions relocated to the same point want one barrier, not two
     # adjacent ones. plannedBarriers is in program order, so they are adjacent.
     mergedBarriers = []
-    for owner, pos, tokens, prefix in plannedBarriers:
+    for owner, pos, tokens, prefix, guards in plannedBarriers:
       if mergedBarriers and mergedBarriers[-1][0] is owner and mergedBarriers[-1][1] == pos:
         mergedBarriers[-1][2] = sorted(set(mergedBarriers[-1][2]) | set(tokens))
+        mergedBarriers[-1][4] = mergedBarriers[-1][4] + guards
         continue
-      mergedBarriers.append([owner, pos, tokens, prefix])
+      mergedBarriers.append([owner, pos, tokens, prefix, guards])
 
     # Insert from highest index downward; reverse equal-index entries to preserve order.
     barriersByOwner = {}
-    for order, (owner, pos, tokens, prefix) in enumerate(mergedBarriers):
-      barriersByOwner.setdefault(id(owner), (owner, []))[1].append((pos, order, tokens, prefix))
+    for order, (owner, pos, tokens, prefix, guards) in enumerate(mergedBarriers):
+      barriersByOwner.setdefault(id(owner), (owner, []))[1].append(
+          (pos, order, tokens, prefix, guards))
     # Reject barriers targeting an aliased module: one index names multiple positions.
     ambiguousOwners = sorted({owner.name for ownerId, (owner, _entries)
                               in barriersByOwner.items() if ownerId in aliasedModules})
@@ -14295,9 +14309,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     with barrierRegion:
       for owner, entries in barriersByOwner.values():
         items = list(owner.items())
-        for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
+        for pos, _order, tokens, prefix, guards in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
           syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
-          barrier = recorder.barrier(SBarrier(comment=f"{prefix}, {syncComments}"), tokens)
+          barrier = recorder.barrier(SBarrier(comment=f"{prefix}, {syncComments}"), tokens,
+                                     guards=guards)
           barrier = maybe_logical_leaf(barrier)
           items.insert(pos, barrier)
           insertedCount += 1
