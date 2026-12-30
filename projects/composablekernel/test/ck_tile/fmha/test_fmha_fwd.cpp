@@ -758,6 +758,199 @@ TEST_P(QrTdmPingPongEdges, DataTypeConfig)
     }
 }
 
+// A run of fmha_fwd with a mask and no other feature, for the suites below.
+fwd_result RunMaskedFwd(mode_enum mode,
+                        int batch,
+                        int nhead,
+                        int nhead_k,
+                        const std::vector<ck_tile::index_t>& seqlen_qs,
+                        const std::vector<ck_tile::index_t>& seqlen_ks,
+                        int hdim,
+                        bool perm,
+                        float scale_s,
+                        const std::string& mask_str,
+                        std::string& selected_kernel)
+{
+    return fmha_fwd_run<DataTypeConfig>(mode,
+                                        batch,
+                                        nhead,
+                                        nhead_k,
+                                        seqlen_qs,
+                                        seqlen_ks,
+                                        hdim,
+                                        hdim,
+                                        0,       // seqlen_knew
+                                        {-1},    // seqlen_qpads
+                                        {-1},    // seqlen_kpads
+                                        {},      // q_eff_lens_per_batch
+                                        {},      // kv_eff_lens_per_batch
+                                        0,       // rotary_dim
+                                        perm,    // i_perm
+                                        perm,    // o_perm
+                                        scale_s, // scale_s
+                                        0,       // logits_soft_cap
+                                        true,    // is_v_rowmajor
+                                        false,   // lse
+                                        0,       // page_block_size
+                                        false,   // use_cache_batch_idx
+                                        "n",     // bias_str
+                                        0.0f,    // p_drop
+                                        0,       // drop_seed
+                                        0,       // drop_offset
+                                        false,   // drop_prefs
+                                        mask_str,
+                                        qscale_str,
+                                        true, // is_rotary_interleaved
+                                        1,    // num_splits
+                                        COMMON_ARGS,
+                                        std::nullopt,
+                                        &selected_kernel);
+}
+
+// qr_tdm_pingpong's persistent option (d64, group mode): a workgroup runs a chain of batches.
+// Batches without query rows store nothing: O's rows of the heads are interleaved here
+// (o_perm false), so a store of theirs would land on the next batch's rows.
+class QrTdmPingPongPersistent : public TestWithParam<const char*>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QrTdmPingPongPersistent,
+                         // the batch that differs from the others
+                         Values("none", "no_rows_middle", "no_rows_last", "no_keys"));
+
+TEST_P(QrTdmPingPongPersistent, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
+    {
+        if(!ck_tile::is_gfx125_supported())
+            GTEST_SKIP() << "qr_tdm_pingpong is only supported on gfx1250";
+
+        const std::string odd_batch = GetParam();
+        // Chains of 32 batches on 4 workgroups a CU, a head each. The first chain's batches have
+        // the most keys, so its last batch ends after the next chain's first one.
+        constexpr int nhead = 32;
+        constexpr int chain = 32;
+        const int batch = chain * std::max(4 * static_cast<int>(ck_tile::get_num_cus()) / nhead, 1);
+        std::vector<ck_tile::index_t> seqlen_qs(batch, 128);
+        std::vector<ck_tile::index_t> seqlen_ks(batch, 64);
+        std::fill_n(seqlen_ks.begin(), chain, 960);
+        const int odd = odd_batch == "no_rows_last" ? batch - 1 : chain - 1;
+        if(odd_batch != "none")
+            seqlen_ks[odd] = 0;
+        if(odd_batch == "no_rows_middle" || odd_batch == "no_rows_last")
+            seqlen_qs[odd] = 0;
+
+        std::string selected_kernel;
+        const auto result = RunMaskedFwd(mode_enum::group,
+                                         batch,
+                                         nhead,
+                                         -1,
+                                         seqlen_qs,
+                                         seqlen_ks,
+                                         64,
+                                         false,
+                                         0,
+                                         "0",
+                                         selected_kernel);
+        ASSERT_EQ(result, fwd_result::success) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("_ps_qr_tdm_pingpong_"), std::string::npos)
+            << selected_kernel;
+    }
+}
+
+// qr_tdm_pingpong's head-cluster option (d128, batch mode, masked GQA): the query heads of a KV
+// head in clusters of 4, one or two clusters a KV head.
+class QrTdmPingPongHeadCluster
+    : public TestWithParam<std::tuple<std::tuple<int, int>, const char*, bool>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QrTdmPingPongHeadCluster,
+                         // (query heads, KV heads), mask, BHSD (BSHD otherwise)
+                         Combine(Values(std::tuple{32, 8}, std::tuple{16, 2}),
+                                 Values("1", "2", "t:-1,20"),
+                                 Bool()));
+
+TEST_P(QrTdmPingPongHeadCluster, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
+    {
+        if(!ck_tile::is_gfx125_supported())
+            GTEST_SKIP() << "qr_tdm_pingpong is only supported on gfx1250";
+        if(ck_tile::get_max_cluster_size() < 4)
+            GTEST_SKIP() << "The device launches no cluster of 4 workgroups";
+
+        const auto [heads, mask_str, perm] = GetParam();
+        const auto [nhead, nhead_k]        = heads;
+        // four 128-row blocks a CU
+        constexpr int seqlen = 1024;
+        const int batch = ck_tile::integer_divide_ceil(4 * static_cast<int>(ck_tile::get_num_cus()),
+                                                       nhead * seqlen / 128);
+
+        std::string selected_kernel;
+        const auto result = RunMaskedFwd(mode_enum::batch,
+                                         batch,
+                                         nhead,
+                                         nhead_k,
+                                         {seqlen},
+                                         {seqlen},
+                                         128,
+                                         perm,
+                                         0,
+                                         mask_str,
+                                         selected_kernel);
+        ASSERT_EQ(result, fwd_result::success) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("_hc4_qr_tdm_pingpong_"), std::string::npos)
+            << selected_kernel;
+    }
+}
+
+// A score scale that underflows to 0 with the descales makes every score 0: attention is
+// uniform over the unmasked keys, with masked scores and the -inf initial row max in the
+// softmax.
+class Fp8ZeroScale : public TestWithParam<std::tuple<int, int, const char*>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         Fp8ZeroScale,
+                         // hdim, seqlen_q, mask: the 16-row tiles, and the 128-row tile's
+                         // head-padded instances
+                         Values(std::tuple{128, 1, "0"},
+                                std::tuple{128, 16, "2"},
+                                std::tuple{64, 1, "0"},
+                                std::tuple{256, 1, "0"},
+                                std::tuple{112, 256, "0"},
+                                std::tuple{112, 256, "1"},
+                                std::tuple{112, 256, "t:100,20"}));
+
+TEST_P(Fp8ZeroScale, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp8, FmhaFwdFp8Bf16>::value)
+    {
+        if(!ck_tile::is_gfx125_supported())
+            GTEST_SKIP() << "qr_tdm_pingpong is only supported on gfx1250";
+
+        const auto [hdim, seqlen_q, mask_str] = GetParam();
+        std::string selected_kernel;
+        const auto result = RunMaskedFwd(mode_enum::batch,
+                                         2,
+                                         4,
+                                         -1,
+                                         {seqlen_q},
+                                         {256},
+                                         hdim,
+                                         true,
+                                         std::numeric_limits<float>::denorm_min(),
+                                         mask_str,
+                                         selected_kernel);
+        CHECK_RESULT(result);
+        EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_"), std::string::npos) << selected_kernel;
+    }
+}
+
 // Whether this build's instance list has the head dim's own instances (the test's CMake reads
 // the generated sources).
 inline bool BuildHasHeadDim(int hdim)
@@ -949,6 +1142,8 @@ INSTANTIATE_TEST_SUITE_P(
                 std::tuple{512, 200, 520, "t:128,30", "n", false, true}, // window -> _mask
                 std::tuple{512, 127, 509, "0", "e", true, true},         // elementwise bias
                 std::tuple{512, 99, 256, "1", "a", false, true},         // alibi -> generic _mask
+                std::tuple{512, 1, 509, "0", "n", true, false},          // the 16-row tile
+                std::tuple{512, 16, 256, "2", "n", true, true},          // the 16-row tile, _mc
                 std::tuple{256, 127, 509, "0", "n", true, false},
                 std::tuple{256, 128, 256, "0", "n", false, true},
                 std::tuple{256, 99, 256, "1", "n", false, true},
@@ -1014,9 +1209,10 @@ TEST_P(QrTdmLargeHeadDim, DataTypeConfig)
         EXPECT_NE(selected_kernel.find("_d" + std::to_string(adjusted_hdim) + "_"),
                   std::string::npos)
             << selected_kernel;
-        // Single tile: bm0 is 64 regardless of seqlen_q and of batch vs group,
-        // unlike the head dims QrTdmNewHeadDim covers.
-        EXPECT_NE(selected_kernel.find("_b64x"), std::string::npos) << selected_kernel;
+        // The 16-row tile takes up to 16 query rows, and the 64-row one every longer query, in
+        // batch and in group mode, unlike the head dims QrTdmNewHeadDim covers.
+        EXPECT_NE(selected_kernel.find(seqlen_q <= 16 ? "_b16x" : "_b64x"), std::string::npos)
+            << selected_kernel;
 
         // Mask variant: no mask stays _nmask_; causal takes the _mc specialisation
         // unless a bias forces the generic path (qr_tdm_pingpong's _mc also stores the
