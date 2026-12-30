@@ -7766,6 +7766,40 @@ class KernelWriterAssembly(KernelWriter):
     return module
 
   ##############################################################################
+  # Global Read Addresses: General Batched A/B (flat addressing)
+  # A pointer-array batch (ArgType 3) passes an array of matrix pointers as A
+  # and B. Reduce it to what the flat reads take. Address{A,B} becomes the
+  # batch's own matrix (its pointer + batchOffset) and the batch stride 0, the
+  # base computeLoadSrd builds for buffer loads. Every later reader of these
+  # registers (offsets, addresses, tail-loop guard) then needs no ArgType test.
+  ##############################################################################
+  def graGeneralBatched(self, kernel, tPA, tPB):
+    module = Module("graGeneralBatched")
+    problemType = kernel["ProblemType"]
+    # The kernels _resolveTDMGlobalAddr resolves. Buffer loads resolve the batch
+    # in computeLoadSrd. A persistent kernel takes another batch with each tile,
+    # so it cannot give up its pointer arrays here.
+    if kernel["BufferLoad"] or isPersistent(kernel) or not problemType["SupportUserArgs"] \
+        or not problemType["Batched"] or problemType["GroupedGemm"]:
+      return module
+
+    module.addComment1("global read addresses: general batched")
+    with self.allocTmpSgpr(max(2, self.states.laneSGPRCount), tag="graGeneralBatched_tmpSgprRes") as tmpSgprRes:
+      for tP in (tPA, tPB):
+        tc = tP["tensorChar"]
+        module.add(self._resolveTDMGlobalAddr(kernel, tc, "Address%s" % tc, tmpSgprRes))
+    self.cmpNamedArgTypeEq(module, 3, "ArgType == 3 for General Batched GEMM")
+    for tP in (tPA, tPB):
+      tc = tP["tensorChar"]
+      for idx in tP["ia"]:
+        # a group index is one graFinalOffsetsSingleLoop passes as sgprWorkGroup
+        if idx < problemType["NumIndicesC"] and idx != tP["tileIdx"] and not isPackedIndex(kernel, idx):
+          stride = self.strideRef(tc, idx)
+          assert not self.isConstUnitStride(stride), "the stride of a group index is a kernel argument"
+          module.add(SCMovB32(dst=stride, src=0, comment="the %s matrix of this batch has no batch stride" % tc))
+    return module
+
+  ##############################################################################
   # Global Read Addresses: Addresses A/B
   ##############################################################################
   def graAddresses(self, kernel, tP):
