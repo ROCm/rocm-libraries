@@ -201,6 +201,7 @@ class Kernel:
         m0 = None
         mem = defaultdict(list)    # (tensor, half) -> [(lo, hi, identity, seq)]
         vval = {}
+        lrReady = False
         seq = 0
         checks, unresolved = [], 0
 
@@ -328,6 +329,7 @@ class Kernel:
                 for f, i in _regs(a[0]):
                     vval[i] = ("perm", ins.line)
             elif op.startswith("ds_read"):
+                lrReady = True
                 dest = [x[1] for x in _regs(a[0])]
                 base = _regs(a[1])[0][1]
                 off = int(ins.mod("offset", "0"))
@@ -369,7 +371,9 @@ class Kernel:
                     r = _regs(x)
                     srcvals += [vval.get(i, ("init", i)) if f == "v" else (f, i) for f, i in r] or [x]
                 for i in dsts:
-                    if i in self.lr:
+                    # The read-address setup runs in the preloop, before the first read, and
+                    # leaves every base on half 0.
+                    if i in self.lr and lrReady:
                         isSwap = op == "v_xor_b32" and a[1] == f"v{i}" \
                             and _regs(a[2]) == [("v", self.lr[i][1])]
                         lrPhase[i] = lrPhase[i] ^ 1 if isSwap and lrPhase[i] is not None else None

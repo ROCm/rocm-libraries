@@ -9425,16 +9425,38 @@ class LogicalScheduler:
             self._tail_uid_sync = {self._tail_uid_sync_slot: _sync}
         return tailPrelude
 
-    def _preloopSpliceIndex(self, em_list) -> int:
+    def _buildLraOnIdleTiles(self, writer, buildLra):
+        """Build the deferred LDS read-address modules with the idle operand tiles lent as scratch.
+
+        The tile registers are first written by the local reads after the first wait,
+        and no in-flight load targets them unless the operand is direct-to-VGPR, so
+        they hold nothing here. The pool is otherwise full by now, and the setup
+        would grow the VGPR footprint.
+        """
+        tiles = self.vgprTilesB + self.vgprTilesSA + self.vgprTilesSB
+        if not writer.states.a.tileInfo.isDirectToVgpr:
+            tiles += self.vgprTilesA
+        lent = [tile.regList.indices[0] for tile in tiles]
+        for base in lent:
+            writer.vgprPool.addFromCheckOut(base)
+        try:
+            return buildLra()
+        finally:
+            for base in reversed(lent):
+                writer.vgprPool.removeFromCheckOut(base)
+
+    def _preloopSpliceIndex(self, em_list, jumpedOverByNll=False) -> int:
         """Index before which state needed on every preloop path is spliced.
 
         That is the first wait_gr, except that the PGR3 wait paths sit behind
         a guard the NLL and NGLL routes jump over, so there it is the guard.
+        The guard also exists at PGR2 when the NLL route skips MT1; state that
+        those routes read must pass jumpedOverByNll to land ahead of it.
         """
         for i, em in enumerate(em_list):
             if em.opType == 'wait_gr':
                 return i
-            if (self.config.pgr == 3 and em.opType == 'skip'
+            if ((self.config.pgr == 3 or jumpedOverByNll) and em.opType == 'skip'
                     and em.source.rawLabel
                     and em.source.target == PGR3_NO_MT1_LABEL):
                 return i
@@ -9451,8 +9473,10 @@ class LogicalScheduler:
 
         On the MXF4 subtile path that last route forces a split, since the LDS
         read-address setup and the PLSIN guard fold are both deferred into the
-        global-read shadow and the tail still needs what they produce. Every other
-        kernel keeps the original single-path layout, down to the label name.
+        global-read shadow and the tail still needs what they produce. MXFP8
+        also defers the LDS read-address setup, but builds it here and puts it
+        ahead of the tail test, which every route passes. Every other kernel
+        keeps the original single-path layout, down to the label name.
         """
         from rocisa.code import Module, Label
         from rocisa.instruction import SCmpEQU32, SCBranchSCC1, SBranch
@@ -9493,7 +9517,10 @@ class LogicalScheduler:
         # the offset math is interleaved with the buffer_loads as overlapping filler.
         # The canonical self._preloop_emitted is left untouched (so PAP / per-unroll copies
         # that deepcopy it remain unaffected); injection happens on the preloop_emitted copy.
+        # MXFP8 has no modules to stash: it builds them here, once, since its tile registers
+        # and epilogue hoist must be allocated first (see _buildLraOnIdleTiles).
         _lraDeferred = getattr(writer, "_deferredPreloopLraModules", None)
+        buildLra = getattr(writer, "_buildDeferredPreloopLra", None)
 
         # ── PLSIN guard-hoist: fold into the preloop global-read shadow ──
         # computePostLoopFusedStore is pure loop-invariant SALU/VALU that writes the
@@ -9616,6 +9643,10 @@ class LogicalScheduler:
                             em.source.trailingLoads = writer._epilogueHoist.numVmemLoads
                             # The instructions were built when the preloop was populated, before the hoist existed.
                             em.instructions = self._emitter.emit_wait_gr(em.source)
+                # Built after the hoist so the scratch avoids its registers, and
+                # ahead of it in the stream so the tail-only route has them too.
+                if buildLra is not None:
+                    tailTest = self._buildLraOnIdleTiles(writer, buildLra) + tailTest
                 em_list.insert(init_idx + 1, EmittedModule(
                     moduleId=next_id,
                     instructions=tailTest))
@@ -9741,9 +9772,11 @@ class LogicalScheduler:
         # NoTailLoop fallback: no split exists, so inject lraDeferred before wait_gr
         # in the flat preloop (the only path). skipGRForTail=False implies NoTailLoop=True
         # for any kernel where _lraDeferred is set (PGR=0 kernels never defer LRA).
+        if buildLra is not None and not skipGRForTail:
+            _lraDeferred = self._buildLraOnIdleTiles(writer, buildLra)
         if _lraDeferred and not skipGRForTail and not filler_pass_ran:
             fl = preloop_emitted[0][0]
-            drain_idx = self._preloopSpliceIndex(fl)
+            drain_idx = self._preloopSpliceIndex(fl, jumpedOverByNll=buildLra is not None)
             new_id = max((em.moduleId for em in fl), default=-1) + 1
             fl.insert(drain_idx, EmittedModule(
                 moduleId=new_id,

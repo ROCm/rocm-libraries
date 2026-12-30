@@ -75,6 +75,8 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping,
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
+from .Components.Subtile.Kernel import (
+    localReadDTLInitCommonSwapVgpr, lraTileAssignment, lraTileAssignmentScaleSwizzled)
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
 from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
@@ -102,7 +104,7 @@ from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
-  swizzleGeometry, isMxf4SubtilePath
+  swizzleGeometry, isMxf4SubtilePath, isMxf8SubtilePath
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
@@ -6103,32 +6105,42 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # swaps. For any subtile kernel that prefetches (PGR>=1, no TDM) we DEFER these
     # three modules into the preloop so ~750 cycles of address math overlaps the
     # in-flight prefetch buffer_loads instead of sitting on the pre-main-loop critical
-    # path. The functions are still CALLED here, in the same order, so vgpr/sgpr-pool
-    # checkout/checkin bookkeeping is byte-identical -- only the emission position of the
-    # returned modules moves. localReadDTLInitCommonSwapVgpr consumes v9/v14 so it must
-    # travel WITH lraTileAssignment; graTileAssignmentScaleSwizzled computes GR offsets
-    # (feeds the prefetch) and stays inline. On the fast path (K>=DepthU) lraDeferred
-    # lands between initC and wait_gr as overlapping filler. On the NoTailLoop path
-    # (no split) it lands before wait_gr. The slow path (K<DepthU) gets its own copy:
-    # the tail loop reads LDS through these address registers. TDM / PGR==0 kernels
-    # emit inline as before.
-    _deferLra = (isMxf4SubtilePath(kernel)
-                 and kernel["PrefetchGlobalRead"] >= 1
-                 and not hasTDM)
+    # path. MXF4 builds them here, in the same order, so vgpr/sgpr-pool bookkeeping is
+    # byte-identical -- only the emission position of the returned modules moves.
+    # MXFP8 instead stores a builder that the preloop calls once the tile registers
+    # and the epilogue hoist are allocated: scratch taken here would be reused by the
+    # DTV tile registers whose loads are in flight at the new position.
+    # localReadDTLInitCommonSwapVgpr consumes v9/v14 so it must travel WITH
+    # lraTileAssignment; graTileAssignmentScaleSwizzled computes GR offsets (feeds the
+    # prefetch) and stays inline. On the MXF4 fast path (K>=DepthU) lraDeferred lands
+    # between initC and wait_gr as overlapping filler. On the NoTailLoop path (no
+    # split) it lands before wait_gr. The slow path (K<DepthU) gets its own copy: the
+    # tail loop reads LDS through these address registers. TDM / PGR==0 kernels emit
+    # inline as before.
+    _prefetches = kernel["PrefetchGlobalRead"] >= 1 and not hasTDM
+    _deferLra = isMxf4SubtilePath(kernel) and _prefetches
+    _deferLraLate = isMxf8SubtilePath(kernel) and _prefetches
     self._deferredPreloopLraModules = None
-    _lraModule     = lraTileAssignment(self, kernel)
-    _lraSwapModule = localReadDTLInitCommonSwapVgpr(self, kernel)
-    if not _deferLra:
-      module.add(_lraModule)
-      module.add(_lraSwapModule)
+    self._buildDeferredPreloopLra = None
+    if _deferLraLate:
+      self._buildDeferredPreloopLra = lambda: [lraTileAssignment(self, kernel),
+                                               localReadDTLInitCommonSwapVgpr(self, kernel),
+                                               lraTileAssignmentScaleSwizzled(self, kernel)]
+    else:
+      _lraModule     = lraTileAssignment(self, kernel)
+      _lraSwapModule = localReadDTLInitCommonSwapVgpr(self, kernel)
+      if not _deferLra:
+        module.add(_lraModule)
+        module.add(_lraSwapModule)
 
     if not hasTDM:
       module.add(graTileAssignmentScaleSwizzled(self, kernel))
-    _lraScaleModule = lraTileAssignmentScaleSwizzled(self, kernel)
-    if _deferLra:
-      self._deferredPreloopLraModules = [_lraModule, _lraSwapModule, _lraScaleModule]
-    else:
-      module.add(_lraScaleModule)
+    if not _deferLraLate:
+      _lraScaleModule = lraTileAssignmentScaleSwizzled(self, kernel)
+      if _deferLra:
+        self._deferredPreloopLraModules = [_lraModule, _lraSwapModule, _lraScaleModule]
+      else:
+        module.add(_lraScaleModule)
 
     module.add(self.calculateLoopNumIter(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx))
 
