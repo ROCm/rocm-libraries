@@ -146,9 +146,9 @@ struct OLayout
 
 // Guards against a comparison test passing vacuously because both kernels
 // wrote nothing (e.g. an unlaunched kernel, an all-zero-initialized output
-// buffer never actually written to): every ASSERT_EQ(dense.out[i],
-// paged.out[i]) in this file would pass on all-zero buffers just as readily
-// as on a genuine match.
+// buffer never actually written to): every WithinOneUlp(dense.out[i],
+// paged.out[i]) check in this file would pass on all-zero buffers just as
+// readily as on a genuine match.
 void AssertNotAllZero(const std::vector<float>& values, const char* what)
 {
     const bool any_nonzero =
@@ -161,6 +161,27 @@ void AssertAllFinite(const std::vector<float>& values, const char* what)
     const bool all_finite =
         std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); });
     ASSERT_TRUE(all_finite) << what << " contains a non-finite value";
+}
+
+// Dense qr_tdm_sched and the paged kernel narrow O through different instruction selections: the
+// vectorizer fuses the scale into the narrowing (v_fma_mix, one rounding) for some elements and
+// uses a packed multiply plus convert (two roundings) for others, and it chooses per kernel. So
+// they agree within 1 ULP of the stored type, not bit for bit. out holds floats widened from
+// Data, so narrowing them again is exact; NaN never matches and an infinity matches only itself.
+bool WithinOneUlp(float a, float b)
+{
+    if(!std::isfinite(a) || !std::isfinite(b))
+        return a == b;
+    constexpr std::uint16_t kSignBit       = 0x8000;
+    constexpr std::uint16_t kMagnitudeMask = 0x7FFF;
+    // Sign-magnitude order: adjacent stored values differ by 1 and +0 / -0 are both 0.
+    const auto ordinal = [](float v) {
+        const auto bits          = ck_tile::bit_cast<std::uint16_t>(ck_tile::type_convert<Data>(v));
+        const std::int32_t value = bits & kMagnitudeMask;
+        return (bits & kSignBit) != 0 ? -value : value;
+    };
+    const std::int32_t distance = ordinal(a) - ordinal(b);
+    return distance >= -1 && distance <= 1;
 }
 
 using Epilogue =
@@ -897,7 +918,9 @@ TEST(QrTdmSchedPaged, MatchesDenseForIdenticalLogicalContent)
         AssertNotAllZero(dense.out, "dense.out");
         ASSERT_EQ(dense.out.size(), paged.out.size());
         for(std::size_t i = 0; i < dense.out.size(); ++i)
-            ASSERT_EQ(dense.out[i], paged.out[i]) << "mismatch at element " << i;
+            ASSERT_TRUE(WithinOneUlp(dense.out[i], paged.out[i]))
+                << "mismatch at element " << i << " dense=" << dense.out[i]
+                << " paged=" << paged.out[i];
     }
 }
 
@@ -922,8 +945,9 @@ TEST(QrTdmSchedPaged, CausalMaskMatchesDense)
         AssertNotAllZero(dense.out, "dense.out");
         ASSERT_EQ(dense.out.size(), paged.out.size());
         for(size_t i = 0; i < dense.out.size(); ++i)
-            ASSERT_EQ(dense.out[i], paged.out[i])
-                << "page_block_size=" << page_block_size << " elem=" << i;
+            ASSERT_TRUE(WithinOneUlp(dense.out[i], paged.out[i]))
+                << "page_block_size=" << page_block_size << " elem=" << i
+                << " dense=" << dense.out[i] << " paged=" << paged.out[i];
     }
 }
 
@@ -953,9 +977,9 @@ TEST(QrTdmSchedPaged, SlidingWindowMaskMatchesDense)
             AssertNotAllZero(dense.out, "dense.out");
             ASSERT_EQ(dense.out.size(), paged.out.size());
             for(size_t i = 0; i < dense.out.size(); ++i)
-                ASSERT_EQ(dense.out[i], paged.out[i])
+                ASSERT_TRUE(WithinOneUlp(dense.out[i], paged.out[i]))
                     << "window=" << window << " page_block_size=" << page_block_size
-                    << " elem=" << i;
+                    << " elem=" << i << " dense=" << dense.out[i] << " paged=" << paged.out[i];
         }
     }
 }
@@ -966,7 +990,8 @@ void ExpectSameOutput(const FwdResult& dense, const FwdResult& paged, const std:
     AssertAllFinite(paged.out, "paged.out");
     ASSERT_EQ(dense.out.size(), paged.out.size()) << what;
     for(std::size_t i = 0; i < dense.out.size(); ++i)
-        ASSERT_EQ(dense.out[i], paged.out[i]) << what << " elem=" << i;
+        ASSERT_TRUE(WithinOneUlp(dense.out[i], paged.out[i]))
+            << what << " elem=" << i << " dense=" << dense.out[i] << " paged=" << paged.out[i];
 }
 
 // seqlen_k is a multiple of neither the page nor kN0, so the last page is partial (a shorter
@@ -1312,7 +1337,8 @@ TEST(QrTdmSchedPaged, CausalMaskWithoutKeyPaddingMatchesCpuReference)
     }
     ASSERT_EQ(dense.out.size(), paged.out.size());
     for(std::size_t i = 0; i < dense.out.size(); ++i)
-        ASSERT_EQ(dense.out[i], paged.out[i]) << "elem " << i;
+        ASSERT_TRUE(WithinOneUlp(dense.out[i], paged.out[i]))
+            << "elem " << i << " dense=" << dense.out[i] << " paged=" << paged.out[i];
 }
 
 } // namespace

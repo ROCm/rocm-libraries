@@ -72,9 +72,13 @@ Its generated configurations use FP16 or BF16 Q/K/V with D64/V64, D128/V128,
 or D192/V128, and row-major V. They use no bias, dropout, logits
 soft cap, quantization, or sink tokens; LSE output is optional. Other configurations retain
 the existing pipeline candidates.
-Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-sink
-logit uses the existing `qr_tdm` fallback. This runtime pointer is independent
-of the compile-time sink-token flag. In `-m generic` builds, the non-local
+Dense (mask-free) keys have `qr_tdm_sched` sink instances (a virtual sink, no sink
+tokens), and their nsink slots call those instances, so they accept a null or a finite
+runtime `sink_ptr`. Masked keys have no sink instance; their nsink slots require a null
+runtime `sink_ptr`, and a finite virtual-sink logit uses the existing `qr_tdm` fallback.
+The runtime pointer is independent of the compile-time sink flag. M256 (`256x128`,
+three K/V LDS slots) has no sink instance: a call with a sink (`has_sink` or a finite `sink_ptr`)
+skips M256 and runs the two-slot tile (the sink twin). In `-m generic` builds, the non-local
 `CausalMask` specialization (`GenericAttentionMask<true, false>`) rejects finite
 lower-left attention windows (`window_size_left >= 0`) across all `fmha_fwd`
 pipelines (`FmhaFwdKernel`) in `IsSupportedArgument` (returning `-1` from
@@ -270,7 +274,7 @@ edge tiles by their valid rows, while `GenericAttentionMask` keeps the
 conservative edge test; without sink tokens, both `SimplifiedGenericAttentionMask`
 and `GenericAttentionMask` form each row's key bounds once (`GetRowRangeUnsigned`
 and `ApplyRowRangeMask`), and sink-token masks keep the per-element predicate.
-Without sink tokens or bias, every
+Without a bias or a masked sink, every
 scheduled geometry (including D192 N128) counts the K loop down from the
 prefetched V window (`Policy::UseCountdownLoop`). Every scheduled geometry
 except read-first D64 `128x64` prepares selected LDS read bases early
@@ -291,7 +295,7 @@ the score phase to after split softmax Part01 and before Part2 (with
 `FuseNextKBarrier` fusing the deferred tensor wait into `load_next_k`'s LDS
 barrier when prefetch counts are one). It applies to D128 batch/group kernels,
 including masked kernels, and to BF16 D192 `128x64` dense batch/group kernels;
-sink-token and bias problems are excluded, and other geometries retain the
+problems with a masked sink or a bias are excluded, and other geometries retain the
 score-phase wait. Source-kept geometries (all scheduled tiles except D64
 `128x64` and streaming BF16 D192 `128x128`) materialize converted `P` fragments
 before PV and rescale output before Part2 (including FP16 D192 `128x128`, with
@@ -310,7 +314,7 @@ callbacks directly. TDM loads and hardware synchronization remain explicit
 pipeline phase boundaries. The pipeline and policy reject attention bias;
 other pipelines provide its existing dispatch fallback. Sink operations remain
 for the shared kernel entry. A runtime sink logit is independent of the
-compile-time sink-token flag.
+compile-time sink flag.
 
 `test/ck_tile/fmha` contains the scheduled pipeline's layout, schedule,
 representation, sink, generated dispatch, and independent reference tests.
