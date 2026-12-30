@@ -165,11 +165,7 @@ stinkytofu::GirFrameMode StinkyAsmModule::ModuleOptions::girFrameMode() const {
         GirFrameMode > static_cast<int>(stinkytofu::GirFrameMode::Own))
         report_fatal_error("GirFrameMode must be 0 (Off), 1 (Lower) or 2 (Own), got " +
                            std::to_string(GirFrameMode));
-    const auto mode = static_cast<stinkytofu::GirFrameMode>(GirFrameMode);
-    if (!EnableGirFramePipeline) return mode;
-    if (mode == stinkytofu::GirFrameMode::Lower)
-        report_fatal_error("EnableGirFramePipeline means GirFrameMode 2 (Own), but got 1 (Lower)");
-    return stinkytofu::GirFrameMode::Own;
+    return static_cast<stinkytofu::GirFrameMode>(GirFrameMode);
 }
 
 std::array<int, 3> StinkyAsmModule::getArch() const {

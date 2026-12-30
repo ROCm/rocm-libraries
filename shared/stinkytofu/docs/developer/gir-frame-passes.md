@@ -131,9 +131,16 @@ of three modes:
   exactly as one the producer wrote with tokens.
 - **Own** (2): GIR owns LDS ordering, as below.
 
-`EnableGirFramePipeline`, the option Own replaces, still means Own when it is
-set, and next to Lower it is an error. TensileLite sets it for UseLoopModel
-kernels and for the legacy 3-LDS TDM kernels its `GirContract.py` orders.
+TensileLite's solution parameter `GirFrameMode` asks for one of them. Left at
+-1, it picks the first that fits (`selectMode` in
+`Components/GirFrame/Mode.py`): Lower for a two-buffer kernel whose LDS
+accesses the GIR frame recorder describes (the families `Mode.LOWERED_FAMILIES`
+lists, less the kernels `Mode.whyNot` refuses; none is open yet), Own for a
+UseLoopModel kernel and for one with three LDS buffers, whose contract
+`GirContract.py` states, and Off for the others. `Mode.whyNot` says which modes
+a kernel can have, and a solution that asks for another is rejected with that
+reason. The `StinkyTofuGirFrameMode` global overrides the choice for comparing
+code: it forces Off, or keeps every kernel it can on tokens.
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
 three hold:
