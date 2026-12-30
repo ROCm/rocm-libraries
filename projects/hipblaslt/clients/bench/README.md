@@ -78,7 +78,7 @@ cd hipBLASLt; cd build/release
 --use_user_args            Use UserArguments located in device memory for grouped gemm.
 --device <value>           Set default device to be used for subsequent program runs                            (Default value is: 0)
 --c_equal_d                C and D are stored in same memory
---workspace <value>        Set fixed workspace memory size instead of using hipblaslt managed memory            (Default value is: 0)
+--workspace <value>        Set fixed workspace memory size (bytes) instead of using hipblaslt managed memory    (Default value is: 134217728)
 --log_function_name        Function name precedes other items.
 --function_filter <value>  Simple strstr filter on function name only without wildcards
 --api_method <value>       Use extension API. c: C style API. mix: declaration with C hipblasLtMatmul Layout/Desc but set, initialize, and run the problem with C++ extension API. cpp: Using C++ extension API only. Options: c, mix, cpp.  (Default value is: c)
