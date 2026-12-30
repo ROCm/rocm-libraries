@@ -44,6 +44,35 @@ GemmInputs
     :protected-members:
     :private-members:
 
+For ``Gemm`` and ``GroupedGemm``, ``setScaleAlphaScalar(deviceAlpha)`` uses
+the FP32 value pointed to by ``deviceAlpha`` in device memory as alpha.
+In this mode, the host alpha pointer supplied to ``setAlpha()`` is ignored.
+Beta remains host-resident. The device value is read during execution,
+so the allocation must remain valid until the operation completes.
+Algorithm selection requires a kernel with device scalar alpha support.
+
+These kernels reserve bit 11 of ``internalArg0`` for the runtime alpha selector,
+so their maximum GSU (``GemmTuning::setSplitK``) value is 2047. This limit also
+applies when the same kernel executes with host or vector alpha. Other kernels
+retain their existing GSU limits.
+
+.. code-block:: c++
+
+    inputs.setScaleAlphaScalar(deviceAlpha);  // One FP32 element in device memory.
+    inputs.setBeta(&hostBeta);
+    gemm.setProblem(m, n, k, batchCount, epilogue, inputs);
+    // Select an algorithm, initialize, and run as usual.
+
+``setScaleAlphaScalar()`` and ``setScaleAlphaVec()`` replace each other's mode.
+To return to host alpha, call ``setScaleAlphaVec(nullptr)`` and ``setAlpha(&hostAlpha)``.
+For ``GroupedGemm``, all problems must select device scalar alpha if any does;
+mixing scalar mode with host or vector alpha returns ``HIPBLAS_STATUS_INVALID_VALUE``.
+Each GEMM may supply a different scalar pointer and value. This restriction also
+applies to the descriptor-based ``setProblem`` overload. The runtime selector is
+shared by the launch; ``UserArguments::scaleAlphaVec`` holds each GEMM's pointer.
+Device-user-args execution is currently limited to GSU=1 for device scalar alpha;
+use library-packed arguments for GSU with a separate conversion kernel.
+
 hipBLASLtExt GEMM class reference
 =================================
 
@@ -89,6 +118,14 @@ getIndexFromAlgo()
 getAlgosFromIndex()
 ------------------------------------------
 .. doxygenfunction:: getAlgosFromIndex
+
+getUidFromAlgo()
+------------------------------------------
+.. doxygenfunction:: getUidFromAlgo
+
+getAlgosFromUid()
+------------------------------------------
+.. doxygenfunction:: getAlgosFromUid
 
 matmulIsAlgoSupported()
 ------------------------------------------
@@ -220,7 +257,7 @@ you can call the run API to launch the kernel directly.
     gemm.setProblem(1, 1, 1, 1, epilogue, inputs); // m, n, k, batch
     gemm.algoGetHeuristic(gemm, pref, heuristic);
     gemm.setMaxWorkspaceBytes(1000000);
-    gemm.initialize(heuristic[0].algo, d_workspace, stream);
+    gemm.initialize(heuristic[0].algo, d_workspace, false, stream);
     for(int i = 0; i < 10; i++)
     {
         gemm.run(stream);
@@ -231,7 +268,42 @@ you can call the run API to launch the kernel directly.
 Grouped GEMM
 --------------
 
-``hipblasLtExt`` supports grouped GEMM. It shares the same class with normal GEMM.
+``hipblasLtExt`` supports grouped GEMM through the ``GroupedGemm`` class.
+``GroupedGemm`` and ``Gemm``, the class for normal GEMM, derive from the same
+``GemmInstance`` base class, but they don't support the same data types.
+
+Grouped GEMM can use only kernels built for grouped GEMM. Those kernels cover a
+smaller set of data type combinations and transposes than ``hipblasLtMatmul``
+with ordinary, non-grouped layouts, and the set depends on the GPU architecture.
+This applies to ``GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
+(``HIPBLASLT_BATCH_MODE_GROUPED``).
+
+To find out whether a problem is supported, set it up and call the grouped
+heuristic: ``GroupedGemm::algoGetHeuristic``, or
+``hipblasLtMatmulAlgoGetHeuristic`` with grouped layouts. If the call succeeds
+but returns no algorithms, no grouped kernel on that architecture can run the
+problem as you set it up, including its data types, transposes, compute type,
+scaling, epilogue, and workspace limit. Once the API accepts a problem, a data
+type combination that has no grouped kernels on that architecture always gives
+this result.
+
+Two settings are easy to miss:
+
+* Grouped kernels for one ``HIP_R_16F`` input and one 8-bit float input, such as
+  ``HIP_R_8F_E4M3_FNUZ``, compute in FP16. To select them, use the compute type
+  ``HIPBLAS_COMPUTE_32F_FAST_16F``, which makes hipBLASLt multiply such inputs as
+  FP16. With ``HIPBLAS_COMPUTE_32F``, it multiplies them as 8-bit floats, and the
+  heuristic doesn't return these kernels.
+* On gfx950, grouped kernels for MX block-scaled FP8 and FP4 inputs use
+  pre-swizzled scales. To select them, set the A and B scale modes to
+  ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``, through
+  ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE``
+  or through ``GemmEpilogue::setScalingAType`` and ``setScalingBType``. With
+  ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0``, the heuristic doesn't return
+  them.
+
+The compute types are described in :ref:`hipblaslt-data-type-support`, and the
+scale modes under ``hipblasLtMatmulMatrixScale_t`` in :ref:`datatypes`.
 
 After the problem is set, you can check the problem type using the function ``getGemmType()``.
 
@@ -455,10 +527,10 @@ Here is a simple example that shows how this API works.
     if(validIdx.size() > 1)
     {
         groupedGemm.setMaxWorkspaceBytes(1000000);
-        groupedGemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, stream);
+        groupedGemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, true, stream);
         for(int i = 0; i < 10; i++)
         {
-            groupedGemm.run(userArgs, stream);
+            groupedGemm.run(d_dUAFloat, stream);
         }
     }
 
@@ -640,7 +712,7 @@ GEMM
     if(validIdx.size() > 1)
     {
         gemm.setMaxWorkspaceBytes(1000000);
-        gemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, stream);
+        gemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, false, stream);
         for(int i = 0; i < 10; i++)
         {
             gemm.run(stream);
@@ -716,7 +788,7 @@ Grouped GEMM
     if(validIdx.size() > 1)
     {
         groupedGemm.setMaxWorkspaceBytes(1000000);
-        groupedGemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, stream);
+        groupedGemm.initialize(heuristicResult[validIdx[0]].algo, d_workspace, false, stream);
         for(int i = 0; i < 10; i++)
         {
             groupedGemm.run(stream);
@@ -870,7 +942,7 @@ In this mode, the first element is the "sum of N" in the array of Ns.
                                 gemm_count,
                                 d_dUAFloat,
                                 d_n_vec);  // d_n_vec is a device pointer with Ns
-            groupedGemm.run(userArgs, stream);
+            groupedGemm.run(d_dUAFloat, stream);
         }
     }
 

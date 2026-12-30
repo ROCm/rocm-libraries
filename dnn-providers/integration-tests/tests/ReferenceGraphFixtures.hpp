@@ -8,8 +8,10 @@
 // without depending on the checked-in bundles.
 
 #include <cstdint>
+#include <vector>
 
 #include <flatbuffers/flatbuffers.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
 #include <nlohmann/json.hpp>
 
@@ -36,8 +38,9 @@ inline flatbuffers::DetachedBuffer buildBatchnormGraph()
 {
     flatbuffers::FlatBufferBuilder builder;
     const auto json = nlohmann::json::parse(BATCHNORM_GRAPH_JSON);
-    auto offset = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(
-        builder, json);
+    const auto offset
+        = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(builder,
+                                                                                        json);
     builder.Finish(offset);
     return builder.Release();
 }
@@ -95,7 +98,7 @@ inline flatbuffers::DetachedBuffer buildSdpaGraph(int64_t seq)
 {
     const auto dims = nlohmann::json::array({2, 4, seq, 128});
     const auto strides = nlohmann::json::array({4 * seq * 128, seq * 128, 128, 1});
-    auto tensor = [&](int64_t uid) {
+    const auto tensor = [&](int64_t uid) {
         return nlohmann::json{{"name", ""},
                               {"uid", uid},
                               {"strides", strides},
@@ -135,9 +138,51 @@ inline flatbuffers::DetachedBuffer buildSdpaGraph(int64_t seq)
         {"name", ""}};
 
     flatbuffers::FlatBufferBuilder builder;
-    auto offset = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(
-        builder, graph);
+    const auto offset
+        = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(builder,
+                                                                                        graph);
     builder.Finish(offset);
+    return builder.Release();
+}
+
+// A single-node SdpaBackward graph. Only Q and K carry the dimensions the cost gate reads
+// (Q is [batch, heads, seqQ, headDim], K is [batch, heads, seqKv, headDim]); the other
+// operands reuse Q's shape because the gate never looks at them.
+inline flatbuffers::DetachedBuffer buildSdpaBackwardGraph(
+    int64_t batch, int64_t heads, int64_t seqQ, int64_t seqKv, int64_t headDim)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    flatbuffers::FlatBufferBuilder builder;
+    const auto strides = [headDim](int64_t seq, int64_t headCount) {
+        return std::vector<int64_t>{headCount * seq * headDim, seq * headDim, headDim, 1};
+    };
+    const std::vector<int64_t> qDims = {batch, heads, seqQ, headDim};
+    const std::vector<int64_t> kDims = {batch, heads, seqKv, headDim};
+    const auto qStrides = strides(seqQ, heads);
+    const auto kStrides = strides(seqKv, heads);
+
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "q", DataType::HALF, &qStrides, &qDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 2, "k", DataType::HALF, &kStrides, &kDims));
+    for(int64_t uid = 3; uid <= 9; ++uid)
+    {
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, uid, "", DataType::HALF, &qStrides, &qDims));
+    }
+
+    const auto attributes = CreateSdpaBackwardAttributes(builder, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "sdpa_bwd",
+                                     DataType::FLOAT,
+                                     NodeAttributes::SdpaBackwardAttributes,
+                                     attributes.Union()));
+
+    builder.Finish(CreateGraphDirect(
+        builder, "test", DataType::HALF, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
     return builder.Release();
 }
 

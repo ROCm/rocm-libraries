@@ -29,6 +29,9 @@
 #include "flops.hpp"
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_dnmat.hpp"
+#include "hipsparse_local_handle.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -166,94 +169,6 @@ static void host_dense_to_bell(I                     m,
 }
 
 template <typename I, typename T>
-void testing_dense_to_sparse_bell_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int64_t safe_size    = 100;
-    int64_t m            = 10;
-    int64_t n            = 10;
-    int64_t ellBlockSize = 2;
-    int64_t ellCols      = 0;
-    int64_t ld           = m;
-
-    hipsparseIndexBase_t        idxBase = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseDenseToSparseAlg_t alg     = HIPSPARSE_DENSETOSPARSE_ALG_DEFAULT;
-    hipsparseOrder_t            order   = HIPSPARSE_ORDER_COL;
-
-    hipsparseIndexType_t iType    = getIndexType<I>();
-    hipDataType          dataType = getDataType<T>();
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    auto ddense_val_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbell_col_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(I) * safe_size), device_free};
-    auto dbell_val_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    T*    ddense_val    = (T*)ddense_val_managed.get();
-    I*    dbell_col_ind = (I*)dbell_col_ind_managed.get();
-    T*    dbell_val     = (T*)dbell_val_managed.get();
-    void* dbuf          = (void*)dbuf_managed.get();
-
-    hipsparseDnMatDescr_t matA;
-    hipsparseSpMatDescr_t matB;
-
-    size_t bsize;
-
-    verify_hipsparse_status_success(
-        hipsparseCreateDnMat(&matA, m, n, ld, ddense_val, dataType, order), "success");
-    verify_hipsparse_status_success(
-        hipsparseCreateBlockedEll(
-            &matB, m, n, ellBlockSize, ellCols, dbell_col_ind, dbell_val, iType, idxBase, dataType),
-        "success");
-
-    // denseToSparse buffer size
-    verify_hipsparse_status_invalid_handle(
-        hipsparseDenseToSparse_bufferSize(nullptr, matA, matB, alg, &bsize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_bufferSize(handle, nullptr, matB, alg, &bsize),
-        "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_bufferSize(handle, matA, nullptr, alg, &bsize),
-        "Error: matB is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_bufferSize(handle, matA, matB, alg, nullptr),
-        "Error: bsize is nullptr");
-
-    // denseToSparse analysis
-    verify_hipsparse_status_invalid_handle(
-        hipsparseDenseToSparse_analysis(nullptr, matA, matB, alg, &bsize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_analysis(handle, nullptr, matB, alg, &bsize),
-        "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_analysis(handle, matA, nullptr, alg, &bsize),
-        "Error: matB is nullptr");
-
-    // denseToSparse convert
-    verify_hipsparse_status_invalid_handle(
-        hipsparseDenseToSparse_convert(nullptr, matA, matB, alg, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_convert(handle, nullptr, matB, alg, dbuf), "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseDenseToSparse_convert(handle, matA, nullptr, alg, dbuf), "Error: matB is nullptr");
-
-    // blockedEll set pointers
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseBlockedEllSetPointers(nullptr, dbell_col_ind, dbell_val),
-        "Error: matB is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(matA), "success");
-    verify_hipsparse_status_success(hipsparseDestroySpMat(matB), "success");
-#endif
-}
-
-template <typename I, typename T>
 void testing_dense_to_sparse_bell(Arguments argus)
 {
 #if(!defined(CUDART_VERSION))
@@ -275,8 +190,7 @@ void testing_dense_to_sparse_bell(Arguments argus)
     hipDataType          typeT = getDataType<T>();
 
     // hipSPARSE handle
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
     int64_t ld = (order == HIPSPARSE_ORDER_COL) ? m : n;
 
@@ -318,28 +232,18 @@ void testing_dense_to_sparse_bell(Arguments argus)
         hipMemcpy(ddense, hdense_val.data(), sizeof(T) * nrow * ncol, hipMemcpyHostToDevice));
 
     // Create dense matrix descriptor.
-    hipsparseDnMatDescr_t matA;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&matA, m, n, ld, ddense, typeT, order));
+    hipsparseLocalDnMat matA(m, n, ld, ddense, typeT, order);
 
     // Create blocked ELL descriptor with null pointers; ellCols is discovered during analysis.
-    hipsparseSpMatDescr_t matB;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateBlockedEll(&matB,
-                                                    mb * blockDim,
-                                                    nb * blockDim,
-                                                    ellBlockSize,
-                                                    0,
-                                                    nullptr,
-                                                    nullptr,
-                                                    typeI,
-                                                    idx_base,
-                                                    typeT));
+    hipsparseLocalBlockedEll matB(
+        mb * blockDim, nb * blockDim, ellBlockSize, 0, nullptr, nullptr, typeI, idx_base, typeT);
 
     // Query DenseToSparse buffer size.
     size_t bufferSize;
     CHECK_HIPSPARSE_ERROR(hipsparseDenseToSparse_bufferSize(handle, matA, matB, alg, &bufferSize));
 
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, bufferSize));
+    auto  buffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* buffer         = buffer_managed.get();
 
     // Analysis populates the ellCols field of the descriptor.
     CHECK_HIPSPARSE_ERROR(hipsparseDenseToSparse_analysis(handle, matA, matB, alg, buffer));
@@ -405,9 +309,6 @@ void testing_dense_to_sparse_bell(Arguments argus)
         unit_check_general(1, bell_val_size, 1, hbell_val_cpu.data(), hbell_val.data());
     }
 
-    CHECK_HIP_ERROR(hipFree(buffer));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(matA));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(matB));
 #endif
 }
 

@@ -3,8 +3,11 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceResampleFwd.hpp>
@@ -32,11 +35,102 @@ void fillSequential(Tensor<Type>& tensor)
     tensor.memory().markHostModified();
 }
 
+// `source` with x and y (uids 1 and 2) of the given storage types and the node of the given
+// compute type.
+flatbuffers::FlatBufferBuilder withTypes(const flatbuffers::FlatBufferBuilder& source,
+                                         DataType xType,
+                                         DataType yType,
+                                         DataType computeType)
+{
+    const std::unique_ptr<GraphT> graph(GetGraph(source.GetBufferPointer())->UnPack());
+    for(const auto& tensor : graph->tensors)
+    {
+        if(tensor->uid == 1)
+        {
+            tensor->data_type = xType;
+        }
+        else if(tensor->uid == 2)
+        {
+            tensor->data_type = yType;
+        }
+    }
+    for(const auto& node : graph->nodes)
+    {
+        node->compute_data_type = computeType;
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graph.get()));
+    return builder;
+}
+
+// Runs the plan on tensors stored as StorageType with the node's compute type `computeType` and
+// expects y and the index bit-identical to the reference called directly with ComputeType.
+template <typename StorageType, typename ComputeType>
+void expectPlanMatchesReference(DataType storageType,
+                                DataType computeType,
+                                ResampleMode mode,
+                                bool withIndex)
+{
+    const auto builder = withTypes(
+        createValidResampleFwdGraph(withIndex ? std::optional<bool>(true) : std::nullopt, mode),
+        storageType,
+        storageType,
+        computeType);
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    const auto& attributes = *graph.getNode(0).attributes_as_ResampleFwdAttributes();
+
+    Tensor<StorageType> planX({1, 1, 4, 4});
+    Tensor<StorageType> planY({1, 1, 2, 2});
+    Tensor<int32_t> planIndex({1, 1, 2, 2});
+    Tensor<StorageType> directX({1, 1, 4, 4});
+    Tensor<StorageType> directY({1, 1, 2, 2});
+    Tensor<int32_t> directIndex({1, 1, 2, 2});
+    fillSequential(planX);
+    fillSequential(directX);
+
+    const auto* indexAttributes
+        = withIndex ? graph.getTensorMap().at(attributes.index_tensor_uid().value()) : nullptr;
+    ResampleFwdParams params(attributes,
+                             *graph.getTensorMap().at(attributes.x_tensor_uid()),
+                             *graph.getTensorMap().at(attributes.y_tensor_uid()),
+                             indexAttributes,
+                             computeType);
+    ResampleFwdPlan plan(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack{{1, planX.memory().hostData()},
+                                                   {2, planY.memory().hostData()}};
+    if(withIndex)
+    {
+        variantPack[3] = planIndex.memory().hostData();
+    }
+    plan.execute(variantPack);
+
+    CpuFpReferenceResampleFwd::forward<StorageType, StorageType, ComputeType, int32_t>(
+        directX,
+        directY,
+        {0, 0},
+        {2, 2},
+        {2, 2},
+        mode,
+        PaddingMode::ZERO_PAD,
+        withIndex ? &directIndex : nullptr);
+
+    const CpuFpReferenceValidation<StorageType> validator(0.0f, 0.0f);
+    EXPECT_TRUE(validator.allClose(directY, planY));
+    if(withIndex)
+    {
+        for(size_t i = 0; i < planIndex.elementCount(); ++i)
+        {
+            EXPECT_EQ(planIndex.memory().hostData()[i], directIndex.memory().hostData()[i]);
+        }
+    }
+}
+
 } // namespace
 
 TEST(TestResampleFwdPlan, ExecuteMatchesCpuReference)
 {
-    auto builder = createValidResampleFwdGraph();
+    const auto builder = createValidResampleFwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const auto& node = graph.getNode(0);
     const auto& attributes = *node.attributes_as_ResampleFwdAttributes();
@@ -51,7 +145,7 @@ TEST(TestResampleFwdPlan, ExecuteMatchesCpuReference)
     ResampleFwdParams params(attributes,
                              *graph.getTensorMap().at(attributes.x_tensor_uid()),
                              *graph.getTensorMap().at(attributes.y_tensor_uid()));
-    ResampleFwdPlan<float, float, float> plan(std::move(params));
+    ResampleFwdPlan plan(std::move(params));
 
     const std::unordered_map<int64_t, void*> variantPack{{1, planX.memory().hostData()},
                                                          {2, planY.memory().hostData()}};
@@ -66,7 +160,7 @@ TEST(TestResampleFwdPlan, ExecuteMatchesCpuReference)
 
 TEST(TestResampleFwdPlan, ExecuteWritesGeneratedIndex)
 {
-    auto builder = createValidResampleFwdGraph(true);
+    const auto builder = createValidResampleFwdGraph(true);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const auto& node = graph.getNode(0);
     const auto& attributes = *node.attributes_as_ResampleFwdAttributes();
@@ -81,7 +175,7 @@ TEST(TestResampleFwdPlan, ExecuteWritesGeneratedIndex)
                              *graph.getTensorMap().at(attributes.x_tensor_uid()),
                              *graph.getTensorMap().at(attributes.y_tensor_uid()),
                              indexAttributes);
-    ResampleFwdPlan<float, float, float, int32_t> plan(std::move(params));
+    ResampleFwdPlan plan(std::move(params));
 
     const std::unordered_map<int64_t, void*> variantPack{
         {1, x.memory().hostData()}, {2, y.memory().hostData()}, {3, index.memory().hostData()}};
@@ -93,20 +187,51 @@ TEST(TestResampleFwdPlan, ExecuteWritesGeneratedIndex)
     EXPECT_EQ(index.memory().hostData()[3], 15);
 }
 
+// Narrow storage types are converted to the compute type at load and back at store; the result
+// equals the reference called with those storage types and the same compute type.
+TEST(TestResampleFwdPlan, ExecuteHalfStorageWithFloatCompute)
+{
+    expectPlanMatchesReference<hipdnn_data_sdk::types::half, float>(
+        DataType::HALF, DataType::FLOAT, ResampleMode::MAXPOOL, true);
+    expectPlanMatchesReference<hipdnn_data_sdk::types::half, float>(
+        DataType::HALF, DataType::FLOAT, ResampleMode::AVGPOOL_INCLUDE_PADDING, false);
+}
+
+TEST(TestResampleFwdPlan, ExecuteBrainFloatStorageWithFloatCompute)
+{
+    expectPlanMatchesReference<hipdnn_data_sdk::types::bfloat16, float>(
+        DataType::BFLOAT16, DataType::FLOAT, ResampleMode::AVGPOOL_EXCLUDE_PADDING, false);
+}
+
+// The plan follows the node's compute type; it does not fix one.
+TEST(TestResampleFwdPlan, ExecuteFloatStorageWithDoubleCompute)
+{
+    expectPlanMatchesReference<float, double>(
+        DataType::FLOAT, DataType::DOUBLE, ResampleMode::AVGPOOL_INCLUDE_PADDING, false);
+}
+
+TEST(TestResampleFwdPlan, ExecuteHalfComputeRoundsEveryOperation)
+{
+    expectPlanMatchesReference<hipdnn_data_sdk::types::half, hipdnn_data_sdk::types::half>(
+        DataType::HALF, DataType::HALF, ResampleMode::AVGPOOL_INCLUDE_PADDING, false);
+    expectPlanMatchesReference<hipdnn_data_sdk::types::bfloat16, hipdnn_data_sdk::types::bfloat16>(
+        DataType::BFLOAT16, DataType::BFLOAT16, ResampleMode::MAXPOOL, true);
+}
+
 TEST(TestResampleFwdGraphBuilder, PreservesOptionalGenerateIndex)
 {
-    auto absentBuilder = createValidResampleFwdGraph();
+    const auto absentBuilder = createValidResampleFwdGraph();
     const GraphWrapper absentGraph(absentBuilder.GetBufferPointer(), absentBuilder.GetSize());
     const auto& absentAttributes = *absentGraph.getNode(0).attributes_as_ResampleFwdAttributes();
     EXPECT_FALSE(absentAttributes.generate_index().has_value());
 
-    auto falseBuilder = createValidResampleFwdGraph(false);
+    const auto falseBuilder = createValidResampleFwdGraph(false);
     const GraphWrapper falseGraph(falseBuilder.GetBufferPointer(), falseBuilder.GetSize());
     const auto& falseAttributes = *falseGraph.getNode(0).attributes_as_ResampleFwdAttributes();
     ASSERT_TRUE(falseAttributes.generate_index().has_value());
     EXPECT_FALSE(falseAttributes.generate_index().value());
 
-    auto trueBuilder = createValidResampleFwdGraph(true);
+    const auto trueBuilder = createValidResampleFwdGraph(true);
     const GraphWrapper trueGraph(trueBuilder.GetBufferPointer(), trueBuilder.GetSize());
     const auto& trueAttributes = *trueGraph.getNode(0).attributes_as_ResampleFwdAttributes();
     ASSERT_TRUE(trueAttributes.generate_index().has_value());
@@ -115,35 +240,63 @@ TEST(TestResampleFwdGraphBuilder, PreservesOptionalGenerateIndex)
 
 TEST(TestResampleFwdPlanBuilder, IsApplicable)
 {
-    auto builder = createValidResampleFwdGraph();
+    const ResampleFwdPlanBuilder planBuilder;
+
+    // With and without an index tensor
+    const auto builder = createValidResampleFwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
-    const ResampleFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET>
-        noIndexBuilder;
-    const ResampleFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::INT32>
-        indexBuilder;
-
-    EXPECT_TRUE(noIndexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-    EXPECT_FALSE(indexBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    auto indexBuilderFbb = createValidResampleFwdGraph(true);
+    const auto indexBuilderFbb = createValidResampleFwdGraph(true);
     const GraphWrapper indexGraph(indexBuilderFbb.GetBufferPointer(), indexBuilderFbb.GetSize());
-    EXPECT_FALSE(noIndexBuilder.isApplicable(indexGraph.getNode(0), indexGraph.getTensorMap()));
-    EXPECT_TRUE(indexBuilder.isApplicable(indexGraph.getNode(0), indexGraph.getTensorMap()));
+    EXPECT_TRUE(planBuilder.isApplicable(indexGraph.getNode(0), indexGraph.getTensorMap()));
 
     auto tensorMapCopy = graph.getTensorMap();
     tensorMapCopy.erase(1);
-    EXPECT_FALSE(noIndexBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+
+    // The index tensor the node names must be in the graph
+    auto indexMapCopy = indexGraph.getTensorMap();
+    indexMapCopy.erase(3);
+    EXPECT_FALSE(planBuilder.isApplicable(indexGraph.getNode(0), indexMapCopy));
+}
+
+// The builder asks the shared rule; the rule's own contract is tested with the rule.
+TEST(TestResampleFwdPlanBuilder, IsApplicableFollowsTheRule)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    const auto source = createValidResampleFwdGraph(true);
+    for(const auto& [x, y, compute] :
+        {std::make_tuple(DataType::HALF, DataType::FLOAT, DataType::DOUBLE),
+         std::make_tuple(DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT),
+         std::make_tuple(DataType::FP8_E4M3, DataType::HALF, DataType::HALF)})
+    {
+        const auto builder = withTypes(source, x, y, compute);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << x << " " << y << " " << compute;
+    }
+
+    for(const auto& [x, y, compute] :
+        {std::make_tuple(DataType::INT8, DataType::INT8, DataType::FLOAT),
+         std::make_tuple(DataType::DOUBLE, DataType::FLOAT, DataType::FLOAT),
+         std::make_tuple(DataType::FLOAT, DataType::FLOAT, DataType::INT32)})
+    {
+        const auto builder = withTypes(source, x, y, compute);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << x << " " << y << " " << compute;
+    }
 }
 
 TEST(TestResampleFwdPlanBuilder, RejectsUnsupportedModes)
 {
-    const ResampleFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET>
-        planBuilder;
+    const ResampleFwdPlanBuilder planBuilder;
 
     for(const auto mode : {ResampleMode::NOT_SET, static_cast<ResampleMode>(127)})
     {
-        auto builder = createValidResampleFwdGraph(std::nullopt, mode);
+        const auto builder = createValidResampleFwdGraph(std::nullopt, mode);
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
     }
@@ -151,28 +304,36 @@ TEST(TestResampleFwdPlanBuilder, RejectsUnsupportedModes)
 
 TEST(TestResampleFwdPlanBuilder, RejectsUnsupportedPaddingModes)
 {
-    const ResampleFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET>
-        planBuilder;
+    const ResampleFwdPlanBuilder planBuilder;
 
     for(const auto paddingMode : {PaddingMode::PADDING_NOT_SET, static_cast<PaddingMode>(127)})
     {
-        auto builder
+        const auto builder
             = createValidResampleFwdGraph(std::nullopt, ResampleMode::MAXPOOL, paddingMode);
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
     }
 }
 
-TEST(TestResampleFwdPlanBuilder, BuildNodePlan)
+TEST(TestResampleFwdPlanBuilder, PlanConstruction)
 {
-    auto builder = createValidResampleFwdGraph();
+    const auto builder = createValidResampleFwdGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
-    const ResampleFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET>
-        planBuilder;
+    const ResampleFwdPlanBuilder planBuilder;
+    const auto builtPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+    EXPECT_NE(dynamic_cast<ResampleFwdPlan*>(builtPlan.get()), nullptr);
+}
+
+TEST(TestResampleFwdPlanBuilder, BuildNodePlan)
+{
+    const auto builder = createValidResampleFwdGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    const ResampleFwdPlanBuilder planBuilder;
     EXPECT_NO_THROW(planBuilder.buildNodePlan(graph, graph.getNode(0)));
 
-    auto reductionBuilder = createValidReductionGraph();
+    const auto reductionBuilder = createReductionGraph();
     const GraphWrapper reductionGraph(reductionBuilder.GetBufferPointer(),
                                       reductionBuilder.GetSize());
     EXPECT_THROW(planBuilder.buildNodePlan(reductionGraph, reductionGraph.getNode(0)),

@@ -30,14 +30,7 @@
 
 #if defined(__clang__) && defined(__HIP__)
 
-#if(defined(__NVCC__) || defined(__HIPCC__)) \
-    || (defined(__clang__) && (defined(__CUDA__)) || defined(__HIP__))
 #define INLINEDEVICE __forceinline__ __device__
-#elif defined(__CUDACC_RTC__)
-#define INLINEDEVICE __forceinline__ __device__
-#else
-#define INLINEDEVICE inline
-#endif
 
 #if defined(__gfx803__) || defined(__gfx900__) || defined(__gfx906__) || defined(__gfx908__) \
     || defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) // test device
@@ -54,7 +47,7 @@
 #elif defined(__gfx1200__) || defined(__gfx1201__)
 #define USE_GFX_BUFFER_INTRINSIC
 #define BUFFER_RESOURCE_3RD_DWORD 0x30020000
-#elif defined(__gfx1250__) || defined(__gfx1250_strict__)
+#elif defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__)
 #define USE_GFX_BUFFER_INTRINSIC
 #define BUFFER_RESOURCE_3RD_DWORD 0x00000000
 #else // not support
@@ -113,7 +106,7 @@ struct alignas(16) BufferResource
         //      base address bits [47:0] (47 bits)
         //      num_records bits [95:64] (32 bits)
 
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__)
         uint64_t addr = reinterpret_cast<uint64_t>(const_cast<void*>(base_addr));
 
         // bits [56:0] - base address (57 bits)

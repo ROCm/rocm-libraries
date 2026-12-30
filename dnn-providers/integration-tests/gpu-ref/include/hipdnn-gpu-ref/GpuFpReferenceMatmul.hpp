@@ -17,6 +17,24 @@ using namespace hipdnn_data_sdk::utilities;
 namespace detail
 {
 
+inline std::vector<std::string>
+    buildMatmulDefines(hipdnn_flatbuffers_sdk::data_objects::DataType aType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType bType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType cType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                       size_t rank,
+                       unsigned int tileSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("A_TYPE", aType));
+    defines.emplace_back(typeDefine("B_TYPE", bType));
+    defines.emplace_back(typeDefine("C_TYPE", cType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DMATMUL_BATCH_DIM_COUNT=") + std::to_string(rank - 2));
+    defines.emplace_back(std::string("-DTILE_SIZE=") + std::to_string(tileSize));
+    return defines;
+}
+
 template <typename ADataType,
           typename BDataType,
           typename CDataType,
@@ -24,14 +42,12 @@ template <typename ADataType,
           unsigned int TileSize>
 inline std::vector<std::string> buildMatmulDefines(size_t rank)
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DA_TYPE=") + HipRtcTypeName<ADataType>::VALUE);
-    defines.emplace_back(std::string("-DB_TYPE=") + HipRtcTypeName<BDataType>::VALUE);
-    defines.emplace_back(std::string("-DC_TYPE=") + HipRtcTypeName<CDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DMATMUL_BATCH_DIM_COUNT=") + std::to_string(rank - 2));
-    defines.emplace_back(std::string("-DTILE_SIZE=") + std::to_string(TileSize));
-    return defines;
+    return buildMatmulDefines(nativeTypeToDataType<ADataType>(),
+                              nativeTypeToDataType<BDataType>(),
+                              nativeTypeToDataType<CDataType>(),
+                              nativeTypeToDataType<ComputeDataType>(),
+                              rank,
+                              TileSize);
 }
 
 } // namespace detail
@@ -47,26 +63,83 @@ public:
     {
         validateMatmul<ADataType, BDataType, CDataType, ComputeDataType>(a, b, c);
 
-        auto defines = detail::
+        const auto defines = detail::
             buildMatmulDefines<ADataType, BDataType, CDataType, ComputeDataType, TILE_SIZE>(
                 a.dims().size());
 
-        launchMatmul(a.rawDeviceData(),
-                     a.dims(),
-                     a.strides(),
-                     b.rawDeviceData(),
-                     b.dims(),
-                     b.strides(),
-                     c.rawDeviceData(),
-                     c.dims(),
-                     c.strides(),
-                     TILE_SIZE,
-                     defines);
+        matmulWithDefines(defines,
+                          a.rawDeviceData(),
+                          a.dims(),
+                          a.strides(),
+                          b.rawDeviceData(),
+                          b.dims(),
+                          b.strides(),
+                          c.rawDeviceData(),
+                          c.dims(),
+                          c.strides());
 
         c.markDeviceModified();
     }
 
+    // Raw device pointers with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws. A data type the kernel cannot name throws std::invalid_argument.
+    static void matmul(hipdnn_flatbuffers_sdk::data_objects::DataType aType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType bType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType cType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                       const void* aPtr,
+                       const std::vector<int64_t>& aDims,
+                       const std::vector<int64_t>& aStrides,
+                       const void* bPtr,
+                       const std::vector<int64_t>& bDims,
+                       const std::vector<int64_t>& bStrides,
+                       void* cPtr,
+                       const std::vector<int64_t>& cDims,
+                       const std::vector<int64_t>& cStrides)
+    {
+        validateConsistentDimensions(aDims, bDims, cDims);
+
+        matmulWithDefines(
+            detail::buildMatmulDefines(aType, bType, cType, computeType, aDims.size(), TILE_SIZE),
+            aPtr,
+            aDims,
+            aStrides,
+            bPtr,
+            bDims,
+            bStrides,
+            cPtr,
+            cDims,
+            cStrides);
+    }
+
 private:
+    // --- Launch with prepared defines (implementation detail) ---
+
+    static void matmulWithDefines(const std::vector<std::string>& defines,
+                                  const void* aPtr,
+                                  const std::vector<int64_t>& aDims,
+                                  const std::vector<int64_t>& aStrides,
+                                  const void* bPtr,
+                                  const std::vector<int64_t>& bDims,
+                                  const std::vector<int64_t>& bStrides,
+                                  void* cPtr,
+                                  const std::vector<int64_t>& cDims,
+                                  const std::vector<int64_t>& cStrides)
+    {
+        launchMatmul(aPtr,
+                     aDims,
+                     aStrides,
+                     bPtr,
+                     bDims,
+                     bStrides,
+                     cPtr,
+                     cDims,
+                     cStrides,
+                     TILE_SIZE,
+                     defines);
+    }
+
     // --- Validators ---
 
     template <class T>

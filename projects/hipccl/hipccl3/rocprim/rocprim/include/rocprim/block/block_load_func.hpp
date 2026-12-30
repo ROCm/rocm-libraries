@@ -707,7 +707,11 @@ auto block_load_direct_blocked_cast(unsigned int flat_id,
     ROCPRIM_UNROLL
     for(unsigned int item = 0; item < vectors_per_thread; item++)
     {
-        reinterpret_cast<V*>(items)[item] = thread_load<LoadType>(vector_ptr + item);
+        // Copy through memcpy: writing the items via a V* would violate strict aliasing.
+        const V value = thread_load<LoadType>(vector_ptr + item);
+        __builtin_memcpy(reinterpret_cast<unsigned char*>(items) + item * sizeof(V),
+                         &value,
+                         sizeof(V));
     }
 }
 

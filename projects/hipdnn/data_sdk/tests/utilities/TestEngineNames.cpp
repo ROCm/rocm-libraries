@@ -47,7 +47,7 @@ TEST_F(TestEngineNames, EngineIdToNameMappingConsistent)
     // Verify each mapping is consistent
     for(const auto& [id, name] : idToName)
     {
-        auto calculatedId = engineNameToId(name);
+        const auto calculatedId = engineNameToId(name);
         EXPECT_EQ(id, calculatedId)
             << "ID mismatch for engine: " << name << " (stored: 0x" << std::hex << id
             << ", calculated: 0x" << calculatedId << std::dec << ")";
@@ -77,6 +77,53 @@ TEST_F(TestEngineNames, GetEngineNameFromId)
     EXPECT_THROW(getEngineNameFromId(nonExistentId), std::out_of_range);
 }
 
+TEST_F(TestEngineNames, TryGetEngineNameFromIdReturnsTheRegisteredName)
+{
+    const auto name = tryGetEngineNameFromId(HIP_MLOPS_ENGINE_ID);
+    ASSERT_TRUE(name.has_value());
+    EXPECT_EQ(*name, "HIP_MLOPS_ENGINE");
+}
+
+TEST_F(TestEngineNames, TryGetEngineNameFromIdReturnsNoValueForAnUnregisteredId)
+{
+    const int64_t unregisteredId = engineNameToId("TEST_TRY_GET_UNREGISTERED_ENGINE");
+    ASSERT_FALSE(isEngineNameRegistered("TEST_TRY_GET_UNREGISTERED_ENGINE"));
+
+    EXPECT_FALSE(tryGetEngineNameFromId(unregisteredId).has_value());
+}
+
+TEST_F(TestEngineNames, GetEngineNameFromIdReportsTheHexIdInTheThrownMessage)
+{
+    const int64_t unregisteredId = engineNameToId("TEST_THROWN_MESSAGE_UNREGISTERED_ENGINE");
+    ASSERT_FALSE(isEngineNameRegistered("TEST_THROWN_MESSAGE_UNREGISTERED_ENGINE"));
+
+    try
+    {
+        getEngineNameFromId(unregisteredId);
+        FAIL() << "Expected std::out_of_range for an unregistered engine ID";
+    }
+    catch(const std::out_of_range& error)
+    {
+        const std::string message{error.what()};
+        EXPECT_NE(message.find(formatEngineIdHex(unregisteredId)), std::string::npos)
+            << "Message does not contain the hex ID: " << message;
+    }
+}
+
+TEST_F(TestEngineNames, EngineNameOrHexReturnsTheRegisteredName)
+{
+    EXPECT_EQ(engineNameOrHex(MIOPEN_ENGINE_ID), "MIOPEN_ENGINE");
+    EXPECT_EQ(engineNameOrHex(HIP_MLOPS_ENGINE_ID), "HIP_MLOPS_ENGINE");
+}
+
+TEST_F(TestEngineNames, EngineNameOrHexReturnsTheHexIdForAnUnregisteredId)
+{
+    const int64_t unregisteredId = engineNameToId("TEST_NAME_OR_HEX_UNREGISTERED_ENGINE");
+    ASSERT_FALSE(isEngineNameRegistered("TEST_NAME_OR_HEX_UNREGISTERED_ENGINE"));
+
+    EXPECT_EQ(engineNameOrHex(unregisteredId), formatEngineIdHex(unregisteredId));
+}
+
 TEST_F(TestEngineNames, RegisteredRocKEEngineHasStableNameAndId)
 {
     EXPECT_STREQ(ROCKE_ENGINE_NAME, "ROCKE_ENGINE");
@@ -97,7 +144,7 @@ TEST_F(TestEngineNames, EngineCountMatches)
     // Also verify all names in one are in the other
     for(const auto& name : allEngines)
     {
-        auto id = engineNameToId(name);
+        const auto id = engineNameToId(name);
         EXPECT_NE(idToName.find(id), idToName.end())
             << "Engine '" << name << "' is in getAllEngineNames but not in getEngineIdToNameMap";
     }
@@ -110,7 +157,7 @@ TEST_F(TestEngineNames, RegistrarSucceedsForNewUniqueName)
 
     // Verify it was registered
     EXPECT_TRUE(isEngineNameRegistered("TEST_UNIQUE_ENGINE_FOR_REGISTRAR"));
-    auto id = engineNameToId("TEST_UNIQUE_ENGINE_FOR_REGISTRAR");
+    const auto id = engineNameToId("TEST_UNIQUE_ENGINE_FOR_REGISTRAR");
     EXPECT_EQ(getEngineNameFromId(id), "TEST_UNIQUE_ENGINE_FOR_REGISTRAR");
 }
 
@@ -127,7 +174,7 @@ TEST_F(TestEngineNames, RegistrarDetectsCollision)
     // Simulate a collision by inserting a fake entry into the ID map
     // with the same ID that "COLLISION_TEST_ENGINE" would generate,
     // but mapped to a different name
-    auto collisionId = engineNameToId("COLLISION_TEST_ENGINE");
+    const auto collisionId = engineNameToId("COLLISION_TEST_ENGINE");
     detail::getMutableEngineIdToNameMap()[collisionId] = "SOME_OTHER_ENGINE";
 
     // Now registering "COLLISION_TEST_ENGINE" should throw because the ID
@@ -141,18 +188,18 @@ TEST_F(TestEngineNames, RegistrarDetectsCollision)
 TEST_F(TestEngineNames, EnsureAllEngineNameToIdsBehaveTheSame)
 {
     {
-        auto engineIdCString = engineNameToId(MIOPEN_ENGINE_NAME);
-        auto engineIdString = engineNameToId(std::string(MIOPEN_ENGINE_NAME));
-        auto engineIdStringView = engineNameToId(std::string_view(MIOPEN_ENGINE_NAME));
+        const auto engineIdCString = engineNameToId(MIOPEN_ENGINE_NAME);
+        const auto engineIdString = engineNameToId(std::string(MIOPEN_ENGINE_NAME));
+        const auto engineIdStringView = engineNameToId(std::string_view(MIOPEN_ENGINE_NAME));
 
         EXPECT_EQ(engineIdCString, engineIdString);
         EXPECT_EQ(engineIdCString, engineIdStringView);
     }
 
     {
-        auto engineIdCString = engineNameToId(HIPBLASLT_ENGINE_NAME);
-        auto engineIdString = engineNameToId(std::string(HIPBLASLT_ENGINE_NAME));
-        auto engineIdStringView = engineNameToId(std::string_view(HIPBLASLT_ENGINE_NAME));
+        const auto engineIdCString = engineNameToId(HIPBLASLT_ENGINE_NAME);
+        const auto engineIdString = engineNameToId(std::string(HIPBLASLT_ENGINE_NAME));
+        const auto engineIdStringView = engineNameToId(std::string_view(HIPBLASLT_ENGINE_NAME));
 
         EXPECT_EQ(engineIdCString, engineIdString);
         EXPECT_EQ(engineIdCString, engineIdStringView);
@@ -187,6 +234,20 @@ TEST_F(TestEngineNames, EngineNameOrIdParsesPlusSignedDecimalId)
 TEST_F(TestEngineNames, EngineNameOrIdTreatsBarePlusAsName)
 {
     EXPECT_EQ(engineNameOrIdToId("+"), engineNameToId("+"));
+}
+
+TEST_F(TestEngineNames, EngineNameOrIdTreatsASecondSignAsName)
+{
+    EXPECT_EQ(engineNameOrIdToId("+-5"), engineNameToId("+-5"));
+    EXPECT_NE(engineNameOrIdToId("+-5"), -5);
+    EXPECT_EQ(engineNameOrIdToId("++5"), engineNameToId("++5"));
+}
+
+// Every string yields an ID: a hex token too wide for 64 bits names an engine rather
+// than being rejected or truncated.
+TEST_F(TestEngineNames, EngineNameOrIdHashesAnOverflowingHexIdAsName)
+{
+    EXPECT_EQ(engineNameOrIdToId("0x1FFFFFFFFFFFFFFFF"), engineNameToId("0x1FFFFFFFFFFFFFFFF"));
 }
 
 TEST_F(TestEngineNames, EngineNameOrIdParsesHexId)

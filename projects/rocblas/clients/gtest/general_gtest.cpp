@@ -29,10 +29,16 @@
 
 #include "client_utility.hpp"
 
+#include <cmath>
+#include <limits>
 #include <vector>
 
 #include "../../library/src/include/check_numerics_matrix.hpp"
 #include "../../library/src/include/check_numerics_vector.hpp"
+
+#ifdef BUILD_WITH_TENSILE
+#include "../../library/src/include/tensile_host.hpp"
+#endif
 
 namespace
 {
@@ -156,6 +162,23 @@ namespace
 
         result = 1.0 / T(1.0, 0.0);
         EXPECT_EQ(result, T(1.0, 0.0));
+
+        // complex-real multiplication and division act component by component
+        R denorm = std::numeric_limits<R>::denorm_min();
+        R inf    = std::numeric_limits<R>::infinity();
+
+        result = T(0, 2 * denorm) / denorm;
+        EXPECT_EQ(std::real(result), R(0));
+        EXPECT_EQ(std::imag(result), R(2));
+
+        result = T(inf, 1) * R(2);
+        EXPECT_EQ(std::real(result), inf);
+        EXPECT_EQ(std::imag(result), R(2));
+
+        // operator== does not distinguish -0 from +0, so check the sign bits
+        result = T(-R(0), -R(0)) * R(2);
+        EXPECT_TRUE(std::real(result) == 0 && std::signbit(std::real(result)));
+        EXPECT_TRUE(std::imag(result) == 0 && std::signbit(std::imag(result)));
 
         int exact_zeros = 0;
         for(int i = 0; i < 10; i++)
@@ -309,12 +332,19 @@ namespace
     {
         size_t size = 0;
         EXPECT_ROCBLAS_STATUS(size_fn(&size), rocblas_status_success);
-        ASSERT_GT(size, 1u);
+        ASSERT_GT(size, 0); // minimally the string termination character
 
-        std::vector<char> buf(size - 1, 'x');
-        std::vector<char> before = buf;
-        EXPECT_ROCBLAS_STATUS(copy_fn(buf.data(), buf.size()), rocblas_status_invalid_size);
-        EXPECT_EQ(before, buf);
+        EXPECT_ROCBLAS_STATUS(copy_fn(nullptr, 1), rocblas_status_invalid_pointer);
+
+        if(size > 0)
+        {
+            std::vector<char> buf(size - 1, 'x');
+            std::vector<char> before = buf;
+            rocblas_status    expected_status
+                = size > 1 ? rocblas_status_invalid_size : rocblas_status_invalid_pointer;
+            EXPECT_ROCBLAS_STATUS(copy_fn(buf.data(), buf.size()), expected_status);
+            EXPECT_EQ(before, buf);
+        }
     }
 
     template <typename...>
@@ -324,6 +354,8 @@ namespace
         {
             expect_get_string_rejects_short_buffer(rocblas_get_version_string_size,
                                                    rocblas_get_version_string);
+
+            // hash string may be empty
             expect_get_string_rejects_short_buffer(rocblas_get_commit_hash_string_size,
                                                    rocblas_get_commit_hash_string);
         }
@@ -352,6 +384,64 @@ namespace
         CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(testing_get_string<>{}(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(get_string);
+
+    // Tensile library-file name matching
+#ifdef BUILD_WITH_TENSILE
+    template <typename...>
+    struct testing_tensile_library_filename : rocblas_test_valid
+    {
+        void operator()(const Arguments&)
+        {
+            // Lazy-loading scheme: only TensileLibrary_lazy* filenames match.
+            EXPECT_TRUE(
+                rocblas_tensile_is_library_filename("TensileLibrary_lazy_gfx1100.dat", true));
+            EXPECT_TRUE(rocblas_tensile_is_library_filename("TensileLibrary_lazy.dat", true));
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("TensileLibrary_gfx1100.dat", true));
+
+            // Per-arch scheme: only TensileLibrary_gfx* filenames match.
+            EXPECT_TRUE(rocblas_tensile_is_library_filename("TensileLibrary_gfx1100.dat", false));
+            EXPECT_FALSE(
+                rocblas_tensile_is_library_filename("TensileLibrary_lazy_gfx1100.dat", false));
+
+            // Unrelated names never match, in either scheme.
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("README.md", true));
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("README.md", false));
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("", true));
+
+            // The filename is only ever compared literally — characters that are
+            // regex metacharacters (the original crash trigger) are treated as
+            // plain text and must not match the library prefixes.
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("x-deploy", true));
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("\\x-deploy", true));
+            EXPECT_FALSE(rocblas_tensile_is_library_filename("c:\\deploy", false));
+        }
+    };
+
+    struct tensile_library_filename
+        : RocBLAS_Test<tensile_library_filename, testing_tensile_library_filename>
+    {
+        static bool type_filter(const Arguments&)
+        {
+            return true;
+        }
+
+        static bool function_filter(const Arguments& arg)
+        {
+            return !strcmp(arg.function, "tensile_library_filename");
+        }
+
+        static std::string name_suffix(const Arguments& arg)
+        {
+            return RocBLAS_TestName<tensile_library_filename>(arg.name);
+        }
+    };
+
+    TEST_P(tensile_library_filename, auxiliary)
+    {
+        CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(testing_tensile_library_filename<>{}(GetParam()));
+    }
+    INSTANTIATE_TEST_CATEGORIES(tensile_library_filename);
+#endif // BUILD_WITH_TENSILE
 
     //
     // check numerics

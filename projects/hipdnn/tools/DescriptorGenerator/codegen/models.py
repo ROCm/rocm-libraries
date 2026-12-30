@@ -100,6 +100,12 @@ class TensorField:
     required: bool = True
     frontend_getter: str = ""
     expected_data_type: str = ""
+    # The tensor's contents, not its shape, decide how much work the node does
+    # (ragged offsets, valid lengths, page tables, block masks, routing offsets).
+    work_data_dependent: bool = False
+    # TENSOR_DIRECTIONS member: whether the node reads ("input") or writes ("output")
+    # the tensor. Selects the field's matcher_input_tensor or matcher_output_tensor flag.
+    direction: str = "input"
 
     @property
     def camel_name(self) -> str:
@@ -138,6 +144,31 @@ class TensorField:
     def frontend_setter(self) -> str:
         """Derive setter method name for unpacker."""
         return f"set_{self.name}"
+
+    @property
+    def fbs_declaration(self) -> str:
+        """The FBS table field declaration with its annotations."""
+        default = "" if self.required else " = null"
+        attributes = _fbs_uid_attributes(self)
+        return f'{self.fbs_field}: long{default} ({attributes}, matcher_name: "{self.matcher_name}")'
+
+    @property
+    def matcher_name(self) -> str:
+        """The edge name a UED pattern binds the field by: the FBS field without its
+        ``_tensor_uid`` suffix (graph.fbs, ``matcher_name``)."""
+        return self.fbs_field.removesuffix("_tensor_uid")
+
+
+TENSOR_DIRECTIONS = ("input", "output")
+
+
+def _fbs_uid_attributes(tensor_field) -> str:
+    """FBS attribute list of a tensor-reference field, without its matcher_name."""
+    attributes = ["cache_uid"]
+    if tensor_field.work_data_dependent:
+        attributes.append("work_data_dependent")
+    attributes.append(f"matcher_{tensor_field.direction}_tensor")
+    return ", ".join(attributes)
 
 
 def _to_camel_case(snake: str) -> str:
@@ -498,6 +529,11 @@ class TensorArrayField:
     required: bool = False
     test_uids: list[int] = field(default_factory=list)
     test_label: str = ""
+    # See TensorField.work_data_dependent.
+    work_data_dependent: bool = False
+    # See TensorField.direction. An array field carries no matcher_name: a UED pattern
+    # never binds it.
+    direction: str = "input"
 
     @property
     def member_name(self) -> str:
@@ -517,6 +553,11 @@ class TensorArrayField:
         "set_peer_stats". Otherwise uses "set_{name}".
         """
         return _derive_frontend_setter_name(self.frontend_getter, self.name)
+
+    @property
+    def fbs_declaration(self) -> str:
+        """The FBS table field declaration with its annotations."""
+        return f"{self.fbs_field}: [long] ({_fbs_uid_attributes(self)})"
 
 
 @dataclass
@@ -869,6 +910,9 @@ class OperationConfig:
     class_name: str
     fbs_table: str
     fbs_generated_header: str
+    # The table's matcher_opcode, the name a UED pattern uses for the op. The naming
+    # convention is in graph.fbs.
+    matcher_opcode: str = ""
 
     descriptor_type: DescriptorTypeConfig = field(default_factory=DescriptorTypeConfig)
     operation_attr_prefix: str = ""
@@ -959,6 +1003,41 @@ class OperationConfig:
     @property
     def node_attributes_union_member(self) -> str:
         return self.fbs_table
+
+    @property
+    def fbs_schema_filename(self) -> str:
+        """The schema file flatc compiles into ``fbs_generated_header``."""
+        return self.fbs_generated_header.removesuffix("_generated.h") + ".fbs"
+
+    @property
+    def fbs_tensor_declarations(self) -> list[str]:
+        """Annotated FBS declarations of every tensor-reference field."""
+        return [f.fbs_declaration for f in self.tensor_fields] + [
+            f.fbs_declaration for f in self.tensor_array_fields
+        ]
+
+    @property
+    def work_data_dependent_fields(self) -> list[str]:
+        """FBS names of the tensor fields whose contents decide the node's work."""
+        return [
+            f.fbs_field
+            for f in [*self.tensor_fields, *self.tensor_array_fields]
+            if f.work_data_dependent
+        ]
+
+    @property
+    def work_model_test_tensors(self) -> list[tuple[TensorField, Optional[list[int]]]]:
+        """Required tensor fields of the work-model test graph with their test dims.
+
+        ``single()`` in TestEngineFeatures.cpp numbers tensors 1, 2, ... in this order.
+        Dims are None when ``test_data.tensor_configs`` gives none for the field.
+        """
+        dims = {
+            name: config.dims
+            for name, config in self.test_data.tensor_configs.items()
+            if config.dims
+        }
+        return [(f, dims.get(f.name)) for f in self.tensor_fields if f.required]
 
     @property
     def header_filename(self) -> str:

@@ -201,6 +201,22 @@ class TestResidualGates(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("LDS", why)
 
+    def test_a_scan_is_admitted_only_when_its_tile_builder_is(self):
+        # head_k=32 and 96 pass every rule the scan itself has and fail the tile
+        # builder; admitting the scan alone would leave a kernel nothing feeds.
+        for head_k, buildable in ((32, False), (64, True), (96, False), (128, True)):
+            with self.subTest(head_k=head_k):
+                prep_ok, _ = _candidate(_PREP).admits(
+                    _req(head_k=head_k, algorithm="chunk_prep")
+                )
+                self.assertEqual(prep_ok, buildable)
+                req = _req(head_k=head_k, algorithm="chunk_scan")
+                self.assertTrue(_candidate(_SCAN).capability.check(req)[0])
+                ok, why = _candidate(_SCAN).admits(req)
+                self.assertEqual(ok, buildable, why)
+                if not buildable:
+                    self.assertIn("tile builder for this scan is unbuildable", why)
+
 
 class TestGeometry(unittest.TestCase):
     def test_fused_grid_is_one_workgroup_per_partitioned_head(self):

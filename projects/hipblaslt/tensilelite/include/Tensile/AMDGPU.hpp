@@ -27,6 +27,7 @@
 #pragma once
 
 #include <Tensile/Tensile.hpp>
+#include <atomic>
 #include <optional>
 
 namespace TensileLite
@@ -89,7 +90,8 @@ namespace TensileLite
             gfx1171 = 1171,
             gfx1200 = 1200,
             gfx1201 = 1201,
-            gfx1250 = 1250
+            gfx1250 = 1250,
+            gfx1251 = 1251
         };
 
         static Processor toProcessor(std::string archName)
@@ -194,6 +196,10 @@ namespace TensileLite
             {
                 return Processor::gfx1201;
             }
+            else if(archName.find("gfx1251") != std::string::npos)
+            {
+                return Processor::gfx1251;
+            }
             else if(archName.find("gfx1250") != std::string::npos)
             {
                 return Processor::gfx1250;
@@ -257,6 +263,8 @@ namespace TensileLite
                 return "gfx1201";
             case AMDGPU::Processor::gfx1250:
                 return "gfx1250";
+            case AMDGPU::Processor::gfx1251:
+                return "gfx1251";
             case AMDGPU::Processor::gfx000:
                 return "gfx000";
             }
@@ -286,7 +294,28 @@ namespace TensileLite
         size_t      fixedStaggerUMapping     = std::numeric_limits<size_t>::max();
         size_t      fixedStaggerU            = std::numeric_limits<size_t>::max();
         size_t      fixedStaggerUStrideShift = std::numeric_limits<size_t>::max();
-        mutable int isStandardCUs            = -1; // -1: unset, 0:false, 1:true
+        // Lazily computed by isStandardCU(); -1: unset, 0:false, 1:true.
+        // Readers may observe this while it is published, so the store is atomic.
+        // AMDGPU is copied as a cache key. std::atomic is not copyable, so a copy
+        // snapshots the current value.
+        struct LazyFlag
+        {
+            LazyFlag() = default;
+            LazyFlag(LazyFlag const& other)
+                : value(other.value.load())
+            {
+            }
+            LazyFlag& operator=(LazyFlag const& other)
+            {
+                value.store(other.value.load());
+                return *this;
+            }
+
+            std::atomic<int> value{-1};
+        };
+        static_assert(sizeof(LazyFlag) == sizeof(int) && alignof(LazyFlag) == alignof(int),
+                      "LazyFlag must keep the size and alignment of the int it replaced");
+        mutable LazyFlag isStandardCUs;
         std::string deviceName;
 
         virtual bool   isStandardCU() const;

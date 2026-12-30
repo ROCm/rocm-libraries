@@ -31,6 +31,8 @@
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnmat.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -41,140 +43,6 @@
 
 using namespace hipsparse;
 using namespace hipsparse_test;
-
-template <typename I, typename J, typename T>
-void testing_spmm_batched_csr_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int32_t              m         = 100;
-    int32_t              n         = 100;
-    int32_t              k         = 100;
-    int64_t              nnz       = 100;
-    float                alpha     = 0.6;
-    float                beta      = 0.2;
-    size_t               safe_size = 100;
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOrder_t     order     = HIPSPARSE_ORDER_COL;
-    hipsparseIndexBase_t idxBase   = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxTypeI  = HIPSPARSE_INDEX_64I;
-    hipsparseIndexType_t idxTypeJ  = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType  = HIP_R_32F;
-
-#if(CUDART_VERSION >= 11003)
-    hipsparseSpMMAlg_t alg = HIPSPARSE_SPMM_CSR_ALG1;
-#else
-    hipsparseSpMMAlg_t alg = HIPSPARSE_MM_ALG_DEFAULT;
-#endif
-
-    hipsparseLocalHandle_t handle;
-
-    auto dptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int64_t) * safe_size), device_free};
-    auto dcol_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int32_t) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dB_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dC_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int64_t* dptr = (int64_t*)dptr_managed.get();
-    int32_t* dcol = (int32_t*)dcol_managed.get();
-    float*   dval = (float*)dval_managed.get();
-    float*   dB   = (float*)dB_managed.get();
-    float*   dC   = (float*)dC_managed.get();
-    void*    dbuf = (void*)dbuf_managed.get();
-
-    // SpMM structures
-    hipsparseSpMatDescr_t A;
-    hipsparseDnMatDescr_t B, C;
-
-    // Create SpMM structures
-    verify_hipsparse_status_success(
-        hipsparseCreateCsr(&A, m, k, nnz, dptr, dcol, dval, idxTypeI, idxTypeJ, idxBase, dataType),
-        "success");
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&B, k, n, k, dB, dataType, order),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&C, m, n, m, dC, dataType, order),
-                                    "success");
-
-    int     batch_count_A;
-    int     batch_count_B;
-    int     batch_count_C;
-    int64_t offsets_batch_stride_A;
-    int64_t columns_values_batch_stride_A;
-    int64_t batch_stride_B;
-    int64_t batch_stride_C;
-
-    // C_i = A * B_i
-    batch_count_A                 = 1;
-    batch_count_B                 = 10;
-    batch_count_C                 = 5;
-    offsets_batch_stride_A        = 0;
-    columns_values_batch_stride_A = 0;
-    batch_stride_B                = k * n;
-    batch_stride_C                = m * n;
-    verify_hipsparse_status_success(
-        hipsparseCsrSetStridedBatch(
-            A, batch_count_A, offsets_batch_stride_A, columns_values_batch_stride_A),
-        "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(B, batch_count_B, batch_stride_B),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(C, batch_count_C, batch_stride_C),
-                                    "success");
-
-    verify_hipsparse_status_invalid_value(
-        hipsparseSpMM(handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, dbuf),
-        "Error: Combination of strided batch parameters is invald");
-
-    // C_i = A_i * B
-    batch_count_A                 = 10;
-    batch_count_B                 = 1;
-    batch_count_C                 = 5;
-    offsets_batch_stride_A        = (m + 1);
-    columns_values_batch_stride_A = nnz;
-    batch_stride_B                = 0;
-    batch_stride_C                = m * n;
-    verify_hipsparse_status_success(
-        hipsparseCsrSetStridedBatch(
-            A, batch_count_A, offsets_batch_stride_A, columns_values_batch_stride_A),
-        "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(B, batch_count_B, batch_stride_B),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(C, batch_count_C, batch_stride_C),
-                                    "success");
-
-    verify_hipsparse_status_invalid_value(
-        hipsparseSpMM(handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, dbuf),
-        "Error: Combination of strided batch parameters is invald");
-
-    // C_i = A_i * B_i
-    batch_count_A                 = 10;
-    batch_count_B                 = 10;
-    batch_count_C                 = 5;
-    offsets_batch_stride_A        = (m + 1);
-    columns_values_batch_stride_A = nnz;
-    batch_stride_B                = k * n;
-    batch_stride_C                = m * n;
-    verify_hipsparse_status_success(
-        hipsparseCsrSetStridedBatch(
-            A, batch_count_A, offsets_batch_stride_A, columns_values_batch_stride_A),
-        "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(B, batch_count_B, batch_stride_B),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseDnMatSetStridedBatch(C, batch_count_C, batch_stride_C),
-                                    "success");
-
-    verify_hipsparse_status_invalid_value(
-        hipsparseSpMM(handle, transA, transB, &alpha, A, B, &beta, C, dataType, alg, dbuf),
-        "Error: Combination of strided batch parameters is invald");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpMat(A), "success");
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(B), "success");
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(C), "success");
-#endif
-}
 
 template <typename I, typename J, typename T>
 void testing_spmm_batched_csr(Arguments argus)
@@ -344,15 +212,12 @@ void testing_spmm_batched_csr(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseSpMatDescr_t A;
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateCsr(&A, A_m, A_n, nnz_A, dptr, dcol, dval, typeI, typeJ, idx_base, typeT));
+    hipsparseLocalCsr A(A_m, A_n, nnz_A, dptr, dcol, dval, typeI, typeJ, idx_base, typeT);
 
     // Create dense matrices
-    hipsparseDnMatDescr_t B, C1, C2;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&B, B_m, B_n, ldb, dB, typeT, orderB));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&C1, C_m, C_n, ldc, dC_1, typeT, orderC));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&C2, C_m, C_n, ldc, dC_2, typeT, orderC));
+    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeT, orderB);
+    hipsparseLocalDnMat C1(C_m, C_n, ldc, dC_1, typeT, orderC);
+    hipsparseLocalDnMat C2(C_m, C_n, ldc, dC_2, typeT, orderC);
 
     CHECK_HIPSPARSE_ERROR(hipsparseCsrSetStridedBatch(
         A, batch_count_A, offsets_batch_stride_A, columns_values_batch_stride_A));
@@ -373,8 +238,8 @@ void testing_spmm_batched_csr(Arguments argus)
     }
 #endif
 
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, bufferSize));
+    auto  buffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* buffer         = buffer_managed.get();
 
     if(argus.call_preprocess)
     {
@@ -507,12 +372,6 @@ void testing_spmm_batched_csr(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIP_ERROR(hipFree(buffer));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(A));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(B));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(C1));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(C2));
 
 #endif
 }

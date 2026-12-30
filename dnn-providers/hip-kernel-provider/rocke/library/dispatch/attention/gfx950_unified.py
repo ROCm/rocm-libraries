@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Tuple
 
 from kernels.common.attention_unified import supports_native_unified_attention
+from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
 from rocke.dispatch.core import (
     Capability,
     CandidateRegistry,
@@ -25,11 +26,13 @@ from .common import (
     AttentionRequest,
     AttentionSpec,
     FAMILY,
-    _problem,
+    attention_problem,
     _request_errors,
     _selector_matches,
 )
+from .axes import _CODEPATH_KNOBS
 from .candidate import make_tuning_candidate
+from .tuning_specs import NUM_SEGMENTS
 from .unified_rules import AttentionGeometryVariant
 
 
@@ -71,20 +74,44 @@ def _variants():
                         block_m_per_warp=32,
                         compile_backend=backend,
                     )
-    # gfx950 3D has fixed BLOCK_M=16 and T=block_size; segment count is the
-    # load-balancing geometry exposed by the kernel.
-    for segments in (8, 16, 32, 64, 128):
-        yield AttentionGeometryVariant(
-            arch="gfx950",
-            path="3d",
-            codepath="splitkv",
-            builder_kind="tiled_3d",
-            tile_policy="1x",
-            num_segments=segments,
-        )
+    # gfx950 3D has fixed BLOCK_M=16; the KV tile spans 1, 2, 4 or 8 pages
+    # (multi-page tiles), and the segment count is the load-balancing
+    # geometry exposed by the kernel: a fixed count, or 0 for the
+    # dispatcher's split-rule count.
+    for tile in _TILES:
+        for segments in NUM_SEGMENTS + (0,):
+            yield AttentionGeometryVariant(
+                arch="gfx950",
+                path="3d",
+                codepath="splitkv",
+                builder_kind="tiled_3d",
+                tile_policy=tile,
+                num_segments=segments,
+            )
 
 
 GFX950_TUNING_VARIANTS = tuple(_variants())
+
+# The gfx950 D256 candidate's algorithm (see _make_gfx950_d256_candidate),
+# named so a caller outside this package (the SDPA gate) does not have to
+# reconstruct the literal.
+D256_GFX950_ALGORITHM = "d256_gfx950"
+
+
+def _variant_features(variant: AttentionGeometryVariant) -> frozenset:
+    """Additive bias is declared on every 3D geometry (the 3D spec has one
+    score path, which adds it) and on the 2D geometries whose fixed codepath
+    knobs select a score path the spec accepts a bias on
+    (``score_path_adds_bias``, the rule the 2D spec enforces)."""
+    if variant.path == "3d":
+        return frozenset({"attn_bias"})
+    knobs = _CODEPATH_KNOBS.get((variant.arch, variant.codepath), {})
+    if score_path_adds_bias(
+        use_mfma_32x32=bool(knobs.get("use_mfma_32x32", False)),
+        use_transposed_qk_32x32=bool(knobs.get("use_transposed_qk_32x32", False)),
+    ):
+        return frozenset({"attn_bias"})
+    return frozenset()
 
 
 def _make_gfx950_d256_candidate() -> KernelCandidate:
@@ -115,11 +142,11 @@ def _make_gfx950_d256_candidate() -> KernelCandidate:
         ok, why = _selector_matches(req, candidate)
         if not ok:
             return False, why
-        problem = _problem(req)
+        problem = attention_problem(req)
         ok, why = supports_native_unified_attention(problem, arch=req.arch)
         if not ok:
             return False, why
-        if problem.select_path() != "2d":
+        if problem.select_path(req.arch) != "2d":
             return False, "problem routes to 3D, not 2D"
         from kernels.common.attention_unified import _d256_gfx950_cohort
 
@@ -132,7 +159,7 @@ def _make_gfx950_d256_candidate() -> KernelCandidate:
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, AttentionRequest)
-        problem = _problem(req)
+        problem = attention_problem(req)
         from kernels.common.attention_unified import _d256_gfx950_spec_overrides
 
         return AttentionSpec(
@@ -144,12 +171,15 @@ def _make_gfx950_d256_candidate() -> KernelCandidate:
             num_kv_heads=problem.num_kv_heads,
             name="rocke_attention_gfx950_d256",
             tiled_overrides=tuple(sorted(_d256_gfx950_spec_overrides().items())),
+            causal_top_left=problem.causal_top_left,
+            right_bound=problem.right_bound,
+            sliding_window=problem.sliding_window,
         )
 
     candidate = KernelCandidate(
         name=name,
         family=FAMILY,
-        algorithm="d256_gfx950",
+        algorithm=D256_GFX950_ALGORITHM,
         spec_id=spec_id,
         abi_version=ATTENTION_ABI_VERSION,
         priority=5,
@@ -176,6 +206,6 @@ def register(route: CandidateRegistry, execution: CandidateRegistry) -> None:
     """The D256 fast path routes only; each tuning geometry goes on both."""
     route.register(_make_gfx950_d256_candidate())
     for variant in GFX950_TUNING_VARIANTS:
-        candidate = make_tuning_candidate(variant)
+        candidate = make_tuning_candidate(variant, _variant_features(variant))
         route.register(candidate)
         execution.register(candidate)

@@ -74,6 +74,8 @@ class TestSdpaAttributeBindings:
             ("attn_scale", "attn_scale"),
             ("seq_len_q", "seq_len_q"),
             ("seq_len_kv", "seq_len_kv"),
+            ("cu_seq_len_q", "cu_seq_len_q"),
+            ("cu_seq_len_kv", "cu_seq_len_kv"),
             ("seed", "seed"),
             ("offset", "offset"),
             ("dropout_mask", "dropout_mask"),
@@ -130,12 +132,12 @@ class TestSdpaAttributeBindings:
                 ("set_generate_stats", (True,), "generate_stats", True),
                 ("set_alibi_mask", (True,), "alibi_mask", True),
                 ("set_padding_mask", (True,), "padding_mask", True),
-                ("set_causal_mask", (True,), "causal_mask", True),
+                ("set_causal_mask", (True,), "right_bound", 0),
                 (
                     "set_causal_mask_bottom_right",
                     (True,),
-                    "causal_mask_bottom_right",
-                    True,
+                    "diagonal_alignment",
+                    hipdnn.DiagonalAlignment.BOTTOM_RIGHT,
                 ),
                 # set_dropout(prob, mask, scale) is a convenience wrapper over the
                 # standalone dropout setters; mask and scale round-trip there.
@@ -194,6 +196,9 @@ class TestSdpaAttributeBindings:
             "dk",
             "dv",
             "dbias",
+            "sink_token",
+            "dsink_token",
+            "rng_dump",
         )
         tensors = {
             suffix: hipdnn.Tensor.create([1], hipdnn.DataType.FLOAT)
@@ -218,12 +223,12 @@ class TestSdpaAttributeBindings:
                 ),
                 ("set_alibi_mask", (True,), "alibi_mask", True),
                 ("set_padding_mask", (True,), "padding_mask", True),
-                ("set_causal_mask", (True,), "causal_mask", True),
+                ("set_causal_mask", (True,), "right_bound", 0),
                 (
                     "set_causal_mask_bottom_right",
                     (True,),
-                    "causal_mask_bottom_right",
-                    True,
+                    "diagonal_alignment",
+                    hipdnn.DiagonalAlignment.BOTTOM_RIGHT,
                 ),
                 (
                     "set_dropout",
@@ -234,6 +239,14 @@ class TestSdpaAttributeBindings:
                 ("set_attn_scale", (0.5,), "attn_scale_value", 0.5),
                 ("set_diagonal_band_left_bound", (1,), "left_bound", 1),
                 ("set_diagonal_band_right_bound", (2,), "right_bound", 2),
+                ("set_max_total_seq_len_q", (7,), "max_total_seq_len_q", 7),
+                ("set_max_total_seq_len_kv", (9,), "max_total_seq_len_kv", 9),
+                (
+                    "set_deterministic_algorithm",
+                    (True,),
+                    "is_deterministic_algorithm",
+                    True,
+                ),
                 (
                     "set_diagonal_alignment",
                     (hipdnn.DiagonalAlignment.TOP_LEFT,),
@@ -242,3 +255,44 @@ class TestSdpaAttributeBindings:
                 ),
             ),
         )
+
+    def test_backward_new_members_default_and_assign_directly(self):
+        attributes = hipdnn.SdpaBackwardAttributes()
+        assert attributes.is_deterministic_algorithm is False
+        assert attributes.max_total_seq_len_q is None
+        assert attributes.max_total_seq_len_kv is None
+        assert attributes.get_sink_token() is None
+        assert attributes.get_dsink_token() is None
+        assert attributes.get_rng_dump() is None
+
+        attributes.is_deterministic_algorithm = True
+        attributes.max_total_seq_len_q = 11
+        attributes.max_total_seq_len_kv = 13
+        assert attributes.is_deterministic_algorithm is True
+        assert attributes.max_total_seq_len_q == 11
+        assert attributes.max_total_seq_len_kv == 13
+
+    @pytest.mark.parametrize(
+        "attributes_type", [hipdnn.SdpaAttributes, hipdnn.SdpaBackwardAttributes]
+    )
+    def test_causal_setters_set_alignment_and_right_bound(self, attributes_type):
+        top_left = attributes_type()
+        top_left.set_diagonal_alignment(hipdnn.DiagonalAlignment.BOTTOM_RIGHT)
+        top_left.set_causal_mask(True)
+        assert top_left.diagonal_alignment == hipdnn.DiagonalAlignment.TOP_LEFT
+        assert top_left.right_bound == 0
+        assert top_left.causal_mask is False
+        assert top_left.left_bound is None
+
+        bottom_right = attributes_type()
+        bottom_right.set_causal_mask_bottom_right(True)
+        assert bottom_right.diagonal_alignment == hipdnn.DiagonalAlignment.BOTTOM_RIGHT
+        assert bottom_right.right_bound == 0
+        assert bottom_right.causal_mask_bottom_right is False
+
+        unchanged = attributes_type()
+        default_alignment = unchanged.diagonal_alignment
+        unchanged.set_causal_mask(False)
+        unchanged.set_causal_mask_bottom_right(False)
+        assert unchanged.right_bound is None
+        assert unchanged.diagonal_alignment == default_alignment

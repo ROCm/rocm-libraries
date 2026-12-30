@@ -25,6 +25,7 @@
 
 #include "internal/generic/rocsparse_spsv.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
@@ -292,10 +293,6 @@ namespace rocsparse
         }
         case rocsparse_format_ell:
         {
-#ifndef ROCSPARSE_WITH_ELL_TRSV
-            // ELL support disabled at build time (BUILD_WITH_ELL_TRSV=OFF).
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-#else
             switch(stage)
             {
             case rocsparse_spsv_stage_buffer_size:
@@ -346,7 +343,6 @@ namespace rocsparse
             // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
             // LCOV_EXCL_STOP
-#endif
         }
         case rocsparse_format_bsr:
         case rocsparse_format_bell:
@@ -416,6 +412,11 @@ try
     ROCSPARSE_CHECKARG(3, mat, (mat->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(4, x, (x->data_type != compute_type), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(5, y, (y->data_type != compute_type), rocsparse_status_not_implemented);
+
+    // op(A) * y = alpha * x with a square A
+    ROCSPARSE_CHECKARG(3, mat, (!rocsparse::is_square(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(4, x, (x->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
+    ROCSPARSE_CHECKARG(5, y, (y->size != rocsparse::num_rows(mat)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::spsv(handle, trans, alpha, mat, x, y, alg, stage, buffer_size, temp_buffer));

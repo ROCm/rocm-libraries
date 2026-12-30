@@ -66,6 +66,8 @@ extern "C" {
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA or \p opB is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid,
 *          or the \p mat_A, \p mat_B, \p mat_C, or \p buffer_size pointer is invalid.
 *  \retval rocsparse_status_not_implemented
@@ -120,6 +122,8 @@ rocsparse_status rocsparse_sddmm_buffer_size(rocsparse_handle            handle,
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA or \p opB is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
 *          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
 *  \retval rocsparse_status_not_implemented
@@ -189,7 +193,7 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  <table>
 *  <tr><th>Algorithms                        <th>Deterministic  <th>Preprocessing  <th>Notes
 *  <tr><td>rocsparse_sddmm_alg_default</td>  <td>Yes</td>       <td>No</td>        <td>Uses the sparsity pattern of matrix C to perform a limited set of dot products. </td>
-*  <tr><td>rocsparse_sddmm_alg_dense</td>    <td>Yes</td>       <td>No</td>        <td>Explicitly converts the matrix C into a dense matrix to perform a dense matrix multiply and add. </td>
+*  <tr><td>rocsparse_sddmm_alg_dense</td>    <td>Yes</td>       <td>No</td>        <td>Explicitly converts the matrix C into a dense matrix to perform a dense matrix multiply and add. Requires rocSPARSE to be built with rocBLAS, otherwise \ref rocsparse_status_not_implemented is returned. Deprecated, will be removed in a future release. </td>
 *  </table>
 *
 *  Currently, \p rocsparse_sddmm only supports the uniform precisions indicated in the table below. For the sparse matrix \f$C\f$, \p rocsparse_sddmm supports the index types
@@ -322,6 +326,8 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA, \p opB, \p compute\_type, or \p alg is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval rocsparse_status_invalid_size the dimensions of \f$op(A)\f$ and \f$op(B)\f$ are
+*          incompatible for multiplication, or the shape of their product does not match \p mat_C.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
 *          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
 *  \retval rocsparse_status_not_implemented

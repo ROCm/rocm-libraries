@@ -27,8 +27,10 @@ extent. Raw prep always keeps the 256-thread builder regardless of the split.
 from __future__ import annotations
 
 import dataclasses
+from numbers import Integral
 from typing import Tuple
 
+from kernels.common.kda_i32_span import i32_span_verdict
 from kernels.gfx950.kda_chunkwise import (
     KDA_DTYPES,
     KdaChunkPrepSpec,
@@ -110,12 +112,28 @@ def _scan_tile(req: GdnPrefillRequest, value_splits: int) -> KdaTileSpec:
             f"aligned_split_specs and add an on-device numeric case for it "
             f"before shipping a table that selects it."
         )
-    return KdaTileSpec(chunk=req.effective_chunk_size, **tile)
+    # KdaTileSpec.chunk is JSON-hashed through the scan spec's asdict, and
+    # effective_chunk_size passes an Integral (e.g. np.int64) through raw,
+    # so canonicalize it exactly like _scan_spec's head dims.
+    chunk = req.effective_chunk_size
+    return KdaTileSpec(
+        chunk=(
+            int(chunk)
+            if isinstance(chunk, Integral) and not isinstance(chunk, bool)
+            else chunk
+        ),
+        **tile,
+    )
 
 
 def _scan_spec(req: OperatorRequest) -> KdaChunkScanSpec:
     assert isinstance(req, GdnPrefillRequest)
     value_splits = value_splits_for(req.batch_heads)
+    # Request fields are copied as given: prefill_request_errors rejects a
+    # non-int dim and a non-bool flag rather than letting them be coerced.
+    # By the time a spec is built the request has passed that check, so the
+    # int() here only canonicalizes numpy integers for the JSON-hashed
+    # identity payload; a rejected value never reaches this line.
     return KdaChunkScanSpec(
         head_k=int(req.head_k_dim),
         head_v=int(req.head_v_dim),
@@ -123,8 +141,8 @@ def _scan_spec(req: OperatorRequest) -> KdaChunkScanSpec:
         tile=_scan_tile(req, value_splits),
         value_splits=value_splits,
         token_major_io=True,
-        has_initial_state=bool(req.has_initial_state),
-        store_final_state=bool(req.store_final_state),
+        has_initial_state=req.has_initial_state,
+        store_final_state=req.store_final_state,
     )
 
 
@@ -147,7 +165,14 @@ def _prep_spec(req: OperatorRequest) -> KdaChunkPrepSpec:
         has_dt_bias=True,
         lower_bound=-5.0,
         gate_kind="gdn",
-        kv_group=int(req.kv_group),
+        # Canonicalized like the head dims: a numpy pair of head counts
+        # leaves kv_group as np.int64, which the prep spec's JSON-hashed
+        # identity cannot serialize.
+        kv_group=(
+            int(req.kv_group)
+            if isinstance(req.kv_group, Integral) and not isinstance(req.kv_group, bool)
+            else req.kv_group
+        ),
     )
 
 
@@ -260,6 +285,20 @@ def _make_candidate(
             if req.spec_id.strip().lower() != spec_id:
                 return False, _SPLIT_ONLY
         ok, why = prefill_selector_matches(req, candidate)
+        if not ok:
+            return False, why
+        # The launch's own i32 span check (kernels.common.kda_i32_span), with the
+        # request's kv group as the launch passes it. It has no C++ mirror yet: the
+        # hipDNN dispatcher wiring must carry the same gate.
+        ok, why = i32_span_verdict(
+            batch=req.batch,
+            heads=req.num_v_heads,
+            tseq=req.seqlen,
+            head_k=req.head_k_dim,
+            head_v=req.head_v_dim,
+            chunk=req.effective_chunk_size,
+            kv_group=req.kv_group,
+        )
         if not ok:
             return False, why
         # Validators take the request, not just their own spec: the scan half

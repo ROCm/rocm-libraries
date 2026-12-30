@@ -479,6 +479,65 @@ namespace rocisa
         bool         isStore;
     };
 
+    // Cache-policy modifiers of the gfx1250 tensor ops (tensor_load_to_lds). Default fields
+    // (TH_NONE / SCOPE_NONE / NV_NONE) are not printed.
+    struct TENSORModifiers : public Container
+    {
+        TENSORModifiers(CacheScope   scope   = CacheScope::SCOPE_NONE,
+                        TemporalHint th      = TemporalHint::TH_NONE,
+                        NonVolatile  nv      = NonVolatile::NV_NONE,
+                        bool         isStore = false)
+            : Container()
+            , scope(scope)
+            , th(th)
+            , nv(nv)
+            , isStore(isStore)
+        {
+        }
+
+        TENSORModifiers(const TENSORModifiers& other)
+            : Container()
+            , scope(other.scope)
+            , th(other.th)
+            , nv(other.nv)
+            , isStore(other.isStore)
+        {
+        }
+
+        std::shared_ptr<Container> clone() const override
+        {
+            return std::make_shared<TENSORModifiers>(*this);
+        }
+
+        // Same order as the LLVM printer: th, scope, nv.
+        std::string toString() const override
+        {
+            const auto& asmCaps          = rocIsa::getInstance().getAsmCaps();
+            auto        hasSCOPEModifier = capOrDefault(asmCaps, "HasSCOPEModifier");
+            auto        hasTHModifier    = capOrDefault(asmCaps, "HasTHModifier");
+            auto        hasNVModifier    = capOrDefault(asmCaps, "HasNVModifier");
+            std::string kStr;
+            if(hasTHModifier && hasTemporalHint(th))
+            {
+                kStr += " th:" + ::rocisa::toString(th, isStore);
+            }
+            if(hasSCOPEModifier && scope != CacheScope::SCOPE_NONE)
+            {
+                kStr += " scope:" + ::rocisa::toString(scope);
+            }
+            if(hasNVModifier && nv != NonVolatile::NV_NONE)
+            {
+                kStr += " " + ::rocisa::toString(nv);
+            }
+            return kStr;
+        }
+
+        CacheScope   scope;
+        TemporalHint th;
+        NonVolatile  nv;
+        bool         isStore;
+    };
+
     struct SDWAModifiers : public Container
     {
         SDWAModifiers(SelectBit dst_sel    = SelectBit::SEL_NONE,
@@ -1111,6 +1170,18 @@ namespace rocisa
             return regName->toString();
         }
 
+        // Move this register reference forward by `count` registers: a numeric register
+        // bumps its index, a named one its last offset (adding one if it has none).
+        void advanceBy(int count)
+        {
+            if(!regName)
+                regIdx += count;
+            else if(regName->offsets.empty())
+                regName->offsets.push_back(count);
+            else
+                regName->offsets.back() += count;
+        }
+
         std::pair<std::shared_ptr<RegisterContainer>, std::shared_ptr<RegisterContainer>>
             splitRegContainer() const
         {
@@ -1265,6 +1336,24 @@ namespace rocisa
         int         holderIdx;
         int         holderType;
         std::vector<int> holderOffsets;
+        // gfx1250 logical-IR migration (Phase 4, HolderToGpr port): when >= 0, the
+        // Holder -> physical-GPR base add is DEFERRED to the C++ converter
+        // (toStinkyRegister does holderIdx + resolveBase) instead of Python
+        // assignGpr/HolderToGpr. Only the activation logicalize path sets it; -1
+        // keeps the legacy "resolve in Python (getCopiedRC)" behaviour.
+        int         resolveBase = -1;
+
+        void setResolveBase(int base)
+        {
+            resolveBase = base;
+        }
+
+        std::optional<int> getDeferredPhysicalIdx() const
+        {
+            if(resolveBase < 0 || holderType != 0)
+                return std::nullopt;
+            return resolveBase + holderIdx;
+        }
 
         HolderContainer(const std::string& regType, const std::string& holderName, float regNum)
             : RegisterContainer(regType, RegName(holderName), 0, regNum)
@@ -1299,6 +1388,7 @@ namespace rocisa
             , holderIdx(other.holderIdx)
             , holderType(other.holderType)
             , holderOffsets(other.holderOffsets)
+            , resolveBase(other.resolveBase)
         {
         }
 
@@ -1308,6 +1398,7 @@ namespace rocisa
             , holderIdx(other.holderIdx)
             , holderType(other.holderType)
             , holderOffsets(std::move(other.holderOffsets))
+            , resolveBase(other.resolveBase)
         {
         }
 
@@ -1320,6 +1411,7 @@ namespace rocisa
                 holderIdx  = other.holderIdx;
                 holderType = other.holderType;
                 holderOffsets = other.holderOffsets;
+                resolveBase = other.resolveBase;
             }
             return *this;
         }
@@ -1333,6 +1425,7 @@ namespace rocisa
                 holderIdx  = other.holderIdx;
                 holderType = other.holderType;
                 holderOffsets = std::move(other.holderOffsets);
+                resolveBase = other.resolveBase;
             }
             return *this;
         }

@@ -44,6 +44,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <numeric>
 #include <stdint.h>
 #include <vector>
 
@@ -376,7 +377,7 @@ TYPED_TEST(RocprimDeviceTransformTests, TernaryTransform)
             // Calculate expected results on host
             std::vector<U> expected(input1.size());
 
-            transform_nary(ternary_transform<T1, T2, T1, U>(),
+            transform_nary(ternary_transform<T1, T2, T2, U>(),
                            input1.size(),
                            expected.begin(),
                            input1.begin(),
@@ -394,7 +395,7 @@ TYPED_TEST(RocprimDeviceTransformTests, TernaryTransform)
                 rocprim::tuple(d_input1.get(), d_input2.get(), d_input3.get()),
                 test_utils::wrap_in_identity_iterator<use_identity_iterator>(d_output.get()),
                 input1.size(),
-                ternary_transform<T1, T2, T1, U>(),
+                ternary_transform<T1, T2, T2, U>(),
                 stream,
                 debug_synchronous));
 
@@ -419,6 +420,371 @@ TYPED_TEST(RocprimDeviceTransformTests, TernaryTransform)
                 HIP_CHECK(hipStreamDestroy(stream));
             }
         }
+    }
+}
+
+template<class T>
+struct predicate_t
+{
+    __device__ __host__
+    inline constexpr bool operator()(const T& value) const
+    {
+        return (value > T{10});
+    }
+};
+
+TYPED_TEST(RocprimDeviceTransformTests, TransformPredicate)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T                                     = typename TestFixture::input_type;
+    using U                                     = T;
+    static constexpr bool use_identity_iterator = TestFixture::use_identity_iterator;
+    using Config                                = size_limit_config_t<TestFixture::size_limit>;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(auto size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = 0; // default
+            if(TestFixture::use_graphs)
+            {
+                // Default stream does not support hipGraph stream capture, so create one
+                HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+            }
+
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<T> input = test_utils::get_random_data_wrapped<T>(size, 1, 100, seed_value);
+
+            common::device_ptr<T> d_input(input);
+            common::device_ptr<U> d_output(input);
+            auto                  predicate    = predicate_t<T>{};
+            auto                  transform_op = transform<U>{};
+
+            // Calculate expected results on host
+            std::vector<U> expected(input.size());
+            std::transform(input.begin(),
+                           input.end(),
+                           expected.begin(),
+                           [&](const auto value) -> U
+                           { return predicate(value) ? transform_op(value) : value; });
+
+            test_utils::GraphHelper gHelper;
+            if(TestFixture::use_graphs)
+            {
+                gHelper.startStreamCapture(stream);
+            }
+
+            // Run
+            HIP_CHECK(rocprim::transform<Config>(
+                d_input.get(),
+                test_utils::wrap_in_identity_iterator<use_identity_iterator>(d_output.get()),
+                input.size(),
+                predicate,
+                transform_op,
+                stream,
+                TestFixture::debug_synchronous));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.createAndLaunchGraph(stream, true, false);
+            }
+
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            // Copy output to host
+            const auto output = d_output.load();
+
+            // Check if output values are as expected
+            ASSERT_NO_FATAL_FAILURE(
+                test_utils::assert_near(output, expected, test_utils::precision<U>));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.cleanupGraphHelper();
+                HIP_CHECK(hipStreamDestroy(stream));
+            }
+        }
+    }
+}
+
+template<class T1, class T2, class T3>
+struct ternary_predicate
+{
+    __device__ __host__
+    inline constexpr bool operator()(const T1& a, const T2& b, const T3& c) const
+    {
+        return (a > T1{10}) && (b > T2{10}) && (c > T3{10});
+    }
+};
+
+TYPED_TEST(RocprimDeviceTransformTests, TernaryTransformPredicate)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T1                                    = typename TestFixture::input_type;
+    using T2                                    = typename TestFixture::input_type;
+    using T3                                    = T2;
+    using U                                     = T1;
+    static constexpr bool use_identity_iterator = TestFixture::use_identity_iterator;
+    const bool            debug_synchronous     = TestFixture::debug_synchronous;
+    using Config                                = size_limit_config_t<TestFixture::size_limit>;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(auto size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = 0; // default
+            if(TestFixture::use_graphs)
+            {
+                // Default stream does not support hipGraph stream capture, so create one
+                HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+            }
+
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<T1> input1
+                = test_utils::get_random_data_wrapped<T1>(size, 1, 100, seed_value);
+            std::vector<T2> input2
+                = test_utils::get_random_data_wrapped<T2>(size, 1, 100, seed_value + 1);
+            std::vector<T2> input3
+                = test_utils::get_random_data_wrapped<T1>(size, 1, 100, seed_value + 2);
+
+            common::device_ptr<T1> d_input1(input1);
+            common::device_ptr<T2> d_input2(input2);
+            common::device_ptr<T2> d_input3(input3);
+            common::device_ptr<U>  d_output(input1);
+            auto                   predicate    = ternary_predicate<T1, T2, T3>{};
+            auto                   transform_op = ternary_transform<T1, T2, T3, U>{};
+
+            // Calculate expected results on host
+            std::vector<U> expected(input1.size());
+
+            transform_nary(
+                [&](const auto& a, const auto& b, const auto& c) -> U
+                {
+                    if(predicate(a, b, c))
+                    {
+                        return transform_op(a, b, c);
+                    }
+                    // rocprim::transform should not write to output if predicate is false
+                    return a;
+                },
+                input1.size(),
+                expected.begin(),
+                input1.begin(),
+                input2.begin(),
+                input3.begin());
+
+            test_utils::GraphHelper gHelper;
+            if(TestFixture::use_graphs)
+            {
+                gHelper.startStreamCapture(stream);
+            }
+
+            // Run
+            HIP_CHECK(rocprim::transform<Config>(
+                rocprim::tuple(d_input1.get(), d_input2.get(), d_input3.get()),
+                test_utils::wrap_in_identity_iterator<use_identity_iterator>(d_output.get()),
+                input1.size(),
+                predicate,
+                transform_op,
+                stream,
+                debug_synchronous));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.createAndLaunchGraph(stream, true, false);
+            }
+
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            // Copy output to host
+            const auto output = d_output.load();
+
+            // Check if output values are as expected
+            ASSERT_NO_FATAL_FAILURE(
+                test_utils::assert_near(output, expected, test_utils::precision<U>));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.cleanupGraphHelper();
+                HIP_CHECK(hipStreamDestroy(stream));
+            }
+        }
+    }
+}
+
+template<class T>
+struct generate
+{
+    T        value;
+    __device__ __host__
+    inline T operator()() const
+    {
+        return T(value);
+    }
+};
+
+TYPED_TEST(RocprimDeviceTransformTests, Generate)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using U                                     = typename TestFixture::output_type;
+    static constexpr bool use_identity_iterator = TestFixture::use_identity_iterator;
+    using Config                                = size_limit_config_t<TestFixture::size_limit>;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(auto size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = 0; // default
+            if(TestFixture::use_graphs)
+            {
+                // Default stream does not support hipGraph stream capture, so create one
+                HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+            }
+
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            common::device_ptr<U> d_output(size);
+            const U               value = test_utils::get_random_value<U>(1, 100, seed_value);
+
+            // Calculate expected results on host
+            std::vector<U> expected(size, value);
+
+            test_utils::GraphHelper gHelper;
+            if(TestFixture::use_graphs)
+            {
+                gHelper.startStreamCapture(stream);
+            }
+
+            // Run
+            HIP_CHECK(rocprim::generate<Config>(
+                test_utils::wrap_in_identity_iterator<use_identity_iterator>(d_output.get()),
+                size,
+                generate<U>{value},
+                stream,
+                TestFixture::debug_synchronous));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.createAndLaunchGraph(stream, true, false);
+            }
+
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            // Copy output to host
+            const auto output = d_output.load();
+
+            // Check if output values are as expected
+            ASSERT_NO_FATAL_FAILURE(
+                test_utils::assert_near(output, expected, test_utils::precision<U>));
+
+            if(TestFixture::use_graphs)
+            {
+                gHelper.cleanupGraphHelper();
+                HIP_CHECK(hipStreamDestroy(stream));
+            }
+        }
+    }
+}
+
+// Function object with a variadic operator() and an explicit return type, like the one returned
+// by cuda::proclaim_return_type. Type traits report it as invocable with any arguments, but it
+// only compiles when called with the arguments Function expects.
+template<class T, class Function>
+struct variadic_op
+{
+    Function op;
+
+    template<class... Args>
+    __device__ __host__
+    inline T operator()(Args&&... args) const
+    {
+        return op(std::forward<Args>(args)...);
+    }
+};
+
+TEST(RocprimDeviceTransformTests, VariadicOperator)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    const auto transform_op = variadic_op<T, transform<T>>{};
+    const auto predicate    = variadic_op<bool, predicate_t<T>>{};
+    const auto generate_op  = variadic_op<T, generate<T>>{generate<T>{T(42)}};
+
+    for(size_t size : {size_t(1), size_t(1000), size_t(1 << 20) + 7})
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+        std::vector<T> input = test_utils::get_random_data_wrapped<T>(size, 1, 100, size);
+
+        std::vector<T> expected(size);
+        std::transform(input.begin(), input.end(), expected.begin(), transform<T>());
+
+        std::vector<T> expected_predicate(size);
+        std::transform(input.begin(),
+                       input.end(),
+                       expected_predicate.begin(),
+                       [&](const T value) { return predicate(value) ? transform_op(value) : value; });
+
+        common::device_ptr<T> d_input(input);
+        common::device_ptr<T> d_output(size);
+        common::device_ptr<T> d_output_iterator(size);
+        common::device_ptr<T> d_output_predicate(input);
+        common::device_ptr<T> d_output_generate(size);
+
+        HIP_CHECK(rocprim::transform(d_input.get(), d_output.get(), size, transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     test_utils::wrap_in_identity_iterator<true>(
+                                         d_output_iterator.get()),
+                                     size,
+                                     transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     d_output_predicate.get(),
+                                     size,
+                                     predicate,
+                                     transform_op));
+        HIP_CHECK(rocprim::generate(d_output_generate.get(), size, generate_op));
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output_iterator.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_predicate.load(), expected_predicate));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_generate.load(), std::vector<T>(size, T(42))));
     }
 }
 
@@ -604,4 +970,77 @@ TEST(RocprimDeviceTransformTests, UnalignedPointer)
             HIP_CHECK(hipFree(d_unaligned));
         }
     }
+}
+
+// Callers often pass the stream as a literal 0 or nullptr, or as hipStreamDefault, which
+// expands to the int 0. These calls must select the non-predicated overloads, not the
+// predicated overloads that take (predicate, transform_op) in the same argument positions.
+// If they select a predicated overload, this test fails to compile.
+TEST(RocprimDeviceTransformTests, StreamLiterals)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    const size_t   size = 4321;
+    std::vector<T> input1(size);
+    std::vector<T> input2(size);
+    std::iota(input1.begin(), input1.end(), 0);
+    std::iota(input2.begin(), input2.end(), 100);
+
+    const auto     unary_op  = transform<T>{};
+    const auto     binary_op = binary_transform<T, T, T>{};
+    std::vector<T> expected_unary(size);
+    std::vector<T> expected_binary(size);
+    std::transform(input1.begin(), input1.end(), expected_unary.begin(), unary_op);
+    std::transform(input1.begin(),
+                   input1.end(),
+                   input2.begin(),
+                   expected_binary.begin(),
+                   binary_op);
+
+    common::device_ptr<T> d_input1(input1);
+    common::device_ptr<T> d_input2(input2);
+    common::device_ptr<T> d_output(size);
+    T* const              in1 = d_input1.get();
+    T* const              in2 = d_input2.get();
+    T* const              out = d_output.get();
+
+    const auto test_call = [&](const char* call, const std::vector<T>& expected, auto run)
+    {
+        SCOPED_TRACE(testing::Message() << "with call " << call);
+        d_output.memset(0, 0, size * sizeof(T));
+        HIP_CHECK(run());
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output.load(), expected));
+    };
+
+    test_call("unary, 0",
+              expected_unary,
+              [&] { return rocprim::transform(in1, out, size, unary_op, 0); });
+    test_call("unary, nullptr",
+              expected_unary,
+              [&] { return rocprim::transform(in1, out, size, unary_op, nullptr); });
+    test_call("unary, stream, debug_synchronous as 0",
+              expected_unary,
+              [&]
+              {
+                  hipStream_t stream = 0;
+                  return rocprim::transform(in1, out, size, unary_op, stream, 0);
+              });
+    test_call("binary, 0",
+              expected_binary,
+              [&] { return rocprim::transform(in1, in2, out, size, binary_op, 0); });
+    test_call("n-ary, 0",
+              expected_binary,
+              [&]
+              { return rocprim::transform(rocprim::tuple(in1, in2), out, size, binary_op, 0); });
+    test_call(
+        "n-ary, nullptr",
+        expected_binary,
+        [&]
+        { return rocprim::transform(rocprim::tuple(in1, in2), out, size, binary_op, nullptr); });
 }

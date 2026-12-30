@@ -90,6 +90,9 @@ try
     // Check for matching types while we do not support mixed precision computation
     ROCSPARSE_CHECKARG(4, y, (y->data_type != x->data_type), rocsparse_status_not_implemented);
 
+    // The sparse and the dense vector have the same size.
+    ROCSPARSE_CHECKARG(4, y, (y->size != x->size), rocsparse_status_invalid_size);
+
     // single real ; i32
     if(x->idx_type == rocsparse_indextype_i32 && x->data_type == rocsparse_datatype_f32_r)
     {

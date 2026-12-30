@@ -30,12 +30,15 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <Tensile/Activation.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/EnumStrings.hpp>
+#include <Tensile/FusedA2A.hpp>
 #include <Tensile/KernelLanguageTypes.hpp>
 #include <Tensile/ScalarValueTypes.hpp>
 #include <Tensile/geom.hpp>
@@ -182,6 +185,18 @@ namespace TensileLite
                 if(iot::outputting(io))
                 {
                     sc = std::dynamic_pointer_cast<Subclass>(p);
+                    // The caller dispatched on p->type(); a failed cast means
+                    // the object reports a type it is not, which is only
+                    // reachable if two classes share a Type() string or a
+                    // type() override drifts. Report it rather than
+                    // dereferencing null below.
+                    if(sc == nullptr)
+                    {
+                        iot::setError(io,
+                                      "Object reports type " + p->type()
+                                          + " but is not that type.");
+                        return false;
+                    }
                 }
                 else
                 {
@@ -207,6 +222,13 @@ namespace TensileLite
                 if(iot::outputting(io))
                 {
                     sc = std::dynamic_pointer_cast<Subclass>(p);
+                    if(sc == nullptr)
+                    {
+                        iot::setError(io,
+                                      "Object reports type " + p->type()
+                                          + " but is not that type.");
+                        return false;
+                    }
                 }
                 else
                 {
@@ -354,6 +376,19 @@ namespace TensileLite
             const static bool flow = true;
         };
 
+        /// Every enumerator's name, in enumerator order. An enumeration() walk
+        /// asks for all of them on every field of every record, so the callers
+        /// below keep the table rather than composing the names again.
+        template <typename Enum, typename ToName>
+        std::vector<std::string> enumNames(int count, ToName toName)
+        {
+            std::vector<std::string> rv;
+            rv.reserve(static_cast<size_t>(count));
+            for(int i = 0; i < count; i++)
+                rv.push_back(toName(static_cast<Enum>(i)));
+            return rv;
+        }
+
         template <typename IO>
         struct EnumTraits<rocisa::DataType, IO>
         {
@@ -370,60 +405,32 @@ namespace TensileLite
         };
 
         template <typename IO>
-        struct EnumTraits<CustomArgType, IO>
+        struct EnumTraits<ContractionProblemGemm::Int4Encoding, IO>
         {
-            using iot = IOTraits<IO>;
+            using Encoding = ContractionProblemGemm::Int4Encoding;
+            using iot      = IOTraits<IO>;
 
-            static void enumeration(IO& io, CustomArgType& value)
+            static void enumeration(IO& io, Encoding& value)
             {
-                for(int i = 0; i < static_cast<int>(CustomArgType::CustomArgType_Count); i++)
-                {
-                    auto const& info = static_cast<CustomArgType>(i);
-                    iot::enumCase(io, value, TensileLite::toString(info).c_str(), info);
-                }
+                iot::enumCase(io, value, "Signed", Encoding::Signed);
+                iot::enumCase(io, value, "UnsignedBias8", Encoding::UnsignedBias8);
             }
         };
 
-        template <typename IO>
-        struct EnumTraits<CustomArgSemantic, IO>
+        template <HasEnumStrings Enum, typename IO>
+        struct EnumTraits<Enum, IO>
         {
-            using iot = IOTraits<IO>;
+            using iot    = IOTraits<IO>;
+            using Traits = EnumStringTraits<Enum>;
 
-            static void enumeration(IO& io, CustomArgSemantic& value)
+            static void enumeration(IO& io, Enum& value)
             {
-                for(int i = 0; i < static_cast<int>(CustomArgSemantic::COUNT); i++)
-                {
-                    auto const& info = static_cast<CustomArgSemantic>(i);
-                    iot::enumCase(io, value, TensileLite::toString(info).c_str(), info);
-                }
-            }
-        };
+                static const auto names
+                    = enumNames<Enum>(static_cast<int>(Traits::entries.size()),
+                                      [](Enum v) { return TensileLite::toString(v); });
 
-        template <typename IO>
-        struct EnumTraits<CustomGridSize, IO>
-        {
-            using iot = IOTraits<IO>;
-            static void enumeration(IO& io, CustomGridSize& value)
-            {
-                for(int i = 0; i < static_cast<int>(CustomGridSize::CustomGridSize_Count); i++)
-                {
-                    auto const& info = static_cast<CustomGridSize>(i);
-                    iot::enumCase(io, value, TensileLite::toString(info).c_str(), info);
-                }
-            }
-        };
-
-        template <typename IO>
-        struct EnumTraits<CustomWorkspaceType, IO>
-        {
-            using iot = IOTraits<IO>;
-            static void enumeration(IO& io, CustomWorkspaceType& value)
-            {
-                for(int i = 0; i < static_cast<int>(CustomWorkspaceType::CustomWorkspaceType_Count); i++)
-                {
-                    auto const& info = static_cast<CustomWorkspaceType>(i);
-                    iot::enumCase(io, value, TensileLite::toString(info).c_str(), info);
-                }
+                for(size_t i = 0; i < names.size(); i++)
+                    iot::enumCase(io, value, names[i].c_str(), static_cast<Enum>(i));
             }
         };
 
@@ -434,9 +441,27 @@ namespace TensileLite
 
             static void enumeration(IO& io, ActivationType& value)
             {
-                for(int i = 0; i < static_cast<int>(ActivationType::Count); i++)
+                static const auto names
+                    = enumNames<ActivationType>(static_cast<int>(ActivationType::Count),
+                                                [](ActivationType v) {
+                                                    return TensileLite::ToString(v);
+                                                });
+
+                for(size_t i = 0; i < names.size(); i++)
+                    iot::enumCase(io, value, names[i].c_str(), static_cast<ActivationType>(i));
+            }
+        };
+
+        template <typename IO>
+        struct EnumTraits<FusedA2A, IO>
+        {
+            using iot = IOTraits<IO>;
+
+            static void enumeration(IO& io, FusedA2A& value)
+            {
+                for(int i = 0; i < static_cast<int>(FusedA2A::Count); i++)
                 {
-                    auto const& info = static_cast<ActivationType>(i);
+                    auto const& info = static_cast<FusedA2A>(i);
                     iot::enumCase(io, value, TensileLite::ToString(info).c_str(), info);
                 }
             }

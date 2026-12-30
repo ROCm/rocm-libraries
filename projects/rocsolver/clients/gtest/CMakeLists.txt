@@ -159,6 +159,8 @@ set(others_test_source
   # rocsolver logging
   logging_gtest.cpp
   asan_helpers_gtest.cpp
+  # rocsolver_get/set_alg_mode argument validation
+  alg_mode_gtest.cpp
   # helpers
   #common/client_environment_helpers.cpp
 )
@@ -255,6 +257,9 @@ if(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
 endif()
 if(ROCSOLVER_ENABLE_HESSENBERG)
   target_compile_definitions(rocsolver-test PRIVATE ROCSOLVER_ENABLE_HESSENBERG)
+endif()
+if(ROCSOLVER_ENABLE_LARFG_TAU2)
+  target_compile_definitions(rocsolver-test PRIVATE ROCSOLVER_ENABLE_LARFG_TAU2)
 endif()
 
 # Mirror the library's 2-stage eigensolver feature flag so the tests assert the

@@ -35,18 +35,13 @@
 #include <thrust/system/detail/generic/scan_by_key.h>
 #include <thrust/transform.h>
 
-#include <cstdint>
+#  include _THRUST_STD_INCLUDE(cstdint)
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
 namespace detail
 {
-namespace generic
-{
-namespace detail
-{
-
 template <typename OutputType, typename HeadFlagType, typename AssociativeOperator>
 struct segmented_scan_functor
 {
@@ -64,7 +59,6 @@ struct segmented_scan_functor
                        thrust::get<1>(a) | thrust::get<1>(b));
   }
 };
-
 } // end namespace detail
 
 template <typename DerivedPolicy, typename InputIterator1, typename InputIterator2, typename OutputIterator>
@@ -75,7 +69,7 @@ THRUST_HOST_DEVICE OutputIterator inclusive_scan_by_key(
   InputIterator2 first2,
   OutputIterator result)
 {
-  return thrust::inclusive_scan_by_key(exec, first1, last1, first2, result, thrust::equal_to<>());
+  return thrust::inclusive_scan_by_key(exec, first1, last1, first2, result, _THRUST_STD::equal_to<>());
 }
 
 template <typename DerivedPolicy,
@@ -91,7 +85,7 @@ THRUST_HOST_DEVICE OutputIterator inclusive_scan_by_key(
   OutputIterator result,
   BinaryPredicate binary_pred)
 {
-  return thrust::inclusive_scan_by_key(exec, first1, last1, first2, result, binary_pred, thrust::plus<>());
+  return thrust::inclusive_scan_by_key(exec, first1, last1, first2, result, binary_pred, _THRUST_STD::plus<>());
 }
 
 template <typename DerivedPolicy,
@@ -119,7 +113,7 @@ THRUST_HOST_DEVICE OutputIterator inclusive_scan_by_key(
     // compute head flags
     thrust::detail::temporary_array<HeadFlagType, DerivedPolicy> flags(exec, n);
     flags[0] = 1;
-    thrust::transform(exec, first1, last1 - 1, first1 + 1, flags.begin() + 1, thrust::not_fn(binary_pred));
+    thrust::transform(exec, first1, last1 - 1, first1 + 1, flags.begin() + 1, _THRUST_STD::not_fn(binary_pred));
 
     // scan key-flag tuples,
     // For additional details refer to Section 2 of the following paper
@@ -128,9 +122,9 @@ THRUST_HOST_DEVICE OutputIterator inclusive_scan_by_key(
     //    http://mgarland.org/files/papers/nvr-2008-003.pdf
     thrust::inclusive_scan(
       exec,
-      thrust::make_zip_iterator(thrust::make_tuple(first2, flags.begin())),
-      thrust::make_zip_iterator(thrust::make_tuple(first2, flags.begin())) + n,
-      thrust::make_zip_iterator(thrust::make_tuple(result, flags.begin())),
+      thrust::make_zip_iterator(first2, flags.begin()),
+      thrust::make_zip_iterator(first2, flags.begin()) + n,
+      thrust::make_zip_iterator(result, flags.begin()),
       detail::segmented_scan_functor<OutputType, HeadFlagType, AssociativeOperator>(binary_op));
   }
 
@@ -158,7 +152,7 @@ THRUST_HOST_DEVICE OutputIterator exclusive_scan_by_key(
   OutputIterator result,
   T init)
 {
-  return thrust::exclusive_scan_by_key(exec, first1, last1, first2, result, init, thrust::equal_to<>());
+  return thrust::exclusive_scan_by_key(exec, first1, last1, first2, result, init, _THRUST_STD::equal_to<>());
 }
 
 template <typename DerivedPolicy,
@@ -176,7 +170,7 @@ THRUST_HOST_DEVICE OutputIterator exclusive_scan_by_key(
   T init,
   BinaryPredicate binary_pred)
 {
-  return thrust::exclusive_scan_by_key(exec, first1, last1, first2, result, init, binary_pred, thrust::plus<>());
+  return thrust::exclusive_scan_by_key(exec, first1, last1, first2, result, init, binary_pred, _THRUST_STD::plus<>());
 }
 
 template <typename DerivedPolicy,
@@ -208,12 +202,12 @@ THRUST_HOST_DEVICE OutputIterator exclusive_scan_by_key(
     // compute head flags
     thrust::detail::temporary_array<HeadFlagType, DerivedPolicy> flags(exec, n);
     flags[0] = 1;
-    thrust::transform(exec, first1, last1 - 1, first1 + 1, flags.begin() + 1, thrust::not_fn(binary_pred));
+    thrust::transform(exec, first1, last1 - 1, first1 + 1, flags.begin() + 1, _THRUST_STD::not_fn(binary_pred));
 
     // shift input one to the right and initialize segments with init
     thrust::detail::temporary_array<OutputType, DerivedPolicy> temp(exec, n);
     thrust::replace_copy_if(
-      exec, first2, last2 - 1, flags.begin() + 1, temp.begin() + 1, thrust::negate<HeadFlagType>(), init);
+      exec, first2, last2 - 1, flags.begin() + 1, temp.begin() + 1, _THRUST_STD::negate<HeadFlagType>(), init);
     temp[0] = init;
 
     // scan key-flag tuples,
@@ -223,16 +217,13 @@ THRUST_HOST_DEVICE OutputIterator exclusive_scan_by_key(
     //    http://mgarland.org/files/papers/nvr-2008-003.pdf
     thrust::inclusive_scan(
       exec,
-      thrust::make_zip_iterator(thrust::make_tuple(temp.begin(), flags.begin())),
-      thrust::make_zip_iterator(thrust::make_tuple(temp.begin(), flags.begin())) + n,
-      thrust::make_zip_iterator(thrust::make_tuple(result, flags.begin())),
+      thrust::make_zip_iterator(temp.begin(), flags.begin()),
+      thrust::make_zip_iterator(temp.begin(), flags.begin()) + n,
+      thrust::make_zip_iterator(result, flags.begin()),
       detail::segmented_scan_functor<OutputType, HeadFlagType, AssociativeOperator>(binary_op));
   }
 
   return result + n;
 }
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: MIT
 ################################################################################
 
-"""Characterization tests for ``Tensile.Common.GlobalParameters``:
+"""Characterization tests for ``tensilelite.Common.GlobalParameters``:
 ``restoreDefaultGlobalParameters``, ``printCapabilitiesTable``,
 ``assignGlobalParameters`` (config merge + env + version + hipcc-probe branches),
 and ``setupRestoreClocks``. The process-global dict is isolated per test."""
 
 import pytest
 
-import Tensile.Common.GlobalParameters as GP
-from Tensile.Common.TypeValidationErrors import ConfigTypeError
+import tensilelite.Common.GlobalParameters as GP
+from tensilelite.Common.TypeValidationErrors import ConfigTypeError
 
 pytestmark = pytest.mark.unit
 
@@ -90,7 +90,7 @@ def test_assign_global_parameters_locateexe_oserror_nonfatal(isolate_globals, is
 def test_assign_global_parameters_min_version_compatible(isolate_globals, isa_info_map, monkeypatch):
     # A *present, compatible* MinimumRequiredVersion -> the 644->651 false arm.
     _set_rocm_version(monkeypatch)
-    from Tensile import __version__
+    from tensilelite import __version__
     GP.assignGlobalParameters({"MinimumRequiredVersion": __version__}, isa_info_map)
     assert "ROCmPath" in GP.globalParameters
 
@@ -138,3 +138,28 @@ def test_setup_restore_clocks_handler_no_smi(isolate_globals, monkeypatch):
     GP.setupRestoreClocks()
     captured[0]()
     assert calls == []
+
+
+def test_assign_global_parameters_loop_model_overrides(isolate_globals, isa_info_map, monkeypatch):
+    """The two LoopModel config keys reach globalParameters; both default off."""
+    _set_rocm_version(monkeypatch)
+    GP.assignGlobalParameters({"OutputLoopIR": True, "LoopModelIRVerify": True}, isa_info_map)
+    assert GP.globalParameters["OutputLoopIR"] is True
+    assert GP.globalParameters["LoopModelIRVerify"] is True
+
+
+def test_loop_model_verify_only_implies_verification(isolate_globals, isa_info_map, monkeypatch):
+    _set_rocm_version(monkeypatch)
+    GP.assignGlobalParameters({"LoopModelIRVerifyOnly": True}, isa_info_map)
+    assert GP.globalParameters["LoopModelIRVerifyOnly"] is True
+    assert GP.globalParameters["LoopModelIRVerify"] is True
+
+
+def test_assign_global_parameters_gir_schedule_paths_are_exclusive(
+        isolate_globals, isa_info_map, monkeypatch, tmp_path):
+    """Dumping and loading one schedule at once has no defined order; it is refused."""
+    _set_rocm_version(monkeypatch)
+    with pytest.raises(RuntimeError, match="mutually exclusive"):
+        GP.assignGlobalParameters(
+            {"GIRScheduleDumpPath": str(tmp_path / "d"),
+             "GIRScheduleLoadPath": str(tmp_path / "l")}, isa_info_map)

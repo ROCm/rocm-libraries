@@ -27,33 +27,25 @@
 #endif // no system header
 
 #include <thrust/detail/internal_functional.h>
-#include <thrust/detail/libcxx_wrapper/std/__type_traits/conditional.h>
 #include <thrust/detail/temporary_array.h>
 #include <thrust/detail/type_traits.h>
 #include <thrust/detail/type_traits/iterator/is_output_iterator.h>
-#include <thrust/iterator/detail/minimum_system.h>
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/scan.h>
 #include <thrust/scatter.h>
 #include <thrust/transform.h>
 
-#if _THRUST_HAS_DEVICE_SYSTEM_STD
-#  include _THRUST_STD_INCLUDE(iterator)
-#endif
-
-#include <limits>
+#include _THRUST_STD_INCLUDE(__functional/not_fn.h)
+#include _THRUST_STD_INCLUDE(__functional/operations.h)
+#include _THRUST_STD_INCLUDE(__type_traits/conditional.h)
+#include _THRUST_STD_INCLUDE(limits)
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
 namespace detail
 {
-namespace generic
-{
-namespace detail
-{
-
 template <typename ValueType, typename TailFlagType, typename AssociativeOperator>
 struct reduce_by_key_functor
 {
@@ -71,7 +63,6 @@ struct reduce_by_key_functor
                        thrust::get<1>(a) | thrust::get<1>(b));
   }
 };
-
 } // end namespace detail
 
 template <typename ExecutionPolicy,
@@ -81,7 +72,7 @@ template <typename ExecutionPolicy,
           typename OutputIterator2,
           typename BinaryPredicate,
           typename BinaryFunction>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   thrust::execution_policy<ExecutionPolicy>& exec,
   InputIterator1 keys_first,
   InputIterator1 keys_last,
@@ -100,7 +91,7 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
 
   if (keys_first == keys_last)
   {
-    return thrust::make_pair(keys_output, values_output);
+    return _THRUST_STD::make_pair(keys_output, values_output);
   }
 
   // input size
@@ -111,12 +102,12 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   // compute head flags
   thrust::detail::temporary_array<FlagType, ExecutionPolicy> head_flags(exec, n);
   thrust::transform(
-    exec, keys_first, keys_last - 1, keys_first + 1, head_flags.begin() + 1, thrust::not_fn(binary_pred));
+    exec, keys_first, keys_last - 1, keys_first + 1, head_flags.begin() + 1, _THRUST_STD::not_fn(binary_pred));
   head_flags[0] = 1;
 
   // compute tail flags
   thrust::detail::temporary_array<FlagType, ExecutionPolicy> tail_flags(exec, n); // COPY INSTEAD OF TRANSFORM
-  thrust::transform(exec, keys_first, keys_last - 1, keys_first + 1, tail_flags.begin(), thrust::not_fn(binary_pred));
+  thrust::transform(exec, keys_first, keys_last - 1, keys_first + 1, tail_flags.begin(), _THRUST_STD::not_fn(binary_pred));
   tail_flags[n - 1] = 1;
 
   // scan the values by flag
@@ -125,13 +116,13 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
 
   thrust::inclusive_scan(
     exec,
-    thrust::make_zip_iterator(thrust::make_tuple(values_first, head_flags.begin())),
-    thrust::make_zip_iterator(thrust::make_tuple(values_last, head_flags.end())),
-    thrust::make_zip_iterator(thrust::make_tuple(scanned_values.begin(), scanned_tail_flags.begin())),
+    thrust::make_zip_iterator(values_first, head_flags.begin()),
+    thrust::make_zip_iterator(values_last, head_flags.end()),
+    thrust::make_zip_iterator(scanned_values.begin(), scanned_tail_flags.begin()),
     detail::reduce_by_key_functor<ValueType, FlagType, BinaryFunction>(binary_op));
 
   thrust::exclusive_scan(
-    exec, tail_flags.begin(), tail_flags.end(), scanned_tail_flags.begin(), FlagType(0), thrust::plus<FlagType>());
+    exec, tail_flags.begin(), tail_flags.end(), scanned_tail_flags.begin(), FlagType(0), _THRUST_STD::plus<FlagType>());
 
   // number of unique keys
   FlagType N = scanned_tail_flags[n - 1] + 1;
@@ -141,7 +132,7 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   thrust::scatter_if(
     exec, scanned_values.begin(), scanned_values.end(), scanned_tail_flags.begin(), tail_flags.begin(), values_output);
 
-  return thrust::make_pair(keys_output + N, values_output + N);
+  return _THRUST_STD::make_pair(keys_output + N, values_output + N);
 } // end reduce_by_key()
 
 template <typename ExecutionPolicy,
@@ -149,7 +140,7 @@ template <typename ExecutionPolicy,
           typename InputIterator2,
           typename OutputIterator1,
           typename OutputIterator2>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   thrust::execution_policy<ExecutionPolicy>& exec,
   InputIterator1 keys_first,
   InputIterator1 keys_last,
@@ -159,9 +150,9 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
 {
   using KeyType = thrust::detail::it_value_t<InputIterator1>;
 
-  // use equal_to<KeyType> as default BinaryPredicate
+  // use _THRUST_STD::equal_to<KeyType> as default BinaryPredicate
   return thrust::reduce_by_key(
-    exec, keys_first, keys_last, values_first, keys_output, values_output, thrust::equal_to<KeyType>());
+    exec, keys_first, keys_last, values_first, keys_output, values_output, _THRUST_STD::equal_to<KeyType>());
 } // end reduce_by_key()
 
 template <typename ExecutionPolicy,
@@ -170,7 +161,7 @@ template <typename ExecutionPolicy,
           typename OutputIterator1,
           typename OutputIterator2,
           typename BinaryPredicate>
-THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
+THRUST_HOST_DEVICE _THRUST_STD::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   thrust::execution_policy<ExecutionPolicy>& exec,
   InputIterator1 keys_first,
   InputIterator1 keys_last,
@@ -179,18 +170,13 @@ THRUST_HOST_DEVICE thrust::pair<OutputIterator1, OutputIterator2> reduce_by_key(
   OutputIterator2 values_output,
   BinaryPredicate binary_pred)
 {
-  using T = ::internal::
-
-    If<thrust::detail::is_output_iterator<OutputIterator2>,
+  using T = _THRUST_STD::_If<thrust::detail::is_output_iterator<OutputIterator2>,
        thrust::detail::it_value_t<InputIterator2>,
        thrust::detail::it_value_t<OutputIterator2>>;
 
   // use plus<T> as default BinaryFunction
   return thrust::reduce_by_key(
-    exec, keys_first, keys_last, values_first, keys_output, values_output, binary_pred, thrust::plus<T>());
+    exec, keys_first, keys_last, values_first, keys_output, values_output, binary_pred, _THRUST_STD::plus<T>());
 } // end reduce_by_key()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

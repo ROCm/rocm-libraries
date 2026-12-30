@@ -31,6 +31,8 @@
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnmat.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -41,149 +43,6 @@
 
 using namespace hipsparse;
 using namespace hipsparse_test;
-
-template <typename I, typename T>
-void testing_spmm_bell_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int32_t              n            = 100;
-    int32_t              m            = 100;
-    int32_t              k            = 100;
-    int32_t              ellBlockSize = 2;
-    int32_t              ell_cols     = 10;
-    int32_t              safe_size    = 100;
-    float                alpha        = 0.6;
-    float                beta         = 0.2;
-    hipsparseOperation_t transA       = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOperation_t transB       = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    hipsparseOrder_t     order        = HIPSPARSE_ORDER_COL;
-    hipsparseIndexBase_t idxBase      = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxType      = HIPSPARSE_INDEX_32I;
-    hipDataType          dataType     = HIP_R_32F;
-    hipsparseSpMMAlg_t   alg          = HIPSPARSE_SPMM_BLOCKED_ELL_ALG1;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    auto dind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int32_t) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dB_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dC_managed   = hipsparse_unique_ptr{device_malloc(sizeof(float) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int32_t* dind = (int32_t*)dind_managed.get();
-    float*   dval = (float*)dval_managed.get();
-    float*   dB   = (float*)dB_managed.get();
-    float*   dC   = (float*)dC_managed.get();
-    void*    dbuf = (void*)dbuf_managed.get();
-
-    // SpMM structures
-    hipsparseSpMatDescr_t matA;
-    hipsparseDnMatDescr_t matB, matC;
-
-    size_t bsize;
-
-    // Create SpMM structures
-    verify_hipsparse_status_success(
-        hipsparseCreateBlockedEll(
-            &matA, m, k, ellBlockSize, ell_cols, dind, dval, idxType, idxBase, dataType),
-        "success");
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&matB, k, n, k, dB, dataType, order),
-                                    "success");
-    verify_hipsparse_status_success(hipsparseCreateDnMat(&matC, m, n, m, dC, dataType, order),
-                                    "success");
-
-    // SpMM buffer
-    verify_hipsparse_status_invalid_handle(hipsparseSpMM_bufferSize(
-        nullptr, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, &bsize));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, nullptr, matA, matB, &beta, matC, dataType, alg, &bsize),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, &alpha, nullptr, matB, &beta, matC, dataType, alg, &bsize),
-        "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, &alpha, matA, nullptr, &beta, matC, dataType, alg, &bsize),
-        "Error: matB is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, &alpha, matA, matB, nullptr, matC, dataType, alg, &bsize),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, &bsize),
-        "Error: matC is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_bufferSize(
-            handle, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, nullptr),
-        "Error: bsize is nullptr");
-
-    // SpMM_preprocess
-    verify_hipsparse_status_invalid_handle(hipsparseSpMM_preprocess(
-        nullptr, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, nullptr, matA, matB, &beta, matC, dataType, alg, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, &alpha, nullptr, matB, &beta, matC, dataType, alg, dbuf),
-        "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, &alpha, matA, nullptr, &beta, matC, dataType, alg, dbuf),
-        "Error: matB is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, &alpha, matA, matB, nullptr, matC, dataType, alg, dbuf),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, dbuf),
-        "Error: matC is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM_preprocess(
-            handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, nullptr),
-        "Error: dbuf is nullptr");
-
-    // SpMM
-    verify_hipsparse_status_invalid_handle(hipsparseSpMM(
-        nullptr, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, dbuf));
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, nullptr, matA, matB, &beta, matC, dataType, alg, dbuf),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, &alpha, nullptr, matB, &beta, matC, dataType, alg, dbuf),
-        "Error: matA is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, &alpha, matA, nullptr, &beta, matC, dataType, alg, dbuf),
-        "Error: matB is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, &alpha, matA, matB, nullptr, matC, dataType, alg, dbuf),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, dbuf),
-        "Error: matC is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseSpMM(
-            handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, nullptr),
-        "Error: dbuf is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpMat(matA), "success");
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(matB), "success");
-    verify_hipsparse_status_success(hipsparseDestroyDnMat(matC), "success");
-#endif
-}
 
 template <typename I, typename T>
 void testing_spmm_bell(Arguments argus)
@@ -303,23 +162,21 @@ void testing_spmm_bell(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices.
-    hipsparseSpMatDescr_t matA;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateBlockedEll(
-        &matA, m, k, ellBlockSize, ellCols, dbell_col_ind, dbell_val, typeI, idxBase, typeT));
+    hipsparseLocalBlockedEll matA(
+        m, k, ellBlockSize, ellCols, dbell_col_ind, dbell_val, typeI, idxBase, typeT);
 
     // Create dense matrices.
-    hipsparseDnMatDescr_t matB, matC1, matC2;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&matB, B_m, B_n, ldb, dB, typeT, orderB));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&matC1, C_m, C_n, ldc, dC_1, typeT, orderC));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnMat(&matC2, C_m, C_n, ldc, dC_2, typeT, orderC));
+    hipsparseLocalDnMat matB(B_m, B_n, ldb, dB, typeT, orderB);
+    hipsparseLocalDnMat matC1(C_m, C_n, ldc, dC_1, typeT, orderC);
+    hipsparseLocalDnMat matC2(C_m, C_n, ldc, dC_2, typeT, orderC);
 
     // Query SpMM buffer size.
     size_t bufferSize;
     CHECK_HIPSPARSE_ERROR(hipsparseSpMM_bufferSize(
         handle, transA, transB, &h_alpha, matA, matB, &h_beta, matC1, typeT, alg, &bufferSize));
 
-    void* dbuffer;
-    CHECK_HIP_ERROR(hipMalloc(&dbuffer, bufferSize));
+    auto  dbuffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* dbuffer         = dbuffer_managed.get();
 
     if(argus.call_preprocess)
     {
@@ -446,12 +303,6 @@ void testing_spmm_bell(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIP_ERROR(hipFree(dbuffer));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(matA));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(matB));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(matC1));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnMat(matC2));
 #endif
 }
 #endif // TESTING_SPMM_BELL_HPP

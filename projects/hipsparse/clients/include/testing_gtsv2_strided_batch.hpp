@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,6 +30,7 @@
 #include "gbyte.hpp"
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_handle.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -42,92 +43,13 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_gtsv2_strided_batch_bad_arg(const Arguments& argus)
-{
-    // Dont do bad argument checking for cuda
-#if(!defined(CUDART_VERSION))
-    int safe_size    = 100;
-    int m            = 10;
-    int batch_count  = 10;
-    int batch_stride = m;
-
-    // Create handle
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    auto ddl_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dd_managed   = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto ddu_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dx_managed   = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    T*    ddl  = (T*)ddl_managed.get();
-    T*    dd   = (T*)dd_managed.get();
-    T*    ddu  = (T*)ddu_managed.get();
-    T*    dx   = (T*)dx_managed.get();
-    void* dbuf = (void*)dbuf_managed.get();
-
-    size_t bsize;
-
-    // gtsv2StridedBatch_bufferSize
-    verify_hipsparse_status_invalid_handle(hipsparseXgtsv2StridedBatch_bufferSizeExt(
-        nullptr, m, ddl, dd, ddu, dx, batch_count, batch_stride, &bsize));
-    verify_hipsparse_status_invalid_value(
-        hipsparseXgtsv2StridedBatch_bufferSizeExt(
-            handle, -1, ddl, dd, ddu, dx, batch_count, batch_stride, &bsize),
-        "Error: m is invalid");
-    verify_hipsparse_status_invalid_value(
-        hipsparseXgtsv2StridedBatch_bufferSizeExt(
-            handle, m, ddl, dd, ddu, dx, -1, batch_stride, &bsize),
-        "Error: batch_count is invalid");
-    verify_hipsparse_status_invalid_value(hipsparseXgtsv2StridedBatch_bufferSizeExt(
-                                              handle, m, ddl, dd, ddu, dx, batch_count, -1, &bsize),
-                                          "Error: batch_stride is invalid");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgtsv2StridedBatch_bufferSizeExt(
-            handle, m, ddl, dd, ddu, dx, batch_count, batch_stride, nullptr),
-        "Error: bsize is nullptr");
-
-    // gtsv2StridedBatch
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXgtsv2StridedBatch(nullptr, m, ddl, dd, ddu, dx, batch_count, batch_stride, dbuf));
-    verify_hipsparse_status_invalid_value(
-        hipsparseXgtsv2StridedBatch(handle, -1, ddl, dd, ddu, dx, batch_count, batch_stride, dbuf),
-        "Error: m is invalid");
-    verify_hipsparse_status_invalid_value(
-        hipsparseXgtsv2StridedBatch(handle, m, ddl, dd, ddu, dx, -1, batch_stride, dbuf),
-        "Error: batch_count is invalid");
-    verify_hipsparse_status_invalid_value(
-        hipsparseXgtsv2StridedBatch(handle, m, ddl, dd, ddu, dx, batch_count, -1, dbuf),
-        "Error: batch_stride is invalid");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgtsv2StridedBatch(
-            handle, m, (const T*)nullptr, dd, ddu, dx, batch_count, batch_stride, dbuf),
-        "Error: ddl is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgtsv2StridedBatch(
-            handle, m, ddl, (const T*)nullptr, ddu, dx, batch_count, batch_stride, dbuf),
-        "Error: dd is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgtsv2StridedBatch(
-            handle, m, ddl, dd, (const T*)nullptr, dx, batch_count, batch_stride, dbuf),
-        "Error: ddu is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXgtsv2StridedBatch(
-            handle, m, ddl, dd, ddu, (T*)nullptr, batch_count, batch_stride, dbuf),
-        "Error: dx is nullptr");
-#endif
-}
-
-template <typename T>
 void testing_gtsv2_strided_batch(Arguments argus)
 {
     int m           = argus.M;
     int batch_count = argus.batch_count;
 
     // hipSPARSE handle
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
     int batch_stride = 2 * m;
 
@@ -175,8 +97,8 @@ void testing_gtsv2_strided_batch(Arguments argus)
     CHECK_HIPSPARSE_ERROR(hipsparseXgtsv2StridedBatch_bufferSizeExt(
         handle, m, ddl, dd, ddu, dx, batch_count, batch_stride, &bufferSize));
 
-    void* buffer;
-    CHECK_HIP_ERROR(hipMalloc(&buffer, bufferSize));
+    auto  buffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
+    void* buffer         = buffer_managed.get();
 
     if(argus.unit_check)
     {
@@ -246,8 +168,6 @@ void testing_gtsv2_strided_batch(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIP_ERROR(hipFree(buffer));
 }
 
 #endif // TESTING_GTSV2_NOPIVOT_STRIDED_BATCH_HPP

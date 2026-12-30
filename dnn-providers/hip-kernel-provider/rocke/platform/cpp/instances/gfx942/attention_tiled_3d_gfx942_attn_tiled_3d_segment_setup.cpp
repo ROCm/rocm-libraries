@@ -16,9 +16,12 @@
  *   rocke_gfx942_attention_tiled_3d_issue_k_load          (lines 604-617)
  *   rocke_gfx942_attention_tiled_3d_issue_v_load          (lines 619-632)
  *   rocke_gfx942_attention_tiled_3d_issue_wide_load       (lines 645-658)
- *   rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads (lines 669-701)
+ *   rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets, _issue_fp8_loads,
+ *     _store_fp8_dequant, _zero_fp8_v_rows_past_sequence (fp8 K/V)
  *   rocke_gfx942_attention_tiled_3d_issue_k               (lines 705-711)
  *   rocke_gfx942_attention_tiled_3d_issue_v               (lines 713-719)
+ *   + the wave page-id window helpers (_load_page_id_window,
+ *     _window_tile_page_id, _refill_page_id_window).
  *   + the paged-KV descriptor build (kv_base_desc + paged_kv_desc, lines 570-602)
  *     emitted inside emit_prologue.
  *
@@ -36,6 +39,7 @@
 #include <stdio.h> /* snprintf */
 #include <string.h>
 
+#include "rocke/instance_attention_kv_seq_tail_internal.h"
 #include "rocke/instance_gfx942_attention_tiled_3d_internal.h"
 
 /* ============================================================ *
@@ -315,7 +319,10 @@ void rocke_gfx942_attention_tiled_3d_declare_params(
     ctx->softcap_p = rocke_b_param(B, "softcap", rocke_f32(), NULL);
     ctx->num_seqs_p = rocke_b_param(B, "num_seqs", rocke_i32(), NULL);
     ctx->bt_stride_p = rocke_b_param(B, "block_table_stride", rocke_i32(), NULL);
-    ctx->qq_bias_stride0_p = rocke_b_param(B, "qq_bias_stride_0", rocke_i32(), NULL);
+    ctx->qq_bias_stride0_p = rocke_b_param(B, "qq_bias_stride0", rocke_i32(), NULL);
+    ctx->num_qh_p = rocke_b_param(B, "num_query_heads", rocke_i32(), NULL);
+    ctx->num_kv_p = rocke_b_param(B, "num_kv_heads", rocke_i32(), NULL);
+    ctx->sliding_window_p = rocke_b_param(B, "sliding_window", rocke_i32(), NULL);
     if(ctx->strided_kv)
     {
         ctx->k_strides = rocke_declare_strided_kv_params(B, "k");
@@ -335,7 +342,6 @@ static void rocke__build_paged_kv_desc(rocke_gfx942_attention_tiled_3d_build_ctx
     const int HD = CFG.HD;
     const int T = CFG.T;
     const int BS = CFG.BS;
-    const int NUM_KV = CFG.NUM_KV;
 
     /* seq_base = seq_idx * bt_stride_p (line 569) */
     if(ctx->strided_kv)
@@ -349,12 +355,11 @@ static void rocke__build_paged_kv_desc(rocke_gfx942_attention_tiled_3d_build_ctx
      *   strides=[kv_stride_blk_b, kv_stride_tok_b, kv_stride_h_b, KV_BYTES],
      *   coord_names=("physical_block","token","kv_head","dim")) (lines 570-575) */
     {
-        const int lengths[4] = {1 << 24, BS, NUM_KV, HD};
-        const int strides[4]
-            = {CFG.kv_stride_blk_b, CFG.kv_stride_tok_b, CFG.kv_stride_h_b, CFG.KV_BYTES};
+        rocke_value_t* strides[4] = {ctx->kv_stride_blk_b, ctx->kv_stride_tok_b, NULL, NULL};
+        const int static_strides[4] = {1, 1, CFG.kv_stride_h_b, CFG.KV_BYTES};
         const char* coords[4] = {"physical_block", "token", "kv_head", "dim"};
-        ctx->kv_base_desc
-            = rocke_tensor_descriptor_naive(B, "paged_kv_bytes", lengths, 4, strides, coords, 4);
+        ctx->kv_base_desc = rocke_tensor_descriptor_naive_dynamic_mixed(
+            B, "paged_kv_bytes", coords, 4, strides, static_strides);
     }
 
     /* Transform chain (lines 576-602). */
@@ -412,7 +417,6 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
     const int T = CFG.T;
     const int BLOCK_M = CFG.BLOCK_M;
     const int BLOCK_Q = CFG.BLOCK_Q;
-    const int NUM_QH = CFG.NUM_QH;
     const int NUM_SEG = CFG.NUM_SEG;
     const rocke_type_t* dtype = CFG.dtype;
 
@@ -424,22 +428,34 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
 
     /* ---- binary search seq_idx (lines 336-343) ----
      * per_token=False (the Python helper default for the block-q search). */
-    ctx->seq_idx = rocke_binary_search_seq_idx(B,
-                                               ctx->cu_q,
-                                               ctx->q_block_global_idx,
-                                               ctx->num_seqs_p,
-                                               BLOCK_Q,
-                                               CFG.binary_search_iters,
-                                               false);
+    if(CFG.DECODE_GRID)
+    {
+        /* all-decode grid: one CTA per sequence along x, no search. */
+        ctx->seq_idx = ctx->q_block_global_idx;
+    }
+    else
+    {
+        rocke_value_t* trip = rocke_binary_search_seq_idx_trip_count(B, ctx->num_seqs_p);
+        ctx->seq_idx = rocke_binary_search_seq_idx_dyn(
+            B, ctx->cu_q, ctx->q_block_global_idx, ctx->num_seqs_p, BLOCK_Q, trip, false);
+    }
 
     /* ---- cu_q bounds / per-sequence geometry (lines 344-350) ---- */
     ctx->cu_q_start = rocke_b_global_load_i32(B, ctx->cu_q, ctx->seq_idx, 0);
     ctx->cu_q_stop = rocke_b_global_load_i32(
         B, ctx->cu_q, rocke_b_add(B, ctx->seq_idx, rocke_b_const_i32(B, 1)), 0);
     ctx->cur_batch_q_len = rocke_b_sub(B, ctx->cu_q_stop, ctx->cu_q_start);
-    ctx->q_block_start_idx = rocke_b_add(
-        B, rocke_b_div(B, ctx->cu_q_start, rocke_b_const_i32(B, BLOCK_Q)), ctx->seq_idx);
-    ctx->q_block_local_idx = rocke_b_sub(B, ctx->q_block_global_idx, ctx->q_block_start_idx);
+    if(CFG.DECODE_GRID)
+    {
+        ctx->q_block_start_idx = NULL;
+        ctx->q_block_local_idx = rocke_b_const_i32(B, 0);
+    }
+    else
+    {
+        ctx->q_block_start_idx = rocke_b_add(
+            B, rocke_b_div(B, ctx->cu_q_start, rocke_b_const_i32(B, BLOCK_Q)), ctx->seq_idx);
+        ctx->q_block_local_idx = rocke_b_sub(B, ctx->q_block_global_idx, ctx->q_block_start_idx);
+    }
     ctx->seq_len = rocke_b_global_load_i32(B, ctx->seq_lens, ctx->seq_idx, 0);
     ctx->context_len = rocke_b_sub(B, ctx->seq_len, ctx->cur_batch_q_len);
 
@@ -463,22 +479,30 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
     }
 
     /* ---- descriptors (lines 359-373) ---- */
+    /* The head count is a kernarg, so each token stride is too. */
     {
-        const int ml_lengths[3] = {1 << 30, NUM_QH, NUM_SEG};
+        rocke_value_t* strides[3]
+            = {rocke_b_mul(B, ctx->num_qh_p, rocke_b_const_i32(B, NUM_SEG)), NULL, NULL};
+        const int static_strides[3] = {1, NUM_SEG, 1};
         const char* ml_coords[3] = {"token", "head", "seg"};
-        ctx->ml_desc
-            = rocke_tensor_descriptor_naive(B, "segm_ml", ml_lengths, 3, NULL, ml_coords, 3);
+        ctx->ml_desc = rocke_tensor_descriptor_naive_dynamic_mixed(
+            B, "segm_ml", ml_coords, 3, strides, static_strides);
     }
     {
-        const int sa_lengths[4] = {1 << 30, NUM_QH, NUM_SEG, HD};
+        rocke_value_t* strides[4]
+            = {rocke_b_mul(B, ctx->num_qh_p, rocke_b_const_i32(B, NUM_SEG * HD)), NULL, NULL, NULL};
+        const int static_strides[4] = {1, NUM_SEG * HD, HD, 1};
         const char* sa_coords[4] = {"token", "head", "seg", "dim"};
-        ctx->seg_acc_desc
-            = rocke_tensor_descriptor_naive(B, "segm_output", sa_lengths, 4, NULL, sa_coords, 4);
+        ctx->seg_acc_desc = rocke_tensor_descriptor_naive_dynamic_mixed(
+            B, "segm_output", sa_coords, 4, strides, static_strides);
     }
     {
-        const int q_lengths[3] = {1 << 30, NUM_QH, HD};
+        rocke_value_t* strides[3]
+            = {rocke_b_mul(B, ctx->num_qh_p, rocke_b_const_i32(B, HD)), NULL, NULL};
+        const int static_strides[3] = {1, HD, 1};
         const char* q_coords[3] = {"token", "head", "dim"};
-        ctx->q_desc = rocke_tensor_descriptor_naive(B, "Q", q_lengths, 3, NULL, q_coords, 3);
+        ctx->q_desc = rocke_tensor_descriptor_naive_dynamic_mixed(
+            B, "Q", q_coords, 3, strides, static_strides);
     }
 
     /* seg_start_tile_pos = seg_idx*tps*T (line 375) */
@@ -494,13 +518,12 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
     {
         const int q_shape[2] = {BLOCK_M, HD};
         const int k_shape[3] = {2, T, HD};
-        ctx->Q_lds = rocke_b_smem_alloc(B, dtype, q_shape, 2, "Qlds");
+        /* One V slot: V(i) is issued and consumed within iteration i. */
+        const int v_shape[3] = {1, T, HD};
+        /* D192 stages Q through the V slot (Python: Q_IN_V_SLOT). */
+        ctx->Q_lds = CFG.Q_IN_V_SLOT ? NULL : rocke_b_smem_alloc(B, dtype, q_shape, 2, "Qlds");
         ctx->K_lds = rocke_b_smem_alloc(B, dtype, k_shape, 3, "Klds");
-        ctx->V_lds = rocke_b_smem_alloc(B, dtype, k_shape, 3, "Vlds");
-    }
-    {
-        const int p_shape[2] = {BLOCK_M, T};
-        ctx->P_lds = rocke_b_smem_alloc(B, dtype, p_shape, 2, "Plds");
+        ctx->V_lds = rocke_b_smem_alloc(B, dtype, v_shape, 3, "Vlds");
     }
 
     /* ---- SSA constants (lines 429-435) ---- */
@@ -509,7 +532,7 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
     ctx->one_f = rocke_b_const_f32(B, 1.0);
     ctx->rcp_ln2 = rocke_b_const_f32(B, 1.4426950408889634);
     ctx->qk_scale = rocke_b_fmul(B, ctx->scale_p, ctx->rcp_ln2);
-    ctx->sw_const = rocke_b_const_i32(B, CFG.SLIDING_WINDOW);
+    ctx->sw_const = ctx->sliding_window_p;
     ctx->z8 = rocke_b_zero_vec(B, dtype, 8);
 
     /* ---- Q -> LDS (lines 437-467) ---- */
@@ -567,6 +590,10 @@ void rocke_gfx942_attention_tiled_3d_emit_async_infra(
         ctx->key_rsrc = rocke_b_buffer_rsrc(B, ctx->key, ctx->big_bytes);
         ctx->value_rsrc = rocke_b_buffer_rsrc(B, ctx->value, ctx->big_bytes);
     }
+    /* The token and page strides scale with the runtime kv head count. */
+    ctx->kv_stride_tok_b
+        = rocke_b_mul(B, ctx->num_kv_p, rocke_b_const_i32(B, CFG.HD * CFG.KV_BYTES));
+    ctx->kv_stride_blk_b = rocke_b_mul(B, ctx->kv_stride_tok_b, rocke_b_const_i32(B, CFG.BS));
     ctx->lane_half_base = rocke_b_mul(B, ctx->tid, rocke_b_const_i32(B, CFG.HALVES_PER_LANE));
     ctx->K_lds_addr = rocke_b_smem_addr_of(B, ctx->K_lds);
     ctx->V_lds_addr = rocke_b_smem_addr_of(B, ctx->V_lds);
@@ -583,7 +610,6 @@ void rocke_gfx942_attention_tiled_3d_emit_early_zero_fill(
     rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx)
 {
     const int NQK = CFG.NQK;
-    const int NUM_QH = CFG.NUM_QH;
     const int PV_N_TILES = CFG.PV_N_TILES;
     int n, reg;
 
@@ -606,8 +632,15 @@ void rocke_gfx942_attention_tiled_3d_emit_early_zero_fill(
             rocke_value_t* qh_r_mod = rocke_b_mod(B, row, rocke_b_const_i32(B, NQK));
             rocke_value_t* qh_r = rocke_b_add(B, qh_r_mul, qh_r_mod);
             rocke_value_t* row_ok_a = rocke_b_cmp_lt(B, qp_r, ctx->cur_batch_q_len);
-            rocke_value_t* row_ok_b = rocke_b_cmp_lt(B, qh_r, rocke_b_const_i32(B, NUM_QH));
+            rocke_value_t* row_ok_b = rocke_b_cmp_lt(B, qh_r, ctx->num_qh_p);
             rocke_value_t* row_ok = rocke_b_land(B, row_ok_a, row_ok_b);
+            /* Padding rows past BLOCK_Q*NQK alias the next q-block: no store. */
+            if(CFG.BLOCK_Q * NQK < CFG.BLOCK_M)
+            {
+                rocke_value_t* vr = rocke_b_const_i32(B, CFG.BLOCK_Q * NQK);
+                rocke_value_t* row_vr = rocke_b_cmp_lt(B, row, vr);
+                row_ok = rocke_b_land(B, row_ok, row_vr);
+            }
             rocke_value_t* qp_r_safe = rocke_b_select(B, row_ok, qp_r, rocke_b_const_i32(B, 0));
             rocke_value_t* qh_r_safe = rocke_b_select(B, row_ok, qh_r, rocke_b_const_i32(B, 0));
             rocke_value_t* qtoken = rocke_b_add(B, ctx->cu_q_start, qp_r_safe);
@@ -639,8 +672,15 @@ void rocke_gfx942_attention_tiled_3d_emit_early_zero_fill(
                     rocke_value_t* qh_r_mod = rocke_b_mod(B, row, rocke_b_const_i32(B, NQK));
                     rocke_value_t* qh_r = rocke_b_add(B, qh_r_mul, qh_r_mod);
                     rocke_value_t* row_ok_a = rocke_b_cmp_lt(B, qp_r, ctx->cur_batch_q_len);
-                    rocke_value_t* row_ok_b = rocke_b_cmp_lt(B, qh_r, rocke_b_const_i32(B, NUM_QH));
+                    rocke_value_t* row_ok_b = rocke_b_cmp_lt(B, qh_r, ctx->num_qh_p);
                     rocke_value_t* row_ok = rocke_b_land(B, row_ok_a, row_ok_b);
+                    /* Padding rows past BLOCK_Q*NQK alias the next q-block: no store. */
+                    if(CFG.BLOCK_Q * NQK < CFG.BLOCK_M)
+                    {
+                        rocke_value_t* vr = rocke_b_const_i32(B, CFG.BLOCK_Q * NQK);
+                        rocke_value_t* row_vr = rocke_b_cmp_lt(B, row, vr);
+                        row_ok = rocke_b_land(B, row_ok, row_vr);
+                    }
                     rocke_value_t* qp_r_safe
                         = rocke_b_select(B, row_ok, qp_r, rocke_b_const_i32(B, 0));
                     rocke_value_t* qh_r_safe
@@ -663,7 +703,6 @@ void rocke_gfx942_attention_tiled_3d_emit_early_zero_fill(
 void rocke_gfx942_attention_tiled_3d_emit_q_to_lds(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx)
 {
     const int NQK = CFG.NQK;
-    const int NUM_QH = CFG.NUM_QH;
     const int THREADS = CFG.THREADS;
     const int Q_VECS_PER_ROW = CFG.Q_VECS_PER_ROW;
     const int Q_VECS_PER_THREAD = CFG.Q_VECS_PER_THREAD;
@@ -685,7 +724,7 @@ void rocke_gfx942_attention_tiled_3d_emit_q_to_lds(rocke_gfx942_attention_tiled_
         rocke_value_t* qh_t_mod = rocke_b_mod(B, Q_row, rocke_b_const_i32(B, NQK));
         rocke_value_t* qh_t = rocke_b_add(B, qh_t_mul, qh_t_mod);
         rocke_value_t* qmask_a = rocke_b_cmp_lt(B, q_pos_t, ctx->cur_batch_q_len);
-        rocke_value_t* qmask_b = rocke_b_cmp_lt(B, qh_t, rocke_b_const_i32(B, NUM_QH));
+        rocke_value_t* qmask_b = rocke_b_cmp_lt(B, qh_t, ctx->num_qh_p);
         rocke_value_t* qmask_t = rocke_b_land(B, qmask_a, qmask_b);
         rocke_value_t* q_pos_safe = rocke_b_select(B, qmask_t, q_pos_t, rocke_b_const_i32(B, 0));
         rocke_value_t* qh_safe = rocke_b_select(B, qmask_t, qh_t, rocke_b_const_i32(B, 0));
@@ -696,8 +735,16 @@ void rocke_gfx942_attention_tiled_3d_emit_q_to_lds(rocke_gfx942_attention_tiled_
         rocke_value_t* v8 = rocke_b_global_load_vN(B, ctx->query, v8_idx, dtype, 8, 16);
         rocke_value_t* splat = rocke_b_vector_splat(B, qmask_t, 8);
         rocke_value_t* sel = rocke_b_vector_select(B, splat, v8, ctx->z8);
-        rocke_value_t* idxs[2] = {Q_row, Q_col};
-        rocke_b_smem_store_vN(B, ctx->Q_lds, idxs, 2, sel, 8);
+        if(CFG.Q_IN_V_SLOT)
+        {
+            rocke_value_t* idxs3[3] = {rocke_b_const_i32(B, 0), Q_row, Q_col};
+            rocke_b_smem_store_vN(B, ctx->V_lds, idxs3, 3, sel, 8);
+        }
+        else
+        {
+            rocke_value_t* idxs[2] = {Q_row, Q_col};
+            rocke_b_smem_store_vN(B, ctx->Q_lds, idxs, 2, sel, 8);
+        }
     }
     rocke_b_sync(B);
 }
@@ -709,7 +756,8 @@ void rocke_gfx942_attention_tiled_3d_emit_q_to_lds(rocke_gfx942_attention_tiled_
 /* _issue_k_load(kv_tile_idx, buf_idx) -- lines 604-617. */
 void rocke_gfx942_attention_tiled_3d_issue_k_load(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                                   rocke_value_t* kv_tile_idx,
-                                                  rocke_value_t* buf_idx)
+                                                  rocke_value_t* buf_idx,
+                                                  rocke_value_t* page_id)
 {
     const int KV_HALVES_PER_CALL = CFG.KV_HALVES_PER_CALL;
     const int kv_calls_per_tile = CFG.kv_calls_per_tile;
@@ -717,6 +765,13 @@ void rocke_gfx942_attention_tiled_3d_issue_k_load(rocke_gfx942_attention_tiled_3
     const int bytes_per_buf = CFG.bytes_per_buf;
     const int ASYNC_LDS_DWORDS = CFG.ASYNC_LDS_DWORDS;
     int call;
+    /* The tile base goes into soffset; each copy adds its lane's offset within
+     * the page. */
+    rocke_value_t* soff
+        = page_id != NULL
+              ? rocke_gfx942_attention_tiled_3d_tile_base(
+                    ctx, page_id, kv_tile_idx, ctx->kv_stride_blk_b, ctx->kv_stride_tok_b)
+              : ctx->zero_soff;
 
     rocke_value_t* buf_off_i32 = rocke_b_mul(B, buf_idx, rocke_b_const_i32(B, bytes_per_buf));
     rocke_value_t* buf_off_i64 = rocke_b_zext(B, buf_off_i32, rocke_i64());
@@ -726,22 +781,51 @@ void rocke_gfx942_attention_tiled_3d_issue_k_load(rocke_gfx942_attention_tiled_3
     {
         rocke_value_t* linear_half
             = rocke_b_add(B, rocke_b_const_i32(B, call * KV_HALVES_PER_CALL), ctx->lane_half_base);
-        rocke_value_t* voff
-            = ctx->strided_kv
-                  ? rocke_strided_kv_offset(
-                        B, &ctx->k_strides, kv_tile_idx, linear_half, ctx->seq_len, CFG.HD, CFG.T)
-                  : rocke__paged_kv_offset(ctx, kv_tile_idx, linear_half, ctx->kv_head_idx);
+        rocke_value_t* voff;
+        if(ctx->strided_kv)
+        {
+            voff = rocke_strided_kv_offset(
+                B,
+                &ctx->k_strides,
+                kv_tile_idx,
+                rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half),
+                ctx->seq_len,
+                CFG.HD,
+                CFG.T);
+        }
+        else if(page_id != NULL)
+        {
+            rocke_value_t* src_half
+                = rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half);
+            rocke_value_t* tok = rocke_b_div(B, src_half, rocke_b_const_i32(B, CFG.HD));
+            rocke_value_t* tok_off = rocke_b_mul(B, tok, ctx->kv_stride_tok_b);
+            rocke_value_t* head_off
+                = rocke_b_mul(B, ctx->kv_head_idx, rocke_b_const_i32(B, CFG.kv_stride_h_b));
+            rocke_value_t* tok_head = rocke_b_add(B, tok_off, head_off);
+            rocke_value_t* dim = rocke_b_mod(B, src_half, rocke_b_const_i32(B, CFG.HD));
+            rocke_value_t* dim_off = rocke_b_mul(B, dim, rocke_b_const_i32(B, CFG.KV_BYTES));
+            voff = rocke_b_add(B, tok_head, dim_off);
+        }
+        else
+        {
+            voff = rocke__paged_kv_offset(
+                ctx,
+                kv_tile_idx,
+                rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half),
+                ctx->kv_head_idx);
+        }
         rocke_value_t* k_dst = rocke_b_smem_ptr_add(
             B, K_buf_base, rocke_b_const_i64(B, (int64_t)call * bytes_per_call));
         rocke_b_async_buffer_load_lds_addr(
-            B, ctx->key_rsrc, k_dst, voff, ctx->zero_soff, ASYNC_LDS_DWORDS, ROCKE_CACHE_ALL);
+            B, ctx->key_rsrc, k_dst, voff, soff, ASYNC_LDS_DWORDS, CFG.KV_CACHE_BITS);
     }
 }
 
 /* _issue_v_load(kv_tile_idx, buf_idx) -- lines 619-632. */
 void rocke_gfx942_attention_tiled_3d_issue_v_load(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                                   rocke_value_t* kv_tile_idx,
-                                                  rocke_value_t* buf_idx)
+                                                  rocke_value_t* buf_idx,
+                                                  rocke_value_t* page_id)
 {
     const int KV_HALVES_PER_CALL = CFG.KV_HALVES_PER_CALL;
     const int kv_calls_per_tile = CFG.kv_calls_per_tile;
@@ -749,34 +833,237 @@ void rocke_gfx942_attention_tiled_3d_issue_v_load(rocke_gfx942_attention_tiled_3
     const int bytes_per_buf = CFG.bytes_per_buf;
     const int ASYNC_LDS_DWORDS = CFG.ASYNC_LDS_DWORDS;
     int call;
+    /* The tile base goes into soffset; each copy adds its lane's offset within
+     * the page. */
+    rocke_value_t* soff
+        = page_id != NULL
+              ? rocke_gfx942_attention_tiled_3d_tile_base(
+                    ctx, page_id, kv_tile_idx, ctx->kv_stride_blk_b, ctx->kv_stride_tok_b)
+              : ctx->zero_soff;
 
     rocke_value_t* buf_off_i32 = rocke_b_mul(B, buf_idx, rocke_b_const_i32(B, bytes_per_buf));
     rocke_value_t* buf_off_i64 = rocke_b_zext(B, buf_off_i32, rocke_i64());
     rocke_value_t* V_buf_base = rocke_b_smem_ptr_add(B, ctx->V_lds_addr, buf_off_i64);
 
+    /* Paged V rows past the sequence load zero (_attention_kv_seq_tail); strided
+     * offsets are bounded already. */
+    const bool v_tail = !ctx->strided_kv;
+    rocke_kv_v_tile_bound_t v_bound;
+    if(v_tail)
+        rocke_kv_v_tile_bound_init(&v_bound,
+                                   B,
+                                   ctx->seq_len,
+                                   kv_tile_idx,
+                                   CFG.T,
+                                   CFG.HD,
+                                   KV_HALVES_PER_CALL,
+                                   ctx->lane_half_base,
+                                   NULL,
+                                   true,
+                                   true);
+
     for(call = 0; call < kv_calls_per_tile; ++call)
     {
         rocke_value_t* linear_half
             = rocke_b_add(B, rocke_b_const_i32(B, call * KV_HALVES_PER_CALL), ctx->lane_half_base);
-        rocke_value_t* voff
-            = ctx->strided_kv
-                  ? rocke_strided_kv_offset(
-                        B, &ctx->v_strides, kv_tile_idx, linear_half, ctx->seq_len, CFG.HD, CFG.T)
-                  : rocke__paged_kv_offset(ctx, kv_tile_idx, linear_half, ctx->kv_head_idx);
+        rocke_value_t* voff;
+        if(ctx->strided_kv)
+        {
+            voff = rocke_strided_kv_offset(
+                B,
+                &ctx->v_strides,
+                kv_tile_idx,
+                rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half),
+                ctx->seq_len,
+                CFG.HD,
+                CFG.T);
+        }
+        else if(page_id != NULL)
+        {
+            rocke_value_t* src_half
+                = rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half);
+            rocke_value_t* tok = rocke_b_div(B, src_half, rocke_b_const_i32(B, CFG.HD));
+            rocke_value_t* tok_off = rocke_b_mul(B, tok, ctx->kv_stride_tok_b);
+            rocke_value_t* head_off
+                = rocke_b_mul(B, ctx->kv_head_idx, rocke_b_const_i32(B, CFG.kv_stride_h_b));
+            rocke_value_t* tok_head = rocke_b_add(B, tok_off, head_off);
+            rocke_value_t* dim = rocke_b_mod(B, src_half, rocke_b_const_i32(B, CFG.HD));
+            rocke_value_t* dim_off = rocke_b_mul(B, dim, rocke_b_const_i32(B, CFG.KV_BYTES));
+            voff = rocke_b_add(B, tok_head, dim_off);
+        }
+        else
+        {
+            voff = rocke__paged_kv_offset(
+                ctx,
+                kv_tile_idx,
+                rocke_gfx942_attention_tiled_3d_kv_src_linear(ctx, linear_half),
+                ctx->kv_head_idx);
+        }
+        if(v_tail)
+            voff = rocke_kv_v_tile_bound_apply(&v_bound, voff, call, NULL, linear_half);
         rocke_value_t* v_dst = rocke_b_smem_ptr_add(
             B, V_buf_base, rocke_b_const_i64(B, (int64_t)call * bytes_per_call));
         rocke_b_async_buffer_load_lds_addr(
-            B, ctx->value_rsrc, v_dst, voff, ctx->zero_soff, ASYNC_LDS_DWORDS, ROCKE_CACHE_ALL);
+            B, ctx->value_rsrc, v_dst, voff, soff, ASYNC_LDS_DWORDS, CFG.KV_CACHE_BITS);
     }
 }
 
-/* _issue_wide_load(src, lds, kv_tile_idx, buf_idx) -- lines 645-658.
- * is_value: false => (key, K_lds), true => (value, V_lds). */
+/* _kv_col(row, col): LDS column of K/V element (row, col); its 16-byte chunk
+ * is permuted by the row under the swizzle. */
+rocke_value_t* rocke_gfx942_attention_tiled_3d_kv_col(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx, rocke_value_t* row, rocke_value_t* col)
+{
+    rocke_value_t* col_chunk;
+    rocke_value_t* row_ph;
+    rocke_value_t* chunk;
+    rocke_value_t* chunk_col;
+    rocke_value_t* in_chunk;
+    if(!CFG.KV_SWZ)
+    {
+        return col;
+    }
+    col_chunk = rocke_b_div(B, col, rocke_b_const_i32(B, 8));
+    row_ph = rocke_b_mod(B, row, rocke_b_const_i32(B, CFG.KV_CHUNKS_PER_ROW));
+    chunk = rocke_b_xor(B, col_chunk, row_ph);
+    chunk_col = rocke_b_mul(B, chunk, rocke_b_const_i32(B, 8));
+    in_chunk = rocke_b_mod(B, col, rocke_b_const_i32(B, 8));
+    return rocke_b_add(B, chunk_col, in_chunk);
+}
+
+/* _kv_src_linear(linear_half): the async copies write LDS in lane order, so
+ * under the swizzle each lane fetches the element its LDS position holds
+ * (_kv_col is its own inverse). */
+rocke_value_t*
+    rocke_gfx942_attention_tiled_3d_kv_src_linear(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+                                                  rocke_value_t* linear_half)
+{
+    rocke_value_t* row;
+    rocke_value_t* row_base;
+    rocke_value_t* col;
+    if(!CFG.KV_SWZ)
+    {
+        return linear_half;
+    }
+    row = rocke_b_div(B, linear_half, rocke_b_const_i32(B, CFG.HD));
+    row_base = rocke_b_mul(B, row, rocke_b_const_i32(B, CFG.HD));
+    col = rocke_b_mod(B, linear_half, rocke_b_const_i32(B, CFG.HD));
+    return rocke_b_add(B, row_base, rocke_gfx942_attention_tiled_3d_kv_col(ctx, row, col));
+}
+
+/* _tile_page(kv_tile_idx): the segment-local page index of a tile (tiles never
+ * straddle pages). */
+rocke_value_t*
+    rocke_gfx942_attention_tiled_3d_tile_page(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+                                              rocke_value_t* kv_tile_idx)
+{
+    if(CFG.TILES_PER_PAGE == 1)
+    {
+        return kv_tile_idx;
+    }
+    return rocke_b_div(B, kv_tile_idx, rocke_b_const_i32(B, CFG.TILES_PER_PAGE));
+}
+
+/* _tile_base(page_id, kv_tile_idx, page_stride, token_stride): offset of a
+ * tile's first token: the page's, plus the tile's rows before it in the page
+ * (sub-page tiles). */
+rocke_value_t*
+    rocke_gfx942_attention_tiled_3d_tile_base(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+                                              rocke_value_t* page_id,
+                                              rocke_value_t* kv_tile_idx,
+                                              rocke_value_t* page_stride,
+                                              rocke_value_t* token_stride)
+{
+    rocke_value_t* base = rocke_b_mul(B, page_id, page_stride);
+    rocke_value_t* in_page;
+    rocke_value_t* tile_stride;
+    if(CFG.TILES_PER_PAGE == 1)
+    {
+        return base;
+    }
+    in_page = rocke_b_mod(B, kv_tile_idx, rocke_b_const_i32(B, CFG.TILES_PER_PAGE));
+    tile_stride = rocke_b_mul(B, token_stride, rocke_b_const_i32(B, CFG.T));
+    return rocke_b_add(B, base, rocke_b_mul(B, in_page, tile_stride));
+}
+
+/* _load_page_id_window(rel_page): lane l loads the id of the segment's page
+ * rel_page + l; past the sequence's last page it gets 0, never used. */
+rocke_value_t* rocke_gfx942_attention_tiled_3d_load_page_id_window(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx, rocke_value_t* rel_page)
+{
+    rocke_value_t* first = rocke_b_add(B, ctx->seg_first_page, rel_page);
+    rocke_value_t* pg = rocke_b_add(B, first, ctx->tid);
+    rocke_value_t* idx = rocke_b_add(B, ctx->seq_base, pg);
+    rocke_value_t* live = rocke_b_cmp_lt(B, pg, ctx->seq_pages);
+    rocke_value_t* other = rocke_b_const_i32(B, 0);
+    return rocke_b_masked_global_load(B, ctx->block_tables, idx, live, other, rocke_i32(), 4);
+}
+
+/* _window_tile_page_id(page_id_window, kv_tile_idx): the tile's page id from
+ * the 64-page window (v_readlane). */
+rocke_value_t* rocke_gfx942_attention_tiled_3d_window_tile_page_id(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    rocke_value_t* page_id_window,
+    rocke_value_t* kv_tile_idx)
+{
+    rocke_value_t* page = rocke_gfx942_attention_tiled_3d_tile_page(ctx, kv_tile_idx);
+    rocke_value_t* rel = rocke_b_sub(B, page, ctx->seg_first_page);
+    rocke_value_t* lane = rocke_b_mod(B, rel, rocke_b_const_i32(B, 64));
+    return rocke_b_readlane(B, page_id_window, lane);
+}
+
+/* _refill_page_id_window(page_id_window, kv_tile_idx): the window for the next
+ * iteration. If tile kv_tile_idx + 2 starts a new window, load it now; the
+ * loop-top wait completes it before the next iteration reads it. A wave-uniform
+ * 0/1-trip loop is an if with a result (scf_if has none): 0 trips keep the
+ * window, 1 trip loads the next one. It compiles to a scalar branch around the
+ * load. */
+rocke_value_t* rocke_gfx942_attention_tiled_3d_refill_page_id_window(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    rocke_value_t* page_id_window,
+    rocke_value_t* kv_tile_idx)
+{
+    rocke_value_t* t2 = rocke_b_add(B, kv_tile_idx, rocke_b_const_i32(B, 2));
+    rocke_value_t* page2 = rocke_gfx942_attention_tiled_3d_tile_page(ctx, t2);
+    rocke_value_t* rel2 = rocke_b_sub(B, page2, ctx->seg_first_page);
+    rocke_value_t* rel2_lane = rocke_b_mod(B, rel2, rocke_b_const_i32(B, 64));
+    rocke_value_t* at_start = rocke_b_cmp_eq(B, rel2_lane, rocke_b_const_i32(B, 0));
+    rocke_value_t* t2_live = rocke_b_cmp_lt(B, t2, ctx->tile_end);
+    rocke_value_t* cross = rocke_b_land(B, at_start, t2_live);
+    if(CFG.TILES_PER_PAGE > 1)
+    {
+        /* Only the page's first tile starts the window. */
+        rocke_value_t* t2_in_page = rocke_b_mod(B, t2, rocke_b_const_i32(B, CFG.TILES_PER_PAGE));
+        rocke_value_t* first_in_page = rocke_b_cmp_eq(B, t2_in_page, rocke_b_const_i32(B, 0));
+        cross = rocke_b_land(B, cross, first_in_page);
+    }
+    rocke_value_t* lo = rocke_b_const_i32(B, 0);
+    rocke_value_t* one = rocke_b_const_i32(B, 1);
+    rocke_value_t* zero = rocke_b_const_i32(B, 0);
+    rocke_value_t* trips = rocke_b_select(B, cross, one, zero);
+    rocke_value_t* step = rocke_b_const_i32(B, 1);
+    rocke_iter_arg_t wargs[1];
+    rocke_for_t refill;
+    rocke_value_t* next_window;
+    wargs[0].name = rocke_arena_strdup(&B->arena, "pid_window_r");
+    wargs[0].init = page_id_window;
+    refill = rocke_b_scf_for_iter(B, lo, trips, step, wargs, 1, "pid_window_load", false, true);
+    rocke_b_region_enter(B, refill.body);
+    next_window = rocke_gfx942_attention_tiled_3d_load_page_id_window(ctx, rel2);
+    rocke_b_scf_yield(B, &next_window, 1);
+    rocke_b_region_leave(B);
+    return refill.op->results[0];
+}
+
+/* _issue_wide_load(src, lds, kv_tile_idx, buf_idx, page_id) -- lines 645-658.
+ * is_value: false => (key, K_lds), true => (value, V_lds). page_id: the tile's
+ * page id (the copies add the chunk's offset within the page to its base), or
+ * NULL (the paged-KV descriptor's per-copy table lookup). */
 void rocke_gfx942_attention_tiled_3d_issue_wide_load(
     rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
     bool is_value,
     rocke_value_t* kv_tile_idx,
-    rocke_value_t* buf_idx)
+    rocke_value_t* buf_idx,
+    rocke_value_t* page_id)
 {
     const int HD = CFG.HD;
     const int THREADS = CFG.THREADS;
@@ -788,6 +1075,9 @@ void rocke_gfx942_attention_tiled_3d_issue_wide_load(
     rocke_value_t* lds = is_value ? ctx->V_lds : ctx->K_lds;
     int call;
 
+    /* V rows past the sequence read its last row instead. */
+    rocke_value_t* last_row
+        = is_value ? rocke_kv_last_row_in_sequence(B, ctx->seq_len, kv_tile_idx, CFG.T) : NULL;
     for(call = 0; call < wide_chunks_per_thread; ++call)
     {
         rocke_value_t* chunk_call = rocke_b_const_i32(B, call);
@@ -796,54 +1086,120 @@ void rocke_gfx942_attention_tiled_3d_issue_wide_load(
         rocke_value_t* linear_half = rocke_b_mul(B, chunk_id, rocke_b_const_i32(B, WIDE_ELEMS));
         rocke_value_t* row = rocke_b_div(B, linear_half, rocke_b_const_i32(B, HD));
         rocke_value_t* col = rocke_b_mod(B, linear_half, rocke_b_const_i32(B, HD));
-        rocke_value_t* voff
-            = rocke__paged_kv_offset(ctx, kv_tile_idx, linear_half, ctx->kv_head_idx);
-        rocke_value_t* elem_off = rocke_b_div(B, voff, rocke_b_const_i32(B, KV_BYTES));
-        rocke_value_t* vec = rocke_b_global_load_vN(B, src, elem_off, dtype, WIDE_ELEMS, 16);
-        rocke_value_t* idxs[3] = {buf_idx, row, col};
+        /* The global row it is read from; the LDS row stays `row`. */
+        rocke_value_t* src_row = is_value ? rocke_b_smin(B, row, last_row) : row;
+        rocke_value_t* elem_off;
+        rocke_mem_opts_t opts = ROCKE_MEM_OPTS_INIT;
+        if(page_id != NULL)
+        {
+            /* Element strides (the wide loader indexes halves). */
+            rocke_value_t* tok_e = rocke_b_mul(B, ctx->num_kv_p, rocke_b_const_i32(B, HD));
+            rocke_value_t* blk_e = rocke_b_mul(B, tok_e, rocke_b_const_i32(B, CFG.BS));
+            rocke_value_t* page_base = rocke_gfx942_attention_tiled_3d_tile_base(
+                ctx, page_id, kv_tile_idx, blk_e, tok_e);
+            rocke_value_t* row_off = rocke_b_mul(B, src_row, tok_e);
+            rocke_value_t* head_off = rocke_b_mul(B, ctx->kv_head_idx, rocke_b_const_i32(B, HD));
+            rocke_value_t* in_page = rocke_b_add(B, rocke_b_add(B, row_off, head_off), col);
+            elem_off = rocke_b_add(B, page_base, in_page);
+        }
+        else
+        {
+            rocke_value_t* src_half = linear_half;
+            if(is_value)
+            {
+                rocke_value_t* hd = rocke_b_const_i32(B, HD);
+                src_half = rocke_b_add(B, rocke_b_mul(B, src_row, hd), col);
+            }
+            rocke_value_t* voff
+                = rocke__paged_kv_offset(ctx, kv_tile_idx, src_half, ctx->kv_head_idx);
+            elem_off = rocke_b_div(B, voff, rocke_b_const_i32(B, KV_BYTES));
+        }
+        rocke_value_t* vec;
+        if(CFG.KV_STREAM)
+        {
+            opts.temporal_hint = ROCKE_TEMPORAL_STREAMING;
+        }
+        vec = rocke_b_global_load_vN_ex(B, src, elem_off, dtype, WIDE_ELEMS, 16, &opts);
+        rocke_value_t* idxs[3]
+            = {buf_idx, row, rocke_gfx942_attention_tiled_3d_kv_col(ctx, row, col)};
         rocke_b_smem_store_vN(B, lds, idxs, 3, vec, WIDE_ELEMS);
     }
 }
 
-/* _issue_fp8_dequant_loads(kv_tile_idx, buf_idx, lds_token) -- lines 669-701.
- * is_value: false => "K" (key, k_scale, K_lds), true => "V".
- *
- * The dequant chain (dequant_fp8x8_to_dtype, helpers/attention.py:722-757) is
- * inlined here byte-for-byte: split <8 x fp8> into two <4 x fp8> quads ->
- * cvt_pk_f32_fp8x4 each -> fmul by scale -> cast_f32_to(dtype) -> vec_pack. */
-void rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads(
+/* _fp8_chunk_offsets(kv_tile_idx): (offset, row, col) of each of a tile's
+ * per-thread fp8 chunks; the offsets carry the tile's page lookup. */
+void rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets(
     rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
-    bool is_value,
     rocke_value_t* kv_tile_idx,
-    rocke_value_t* buf_idx)
+    rocke_value_t** voff,
+    rocke_value_t** row,
+    rocke_value_t** col)
 {
     const int HD = CFG.HD;
     const int THREADS = CFG.THREADS;
     const int fp8_elems_per_chunk = CFG.fp8_elems_per_chunk;
-    const int fp8_chunks_per_thread = CFG.fp8_chunks_per_thread;
-    const rocke_type_t* dtype = CFG.dtype;
-    rocke_value_t* scale = is_value ? ctx->v_scale_p : ctx->k_scale_p;
-    rocke_value_t* lds = is_value ? ctx->V_lds : ctx->K_lds;
-    rocke_value_t* src = is_value ? ctx->value : ctx->key;
-    int call, i;
+    int call;
 
-    for(call = 0; call < fp8_chunks_per_thread; ++call)
+    for(call = 0; call < CFG.fp8_chunks_per_thread; ++call)
     {
         rocke_value_t* chunk_call = rocke_b_const_i32(B, call);
         rocke_value_t* chunk_thr = rocke_b_const_i32(B, THREADS);
         rocke_value_t* chunk_mul = rocke_b_mul(B, chunk_call, chunk_thr);
         rocke_value_t* chunk_id = rocke_b_add(B, chunk_mul, ctx->tid);
-        rocke_value_t* row
-            = rocke_b_div(B, chunk_id, rocke_b_const_i32(B, HD / fp8_elems_per_chunk));
+        rocke_value_t* r = rocke_b_div(B, chunk_id, rocke_b_const_i32(B, HD / fp8_elems_per_chunk));
         rocke_value_t* col_mod
             = rocke_b_mod(B, chunk_id, rocke_b_const_i32(B, HD / fp8_elems_per_chunk));
-        rocke_value_t* col = rocke_b_mul(B, col_mod, rocke_b_const_i32(B, fp8_elems_per_chunk));
-        rocke_value_t* lhf_mul = rocke_b_mul(B, row, rocke_b_const_i32(B, HD));
-        rocke_value_t* linear_half_first = rocke_b_add(B, lhf_mul, col);
-        rocke_value_t* voff
-            = rocke__paged_kv_offset(ctx, kv_tile_idx, linear_half_first, ctx->kv_head_idx);
-        rocke_value_t* fp8_vec = rocke_b_global_load_vN(
-            B, src, voff, rocke_fp8e4m3(), fp8_elems_per_chunk, fp8_elems_per_chunk);
+        rocke_value_t* c = rocke_b_mul(B, col_mod, rocke_b_const_i32(B, fp8_elems_per_chunk));
+        rocke_value_t* lhf_mul = rocke_b_mul(B, r, rocke_b_const_i32(B, HD));
+        rocke_value_t* linear_half_first = rocke_b_add(B, lhf_mul, c);
+        voff[call] = rocke__paged_kv_offset(ctx, kv_tile_idx, linear_half_first, ctx->kv_head_idx);
+        row[call] = r;
+        col[call] = c;
+    }
+}
+
+/* _issue_fp8_loads(chunks, lds_token): is_value selects key/value. */
+void rocke_gfx942_attention_tiled_3d_issue_fp8_loads(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    bool is_value,
+    rocke_value_t* const* voff,
+    rocke_value_t** loaded)
+{
+    rocke_value_t* src = is_value ? ctx->value : ctx->key;
+    int call;
+
+    for(call = 0; call < CFG.fp8_chunks_per_thread; ++call)
+    {
+        loaded[call] = rocke_b_global_load_vN(
+            B, src, voff[call], rocke_fp8e4m3(), CFG.fp8_elems_per_chunk, CFG.fp8_elems_per_chunk);
+    }
+}
+
+/* _store_fp8_dequant(loaded, chunks, buf_idx, lds_token): fp8 -> dtype -> LDS.
+ * is_value: false => "K" (k_scale, K_lds), true => "V".
+ *
+ * The dequant chain (dequant_fp8x8_to_dtype, helpers/attention.py:722-757) is
+ * inlined here byte-for-byte: split <8 x fp8> into two <4 x fp8> quads ->
+ * cvt_pk_f32_fp8x4 each -> fmul by scale -> cast_f32_to(dtype) -> vec_pack. */
+void rocke_gfx942_attention_tiled_3d_store_fp8_dequant(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    bool is_value,
+    rocke_value_t* const* loaded,
+    rocke_value_t* const* loaded_row,
+    rocke_value_t* const* loaded_col,
+    rocke_value_t* buf_idx)
+{
+    const int fp8_elems_per_chunk = CFG.fp8_elems_per_chunk;
+    const rocke_type_t* dtype = CFG.dtype;
+    rocke_value_t* scale = is_value ? ctx->v_scale_p : ctx->k_scale_p;
+    rocke_value_t* lds = is_value ? ctx->V_lds : ctx->K_lds;
+    int call, i;
+
+    for(call = 0; call < CFG.fp8_chunks_per_thread; ++call)
+    {
+        rocke_value_t* fp8_vec = loaded[call];
+        rocke_value_t* row = loaded_row[call];
+        rocke_value_t* col = loaded_col[call];
 
         /* dequant_fp8x8_to_dtype inline (attention.py:748-757) */
         rocke_value_t* lo_comps[4];
@@ -891,41 +1247,85 @@ void rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads(
     }
 }
 
-/* _issue_k(tile_idx, buf_idx) -- lines 705-711. */
+/* _zero_fp8_v_rows_past_sequence(chunks, buf_idx, kv_tile_idx): zero the LDS
+ * rows of a V tile past the sequence, on its last tile only. */
+void rocke_gfx942_attention_tiled_3d_zero_fp8_v_rows_past_sequence(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    rocke_value_t* const* row,
+    rocke_value_t* const* col,
+    rocke_value_t* buf_idx,
+    rocke_value_t* kv_tile_idx)
+{
+    rocke_value_t* rows = rocke_kv_rows_in_sequence(B, ctx->seq_len, kv_tile_idx, CFG.T);
+    rocke_if_t last = rocke_b_scf_if(B, rocke_b_cmp_lt(B, rows, rocke_b_const_i32(B, CFG.T)));
+    int call;
+
+    rocke_b_region_enter(B, last.then_region);
+    {
+        rocke_value_t* zero = rocke_b_zero_vec(B, CFG.dtype, CFG.fp8_elems_per_chunk);
+        for(call = 0; call < CFG.fp8_chunks_per_thread; ++call)
+        {
+            rocke_value_t* idxs[3];
+            rocke_if_t past = rocke_b_scf_if(B, rocke_b_cmp_ge(B, row[call], rows));
+            rocke_b_region_enter(B, past.then_region);
+            idxs[0] = buf_idx;
+            idxs[1] = row[call];
+            idxs[2] = col[call];
+            rocke_b_smem_store_vN(B, ctx->V_lds, idxs, 3, zero, CFG.fp8_elems_per_chunk);
+            rocke_b_region_leave(B);
+        }
+    }
+    rocke_b_region_leave(B);
+}
+
+/* _issue_k(tile_idx, buf_idx, page_id) -- lines 705-711. */
 void rocke_gfx942_attention_tiled_3d_issue_k(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                              rocke_value_t* tile_idx,
-                                             rocke_value_t* buf_idx)
+                                             rocke_value_t* buf_idx,
+                                             rocke_value_t* page_id)
 {
     if(CFG.KV_FP8)
     {
-        rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads(ctx, false, tile_idx, buf_idx);
+        rocke_value_t* voff[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* row[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* col[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* loaded[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets(ctx, tile_idx, voff, row, col);
+        rocke_gfx942_attention_tiled_3d_issue_fp8_loads(ctx, false, voff, loaded);
+        rocke_gfx942_attention_tiled_3d_store_fp8_dequant(ctx, false, loaded, row, col, buf_idx);
     }
     else if(CFG.WIDE_KV)
     {
-        rocke_gfx942_attention_tiled_3d_issue_wide_load(ctx, false, tile_idx, buf_idx);
+        rocke_gfx942_attention_tiled_3d_issue_wide_load(ctx, false, tile_idx, buf_idx, page_id);
     }
     else
     {
-        rocke_gfx942_attention_tiled_3d_issue_k_load(ctx, tile_idx, buf_idx);
+        rocke_gfx942_attention_tiled_3d_issue_k_load(ctx, tile_idx, buf_idx, page_id);
     }
 }
 
-/* _issue_v(tile_idx, buf_idx) -- lines 713-719. */
+/* _issue_v(tile_idx, buf_idx, page_id) -- lines 713-719. */
 void rocke_gfx942_attention_tiled_3d_issue_v(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                              rocke_value_t* tile_idx,
-                                             rocke_value_t* buf_idx)
+                                             rocke_value_t* buf_idx,
+                                             rocke_value_t* page_id)
 {
+    /* fp8 V is issued by the KV loop itself (its offsets are computed before QK). */
     if(CFG.KV_FP8)
     {
-        rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads(ctx, true, tile_idx, buf_idx);
+        if(B->status == ROCKE_OK)
+        {
+            snprintf(B->err, (size_t)ROCKE_ERR_MSG_CAP, "_issue_v: fp8 V is issued by the KV loop");
+            B->status = ROCKE_ERR_VALUE;
+        }
     }
     else if(CFG.WIDE_KV)
     {
-        rocke_gfx942_attention_tiled_3d_issue_wide_load(ctx, true, tile_idx, buf_idx);
+        rocke_gfx942_attention_tiled_3d_issue_wide_load(ctx, true, tile_idx, buf_idx, page_id);
     }
     else
     {
-        rocke_gfx942_attention_tiled_3d_issue_v_load(ctx, tile_idx, buf_idx);
+        rocke_gfx942_attention_tiled_3d_issue_v_load(ctx, tile_idx, buf_idx, page_id);
     }
 }
 

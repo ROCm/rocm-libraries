@@ -59,6 +59,9 @@ namespace rocisa
         Float4,
         E8,
         E5M3,
+        Int4,
+        ComplexHalf,
+        ComplexBFloat16,
         Count,
         None = Count
     };
@@ -111,6 +114,11 @@ namespace rocisa
             return 0.75;
         case DataType::Float4:
             return 0.5;
+        case DataType::Int4:
+            return 0.5;
+        case DataType::ComplexHalf:
+        case DataType::ComplexBFloat16:
+            return 4;
         default:
             return -1; // Invalid type
         }
@@ -168,6 +176,12 @@ namespace rocisa
             return "E8";
         case DataType::E5M3:
             return "E5M3";
+        case DataType::Int4:
+            return "Int4";
+        case DataType::ComplexHalf:
+            return "ComplexHalf";
+        case DataType::ComplexBFloat16:
+            return "ComplexBFloat16";
         default:
             return "Invalid";
         }
@@ -530,8 +544,10 @@ namespace rocisa
         switch(type)
         {
         case DelayALUType::VALU:
+            return "VALU_DEP_" + std::to_string(cnt);
         case DelayALUType::TRANS:
-            return toString(type) + "_DEP_" + std::to_string(cnt);
+            // The assembler spells transcendental dependencies TRANS32_DEP_n.
+            return "TRANS32_DEP_" + std::to_string(cnt);
         case DelayALUType::SALU:
             return "SALU_CYCLE_" + std::to_string(cnt);
         case DelayALUType::OTHER:

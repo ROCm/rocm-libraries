@@ -19,19 +19,33 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
+inline std::vector<std::string>
+    buildReductionDefines(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                          hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                          hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                          unsigned int localSize,
+                          unsigned int numDims)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    defines.emplace_back(std::string("-DNUM_DIMS=") + std::to_string(numDims));
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
 template <typename InputDataType,
           typename OutputDataType,
           typename ComputeDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildReductionDefines(unsigned int numDims)
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DNUM_DIMS=") + std::to_string(numDims));
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildReductionDefines(nativeTypeToDataType<InputDataType>(),
+                                 nativeTypeToDataType<OutputDataType>(),
+                                 nativeTypeToDataType<ComputeDataType>(),
+                                 localSize,
+                                 numDims);
 }
 
 } // namespace detail
@@ -48,7 +62,7 @@ public:
                        hipdnn_data_sdk::utilities::TensorBase<OutputDataType>& output,
                        hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
-        validateInput(input, output, mode);
+        validateInput(input.dims(), output.dims(), mode);
 
         // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<InputDataType>,
@@ -76,6 +90,32 @@ public:
         output.memory().markDeviceModified();
     }
 
+    // Raw device pointers with run-time data types. The kernel is compiled by HipRTC for this
+    // type combination the first time it is launched and cached after that; a compile failure
+    // throws.
+    static void reduce(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                       hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode,
+                       const void* inputPtr,
+                       const std::vector<int64_t>& inputDims,
+                       const std::vector<int64_t>& inputStrides,
+                       void* outputPtr,
+                       const std::vector<int64_t>& outputDims,
+                       const std::vector<int64_t>& outputStrides)
+    {
+        validateInput(inputDims, outputDims, mode);
+
+        auto defines = detail::buildReductionDefines(inputType,
+                                                     outputType,
+                                                     computeType,
+                                                     BLOCK_SIZE,
+                                                     static_cast<unsigned int>(inputDims.size()));
+
+        launchReduction(
+            mode, inputPtr, inputDims, inputStrides, outputPtr, outputDims, outputStrides, defines);
+    }
+
 private:
     // --- Validators ---
 
@@ -85,15 +125,11 @@ private:
           || std::is_same_v<T, hipdnn_data_sdk::types::half>
           || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>;
 
-    template <typename InputDataType, typename OutputDataType>
-    static void validateInput(const hipdnn_data_sdk::utilities::TensorBase<InputDataType>& input,
-                              const hipdnn_data_sdk::utilities::TensorBase<OutputDataType>& output,
+    static void validateInput(const std::vector<int64_t>& inputDims,
+                              const std::vector<int64_t>& outputDims,
                               hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         // Validate tensor dimensions
-        const auto& inputDims = input.dims();
-        const auto& outputDims = output.dims();
-
         if(inputDims.size() != outputDims.size())
         {
             throw std::invalid_argument(

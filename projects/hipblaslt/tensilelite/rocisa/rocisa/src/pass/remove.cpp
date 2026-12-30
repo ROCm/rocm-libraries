@@ -28,49 +28,52 @@
 #include <algorithm>
 #include <memory>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
 namespace rocisa
 {
-    std::unordered_map<std::string, std::vector<std::shared_ptr<Module>>>
-        _findActFunc(std::shared_ptr<Module> module)
+    // Keyed groups kept in first-appearance order: the de-dup tail below emits the
+    // surviving functions in iteration order, so an unordered container would make
+    // the emitted activation-function order depend on the hash seed.
+    using ActFuncGroups = std::vector<std::pair<std::string, std::vector<std::shared_ptr<Module>>>>;
+
+    std::vector<std::shared_ptr<Module>>& _actFuncGroup(ActFuncGroups&      groups,
+                                                        const std::string& name)
     {
-        std::unordered_map<std::string, std::vector<std::shared_ptr<Module>>> modFunc;
+        for(auto& [key, mods] : groups)
+        {
+            if(key == name)
+                return mods;
+        }
+        groups.emplace_back(name, std::vector<std::shared_ptr<Module>>{});
+        return groups.back().second;
+    }
+
+    ActFuncGroups _findActFunc(std::shared_ptr<Module> module)
+    {
+        ActFuncGroups modFunc;
         for(auto item : module->items())
         {
             if(auto mod = std::dynamic_pointer_cast<Module>(item))
             {
                 if(mod->name.find("ActFunc_VW") != std::string::npos)
                 {
-                    if(modFunc.find(mod->name) != modFunc.end())
-                    {
-                        modFunc[mod->name].push_back(mod);
-                    }
-                    else
-                    {
-                        modFunc[mod->name] = {mod};
-                    }
+                    _actFuncGroup(modFunc, mod->name).push_back(mod);
                 }
                 else
                 {
                     auto tmp = _findActFunc(mod);
                     for(auto& [key, t] : tmp)
                     {
-                        if(modFunc.find(key) != modFunc.end())
-                        {
-                            modFunc[key].insert(modFunc[key].end(), t.begin(), t.end());
-                        }
-                        else
-                        {
-                            modFunc[key] = t;
-                        }
+                        auto& mods = _actFuncGroup(modFunc, key);
+                        mods.insert(mods.end(), t.begin(), t.end());
                     }
                 }
             }
         }
-        return std::move(modFunc);
+        return modFunc;
     }
 
     void _replaceActBranchLabel(std::shared_ptr<Module> module, std::vector<std::string> labels)
@@ -99,9 +102,10 @@ namespace rocisa
                         if(auto addInst = std::dynamic_pointer_cast<SAddI32>(inst))
                             if(addInst->comment == "target branch offset")
                             {
-                                auto        namePtr = std::get_if<std::string>(&addInst->srcs[0]);
-                                std::string name    = *namePtr;
-                                if(std::find(labelLeft, labels.end(), name) != labels.end())
+                                // Only a label name (string operand) can refer to a duplicate.
+                                auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                                if(namePtr
+                                   && std::find(labelLeft, labels.end(), *namePtr) != labels.end())
                                 {
                                     replaceLabel = true;
                                     break;
@@ -119,7 +123,9 @@ namespace rocisa
                                     // The label is generated in the format of XXXX_1, XXXX_2
                                     // and string.rpartition  returns('XXXX', '_', '1').
                                     // We only need the first string.
-                                    auto namePtr      = std::get_if<std::string>(&addInst->srcs[0]);
+                                    auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                                    if(!namePtr)
+                                        continue;
                                     std::string name  = *namePtr;
                                     int         numUS = std::count(name.begin(), name.end(), '_');
                                     if(numUnderScores == numUS)

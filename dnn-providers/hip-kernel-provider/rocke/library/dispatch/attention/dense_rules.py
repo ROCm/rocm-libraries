@@ -11,26 +11,34 @@ states those rules as the hooks of the shared
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields as _dataclass_fields, replace
 from functools import lru_cache
 from itertools import product
+from operator import index
 from typing import Callable, Iterable, Mapping, Optional, Tuple
 
+from kernels.common.attention_dense_kv_split import kv_split_admits
+from rocke.dispatch.tuning import WavesPerEuSpace
 from rocke.dispatch.tuning.walk import one_knob_at_a_time
 
 from .axes import (
+    DENSE_ARCH_PROBLEM_FIELDS,
     DENSE_OUTPUT_FIELDS,
     DENSE_PROBLEM_FIELDS,
     KnobAxis,
     axis_knob_names,
     tuning_axes,
 )
-from .common import AttentionTuningSpec
-from .waves import WavesPerEuSpace, waves_per_eu_sweep_values
+from .common import AttentionTuningSpec, DEFAULT_OFF_DENSE_OPTIONS
+from .waves import waves_per_eu_sweep_values
 
 DenseSupports = Callable[..., Tuple[bool, str]]
-# Request-set fields: never recorded as a tuning point's defaults.
-_REQUEST_FIELDS = DENSE_PROBLEM_FIELDS.union(*DENSE_OUTPUT_FIELDS.values())
+# Request-set fields: never recorded as a tuning point's defaults (problem fields,
+# including the arch-specific band fields, and output fields).
+_REQUEST_FIELDS = DENSE_PROBLEM_FIELDS.union(
+    *DENSE_ARCH_PROBLEM_FIELDS.values(), *DENSE_OUTPUT_FIELDS.values()
+)
 
 
 def _gfx950_dense_inert_knobs(spec) -> dict:
@@ -65,6 +73,28 @@ def _gfx942_dense_inert_knobs(spec) -> dict:
     }
 
 
+def _gfx942_order_per_problem(spec) -> bool:
+    """Whether the base sets its grid's decode order from the problem (the bias
+    geometry follows the mask), not from the spec's own policy: the order is then a
+    recorded field, and stays an axis with the grid kind and the KV split. A candidate
+    that pins its order for every problem (``DenseSpace.pinned_axes``) never records it.
+    """
+    return bool(spec.use_additive_bias) and spec.nonpersist_decode != "auto"
+
+
+def _gfx942_dense_pairing(spec) -> Optional[str]:
+    """Why dispatch does not offer ``spec``, a kernel the gfx942 gate accepts:
+    qk_lookahead is offered only on the xcd_local decode, the measured
+    configuration (it was not measured on another decode). The body runs on every
+    persistent decode."""
+    if spec.qk_lookahead and spec.resolved_persist_decode != "xcd_local":
+        return (
+            "dispatch offers qk_lookahead only with persist_decode='xcd_local' "
+            f"(the measured configuration), got {spec.persist_decode!r}"
+        )
+    return None
+
+
 @dataclass(frozen=True)
 class _DenseTuningArch:
     """What the shared dense walk needs to know about one arch's dense body.
@@ -78,7 +108,9 @@ class _DenseTuningArch:
     ``block_m`` the tile axis offers, not only the base's, because a count
     such as ``gqa_pair`` is exact for one tile. ``production_crossed`` axes
     get a full one-knob-at-a-time production pass at each of their values
-    instead of being one more single knob.
+    instead of being one more single knob. ``pairing`` refuses a kernel the
+    arch's gate accepts but dispatch does not offer (the measured configuration,
+    not a legality rule).
     """
 
     scope: Mapping[str, Callable[[object], bool]]
@@ -86,6 +118,7 @@ class _DenseTuningArch:
     inert: Callable[[object], Mapping[str, str]]
     num_persistent_over_tiles: bool = False
     production_crossed: Tuple[str, ...] = ()
+    pairing: Optional[Callable[[object], Optional[str]]] = None
 
 
 _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
@@ -94,13 +127,26 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
             "num_persistent": lambda s: bool(s.persistent),
             "persist_decode": lambda s: bool(s.persistent),
             "interleave": lambda s: bool(s.persistent) and bool(s.causal),
+            # A knob only where the variant leaves the order to auto: a variant
+            # that sets it (qbminor) keeps it in sweeps and ignores the knob.
+            "nonpersist_decode": lambda s: (
+                not s.persistent and s.nonpersist_decode == "auto"
+            ),
             # Wide DMA locks the K/V slab pads.
             "lds_k_row_pad": lambda s: int(s.head_size) == 128 and not s.wide_lds_dma,
             "lds_v_row_pad": lambda s: int(s.head_size) == 128 and not s.wide_lds_dma,
             "lds_k_group_pad": lambda s: int(s.head_size) < 128,
             # Sliding window keeps its own three-phase band loop.
-            "causal_diag_split": lambda s: bool(s.causal)
-            and int(s.sliding_window) == 0,
+            "causal_diag_split": lambda s: (
+                bool(s.causal) and int(s.sliding_window) == 0
+            ),
+            "kv_segments": kv_split_admits,
+            "scalar_dma_offset": lambda s: (
+                not s.wide_lds_dma and not s.paged and s.kv_storage_dtype != "fp8e4m3"
+            ),
+            "scalar_mask_key": lambda s: (
+                bool(s.causal) or int(s.sliding_window) > 0 or bool(s.ragged)
+            ),
         },
         policy_knobs=(
             "exp_per_pv_step",
@@ -117,7 +163,15 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
     "gfx942": _DenseTuningArch(
         # persistent is itself an axis here, so the persistent-only knobs stay
         # and the per-spec duplicate check drops them on non-persistent specs.
+        # A candidate that pins the block order (qbminor, the AOT grids) pins the
+        # grid kind with it, through ``DenseSpace.pinned_axes``, not through the
+        # base spec: a spec whose order is set (the bias geometry's) does not say
+        # whether the order is pinned for every problem or picked for this one.
         scope={
+            # A base that pins its persistent decode (the ingestor's persistent
+            # grid) pins the CTA count with it: the decode's legality was checked
+            # at that count, and the launch passes exactly that many CTAs.
+            "num_persistent": lambda s: s.persist_decode == "auto",
             "interleave": lambda s: bool(s.causal),
             "lds_row_pad": lambda s: int(s.head_size) == 128,
             "lds_k_group_pad": lambda s: int(s.head_size) < 128,
@@ -126,13 +180,52 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
             "use_cfvst": lambda s: s.resolved_use_cfvst(),
             "use_v_swizzle": lambda s: s.resolved_use_cfvst(),
             "v_row_pad": lambda s: s.resolved_use_cfvst(),
-            "causal_diag_split": lambda s: bool(s.causal)
-            and int(s.sliding_window) == 0,
+            "causal_diag_split": lambda s: (
+                bool(s.causal) and int(s.sliding_window) == 0
+            ),
+            "kv_segments": kv_split_admits,
+            "window_wave_skip": lambda s: bool(s.causal) and int(s.sliding_window) > 0,
         },
         policy_knobs=("use_cfvst", "use_exp2_fast", "v_row_pad", "use_v_swizzle"),
         inert=_gfx942_dense_inert_knobs,
+        pairing=_gfx942_dense_pairing,
     ),
 }
+
+
+def dense_kv_segments(work_items: int, num_cus: int, max_segments: int = 8) -> int:
+    """KV-segment count for a default-grid dense launch of ``work_items`` CTAs.
+
+    Splits only a grid with fewer work items than CUs, aiming at about two CTAs per
+    CU: the power of two nearest ``2 * num_cus / work_items``, capped at
+    ``max_segments``. A grid that already covers the device runs unsplit, since the
+    split's partial-output traffic and combine pass then cost more than they buy."""
+    if work_items <= 0 or num_cus <= 0 or work_items >= num_cus:
+        return 1
+    ratio = 2.0 * num_cus / work_items
+    return max(1, min(max_segments, 1 << max(0, round(math.log2(ratio)))))
+
+
+def dense_wave_segments(
+    work_items: int, num_cus: int, max_segments: int = 8, target: float = 0.8
+) -> int:
+    """KV-segment count by wave quantization: the smallest power of two ``S`` whose
+    ``work_items * S`` CTAs fill their last wave on ``num_cus`` CUs to at least
+    ``target``, else the most efficient ``S`` (smallest on ties). A grid that
+    already fills its waves keeps one segment."""
+    if work_items <= 0 or num_cus <= 0:
+        return 1
+    best, best_eff = 1, 0.0
+    s = 1
+    while s <= max_segments:
+        ctas = work_items * s
+        eff = ctas / (-(-ctas // num_cus) * num_cus)
+        if eff >= target:
+            return s
+        if eff > best_eff + 1e-9:
+            best, best_eff = s, eff
+        s *= 2
+    return best
 
 
 def _dense_arch(arch: str) -> _DenseTuningArch:
@@ -154,8 +247,12 @@ def resolve_dense_num_persistent(
     ``block_m`` (the spec's by default).
 
     ``half`` / ``0.75x`` / ... / ``2x`` scale the base count; ``gqa_pair`` /
-    ``gqa_pair_2phase`` are the exact counts those decodes require; ``work`` is
-    one CTA per (query block, head, batch) work item.
+    ``gqa_pair_2phase`` are the exact counts those decodes require. They repeat
+    ``PersistDecode.required_num_persistent`` because this takes the tile as an
+    argument: the sweep asks at tiles the base spec is not built for, where a
+    ``dataclasses.replace`` would fail the decode's ``check``. Held to ``check`` by
+    ``test_num_persistent_policies_reach_every_persistent_decode``. ``work`` is one
+    CTA per (query block, head, batch) work item.
     """
     nqb = -(-int(spec.seqlen_q) // int(block_m or spec.block_m))
     pairs = nqb * int(spec.num_kv_heads) * int(spec.batch)
@@ -179,8 +276,42 @@ def resolve_dense_num_persistent(
         ) from None
 
 
+def dense_paged_fields(req) -> dict:
+    """Paged-KV spec fields of a ``layout="paged"`` request; empty for any other.
+
+    The block count is known only from the cache tensor, so this is the smallest
+    cache that holds the request; binding retargets it from ``k.shape[0]``
+    (:meth:`AttentionTuningSpec.with_num_kv_blocks`).
+    """
+    if req.layout.strip().lower() != "paged":
+        return {}
+    try:
+        block_size = index(req.kv_block_size)
+    except TypeError:
+        raise ValueError(
+            f"kv_block_size must be an integer, got {req.kv_block_size!r}"
+        ) from None
+    if block_size <= 0:
+        raise ValueError(f"kv_block_size must be positive, got {block_size}")
+    pages_per_seq = -(-int(req.seqlen_k) // block_size)
+    return {
+        "paged": True,
+        "block_size": block_size,
+        "num_kv_blocks": int(req.batch) * pages_per_seq,
+    }
+
+
+def dense_paged_tile_fits(req, block_m: int, block_n: int) -> bool:
+    """Whether the request's pages fit a ``block_m`` x ``block_n`` tile; True when the
+    request is not paged. A smaller tile that fails this keeps the default tile."""
+    from kernels.common._attention_dense_paged import paged_tile_check
+
+    paged = dense_paged_fields(req)
+    return not paged or paged_tile_check(paged["block_size"], block_m, block_n)[0]
+
+
 @lru_cache(maxsize=256)
-def _dense_axes_for(base, arch: str) -> Tuple[KnobAxis, ...]:
+def dense_axes_for(base, arch: str) -> Tuple[KnobAxis, ...]:
     """The declared dense axes that apply to ``base``, with concrete values."""
     rules = _dense_arch(arch)
     declared = tuning_axes(arch, "dense")
@@ -250,6 +381,17 @@ def _dense_redundant_knobs(spec, arch: str) -> dict:
         redundant["persist_decode"] = (
             f"persist_decode={spec.persist_decode!r} is what auto resolves to"
         )
+    if spec.persistent:
+        if spec.nonpersist_decode != "auto":
+            redundant["nonpersist_decode"] = "read only by the non-persistent body"
+    elif (
+        spec.nonpersist_decode != "auto"
+        and replace(spec, nonpersist_decode="auto").resolved_nonpersist_decode
+        == spec.nonpersist_decode
+    ):
+        redundant["nonpersist_decode"] = (
+            f"nonpersist_decode={spec.nonpersist_decode!r} is what auto resolves to"
+        )
     if spec.interleave and "interleave" not in redundant:
         nqb = -(-int(spec.seqlen_q) // int(spec.block_m))
         if not spec.causal or spec.resolved_persist_decode != "qb_major" or nqb < 2:
@@ -275,7 +417,9 @@ def _dense_defaults(base, recorded: frozenset) -> Tuple[Tuple[str, object], ...]
     return tuple(
         (f.name, getattr(base, f.name))
         for f in _dataclass_fields(base)
-        if f.name not in _REQUEST_FIELDS and f.name not in recorded
+        if f.name not in _REQUEST_FIELDS
+        and f.name not in recorded
+        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and getattr(base, f.name) is False)
     )
 
 
@@ -292,12 +436,72 @@ class DenseSpace(WavesPerEuSpace):
     derived: Optional[
         Callable[[object, Mapping[str, object]], Mapping[str, object]]
     ] = None
+    # The axes this candidate walks, or None for every declared dense axis in
+    # scope. An empty set leaves the default spec alone.
+    axis_names: Optional[frozenset] = None
+    # Axes the candidate's grid fixes for every problem (a variant that pins the
+    # block order pins the grid kind and the KV split with it, so every spec it
+    # offers launches the kind of grid its default does): dropped from its space
+    # whatever the base spec says, and the decode order is never recorded for it.
+    pinned_axes: frozenset = frozenset()
+
+    def refuse(self, base, knobs):
+        # An fp8 KV base pins use_cfvst=False (the sync-dequant loader cannot
+        # fill a transposed V_lds), which takes the axis out of scope: without
+        # this, a pinned use_cfvst=True is filtered out as "a known knob this
+        # problem does not read" and the caller is handed the opposite kernel
+        # with no word that the pin was dropped. The kernel's own validator
+        # refuses the combination, but the pin never reaches it.
+        #
+        # Scoped to fp8 on purpose. The other bases that resolve cfvst off
+        # (bf16 D64, paged K/V) leave the field None, and their pins are
+        # dropped by the same rule; widening the refusal to them would change
+        # what every existing dense pin returns, which is not this change's
+        # business.
+        if getattr(base, "kv_storage_dtype", None) is not None and bool(
+            knobs.get("use_cfvst", False)
+        ):
+            return (
+                "use_cfvst=True is rejected with an fp8 KV cache: the "
+                "sync-dequant loader writes V_lds in [token, dim] order and "
+                "has no transposed store -- see default_use_cfvst"
+            )
+        return None
 
     def recorded(self, base):
-        return self.recorded_fields
+        # A moving bottom-right diagonal on the default grid resolves its query
+        # tile and KV-segment count per problem (the short-chunk rule), so both
+        # are recorded there, and the gfx942 bias geometry records its decode order
+        # (below). Every other base keeps its key unchanged.
+        moving = getattr(base, "causal_bottom_right", False) and int(
+            base.seqlen_q
+        ) != int(base.seqlen_kv)
+        fields = self.recorded_fields
+        if moving and self.arch == "gfx942":
+            # gfx942 also turns the diagonal split on for every moving diagonal.
+            fields = fields | {"causal_diag_split"}
+        if moving and not base.persistent:
+            fields = fields | {"block_m", "kv_segments"}
+        if (
+            self.arch == "gfx942"
+            and "nonpersist_decode" not in self.pinned_axes
+            and _gfx942_order_per_problem(base)
+        ):
+            # The bias geometry picks the grid's decode order from the mask, so the
+            # order is resolved per problem like the tile it goes with. A base that
+            # leaves it to the spec's own policy resolves nothing here, and neither
+            # does a candidate that pins it: the ingestor's grids keep their key as
+            # it was, with a bias too.
+            fields = fields | {"nonpersist_decode"}
+        return fields
 
     def axes(self, base):
-        return _dense_axes_for(base, self.arch)
+        axes = tuple(
+            a for a in dense_axes_for(base, self.arch) if a.name not in self.pinned_axes
+        )
+        if self.axis_names is None:
+            return axes
+        return tuple(a for a in axes if a.name in self.axis_names)
 
     def production(self, base, axes, is_valid) -> Iterable[dict]:
         crossed_names = _dense_arch(self.arch).production_crossed
@@ -313,10 +517,15 @@ class DenseSpace(WavesPerEuSpace):
                 yield {**point, **knobs}
 
     def known_knobs(self, base):
-        return axis_knob_names(tuning_axes(self.arch, "dense"))
+        declared = tuning_axes(self.arch, "dense")
+        if self.axis_names is not None:
+            declared = tuple(a for a in declared if a.name in self.axis_names)
+        return axis_knob_names(declared)
 
     def defaults(self, base, kernel):
-        return dict(_dense_defaults(base, self.recorded_fields))
+        # The fields recorded per problem carry their value in the knobs, so the
+        # fingerprint must not also hash this problem's default for them.
+        return dict(_dense_defaults(base, self.recorded(base)))
 
     def build(self, base, knobs):
         extra = self.derived(base, knobs) if self.derived is not None else {}
@@ -330,7 +539,13 @@ class DenseSpace(WavesPerEuSpace):
         return inert
 
     def validate(self, base, kernel):
-        return self.supports(kernel, arch=self.arch)
+        ok, why = self.supports(kernel, arch=self.arch)
+        pairing = _dense_arch(self.arch).pairing
+        if ok and pairing is not None:
+            refusal = pairing(kernel)
+            if refusal is not None:
+                return False, refusal
+        return ok, why
 
     def outer_default(self, base):
         return int(base.waves_per_eu)

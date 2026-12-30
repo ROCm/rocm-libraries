@@ -3,6 +3,7 @@
 
 #define HIPDNN_PLUGIN_STATIC_DEFINE
 
+#include "ScopedBackendLogCapture.hpp"
 #include "TestUtil.hpp"
 #include "descriptors/BackendDescriptor.hpp"
 #include <HipdnnBackendAttributeName.h>
@@ -30,6 +31,7 @@
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_tests::plugin_constants;
+using hipdnn_tests::ScopedBackendLogCapture;
 
 class IntegrationPluginLoading : public ::testing::Test
 {
@@ -91,44 +93,6 @@ protected:
 
 namespace
 {
-// Installs a user log callback and raises the backend's global log level, then
-// puts both back on scope exit. A failed assertion leaves the rest of the test
-// body unrun, so the restoration cannot be left to the test itself.
-class ScopedBackendLogCapture
-{
-public:
-    ScopedBackendLogCapture(hipdnnUserLogCallback_t callback,
-                            hipdnnSeverity_t level,
-                            void* userData)
-        : _callback(callback)
-        , _userData(userData)
-    {
-        EXPECT_EQ(hipdnnBackendGetGlobalLogLevel_ext(&_originalLevel), HIPDNN_STATUS_SUCCESS);
-        EXPECT_EQ(
-            hipdnnSetUserLogCallback_ext(_callback, level, HIPDNN_LOG_CALLBACK_SYNC, _userData),
-            HIPDNN_STATUS_SUCCESS);
-        EXPECT_EQ(hipdnnBackendSetGlobalLogLevel_ext(level), HIPDNN_STATUS_SUCCESS);
-    }
-
-    ~ScopedBackendLogCapture()
-    {
-        EXPECT_EQ(hipdnnSetUserLogCallback_ext(
-                      _callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, _userData),
-                  HIPDNN_STATUS_SUCCESS);
-        EXPECT_EQ(hipdnnBackendSetGlobalLogLevel_ext(_originalLevel), HIPDNN_STATUS_SUCCESS);
-    }
-
-    ScopedBackendLogCapture(const ScopedBackendLogCapture&) = delete;
-    ScopedBackendLogCapture& operator=(const ScopedBackendLogCapture&) = delete;
-    ScopedBackendLogCapture(ScopedBackendLogCapture&&) = delete;
-    ScopedBackendLogCapture& operator=(ScopedBackendLogCapture&&) = delete;
-
-private:
-    hipdnnUserLogCallback_t _callback;
-    void* _userData;
-    hipdnnSeverity_t _originalLevel{HIPDNN_SEV_OFF};
-};
-
 void createHeuristicDescriptor(hipdnnBackendDescriptor_t* heuristicDescriptor,
                                hipdnnBackendDescriptor_t* graph,
                                bool finalize = false)
@@ -244,7 +208,7 @@ void setSingleEnginePluginPath(const std::string& pluginPath)
 TEST_F(IntegrationPluginLoading, EmptyPluginPath)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory pluginDir("empty_plugins");
-    auto pluginPath = pluginDir.path().string();
+    const auto pluginPath = pluginDir.path().string();
     const std::array<const char*, 1> paths = {pluginPath.c_str()};
     ASSERT_EQ(
         hipdnnSetEnginePluginPaths_ext(paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
@@ -295,16 +259,16 @@ TEST_F(IntegrationPluginLoading, IncorrectEngineID)
     std::array<char, HIPDNN_ERROR_STRING_MAX_LENGTH> buffer;
     hipdnnGetLastErrorString(buffer.data(), buffer.size());
 
-    ASSERT_EQ(
-        std::string{buffer.data()},
-        "EngineDescriptor::finalize() failed: Engine id is not in a valid range of engine IDs");
+    ASSERT_EQ(std::string{buffer.data()},
+              "EngineDescriptor::finalize() failed: Engine id is not applicable to this graph (no "
+              "engine plugin offered it; see the log for plugin warnings)");
 }
 
 // Two plugins declare the same engine id. The first to load keeps it; the second still loads,
 // minus that engine, and the drop is reported as an error.
 TEST_F(IntegrationPluginLoading, DuplicateEngineIds)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedBackendLogCapture logCapture(
@@ -779,7 +743,7 @@ TEST_F(IntegrationPluginLoading, PluginSuppliedEngineNameNotMatchingIdDropsTheEn
 {
     // The recorder is constructed first so it captures the log level in force before this test
     // touched it. The scope guard nests inside it, so the two restorations unwind in order.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedBackendLogCapture logCapture(

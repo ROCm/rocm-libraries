@@ -11,12 +11,16 @@ all (silent no-op).
 import pytest
 import rocisa
 
-from Tensile.Common.DataType import DataType
-from Tensile.Common.MatrixInstructionNaming import (
+from tensilelite.Common.DataType import DataType
+from rocisa.enum import InstType
+
+from tensilelite.Common.MatrixInstructionNaming import (
     backendCapsLoaded,
+    dataTypeNameAbbrevToInstType,
+    dataTypeToMfmaInstTypePair,
     matrixInstructionMnemonic,
 )
-from Tensile.SolutionStructs.Validators.MatrixInstruction import (
+from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
     unsupportedMatrixInstructionMnemonic,
     useF32XEmulationFor,
 )
@@ -40,8 +44,8 @@ def capsLoaded():
     """
     if backendCapsLoaded(GFX1250):
         return
-    from Tensile.Common.Capabilities import makeIsaInfoMap
-    from Tensile.Toolchain.Validators import validateToolchain
+    from tensilelite.Common.Capabilities import makeIsaInfoMap
+    from tensilelite.Toolchain.Validators import validateToolchain
 
     try:
         makeIsaInfoMap([GFX1250], validateToolchain("amdclang++"))
@@ -216,6 +220,19 @@ def test_mx_block_selects_the_scale_encoding(mxBlock, expected):
     assert mnemonic([16, 16, 128, 1], "float8", mxBlock=mxBlock) == expected
 
 
+@pytest.mark.parametrize("dtype", ["float6", "bfloat6", "float8", "bfloat8"])
+def test_32x16_mx_wmma_keeps_non_fp4_suffix(dtype):
+    """The 32x16x128 WMMA opcode family is fp4-only on gfx1250.
+
+    Non-fp4 MX types must name the missing f8f6f4 form so the StinkyTofu-backed
+    validator rejects them.
+    """
+    mi4 = [32, 16, 128, 1]
+    expected = "v_wmma_scale_f32_32x16x128_f8f6f4"
+    assert mnemonic(mi4, dtype, mxBlock=32) == expected
+    assert unsupported(solutionFor(dtype, problemType={"MXBlockA": 32, "MXBlockB": 32}), mi4) == expected
+
+
 @pytest.mark.parametrize(
     "mi4,dtype",
     [
@@ -274,7 +291,7 @@ def test_restores_the_kernel_after_the_query(monkeypatch, unpinned):
     capabilities without pinning its own ISA would silently see GFX1250's,
     rather than the defaults (or a loud error) it started with.
     """
-    import Tensile.Common.MatrixInstructionNaming as naming
+    import tensilelite.Common.MatrixInstructionNaming as naming
 
     real = naming.rocIsa.getInstance()
 
@@ -295,6 +312,9 @@ def test_restores_the_kernel_after_the_query(monkeypatch, unpinned):
 
         def getVgprMsb(self):
             return 0
+
+        def getForceScaledWMMA(self):
+            return real.getForceScaledWMMA()
 
         def setKernel(self, isa, wavefrontSize):
             self.setKernelCalls.append((isa, wavefrontSize))
@@ -333,7 +353,7 @@ def test_declines_when_the_backend_has_no_capabilities_for_the_isa(monkeypatch):
     its checks in joblib workers, so that miss reached a shipping solution and
     failed the build; declining is the only safe answer without capabilities.
     """
-    import Tensile.SolutionStructs.Validators.MatrixInstruction as validator
+    import tensilelite.SolutionStructs.Validators.MatrixInstruction as validator
 
     # A pair the suite above proves is rejected once capabilities are loaded.
     assert unsupported(solutionFor("half"), [16, 16, 4, 1]) is not None
@@ -352,3 +372,30 @@ def test_absorbs_only_the_unnameable_type():
         matrixInstructionMnemonic(
             GFX1250, 32, [16, 16, 32, 1], DataType("half"), DataType("half"), None
         )
+
+
+@pytest.mark.parametrize(
+    "abbrev, expected",
+    [
+        ("e8", InstType.INST_E8),
+        ("e5m3", InstType.INST_E5M3),
+        # A name with no matrix instruction type of its own falls through to INST_NOTYPE.
+        ("unknown", InstType.INST_NOTYPE),
+    ],
+)
+def test_abbrev_names_the_last_inst_types(abbrev, expected):
+    assert dataTypeNameAbbrevToInstType(abbrev) == expected
+
+
+@pytest.mark.parametrize(
+    "dtype, expected",
+    [
+        ("C", (InstType.INST_F32, InstType.INST_F32)),
+        ("Z", (InstType.INST_F64, InstType.INST_F64)),
+        ("CH", (InstType.INST_F16, InstType.INST_F32)),
+        ("CBF", (InstType.INST_BF16, InstType.INST_F32)),
+    ],
+)
+def test_complex_types_name_the_real_instruction_they_are_emulated_with(dtype, expected):
+    """Complex GEMM runs on real matrix instructions, so the input type is the real part's."""
+    assert dataTypeToMfmaInstTypePair(DataType(dtype), DataType(dtype), False) == expected

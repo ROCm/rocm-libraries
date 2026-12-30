@@ -14,10 +14,6 @@
  *  limitations under the License.
  */
 
-/*! \file distance.h
- *  \brief Device implementations for distance.
- */
-
 #pragma once
 
 #include <thrust/detail/config.h>
@@ -35,20 +31,16 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/iterator/zip_iterator.h>
-#include <thrust/pair.h>
 #include <thrust/reduce.h>
 #include <thrust/transform_reduce.h>
 
-THRUST_NAMESPACE_BEGIN
-namespace system
-{
-namespace detail
-{
-namespace generic
-{
-namespace detail
-{
+#include _THRUST_STD_INCLUDE(__utility/pair.h)
 
+THRUST_NAMESPACE_BEGIN
+namespace system::detail::generic
+{
+namespace detail
+{
 //////////////
 // Functors //
 //////////////
@@ -152,7 +144,6 @@ struct duplicate_tuple
     return thrust::make_tuple(t, t);
   }
 }; // end duplicate_tuple
-
 } // end namespace detail
 
 template <typename DerivedPolicy, typename ForwardIterator>
@@ -161,7 +152,7 @@ min_element(thrust::execution_policy<DerivedPolicy>& exec, ForwardIterator first
 {
   using value_type = thrust::detail::it_value_t<ForwardIterator>;
 
-  return thrust::min_element(exec, first, last, thrust::less<value_type>());
+  return thrust::min_element(exec, first, last, _THRUST_STD::less<value_type>());
 } // end min_element()
 
 template <typename DerivedPolicy, typename ForwardIterator, typename BinaryPredicate>
@@ -178,8 +169,8 @@ THRUST_HOST_DEVICE ForwardIterator min_element(
 
   thrust::tuple<InputType, IndexType> result = thrust::reduce(
     exec,
-    thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))),
-    thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))) + (last - first),
+    thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)),
+    thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)) + (last - first),
     thrust::tuple<InputType, IndexType>(thrust::detail::get_iterator_value(derived_cast(exec), first), 0),
     detail::min_element_reduction<InputType, IndexType, BinaryPredicate>(comp));
 
@@ -192,7 +183,7 @@ max_element(thrust::execution_policy<DerivedPolicy>& exec, ForwardIterator first
 {
   using value_type = thrust::detail::it_value_t<ForwardIterator>;
 
-  return thrust::max_element(exec, first, last, thrust::less<value_type>());
+  return thrust::max_element(exec, first, last, _THRUST_STD::less<value_type>());
 } // end max_element()
 
 template <typename DerivedPolicy, typename ForwardIterator, typename BinaryPredicate>
@@ -209,8 +200,8 @@ THRUST_HOST_DEVICE ForwardIterator max_element(
 
   thrust::tuple<InputType, IndexType> result = thrust::reduce(
     exec,
-    thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))),
-    thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))) + (last - first),
+    thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)),
+    thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)) + (last - first),
     thrust::tuple<InputType, IndexType>(thrust::detail::get_iterator_value(derived_cast(exec), first), 0),
     detail::max_element_reduction<InputType, IndexType, BinaryPredicate>(comp));
 
@@ -218,21 +209,21 @@ THRUST_HOST_DEVICE ForwardIterator max_element(
 } // end max_element()
 
 template <typename DerivedPolicy, typename ForwardIterator>
-THRUST_HOST_DEVICE thrust::pair<ForwardIterator, ForwardIterator>
+THRUST_HOST_DEVICE _THRUST_STD::pair<ForwardIterator, ForwardIterator>
 minmax_element(thrust::execution_policy<DerivedPolicy>& exec, ForwardIterator first, ForwardIterator last)
 {
   using value_type = thrust::detail::it_value_t<ForwardIterator>;
 
-  return thrust::minmax_element(exec, first, last, thrust::less<value_type>());
+  return thrust::minmax_element(exec, first, last, _THRUST_STD::less<value_type>());
 } // end minmax_element()
 
 template <typename DerivedPolicy, typename ForwardIterator, typename BinaryPredicate>
-THRUST_HOST_DEVICE thrust::pair<ForwardIterator, ForwardIterator> minmax_element(
+THRUST_HOST_DEVICE _THRUST_STD::pair<ForwardIterator, ForwardIterator> minmax_element(
   thrust::execution_policy<DerivedPolicy>& exec, ForwardIterator first, ForwardIterator last, BinaryPredicate comp)
 {
   if (first == last)
   {
-    return thrust::make_pair(last, last);
+    return _THRUST_STD::make_pair(last, last);
   }
 
   using InputType = thrust::detail::it_value_t<ForwardIterator>;
@@ -241,18 +232,15 @@ THRUST_HOST_DEVICE thrust::pair<ForwardIterator, ForwardIterator> minmax_element
   thrust::tuple<thrust::tuple<InputType, IndexType>, thrust::tuple<InputType, IndexType>> result =
     thrust::transform_reduce(
       exec,
-      thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))),
-      thrust::make_zip_iterator(thrust::make_tuple(first, thrust::counting_iterator<IndexType>(0))) + (last - first),
+      thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)),
+      thrust::make_zip_iterator(first, thrust::counting_iterator<IndexType>(0)) + (last - first),
       detail::duplicate_tuple<InputType, IndexType>(),
       detail::duplicate_tuple<InputType, IndexType>()(
         thrust::tuple<InputType, IndexType>(thrust::detail::get_iterator_value(derived_cast(exec), first), 0)),
       detail::minmax_element_reduction<InputType, IndexType, BinaryPredicate>(comp));
 
-  return thrust::make_pair(first + thrust::get<1>(thrust::get<0>(result)),
+  return _THRUST_STD::make_pair(first + thrust::get<1>(thrust::get<0>(result)),
                            first + thrust::get<1>(thrust::get<1>(result)));
 } // end minmax_element()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

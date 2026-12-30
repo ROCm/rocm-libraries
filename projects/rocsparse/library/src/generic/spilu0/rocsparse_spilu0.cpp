@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
@@ -201,6 +202,21 @@ namespace rocsparse
             }
 
             spilu0_descr->m_batch_count = A->batch_count;
+
+            const rocsparse::numeric_boost* boost = spilu0_descr->get_boost();
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                (boost->get_enable() != 0 && boost->get_tol() == nullptr)
+                    ? rocsparse_status_invalid_pointer
+                    : rocsparse_status_success,
+                "rocsparse_spilu0_input_boost_enable is set, but "
+                "rocsparse_spilu0_input_boost_tolerance is not");
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                (boost->get_enable() != 0 && boost->get_val() == nullptr)
+                    ? rocsparse_status_invalid_pointer
+                    : rocsparse_status_success,
+                "rocsparse_spilu0_input_boost_enable is set, but "
+                "rocsparse_spilu0_input_boost_value is not");
+
             switch(format)
             {
             case rocsparse_format_csr:
@@ -298,6 +314,9 @@ try
                        buffer,
                        (buffer == nullptr) && (buffer_size_in_bytes != 0),
                        rocsparse_status_invalid_pointer);
+
+    // The factorization is defined for a square matrix only.
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::spilu0(handle, spilu0_descr, P, spilu0_stage, buffer_size_in_bytes, buffer));

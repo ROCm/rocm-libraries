@@ -1,6 +1,9 @@
 # RFC 0018: The UMD's Criteria: Applicability over the Engine's Binding
 
 - Contributors: Brian Harrison
+- **Status**: In progress
+- **Status notes**: The UMD ships in its native-only form: `version`, `id`, `name`, `scope`, and `match_symbol`, parsed in `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp` (#10606, #10850). The declarative `criteria`, `kernel_fields`, and `allow_override_shape` fields are not built. The expression language ships as a standalone SDK library (`JsonExpression.hpp`, #11632), and the UMD loader does not use it yet.
+- **Last verified**: 2026-10-15 against `develop` (2501d0b28cc)
 
 > Follow-up to [RFC 0017 (Universal Kernel Descriptors)](0017_UniversalKernelDescriptor.md),
 > covering the "UMD + applicability" row of its follow-up series
@@ -55,8 +58,8 @@ Deciding whether a kernel applies to an incoming problem graph is two questions,
 gives each its own descriptor. The first question is: does this engine serve graphs of this shape,
 and what are the pieces called? That is the **UED (Universal Engine Descriptor)**, specified in
 [RFC 0020](0020_UniversalEngineDescriptor.md). Its `graph_match` binds every tensor and attribute
-the graph supplies. A `graph_match` is either a structural pattern over the op DAG (directed acyclic
-graph), or the native escape hatch standing in for one. The second question is: given those pieces,
+the graph supplies. A `graph_match` takes one of two arms: `nodes`, a structural pattern over the
+op DAG (directed acyclic graph), or `native`, a C++ function the provider registers. The second question is: given those pieces,
 can this kernel take the problem? That is the **UMD (Universal Match Descriptor)**, one JsonLogic
 boolean over the symbols the pattern bound, and it is what this RFC specifies. Together the two
 replace a hand-coded `IPlanBuilder::isApplicable`
@@ -85,7 +88,7 @@ pruned before a single criterion is read.
 One pattern per engine also gives the bound-symbol set one owner. A UED names one heuristic and one
 metadata schema ([RFC 0017 §2](0017_UniversalKernelDescriptor.md#2-the-descriptors)), and that
 heuristic's `features_signature` reads graph tokens such as `$q.dims[2]` and
-`$sdpa_fwd.dropout_probability`. Something the engine owns has to bind those symbols. Otherwise an
+`$sdpa.dropout_probability`. Something the engine owns has to bind those symbols. Otherwise an
 engine-wide model is written against names only some pack happens to supply. The UED publishes the
 bound-symbol set, and every consumer is checked against that one source: a UMD's criteria, its
 pack's UDD formulas, and the engine's own UHD `features_signature`. A reference none of them can
@@ -143,7 +146,7 @@ Criteria may name five namespace roots. The engine's pattern binds three of them
 |---|---|---|
 | a pattern variable (`$q`) | the matched tensor and its fields: dims and strides positionally, plus derived facts such as rank, dtype, stride order, and packedness | the engine's pattern |
 | `$graph` | structural and graph-level facts of the matched graph, such as its node count and its override-shape opt-in | the engine's pattern |
-| a node `id` (`$sdpa_fwd`) | that matched node's scalar attributes, named as the schema declares them | the engine's pattern |
+| a node `id` (`$sdpa`) | that matched node's scalar attributes, named as the schema declares them | the engine's pattern |
 | `$kernel` | the values a candidate UKD supplies for the fields the engine's KMD declares | the UKD, per candidate |
 | `$device` | device properties read from the `Handle`, such as `$device.lds_size` | the runtime |
 
@@ -154,7 +157,7 @@ needs on top of it: reference syntax, and what a read yields when the thing read
 
 Any JSON string beginning with `$` is a reference into that table. Every other JSON scalar is a
 literal: numbers, enum values (`"BFLOAT16"`), and layout aliases. The node id in an attribute
-reference is bare, and the reference carries the `$` (`$sdpa_fwd.dropout_probability`).
+reference is bare, and the reference carries the `$` (`$sdpa.dropout_probability`).
 
 Three properties of the binding shape everything below.
 
@@ -202,8 +205,8 @@ operators at all. Each is a **native matcher** the pack lists beside the descrip
 | **Layout** | `{"==": ["$q.stride_order", [3, 2, 1, 0]]}` ([§5](#5-layout-and-stride-order-criteria)) | `validateSupportedLayout` |
 | **Packing** | `"$q.packed"` (a bound boolean) | `validatePackedTensors` |
 | **Cross-tensor layout** | `{"==": ["$x.stride_order", "$y.stride_order"]}` (per pair), or the per-axis form where the two tensors may differ in which axes are unit-extent ([§5](#5-layout-and-stride-order-criteria)) | `validateConsistentLayouts` |
-| **Attribute (value)** | `{"==": ["$sdpa_fwd.causal_mask", false]}`; absent-or `{"or": [{"not_present": ["$sdpa_fwd.dropout_probability"]}, {"==": ["$sdpa_fwd.dropout_probability", 0.0]}]}` | per-attr value gates |
-| **Attribute (one_of)** | `{"in": ["$sdpa_fwd.diagonal_alignment", ["TOP_LEFT", "BOTTOM_RIGHT"]]}` | enum-attribute set gates |
+| **Attribute (value)** | `{"==": ["$sdpa.causal_mask", false]}`; absent-or `{"or": [{"not_present": ["$sdpa.dropout_probability"]}, {"==": ["$sdpa.dropout_probability", 0.0]}]}` | per-attr value gates |
+| **Attribute (one_of)** | `{"in": ["$sdpa.diagonal_alignment", ["TOP_LEFT", "BOTTOM_RIGHT"]]}` | enum-attribute set gates |
 | **Optional operand present/absent** | the operand is declared optional in the engine's pattern ([RFC 0020 § 4.3](0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative)); `{"not_present": ["$attn_mask"]}` (absent) / `{"present": ["$bias"]}` (present); one call takes a list, so a pack declines every optional operand it cannot serve at once | `attn_mask_tensor_uid()` absent gate |
 | **Graph structure (exact / fusion)** | `{"==": ["$graph.node_count", 3]}`, and each intermediate `"$conv_out.virtual"` | node-count gate, fusion legality |
 | **Cross-tensor / arithmetic** | `{"==": ["$q.dims[1]", "$k.dims[2]"]}`, `{"<": ["$q.dims[3]", 129]}`, `{"==": [{"%": ["$q.dims[1]", "$k.dims[1]"]}, 0]}` | arithmetic and comparison gates |
@@ -249,11 +252,17 @@ pack ships remains the author's responsibility.
 
 ## 4. The Shared Expression Language
 
+The expression language is a header-only SDK library:
+`plugin_sdk/include/hipdnn_plugin_sdk/ingestor/JsonExpression.hpp` and `jsonexpr/`, documented in
+[`docs/JsonExpression.md`](../JsonExpression.md). It implements the operators this RFC uses,
+including `in`, `divisible`, `present`, `not_present`, three-valued `and`/`or`, and the layout
+aliases of [A.4](#a4-stride_order-values-and-layout-aliases). Not yet built: the descriptor loader
+does not compile any UMD, UDD, or UHD field with it.
+
 A UMD's `criteria` field is a single `Bool`-rooted expression in the **descriptor expression
-language**. That language is a deferred follow-up, reserved as RFC 0019, which is why the series
-numbering steps from this document to
-[RFC 0020](0020_UniversalEngineDescriptor.md) with a gap. It is not restated here. Until it is
-written,
+language**. The language has no RFC number of its own
+([RFC 0019](0019_UniversalHeuristicDescriptor.md) is the Universal Heuristic Descriptor). It is not
+restated here. Until it is written,
 [RFC 0017 §5](0017_UniversalKernelDescriptor.md#5-matching-the-ueds-pattern-and-the-umds-criteria)
 is the interim authority for its operator vocabulary. The semantics this document leans on are
 stated locally in [Appendix A.2](#a2-variable-references-and-resolution) and
@@ -364,6 +373,15 @@ then N, which is NHWC.
 
 ## 6. The Native-Matcher Escape Hatch
 
+The native criterion is the only UMD form that is built. The loader resolves `match_symbol` by
+`scope` (`DescriptorLoader.hpp`, `KernelIngestorStateManager.hpp`). A `graph` UMD names a
+`GraphCriterionFn` in `GraphCriterionRegistry`. A `kernel` UMD names a `KernelMatcherFn` in
+`KernelMatcherRegistry`, with signature
+`(const MatchContext&, const BoundTokens&, const KernelDefinition&)`. Both types are in
+`NativeRegistry.hpp`. An example is `hipkernel.gfx950_attention_dense.kernel_match`, named by
+`dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_attention_dense/kernel_dtype_matches_graph.umd.json`.
+`kernel_fields` is not yet built.
+
 Some checks cannot be stated with the built-in operators: they need real C++. The expression
 language has no extension point for them. There is no custom operation, no namespaced operator key,
 and no predicate registry the criteria tree resolves against. An operation key the vocabulary does
@@ -385,7 +403,7 @@ language to grow a registry, a signature table, and a per-argument type contract
 mechanism differing only in grain from the closed operator set
 ([Appendix A.3](#a3-the-expression-language)).
 
-This is the pack-scoped half of a two-part hatch. The engine-scoped half is the UED's
+This is the pack-scoped counterpart of the UED's
 `graph_match.native` ([RFC 0020 § 4.5](0020_UniversalEngineDescriptor.md#45-the-native-arm-normative)),
 which *produces* the binding at stage one by declining the graph or returning the bound tokens. A
 native criterion *reads* that binding and returns a verdict; it cannot add to it. The two use
@@ -429,7 +447,7 @@ else, while the C++ behind it reads ten KMD fields. The descriptor therefore dec
 uses. Declaring it is optional; a criterion that does not is evaluated once per candidate and its
 metadata reads are unchecked until a live graph reaches them. This is the same trade
 [RFC 0020 § 4.5](0020_UniversalEngineDescriptor.md#45-the-native-arm-normative) records for the
-engine-scoped hatch, one scope down.
+UED's `native` arm, one scope down.
 
 **A native criterion owes totality itself.** The bounded, fail-closed guarantees of
 [§11](#11-security-and-hostile-input) — depth and step caps, checked arithmetic, a decline on any
@@ -469,6 +487,14 @@ follow-up, as in RFC 0017 §5.
 ---
 
 ## 8. The Matcher: Compilation, Indexing, and Caching
+
+Not yet built. No criteria compiler, root-opcode index, or `$kernel.*` memoization exists. Each
+engine's `KernelIngestorStateManager` caches its catalog on `CatalogKey` (`MatchContext.hpp`): the
+graph id and the device id. The key has no descriptor-inventory generation. The gfx942
+`attention_dense` figures in this section (2,710 kernels and the figures derived from them) are
+design estimates, not the shipped gfx942 catalog. The shipped catalogs and their kernels are the
+generated pack censuses under `dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/`
+(for example `TestGfx950AttentionDensePacks.cpp`).
 
 Both halves are authored as text and compiled once into in-memory structures. The pattern's
 compilation, and the root-opcode index that prunes engines before any pattern runs, belong to the
@@ -559,11 +585,15 @@ therefore matches a graph once. The compiled pattern and criteria are built once
 every graph; only the binding result is per-problem.
 
 A non-empty catalog commits the engine to producing a launchable kernel, because the catalog is
-settled during applicability. A later failure surfaces as a failed plan build, not a fallback to
-another engine. This is RFC 0017 §8.6's base-path invariant, and it is what makes match semantics
-load-bearing. A pattern or criteria set that accepts a graph its kernel cannot serve turns a decline
-into a user-visible error rather than a retry. That is the reason every quantity a kernel bakes must
-be pinned by a `$kernel.*` criterion ([§3](#3-criteria-vocabulary)).
+settled during applicability. A later failure is a bug in the engine, not a legal way to decline.
+This is RFC 0017 §8.6's base-path invariant, and it is what makes match semantics load-bearing.
+The frontend's default plan build does tolerate such a failure, logging a WARN and trying the other
+ranked engines, but that is a safety net and not a substitute for matching
+([RFC 0017 §8.6](0017_UniversalKernelDescriptor.md#86-the-base-path-invariant)). A pattern or
+criteria set that accepts a graph its kernel cannot serve turns a decline into a user-visible
+warning and a fallback, or into an error when no other engine can run the graph. That is the reason
+every quantity a kernel bakes must be pinned by a `$kernel.*` criterion
+([§3](#3-criteria-vocabulary)).
 
 Device properties are constant per stream, so a `$device.<field>` sub-expression (for example
 `$device.lds_size`) is evaluated once per graph. Architecture is not a match-time criterion at all
@@ -576,17 +606,18 @@ for the ahead-of-time (AOT) path: it is a pack property gated at selection
 
 ## 9. Arbitration
 
-Today the first applicable plan builder wins, which is a documented latent bug when more than one
-matches (`HipMlopsEngine.cpp:34`). Descriptor-driven matching makes overlap explicit and resolves it
-deterministically, reusing the rule from RFC 0017 §5:
+In the hand-written mlops engine, the first applicable plan builder wins, which is a documented
+latent bug when more than one matches (`HipMlopsEngine.cpp:71`, since removed). Descriptor-driven matching makes
+overlap explicit and resolves it deterministically, reusing the rule from RFC 0017 §5.
+`IKernelHeuristic::rank()` (`IKernelHeuristic.hpp`) implements this order. A NaN score ranks last.
 
 1. When several UKDs match a graph, the engine's **heuristic** (the UHD) ranks them and the
    top-scored kernel wins.
 2. Ties break by explicit **`priority`** on the UKD.
-3. Remaining ties break by the descriptor's stable **`id`**, compared as raw bytes, and the conflict
-   is logged to the warning log so an unintended overlap is visible. That byte order carries no
-   meaning; it is chosen for being stable across runs, load orders, and machines, not because a lower
-   id is better.
+3. Remaining ties break by the descriptor's stable **`id`**, compared as raw bytes. That byte order
+   carries no meaning; it is chosen for being stable across runs, load orders, and machines, not
+   because a lower id is better. Not yet built: logging the tie to the warning log so an
+   unintended overlap is visible.
 
 **Tier 3 is written as a last resort, and a constant-score engine promotes it to the primary
 selector.** Each tier only discriminates if its input varies. A UHD scoring on one axis that the
@@ -654,8 +685,10 @@ arbitrated here at all. That is ordinary engine selection, which hipDNN owns and
 - **The graph's floor.** This is an existing mechanism, not a new one. hipDNN already computes the
   minimum engine-plugin API version a graph requires from the optional features it uses, and stamps
   it into the serialized graph (`min_required_engine_api_version`). Override shapes
-  ([RFC 0008](0008_OverridableTensorShapesDesign.md)) raise it to `1.1`, and runtime pass-by-value
-  tensors ([RFC 0016](0016_RuntimePassByValueTensors.md)) to `1.2`. The engine reads that field
+  ([RFC 0008](0008_OverridableTensorShapesDesign.md)) raise it to `1.1`, runtime pass-by-value
+  tensors ([RFC 0016](0016_RuntimePassByValueTensors.md)) to `1.2`, ragged tensors
+  ([RFC 0014](0014_RaggedTensors.md)) and non-default tensor alignment to `1.3`, and a ragged offset
+  multiplier to `1.4` (`computeMinimumEnginePluginApiVersion()` in `PluginVersionConstants.hpp`). The engine reads that field
   rather than deriving a second floor of its own. A graph carrying no stamp reads as the `1.0`
   baseline.
 - **Additive evolution.** New layout aliases and new bound fields are additive within `v1` where
@@ -711,6 +744,9 @@ untrusted or simply malformed. All three must be bounded and must fail closed ra
 
 ## 12. Observability and Diagnostics
 
+Only `HIPDNN_DISABLE_ENGINES` (`DescriptorLoader.hpp`) is built. `HIPDNN_DISABLE_KDPS` and
+`HIPDNN_DISABLE_UKDS` are not yet built.
+
 Because matching is data-driven, it is inspectable. The provider surfaces:
 
 - **A why-not trace, in two stages.** Matching declines in one of two places, and the trace says
@@ -741,8 +777,8 @@ authoring (agent-driven skills that build and check descriptors from intent) as 
 descriptors are a good fit for it: the schema of [Appendix A](#appendix-a-schema-reference) and the
 compile-time checks of A.5 are exactly what such a tool validates against.
 
-A matcher is also affected by the runtime opt-outs RFC 0017 §10 defines: `HIPDNN_DISABLE_ENGINES`,
-`HIPDNN_DISABLE_KDPS`, and `HIPDNN_DISABLE_UKDS`. Disabling a kernel carries a risk specific to
+A matcher is also affected by the runtime opt-outs RFC 0017 §10 defines: `HIPDNN_DISABLE_ENGINES`
+(built), and `HIPDNN_DISABLE_KDPS` and `HIPDNN_DISABLE_UKDS` (not yet built). Disabling a kernel carries a risk specific to
 shared matchers. A matcher is written around the kernel set it was meant to cover, so excluding one
 of those kernels can leave that matcher no longer correct. The engine then over-claims applicability
 for cases it no longer serves. The option is provided with that risk stated.
@@ -757,7 +793,7 @@ descriptor-backed kernel runs through the generic engine as an ordinary engine, 
 same graphs everything else consumes. The plugin-agnostic integration harness
 ([RFC 0006](0006_PluginAgnosticIntegrationTests.md)) therefore validates it against the CPU reference
 ([RFC 0001](0001_CpuGraphExecutorDesign.md)), using the golden-reference tolerance chain
-([RFC 0011](0011_GoldenReferenceValidation.md)).
+([RFC 0011](0011_BundleTestFramework.md)).
 
 Matcher-specific coverage:
 
@@ -800,17 +836,20 @@ Matcher-specific coverage:
 
 ## 14. Migration
 
+Not yet built. No hand-written engine is converted. The descriptor engines that ship, for example
+`hipkernel:Gfx950AttentionDense`, are new engines beside the hand-written ones.
+
 Migration follows RFC 0017 §14. No engine is converted until a descriptor-backed kernel runs end to
 end. A hand-written engine and its descriptor-backed replacement coexist until the generic one
 reaches parity on the graphs that engine covers, at which point the hand-written code is retired.
 
-The **SDPA-forward** `isApplicable` (`SdpaFwdPlanBuilder.cpp:169`) is the first conversion. It
+The **SDPA-forward** `isApplicable` (`SdpaFwdPlanBuilder.cpp:234`) is the first conversion. It
 exercises nearly the whole vocabulary (opcode, attribute gates, optional-operand absence, rank, dtype
 relations, and cross-tensor dim relations) in one node, with its two non-declarative gates in the
-paired native matcher. It splits cleanly: the single `sdpa_fwd` node and its operands are the
+paired native matcher. It splits cleanly: the single `sdpa` node and its operands are the
 engine's pattern, and every gate is criteria. Its match-equivalence
 test ([§13](#13-testing-and-performance)) gates the cutover. The mlops builders follow, reusing the
-`IValidator` primitives (`dnn-providers/hip-kernel-provider/src/engines/hip_mlops_engine/plans/ApplicabilityChecks.cpp`) as the reference for their criteria
+`IValidator` primitives (`dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/hip_mlops/ApplicabilityChecks.cpp`, formerly under `src/engines/hip_mlops_engine/plans/`) as the reference for their criteria
 lowering. The kernel-table lookups dissolve into the KDP as described in
 [§6](#6-the-native-matcher-escape-hatch).
 
@@ -819,7 +858,7 @@ lowering. The kernel-table lookups dissolve into the KDP as described in
 ## 15. Worked Example: SDPA Forward
 
 The SDPA-forward check collapses into one UED pattern, one UMD, and one native matcher. Compare it to
-the hand-written builder (`SdpaFwdPlanBuilder.cpp:169-317`). The node-shape gates become the engine's
+the hand-written builder (`SdpaFwdPlanBuilder.cpp:234-480`). The node-shape gates become the engine's
 pattern, and each remaining C++ gate becomes a criteria sub-expression. Only the one genuinely
 non-declarative gate, mask self-consistency, stays in C++. It stays as a native matcher the pack
 lists beside the criteria, not as criteria themselves ([§6](#6-the-native-matcher-escape-hatch)).
@@ -834,7 +873,7 @@ deliberately a different example from
 in the context of a full UKD; this one shows one hand-written `isApplicable` becoming one pattern plus
 one criteria set.
 
-The engine's pattern is a single `sdpa_fwd` node binding `$q`, `$k`, `$v` and the result `$o`. It also
+The engine's pattern is a single `sdpa` node binding `$q`, `$k`, `$v` and the result `$o`. It also
 binds the optional operands this kernel intends to decline: `attn_mask`, `page_table_k`, and
 `page_table_v`, each declared optional
 ([RFC 0020 § 4.3](0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative)). An operand the
@@ -857,15 +896,15 @@ pin them per candidate. The pack's matcher then constrains what that pattern bou
     {"==": ["$v.dims[3]", "$q.dims[3]"]},
     {"==": ["$v.dims[1]", "$k.dims[1]"]},                          // same KV head count on k and v
     {"==": ["$q.dims[3]", "$kernel.head_size"]},                   // the head dim this binary baked
-    {"or": [{"not_present": ["$sdpa_fwd.dropout_probability"]}, {"==": ["$sdpa_fwd.dropout_probability", 0.0]}]},
-    {"==": ["$sdpa_fwd.alibi_mask", false]},
-    {"==": ["$sdpa_fwd.padding_mask", false]},
-    {"or": [{"not_present": ["$sdpa_fwd.generate_stats"]}, {"==": ["$sdpa_fwd.generate_stats", false]}]},
+    {"or": [{"not_present": ["$sdpa.dropout_probability"]}, {"==": ["$sdpa.dropout_probability", 0.0]}]},
+    {"==": ["$sdpa.alibi_mask", false]},
+    {"==": ["$sdpa.padding_mask", false]},
+    // generate_stats is allowed; causal + stats is declined by the native matcher
     // unsupported optional operands declined together; `not_present` always evaluates,
     // unlike a field read on an absent operand
-    {"not_present": ["$attn_mask", "$page_table_k", "$page_table_v"]},
-    {"==": ["$graph.node_count", 1]}                               // bounds the graph: the pattern
-                                                                   // does not (RFC 0020 § 4.3.1)
+    // no node-count criterion: the one-node pattern already declines a graph with more
+    // nodes (RFC 0020 § 4.3.1)
+    {"not_present": ["$attn_mask", "$page_table_k", "$page_table_v"]}
   ]}
   // arch is a pack property (KDP.arch), not a match criterion
   // mask self-consistency is a native matcher the pack lists
@@ -877,17 +916,18 @@ Mapping to the hand-written code:
 
 | Hand-written (`SdpaFwdPlanBuilder.cpp`) | Where it lands |
 |---|---|
-| `getDeviceString` gfx942/gfx950 (:188) | pack `arch` property (KDP), gated at selection |
-| `nodeWrappers().size() != 1` (:199) | UMD `{"==": ["$graph.node_count", 1]}` |
-| `attributesType() != SdpaAttributes` (:200) | UED pattern node matching `sdpa_fwd` |
-| dropout / alibi / padding / stats gates (:208-235) | UMD `$sdpa_fwd.*` criteria |
-| `attn_mask` / `page_table_*` absent (:214-220) | UED optional operands + one UMD `{"not_present": [...]}` over all three |
-| rank == 4 (:252-263) | UMD `{"==": ["$q.rank", 4]}`, one per bound tensor |
-| `q == k == v` dtype (:265-271) | UMD `{"==": ["$k.dtype", "$q.dtype"]}` |
-| `k.dims[1] == v.dims[1]` head count (:272-276) | UMD `{"==": ["$v.dims[1]", "$k.dims[1]"]}` |
-| head dim, enforced implicitly by a registry miss (`key.empty()`, :309) | UMD `{"==": ["$q.dims[3]", "$kernel.head_size"]}`, stated explicitly |
-| `getMaskType` throw-on-contradiction (:293) | native matcher ([§6](#6-the-native-matcher-escape-hatch)) |
-| `getKernelNameKey` table lookup (:301) | dissolves into the KDP's Launch ([§6](#6-the-native-matcher-escape-hatch)) |
+| `getDeviceString` gfx942/gfx950 (:253-256) | pack `arch` property (KDP), gated at selection |
+| `nodeWrappers().size() != 1` (:264) | UED pattern: one node, and a match covers the whole graph ([RFC 0020 § 4.3.1](0020_UniversalEngineDescriptor.md#431-grammar)) |
+| `attributesType() != SdpaAttributes` (:265-267) | UED pattern node matching `sdpa` |
+| dropout / alibi / padding gates (:273-278) | UMD `$sdpa.*` criteria |
+| `attn_mask` / `page_table_*` absent (:279-285) | UED optional operands + one UMD `{"not_present": [...]}` over all three |
+| rank == 4 (:316-327) | UMD `{"==": ["$q.rank", 4]}`, one per bound tensor |
+| `q == k == v` dtype (:373-378) | UMD `{"==": ["$k.dtype", "$q.dtype"]}` |
+| `k.dims[1] == v.dims[1]` head count (:380-384) | UMD `{"==": ["$v.dims[1]", "$k.dims[1]"]}` |
+| head dim, enforced implicitly by a registry miss (`key.empty()`, :472) | UMD `{"==": ["$q.dims[3]", "$kernel.head_size"]}`, stated explicitly |
+| `getMaskType` throw-on-contradiction (:448), causal mask with `generate_stats` (:459-461) | native matcher ([§6](#6-the-native-matcher-escape-hatch)) |
+| `getKernelNameKey` table lookup (:463) | dissolves into the KDP's Launch ([§6](#6-the-native-matcher-escape-hatch)) |
+| override shapes (:244), `FLOAT` compute type (:269), pass-by-value scale tensor (:289-298), `mma_core_mode` (:300), FP8 descales (:409-441), uint32 byte strides (:475-477) | not mapped in this example |
 
 The split is visible in the two columns: everything about *which graph* is the engine's, and
 everything about *whether this kernel takes it* is the pack's. The engine publishes the bound symbols
@@ -1111,7 +1151,7 @@ The design borrows established ideas; none is a dependency. These informed the m
 - **Stride-order layout:** layout represented as a per-logical-dimension stride-rank array, lower
   meaning faster-varying, since tensors carry no layout enum ([§5](#5-layout-and-stride-order-criteria)).
 - **Native criterion:** the pack-scoped escape hatch, for logic the built-in operators cannot state.
-  It is a `GraphCriterionFn` named by a UMD's `match_symbol`, which the ingestor conjoins with the
+  It is a `GraphCriterionFn` (or, at `kernel` scope, a `KernelMatcherFn`) named by a UMD's `match_symbol`, which the ingestor conjoins with the
   pack's other matchers. It **reads** the engine's binding and returns a verdict, and it lives beside
   the expression language, never inside it ([§6](#6-the-native-matcher-escape-hatch)).
 - **Native match:** the engine-scoped counterpart, a `GraphMatchFn` named by the UED's
@@ -1148,11 +1188,16 @@ its criteria are evaluated over.
 
 ### A.1 The UMD descriptor object
 
+Not yet built: `allow_override_shape`, `criteria`, and `kernel_fields`. `parseMatchDescriptor()` in
+`DescriptorLoader.hpp` accepts only `version`, `id`, `name`, `scope`, and `match_symbol`, all
+required, and refuses the other keys as unknown. It accepts UMD version `1.0`. A key that starts
+with `x-` or `_`, or the key `provenance`, is warned about and ignored.
+
 | Field | Type | Required | Default | Rule |
 |---|---|---|---|---|
 | `id` | string (UUID) | yes | — | A UUID; stable, globally unique identity ([§10](#10-serialization-and-versioning)) |
 | `name` | string | yes | — | Diagnostics only; not semantic |
-| `version` | string | no | `"1.0"` | Matcher format version, `<major>.<minor>`, gated at load as a **ceiling**. A differing `major`, or a `minor` newer than the runtime's, is refused. An older minor always loads ([§10](#10-serialization-and-versioning)) |
+| `version` | string | yes | — | Matcher format version, `<major>.<minor>`, gated at load as a **ceiling**. A differing `major`, or a `minor` newer than the runtime's, is refused. An older minor always loads ([§10](#10-serialization-and-versioning)) |
 | `allow_override_shape` | bool | no | `false` | The matcher's opt-in to accepting a graph that enables execute-time override shapes. When `false`, such a graph is declined before the criteria run. This is the matcher's own gate. It is distinct from `$graph.is_override_shape_enabled`, which reports the graph's state ([§2](#2-the-symbol-table-criteria-read), [RFC 0020 § 6](0020_UniversalEngineDescriptor.md#6-symbol-binding-what-the-pattern-publishes)). A prebuilt kernel that bakes its shape leaves this at the default. It does not restate the condition as a criterion |
 | `criteria` | Expr | see below | — | A single expression whose static type is `Bool` (A.3) |
 | `scope` | `"graph"` \| `"kernel"` | yes | — | Which inputs the criteria read, and so what a failure prunes. A `graph` scope is evaluated once per `(graph, device)` and disqualifies every kernel in the pack. A `kernel` scope also reads `$kernel.*` and disqualifies only the candidate ([§8](#8-the-matcher-compilation-indexing-and-caching)). Scope is declared rather than inferred, so the pruning level is a stated contract. It is not a consequence of which tokens an expression happens to name |
@@ -1268,6 +1313,10 @@ per-axis stride reads of §5 instead of any alias.
 
 ### A.5 Compile-time validation (normative)
 
+Not yet built: checks 3, 3n, 5, and 6, which need `criteria` or `kernel_fields`. Checks 1, 2 (for
+`scope`), and 4 run. An unregistered `match_symbol` drops the whole descriptor set of that engine,
+not only the UMD (`loadValidatedDescriptorSets()` in `DescriptorLoader.hpp`).
+
 A UMD MUST pass every check below to compile. A failure refuses the descriptor with a diagnostic,
 and on the drop-in path quarantines it ([§8](#8-the-matcher-compilation-indexing-and-caching),
 [§11](#11-security-and-hostile-input)). The checks fall into two groups, because a UMD's references
@@ -1277,8 +1326,8 @@ the UED ([§2](#2-the-symbol-table-criteria-read)).
 
 **The UMD alone:**
 
-1. `id` is a well-formed UUID, and only the keys of A.1 appear at the top level. `version`, when
-   present, is a well-formed `<major>.<minor>` string the runtime can honor: same `major`, and a
+1. `id` is a well-formed UUID, and only the keys of A.1 appear at the top level. `version` is a
+   well-formed `<major>.<minor>` string the runtime can honor: same `major`, and a
    `minor` no newer than the runtime's ([§10](#10-serialization-and-versioning)).
 2. `scope` is `"graph"` or `"kernel"`, and exactly one of `criteria` and `match_symbol` is
    present (A.1).

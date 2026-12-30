@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "rocsparse_extract.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_extract_alg_default.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -117,6 +118,10 @@ namespace rocsparse
 
         ROCSPARSE_CHECKARG(2, source, (source->batch_count != 1), rocsparse_status_not_implemented);
         ROCSPARSE_CHECKARG(3, target, (target->batch_count != 1), rocsparse_status_not_implemented);
+
+        // The extracted triangular part keeps the shape of the matrix.
+        ROCSPARSE_CHECKARG(
+            3, target, (!rocsparse::is_same_shape(source, target)), rocsparse_status_invalid_size);
 
         const rocsparse_status status = rocsparse::extract_quickreturn(
             handle, descr, source, target, stage, buffer_size_in_bytes, buffer);

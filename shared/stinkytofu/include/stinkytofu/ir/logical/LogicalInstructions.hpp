@@ -80,20 +80,45 @@ class LogicalInstruction : public IRBase {
     /// remove, not delete.
     bool ownedExternally = false;
 
+    /// gfx1250 logical-IR (stage-2): set on a v_exp whose preceding exp-step mul coefficient
+    /// must be rewritten to its f32-hex literal by LogicalPeepholePass::rewriteExpCoeffToHex.
+    /// Copied from rocisa::Instruction::hexExpCoeff in createLogicalFromRocisa; it marks exactly
+    /// the nested Module("Exp") exps that Python Activation.ConvertCoeffToHex would hex, so the
+    /// peephole leaves flattened silu/swish exps decimal -- byte-identical to the Python path.
+    bool hexExpCoeff = false;
+
     std::vector<StinkyRegister> dests;  ///< Destination registers
     std::vector<StinkyRegister> srcs;   ///< Source registers
     std::string comment;                ///< Optional comment
 
     // Instruction modifiers (optional, only used by specific instructions)
-    std::optional<DPPModifiers> dpp;           ///< Data parallel processing modifier
-    std::optional<SDWAModifiers> sdwa;         ///< Sub-dword addressing modifier
-    std::optional<DSModifiers> ds;             ///< LDS/GDS modifier
-    std::optional<MUBUFModifiers> mubuf;       ///< MUBUF (buffer load/store) modifier
-    std::optional<VOP3PModifiers> vop3;        ///< VOP3P (op_sel) modifier
-    std::optional<True16Modifiers> true16;     ///< True16 (.l/.h half-select) modifier
+    std::optional<DPPModifiers> dpp;                ///< Data parallel processing modifier
+    std::optional<SDWAModifiers> sdwa;              ///< Sub-dword addressing modifier
+    std::optional<DSModifiers> ds;                  ///< LDS/GDS modifier
+    std::optional<FLATModifiers> flat;              ///< Flat/global atomic memory modifier
+    std::optional<GLOBALModifiers> global;          ///< Global memory modifier
+    std::optional<CacheScopeModifiers> cacheScope;  ///< SOPP fence scope (global_wb / global_inv)
+    std::optional<MUBUFModifiers> mubuf;            ///< MUBUF (buffer load/store) modifier
+    std::optional<TENSORModifiers> tensor;          ///< Tensor op (tensor_load_to_lds) cache policy
+    std::optional<SMEMModifiers> smem;              ///< SMEM (scalar load/store/atomic) modifier
+    std::optional<VOP3PModifiers> vop3;             ///< VOP3P (op_sel) modifier
+    std::optional<True16Modifiers> true16;          ///< True16 (.l/.h half-select) modifier
     std::optional<std::vector<int>> memtoken;  ///< Memory token IDs for LDS dependency tracking
-    std::optional<std::array<int, 5>>
-        swaitcnt;  ///< s_waitcnt values {vlcnt,vscnt,dlcnt,dscnt,kmcnt} for gfx12+ split
+    std::optional<std::array<int, 7>>
+        swaitcnt;                   ///< {vlcnt,vscnt,dlcnt,dscnt,kmcnt,maxLgkmcnt,maxVmcnt}
+    bool splitCounterWait = false;  ///< Separate counter wait at rocISA dedup time
+    std::optional<SDelayAluData>
+        sdelayalu;  ///< s_delay_alu data (instid0/instskip/instid1) carried from the adaptor
+    std::optional<std::string>
+        longBranchLabel;  ///< s_setpc_b64 long-branch target label (forwarded to LabelData so
+                          ///< CFGBuilderPass can build the CFG edge for the computed jump)
+    std::optional<std::vector<std::string>>
+        callTargets;  ///< s_swappc_b64 callee labels (forwarded to CallTargetData for call-graph
+                      ///< analysis only, not CFG edges) -- mirrors rocisa SSwapPCB64::calleeFuncs
+    std::optional<GirActionData>
+        giraction;  ///< Complete finalized GIR action facts carried through logical lowering
+    bool noDsSpread = false;   ///< Inside kNoDsSpreadGroupName: lowered with NoDsSpreadData
+    bool noSgprDedup = false;  ///< The containing rocISA module is NoOpt
 
     /// LLVM-style casting support
     static bool classof(const IRBase* ir) {
@@ -307,6 +332,20 @@ class LogicalInstruction : public IRBase {
     }
 
     /**
+     * @brief Get SBarrier data (returns nullptr for the default logical form)
+     */
+    SBarrierLogicalData* asSBarrier() {
+        return (opcode_ == logical::SBarrier) ? static_cast<SBarrierLogicalData*>(specialData_)
+                                              : nullptr;
+    }
+
+    const SBarrierLogicalData* asSBarrier() const {
+        return (opcode_ == logical::SBarrier)
+                   ? static_cast<const SBarrierLogicalData*>(specialData_)
+                   : nullptr;
+    }
+
+    /**
      * @brief Get Label data (returns nullptr if not Label)
      */
     LogicalLabelData* asLabel() {
@@ -332,7 +371,81 @@ class LogicalInstruction : public IRBase {
                    : nullptr;
     }
 
+    /**
+     * @brief Deep-copy into a fresh, independent logical node (logical-IR migration).
+     *
+     * Returns a brand-new node (allocated via createIR, so it is NOT linked into
+     * any intrusive list and can be placed at a new position safely) with every
+     * value field, modifier, and a per-opcode deep copy of specialData_ duplicated,
+     * so the copy lowers byte-identically to this one.
+     *
+     * This is the logical-native counterpart of LogicalLeaf's historical
+     * rebuild-from-rocisaInst clone: a leaf built directly as logical IR (W1 S3+S4,
+     * carrying no transitional rocisaInst) is replicated (e.g. an unrolled loop
+     * body) without sharing this node -- the single-list-position hazard described
+     * on LogicalLeaf::clone(). Unlike the rocisa rebuild it duplicates the operands
+     * as-is rather than re-running createLogicalFromRocisa, so it needs no rocisa
+     * instruction and no converter.
+     */
+    LogicalInstruction* cloneLogical() const {
+        auto* copy = IRBase::createIR<LogicalInstruction>(opcode_);
+        copy->flags_ = flags_;
+        copy->dests = dests;
+        copy->srcs = srcs;
+        copy->comment = comment;
+        copy->hexExpCoeff = hexExpCoeff;
+        copy->dpp = dpp;
+        copy->sdwa = sdwa;
+        copy->ds = ds;
+        copy->flat = flat;
+        copy->global = global;
+        copy->cacheScope = cacheScope;
+        copy->mubuf = mubuf;
+        copy->tensor = tensor;
+        copy->smem = smem;
+        copy->vop3 = vop3;
+        copy->true16 = true16;
+        copy->memtoken = memtoken;
+        copy->swaitcnt = swaitcnt;
+        copy->splitCounterWait = splitCounterWait;
+        copy->sdelayalu = sdelayalu;
+        copy->longBranchLabel = longBranchLabel;
+        copy->callTargets = callTargets;
+        copy->giraction = giraction;
+        copy->noDsSpread = noDsSpread;
+        copy->noSgprDedup = noSgprDedup;
+        copy->setSpecialData(cloneSpecialData());
+        return copy;
+    }
+
    private:
+    /**
+     * @brief Deep-copy specialData_ for cloneLogical (value-type structs, per opcode).
+     * @return A freshly allocated copy, or nullptr when there is no special data.
+     */
+    void* cloneSpecialData() const {
+        if (!specialData_) return nullptr;
+        switch (opcode_) {
+            case logical::MFMA:
+                return new MFMAData(*static_cast<MFMAData*>(specialData_));
+            case logical::MXMFMA:
+                return new MXMFMAData(*static_cast<MXMFMAData*>(specialData_));
+            case logical::SMFMA:
+                return new SMFMAData(*static_cast<SMFMAData*>(specialData_));
+            case logical::Label:
+                return new LogicalLabelData(*static_cast<LogicalLabelData*>(specialData_));
+            case logical::IntrinsicCall:
+                return new IntrinsicCallData(*static_cast<IntrinsicCallData*>(specialData_));
+            case logical::SWaitAlu:
+                return new SWaitAluLogicalData(*static_cast<SWaitAluLogicalData*>(specialData_));
+            case logical::SBarrier:
+                return new SBarrierLogicalData(*static_cast<SBarrierLogicalData*>(specialData_));
+            case logical::SchedulingFence:
+            default:
+                return nullptr;
+        }
+    }
+
     /**
      * @brief Free special data based on opcode
      */
@@ -357,6 +470,9 @@ class LogicalInstruction : public IRBase {
                 break;
             case logical::SWaitAlu:
                 delete static_cast<SWaitAluLogicalData*>(specialData_);
+                break;
+            case logical::SBarrier:
+                delete static_cast<SBarrierLogicalData*>(specialData_);
                 break;
             case logical::SchedulingFence:
                 // No special data for SchedulingFence
@@ -398,3 +514,21 @@ inline std::shared_ptr<LogicalInstruction> makeLogicalInstructionShared(LogicalI
 //
 // Note: The generated file has its own namespace stinkytofu block
 #include "stinkytofu/ir/logical/LogicalInstructions_generated.hpp"
+
+namespace stinkytofu {
+
+/**
+ * @brief SBarrier overload that preserves split/wait/cluster semantics.
+ *
+ * The generated comment-only overload remains the default logical barrier form.
+ */
+inline LogicalInstruction* SBarrier(bool separate, bool wait, bool clusterBarrier,
+                                    const std::string& comment = "", int tensorcnt = -1) {
+    assert(tensorcnt >= -1 && tensorcnt <= 63);
+    auto* inst = IRBase::createIR<LogicalInstruction>(logical::SBarrier);
+    inst->setSpecialData(new SBarrierLogicalData(separate, wait, clusterBarrier, tensorcnt));
+    inst->comment = comment;
+    return inst;
+}
+
+}  // namespace stinkytofu

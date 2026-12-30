@@ -5,11 +5,12 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMoeGroupedMatmulBwd.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
 #include <stdexcept>
 
@@ -23,11 +24,14 @@ struct MoeGroupedMatmulBwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& doutputAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tokenAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& firstTokenOffsetAttributes,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dweightAttributes)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dweightAttributes,
+        hipdnn_flatbuffers_sdk::data_objects::DataType compute
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : doutputTensor(unpackTensorAttributes(doutputAttributes))
         , tokenTensor(unpackTensorAttributes(tokenAttributes))
         , firstTokenOffsetTensor(unpackTensorAttributes(firstTokenOffsetAttributes))
         , dweightTensor(unpackTensorAttributes(dweightAttributes))
+        , computeType(compute)
     {
     }
 
@@ -35,12 +39,13 @@ struct MoeGroupedMatmulBwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT tokenTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT firstTokenOffsetTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT dweightTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename DoutputDataType,
-          typename TokenDataType,
-          typename DweightDataType,
-          typename ComputeDataType>
+// The doutput, token and dweight data types are read at run time: doutput and token are loaded
+// into compute-type copies, the reduction runs on those, and dweight is stored back in its own
+// type. first_token_offset is INT32 and used in place.
 class MoeGroupedMatmulBwdPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -56,47 +61,39 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto doutput = createShallowTensor<DoutputDataType>(
-            _params.doutputTensor, variantPack.at(_params.doutputTensor.uid));
-        auto token = createShallowTensor<TokenDataType>(_params.tokenTensor,
-                                                        variantPack.at(_params.tokenTensor.uid));
-        auto firstTokenOffset = createShallowTensor<int32_t>(
-            _params.firstTokenOffsetTensor, variantPack.at(_params.firstTokenOffsetTensor.uid));
-        auto dweight = createShallowTensor<DweightDataType>(
-            _params.dweightTensor, variantPack.at(_params.dweightTensor.uid));
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
 
-        utilities::CpuFpReferenceMoeGroupedMatmulBwd::
-            backward<DoutputDataType, TokenDataType, DweightDataType, ComputeDataType>(
-                *doutput, *token, *firstTokenOffset, *dweight);
+            auto doutput = ComputeTypeTensor<ComputeType>::load(
+                _params.doutputTensor, variantPack.at(_params.doutputTensor.uid));
+            auto token = ComputeTypeTensor<ComputeType>::load(
+                _params.tokenTensor, variantPack.at(_params.tokenTensor.uid));
+            auto dweight = ComputeTypeTensor<ComputeType>::output(
+                _params.dweightTensor, variantPack.at(_params.dweightTensor.uid));
+            const auto firstTokenOffset
+                = bindShallowTensor<int32_t>(_params.firstTokenOffsetTensor, variantPack);
+
+            utilities::CpuFpReferenceMoeGroupedMatmulBwd::
+                backward<ComputeType, ComputeType, ComputeType, ComputeType>(
+                    doutput.tensor(), token.tensor(), *firstTokenOffset, dweight.tensor());
+
+            dweight.store(_params.dweightTensor, variantPack.at(_params.dweightTensor.uid));
+        });
     }
 
 private:
     MoeGroupedMatmulBwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DoutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType TokenDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType DweightDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class MoeGroupedMatmulBwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using DoutputDataType = utilities::DataTypeToNative<DoutputDataTypeEnum>;
-    using TokenDataType = utilities::DataTypeToNative<TokenDataTypeEnum>;
-    using DweightDataType = utilities::DataTypeToNative<DweightDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_MoeGroupedMatmulBwdAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -108,11 +105,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->first_token_offset_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dweight_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->doutput_tensor_uid(), DoutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->token_tensor_uid(), TokenDataTypeEnum);
-        CHECK_TENSOR_TYPE(
-            tensorMap, nodeAttributes->first_token_offset_tensor_uid(), DataType::INT32);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dweight_tensor_uid(), DweightDataTypeEnum);
+        if(!utilities::reference_rules::acceptsMoeGroupedMatmulBwd(
+               utilities::reference_rules::moeGroupedMatmulBwdDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -132,19 +129,13 @@ public:
 
         const auto& tensorMap = graph.getTensorMap();
 
-        return std::make_unique<MoeGroupedMatmulBwdPlan<DoutputDataType,
-                                                        TokenDataType,
-                                                        DweightDataType,
-                                                        ComputeDataType>>(
-            MoeGroupedMatmulBwdParams(
-                *tensorMap.at(nodeAttributes->doutput_tensor_uid()),
-                *tensorMap.at(nodeAttributes->token_tensor_uid()),
-                *tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
-                *tensorMap.at(nodeAttributes->dweight_tensor_uid())));
+        return std::make_unique<MoeGroupedMatmulBwdPlan>(MoeGroupedMatmulBwdParams(
+            *tensorMap.at(nodeAttributes->doutput_tensor_uid()),
+            *tensorMap.at(nodeAttributes->token_tensor_uid()),
+            *tensorMap.at(nodeAttributes->first_token_offset_tensor_uid()),
+            *tensorMap.at(nodeAttributes->dweight_tensor_uid()),
+            node.compute_data_type()));
     }
-
-private:
-    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
 };
 
 } // namespace hipdnn_test_sdk::detail

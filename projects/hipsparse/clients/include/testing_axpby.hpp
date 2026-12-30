@@ -30,6 +30,8 @@
 #include "gbyte.hpp"
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
+#include "hipsparse_local_dnvec.hpp"
+#include "hipsparse_local_spvec.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -37,57 +39,6 @@
 #include <hipsparse.h>
 
 using namespace hipsparse_test;
-
-template <typename I, typename X, typename Y, typename T>
-void testing_axpby_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
-
-    int64_t size = 100;
-    int64_t nnz  = 100;
-
-    T alpha = make_DataType<T>(3.7);
-    T beta  = make_DataType<T>(1.2);
-
-    hipsparseIndexType_t idxType = getIndexType<I>();
-    hipsparseIndexBase_t idxBase = HIPSPARSE_INDEX_BASE_ZERO;
-    hipDataType          xType   = getDataType<X>();
-    hipDataType          yType   = getDataType<Y>();
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(X) * nnz), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(Y) * size), device_free};
-
-    X* dx_val = (X*)dx_val_managed.get();
-    I* dx_ind = (I*)dx_ind_managed.get();
-    Y* dy     = (Y*)dy_managed.get();
-
-    // Structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    verify_hipsparse_status_success(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, xType), "Success");
-    verify_hipsparse_status_success(hipsparseCreateDnVec(&y, size, dy, yType), "Success");
-
-    // Axpby
-    verify_hipsparse_status_invalid_handle(hipsparseAxpby(nullptr, &alpha, x, &beta, y));
-    verify_hipsparse_status_invalid_pointer(hipsparseAxpby(handle, nullptr, x, &beta, y),
-                                            "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseAxpby(handle, &alpha, nullptr, &beta, y),
-                                            "Error: x is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseAxpby(handle, &alpha, x, nullptr, y),
-                                            "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(hipsparseAxpby(handle, &alpha, x, &beta, nullptr),
-                                            "Error: y is nullptr");
-
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpVec(x), "Success");
-    verify_hipsparse_status_success(hipsparseDestroyDnVec(y), "Success");
-#endif
-}
 
 template <typename I, typename X, typename Y, typename T>
 void testing_axpby(Arguments argus)
@@ -138,12 +89,8 @@ void testing_axpby(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(dy, hy.data(), sizeof(Y) * size, hipMemcpyHostToDevice));
 
     // Create structures
-    hipsparseSpVecDescr_t x;
-    hipsparseDnVecDescr_t y;
-
-    CHECK_HIPSPARSE_ERROR(
-        hipsparseCreateSpVec(&x, size, nnz, dx_ind, dx_val, idxType, idxBase, xType));
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateDnVec(&y, size, dy, yType));
+    hipsparseLocalSpVec x(size, nnz, dx_ind, dx_val, idxType, idxBase, xType);
+    hipsparseLocalDnVec y(size, dy, yType);
 
     if(argus.unit_check)
     {
@@ -203,10 +150,6 @@ void testing_axpby(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpVec(x));
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroyDnVec(y));
-
 #endif
 }
 

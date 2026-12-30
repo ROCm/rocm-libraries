@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -27,7 +27,7 @@
 #include "include/host_device.h"
 
 // BinaryPredicate for the head flag segment representation
-// equivalent to thrust::not_fn(thrust::project2nd<int,int>()));
+// equivalent to _THRUST_STD::not_fn(thrust::project2nd<int,int>()));
 template <typename HeadFlagType>
 struct head_flag_predicate
 {
@@ -40,11 +40,11 @@ struct head_flag_predicate
 template <typename Vector>
 void print(const Vector& v)
 {
-  for (size_t i = 0; i < v.size(); i++)
+  for (const auto& e : v)
   {
-    std::cout << v[i] << " ";
+    std::cout << e << " ";
   }
-  std::cout << "\n";
+  std::cout << std::endl;
 }
 
 int main(void)

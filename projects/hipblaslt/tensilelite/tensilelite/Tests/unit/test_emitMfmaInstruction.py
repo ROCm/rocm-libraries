@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ################################################################################
-# Unit tests for Tensile.Components.Subtile.Kernel.emitMfmaInstruction.
+# Unit tests for tensilelite.Components.Subtile.Kernel.emitMfmaInstruction.
 ################################################################################
 
 import os
@@ -11,8 +11,8 @@ import pytest
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TENSILE_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 sys.path.insert(0, TENSILE_ROOT)
-from Tensile.Common.DataType import DataType
-from Tensile.Components.Subtile.Kernel import emitMfmaInstruction
+from tensilelite.Common.DataType import DataType
+from tensilelite.Components.Subtile.Kernel import emitMfmaInstruction
 from gpu_test_helpers import init_rocisa, preserve_rocisa_kernel_state
 
 
@@ -130,6 +130,32 @@ def test_F8_uses_scaled_mfma_with_correct_cbsz_blgp(writer, dA, dB, swap, modifi
     ), f"operand reg positions wrong:\n{asm}"
     # Acc + C are 4 dwords (fp32).
     assert "v[64:67]" in asm and "v[32:35]" in asm, f"acc/c reg widths wrong:\n{asm}"
+
+
+# (DataTypeA, DataTypeB, sourceSwap, expected_modifiers): E2M3 is format 2,
+# E3M2 is format 3.
+F6_CASES = [
+    ("F6", "F6", False, "cbsz:2 blgp:2"),
+    ("B6", "B6", False, "cbsz:3 blgp:3"),
+    ("F6", "B6", False, "cbsz:2 blgp:3"),
+    ("B6", "F6", False, "cbsz:3 blgp:2"),
+    ("F6", "B6", True, "cbsz:3 blgp:2"),
+]
+
+
+@pytest.mark.parametrize("dA,dB,swap,modifiers", F6_CASES)
+def test_F6_uses_scaled_mfma_with_correct_cbsz_blgp(writer, dA, dB, swap, modifiers):
+    """6-bit operands are 6 dwords each (MFMA_16x16_1B_4K_6V)."""
+    kernel = _mkKernel(dA, dB, miK=128, sourceSwap=swap)
+    tA = _mkTile(0, 6, writer.vgprPool)
+    tB = _mkTile(16, 6, writer.vgprPool)
+    tC = _mkTile(32, 4, writer.vgprPool)
+    tD = _mkTile(64, 4, writer.vgprPool)
+    asm = str(emitMfmaInstruction(writer, kernel, tA, tB, tC, tD,
+                                  scaleAVgpr=100, scaleBVgpr=101, scaleAsel=0, scaleBsel=0))
+    _assertScaledMfmaOpcode(asm)
+    assert modifiers in asm, f"expected `{modifiers}` in asm:\n{asm}"
+    assert "v[0:5]" in asm and "v[16:21]" in asm, f"operand widths wrong:\n{asm}"
 
 
 def test_F8_real_scale_path_uses_op_sel_and_real_mxsa_mxsb(writer):

@@ -31,7 +31,6 @@
 #include <type_traits>
 
 #include <cassert>
-#include <cstring>
 
 #include "../config.hpp"
 #include "../detail/various.hpp"
@@ -172,12 +171,19 @@ enum class target_arch : unsigned int
     gfx906  = 906,
     gfx908  = 908,
     gfx90a  = 910,
+    gfx90c  = 912,
     gfx942  = 942,
     gfx950  = 950,
     gfx1010 = 1010,
     gfx1011 = 1011,
     gfx1012 = 1012,
     gfx1030 = 1030,
+    gfx1031 = 1031,
+    gfx1032 = 1032,
+    gfx1033 = 1033,
+    gfx1034 = 1034,
+    gfx1035 = 1035,
+    gfx1036 = 1036,
     gfx1100 = 1100,
     gfx1101 = 1101,
     gfx1102 = 1102,
@@ -192,6 +198,7 @@ enum class target_arch : unsigned int
     gfx1201 = 1201,
     gfx1250 = 1250,
     gfx1250_strict = 1250,
+    gfx1251 = 1251,
     unknown = std::numeric_limits<unsigned int>::max(),
 };
 #endif // DOXYGEN_SHOULD_SKIP_THIS
@@ -244,7 +251,8 @@ constexpr gen gen_from_target_arch(target_arch i)
     {
         case target_arch::gfx803: return gen::gcn3;
         case target_arch::gfx900:
-        case target_arch::gfx906: return gen::gcn5;
+        case target_arch::gfx906: 
+        case target_arch::gfx90c: return gen::gcn5;
         case target_arch::gfx908: return gen::cdna1;
         case target_arch::gfx90a: return gen::cdna2;
         case target_arch::gfx942: return gen::cdna3;
@@ -252,7 +260,13 @@ constexpr gen gen_from_target_arch(target_arch i)
         case target_arch::gfx1010:
         case target_arch::gfx1011:
         case target_arch::gfx1012: return gen::rdna1;
-        case target_arch::gfx1030: return gen::rdna2;
+        case target_arch::gfx1030:
+        case target_arch::gfx1031:
+        case target_arch::gfx1032:
+        case target_arch::gfx1033:
+        case target_arch::gfx1034:
+        case target_arch::gfx1035:
+        case target_arch::gfx1036: return gen::rdna2;
         case target_arch::gfx1100:
         case target_arch::gfx1101:
         case target_arch::gfx1102:
@@ -265,7 +279,8 @@ constexpr gen gen_from_target_arch(target_arch i)
         case target_arch::gfx1171: return gen::rdna3;
         case target_arch::gfx1200:
         case target_arch::gfx1201: return gen::rdna4;
-        case target_arch::gfx1250: return gen::cdna5; // this also covers gfx1250-strict as it also maps to gfx1250
+        case target_arch::gfx1250:
+        case target_arch::gfx1251: return gen::cdna5; // gfx1250-strict maps to gfx1250
         case target_arch::unknown:
         case target_arch::invalid: return gen::unknown;
     }
@@ -289,19 +304,22 @@ constexpr std::tuple<std::string_view, gpu> target_gpu_names[] = {
 };
 
 /**
- * \brief Checks if the first `n` characters of `rhs` are equal to `lhs`
+ * \brief Checks if the first `n` characters of `rhs` are equivalent to `lhs`
  * 
  * \param lhs the string to compare against
  * \param rhs the string to compare with
  * \param n length of the substring of `rhs` to chceck
- * \return true if the `n` character long prefix of `rhs` is equal to `lhs`
+ * \return true if the `n` character long prefix of `rhs` is equivalent to `lhs`,
+ *         with '-' in `rhs` treated as equivalent to '_' in `lhs`.
  */
 constexpr bool prefix_equals(const char* lhs, const char* rhs, std::size_t n)
 {
     std::size_t i = 0;
     for(; i < n; ++i)
     {
-        if(*lhs != *rhs || *lhs == '\0')
+        // Treat '-' in rhs as equivalent to '_' in lhs
+        const bool same = *lhs == *rhs || (*lhs == '_' && *rhs == '-');
+        if(!same || *lhs == '\0')
         {
             break;
         }
@@ -325,12 +343,19 @@ constexpr target_arch get_target_arch_from_name(const char* const arch_name, con
     ROCPRIM_RETURN_IF_ARCH(gfx906);
     ROCPRIM_RETURN_IF_ARCH(gfx908);
     ROCPRIM_RETURN_IF_ARCH(gfx90a);
+    ROCPRIM_RETURN_IF_ARCH(gfx90c);
     ROCPRIM_RETURN_IF_ARCH(gfx942);
     ROCPRIM_RETURN_IF_ARCH(gfx950);
     ROCPRIM_RETURN_IF_ARCH(gfx1010);
     ROCPRIM_RETURN_IF_ARCH(gfx1011);
     ROCPRIM_RETURN_IF_ARCH(gfx1012);
     ROCPRIM_RETURN_IF_ARCH(gfx1030);
+    ROCPRIM_RETURN_IF_ARCH(gfx1031);
+    ROCPRIM_RETURN_IF_ARCH(gfx1032);
+    ROCPRIM_RETURN_IF_ARCH(gfx1033);
+    ROCPRIM_RETURN_IF_ARCH(gfx1034);
+    ROCPRIM_RETURN_IF_ARCH(gfx1035);
+    ROCPRIM_RETURN_IF_ARCH(gfx1036);
     ROCPRIM_RETURN_IF_ARCH(gfx1100);
     ROCPRIM_RETURN_IF_ARCH(gfx1101);
     ROCPRIM_RETURN_IF_ARCH(gfx1102);
@@ -345,6 +370,7 @@ constexpr target_arch get_target_arch_from_name(const char* const arch_name, con
     ROCPRIM_RETURN_IF_ARCH(gfx1201);
     ROCPRIM_RETURN_IF_ARCH(gfx1250);
     ROCPRIM_RETURN_IF_ARCH(gfx1250_strict);
+    ROCPRIM_RETURN_IF_ARCH(gfx1251);
 
     return target_arch::unknown;
 }
@@ -386,14 +412,7 @@ inline hipError_t get_device_arch(int device_id, target_arch& arch)
         return result;
     }
 
-    // `gfx1250-strict` isn't valid C++ syntax, so if gcnArchName is `gfx1250-strict`, it will be converted to `gfx1250_strict` in parse_gcn_arch.
-    char* arch_name = device_props.gcnArchName;
-    char hyphen = '-';
-    char underscore = '_';
-    char* arch_name_end = arch_name + std::strlen(arch_name);
-    std::replace(arch_name, arch_name_end, hyphen, underscore);
-
-    arch = parse_gcn_arch(arch_name);
+    arch = parse_gcn_arch(device_props.gcnArchName);
     arch_cache[device_id].exchange(arch, std::memory_order_relaxed);
 
     return hipSuccess;
@@ -587,13 +606,45 @@ struct target
     }
 };
 
+/**
+ * \brief Get the current architecture in device compilation.
+ * 
+ * This function will always return `unknown` when called from the host; host code should instead
+ * call host_target_arch to query the current device from the HIP API. It also returns
+ * unknown if it is using spirv.
+ * 
+ * \return target_arch the architecture currently being compiled for on the device.
+ */
+constexpr target_arch device_target_arch()
+{
+#if defined(__amdgcn_processor__) && (!defined(ROCPRIM_TARGET_SPIRV) || ROCPRIM_TARGET_SPIRV == 0)
+    // The terminating zero is not counted in the length of the string
+    return get_target_arch_from_name(__amdgcn_processor__,
+                                     sizeof(__amdgcn_processor__) - sizeof('\0'));
+#else
+    return target_arch::unknown;
+#endif
+}
+
+template<typename Target>
+constexpr int match_target(const Target& target, gen g, target_arch i, gpu s = gpu::generic)
+{
+    // Priority order: prefer exact GPU match first; otherwise allow an Arch match (if GPU differs);
+    // finally allow a Gen match (if both Arch and GPU differ). This ensures we progressively
+    // refine the fallback from generic -> generation -> arch -> exact GPU.
+    return (target.s != gpu::generic && target.s == s)           ? 3
+           : (target.i != target_arch::unknown && target.i == i) ? 2
+           : (target.g != gen::unknown && target.g == g)         ? 1
+                                                                 : 0;
+}
+
 template<typename... Ts>
 struct comp_targets
 {
     template<typename F>
     static constexpr void for_each(F f)
     {
-        (f(Ts{}), ...);
+        (call_if_selected<Ts>(f), ...);
     }
 
     template<typename F>
@@ -610,7 +661,75 @@ struct comp_targets
             });
         return result;
     }
+
+private:
+    static constexpr target_arch cur_arch = device_target_arch();
+    static constexpr gen         cur_gen  = gen_from_target_arch(cur_arch);
+
+    static constexpr int best_score = std::max({match_target(Ts{}, cur_gen, cur_arch)...});
+
+    template<typename T, typename F>
+    static constexpr void call_if_selected(F& f)
+    {
+        constexpr T t{};
+
+        if constexpr(cur_arch == target_arch::unknown)
+        {
+            // Compile time unrecognized arch: nothing to filter against.
+            // It will build all the kernels.
+            f(t);
+        }
+        else if constexpr(best_score == 0)
+        {
+            // There are no matches at all: only build the unknown fallback.
+            if constexpr(target{t} == target{})
+            {
+                f(t);
+            }
+        }
+        else
+        {
+            // Keep only the entries that reach the best level
+            // (all matching-arch entries, or else all matching-gen entries).
+            // If at compile time there are only targets that match the generation,
+            // the best possible score is 1. Then all the targets with score one
+            // will be build.
+            if constexpr(match_target(t, cur_gen, cur_arch) == best_score)
+            {
+                f(t);
+            }
+        }
+    }
 };
+
+template<class Targets>
+constexpr target most_common_config(target target_current)
+{
+    // Takes unknown as default.
+    target ret{};
+    int    best_score = 0;
+
+    Targets::for_each(
+        [&](auto t)
+        {
+            // Skip unknown target for picking.
+            if constexpr(!(target{} == t))
+            {
+                // This determines the fallback order and which config is chosen.
+                const int score
+                    = match_target(t, target_current.g, target_current.i, target_current.s);
+
+                // Strictly better wins; on ties the later entry wins.
+                if(score > 0 && score >= best_score)
+                {
+                    best_score = score;
+                    ret        = target{t};
+                }
+            }
+        });
+
+    return ret;
+}
 
 constexpr arch::wavefront::target get_wavefront_size(const gen gen = gen::unknown)
 {
@@ -639,25 +758,6 @@ constexpr arch::wavefront::target get_wavefront_size(const gen gen = gen::unknow
     }
 }
 
-/**
- * \brief Get the current architecture in device compilation.
- * 
- * This function will always return `unknown` when called from the host, host could should instead
- * call host_target_arch to query the current device from the HIP API.
- * 
- * \return target_arch the architecture currently being compiled for on the device.
- */
-constexpr target_arch device_target_arch()
-{
-#if defined(__amdgcn_processor__)
-    // The terminating zero is not counted in the length of the string
-    return get_target_arch_from_name(__amdgcn_processor__,
-                                     sizeof(__amdgcn_processor__) - sizeof('\0'));
-#else
-    return target_arch::unknown;
-#endif
-}
-
 template<typename Kernel>
 struct launch_plan
 {
@@ -675,40 +775,6 @@ struct launch_plan
                            device_callback);
     }
 };
-
-template<class Targets>
-constexpr target most_common_config(target target_current)
-{
-    // Takes unknown as default.
-    target ret{};
-    Targets::for_each(
-        [&](auto t)
-        {
-            // Skip unknown target for picking.
-            if(!(target{} == t))
-            {
-                constexpr target_arch Arch = t.i;
-                constexpr gpu         GPU  = t.s;
-                constexpr gen         Gen  = t.g;
-
-                // Update `ret` if the candidate `t` matches more specifically than the current `ret`.
-                // Priority order: prefer exact GPU match first; otherwise allow an Arch match (if GPU differs);
-                // finally allow a Gen match (if both Arch and GPU differ). This ensures we progressively
-                // refine the fallback from generic -> generation -> arch -> exact GPU.
-                if((GPU == target_current.s)
-                   || (Arch == target_current.i
-                       && (target_current.s != ret.s || ret.s == gpu::generic))
-                   || (Gen == target_current.g
-                       && ((target_current.s != ret.s || ret.s == gpu::generic)
-                           && (target_current.i != ret.i || ret.i == target_arch::unknown))))
-                {
-                    ret = target{t};
-                }
-            }
-        });
-
-    return ret;
-}
 
 template<class Selector>
 constexpr typename Selector::param_type default_select_config(target t)
@@ -777,27 +843,7 @@ ROCPRIM_KERNEL ROCPRIM_LAUNCH_BOUNDS((LaunchSelector<Config, Selector, Target>::
     trampoline_kernel(Kernel kernel)
 {
     using TargetConfig = target_config<Config, Selector, Target, TargetWaveSize>;
-
-#if !defined(ROCPRIM_TARGET_SPIRV) || ROCPRIM_TARGET_SPIRV == 0
-    using Targets = typename Selector::targets;
-    // If the arch does not exist in the Targets it should run the arch for the most_common_config.
-    constexpr target device_arch_target = most_common_config<Targets>(target(device_target_arch()));
-    // If the build time arch from device_target_arch is a generic arch it is not the same as the runtime arch.
-    if constexpr(Target::i == device_arch_target.i)
-    {
-        kernel(TargetConfig{});
-    }
-    else if constexpr(ROCPRIM_IS_GENERIC())
-    {
-        kernel(TargetConfig{});
-    }
-    else
-    {
-        __builtin_unreachable();
-    }
-#else
     kernel(TargetConfig{});
-#endif
 }
 
 template<class Config,

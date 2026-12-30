@@ -44,6 +44,9 @@ bool OpTensorLeadingOnes::IsApplicable([[maybe_unused]] const ExecutionContext& 
     const auto& bTensorDesc = problem.GetBTensorDesc();
     const auto& cTensorDesc = problem.GetCTensorDesc();
 
+    if(cTensorDesc.GetType() == miopenBFloat16)
+        return false;
+
     const auto& alens = aTensorDesc.GetLengths();
     const auto& blens = bTensorDesc.GetLengths();
     const auto& clens = cTensorDesc.GetLengths();

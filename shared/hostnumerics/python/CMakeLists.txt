@@ -19,7 +19,17 @@ if(NOT nanobind_FOUND)
     find_package(nanobind CONFIG REQUIRED)
 endif()
 
-nanobind_add_module(hostnumerics-python NB_STATIC src/bindings.cpp)
+nanobind_add_module(hostnumerics-python NB_STATIC
+    src/bindings.cpp
+    src/block_dequantization_bindings.cpp
+    src/core_bindings.cpp
+    src/index_range_bindings.cpp
+    src/layout_bindings.cpp
+    src/permutation_bindings.cpp
+    src/shape_bindings.cpp
+    src/mx_bindings.cpp
+    src/tensor_bindings.cpp
+)
 target_link_libraries(hostnumerics-python PRIVATE roc::hostnumerics)
 set_target_properties(hostnumerics-python
     PROPERTIES
@@ -27,18 +37,26 @@ set_target_properties(hostnumerics-python
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hostnumerics"
 )
 
-file(GENERATE
-    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hostnumerics/__init__.py"
-    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/__init__.py"
-)
+set(hostnumerics_python_files hostnumerics/__init__.py hostnumerics/_numpy.py)
+foreach(file IN LISTS hostnumerics_python_files)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${file}"
+        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+endforeach()
 
 if(HOSTNUMERICS_BUILD_TESTING)
-    add_test(NAME hostnumerics-python-import
+    add_test(NAME hostnumerics-python-tests
         COMMAND "${Python_EXECUTABLE}" -m unittest discover
                 -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_*.py"
     )
-    set_tests_properties(hostnumerics-python-import
+    set_tests_properties(hostnumerics-python-tests
         PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+    )
+
+    add_executable(hostnumerics-tensor-numpy-probe ../tests/tensor_numpy_probe.cpp)
+    target_link_libraries(hostnumerics-tensor-numpy-probe PRIVATE roc::hostnumerics-core)
+    add_test(NAME hostnumerics-tensor-numpy
+        COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/tensor_numpy_test.py"
+                "$<TARGET_FILE:hostnumerics-tensor-numpy-probe>"
     )
 endif()
 
@@ -48,6 +66,6 @@ set(HOSTNUMERICS_PYTHON_INSTALL_DIR
 install(TARGETS hostnumerics-python
     LIBRARY DESTINATION "${HOSTNUMERICS_PYTHON_INSTALL_DIR}"
 )
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/hostnumerics/__init__.py"
+install(FILES ${hostnumerics_python_files}
     DESTINATION "${HOSTNUMERICS_PYTHON_INSTALL_DIR}"
 )

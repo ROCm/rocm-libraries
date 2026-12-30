@@ -79,60 +79,122 @@ class LSUOn(LSU):
         self.LSUelemCoord1PerLSUWave = []
 
         # Check valid LSU/VW combination
-        if len(self.LSUelements[0]) >= kernel["LocalSplitU"]:
-            if kernel["LocalSplitU"] == 4:
-                idxGrp = 1
-                for idxGrp in range(1, len(self.LSUelements[0])//4 + 1):
-                    for i in range(idxGrp):
-                        i0 = i
-                        i1 = i + 1 * idxGrp
-                        i2 = i + 2 * idxGrp
-                        i3 = i + 3 * idxGrp
-                        offset0 = self.LSUelemCoord0[i0] + self.LSUelemCoord1[i0] * kernel["MacroTile0"]
-                        offset1 = self.LSUelemCoord0[i1] + self.LSUelemCoord1[i1] * kernel["MacroTile0"]
-                        offset2 = self.LSUelemCoord0[i2] + self.LSUelemCoord1[i2] * kernel["MacroTile0"]
-                        offset3 = self.LSUelemCoord0[i3] + self.LSUelemCoord1[i3] * kernel["MacroTile0"]
-                        if (offset3 - offset2 == offset2 - offset1) and (offset2 - offset1 == offset1 - offset0):
-                            validOffset0 = self.LSUelemCoord0[i1] - self.LSUelemCoord0[i0]
-                            validOffset1 = self.LSUelemCoord1[i1] - self.LSUelemCoord1[i0]
-                        if self.LSUelemCoord0[i2] - self.LSUelemCoord0[i1] == validOffset0 \
-                            and self.LSUelemCoord0[i3] - self.LSUelemCoord0[i2] == validOffset0 \
-                            and self.LSUelemCoord1[i2] - self.LSUelemCoord1[i1] == validOffset1 \
-                            and self.LSUelemCoord1[i3] - self.LSUelemCoord1[i2] == validOffset1:
-                            validOffset  = offset1 - offset0
-                            break
-                    if validOffset != -1:
-                        break
-                for idx in range(0, len(self.LSUelements[0]), 4*idxGrp):
-                    for idx2 in range(idxGrp):
-                        self.LSUelementsArchIdx[0].append(self.LSUfullVws[0]*(idx + idx2))
-                        self.LSUelementsArchIdx[1].append(self.LSUfullVws[0]*(idx + 1*idxGrp + idx2))
-                        self.LSUelementsArchIdx[2].append(self.LSUfullVws[0]*(idx + 2*idxGrp + idx2))
-                        self.LSUelementsArchIdx[3].append(self.LSUfullVws[0]*(idx + 3*idxGrp + idx2))
-                        self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx + idx2])
-                        self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx + idx2])
-                        self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx + idx2])
-            elif kernel["LocalSplitU"] == 2:
-                i = 0
-                offset0      = self.LSUelemCoord0[i] + self.LSUelemCoord1[i] * kernel["MacroTile0"]
-                offset1      = self.LSUelemCoord0[i + 1] + self.LSUelemCoord1[i + 1] * kernel["MacroTile0"]
-                validOffset  = offset1 - offset0
-                validOffset0 = self.LSUelemCoord0[i + 1] - self.LSUelemCoord0[i]
-                validOffset1 = self.LSUelemCoord1[i + 1] - self.LSUelemCoord1[i]
-                for idx in range(0, len(self.LSUelements[0]), 2):
-                    self.LSUelementsArchIdx[0].append(self.LSUfullVws[0]*idx)
-                    self.LSUelementsArchIdx[1].append(self.LSUfullVws[0]*(idx+1))
-                    self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx])
-                    self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx])
-                    self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx])
-            else:
-                assert 0, "No valid LSU offset found."
+        lsu = kernel["LocalSplitU"]
+        numElements = len(self.LSUelements[0])
+        groupInfo = None
+        if numElements >= lsu and lsu in (2, 4):
+            # Elements are split in blocks of lsu*idxGrp: LSU wave k takes [k*idxGrp, (k+1)*idxGrp) of each block
+            # and stores at the LSU wave 0 coord + k*(validOffset0, validOffset1). That offset is applied
+            # uniformly to every element, so it must hold for all groups of all blocks.
+            groupInfo = self.findLSUElementGroup(lsu, self.LSUelemCoord0, self.LSUelemCoord1)
 
-        if validOffset == -1:
-            assert 0, "No valid LSU offset found."
+        if groupInfo is None:
+            # No valid split. Leave it empty (writeReadReduction then takes its numAccVgpr <= 0 exit)
+            # and flag the kernel so it is post-rejected, instead of asserting.
+            writer.states.invalidLSUCode = True
+            validOffset0 = 0
+            validOffset1 = 0
+        else:
+            idxGrp, validOffset0, validOffset1 = groupInfo
+            validOffset = validOffset0 + validOffset1 * kernel["MacroTile0"]
+            for idx in range(0, numElements, lsu*idxGrp):
+                for idx2 in range(idxGrp):
+                    for k in range(lsu):
+                        self.LSUelementsArchIdx[k].append(self.LSUfullVws[0]*(idx + k*idxGrp + idx2))
+                    self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx + idx2])
+                    self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx + idx2])
+                    self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx + idx2])
+
         self.LSUValidOffset0 = validOffset0
         self.LSUValidOffset1 = validOffset1
         return validOffset
+
+    @staticmethod
+    def findLSUElementGroup(lsu, c0, c1):
+        """Find how to split the store elements across `lsu` LSU waves.
+
+        c0/c1 are the coord0/coord1 of each store element. Returns (idxGrp, offset0, offset1), the
+        smallest group size for which every block of lsu*idxGrp elements has LSU wave k's group at
+        wave 0's group + k*(offset0, offset1), with a non-negative, non-zero offset; or None.
+        """
+        numElements = len(c0)
+        for idxGrp in range(1, numElements // lsu + 1):
+            blockSize = lsu * idxGrp
+            if numElements % blockSize != 0:
+                continue
+            off0 = c0[idxGrp] - c0[0]
+            off1 = c1[idxGrp] - c1[0]
+            # globalWriteIndices only adds non-negative offsets
+            if off0 < 0 or off1 < 0 or (off0 == 0 and off1 == 0):
+                continue
+            if all(c0[b + k*idxGrp + i] - c0[b + i] == k * off0 and \
+                   c1[b + k*idxGrp + i] - c1[b + i] == k * off1 \
+                   for b in range(0, numElements, blockSize) \
+                   for i in range(idxGrp) \
+                   for k in range(1, lsu)):
+                return idxGrp, off0, off1
+        return None
+
+    # VGPR budget (in registers) for the store-data groups the local write rotates through. The
+    # group count is budget // regsPerStore: 8 groups for ds_store_b128, 16 for ds_store_b64.
+    # Only vgprs already free in the pool are taken (preventOverflow), so the pool never grows here.
+    maxLocalWriteVgprs = 32
+
+    @staticmethod
+    def checkOutVgprPreferNoOverflow(writer, size, alignment=1, tag="_untagged_"):
+        """Try to check out vgprs without overflowing the pool; fall back to normal checkout."""
+        try:
+            return writer.vgprPool.checkOutAligned(size, alignment, tag, preventOverflow=True)
+        except RuntimeError:
+            return writer.vgprPool.checkOutAligned(size, alignment, tag, preventOverflow=False)
+
+    @staticmethod
+    def checkOutLocalWriteVgprs(writer, regsPerStore, numAddr, maxBufs):
+        """Check out the local write vgprs: 1 to maxBufs store-data groups and the LDS address.
+
+        Returns (storeBufs, addr). The order matters because the pool is first-fit: the mandatory
+        store group goes first since it has the strictest alignment, and the address could otherwise
+        split the only aligned hole left and make the pool grow. The optional groups go last, and
+        only take vgprs already free in the pool (preventOverflow makes the checkout raise, leaving
+        the pool untouched, when nothing fits).
+        """
+        tag  = "accLSUVgprRes"
+        bufs = [LSUOn.checkOutVgprPreferNoOverflow(writer, regsPerStore, regsPerStore, tag)]
+        addr = LSUOn.checkOutVgprPreferNoOverflow(writer, numAddr, tag="addr")
+        while len(bufs) < maxBufs:
+            try:
+                bufs.append(writer.vgprPool.checkOutAligned(regsPerStore, regsPerStore, tag, preventOverflow=True))
+            except RuntimeError:
+                break
+        return bufs, addr
+
+    @staticmethod
+    def localWriteSchedule(numStores, numBufs, regsPerStore):
+        """Order the acc->vgpr copies and the ds_stores of the local write.
+
+        Returns a list of (kind, storeIdx, bufIdx, waitStates), kind being "copy" (regsPerStore
+        instructions) or "store". Copies run ahead of the stores so that a store does not directly
+        follow the copies it depends on: min(numBufs, 2) stores ahead for up to three buffers, and
+        numBufs - 1 stores ahead beyond that, so the copies keep up with the stores. A copy only
+        reuses the buffer of a store already issued. waitStates is what is still missing, before a
+        store, of the 2 wait states required between the last copy into a vgpr and its read.
+        """
+        requiredWaitStates = 2
+        copyAhead = max(min(numBufs, 2), numBufs - 1)
+        schedule  = []
+        copyEnd   = {} # storeIdx -> wait states elapsed when its copies were done
+        elapsed   = 0
+        copied    = 0
+        for s in range(numStores):
+            while copied < min(s + copyAhead, numStores):
+                schedule.append(("copy", copied, copied % numBufs, 0))
+                elapsed += regsPerStore
+                copyEnd[copied] = elapsed
+                copied += 1
+            waitStates = max(0, requiredWaitStates - (elapsed - copyEnd[s]))
+            schedule.append(("store", s, s % numBufs, waitStates))
+            elapsed += waitStates + 1
+        return schedule
 
     ##############################################################################
     # LocalSplitU: Local Write, Read, and Reduction
@@ -153,6 +215,8 @@ class LSUOn(LSU):
         numAccIdx    = len(self.LSUelementsArchIdx[0])
         numSetAccIdx = ceilDivide(numAccIdx, kernel["LocalSplitUReuseLDS"])
         maxLDSConstOffset = writer.states.regCaps["maxLDSConstOffset"]
+        # Nonzero only with PAP: the reduction scratch sits after the compute banks.
+        ldsOffsetLSU = kernel.get("LdsOffsetLSU", 0)
         # computeStoreVgprs
         if kernel["EnableMatrixInstruction"]:
             module.add(writer.computeStoreVgprs(kernel))
@@ -172,9 +236,11 @@ class LSUOn(LSU):
         regsPerStep = int((bytesPerVector+3)//4)
         elementStep = bytesPerVector // bytesPerElem
         numTotalAccVgprLdsReduction = len(self.LSUelements[0])*regsPerStep*(self.LSUfullVws[0]//elementStep)
-        assert (numTotalAccVgprLdsReduction%kernel["LocalSplitU"]) == 0, "AccVgprLdsRedcution % LSU != 0"
+        # An empty split is already flagged invalidLSUCode by splitOutputData; the kernel is post-rejected.
+        if self.LSUelementsPerLSUWave:
+            assert (numTotalAccVgprLdsReduction%kernel["LocalSplitU"]) == 0, "AccVgprLdsRedcution % LSU != 0"
         numTotalAccVgprLdsReduction = numTotalAccVgprLdsReduction // kernel["LocalSplitU"]
-        self.accVgprLdsReduction    = writer.vgprPool.checkOutAligned(numTotalAccVgprLdsReduction, 4, "LsuReduction")
+        self.accVgprLdsReduction    = self.checkOutVgprPreferNoOverflow(writer, numTotalAccVgprLdsReduction, 4, "LsuReduction")
         module.add(RegSet("v", "vgprLsuReduction", self.accVgprLdsReduction))
         module.addComment0("Size of vgprLsuReduction is %u"%(numTotalAccVgprLdsReduction))
         writer.states.c.startVgprValu = self.accVgprLdsReduction
@@ -182,9 +248,9 @@ class LSUOn(LSU):
         # Local Read VGPR idx
         localReadVgprIdx = 0
 
-        lsu_id = writer.vgprPool.checkOut(1,"lsu_id")
-        wave_id = writer.vgprPool.checkOut(1,"wave_id")
-        tmpVgpr = writer.vgprPool.checkOutAligned(2, 2, tag="LSUOn_writeReadReduction_tmpVgpr")
+        lsu_id = self.checkOutVgprPreferNoOverflow(writer, 1, tag="lsu_id")
+        wave_id = self.checkOutVgprPreferNoOverflow(writer, 1, tag="wave_id")
+        tmpVgpr = self.checkOutVgprPreferNoOverflow(writer, 2, 2, tag="LSUOn_writeReadReduction_tmpVgpr")
         tmpVgprRes = ContinuousRegister(tmpVgpr, 2)
 
         module.add(vectorStaticDivide(wave_id, "Serial", \
@@ -250,12 +316,13 @@ class LSUOn(LSU):
                 numInstPerVW = bytesPerVector // 4
                 regsPerStore = 1
 
-            accVgprRes = writer.vgprPool.checkOutAligned(regsPerStore, 4, "accLSUVgprRes")
-
             regsPerVector = self.LSUfullVws[0] * regsPerElem
             maxOffset = (kernel["LocalSplitU"] -1) * ldsStride + ((numVgprPerLSU // regsPerVector -1) * numInstPerVW + (numInstPerVW -1)) * regsPerStore * (bpr * kernel["WavefrontSize"])
             numAddr = maxOffset // maxLDSConstOffset + 1
-            addr = writer.vgprPool.checkOut(numAddr,"addr")
+            numStorePerLSU  = numVgprPerLSU // regsPerStore
+            numStores       = kernel["LocalSplitU"] * numStorePerLSU
+            storeBufs, addr = self.checkOutLocalWriteVgprs(writer, regsPerStore, numAddr, \
+                                                min(self.maxLocalWriteVgprs // regsPerStore, numStores))
             with writer.allocTmpSgpr(1, tag="LSUOn_writeReadReduction_tmpSgprInfo") as tmpSgprInfo:
                 tmpSgpr = tmpSgprInfo.idx
                 module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(dataPerWave), \
@@ -272,30 +339,39 @@ class LSUOn(LSU):
                     comment="tmp = (waveNum * dataPerWave) * lsu_id"))
                 module.add(VAddU32(vgpr(addr), vgpr(tmpVgpr), vgpr(addr), \
                     comment="addr += tmp"))
+                if ldsOffsetLSU:
+                    module.add(VAddU32(vgpr(addr), hex(ldsOffsetLSU), vgpr(addr), \
+                        comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
 
             if reUseIdx > 0:
                 module.add(SWaitCnt(dscnt=0, comment="wait for all reads"))
                 module.add(writer._syncThreads(kernel, "pre-lsu local write"))
 
             # # Do Local Write
-            for lsu in range(kernel["LocalSplitU"]):
-                for i in range(numVgprPerLSU // regsPerStore):
-                    for r in range(regsPerStore):
-                        srcIdx   = neededAccVGPRIdx[lsu][i*regsPerStore + r]
-                        readInst = writer.accVgprReadWriteFunction(kernel, srcIdx, True)
-                        srcVgpr  = writer.accVgprReadWriteIndex(kernel, srcIdx)
-                        module.add(readInst(dst=vgpr(accVgprRes+r),
-                                            src=srcVgpr,
-                                            comment="copy acc[%u] to vreg[%u], LSU%u will process" % (srcIdx, accVgprRes+r, lsu)))
-                    
-                    module.add(SNop(waitState=1, comment="2 wait states required before reading vgpr"))
-                    dstIdx = lsu * (numVgprPerLSU // regsPerStore) + i
-                    module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(accVgprRes, regsPerStore), \
-                            ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
-                            comment="arch[%d]"%dstIdx))
+            def copyToStoreBuf(dstIdx, buf):
+                lsu, i = divmod(dstIdx, numStorePerLSU)
+                for r in range(regsPerStore):
+                    srcIdx   = neededAccVGPRIdx[lsu][i*regsPerStore + r]
+                    readInst = writer.accVgprReadWriteFunction(kernel, srcIdx, True)
+                    srcVgpr  = writer.accVgprReadWriteIndex(kernel, srcIdx)
+                    module.add(readInst(dst=vgpr(buf+r),
+                                        src=srcVgpr,
+                                        comment="copy acc[%u] to vreg[%u], LSU%u will process" % (srcIdx, buf+r, lsu)))
+
+            for kind, dstIdx, bufIdx, waitStates in self.localWriteSchedule(numStores, len(storeBufs), regsPerStore):
+                buf = storeBufs[bufIdx]
+                if kind == "copy":
+                    copyToStoreBuf(dstIdx, buf)
+                    continue
+                if waitStates > 0:
+                    module.add(SNop(waitState=waitStates-1, comment="2 wait states required before reading vgpr"))
+                module.add(DSStoreBX(dstAddr=vgpr(addr), src=vgpr(buf, regsPerStore), \
+                        ds=DSModifiers(offset=(dstIdx * regsPerStore * (bpr * kernel["WavefrontSize"]))), \
+                        comment="arch[%d]"%dstIdx))
 
             # Release local write resource
-            writer.vgprPool.checkIn(accVgprRes)
+            for buf in storeBufs:
+                writer.vgprPool.checkIn(buf)
 
             module.addComment1("LocalSplitU: local read %d/%d"%(reUseIdx+1,kernel["LocalSplitUReuseLDS"]))
 
@@ -316,6 +392,9 @@ class LSUOn(LSU):
                     comment="lsu offset = lsu_id * LSU Process Offset"))
                 module.add(VAddU32(dst=vgpr(addr), src0=vgpr(addr), src1=vgpr(tmpVgpr), \
                     comment="addr += lsu offset"))
+                if ldsOffsetLSU:
+                    module.add(VAddU32(dst=vgpr(addr), src0=hex(ldsOffsetLSU), src1=vgpr(addr), \
+                        comment="addr += LdsOffsetLSU (scratch after PAP banks)"))
                 for i in range(1,numAddr):
                     module.add(VAddU32(vgpr(addr+i), maxLDSConstOffset*i, vgpr(addr), \
                     comment="addr += maxLDSConstOffset*%u"%(i)))
@@ -325,7 +404,7 @@ class LSUOn(LSU):
             module.add(Label("localSplitULocalRead_%d"%(reUseIdx+1), ""))
 
             moduleReduction = Module("LocalSplitU_Reduction")
-            inLoopTmpVgpr   = writer.vgprPool.checkOutAligned(numVgprPerLSU*(kernel["LocalSplitU"]-1), 4, "TempLsuReduction")
+            inLoopTmpVgpr   = self.checkOutVgprPreferNoOverflow(writer, numVgprPerLSU*(kernel["LocalSplitU"]-1), 4, "TempLsuReduction")
 
             # Do Local Read
             for i in range(0, numVgprPerLSU // regsPerVector):
@@ -568,6 +647,8 @@ class LSUOn(LSU):
     ##############################################################################
     def globalWrite(self, writer, kernel, tPA, tPB):
         if not writer.do["PostLoop"]: return ""
+        # The kernel is post-rejected; there is nothing valid to write (the split may be empty).
+        if writer.states.invalidLSUCode: return Module("localSplitUGlobalWrite")
 
         elements_0 = [[] for y in range(2)]
         elements_1 = [[] for y in range(2)]

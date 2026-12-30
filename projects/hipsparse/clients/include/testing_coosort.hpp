@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,6 +30,7 @@
 #include "gbyte.hpp"
 #include "hipsparse.hpp"
 #include "hipsparse_arguments.hpp"
+#include "hipsparse_local_handle.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -42,74 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_coosort_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int m         = 100;
-    int n         = 100;
-    int nnz       = 100;
-    int safe_size = 100;
-
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
-
-    size_t buffer_size = 0;
-
-    auto coo_row_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto coo_col_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto perm_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto buffer_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
-
-    int*  coo_row_ind = (int*)coo_row_ind_managed.get();
-    int*  coo_col_ind = (int*)coo_col_ind_managed.get();
-    int*  perm        = (int*)perm_managed.get();
-    void* buffer      = (void*)buffer_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosort_bufferSizeExt(
-            handle, m, n, nnz, (int*)nullptr, coo_col_ind, &buffer_size),
-        "Error: coo_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosort_bufferSizeExt(
-            handle, m, n, nnz, coo_row_ind, (int*)nullptr, &buffer_size),
-        "Error: coo_col_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosort_bufferSizeExt(
-            handle, m, n, nnz, coo_row_ind, coo_col_ind, (size_t*)nullptr),
-        "Error: buffer_size is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcoosort_bufferSizeExt(
-        (hipsparseHandle_t) nullptr, m, n, nnz, coo_row_ind, coo_col_ind, &buffer_size));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByRow(handle, m, n, nnz, (int*)nullptr, coo_col_ind, perm, buffer),
-        "Error: coo_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByRow(handle, m, n, nnz, coo_row_ind, (int*)nullptr, perm, buffer),
-        "Error: coo_col_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByRow(handle, m, n, nnz, coo_row_ind, coo_col_ind, perm, (int*)nullptr),
-        "Error: buffer is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcoosortByRow(
-        (hipsparseHandle_t) nullptr, m, n, nnz, coo_row_ind, coo_col_ind, perm, buffer));
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByColumn(handle, m, n, nnz, (int*)nullptr, coo_col_ind, perm, buffer),
-        "Error: coo_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByColumn(handle, m, n, nnz, coo_row_ind, (int*)nullptr, perm, buffer),
-        "Error: coo_col_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoosortByColumn(handle, m, n, nnz, coo_row_ind, coo_col_ind, perm, (int*)nullptr),
-        "Error: buffer is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXcoosortByColumn(
-        (hipsparseHandle_t) nullptr, m, n, nnz, coo_row_ind, coo_col_ind, perm, buffer));
-#endif
-}
-
-template <typename T>
 void testing_coosort(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
@@ -120,8 +53,7 @@ void testing_coosort(Arguments argus)
     hipsparseIndexBase_t idx_base = argus.baseA;
     std::string          filename = argus.filename;
 
-    std::unique_ptr<handle_struct> unique_ptr_handle(new handle_struct);
-    hipsparseHandle_t              handle = unique_ptr_handle->handle;
+    hipsparseLocalHandle_t handle(argus);
 
     srand(12345ULL);
 

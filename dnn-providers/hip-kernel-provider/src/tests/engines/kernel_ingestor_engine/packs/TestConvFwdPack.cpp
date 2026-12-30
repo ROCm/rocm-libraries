@@ -4,13 +4,17 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -21,7 +25,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
-#include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
+#include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "PackedKernelSource.hpp"
@@ -55,6 +59,38 @@ bool matches(const MatchContext& context)
     return matchesGraph(CONV_FWD, context).has_value();
 }
 
+/// String twin of the SDK's tryGetBoundInt: nullopt when absent or not a string.
+std::optional<std::string> boundString(const BoundTokens& bound, std::string_view token)
+{
+    const auto entry = bound.find(std::string(token));
+    if(entry == bound.end())
+    {
+        return std::nullopt;
+    }
+    const auto* value = std::get_if<std::string>(&entry->second);
+    return value == nullptr ? std::nullopt : std::make_optional(*value);
+}
+
+using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
+
+/// x = NCHW 2x3x8x6, w = KCRS 5x3x3x2, y = NKPQ 2x5x6x5 (P = 8-3+1, Q = 6-2+1). Distinct
+/// extents and element counts, so a wrong axis or operand cannot match by coincidence.
+flatbuffers::FlatBufferBuilder
+    buildAsymmetricConvGraph(data_objects::DataType dataType = data_objects::DataType::FLOAT,
+                             std::optional<data_objects::DataType> wDataType = std::nullopt)
+{
+    return buildConvFwdGraph(dataType,
+                             data_objects::ConvMode::CROSS_CORRELATION,
+                             /*stride=*/{1, 1},
+                             /*dilation=*/{1, 1},
+                             /*prePadding=*/{0, 0},
+                             /*postPadding=*/{0, 0},
+                             /*xDims=*/{2, 3, 8, 6},
+                             /*wDims=*/std::vector<int64_t>{5, 3, 3, 2},
+                             /*yDims=*/std::nullopt,
+                             wDataType);
+}
+
 // ---------------------------------------------------------------------------
 // Graph-scoped matcher: the supported case
 // ---------------------------------------------------------------------------
@@ -86,6 +122,224 @@ TEST(TestConvFwdBinding, BindsAllThreeOperandUids)
               CONV_W_UID);
     EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, CONV_FWD.outputToken),
               CONV_Y_UID);
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "x.uid"), CONV_X_UID);
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "w.uid"), CONV_W_UID);
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "y.uid"), CONV_Y_UID);
+    for(const auto* root : {"x", "w", "y"})
+    {
+        EXPECT_EQ(bound->count(std::string(root) + ".value_f32"), 0U);
+    }
+    EXPECT_EQ(std::get<std::string>(bound->at("conv.conv_mode")), "CROSS_CORRELATION");
+    EXPECT_EQ(std::get<std::string>(bound->at("conv.compute_data_type")), "FLOAT");
+    EXPECT_EQ(bound->count("conv.dilation"), 0U);
+    EXPECT_EQ(bound->count("conv.x_tensor_uid"), 0U);
+}
+
+TEST(TestConvFwdGraphMatcher, RejectsSingletonStrideRelaxationEvenWhenCanonicallyPacked)
+{
+    const GraphFixture fixture(transformGraph(
+        buildConvFwdGraph(), [](auto& graph) { graph.tensors[0]->strides[0] = 999; }));
+    EXPECT_FALSE(matches(fixture.context()));
+}
+
+TEST(TestConvFwdGraphMatcher, RejectsScalarAndVirtualStateOnEveryOperand)
+{
+    // A scalar operand needs a one-element tensor, so every operand gets that shape.
+    const auto unitShape = [](auto& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            tensor->dims = {1, 1, 1, 1};
+            tensor->strides = {1, 1, 1, 1};
+        }
+    };
+    // The baseline must match, or the refusals below prove nothing.
+    EXPECT_TRUE(matches(GraphFixture(transformGraph(buildConvFwdGraph(), unitShape)).context()));
+
+    const std::array<const char*, 3> operandNames{"x", "w", "y"};
+    for(size_t operand = 0; operand < operandNames.size(); ++operand)
+    {
+        for(const auto& state : UNSERVABLE_OPERAND_STATES)
+        {
+            SCOPED_TRACE(std::string(operandNames[operand]) + " " + state.name);
+            const GraphFixture fixture(transformGraph(buildConvFwdGraph(), [&](auto& graph) {
+                unitShape(graph);
+                applyOperandState(*graph.tensors[operand], state);
+            }));
+            EXPECT_FALSE(matches(fixture.context()));
+        }
+    }
+}
+
+TEST(TestConvFwdGraphMatcher, RejectsMalformedAndUnrepresentableTensorShapes)
+{
+    struct MalformedShapeCase
+    {
+        const char* name;
+        void (*mutate)(data_objects::GraphT&);
+    };
+    const std::array<MalformedShapeCase, 6> cases{{
+        {"EmptyDims", [](data_objects::GraphT& graph) { graph.tensors[0]->dims.clear(); }},
+        {"EmptyStrides", [](data_objects::GraphT& graph) { graph.tensors[0]->strides.clear(); }},
+        {"ZeroExtent", [](data_objects::GraphT& graph) { graph.tensors[0]->dims[2] = 0; }},
+        {"NegativeExtent", [](data_objects::GraphT& graph) { graph.tensors[0]->dims[2] = -1; }},
+        {"Int64MaxExtent",
+         [](data_objects::GraphT& graph) {
+             graph.tensors[0]->dims[0] = std::numeric_limits<int64_t>::max();
+         }},
+        {"ExtentPastIntMax",
+         // Change x and y together so the batch sizes agree. Strides ignore the outermost
+         // extent, so the only fault is an extent too large for the kernel's int arguments.
+         [](data_objects::GraphT& graph) {
+             const auto pastIntMax = static_cast<int64_t>(std::numeric_limits<int>::max()) + 1;
+             graph.tensors[0]->dims[0] = pastIntMax;
+             graph.tensors[2]->dims[0] = pastIntMax;
+         }},
+    }};
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const GraphFixture fixture(transformGraph(buildConvFwdGraph(), testCase.mutate));
+        EXPECT_FALSE(matches(fixture.context()));
+    }
+}
+
+TEST(TestConvFwdBinding, PublishesUidZeroAndNodeComputeTypeIndependentlyOfGraphDefaults)
+{
+    const auto bound = [] {
+        const GraphFixture fixture(transformGraph(buildConvFwdGraph(), [](auto& graph) {
+            graph.tensors[0]->uid = 0;
+            graph.nodes[0]->attributes.AsConvolutionFwdAttributes()->x_tensor_uid = 0;
+            graph.nodes[0]->compute_data_type = data_objects::DataType::DOUBLE;
+            graph.compute_data_type = data_objects::DataType::HALF;
+        }));
+        return matchesGraph(CONV_FWD, fixture.context());
+    }();
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "x"), 0);
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "x.uid"), 0);
+    EXPECT_EQ(std::get<std::string>(bound->at("conv.compute_data_type")), "DOUBLE");
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, "x.dims[2]"), 3);
+    // Same node and uids in HALF. The kernel matcher compares the binding's dtype and
+    // reads only geometry and roles from the graph.
+    const GraphFixture other(
+        transformGraph(buildConvFwdGraph(data_objects::DataType::HALF), [](auto& graph) {
+            graph.tensors[0]->uid = 0;
+            graph.nodes[0]->attributes.AsConvolutionFwdAttributes()->x_tensor_uid = 0;
+        }));
+    EXPECT_TRUE(
+        kernelMatcher(CONV_FWD)(other.context(), *bound, makeKernel(64, "FLOAT", "ConvFwd")));
+    EXPECT_FALSE(
+        kernelMatcher(CONV_FWD)(other.context(), *bound, makeKernel(64, "HALF", "ConvFwd")));
+}
+
+TEST(TestConvFwdBinding, RejectsAnUnnamedNodeComputeType)
+{
+    const GraphFixture fixture(transformGraph(buildConvFwdGraph(), [](auto& graph) {
+        graph.nodes[0]->compute_data_type = static_cast<data_objects::DataType>(127);
+    }));
+    EXPECT_FALSE(matches(fixture.context()));
+}
+
+// ---------------------------------------------------------------------------
+// Problem binding: the dims, dtypes and cost fields a UHD ranks on
+// ---------------------------------------------------------------------------
+//
+// Token names are literals: they are the contract a UHD's features_signature references.
+
+TEST(TestConvFwdBinding, BindsEveryOperandDimPositionally)
+{
+    const GraphFixture fixture(buildAsymmetricConvGraph());
+
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    // x, NCHW 2x3x8x6.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.x.dims[0]"), 2);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.x.dims[1]"), 3);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.x.dims[2]"), 8);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.x.dims[3]"), 6);
+
+    // w, KCRS 5x3x3x2.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.w.dims[0]"), 5);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.w.dims[1]"), 3);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.w.dims[2]"), 3);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.w.dims[3]"), 2);
+
+    // y, NKPQ 2x5x6x5.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.y.dims[0]"), 2);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.y.dims[1]"), 5);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.y.dims[2]"), 6);
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.y.dims[3]"), 5);
+
+    // Rank 4 exactly.
+    EXPECT_FALSE(tryGetBoundInt(*bound, "conv_fwd.x.dims[4]").has_value());
+}
+
+TEST(TestConvFwdBinding, BindsDtypeAsTheRuntimeSpellingNotTheFlatbufferEnumName)
+{
+    const GraphFixture floatFixture(buildAsymmetricConvGraph());
+    const GraphFixture halfFixture(buildAsymmetricConvGraph(data_objects::DataType::HALF));
+
+    const auto floatBound = matchesGraph(CONV_FWD, floatFixture.context());
+    const auto halfBound = matchesGraph(CONV_FWD, halfFixture.context());
+    ASSERT_TRUE(floatBound.has_value());
+    ASSERT_TRUE(halfBound.has_value());
+
+    // to_string(DataType)'s spelling, the vocabulary `categorical_encoding` is fitted on
+    // (not EnumNameDataType's "FLOAT"/"HALF").
+    EXPECT_EQ(boundString(*floatBound, "conv_fwd.x.dtype"), "fp32");
+    EXPECT_EQ(boundString(*floatBound, "conv_fwd.w.dtype"), "fp32");
+    EXPECT_EQ(boundString(*floatBound, "conv_fwd.y.dtype"), "fp32");
+    EXPECT_EQ(boundString(*halfBound, "conv_fwd.x.dtype"), "fp16");
+
+    // A string, never a pre-encoded number.
+    EXPECT_FALSE(tryGetBoundInt(*floatBound, "conv_fwd.x.dtype").has_value());
+}
+
+TEST(TestConvFwdBinding, BindsFlopsAsTwoPerMultiplyAccumulate)
+{
+    const GraphFixture fixture(buildAsymmetricConvGraph());
+
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    // By hand: N*K*P*Q = 300 outputs x C*R*S = 18 MACs x 2 flops = 10800.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.flops"), 10800);
+}
+
+TEST(TestConvFwdBinding, BindsBytesAsThePerOperandSumOfElementsTimesItsOwnDtypeWidth)
+{
+    const GraphFixture fixture(buildAsymmetricConvGraph());
+
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    // By hand: (288 + 90 + 300) elements x 4 bytes = 2712. Unequal counts, so sizing one
+    // operand and tripling it (3456) fails.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.bytes"), 2712);
+}
+
+TEST(TestConvFwdBinding, ByteCountFollowsTheOperandDtypeWidthAndFlopsDoesNot)
+{
+    const GraphFixture fixture(buildAsymmetricConvGraph(data_objects::DataType::HALF));
+
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    // The same 678 elements at 2 bytes each.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.bytes"), 1356);
+    // flops is a pure shape count.
+    EXPECT_EQ(tryGetBoundInt(*bound, "conv_fwd.flops"), 10800);
+}
+
+/// The pack's kernel has one element type, so mixed-dtype convs never reach the binding and
+/// per-operand byte widths (RFC 0019 §13.6) cannot be observed here.
+TEST(TestConvFwdBinding, AMixedPrecisionConvIsRefusedSoPerOperandWidthCannotBeObservedHere)
+{
+    const GraphFixture fixture(
+        buildAsymmetricConvGraph(data_objects::DataType::FLOAT, data_objects::DataType::HALF));
+
+    EXPECT_FALSE(matchesGraph(CONV_FWD, fixture.context()).has_value());
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +534,124 @@ TEST(TestConvFwdKernelMatcher, AcceptsAHalfKernelForAHalfGraph)
 }
 
 // ---------------------------------------------------------------------------
+// Declarative graph_match arm
+// ---------------------------------------------------------------------------
+//
+// A UED can replace the native graph_match with a `graph_match.nodes` pattern and keep the
+// native criterion and dispatch. The pattern checks only topology. The kernel matcher is
+// the pack's only criterion, so it must refuse every graph the kernel cannot serve.
+
+/// The node compute type differs from the tensor dtype to catch a publication that reads
+/// the wrong one.
+TEST(TestConvFwdDeclarativeMatch, PublishesTheNativeBindingTokenForToken)
+{
+    const GraphFixture fixture(transformGraph(buildConvFwdGraph(), [](auto& graph) {
+        graph.nodes[0]->compute_data_type = data_objects::DataType::DOUBLE;
+    }));
+    const auto native = matchesGraph(CONV_FWD, fixture.context());
+    const auto declarative = matchPattern(convPattern(), fixture.context());
+    ASSERT_TRUE(native.has_value());
+    ASSERT_TRUE(declarative.has_value());
+
+    expectSameBinding(*native, *declarative, {"conv_fwd."});
+}
+
+/// A graph the pattern binds differently from the native match, which either refuses it or
+/// binds the roles another way. buildGraph is a plain function pointer, not std::function,
+/// because FlatBufferBuilder is move-only.
+struct DeclarativeRefusalCase
+{
+    std::string name;
+    flatbuffers::FlatBufferBuilder (*buildGraph)();
+    /// Bind the pattern's `$x`/`$w` to the node's `w`/`x` edges.
+    bool swapXAndW;
+};
+
+class TestConvFwdDeclarativeRefusal : public ::testing::TestWithParam<DeclarativeRefusalCase>
+{
+};
+
+TEST(TestConvFwdDeclarativeMatch, KernelMatcherAdmitsAServableDeclarativeBinding)
+{
+    const GraphFixture fixture(buildConvFwdGraph());
+    const auto bound = matchPattern(convPattern(), fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    EXPECT_TRUE(
+        kernelMatcher(CONV_FWD)(fixture.context(), *bound, makeKernel(64, "FLOAT", "ConvFwd")));
+}
+
+TEST_P(TestConvFwdDeclarativeRefusal, KernelMatcherDeclinesWhatOnlyThePatternAdmits)
+{
+    const GraphFixture fixture(GetParam().buildGraph());
+    const auto bound = matchPattern(convPattern(GetParam().swapXAndW), fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto native = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(!native.has_value() || *native != *bound);
+
+    EXPECT_FALSE(
+        kernelMatcher(CONV_FWD)(fixture.context(), *bound, makeKernel(64, "FLOAT", "ConvFwd")));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    TestConvFwdDeclarativeRefusal,
+    ::testing::ValuesIn(std::vector<DeclarativeRefusalCase>{
+        {"StrideTwo",
+         // Shapes match a unit-stride conv. Only the node's stride, which the binding
+         // lacks, shows the kernel cannot serve it.
+         []() {
+             return buildConvFwdGraph(data_objects::DataType::FLOAT,
+                                      data_objects::ConvMode::CROSS_CORRELATION,
+                                      /*stride=*/std::vector<int64_t>{2, 2});
+         },
+         /*swapXAndW=*/false},
+        {"Rank3Input",
+         // The binding has no x.dims[3]; the kernel reads four extents.
+         []() {
+             return buildConvFwdGraph(data_objects::DataType::FLOAT,
+                                      data_objects::ConvMode::CROSS_CORRELATION,
+                                      /*stride=*/std::vector<int64_t>{1, 1},
+                                      /*dilation=*/std::vector<int64_t>{1, 1},
+                                      /*prePadding=*/std::vector<int64_t>{0, 0},
+                                      /*postPadding=*/std::vector<int64_t>{0, 0},
+                                      /*xDims=*/std::vector<int64_t>{1, 1, 3},
+                                      /*wDims=*/std::vector<int64_t>{1, 1, 2, 2},
+                                      /*yDims=*/std::vector<int64_t>{1, 1, 2, 2});
+         },
+         /*swapXAndW=*/false},
+        {"OutputSmallerThanTheKernelWrites",
+         // total = n*k*p*q comes from x and w; a smaller y is an out-of-bounds write.
+         []() {
+             return buildConvFwdGraph(data_objects::DataType::FLOAT,
+                                      data_objects::ConvMode::CROSS_CORRELATION,
+                                      /*stride=*/std::vector<int64_t>{1, 1},
+                                      /*dilation=*/std::vector<int64_t>{1, 1},
+                                      /*prePadding=*/std::vector<int64_t>{0, 0},
+                                      /*postPadding=*/std::vector<int64_t>{0, 0},
+                                      /*xDims=*/std::vector<int64_t>{1, 1, 3, 3},
+                                      /*wDims=*/std::nullopt,
+                                      /*yDims=*/std::vector<int64_t>{1, 1, 1, 1});
+         },
+         /*swapXAndW=*/false},
+        {"OperandRolesSwapped",
+         // With n == k, h == r and width == s, swapped x and w pass every shape check.
+         // Only the node's own x/w uids reveal the wrong binding.
+         []() {
+             return buildConvFwdGraph(data_objects::DataType::FLOAT,
+                                      data_objects::ConvMode::CROSS_CORRELATION,
+                                      /*stride=*/std::vector<int64_t>{1, 1},
+                                      /*dilation=*/std::vector<int64_t>{1, 1},
+                                      /*prePadding=*/std::vector<int64_t>{0, 0},
+                                      /*postPadding=*/std::vector<int64_t>{0, 0},
+                                      /*xDims=*/std::vector<int64_t>{1, 1, 2, 2},
+                                      /*wDims=*/std::vector<int64_t>{1, 1, 2, 2});
+         },
+         /*swapXAndW=*/true},
+    }),
+    [](const ::testing::TestParamInfo<DeclarativeRefusalCase>& info) { return info.param.name; });
+
+// ---------------------------------------------------------------------------
 // Score
 // ---------------------------------------------------------------------------
 
@@ -417,6 +789,34 @@ TEST(TestConvFwdDispatch, RefusesToPrepareWithoutTheMatcherSBindings)
         hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+/// prepare() refuses a binding that lacks an extent the launch geometry reads, and the
+/// error names the token. A declarative binding of a rank-3 x carries only x.dims[0..2].
+TEST(TestConvFwdDispatch, RefusesToPrepareABindingMissingAnExtent)
+{
+    const GraphFixture fixture(buildConvFwdGraph(data_objects::DataType::FLOAT,
+                                                 data_objects::ConvMode::CROSS_CORRELATION,
+                                                 /*stride=*/std::vector<int64_t>{1, 1},
+                                                 /*dilation=*/std::vector<int64_t>{1, 1},
+                                                 /*prePadding=*/std::vector<int64_t>{0, 0},
+                                                 /*postPadding=*/std::vector<int64_t>{0, 0},
+                                                 /*xDims=*/std::vector<int64_t>{1, 1, 3},
+                                                 /*wDims=*/std::vector<int64_t>{1, 1, 2, 2},
+                                                 /*yDims=*/std::vector<int64_t>{1, 1, 2, 2}));
+    const auto bound = matchPattern(convPattern(), fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto& handler = dispatchHandler(CONV_FWD);
+
+    try
+    {
+        handler.prepare(fixture.context(), *bound, makeKernel(64, "FLOAT", "ConvFwd"));
+        ADD_FAILURE() << "prepare() accepted a binding with no x.dims[3]";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("x.dims[3]"), std::string::npos) << error.what();
+    }
+}
+
 /// elementTypeFor() throws on a dtype its `if` branches don't name, reached only inside
 /// prepare() after binding/lookup succeed. Distinct from the kernel matcher's
 /// RefusesAKernelBakedForAnotherDtype above, which returns false before dispatch and
@@ -430,6 +830,36 @@ TEST(TestConvFwdDispatch, PrepareRejectsAKernelDeclaringAnUnsupportedDtype)
                                  convBindingsFor(fixture.context()),
                                  makeKernel(64, "BFLOAT16", "ConvFwd")),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+/// A shape whose block count fits in uint32_t (16,777,216 <= UINT_MAX) yet whose total
+/// launched work-items (blocks * block_size = 2^32) exceed HIP's 32-bit launch axis limit
+/// must be rejected at prepare() instead of failing at launch time.
+TEST(TestConvFwdDispatch, PrepareRejectsAGridExceedingTheLaunchAxisWorkItemLimit)
+{
+    const GraphFixture fixture(
+        buildConvFwdGraph(data_objects::DataType::FLOAT,
+                          data_objects::ConvMode::CROSS_CORRELATION,
+                          /*stride=*/std::vector<int64_t>{1, 1},
+                          /*dilation=*/std::vector<int64_t>{1, 1},
+                          /*prePadding=*/std::vector<int64_t>{0, 0},
+                          /*postPadding=*/std::vector<int64_t>{0, 0},
+                          /*xDims=*/std::vector<int64_t>{1024, 1, 1024, 2048},
+                          /*wDims=*/std::vector<int64_t>{2, 1, 1, 1}));
+    const auto bound = matchesGraph(CONV_FWD, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    const auto& handler = dispatchHandler(CONV_FWD);
+
+    try
+    {
+        handler.prepare(fixture.context(), *bound, makeKernel(256, "FLOAT", "ConvFwd"));
+        ADD_FAILURE() << "prepare() accepted a grid exceeding the 32-bit launch axis item limit";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        EXPECT_NE(std::string(error.what()).find("launch axis"), std::string::npos) << error.what();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -580,7 +1010,7 @@ hipdnn_plugin_sdk::ingestor::KernelDefinition
 /// Measured as a delta rather than against 1, so a module some earlier case left resident
 /// does not decide the outcome. That holds only while this is the one case in the binary
 /// that loads a conv module: discovery reads descriptor JSON and never loads code, and
-/// the other two conv dispatch cases refuse before reaching the loader. A case added
+/// every other conv dispatch case refuses before reaching the loader. A case added
 /// later that genuinely loads THIS (archive, toc_key, arch) would make the assertion
 /// depend on suite order -- reset the cache in that case rather than widening this one.
 TEST(TestConvFwdDispatch, LoadsTheModuleOnceAcrossTwoDispatches)

@@ -45,6 +45,8 @@
 #  include <thrust/system/hip/detail/parallel_for.h>
 #  include <thrust/system/hip/detail/util.h>
 
+#  include _THRUST_STD_INCLUDE(__iterator/distance.h)
+
 THRUST_NAMESPACE_BEGIN
 
 namespace hip_rocprim
@@ -92,7 +94,7 @@ template <class Derived, class Input, class UnaryOp>
 Input THRUST_HIP_FUNCTION for_each(execution_policy<Derived>& policy, Input first, Input last, UnaryOp op)
 {
   using size_type = thrust::detail::it_difference_t<Input>;
-  size_type count = static_cast<size_type>(thrust::distance(first, last));
+  size_type count = static_cast<size_type>(_THRUST_STD::distance(first, last));
 
   return THRUST_NS_QUALIFIER::hip_rocprim::for_each_n(policy, first, count, op);
 }

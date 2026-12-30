@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include "../precond/csrildlt0/rocsparse_csrildlt0.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_spildlt0_descr.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -194,8 +195,22 @@ namespace rocsparse
                     }
                 }
 
+                const rocsparse::numeric_boost* boost = spildlt0_descr->get_boost();
+                RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                    (boost->get_enable() != 0 && boost->get_tol() == nullptr)
+                        ? rocsparse_status_invalid_pointer
+                        : rocsparse_status_success,
+                    "rocsparse_spildlt0_input_boost_enable is set, but "
+                    "rocsparse_spildlt0_input_boost_tolerance is not");
+                RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                    (boost->get_enable() != 0 && boost->get_val() == nullptr)
+                        ? rocsparse_status_invalid_pointer
+                        : rocsparse_status_success,
+                    "rocsparse_spildlt0_input_boost_enable is set, but "
+                    "rocsparse_spildlt0_input_boost_value is not");
+
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrildlt0(
-                    handle, csrildlt0_info, A, diag, buffer_size_in_bytes, buffer));
+                    handle, csrildlt0_info, A, boost, diag, buffer_size_in_bytes, buffer));
                 spildlt0_descr->set_stage(rocsparse_spildlt0_stage_compute);
                 return rocsparse_status_success;
             }
@@ -251,6 +266,9 @@ try
                        buffer,
                        (buffer == nullptr) && (buffer_size_in_bytes != 0),
                        rocsparse_status_invalid_pointer);
+
+    // The factorization is defined for a square matrix only.
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spildlt0(
         handle, spildlt0_descr, P, spildlt0_stage, buffer_size_in_bytes, buffer));

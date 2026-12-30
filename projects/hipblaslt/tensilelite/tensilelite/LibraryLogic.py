@@ -29,9 +29,13 @@ from . import SolutionSelectionLibrary
 from .Common import print1, print2, HR, printExit, \
   assignParameterWithDefault, ProgressBar, printWarning, ensurePath, \
   LIBRARY_LOGIC_DIR, BENCHMARK_DATA_DIR, getVerbosity, IsaInfo
+from .Common.DataType import DataType
 from .Common.GlobalParameters import defaultAnalysisParameters, globalParameters, startTime, libraryLogicTypeOverrides
+from .SolutionIdGen import claim_solution_uid
 from .Common.TimingInstrumentation import timing_context
+from .CustomKernels import isRocRollerMXCapture
 from .SolutionStructs.Naming import getKernelNameMin, getSolutionNameMin, getSolutionNameFull
+from .SolutionStructs.Problem import isFusedA2A
 
 from copy import deepcopy
 from sys import stdout
@@ -42,10 +46,229 @@ import os
 import time
 import math
 
+# rocRoller turns workgroup mapping off below this K (solution_selection.cpp).
+_ROCROLLER_WGM_K = 4096
+# Sizes rocRoller distinguishes for these MX tiles. GridBased snaps a query up
+# to the next table M, so each of these must be its own exact row when the
+# winning tile changes.
+_EXACT_CUSTOM_SMALL_MN = (64, 96, 128)
+_EXACT_CUSTOM_LARGE = ((3072, 3072, 16384), (4096, 4096, 16384))
+# Pure-MX (FP8xFP8 / BF8xBF8 / FP4xFP4) adds two tile families the ladders above
+# cannot reach. Each row is only synthesized when the kernel it points at is in
+# the pool, so the F6 and mixed-MX libraries are unaffected.
+#   - A big non-WGM problem launches 256x128x128, not the 16x16x128 the
+#     m >= 256 and n >= 256 rung returns. Only MN at or above this bound takes
+#     the big tile; 1040x528x1024 stays on 16x16x128 (and 256x128 does not
+#     divide it anyway).
+_EXACT_CUSTOM_BIG_MN = 1024
+_EXACT_CUSTOM_BIG_PLAIN = ((2560, 16384, 2560),)
+#   - A small WGM problem launches 32x32x128, not the 128x128/256x256 duopoly.
+#     K is 4096 here, so _EXACT_CUSTOM_SMALL_MN (which fixes macroK at 128)
+#     cannot express it.
+_EXACT_CUSTOM_WGM_SMALL_MN = 512
+_EXACT_CUSTOM_WGM_SMALL = ((512, 512, 4096),)
+# MI355X is 75a3; 75a2 is the other gfx950 id this library must name. 75a0 is
+# the gfx950 default chip id: every other gfx950 id (75a8, 75b*) falls back to
+# it, so with it the library also loads on MI350X and the rest. An unsupported
+# list (gfx942 0049/0050) would otherwise be dropped and the master library
+# would load only through the empty-DeviceNames fallback.
+_GFX950_DEVICE_NAMES = ["Device 75a3", "Device 75a2", "Device 75a0"]
+
+
+def _solutionField(solution, key, default=None):
+  """Read a solution field from a dict or a Solution (state via __getitem__)."""
+  if isinstance(solution, dict):
+    return solution.get(key, default)
+  try:
+    return solution[key]
+  except (KeyError, IndexError, TypeError):
+    return getattr(solution, key, default)
+
+
+def isCustomKernelSolution(solution) -> bool:
+  if _solutionField(solution, "CustomKernelName"):
+    return True
+  custom = _solutionField(solution, "CustomKernel")
+  return (isinstance(custom, dict) and not custom.get("generated", False)
+          and bool(custom.get("name") or custom.get("macrotile")))
+
+
+def isRocRollerCapture(solution) -> bool:
+  """Whether the solution's custom kernel is a rocRoller MX capture.
+
+  Read from its custom.config (CustomKernels.isRocRollerMXCapture): the family
+  Contractions gives tile, batch and buffer-addressing predicates.
+  """
+  custom = _solutionField(solution, "CustomKernel")
+  if isinstance(custom, dict) and custom.get("generated", False):
+    return False
+  name = _solutionField(solution, "CustomKernelName")
+  if not name and isinstance(custom, dict):
+    name = custom.get("name")
+  return isRocRollerMXCapture(name)
+
+
+def customKernelTile(solution):
+  """(macroM, macroN, macroK, usesWorkgroupMapping) from a rocRoller custom kernel.
+
+  Read from its CustomKernel block: the macrotile, and whether the kernel
+  takes an RR_WorkgroupMapping kernarg.
+  """
+  custom = _solutionField(solution, "CustomKernel")
+  if not isinstance(custom, dict) or not custom.get("macrotile"):
+    return None
+  macroM, macroN, macroK = (int(x) for x in custom["macrotile"][:3])
+  usesWgm = any(
+    isinstance(arg, dict) and arg.get("semantic") == "RR_WorkgroupMapping"
+    for arg in custom.get("args") or [])
+  return (macroM, macroN, macroK, usesWgm)
+
+
+def _isSixBitType(problemType, key) -> bool:
+  value = problemType.get(key)
+  if value is None:
+    value = problemType.get("DataType")
+  if value is None:
+    return False
+  try:
+    return DataType(value).is6bitFloat()
+  except (KeyError, RuntimeError):
+    return False
+
+
+def _sixBitPair(solutions) -> bool:
+  """Whether some solution's ProblemType has FP6 or BF6 on both operands."""
+  for solution in solutions:
+    problemType = _solutionField(solution, "ProblemType")
+    if hasattr(problemType, "get") and _isSixBitType(problemType, "DataTypeA") \
+        and _isSixBitType(problemType, "DataTypeB"):
+      return True
+  return False
+
+
+def _hasTile(solutions, macroM, macroN, useWgm) -> bool:
+  """True when some solution is a custom kernel with exactly this tile shape."""
+  for solution in solutions:
+    tile = customKernelTile(solution)
+    if tile is not None and tile[0] == macroM and tile[1] == macroN and tile[3] == useWgm:
+      return True
+  return False
+
+
+def preferredExactCustomKernel(m, n, k, solutions):
+  """Pick the custom kernel rocRoller launches for this exact size.
+
+  Cpu-only logic scores every candidate at the same GFLOPS. rocRoller's
+  selector still has a single launch: non-WGM 32x32x64 on the small MX
+  sizes, 16x16x128 at 256x256x256, and a WGM tile once K is large enough
+  for workgroup mapping (256x256, except 3072 FP8xFP4 which launches
+  128x128).
+  """
+  tiled = []
+  for solution in solutions:
+    tile = customKernelTile(solution)
+    if tile is not None:
+      tiled.append((solution, tile))
+  if not tiled:
+    return solutions[0] if solutions else None
+
+  useWgm = k >= _ROCROLLER_WGM_K
+  pool = [item for item in tiled if item[1][3] == useWgm] or tiled
+
+  def find(macroM, macroN, macroK=None):
+    for solution, tile in pool:
+      if tile[0] == macroM and tile[1] == macroN and (macroK is None or tile[2] == macroK):
+        return solution
+    return None
+
+  if useWgm:
+    # Pure MX at a small MN launches 32x32x128 rather than entering the
+    # 128x128 / 256x256 duopoly below, which has no small-tile rung.
+    if max(m, n) <= _EXACT_CUSTOM_WGM_SMALL_MN:
+      chosen = find(32, 32, 128)
+      if chosen is not None:
+        return chosen
+    want256 = m >= 4096 or n >= 4096 or (min(m, n) >= 3072 and _sixBitPair(solutions))
+    if want256:
+      chosen = find(256, 256)
+      if chosen is not None:
+        return chosen
+    chosen = find(128, 128)
+    if chosen is not None and m < 4096 and n < 4096:
+      return chosen
+    chosen = find(256, 256)
+    if chosen is not None:
+      return chosen
+  else:
+    if m <= 128 and n <= 128:
+      chosen = find(32, 32, 64)
+      if chosen is not None:
+        return chosen
+    # A big non-WGM problem launches the biggest tile that divides it, not the
+    # 16x16x128 the next rung returns. Requiring divisibility is what the
+    # rocRoller walk does and is also what keeps 1040x528x1024 off 256x128.
+    if min(m, n) >= _EXACT_CUSTOM_BIG_MN:
+      for macroM, macroN in ((256, 256), (256, 128), (128, 128)):
+        if m % macroM == 0 and n % macroN == 0:
+          chosen = find(macroM, macroN)
+          if chosen is not None:
+            return chosen
+    if m >= 256 and n >= 256:
+      chosen = find(16, 16, 128)
+      if chosen is not None:
+        return chosen
+    chosen = find(32, 32, 64)
+    if chosen is not None:
+      return chosen
+
+  return max(pool, key=lambda item: (item[1][0] * item[1][1], item[1][0]))[0]
+
+
+def libraryDeviceNames(architectureName, deviceNames):
+  """Keep a gfx950 library on 75a3, 75a2 and 75a0 when the config names no such id."""
+  if architectureName != "gfx950":
+    return deviceNames
+  from .Common.Architectures import GFX_CHIP_IDS
+  supported = {chipId.lower() for chipId in GFX_CHIP_IDS.get("gfx950", [])}
+  names = [] if deviceNames in (None, "", "fallback") else deviceNames
+  if isinstance(names, str):
+    names = [names]
+  found = False
+  for name in names:
+    token = str(name).replace("Device", "").replace("device", "").strip().lower()
+    if token in supported:
+      found = True
+      break
+  if found:
+    return deviceNames
+  printWarning("gfx950 DeviceNames %s name no supported chip id; using %s"
+               % (deviceNames, _GFX950_DEVICE_NAMES))
+  return list(_GFX950_DEVICE_NAMES)
+
 ################################################################################
 # Analyze Problem Type
 ################################################################################
-def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryLogicPath, splitGSU: bool):
+def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryLogicPath, splitGSU: bool, seen: set[str] | None = None):
+  """Select winning solutions and assign a SolutionUID unique within ``seen``.
+
+  Args:
+      problemType: Problem type being analyzed.
+      problemSizeGroups: Benchmark groups for that problem type.
+      inputParameters: LibraryLogic analysis parameters.
+      libraryLogicPath: Directory that will receive the logic file.
+      splitGSU: Whether solution names include GlobalSplitU.
+      seen: Canonical UIDs already used by this Tensile process. A new set is
+          used when omitted, so one call still cannot emit a duplicate.
+
+  Returns:
+      Logic tuple consumed by the library writer.
+
+  Raises:
+      RuntimeError: If a unique SolutionUID cannot be drawn.
+      ValueError: If UID generation overflows the 40-bit timestamp.
+  """
+  if seen is None:
+    seen = set()
   print2(HR)
   print1("# Analyzing: %s" % problemType)
 
@@ -127,6 +350,7 @@ def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryL
   for i in range(0, len(logicAnalyzer.solutions)):
     s = logicAnalyzer.solutions[i]
     s["SolutionIndex"] = i
+    claim_solution_uid(s, seen)
     s["SolutionNameMin"] = getSolutionNameMin(s, splitGSU)
     s["KernelNameMin"]   = getKernelNameMin(s, splitGSU)
     print1("(%2u) %s : %s" % (i, s["SolutionNameMin"], getSolutionNameFull(s, splitGSU)))
@@ -161,6 +385,8 @@ def analyzeProblemType(problemType, problemSizeGroups, inputParameters, libraryL
       (validSolution, validSolutionInfo) = validSelectionSolution
       selectionSolutionIndex = solutionsStartIndex + i
       selectionSolutionsIds.add(selectionSolutionIndex)
+      validSolution["SolutionIndex"] = selectionSolutionIndex
+      claim_solution_uid(validSolution, seen)
       validSolution["SolutionNameMin"] = getSolutionNameMin(validSolution, splitGSU)
       validSolution["KernelNameMin"]   = getKernelNameMin(validSolution, splitGSU)
       validSolution["Ideals"] = validSolutionInfo
@@ -310,7 +536,10 @@ class LogicAnalyzer:
     for problemSizes in problemSizesList:
       # add exacts
       for problem in problemSizes.exacts:
-        self.exactProblemSizes.add(tuple(problem.sizes))
+        if isFusedA2A(self.problemType):
+          self.exactProblemSizes.add(tuple(problem.sizes) + (problem.world, problem.a2aExtent))
+        else:
+          self.exactProblemSizes.add(tuple(problem.sizes))
 
       # add ranges
       #print "ProblemSizes", problemSizes.sizes
@@ -354,6 +583,11 @@ class LogicAnalyzer:
 
     # Each entry in exactWinners is a 2D array [solutionIdx, perf]
     self.exactWinners = {}
+    # problemSize -> {solutionIdx: gflops} for every exact row, including ties.
+    self.exactScores = {}
+    # Custom kernels that tied an exact size. removeLeastImportantSolutions
+    # would otherwise drop every one of them except the first.
+    self.mustKeepSolutions = set()
 
     """
     # map problem sizes -> index
@@ -400,7 +634,7 @@ class LogicAnalyzer:
       self.addFromCSV(dataFileName, self.numSolutionsPerGroup[fileIdx], \
           self.solutionGroupMap[fileIdx])
 
-
+    self._retainTiedExactCustomKernels()
 
     #print self.data
     # map exact problem sizes to solutions
@@ -414,6 +648,8 @@ class LogicAnalyzer:
 
     # open file
     print("reading datafile", dataFileName)
+    if not hasattr(self, "exactScores"):
+      self.exactScores = {}
     try:
       dataFile = open(dataFileName, "r")
     except IOError:
@@ -437,6 +673,13 @@ class LogicAnalyzer:
       if rowIdx == 1:
         # get unit (gflops or gflops/cu) of benchmark data
         perfUnit = row[0]
+        if isFusedA2A(self.problemType):
+          header = [col.strip() for col in row]
+          missing = [name for name in ("World", "A2AExtent") if name not in header]
+          if missing:
+            printExit("\"%s\" has no %s column(s) required for fused A2A" % (dataFileName, ", ".join(missing)))
+          worldIdx = header.index("World")
+          extentIdx = header.index("A2AExtent")
         if perfUnit == "GFlops":
           self.perfMetric = "DeviceEfficiency"
         elif perfUnit == "GFlopsPerCU":
@@ -468,6 +711,9 @@ class LogicAnalyzer:
         problemSize = []
         for i in range(problemSizeStartIdx, totalSizeIdx):
           problemSize.append(int(row[i]))
+        if isFusedA2A(self.problemType):
+          problemSize.append(int(row[worldIdx]))
+          problemSize.append(int(row[extentIdx]))
         problemSize = tuple(problemSize)
         # Exact Problem Size
         if problemSize in self.exactProblemSizes:
@@ -484,6 +730,7 @@ class LogicAnalyzer:
             winnerGFlops = -1
             for i in range(solutionStartIdx, rowLength):
               gflops = float(row[i])
+              self.exactScores.setdefault(problemSize, {})[solutionMap[solutionIdx]] = gflops
               if gflops > winnerGFlops:
                 winnerIdx = solutionIdx
                 winnerGFlops = gflops
@@ -538,6 +785,143 @@ class LogicAnalyzer:
           printExit("Huh? %s has ProblemSize %s which isn't in its yaml" \
               % ( dataFileName, list(problemSize)) )
     #print self.data
+
+
+  def _exactSizeTuple(self, macroM, macroN, macroK):
+    """Packed GEMM exact key: [M, N, batch, K, M, N, K, K]."""
+    for size in self.exactWinners:
+      if (len(size) >= 8 and size[0] == macroM and size[1] == macroN
+          and size[3] == macroK):
+        return size
+    return (macroM, macroN, 1, macroK, macroM, macroN, macroK, macroK)
+
+
+  def _retainTiedExactCustomKernels(self):
+    """Keep every custom kernel that ties an exact size, and point the size at
+    the kernel rocRoller would launch.
+
+    addFromCSV keeps the first solution when GFLOPS are equal, then
+    removeLeastImportantSolutions drops the rest. Cpu-only custom-kernel
+    builds write the same synthetic GFLOPS for every solution, so that
+    tie used to leave one kernel per problem type.
+    """
+    if len(self.solutions) < 2:
+      return
+    if not all(isCustomKernelSolution(solution) for solution in self.solutions):
+      return
+
+    tiedAny = False
+    for problemSize, scores in self.exactScores.items():
+      if len(scores) < 2:
+        continue
+      best = max(scores.values())
+      if best <= 0:
+        continue
+      tied = [idx for idx, gflops in scores.items() if gflops == best]
+      if len(tied) < 2:
+        continue
+      tiedAny = True
+      self.mustKeepSolutions.update(tied)
+      m, n, k = problemSize[0], problemSize[1], problemSize[3]
+      chosen = preferredExactCustomKernel(
+          m, n, k, [self.solutions[idx] for idx in tied])
+      chosenIdx = tied[[self.solutions[idx] for idx in tied].index(chosen)]
+      metric = self.exactWinners.get(problemSize, [chosenIdx, best])[1]
+      self.exactWinners[problemSize] = [chosenIdx, metric]
+
+    if not tiedAny:
+      return
+
+    # Sizes rocRoller selects that are not in the YAML. Without their own
+    # exact row, GridBased reuses the small-size survivor for 3072 and 4096.
+    selection = []
+    for size in self.exactWinners:
+      if len(size) > 3:
+        selection.append((size[0], size[1], size[3]))
+    for macroM in _EXACT_CUSTOM_SMALL_MN:
+      for macroN in _EXACT_CUSTOM_SMALL_MN:
+        selection.append((macroM, macroN, 128))
+    if any((customKernelTile(solution) or (0, 0, 0, False))[3]
+           for solution in self.solutions):
+      selection.extend(_EXACT_CUSTOM_LARGE)
+    # Gated on the kernel being present so the F6 and mixed-MX libraries, which
+    # have neither tile, do not grow a row that would point at a worse kernel.
+    if _hasTile(self.solutions, 256, 128, False):
+      selection.extend(_EXACT_CUSTOM_BIG_PLAIN)
+    if _hasTile(self.solutions, 32, 32, True):
+      selection.extend(_EXACT_CUSTOM_WGM_SMALL)
+
+    seen = set()
+    for macroM, macroN, macroK in selection:
+      if (macroM, macroN, macroK) in seen:
+        continue
+      seen.add((macroM, macroN, macroK))
+      full = self._exactSizeTuple(macroM, macroN, macroK)
+      if full in self.exactWinners and full in self.exactScores and len(self.exactScores[full]) >= 2:
+        continue
+      chosen = preferredExactCustomKernel(macroM, macroN, macroK, self.solutions)
+      if chosen is None or chosen not in self.solutions:
+        continue
+      chosenIdx = self.solutions.index(chosen)
+      self.mustKeepSolutions.add(chosenIdx)
+      if full not in self.exactWinners:
+        metric = 1000.0
+        if self.exactWinners:
+          metric = next(iter(self.exactWinners.values()))[1]
+        self.exactWinners[full] = [chosenIdx, metric]
+        self.exactProblemSizes.add(full)
+
+    if self.mustKeepSolutions:
+      self._assignCustomKernelSizePredicates()
+      print1("# Keeping %u tied exact-size custom kernels" % len(self.mustKeepSolutions))
+
+
+  def _assignCustomKernelSizePredicates(self):
+    """Keep each exact-size winner off the sizes below the ones it won.
+
+    GridBased can return a neighboring exact row when a benchmark asks for
+    more than one solution. A 16x16 kernel that won only 256 would then be
+    timed at 64 and replace the 32x32 row. The bound is a strict
+    SizeGreaterThan predicate per index, read back when the library is
+    written. There is no upper bound: a kernel stays correct at every larger
+    size its own predicates admit, and a cap would hide it from those sizes.
+
+    A captured rocRoller kernel gets no bound at all. Its tile, batch and
+    buffer predicates (Contractions.py) already say where it is correct, and
+    the rocRoller-off selector picks it by configuration, whatever size it
+    won here.
+    """
+    wins = {}
+    for size, winner in self.exactWinners.items():
+      if len(size) < 4:
+        continue
+      wins.setdefault(winner[0], []).append((size[0], size[1], size[3]))
+
+    k_index = 3
+    problem_type = getattr(self, "problemType", None)
+    if problem_type is not None:
+      try:
+        k_index = int(problem_type["NumIndicesC"])
+      except (KeyError, TypeError, ValueError):
+        k_index = 3
+
+    def _bound(index, sizes):
+      lo = min(sizes)
+      preds = []
+      if lo > 0:
+        preds.append({"tag": "SizeGreaterThan", "index": index, "value": lo - 1})
+      return preds
+
+    for idx, solution in enumerate(self.solutions):
+      chosen = wins.get(idx)
+      if not chosen or isRocRollerCapture(solution):
+        continue
+      preds = []
+      preds += _bound(0, [size[0] for size in chosen])
+      preds += _bound(1, [size[1] for size in chosen])
+      preds += _bound(k_index, [size[2] for size in chosen])
+      if preds:
+        solution["CustomKernelSizePredicate"] = preds
 
 
   ##############################################################################
@@ -636,6 +1020,8 @@ class LogicAnalyzer:
       winnerIdx = self.exactWinners[exactProblem][0]
       #print "keepWinnerSolution adding exact", exactProblem, winnerIdx
       winners.add(winnerIdx)
+
+    winners.update(getattr(self, "mustKeepSolutions", ()))
 
     print("Winners", winners)
     self.pruneSolutions(winners)
@@ -1078,6 +1464,8 @@ class LogicAnalyzer:
     for i in range(0, self.numSolutions):
       solutionIdx = solutionImportance[i][0]
       canRemove = not solutionImportance[i][4] # don't remove if is only win for any size
+      if solutionIdx in getattr(self, "mustKeepSolutions", ()):
+        canRemove = False
       for exactProblem in self.exactWinners:
         winnerIdx = self.exactWinners[exactProblem][0]
         if solutionIdx == winnerIdx: # exact winners are important
@@ -1140,6 +1528,13 @@ class LogicAnalyzer:
       if self.exactWinners[problemSize][0] >= removeSolutionIdx:
         self.exactWinners[problemSize][0] -= 1
 
+    if getattr(self, "mustKeepSolutions", None):
+      self.mustKeepSolutions = {
+          idx - 1 if idx > removeSolutionIdx else idx
+          for idx in self.mustKeepSolutions
+          if idx != removeSolutionIdx
+      }
+
 
   ##############################################################################
   # Prune a list of solutions, keeping only the indices specified in
@@ -1193,6 +1588,13 @@ class LogicAnalyzer:
         print(("warning: exactWinner[", problemSize, "] == -1"))
       if self.exactWinners[problemSize][0] >= self.numSolutions:
         print(("warning: exactWinner[", problemSize, "] "))
+
+    if getattr(self, "mustKeepSolutions", None):
+      self.mustKeepSolutions = {
+          solutionMapOldToNew[idx]
+          for idx in self.mustKeepSolutions
+          if solutionMapOldToNew[idx] != -1
+      }
 
 
   ##############################################################################
@@ -1470,6 +1872,9 @@ def generateLogic(
     assignParameterWithDefault(analysisParameters, parameter, config, \
         defaultAnalysisParameters)
 
+  analysisParameters["DeviceNames"] = libraryDeviceNames(
+      analysisParameters["ArchitectureName"], analysisParameters["DeviceNames"])
+
   print1("")
   print1(HR)
   currentTime = time.time()
@@ -1518,8 +1923,9 @@ def generateLogic(
             dataFileName, solutionsFileName, selectionFileName, solutions) )
 
   with timing_context("python_logic_analyze"):
+    seenUids: set[str] = set()
     for problemType in problemTypes:
-      logicTuple = analyzeProblemType(problemType, problemTypes[problemType], analysisParameters, libraryLogicPath, splitGSU)
+      logicTuple = analyzeProblemType(problemType, problemTypes[problemType], analysisParameters, libraryLogicPath, splitGSU, seenUids)
 
       filename = os.path.join(libraryLogicPath, \
           "{}_{}".format(analysisParameters["ScheduleName"], str(problemType)))
@@ -1535,7 +1941,7 @@ def generateLogic(
           analysisParameters["ArchitectureName"], analysisParameters["DeviceNames"], analysisParameters["LibraryType"], logicTuple)
 
       if globalParameters["LogicFormat"] == "yaml":
-        LibraryIO.writeYAML(filename + ".yaml", data, explicit_start=False, explicit_end=False, sort_keys=False)
+        LibraryIO.writeLogicYAML(filename + ".yaml", data)
       elif globalParameters["LogicFormat"] == "json":
         LibraryIO.write(filename, data, "json")
       else:

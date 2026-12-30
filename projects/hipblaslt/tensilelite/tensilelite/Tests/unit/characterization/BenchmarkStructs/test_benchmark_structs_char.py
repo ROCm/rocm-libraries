@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 ################################################################################
 
-"""Characterization tests for ``Tensile.BenchmarkStructs``: the pure parameter
+"""Characterization tests for ``tensilelite.BenchmarkStructs``: the pure parameter
 helpers, the fork-permutation cartesian product, and ``BenchmarkStep``. The
 ``BenchmarkProcess`` config->steps integration builder needs full benchmark
 configs (see target.md)."""
@@ -13,7 +13,7 @@ import types
 
 import pytest
 
-B = importlib.import_module("Tensile.BenchmarkStructs")
+B = importlib.import_module("tensilelite.BenchmarkStructs")
 
 pytestmark = pytest.mark.unit
 
@@ -76,8 +76,8 @@ def test_lazy_fork_permutations(snapshot):
 def _step(**over):
     kw = dict(forkParams={}, constantParams={}, paramGroups=[], customKernels=[],
               internalSupportParams={}, problemSizes=types.SimpleNamespace(totalProblemSizes=5),
-              biasTypeArgs=None, factorDimArgs=None, activationArgs=None,
-              icacheFlushArgs=None, idx=0)
+              biasTypeArgs=None, scaleAlphaVecTypeArgs=None, factorDimArgs=None,
+              activationArgs=None, icacheFlushArgs=None, idx=0)
     kw.update(over)
     return B.BenchmarkStep(**kw)
 

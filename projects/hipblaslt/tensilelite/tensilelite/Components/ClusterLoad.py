@@ -10,7 +10,7 @@ Capability-selected (``HasTDM`` + ``TDMInst == 3``), like ``TensorDataMoverLoad`
 """
 
 from ..Component import ClusterLoad
-from ..Common import clusterEnabled, persistent2DCluster, persistentSpatialCluster, \
+from ..Common import clusterEnabled, persistentSpatialCluster, \
     persistentMulticast
 from .TDMFuse import tdmMemberIsLive, tdmWavePartition
 from typing import Mapping
@@ -88,6 +88,21 @@ class ClusterLoadTDM(ClusterLoad):
         if tdmM:
             writer.defineSgpr("MulticastMaskMetadata", 1)
 
+    def zeroMasks(self, writer: "KernelWriterAssembly", kernel: Mapping) -> Module:
+        """Zero the ``MulticastMask*`` SGPRs so TDM loads are plain per-workgroup loads."""
+        mod = Module()
+        if not kernel["Multicast"]:
+            return mod
+        if self.usesCombinedMask(kernel):
+            names = ["MulticastMask"]
+        else:
+            names = ["MulticastMaskA", "MulticastMaskB"]
+        if kernel["enableTDMMetadata"]:
+            names.append("MulticastMaskMetadata")
+        for name in names:
+            mod.add(SMovB32(dst=sgpr(name), src=0, comment="non-cluster launch: no multicast"))
+        return mod
+
     def persistentRefreshesMask(self, kernel: Mapping) -> bool:
         """True when the mask is re-applied after the prologue.
 
@@ -107,7 +122,7 @@ class ClusterLoadTDM(ClusterLoad):
         replaced by an ``s_endpgm`` stub and the output tensor is left unwritten).
         With ``Ck > 1`` A is a real multicast and must stay live.
         """
-        return self.persistentRefreshesMask(kernel) and not persistent2DCluster(kernel)
+        return self.persistentRefreshesMask(kernel) and kernel["ClusterDim"][1] == 1
 
     def undeclareSgprs(self, writer: "KernelWriter", kernel: Mapping) -> Module:
         """Free the ``MulticastMask*`` SGPRs."""
@@ -196,9 +211,9 @@ class ClusterLoadTDM(ClusterLoad):
                             "Setting metadata mask (follows sparse B)")
 
         if self.usesCombinedMask(kernel):
-            setMulticastMaskLblOdd = Label(f"setMulticastMask_OddWave", "")
-            setMulticastMaskLblEven = Label(f"setMulticastMask_EvenWave", "")
-            setMulticastMaskLblEnd = Label(f"setMulticastMaskEnd", "")
+            setMulticastMaskLblOdd = Label(writer.labels.getNameInc("setMulticastMask_OddWave"), "")
+            setMulticastMaskLblEven = Label(writer.labels.getNameInc("setMulticastMask_EvenWave"), "")
+            setMulticastMaskLblEnd = Label(writer.labels.getNameInc("setMulticastMaskEnd"), "")
 
             mod.add(SBitcmp1B32(sgpr("WaveIdx"), 0, "Check parity of wId"))
             mod.add(SCBranchSCC1(setMulticastMaskLblOdd.getLabelName(), "Jump if wId is odd"))

@@ -23,7 +23,7 @@
 ################################################################################
 
 from . import Code
-from .Common import gfxName, globalParameters, getCOVFromParam, isGfx12, tPrint, printExit, printWarning, roundUp
+from .Common import gfxName, globalParameters, getCOVFromParam, isGfx12, isUnprobedAsmCaps, tPrint, printExit, printWarning, roundUp
 from .Component import Component
 from .KernelWriter import KernelWriter
 from .SolutionStructs import isPackedIndex
@@ -876,6 +876,9 @@ class KernelWriterAssembly(KernelWriter):
 
     # ISA version, such as 803
     self.version = kernel["ISA"]
+    if isUnprobedAsmCaps(globalParameters["AsmCaps"][self.version]):
+      printExit(f"ISA {gfxName(self.version)} has a kernel but its assembler capabilities "
+                "were not probed; add it to the requested architectures.")
     if not globalParameters["AsmCaps"][self.version]["SupportedISA"]:
       defaultIsa = (9,0,0)
       print("warning: ISA:", self.version, " is not supported; overriding with ", defaultIsa)
@@ -6143,7 +6146,9 @@ class KernelWriterAssembly(KernelWriter):
     # This branch could potentially be very far e.g. > SIMM16
     kStr += self.comment("after InitC, skip to end of prefetch last iter if numIter==0")
     # use positive offset only long jump
-    kStr += self.longBranchScc1(lastIterEnd, positiveOnly=True)
+    # The early exit bypasses the loop waits that retire the LDS loads from initC.
+    waitForLds = self.doShadowInit == 2 and kernel["LdsInitCVgprs"] and not self.useInitAccVgprOpt
+    kStr += self.longBranchScc1(lastIterEnd, positiveOnly=True, waitForLds=waitForLds)
 
     return kStr
 
@@ -6241,10 +6246,12 @@ class KernelWriterAssembly(KernelWriter):
   # Conditional branch to label when SCC == 1
   # Use when erroring out "invalid operand due to label > SIMM16"
   ##############################################################################
-  def longBranchScc1(self, label, positiveOnly=False, negativeOnly=False, tmpSgpr=None):
+  def longBranchScc1(self, label, positiveOnly=False, negativeOnly=False, tmpSgpr=None, waitForLds=False):
     kStr = ""
     noBranchLabel = self.getNamedLabelUnique("NoBranch")
     kStr += inst("s_cbranch_scc0 label_%s" % noBranchLabel, "Only branch on scc1")
+    if waitForLds:
+      kStr += inst("s_waitcnt", "lgkmcnt(0)", "wait for accumulator initialization")
     if positiveOnly:
       kStr += self.longBranchPositive(label, tmpSgpr)
     elif negativeOnly:
@@ -6300,6 +6307,9 @@ class KernelWriterAssembly(KernelWriter):
 
       if kernel["LdsInitCVgprs"]:
         self.vgprPool.checkIn(tmpAddr)
+        if self.doShadowInit != 2:
+          # Outside shadow init, a zero-iteration path can bypass the loop waits.
+          kStr += inst("s_waitcnt", "lgkmcnt(0)", "wait for accumulator initialization")
 
     if kernel["PersistentKernel"]:
       # Move to next serial wg early since SerialWorkGroupIter is checked in several places below including tail loop which has multiple entry points

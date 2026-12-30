@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include <flatbuffers/flatbuffers.h>
@@ -19,7 +20,7 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 /// Smallest engine plugin that satisfies the three type contracts of
-/// EnginePluginImpl.inl (container, handle, context) and nothing beyond them.
+/// EnginePluginImpl.inl (container, handle, context).
 ///
 /// CodegenFixtureContainer deliberately omits the optional static getEngineName
 /// member, so the generated hipdnnEnginePluginGetEngineName entry point takes
@@ -27,6 +28,9 @@
 ///
 /// The engine here computes nothing: it reports itself inapplicable to every
 /// graph, so the backend never asks it for a plan.
+///
+/// Optional capabilities: candidate enumeration declines (NOT_APPLICABLE), engine-level
+/// prediction succeeds with UNAVAILABLE, configuration-level prediction declines.
 namespace codegen_fixture
 {
 
@@ -78,20 +82,26 @@ struct CodegenFixtureHandle : HipdnnEnginePluginHandle
     CodegenFixtureEngineManager& getEngineManager() const;
 
     /// Keeps a serialized engine-details FlatBuffer alive until the backend
-    /// releases it.
+    /// releases it. The map is shared by every thread querying engine details
+    /// through this handle (get_knobs_for_engine takes no handle, so threads that
+    /// each own a handle still reach the handle of the graph), so every access
+    /// takes _engineDetailsBuffersMutex.
     void storeEngineDetailsDetachedBuffer(const void* ptr,
                                           std::unique_ptr<flatbuffers::DetachedBuffer> buffer)
     {
+        const std::lock_guard<std::mutex> lock(_engineDetailsBuffersMutex);
         _engineDetailsBuffers[ptr] = std::move(buffer);
     }
 
     void removeEngineDetailsDetachedBuffer(const void* ptr)
     {
+        const std::lock_guard<std::mutex> lock(_engineDetailsBuffersMutex);
         _engineDetailsBuffers.erase(ptr);
     }
 
 private:
     hipStream_t _stream = nullptr;
+    std::mutex _engineDetailsBuffersMutex;
     std::unordered_map<const void*, std::unique_ptr<flatbuffers::DetachedBuffer>>
         _engineDetailsBuffers;
 };
@@ -108,7 +118,7 @@ public:
                  void* workspace) const override;
 };
 
-/// Engine stub. Applicable to no graph.
+/// Engine stub. Applicable to no graph, and declines configuration predictions.
 class CodegenFixtureEngine : public hipdnn_plugin_sdk::IEngine<CodegenFixtureHandle,
                                                                CodegenFixtureSettings,
                                                                CodegenFixtureContext>
@@ -134,6 +144,13 @@ public:
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& engineConfig,
         CodegenFixtureContext& executionContext) const override;
+
+    hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT
+        getPrediction(CodegenFixtureHandle& handle,
+                      const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph,
+                      const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& config,
+                      hipdnnEnginePredictionKind_t kind,
+                      bool evaluate) const override;
 };
 
 /// Container.
