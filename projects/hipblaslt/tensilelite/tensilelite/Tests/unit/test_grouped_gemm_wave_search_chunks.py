@@ -14,8 +14,6 @@ free ranges, and runs the real occupancy code against the arch's caps.
 """
 
 import copy
-import os
-import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +22,7 @@ from rocisa import rocIsa
 from rocisa.enum import RegisterType
 from rocisa.register import RegisterPool
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from toolchain_test_helpers import cxx_compiler
 
 pytestmark = pytest.mark.unit
 
@@ -39,12 +38,7 @@ def _writer(isa, vgprs, free=(), agprs=0):
     (start, count) ranges in free, as after defineAndResources has allocated
     everything the kernel needs."""
     ri = rocIsa.getInstance()
-    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-    search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
-    ])
-    ri.init(isa, shutil.which("amdclang++", path=search_path) or "/usr/bin/amdclang++")
+    ri.init(isa, cxx_compiler())
     ri.setKernel(isa, 64)
 
     kw = object.__new__(KernelWriterAssembly)
