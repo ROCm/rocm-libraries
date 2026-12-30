@@ -17,6 +17,10 @@ from geko.optim.retime.variants import (
 )
 from tests.optim_retime.helpers import DEFAULT_PAIR, load_fixture
 
+DIRECT_STORE_REASON = (
+    "rejected by TensileLite: DirectStoreEpilogue needs TileProcessingStrategy None or DataParallel"
+)
+
 # Keys the execution policy or the naming legitimately changes between variants.
 POLICY_KEYS = {
     "AssignedDerivedParameters",
@@ -78,6 +82,26 @@ def test_variants_change_only_the_selector_pair(policy) -> None:
     assert all(v.state is not None for v in variants)
 
 
+def test_streamk_variants_of_a_direct_store_winner_are_dropped(policy) -> None:
+    lib = load_fixture()
+    solution = copy.deepcopy(lib.solutions[0])
+    solution["DirectStoreEpilogue"] = True
+    before = copy.deepcopy(solution)
+    variants = make_variants(solution, lib.default_solution)
+    assert solution == before
+    assert _pairs(variants) == list(RETIME_VARIANTS)
+    for variant in variants:
+        if variant.strategy == "StreamK":
+            assert variant.state is None and not variant.baseline
+            assert variant.reason == DIRECT_STORE_REASON
+            continue
+        assert variant.state is not None and variant.reason == ""
+        assert variant.state["DirectStoreEpilogue"] is True
+    baseline = next(v for v in variants if v.baseline)
+    assert (baseline.strategy, baseline.xcc) == DEFAULT_PAIR
+    assert baseline.state == solution
+
+
 def test_illegal_pairs_are_dropped_with_a_reason(fake_policy) -> None:
     lib = load_fixture()
     solution = copy.deepcopy(lib.solutions[0])
@@ -118,6 +142,10 @@ def test_a_baseline_outside_the_table_is_appended(fake_policy) -> None:
     assert _pairs(variants)[-1] == ("DataParallel", 16)
     assert [v.baseline for v in variants] == [False] * len(RETIME_VARIANTS) + [True]
     assert variants[-1].state == solution
+
+
+def test_a_direct_store_winner_is_still_retimable() -> None:
+    assert is_retimable({**load_fixture().solutions[0], "DirectStoreEpilogue": True})
 
 
 def test_is_retimable() -> None:

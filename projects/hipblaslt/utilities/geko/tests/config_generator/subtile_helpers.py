@@ -4,7 +4,7 @@
 """Shared builder of the gfx950 MXFP8 subtile fork-parameter space for the space tests."""
 
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
@@ -24,8 +24,16 @@ from geko.config_generator.load_input_config import (
 from geko.config_generator.mi_designer import MIDesign
 
 
-def subtile_space(tmp_path: Path, size: Tuple[int, int, int, int]) -> Dict[str, Any]:
-    """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config."""
+def subtile_space(
+    tmp_path: Path,
+    size: Tuple[int, int, int, int],
+    swizzle_a: bool = False,
+    extra_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config.
+
+    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE.
+    """
     cfg = {
         "TRANSA": "T",
         "TRANSB": "N",
@@ -43,6 +51,9 @@ def subtile_space(tmp_path: Path, size: Tuple[int, int, int, int]) -> Dict[str, 
         "MI_FILTER": 0,
         "Sizes": [list(size)],
     }
+    if swizzle_a:
+        cfg.update(SWIZZLE_A=True, MX=True, MX_BLOCK=32)
+    cfg.update(extra_config or {})
     validate_input_config(cfg)
     apply_input_config_defaults(cfg)
     get_gemm_problem(cfg)

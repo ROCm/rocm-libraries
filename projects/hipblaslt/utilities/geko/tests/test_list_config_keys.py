@@ -64,6 +64,7 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["EPILOGUES"] is False
     assert overrides["LIBRARY_TYPE"] == "OOB"
     assert overrides["GSU_PER_MI"] is False
+    assert overrides["DIRECT_STORE_EPILOGUE"] is False
     assert overrides["DATA_INIT"] is None
     assert overrides["ROTATING_BUFFER"] is None
     assert overrides["FINAL_RETIME"] is True
@@ -128,6 +129,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX_SCALE_TYPE", "F8", None),
         ("EPILOGUES", "0", True),
         ("FINAL_RETIME", "0", True),
+        ("DIRECT_STORE_EPILOGUE", "1", False),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )
@@ -141,3 +143,15 @@ def test_environment_does_not_override_input_config_keys(key: str, value: str, d
 def test_final_retime_rejects_a_non_boolean() -> None:
     with pytest.raises(ValueError, match="FINAL_RETIME"):
         apply_input_config_defaults({"ARCH": "gfx950", "FINAL_RETIME": "yes"})
+
+
+def test_direct_store_epilogue_is_forwarded_from_the_list_yaml(tmp_path: Path) -> None:
+    path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "DIRECT_STORE_EPILOGUE": True})
+    _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
+    assert overrides["DIRECT_STORE_EPILOGUE"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_direct_store_epilogue_rejects_a_non_boolean(value) -> None:
+    with pytest.raises(ValueError, match="DIRECT_STORE_EPILOGUE"):
+        apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_STORE_EPILOGUE": value})

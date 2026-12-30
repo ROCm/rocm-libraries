@@ -135,6 +135,19 @@ def test_apply_choice_appends_the_chosen_solution(fake_policy, tmp_path: Path) -
     )
 
 
+def test_a_switched_direct_store_winner_keeps_the_parameter(fake_policy) -> None:
+    lib = load_fixture()
+    lib.solutions[0]["DirectStoreEpilogue"] = True
+    assert apply_choice(lib, 0, _variant_measurement(("DataParallel", 2), lib), 0)
+    written = lib.solutions[lib.sizes[0][1][0]]
+    assert written["DirectStoreEpilogue"] is True
+    assert (written["TileProcessingStrategy"], written["WorkGroupMappingXCC"]) == (
+        "DataParallel",
+        2,
+    )
+    assert lib.solutions[0]["DirectStoreEpilogue"] is True
+
+
 def test_apply_choice_omits_the_default_xcc(fake_policy) -> None:
     lib = load_fixture()
     chosen = _variant_measurement(("StreamK", 1), lib)

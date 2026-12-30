@@ -23,6 +23,10 @@ RETIME_VARIANTS = tuple(
 # Keys that name the old strategy and kernel; TensileLite regenerates them.
 _STALE_KEYS = ("SolutionNameMin", "KernelNameMin", "SolutionUID")
 
+_STREAMK_DIRECT_STORE_REASON = (
+    "rejected by TensileLite: DirectStoreEpilogue needs TileProcessingStrategy None or DataParallel"
+)
+
 
 @dataclass
 class Variant:
@@ -94,6 +98,9 @@ def _make_variant(
 ) -> Variant:
     if (strategy, xcc) == baseline_pair:
         return Variant(strategy, xcc, copy.deepcopy(solution), baseline=True)
+    # Mirrors TL's check, so the library build does not need a retry for each StreamK variant.
+    if strategy == "StreamK" and solution.get("DirectStoreEpilogue"):
+        return Variant(strategy, xcc, None, reason=_STREAMK_DIRECT_STORE_REASON)
     _, policy_error = _policy_tools()
     try:
         state = _apply_policy(solution, strategy, xcc)
@@ -109,7 +116,8 @@ def make_variants(solution: dict, default_solution: dict) -> list[Variant]:
     """Build one variant per entry of RETIME_VARIANTS, in order, without mutating the solution.
 
     The GA winner's own pair is the baseline and carries the original solution. A baseline pair
-    outside RETIME_VARIANTS is appended so the winner is always measured.
+    outside RETIME_VARIANTS is appended so the winner is always measured. The StreamK variants of a
+    DirectStoreEpilogue winner are dropped with a reason.
     """
     baseline_pair = _selector_pair(solution, default_solution)
     variants = [
