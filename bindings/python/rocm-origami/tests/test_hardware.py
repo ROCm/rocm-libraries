@@ -220,6 +220,34 @@ def test_hardware_for_arch_gfx1201():
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "arch, simds",
+    [
+        ("gfx90a", 4),
+        ("gfx942", 4),
+        ("gfx950", 4),
+        ("gfx1250", 4),
+        ("gfx1151", 2),
+        ("gfx1201", 2),
+    ],
+)
+def test_simds_per_cu(arch, simds):
+    """simds_per_cu varies by architecture and OCCUPANCY_SIMDS is always 4."""
+    arch = getattr(origami.architecture_t, arch)
+    hardware = origami.get_hardware_for_arch(
+        arch=arch,
+        N_CU=64,
+        lds_capacity=64 * 1024,
+        rf_capacity=512 * 1024,
+        L2_capacity=4 * 1024 * 1024,
+        compute_clock_khz=2000000,
+    )
+    assert hardware.simds_per_cu() == simds
+    assert origami.hardware_t.get_simds_per_cu(arch) == simds
+    assert origami.hardware_t.OCCUPANCY_SIMDS == 4
+
+
+@pytest.mark.integration
 def test_hardware_for_arch_gfx1170():
     """Test creating hardware object for gfx1170 using get_hardware_for_arch."""
     clock_khz = 3193000
