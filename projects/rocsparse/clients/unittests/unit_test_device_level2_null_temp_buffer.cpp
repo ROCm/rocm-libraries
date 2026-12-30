@@ -206,6 +206,48 @@ namespace
         EXPECT_TRUE(expect_near(want, to_host(dC), "spsm C"));
     }
 
+    TEST_F(L2DeviceNullTempBuffer, spsm_row_major)
+    {
+        lower_system s;
+        ASSERT_NO_FATAL_FAILURE(s.init());
+        const std::vector<double> B = make_vector<double>(2 * M, 5);
+        device_vector<double>     dB(B), dC(std::vector<double>(2 * M, 0.0));
+        dnmat_guard               mB, mC;
+        ASSERT_EQ(rocsparse_create_dnmat_descr(
+                      &mB.d, M, 2, 2, dB, rocsparse_datatype_f64_r, rocsparse_order_row),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnmat_descr(
+                      &mC.d, M, 2, 2, dC, rocsparse_datatype_f64_r, rocsparse_order_row),
+                  rocsparse_status_success);
+
+        auto call = [&](int stage, void* buffer) {
+            return rocsparse_spsm(handle,
+                                  rocsparse_operation_none,
+                                  rocsparse_operation_none,
+                                  &alpha,
+                                  s.mat,
+                                  mB,
+                                  mC,
+                                  rocsparse_datatype_f64_r,
+                                  rocsparse_spsm_alg_default,
+                                  static_cast<rocsparse_spsm_stage>(stage),
+                                  &bytes,
+                                  buffer);
+        };
+        ASSERT_NO_FATAL_FAILURE(run_stages(call, bytes));
+        std::vector<double> want(2 * M);
+        for(int j = 0; j < 2; ++j)
+        {
+            std::vector<double> b(M);
+            for(int i = 0; i < M; ++i)
+                b[i] = B[2 * i + j];
+            const auto c = s.solve(b);
+            for(int i = 0; i < M; ++i)
+                want[2 * i + j] = c[i];
+        }
+        EXPECT_TRUE(expect_near(want, to_host(dC), "spsm C"));
+    }
+
     TEST_F(L2DeviceNullTempBuffer, spitsv)
     {
         lower_system s;
@@ -224,6 +266,9 @@ namespace
         ASSERT_NO_FATAL_FAILURE(create_csr(mat, 0, 0, ptr, nullptr, nullptr));
         ASSERT_NO_FATAL_FAILURE(create_dnvec(vx, 0, nullptr));
         ASSERT_NO_FATAL_FAILURE(create_dnvec(vy, 0, nullptr));
+        bytes = 1;
+        ASSERT_EQ(spsv(mat, vx, vy, 1, &bytes, nullptr), rocsparse_status_success);
+        ASSERT_EQ(bytes, size_t{0});
         for(const int stage : {2, 3})
             EXPECT_EQ(spsv(mat, vx, vy, stage, nullptr, nullptr), rocsparse_status_success);
         bytes = 1;
@@ -231,5 +276,51 @@ namespace
         ASSERT_EQ(bytes, size_t{0});
         EXPECT_EQ(spitsv(mat, vx, vy, 2, nullptr), rocsparse_status_success);
         EXPECT_EQ(spitsv(mat, vx, vy, 3, nullptr), rocsparse_status_success);
+    }
+
+    // A matrix with rows but no entries still needs a buffer, for CSR and for CSC,
+    // which is solved as the CSR transpose.
+    TEST_F(L2DeviceNullTempBuffer, matrix_without_entries_needs_a_buffer)
+    {
+        device_vector<int32_t> ptr(std::vector<int32_t>(M + 1, 0));
+        device_vector<double>  dx(std::vector<double>(M, 1.0)), dy(std::vector<double>(M, 0.0));
+        for(const rocsparse_format format : {rocsparse_format_csr, rocsparse_format_csc})
+        {
+            SCOPED_TRACE(format == rocsparse_format_csr ? "csr" : "csc");
+            spmat_guard mat;
+            dnvec_guard vx, vy;
+            if(format == rocsparse_format_csr)
+            {
+                ASSERT_NO_FATAL_FAILURE(create_csr(mat, M, 0, ptr, nullptr, nullptr));
+            }
+            else
+            {
+                ASSERT_EQ(rocsparse_create_csc_descr(&mat.d,
+                                                     M,
+                                                     M,
+                                                     0,
+                                                     ptr,
+                                                     nullptr,
+                                                     nullptr,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_index_base_zero,
+                                                     rocsparse_datatype_f64_r),
+                          rocsparse_status_success);
+            }
+            ASSERT_NO_FATAL_FAILURE(create_dnvec(vx, M, dx));
+            ASSERT_NO_FATAL_FAILURE(create_dnvec(vy, M, dy));
+            bytes = 0;
+            ASSERT_EQ(spsv(mat, vx, vy, 1, &bytes, nullptr), rocsparse_status_success);
+            EXPECT_GT(bytes, size_t{0});
+            for(const int stage : {2, 3})
+            {
+                (void)hipGetLastError();
+                EXPECT_EQ(spsv(mat, vx, vy, stage, nullptr, nullptr),
+                          rocsparse_status_invalid_pointer)
+                    << "stage " << stage;
+                EXPECT_EQ(hipGetLastError(), hipSuccess);
+            }
+        }
     }
 } // namespace

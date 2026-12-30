@@ -496,25 +496,11 @@ try
         break;
     }
     case rocsparse_spsm_stage_preprocess:
+    {
+        break;
+    }
     case rocsparse_spsm_stage_compute:
     {
-        if(temp_buffer == nullptr)
-        {
-            size_t required_size = 0;
-            RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(handle,
-                                                      trans_A,
-                                                      trans_B,
-                                                      alpha,
-                                                      matA,
-                                                      matB,
-                                                      matC,
-                                                      alg,
-                                                      rocsparse_spsm_stage_buffer_size,
-                                                      &required_size,
-                                                      nullptr));
-            ROCSPARSE_CHECKARG(
-                11, temp_buffer, (required_size != 0), rocsparse_status_invalid_pointer);
-        }
         break;
     }
     }
@@ -531,6 +517,23 @@ try
                        matC,
                        (matC->cols != rocsparse::op_num_cols(trans_B, matB)),
                        rocsparse_status_invalid_size);
+
+    if(stage != rocsparse_spsm_stage_buffer_size && temp_buffer == nullptr)
+    {
+        size_t required_size = 0;
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(handle,
+                                                  trans_A,
+                                                  trans_B,
+                                                  alpha,
+                                                  matA,
+                                                  matB,
+                                                  matC,
+                                                  alg,
+                                                  rocsparse_spsm_stage_buffer_size,
+                                                  &required_size,
+                                                  nullptr));
+        ROCSPARSE_CHECKARG_ARRAY(11, required_size, temp_buffer);
+    }
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spsm(
         handle, trans_A, trans_B, alpha, matA, matB, matC, alg, stage, buffer_size, temp_buffer));

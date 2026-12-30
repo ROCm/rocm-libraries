@@ -379,7 +379,7 @@ try
                                                rocsparse_spitsv_stage_buffer_size,
                                                &required_size,
                                                nullptr));
-        ROCSPARSE_CHECKARG(13, temp_buffer, (required_size != 0), rocsparse_status_invalid_pointer);
+        ROCSPARSE_CHECKARG_ARRAY(13, required_size, temp_buffer);
     }
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spitsv_dynamic_dispatch(mat->row_type,
