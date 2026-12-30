@@ -67,5 +67,10 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "predict_engine": {
+    "gfx942": [
+      "55ccbcb3-e55b-47b5-8115-15a11e4c12c1"
+    ]
+  }
 }

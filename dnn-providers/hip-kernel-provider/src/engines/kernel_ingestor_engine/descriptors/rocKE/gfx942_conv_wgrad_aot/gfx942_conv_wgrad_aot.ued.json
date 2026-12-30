@@ -63,5 +63,10 @@
     "rows_per_chunk",
     "wave_q4",
     "taps"
-  ]
+  ],
+  "predict_engine": {
+    "gfx942": [
+      "d6222711-05d1-44f5-8fef-2d66e58b5d7d"
+    ]
+  }
 }

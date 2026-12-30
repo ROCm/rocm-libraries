@@ -54,5 +54,10 @@
     "split_c",
     "prefetch_rows",
     "w_fold"
-  ]
+  ],
+  "predict_engine": {
+    "gfx942": [
+      "909b8654-0fdb-4bd9-aaca-358156e3761e"
+    ]
+  }
 }
