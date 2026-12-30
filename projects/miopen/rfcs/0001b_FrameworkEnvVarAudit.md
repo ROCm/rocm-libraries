@@ -2,13 +2,20 @@
 
 Companion to RFC 0001 (`0001_HipdnnForwardingWrapper.md`). This is Phase 3, task 1 (§5.4, §7 Phase 3; backlog item 21, ALMIOPEN-2175). It is the prioritization input for the MIOpen → hipDNN env-var mapping (Phase 3, task 2).
 
+## Terms
+
+- **Framework**: a library outside MIOpen and hipDNN that calls the MIOpen C API directly. The audited frameworks are PyTorch, TensorFlow, JAX/XLA, MIGraphX, and ONNX Runtime (through MIGraphX). Neither MIOpen nor hipDNN counts as a framework here.
+- **MIOpen**: the library whose `MIOPEN_*` env vars are audited.
+- **Wrapper**: the public `libMIOpen.so` from RFC 0001. It forwards a fixed set of MIOpen entry points (`kForwardingEntries`) to hipDNN.
+- **hipDNN**: where forwarded calls go. No audited framework calls hipDNN directly, and hipDNN's own env vars are out of scope.
+
 ## Summary
 
-- **No framework sets a `MIOPEN_*` env var in shipped library code.** Frameworks control MIOpen through the API: the conv descriptor attributes, `miopenSetConvolutionFindMode`, the `exhaustiveSearch` argument, and Find 2.0 options. Env vars appear only in CI scripts, Dockerfiles, test harnesses, and user-facing docs.
+- **No framework sets a `MIOPEN_*` env var in shipped library code.** Frameworks control MIOpen through the MIOpen C API: the conv descriptor attributes, `miopenSetConvolutionFindMode`, the `exhaustiveSearch` argument, and Find 2.0 options. Env vars appear only in CI scripts, Dockerfiles, test harnesses, and user-facing docs.
 - **Production-relevant set: 9 vars.** Four are tuning/find vars (`FIND_MODE`, `FIND_ENFORCE`, `USER_DB_PATH`, `CUSTOM_CACHE_DIR`), three are logging vars, and two are numerics vars (`DEBUG_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`, `DEBUG_CONVOLUTION_DETERMINISTIC`). The other ~225 declared vars are long tail.
 - **Several of these vars have an API twin, and the two do not resolve the same way.** For find/tuning, the API wins over the env. For `DETERMINISTIC` and `FP16_ALT_IMPL`, the env wins over the attribute. The mapping must keep both directions (§3).
-- **The forwarding wrapper currently drops the env-wins overrides.** It reads the raw attribute, not MIOpen's effective value, so `MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC` and `..._ATTRIB_FP16_ALT_IMPL` have no effect on forwarded convs (§3).
-- **Most framework conv traffic never reaches a forwarded entry point.**
+- **The wrapper currently drops the env-wins overrides.** When it forwards a conv to hipDNN, it reads the raw attribute, not MIOpen's effective value, so `MIOPEN_DEBUG_CONVOLUTION_DETERMINISTIC` and `..._ATTRIB_FP16_ALT_IMPL` have no effect on forwarded convs (§3).
+- **Most framework conv calls never reach a forwarded entry point, so they stay on native MIOpen even with forwarding on.**
   - XLA/TF/JAX use `miopenConvolution*Immediate`.
   - MIGraphX (and so ONNX Runtime) uses Find 2.0, Immediate, and fusion plans.
   - Only PyTorch's default conv path and BatchNorm (PyTorch and XLA) hit `kForwardingEntries`.
