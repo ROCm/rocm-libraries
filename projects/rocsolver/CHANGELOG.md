@@ -10,6 +10,12 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Added alg_mode for GEQRF and ORMQR/UNMQR to fix NaN issues for certain
+  matrices (e.g., triangular).
+* Fixed NaN issues for eigenvalue solvers (SYEVD/HEEVD, etc.) for certain
+  matrices (e.g., tridiagonal).
+
 ### Known issues
 ### Upcoming changes
 

@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -136,30 +136,52 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
                           Th& hIpiv,
                           Th& hC,
                           std::vector<T>& hW,
-                          size_t size_W)
+                          size_t size_W,
+                          const std::string& matrix = "random")
 {
     if(CPU)
     {
         rocblas_int nq = (side == rocblas_side_left) ? m : n;
 
-        rocblas_init<T>(hA, true);
-        rocblas_init<T>(hIpiv, true);
-        rocblas_init<T>(hC, true);
-
-        // scale to avoid singularities
-        for(int i = 0; i < nq; ++i)
+        if(matrix == "identity")
         {
+            // Householder representation of Q=I: upper triangle is R=I,
+            // lower triangle is v=0 (no actual reflection), tau=0 (trmm) or 2 (trsm).
+            for(int j = 0; j < k; ++j)
+                for(int i = 0; i < nq; ++i)
+                    hA[0][i + j * lda] = T(i == j ? 1 : 0);
+            rocblas_init<T>(hC, true);
+        }
+        else
+        {
+            rocblas_init<T>(hA, true);
+            rocblas_init<T>(hIpiv, true);
+            rocblas_init<T>(hC, true);
+
+            // scale to avoid singularities
             for(int j = 0; j < k; ++j)
             {
-                if(i == j)
-                    hA[0][i + j * lda] += 400;
-                else
-                    hA[0][i + j * lda] -= 4;
+                for(int i = 0; i < nq; ++i)
+                {
+                    if(i == j)
+                        hA[0][i + j * lda] += 400;
+                    else
+                        hA[0][i + j * lda] -= 4;
+                }
             }
         }
 
         // compute QR factorization
-        cpu_geqrf(nq, k, hA[0], lda, hIpiv[0], hW.data(), size_W);
+        // Use rocSolver to factor, instead of LAPACK, so that geqrf uses the
+        // same alg_mode and sets tau correctly for unmqr.
+        CHECK_HIP_ERROR(dA.transfer_from(hA));
+        rocblas_int stA = 0, stP = 0, bc = 1;
+        CHECK_ROCBLAS_ERROR(rocsolver_geqr2_geqrf(false, true, handle, nq, k, dA.data(), lda, stA,
+                                                  dIpiv.data(), stP, bc));
+
+        // Copy data back to CPU.
+        CHECK_HIP_ERROR(hA.transfer_from(dA));
+        CHECK_HIP_ERROR(hIpiv.transfer_from(dIpiv));
     }
 
     if(GPU)
@@ -187,14 +209,15 @@ void ormxr_unmxr_getError(const rocblas_handle handle,
                           Th& hIpiv,
                           Th& hC,
                           Th& hCr,
-                          double* max_err)
+                          double* max_err,
+                          const std::string& matrix = "random")
 {
     size_t size_W = std::max(std::max(m, n), k);
     std::vector<T> hW(size_W);
 
     // initialize data
     ormxr_unmxr_initData<true, true, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                        hIpiv, hC, hW, size_W);
+                                        hIpiv, hC, hW, size_W, matrix);
 
     // execute computations
     // GPU lapack
@@ -203,6 +226,7 @@ void ormxr_unmxr_getError(const rocblas_handle handle,
     CHECK_HIP_ERROR(hCr.transfer_from(dC));
 
     // CPU lapack
+    // Note LAPACK's unmqr can handle both tau=0 and tau=2.
     MQR ? cpu_ormqr_unmqr(side, trans, m, n, k, hA[0], lda, hIpiv[0], hC[0], ldc, hW.data(), size_W)
         : cpu_orm2r_unm2r(side, trans, m, n, k, hA[0], lda, hIpiv[0], hC[0], ldc, hW.data());
 
@@ -297,6 +321,19 @@ void testing_ormxr_unmxr(Arguments& argus)
 {
     // get arguments
     rocblas_local_handle handle;
+
+    if(MQR && argus.alg_mode == 1)
+    {
+        EXPECT_ROCBLAS_STATUS(
+            rocsolver_set_alg_mode(handle, rocsolver_function_geqrf, rocsolver_alg_mode_qr_trsm),
+            rocblas_status_success);
+        rocsolver_alg_mode alg_mode;
+        EXPECT_ROCBLAS_STATUS(rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &alg_mode),
+                              rocblas_status_success);
+        EXPECT_EQ(alg_mode, rocsolver_alg_mode_qr_trsm);
+    }
+
+    std::string matrix = argus.get<std::string>("matrix", "random");
     char sideC = argus.get<char>("side");
     char transC = argus.get<char>("trans");
     rocblas_int m, n, k;
@@ -404,7 +441,7 @@ void testing_ormxr_unmxr(Arguments& argus)
     // check computations
     if(argus.unit_check || argus.norm_check)
         ormxr_unmxr_getError<MQR, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                     hIpiv, hC, hCr, &max_error);
+                                     hIpiv, hC, hCr, &max_error, matrix);
 
     // collect performance data
     if(argus.timing && hot_calls > 0)

@@ -172,6 +172,7 @@ void geqr2_geqrf_initData(const rocblas_handle handle,
 template <bool STRIDED, bool GEQRF, typename T, typename I, typename Td, typename Ud, typename Th, typename Uh>
 void geqr2_geqrf_getError(const rocblas_handle handle,
                           const std::string& matrix,
+                          const int alg_mode,
                           const I m,
                           const I n,
                           Td& dA,
@@ -227,6 +228,19 @@ void geqr2_geqrf_getError(const rocblas_handle handle,
                                               dIpiv.data(), stP, bc));
     CHECK_HIP_ERROR(hARes.transfer_from(dA));
     CHECK_HIP_ERROR(hIpiv.transfer_from(dIpiv));
+
+    // For identity input: verify tau values match the expected degenerate convention.
+    // trmm path (alg_mode=0): tau=0 (H=I, LAPACK-compatible).
+    // trsm path (alg_mode=1): tau=2 (H=-diag(1,-I...), keeps T invertible).
+    // Must be checked before cpu_geqrf overwrites hIpiv with the reference values.
+    if(matrix == "identity" && GEQRF)
+    {
+        T tau_expected = T(alg_mode == 1 ? 2 : 0);
+        for(I b = 0; b < bc; ++b)
+            for(I j = 0; j < min_mn; ++j)
+                EXPECT_EQ(hIpiv[b][j], tau_expected)
+                    << "identity tau mismatch at batch=" << b << " j=" << j;
+    }
 
     //--------------------
     // Check 0: Backward error: norm( Q*R - A ) / (m * norm( A )), using 1-norm.
@@ -453,6 +467,18 @@ void testing_geqr2_geqrf(Arguments& argus)
 {
     // get arguments
     rocblas_local_handle handle;
+
+    if(GEQRF && argus.alg_mode == 1)
+    {
+        EXPECT_ROCBLAS_STATUS(
+            rocsolver_set_alg_mode(handle, rocsolver_function_geqrf, rocsolver_alg_mode_qr_trsm),
+            rocblas_status_success);
+        rocsolver_alg_mode alg_mode;
+        EXPECT_ROCBLAS_STATUS(rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &alg_mode),
+                              rocblas_status_success);
+        EXPECT_EQ(alg_mode, rocsolver_alg_mode_qr_trsm);
+    }
+
     I m = argus.get<I>("m");
     I n = argus.get<I>("n", m);
     I lda = argus.get<I>("lda", m);
@@ -540,8 +566,9 @@ void testing_geqr2_geqrf(Arguments& argus)
 
         // check computations
         if(argus.unit_check || argus.norm_check)
-            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, m, n, dA, lda, stA, dIpiv, stP,
-                                                    bc, hA, hARes, hIpiv, max_errors);
+            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)
@@ -576,8 +603,9 @@ void testing_geqr2_geqrf(Arguments& argus)
 
         // check computations
         if(argus.unit_check || argus.norm_check)
-            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, m, n, dA, lda, stA, dIpiv, stP,
-                                                    bc, hA, hARes, hIpiv, max_errors);
+            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)
@@ -612,8 +640,9 @@ void testing_geqr2_geqrf(Arguments& argus)
 
         // check computations
         if(argus.unit_check || argus.norm_check)
-            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, m, n, dA, lda, stA, dIpiv, stP,
-                                                    bc, hA, hARes, hIpiv, max_errors);
+            geqr2_geqrf_getError<STRIDED, GEQRF, T>(handle, matrix, argus.alg_mode, m, n, dA, lda,
+                                                    stA, dIpiv, stP, bc, hA, hARes, hIpiv,
+                                                    max_errors);
 
         // collect performance data
         if(argus.timing && hot_calls > 0)

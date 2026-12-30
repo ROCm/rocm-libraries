@@ -184,6 +184,9 @@ typedef enum rocsolver_alg_mode_
     rocsolver_alg_mode_1stage = 294, /**< Use 1-stage bi/tri-diagonalization. */
     rocsolver_alg_mode_2stage = 295, /**< Use 2-stage bi/tri-diagonalization. */
     rocsolver_alg_mode_auto = 296, /**< Automatically select the algorithm based on problem size. */
+    rocsolver_alg_mode_qr_trmm
+    = 297, /**< QR path: use larft + larfb with TRMM (LAPACK-compatible default). */
+    rocsolver_alg_mode_qr_trsm = 298, /**< QR path: use larft_inverse + larfb_inverse with TRSM. */
 } rocsolver_alg_mode;
 
 /*! \brief Used to specify the type of matrix norm to compute.
@@ -223,6 +226,10 @@ typedef enum rocsolver_function_
     /**< 1-stage vs 2-stage tridiagonalization. (Alias) */
     rocsolver_function_hetrd = rocsolver_function_sytrd_hetrd,
     /**< 1-stage vs 2-stage tridiagonalization. (Alias) */
+
+    rocsolver_function_geqrf = 407, /**< QR larfb variant for geqrf and ormqr/unmqr. */
+    rocsolver_function_ormqr = rocsolver_function_geqrf, /**< Alias for rocsolver_function_geqrf. */
+    rocsolver_function_unmqr = rocsolver_function_geqrf, /**< Alias for rocsolver_function_geqrf. */
 } rocsolver_function;
 
 #endif /* ROCSOLVER_EXTRA_TYPES_H */
