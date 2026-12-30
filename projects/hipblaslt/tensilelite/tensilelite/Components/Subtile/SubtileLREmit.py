@@ -345,7 +345,7 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
     writer.vgprPool.checkIn(waveId)
     return
 
-  tmpSgpr = writer.sgprPool.checkOut(1, tag="_applyWavePartitionLROffset_tmpSgpr")
+  tmpSgpr = writer.sgprPool.checkOut(1, tag="_applyWavePartitionLROffset_tmpSgpr", preventOverflow=False)
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(sInterval), comment="%s: interleave stride"%tc))
   module.add(VMulLOU32(dst=vgpr(waveId), src1=vgpr(waveId), src0=sgpr(tmpSgpr), comment=""))
   for vgprId in range(len(tileInfo.sharedVgprLROffset)):
@@ -469,7 +469,7 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
                  comment=f"{tileInfo.tc}: offset[1]"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
-  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp")
+  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp", preventOverflow=False)
   module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsStartOffsetB, comment="ldsStartOffsetB"))
   for vgprId in range(len(tileInfoB.sharedVgprLROffset)):
     module.add(VAddU32(dst=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),

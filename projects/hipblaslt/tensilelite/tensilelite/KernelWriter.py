@@ -197,6 +197,15 @@ def moveIntoNoDsSpread(module):
   module.add(noDsSpread)
 
 
+def subtileOverflowIsFatal(kernel):
+  """Whether a register overflow of this kernel must be reported instead of dropping the kernel.
+
+  A subtile kernel with PostLoopStoreInNll must exit (library builds) or raise (tuning) on a
+  register overflow, not be emitted as an empty shell and silently dropped from a library.
+  """
+  return bool(kernel["UseSubtileImpl"] and kernel["PostLoopStoreInNll"])
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -633,6 +642,8 @@ class StateValues:
   tailloopInNll: bool                    = False
   tailloopInNllmaxUnit: int              = 0
   postLoopStoreInNll: bool               = False
+  # A register overflow exits or raises instead of dropping the kernel (see subtileOverflowIsFatal).
+  subtileOverflowIsFatal: bool           = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
@@ -9322,6 +9333,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # NLL. Solution-level gating already narrowed this to eligible configs; here we
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
+    self.states.subtileOverflowIsFatal = subtileOverflowIsFatal(kernel)
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead
@@ -12944,8 +12956,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     still has to settle (see KernelWriterAssembly.deferRegisterOverflowForAllocation)."""
     return False
 
-  def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
-    """Override in KernelWriterAssembly to exit on a PostLoopStoreInNll register overflow."""
+  def handleSubtileRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
+    """Override in KernelWriterAssembly to exit or raise on a subtile register overflow."""
     pass
 
   def stopOnOverflowedResources(self, kernel, mkb=None, afterAllocation: bool = False) -> None:
@@ -12968,10 +12980,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """
     if not self.states.overflowedResources:
       return
-    # A PostLoopStoreInNll kernel that overflows its registers must exit, not be dropped.
+    # A subtile kernel that overflows its registers must exit (library builds) or
+    # raise (tuning), never be dropped silently.
     # The pools only grow, so an overflow they already show would have reached the same exit
     # in judgeRegisterBudget had generation run to the end.
-    self.exitOnPostLoopStoreInNllRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())
+    self.handleSubtileRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())
     # Under force-apply allocation a register budget verdict is raised, like the others, when
     # code generation ends (a verdict allocation already ruled on included).
     if self._overflowAwaitsAllocation(kernel):

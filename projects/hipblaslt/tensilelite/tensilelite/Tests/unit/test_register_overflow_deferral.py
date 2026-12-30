@@ -105,9 +105,10 @@ def _writer(vgprs=256, agprs=0, sgprs=64, standing=0):
         overflowPendingRA=0,
         invalidLSUCode=False,
         doubleVgpr=False,
-        # An over-budget PLSIN kernel exits loudly rather than being stubbed, so
-        # judgeRegisterBudget reads this. Off here: these are gfx1250 kernels.
+        # A subtile kernel with an over-budget register count exits or raises rather than being stubbed
+        # (see subtileOverflowIsFatal), so judgeRegisterBudget reads these. Off here: these are gfx1250 kernels.
         postLoopStoreInNll=False,
+        subtileOverflowIsFatal=False,
         regCaps={"MaxVgpr": _MAX_VGPR, "MaxSgpr": _MAX_SGPR,
                  "PhysicalMaxSgpr": 800, "PhysicalMaxVgprCU": 4096 * 32},
         # gfx1250 occupancy caps (judgeRegisterBudget -> getOccupancy -> getVgprOccupancy):

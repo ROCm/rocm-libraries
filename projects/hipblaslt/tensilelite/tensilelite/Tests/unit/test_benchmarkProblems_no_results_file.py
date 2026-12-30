@@ -188,7 +188,8 @@ def test_write_benchmark_files_results_policy(
     )
     monkeypatch.setattr(bp, "copyStaticFiles", lambda *args: None)
     monkeypatch.setattr(bp, "HelperKernelObjectsMemo", lambda *args: lambda solution: [])
-    monkeypatch.setattr(bp, "KernelWriterAssembly", lambda *args: None)
+    writerKwargs = []
+    monkeypatch.setattr(bp, "KernelWriterAssembly", lambda *args, **kwargs: writerKwargs.append(kwargs))
     monkeypatch.setattr(bp, "cmdLineArchsFor", lambda *args: ["gfx950"])
     monkeypatch.setattr(bp, "prepareSolutionsAndKernels", lambda *args, **kwargs: types.SimpleNamespace(poolSize=1, finish=lambda: None))
     def noObjects(build):
@@ -233,6 +234,8 @@ def test_write_benchmark_files_results_policy(
     expected = os.path.join(str(stepDir), "../Data", "name" + suffix)
     assert passed == [expected if writeResultsFile else None]
     assert idealSizes == ([{"Exact": [576, 1152, 1, 64]}] if tileAwareSelection else [])
+    # Tuning drops an unschedulable or register-overflowing candidate instead of exiting.
+    assert writerKwargs == [{"errorTolerant": True}]
 
 
 def _make_problem_type():

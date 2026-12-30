@@ -191,11 +191,12 @@ def _emit(gfx950_iim, assembler, mi, **over):
     return src
 
 
-def _dropped(gfx950_iim, assembler, mi, **over):
+def _dropped(gfx950_iim, assembler, mi, errorTolerant=False, **over):
     """(error code, source) of one kernel on a fresh writer, for kernels that are expected not to generate."""
     import tensilelite.KernelWriterAssembly as KWA
     from tensilelite.Common.Types import DebugConfig
-    return _generate_on(KWA.KernelWriterAssembly(assembler, DebugConfig()), gfx950_iim, assembler, mi, **over)
+    writer = KWA.KernelWriterAssembly(assembler, DebugConfig(), errorTolerant=errorTolerant)
+    return _generate_on(writer, gfx950_iim, assembler, mi, **over)
 
 
 class _Mfma:
@@ -1180,15 +1181,19 @@ def test_modtile_single_period(gp_gfx950, gfx950_iim, assembler):
     assert len(sc.fixes(body)) == len([r for r in sc.reads(body) if r[3] is None]) >= 1
 
 
-def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch, capsys):
     """The scheduler says "no schedule for this candidate" with its own exception, and the search does not go on to the next candidate."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     assert not issubclass(LS.ScheduleNotConverged, (AssertionError, RuntimeError))
     mi = [16, 16, 128, 1, 1, 13, 5, 2, 2]
     with monkeypatch.context() as m:
         m.setattr(LS.LogicalScheduler, "_assign_vgpr_tiles_free_list_pass", lambda self, pad_short_partitions: False)
+        # A tolerant writer (tuning) skips the kernel like any other codegen failure, not into the next candidate or the whole run.
+        assert _dropped(gfx950_iim, assembler, mi, errorTolerant=True, **_DU256) == (-2, "")
+        assert "Failed to generate assembly source code" in capsys.readouterr().out
+        # A strict writer (library build) must not silently drop the solution.
         with pytest.raises(LS.ScheduleNotConverged):
-            _emit(gfx950_iim, assembler, mi, **_DU256)
+            _dropped(gfx950_iim, assembler, mi, **_DU256)
     # an assertion inside a candidate is a failed assertion, not "next candidate"
     def broken(self, pad_short_partitions):
         raise AssertionError("broken scheduler")

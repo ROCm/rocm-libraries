@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import tensilelite.backends.ductile_backend as ductile_backend_mod
+from tensilelite.Common import DebugConfig
 from tensilelite.backends.ductile_backend import DuctileBackend
 
 pytestmark = pytest.mark.unit
@@ -1537,3 +1538,16 @@ def test_multistep_uses_step_indexed_log_filename(monkeypatch, tmp_path):
     backend.run({}, cfg, lambda *a, **kw: (str(csv_path), 0))
 
     assert any("step-01" in p for p in log_paths)
+
+
+def test_validate_solution_rejects_a_subtile_register_overflow_instead_of_exiting(monkeypatch):
+    """The writer is error tolerant, so a fatal overflow is a failed candidate, not a SystemExit."""
+    def overflow(writer, kernel, tPA, tPB):
+        writer.states.subtileOverflowIsFatal = True
+        writer.states.kernelName = "KernelUnderTest"
+        writer.states.regCaps = {"MaxVgpr": 256, "MaxSgpr": 102}
+        writer.handleSubtileRegisterOverflow(257, 0)
+
+    monkeypatch.setattr(ductile_backend_mod, "_generate_single_solution_with_groups", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ductile_backend_mod.KernelWriterAssembly, "_initKernel", overflow)
+    assert not ductile_backend_mod._validate_solution(None, {}, None, DebugConfig(), {}, {})

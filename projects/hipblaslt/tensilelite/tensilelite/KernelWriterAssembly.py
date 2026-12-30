@@ -85,6 +85,7 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
+from .Components.Subtile.LogicalScheduler import ScheduleNotConverged
 from .Components.FusedA2ALayout import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, fusedA2AKernArgLayout
@@ -347,6 +348,9 @@ def _scaffoldRecordsReads(writer) -> bool:
 ################################################################################
 class KernelWriterAssembly(KernelWriter):
 
+  # Class-level default so writers built without __init__ (unit tests) stay strict.
+  errorTolerant: bool = False
+
   ##############################################################################
   # Init
   ##############################################################################
@@ -354,8 +358,10 @@ class KernelWriterAssembly(KernelWriter):
       self,
       assembler: Assembler,
       debugConfig: DebugConfig,
+      errorTolerant: bool = False,
     ):
     super(KernelWriterAssembly, self).__init__(assembler, debugConfig)
+    self.errorTolerant = errorTolerant
     self.globalread_gpr_record = GlobalReadGprRecord()
     # TailFolding: GSU split starts of paired-parity TDM sets applied once after the pair (see
     # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
@@ -474,7 +480,11 @@ class KernelWriterAssembly(KernelWriter):
         code = self._getKernelSource(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
-    except RuntimeError as e:
+    # ScheduleNotConverged is not a RuntimeError, so it is listed to skip a candidate. Only tolerant
+    # writers (tuning) skip it; a library build must not silently drop a solution.
+    except (RuntimeError, ScheduleNotConverged) as e:
+      if isinstance(e, ScheduleNotConverged) and not self.errorTolerant:
+        raise
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
@@ -3319,7 +3329,7 @@ class KernelWriterAssembly(KernelWriter):
     standing: clearing one is deferRegisterOverflowForAllocation's job.
     """
     mkb.setGprs(totalVgprs=totalVgprs, totalAgprs=totalAgprs, totalSgprs=totalSgprs)
-    self.exitOnPostLoopStoreInNllRegisterOverflow(totalVgprs, totalSgprs)
+    self.handleSubtileRegisterOverflow(totalVgprs, totalSgprs)
 
     verdict = 0
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
@@ -3340,15 +3350,17 @@ class KernelWriterAssembly(KernelWriter):
     if verdict and not self.states.overflowedResources:
       self.states.overflowedResources = verdict
 
-  def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
-    """Exit when a PostLoopStoreInNll kernel overflows its VGPR or SGPR cap.
+  def handleSubtileRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
+    """Exit or raise when a subtile kernel overflows its VGPR or SGPR cap.
 
-    An overflow is not a build failure: the kernel is emitted as an .if 0 /
-    s_endpgm shell and simply disappears from the library, so the only
-    symptom is a silent performance cliff at run time. PLSIN clears the SGPR
-    cap by only 2 registers and does it by freeing a contiguous kernarg run,
-    which any change to the kernarg layout or to the store epilogue's peak
+    Applies to the kernels subtileOverflowIsFatal selects. Their overflow would otherwise
+    be emitted as an .if 0 / s_endpgm shell that silently disappears from the library.
+    PLSIN clears the SGPR cap by only 2 registers and does it by freeing a contiguous
+    kernarg run, which any change to the kernarg layout or to the store epilogue's peak
     can undo -- so for these kernels make it loud rather than silent.
+
+    Library builds exit. An error tolerant writer (tuning) raises RuntimeError
+    instead, so getSourceFileString drops the candidate (error -2).
 
     judgeRegisterBudget calls this with the counts it judges, and
     stopOnOverflowedResources with the pool sizes before it stops a kernel
@@ -3357,21 +3369,27 @@ class KernelWriterAssembly(KernelWriter):
     Raising before the verdict settles costs nothing: no StinkyTofu backend
     reaches a PLSIN kernel, so it never defers.
     """
-    if not self.states.postLoopStoreInNll:
+    if not self.states.subtileOverflowIsFatal:
       return
-    if totalVgprs > self.states.regCaps["MaxVgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library."
-                % (self.states.kernelName, totalVgprs,
-                   self.states.regCaps["MaxVgpr"]))
-    elif totalSgprs > self.states.regCaps["MaxSgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library. Re-check the persistent constant park set "
-                "against the current SGPR peak."
-                % (self.states.kernelName, totalSgprs,
-                   self.states.regCaps["MaxSgpr"]))
+    caps = self.states.regCaps
+    name = self.states.kernelName
+    if totalVgprs > caps["MaxVgpr"]:
+      self._failSubtileOverflow(
+        "subtile kernel %s needs %u VGPRs against a cap of %u. It would be emitted as an "
+        "empty shell and silently dropped from the library" % (name, totalVgprs, caps["MaxVgpr"]))
+    if totalSgprs > caps["MaxSgpr"]:
+      # Only PLSIN kernels hold the persistent constant park set.
+      parkSetHint = (". Re-check the persistent constant park set against the current SGPR peak"
+                     if self.states.postLoopStoreInNll else "")
+      self._failSubtileOverflow(
+        "subtile kernel %s needs %u SGPRs against a cap of %u. It would be emitted as an "
+        "empty shell and silently dropped from the library%s"
+        % (name, totalSgprs, caps["MaxSgpr"], parkSetHint))
+
+  def _failSubtileOverflow(self, msg: str) -> None:
+    if self.errorTolerant:
+      raise RuntimeError(msg)
+    printExit(msg)
 
   ##############################################################################
   # deferRegisterOverflowForAllocation

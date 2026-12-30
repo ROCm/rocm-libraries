@@ -14,6 +14,7 @@ import pytest
 
 import tensilelite
 from tensilelite.Common import DebugConfig
+from tensilelite.KernelWriter import subtileOverflowIsFatal
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
 pytestmark = pytest.mark.unit
@@ -42,6 +43,7 @@ def _writer(vgprs=128, forceGenerateKernel=False, printSolutionRejectionReason=F
         overflowedResources=0,
         overflowPendingRA=0,
         postLoopStoreInNll=False,
+        subtileOverflowIsFatal=False,
         invalidLSUCode=False,
         doubleVgpr=False,
         kernelName="KernelUnderTest",
@@ -207,7 +209,7 @@ def test_check_resources_accepts_a_kernel_that_fits():
     assert kw.states.overflowedResources == 0
 
 
-# judgeRegisterBudget exits on a PostLoopStoreInNll (PLSIN) kernel that overflows its registers,
+# judgeRegisterBudget exits on a fatal-overflow subtile kernel that overflows its registers,
 # so it cannot be emitted as an empty shell and silently dropped. Stopping early must not get
 # around that by rejecting the kernel before generation reaches judgeRegisterBudget.
 def _overflowStaticVgprs(kw):
@@ -231,17 +233,17 @@ def _overflowTmpSgprs(kw):
     [(_overflowStaticVgprs, "needs 257 VGPRs"), (_overflowTmpSgprs, "needs 103 SGPRs")],
     ids=["static-vgpr", "tmp-sgpr"],
 )
-def test_a_plsin_register_overflow_exits_when_generation_stops_early(capsys, overflow, message):
+def test_a_subtile_register_overflow_exits_when_generation_stops_early(capsys, overflow, message):
     kw = _writer()
-    kw.states.postLoopStoreInNll = True
+    kw.states.subtileOverflowIsFatal = True
     with pytest.raises(SystemExit):
         overflow(kw)
-    assert "PostLoopStoreInNll kernel KernelUnderTest " + message in capsys.readouterr().out
+    assert "subtile kernel KernelUnderTest " + message in capsys.readouterr().out
 
 
-def test_a_plsin_kernel_rejected_without_a_register_overflow_stops_as_usual():
+def test_a_subtile_kernel_rejected_without_a_register_overflow_stops_as_usual():
     kw = _writer()
-    kw.states.postLoopStoreInNll = True
+    kw.states.subtileOverflowIsFatal = True
     with pytest.raises(RuntimeError, match="resulted in error 5$"):
         kw.setOverflowedResources({}, 5)
 
@@ -251,15 +253,51 @@ def test_a_plsin_kernel_rejected_without_a_register_overflow_stops_as_usual():
     [(MAX_VGPR + 1, 80, "needs 257 VGPRs"), (128, MAX_SGPR + 1, "needs 103 SGPRs")],
     ids=["vgpr", "sgpr"],
 )
-def test_judge_register_budget_exits_on_a_plsin_register_overflow(capsys, vgprs, sgprs, message):
+def test_judge_register_budget_exits_on_a_subtile_register_overflow(capsys, vgprs, sgprs, message):
     """judgeRegisterBudget also judges the counts declared after register allocation, which the
     pools no longer describe, so it checks the counts it is given itself."""
     kw = _writer()
-    kw.states.postLoopStoreInNll = True
+    kw.states.subtileOverflowIsFatal = True
     mkb = SimpleNamespace(setGprs=lambda **counts: None)
     with pytest.raises(SystemExit):
         kw.judgeRegisterBudget({}, mkb, vgprs, 0, sgprs)
-    assert "PostLoopStoreInNll kernel KernelUnderTest " + message in capsys.readouterr().out
+    assert "subtile kernel KernelUnderTest " + message in capsys.readouterr().out
+
+
+def test_a_writer_is_strict_unless_it_is_made_error_tolerant():
+    import inspect
+
+    param = inspect.signature(KernelWriterAssembly.__init__).parameters["errorTolerant"]
+    assert param.default is False
+    assert KernelWriterAssembly.errorTolerant is False
+
+
+_STRICT_OVERFLOWS = [
+    pytest.param(MAX_VGPR + 1, MAX_SGPR, "needs 257 VGPRs against a cap of 256", id="vgpr"),
+    pytest.param(MAX_VGPR, MAX_SGPR + 1, "needs 103 SGPRs against a cap of 102", id="sgpr"),
+]
+
+
+def _strictWriter(vgprs=128, sgprs=80):
+    kw = _writer(vgprs=vgprs)
+    kw.states.subtileOverflowIsFatal = True
+    kw.sgprPool = SimpleNamespace(size=lambda: sgprs)
+    return kw
+
+
+@pytest.mark.parametrize("vgprs, sgprs, message", _STRICT_OVERFLOWS)
+def test_a_strict_writer_exits_with_the_overflow_message(capsys, vgprs, sgprs, message):
+    with pytest.raises(SystemExit):
+        _strictWriter().handleSubtileRegisterOverflow(vgprs, sgprs)
+    assert "Tensile::FATAL: subtile kernel KernelUnderTest " + message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("vgprs, sgprs, message", _STRICT_OVERFLOWS)
+def test_get_source_file_string_exits_on_a_strict_overflow(vgprs, sgprs, message):
+    kw = _strictWriter()
+    kw._initKernel = lambda kernel, tPA, tPB: kw.handleSubtileRegisterOverflow(vgprs, sgprs)
+    with pytest.raises(SystemExit):
+        kw.getSourceFileString({"KernelLanguage": "Assembly"})
 
 
 # The only functions allowed to assign overflowedResources directly, keyed by package-relative
@@ -316,3 +354,82 @@ def test_overflowed_resources_is_set_only_through_the_stopping_setter():
         "stops at the rejection"
     )
     assert _DIRECT_ASSIGNMENT_ALLOWLIST - found == set(), "stale allowlist entry"
+
+
+@pytest.mark.parametrize("subtile, plsin, fatal", [
+    (True, True, True),
+    (True, False, False),
+    (False, True, False),
+    (False, False, False),
+])
+def test_only_a_subtile_plsin_kernel_overflow_is_fatal(subtile, plsin, fatal):
+    kernel = {"UseSubtileImpl": subtile, "PostLoopStoreInNll": plsin}
+    assert subtileOverflowIsFatal(kernel) is fatal
+
+
+# An error tolerant writer (tuning) drops the candidate with a RuntimeError, getSourceFileString
+# error -2, where a library build exits.
+def _tolerantWriter(vgprs=128, sgprs=80, fatal=True):
+    kw = _writer(vgprs=vgprs)
+    kw.states.subtileOverflowIsFatal = fatal
+    kw.sgprPool = SimpleNamespace(size=lambda: sgprs)
+    kw.errorTolerant = True
+    return kw
+
+
+_TOLERANT_OVERFLOWS = [
+    pytest.param(MAX_VGPR + 1, MAX_SGPR, "needs 257 VGPRs against a cap of 256", id="vgpr"),
+    pytest.param(MAX_VGPR, MAX_SGPR + 1, "needs 103 SGPRs against a cap of 102", id="sgpr"),
+]
+
+
+@pytest.mark.parametrize("vgprs, sgprs, message", _TOLERANT_OVERFLOWS)
+def test_a_tolerant_writer_raises_on_a_subtile_register_overflow(vgprs, sgprs, message):
+    with pytest.raises(RuntimeError, match="subtile kernel KernelUnderTest " + message):
+        _tolerantWriter().handleSubtileRegisterOverflow(vgprs, sgprs)
+
+
+@pytest.mark.parametrize("plsin, hint", [(True, True), (False, False)])
+def test_the_sgpr_park_set_hint_is_only_for_a_plsin_kernel(plsin, hint):
+    kw = _tolerantWriter()
+    kw.states.postLoopStoreInNll = plsin
+    with pytest.raises(RuntimeError) as info:
+        kw.handleSubtileRegisterOverflow(MAX_VGPR, MAX_SGPR + 1)
+    assert ("Re-check the persistent constant park set" in str(info.value)) is hint
+
+
+def test_a_tolerant_writer_ignores_what_fits_and_an_uncovered_kernel():
+    _tolerantWriter().handleSubtileRegisterOverflow(MAX_VGPR, MAX_SGPR)
+    _tolerantWriter(fatal=False).handleSubtileRegisterOverflow(MAX_VGPR + 1, MAX_SGPR + 1)
+
+
+@pytest.mark.parametrize("vgprs, sgprs, message", _TOLERANT_OVERFLOWS)
+def test_get_source_file_string_drops_a_tolerant_overflow(vgprs, sgprs, message):
+    kw = _tolerantWriter()
+    kw._initKernel = lambda kernel, tPA, tPB: kw.handleSubtileRegisterOverflow(vgprs, sgprs)
+    assert kw.getSourceFileString({"KernelLanguage": "Assembly"}) == (-2, "")
+
+
+def test_stopping_early_raises_for_a_tolerant_writer():
+    kw = _tolerantWriter(vgprs=MAX_VGPR + 1)
+    kw.states.overflowedResources = 1
+    with pytest.raises(RuntimeError, match="needs 257 VGPRs"):
+        kw.stopOnOverflowedResources({})
+
+
+@pytest.mark.parametrize("plsin", [True, False])
+def test_kernel_generation_sets_the_fatal_overflow_state_from_the_kernel(monkeypatch, gp_gfx950, gfx950_iim, assembler, plsin):
+    """DepthU 128 at PrefetchGlobalRead 2 is where an MXFP8 kernel can be fused (PostLoopStoreInNll)."""
+    from subtile_mxfp8_odd_test_helpers import emit
+
+    seen = []
+    handle = KernelWriterAssembly.handleSubtileRegisterOverflow
+
+    def recordFatalState(self, totalVgprs, totalSgprs):
+        seen.append(self.states.subtileOverflowIsFatal)
+        handle(self, totalVgprs, totalSgprs)
+
+    monkeypatch.setattr(KernelWriterAssembly, "handleSubtileRegisterOverflow", recordFatalState)
+    emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2], 128, 2,
+         PostLoopStoreInNll=plsin, PrefetchLocalRead=1, StreamK=3, GlobalSplitU=0)
+    assert seen == [plsin]

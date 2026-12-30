@@ -66,7 +66,7 @@ def _validate_solution(problemType, constantParams, assembler, debugConfig, isaI
     if solution_object is None:
         return False
 
-    kernelWriterAssembly = KernelWriterAssembly(assembler, debugConfig)
+    kernelWriterAssembly = KernelWriterAssembly(assembler, debugConfig, errorTolerant=True)
     try:
         kernelWriterAssembly._initKernel(solution_object, {}, {})
         if get_kernel_src:
