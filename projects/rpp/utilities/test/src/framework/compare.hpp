@@ -58,12 +58,18 @@ class Mismatches {
 
     // `where` names the element, in whatever coordinate system the caller walks.
     void check(double actual, double reference, const std::string& where) {
+        check(actual, reference, [&] { return where; });
+    }
+
+    // As above, naming the element only if it mismatches. For walks over many elements.
+    template <typename Where>
+    void check(double actual, double reference, const Where& where) {
         ++visited_;
         const double diff = std::fabs(actual - reference);
         const double tolerance = bound_(reference);
         if (diff <= tolerance) return;
         if (count_ < kMaxReportedMismatches)
-            detail_ << "\n  at " << where << ": actual=" << actual << " reference=" << reference
+            detail_ << "\n  at " << where() << ": actual=" << actual << " reference=" << reference
                     << " diff=" << diff << " tolerance=" << tolerance;
         ++count_;
     }
@@ -115,8 +121,10 @@ template <typename T>
     Mismatches mismatches(bound);
     for_each_roi_io(d, roi, roiType,
                     [&](Rpp32u n, Rpp32u c, Rpp32u j, Rpp32u i, std::size_t, std::size_t dstIdx) {
-                        mismatches.check(to_double(actual[dstIdx]), to_double(reference[dstIdx]),
-                                         named_coord({{"n", n}, {"c", c}, {"row", j}, {"col", i}}));
+                        mismatches.check(
+                            to_double(actual[dstIdx]), to_double(reference[dstIdx]), [&] {
+                                return named_coord({{"n", n}, {"c", c}, {"row", j}, {"col", i}});
+                            });
                     });
     return mismatches.result();
 }
