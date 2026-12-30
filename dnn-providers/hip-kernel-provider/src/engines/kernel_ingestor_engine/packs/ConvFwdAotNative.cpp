@@ -1178,7 +1178,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         auto prepared = std::make_shared<const AotPrepared>(decodeAot<E>(kernel));
         if(!prepared->instance)
         {
-            conv_nchw::fileTranspose(E.name, E.waveSize, kernel);
+            conv_nchw::fileTranspose(E.name, E.waveSize, kernel, prepared);
         }
         return prepared;
     }

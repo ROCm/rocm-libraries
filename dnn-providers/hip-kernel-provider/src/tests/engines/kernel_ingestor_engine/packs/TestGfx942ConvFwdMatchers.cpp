@@ -766,6 +766,7 @@ TEST(TestGfx942ConvFwdDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
         EXPECT_FALSE(matchesKernel(GFX942_CONV_FWD_AOT, fixture.context(), transpose, *bound));
         transpose.prepared = prepare(transpose);
         transpose.preparedBy = prepare;
+        retainPrepared(transpose.prepared);
     }
     EXPECT_TRUE(matchesKernel(GFX942_CONV_FWD_AOT, fixture.context(), merged, *bound));
     // X at 0, then Y at 50176. A depthwise filter [64, 1, 3, 3] is the same bytes in KCYX

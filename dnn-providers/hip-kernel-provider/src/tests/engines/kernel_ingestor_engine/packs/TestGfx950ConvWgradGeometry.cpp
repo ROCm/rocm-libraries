@@ -155,7 +155,9 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
         {
             continue;
         }
-        const auto slicePlan = wgrad::instancePlan(fits, *entry.instance);
+        // A batch slice's plan: the whole fitting batch's, its two-stage degree held to the
+        // numerics floor.
+        const auto slicePlan = wgrad::instancePlan(fits, *entry.instance, /*batchSlice=*/true);
         const auto plan = wgrad::batchSplitPlan(whole, *entry.instance);
         // A single-stage split-K instance (packed 16-bit atomics into dW) is never sliced.
         if(entry.instance->implicit && wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
@@ -899,6 +901,71 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideItsStageRangeIsRefused)
     EXPECT_EQ(wgrad::resolveWgradSplitK(problem, *geometry, single), std::nullopt);
     single.splitK = 1;
     EXPECT_EQ(wgrad::resolveWgradSplitK(problem, *geometry, single), std::optional<int64_t>(1));
+}
+
+// On a batch slice a two-stage Stage 1 slice sums at most TWO_STAGE_NUMERICS_CHAIN reduction
+// rows: the floor is the fewest such slices, capped at TWO_STAGE_NUMERICS_MAX_SPLIT_K, and the
+// slice's degree is the cost model's raised to it. A whole batch within the ABI and a ws-store
+// instance (at most its slabs) keep the cost model's degree, and a floor past the z budget
+// refuses the instance.
+TEST(TestGfx950ConvWgradGeometry, ABatchSliceHoldsEachTwoStageSliceToTheMeasuredChain)
+{
+    EXPECT_EQ(wgrad::TWO_STAGE_NUMERICS_CHAIN, 2048);
+    EXPECT_EQ(wgrad::TWO_STAGE_NUMERICS_MAX_SPLIT_K, 1024);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(0), 1);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(2048), 1);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(2049), 2);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(4097), 3);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(int64_t{2048} * 1024), 1024);
+    EXPECT_EQ(wgrad::twoStageNumericsFloor(int64_t{2048} * 1024 + 1), 1024);
+
+    size_t raised = 0;
+    // 4 x 768 x 768 rows: a slice of a batch past the i32 ABI, whose floor is the cap.
+    const wgrad::Problem slice{4, 768, 768, 256, 256, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto g = wgrad::deriveGeometry(slice);
+    ASSERT_TRUE(g);
+    for(const auto& entry : catalog::catalog("bf16"))
+    {
+        if(!entry.instance || !entry.instance->implicit || !entry.instance->implicit->twoStage
+           || entry.instance->implicit->wsStore)
+        {
+            continue;
+        }
+        const auto& instance = *entry.instance->implicit;
+        const auto whole = wgrad::resolveWgradSplitK(slice, *g, instance);
+        const auto sliced = wgrad::resolveWgradSplitK(slice, *g, instance, true);
+        if(!whole)
+        {
+            continue;
+        }
+        ASSERT_TRUE(sliced) << entry.text("instance_id");
+        EXPECT_EQ(*sliced, std::max<int64_t>(*whole, 1024)) << entry.text("instance_id");
+        auto wsStore = instance;
+        wsStore.wsStore = true;
+        EXPECT_EQ(wgrad::resolveWgradSplitK(slice, *g, wsStore, true),
+                  wgrad::resolveWgradSplitK(slice, *g, wsStore))
+            << entry.text("instance_id");
+        raised += *sliced > *whole ? 1 : 0;
+    }
+    EXPECT_GT(raised, 0U) << "the floor raises no two-stage degree";
+
+    // A z budget below the floor refuses the instance rather than clamp the floor: 128
+    // groups leave 65535 / 128 = 511 slices, and 2048 * 511 + 1 rows need 512.
+    const auto& entry = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.instance && e.instance->implicit && e.instance->implicit->twoStage
+               && !e.instance->implicit->wsStore && e.instance->implicit->groupMerge == 1;
+    });
+    const auto& instance = *entry.instance->implicit;
+    ASSERT_EQ(wgrad::MAX_GRID_DIM / 128, 511);
+    const wgrad::Problem past{1, 1, int64_t{2048} * 511 + 1, 128, 128, 1, 1, 1, 1, 0, 0, 1, 1, 128};
+    const auto gPast = wgrad::deriveGeometry(past);
+    ASSERT_TRUE(gPast);
+    EXPECT_EQ(wgrad::resolveWgradSplitK(past, *gPast, instance, true), std::nullopt);
+    const wgrad::Problem atBudget{1, 1, int64_t{2048} * 511, 128, 128, 1, 1, 1, 1, 0, 0, 1, 1, 128};
+    const auto gAt = wgrad::deriveGeometry(atBudget);
+    ASSERT_TRUE(gAt);
+    EXPECT_EQ(wgrad::resolveWgradSplitK(atBudget, *gAt, instance, true),
+              std::optional<int64_t>(511));
 }
 
 // _direct_error's capability rules, which parseAotInstance mirrors: a corrupted direct KDP is

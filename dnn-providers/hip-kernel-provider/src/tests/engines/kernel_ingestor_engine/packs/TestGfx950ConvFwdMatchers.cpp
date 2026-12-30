@@ -916,6 +916,7 @@ TEST(TestGfx950ConvFwdAotDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspac
         EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), transpose, *bound));
         transpose.prepared = prepare(transpose);
         transpose.preparedBy = prepare;
+        retainPrepared(transpose.prepared);
     }
     EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), direct, *bound));
     // X at 0, then Y at 75264. A depthwise filter [96, 1, 3, 3] is the same bytes in KCYX
@@ -981,6 +982,7 @@ TEST(TestGfx950ConvFwdAotDispatch, NchwCopiesFollowASplitCKernelsPartialSums)
         auto transpose = aotNchwTransposeKernel(width, archive);
         transpose.prepared = prepare(transpose);
         transpose.preparedBy = prepare;
+        retainPrepared(transpose.prepared);
     }
     // X and Y NCHW, 1 x 512 x 7x7 (50176 bytes each): X's copy at 1605632, Y's at 1655808.
     const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, false, true})),

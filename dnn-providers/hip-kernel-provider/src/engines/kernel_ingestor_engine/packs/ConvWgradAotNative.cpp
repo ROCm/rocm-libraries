@@ -461,16 +461,16 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
             auto key = helperKey(kernel, instance->dtype, *instance->direct);
-            helperRegistry().add(key, kernel);
+            helperRegistry().add(key, kernel, prepared);
             // Also filed for any pack of the archive (packId unset): an instance packaged
             // in a pack of its own (make_conv_direct_kdp.py) finds the helper the engine's
             // catalog already ships instead of a duplicate descriptor.
             key.packId = DescriptorId{};
-            helperRegistry().add(std::move(key), kernel);
+            helperRegistry().add(std::move(key), kernel, prepared);
         }
         else if(!instance && !prepared->native)
         {
-            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
+            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel, prepared);
         }
         return prepared;
     }
@@ -1158,13 +1158,9 @@ const ConvWgradDispatchHandler& dispatchHandler()
     return s_handler;
 }
 
-/// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
-/// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
-/// instances on its NHWC copies); every other serving instance is a candidate and the
-/// ranker chooses. Scope and key read the matched problem, so a full-window graph (matchProblem's
-/// view) is keyed as the 1x1 problem it runs, and an entry of its 3x3 extents does not
-/// apply to it: the view runs other arithmetic (a 1x1 conv over C*H*W channels, reducing
-/// over N alone) than the 3x3 problems the table's entries were measured on.
+/// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), keyed by
+/// the whole matched problem and its dtype, for every layout; every other serving instance
+/// is a candidate and the ranker chooses.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1174,10 +1170,21 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     {
         const auto& p = matched->problem;
         conv_wgrad_numerics_refusal::apply(
-            matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
-                && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
-                && p.groups == 1,
-            conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),
+            conv_wgrad_numerics_refusal::problemKey(p.n,
+                                                    p.c,
+                                                    p.k,
+                                                    p.hi,
+                                                    p.wi,
+                                                    p.y,
+                                                    p.x,
+                                                    p.strideH,
+                                                    p.strideW,
+                                                    p.padH,
+                                                    p.padW,
+                                                    p.dilationH,
+                                                    p.dilationW,
+                                                    p.groups,
+                                                    dtypeName(matched->dtype)),
             candidates,
             keep);
     }

@@ -986,12 +986,37 @@ inline std::optional<int64_t> selectSplitKDegree(int64_t m,
 /// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
 /// the launch degree an implicit-GEMM wgrad instance runs @p p at. split_k == 1 (no split-
 /// capable epilogue compiled in at all) is held to 1 with no cost-model call, matching the
+/// The numerics floor of a batch slice (batchSplitPlan). A batch past the i32 ABI runs its
+/// slices one after another into one workspace, so every dW element is the sum of a whole
+/// batch's reduction (N * Ho * Wo, millions of rows): one near zero is the difference of fp32
+/// running sums far larger than itself, and a long Stage 1 slice rounds it past the 16-bit
+/// tolerance of a float64 reference. Measured on gfx950: at the cost model's degree every
+/// two-stage instance missed that tolerance on such batches, and with each Stage 1 slice of a
+/// batch slice summing at most TWO_STAGE_NUMERICS_CHAIN rows (at most
+/// TWO_STAGE_NUMERICS_MAX_SPLIT_K slices) they met it. A whole batch within the ABI keeps the
+/// cost model's degree: there the floor was measured to cost tolerance, not gain it.
+constexpr int64_t TWO_STAGE_NUMERICS_CHAIN = 2048;
+constexpr int64_t TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024;
+
+/// The smallest two-stage degree whose slices sum at most TWO_STAGE_NUMERICS_CHAIN rows of a
+/// @p reduction (N * Ho * Wo) long reduction, capped at TWO_STAGE_NUMERICS_MAX_SPLIT_K.
+inline int64_t twoStageNumericsFloor(int64_t reduction)
+{
+    return std::min(TWO_STAGE_NUMERICS_MAX_SPLIT_K,
+                    std::max<int64_t>(1, ceilDiv(reduction, TWO_STAGE_NUMERICS_CHAIN)));
+}
+
 /// Python resolver exactly. Returns std::nullopt for a single-stage instance with split_k < 1
 /// (the Python resolver raises) and for a two_stage instance the cost model cannot split at
 /// all (see selectSplitKDegree) -- a real "this instance cannot run this problem" refusal,
-/// not a degree.
-inline std::optional<int64_t>
-    resolveWgradSplitK(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
+/// not a degree. On a batch slice (@p batchSlice, batchSplitPlan) a two-stage instance's
+/// degree is raised to the numerics floor (twoStageNumericsFloor); a floor past the z budget
+/// has no degree, since a clamped floor would leave longer slices. The Python adapter plans
+/// no batch slices.
+inline std::optional<int64_t> resolveWgradSplitK(const Problem& p,
+                                                 const Geometry& g,
+                                                 const ImplicitInstance& instance,
+                                                 bool batchSlice = false)
 {
     if(!instance.twoStage && instance.splitK == 1)
     {
@@ -1023,18 +1048,28 @@ inline std::optional<int64_t>
         reduction.workspaceCopies = effectiveWsReplicas(instance.wsReplicas);
         reduction.atomicBytesPerLatency = split_k_cost_model::ATOMIC_BYTES_PER_LATENCY_FP32;
         reduction.maxSplitK = 0;
-        return selectSplitKDegree(m,
-                                  n,
-                                  k,
-                                  batch,
-                                  OPERAND_BYTES,
-                                  OUTPUT_BYTES,
-                                  instance.tileM,
-                                  instance.tileN,
-                                  instance.tileK,
-                                  wavesPerBlock,
-                                  reduction,
-                                  /*allowUnsplit=*/false);
+        const auto sel = selectSplitKDegree(m,
+                                            n,
+                                            k,
+                                            batch,
+                                            OPERAND_BYTES,
+                                            OUTPUT_BYTES,
+                                            instance.tileM,
+                                            instance.tileN,
+                                            instance.tileK,
+                                            wavesPerBlock,
+                                            reduction,
+                                            /*allowUnsplit=*/false);
+        if(!sel || instance.wsStore || !batchSlice)
+        {
+            return sel;
+        }
+        const auto numericsFloor = twoStageNumericsFloor(k);
+        if(numericsFloor > MAX_GRID_DIM / batch)
+        {
+            return std::nullopt;
+        }
+        return std::max(*sel, numericsFloor);
     }
     SplitKReduction reduction{};
     reduction.workspace = false;
@@ -1302,7 +1337,8 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
 /// over the unmerged problem, gz = groups/group_merge * splitK; group_merge is depthwise-
 /// only, and its plans are among the golden-vector digests), then dispatch to the single- or two-
 /// stage leg.
-inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance& instance)
+inline std::optional<Plan>
+    implicitPlan(const Problem& p, const ImplicitInstance& instance, bool batchSlice = false)
 {
     const auto g = deriveGeometry(p);
     if(!g || !implicitAdmits(p, *g, instance))
@@ -1315,7 +1351,7 @@ inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance
         return std::nullopt;
     }
     const auto threads = instance.warpM * instance.warpN * instance.waveSize;
-    const auto splitKOpt = resolveWgradSplitK(p, *g, instance);
+    const auto splitKOpt = resolveWgradSplitK(p, *g, instance, batchSlice);
     if(!splitKOpt)
     {
         return std::nullopt;
@@ -2085,8 +2121,11 @@ inline std::optional<Problem> patchView(const Problem& p)
 
 /// The launch plan of @p instance on @p p, or nullopt when it does not serve @p p. The
 /// 16-bit atomic opt-out is not an argument: it is the atomic_16bit_split_k knob pin, which
-/// the SDK applies before this runs (usesPacked16BitAtomic).
-inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& instance)
+/// the SDK applies before this runs (usesPacked16BitAtomic). @p batchSlice: @p p is one
+/// slice of a batch past the i32 ABI (batchSplitPlan), whose two-stage degree takes the
+/// numerics floor (resolveWgradSplitK).
+inline std::optional<Plan>
+    instancePlan(const Problem& p, const AotInstance& instance, bool batchSlice = false)
 {
     if(instance.implicit)
     {
@@ -2098,7 +2137,7 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
         {
             return std::nullopt;
         }
-        auto plan = implicitPlan(p, *instance.implicit);
+        auto plan = implicitPlan(p, *instance.implicit, batchSlice);
         // Only an instance the graph's own problem refuses runs the patch view, and only a
         // two-stage one (not the ws-store twins): every plan the graph's problem admits
         // stays as it was. The single-stage cells are left out: on the N16 patch rows one
@@ -2107,7 +2146,7 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
         {
             if(const auto view = patchView(p))
             {
-                plan = implicitPlan(*view, *instance.implicit);
+                plan = implicitPlan(*view, *instance.implicit, batchSlice);
             }
         }
         return plan;
@@ -2237,7 +2276,7 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
     {
         auto sub = p;
         sub.n = std::min(*images, p.n - n0);
-        auto plan = instancePlan(sub, instance);
+        auto plan = instancePlan(sub, instance, /*batchSlice=*/true);
         if(!plan || plan->steps.empty())
         {
             return std::nullopt;

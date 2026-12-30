@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -456,7 +457,8 @@ TEST(TestGfx950ConvWgradLabelPlans, WsStoreDropsItsZeroFillOnlyWhenTheTailRuns)
     tailKernel.metadata["vector_size_a"] = int64_t{8};
     tailKernel.metadata["wave_size"] = int64_t{64};
     tailKernel.kernelId[0] = 0x72;
-    ASSERT_TRUE(conv_nchw::fileTranspose(ENGINE, 64, tailKernel));
+    const auto owner = std::make_shared<int>(0);
+    ASSERT_TRUE(conv_nchw::fileTranspose(ENGINE, 64, tailKernel, owner));
     const auto archive = conv_nchw::archiveOf(tailKernel);
 
     for(const auto& [p, tailRuns] : {std::pair{small, true}, std::pair{large, false}})
