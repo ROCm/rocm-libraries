@@ -81,14 +81,15 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
+from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.Attach import attachGirFrame
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelFirstLoad, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
-from .Components.LoopModel.Program import (
-    attachFrameContract, early_exit_label)
+from .Components.LoopModel.Program import early_exit_label
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
 from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
@@ -9007,14 +9008,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
         writeTokenDump(memTokenDump, moduleKernelBody.body)
+      # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
+      # kernel's actions are named first.
+      legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
       # GirContract.py states the contract of a legacy 3-LDS TDM kernel.
       if girContract is not None:
         stModule.setGirFrameContract(girContract)
-      elif kernel.get("UseLoopModel") and girFrameMode != GirFrameMode.OFF:
-        attachFrameContract(self, stModule, kernel)
+      else:
+        attachGirFrame(self, kernel, stModule, stinky_module_options, legacyFrame)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
