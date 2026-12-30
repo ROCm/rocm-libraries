@@ -49,6 +49,11 @@ if "--gtest_list_tests" in sys.argv:
     sys.exit(0)
 
 indices = Path(os.environ["HIPBLASLT_SOLUTION_INDEX_LIST"]).read_text().split()
+if mode == "race-options":
+    config = json.loads(Path(sys.argv[sys.argv.index("--config") + 1]).read_text())
+    expected = {"race": {"lds_waw": True, "lds_flush": True}}
+    if config["plugins"] != expected or "RJ_SINK_DIR" not in os.environ:
+        sys.exit(2)
 report = reports[0]
 brief = os.getenv("GTEST_BRIEF") == "1" and "--gtest_brief=0" not in sys.argv
 fail_fast = os.getenv("GTEST_FAIL_FAST") == "1" and "--gtest_fail_fast=0" not in sys.argv
@@ -107,7 +112,7 @@ class SolutionIndexDriverTest(unittest.TestCase):
         }
         self.config.write_text(json.dumps({"vm": {"gpu": {"device": device}}}))
 
-    def run_driver(self, mode, *options, env=None):
+    def run_driver(self, mode, *options, env=None, devices=None):
         return subprocess.run(
             [
                 sys.executable,
@@ -120,8 +125,7 @@ class SolutionIndexDriverTest(unittest.TestCase):
                 str(self.root),
                 "--out",
                 str(self.out),
-                "--config",
-                str(self.config),
+                *(devices or ["--config", str(self.config)]),
                 *options,
             ],
             env=dict(os.environ, SWEEP_TEST_MODE=mode, **(env or {})),
@@ -215,6 +219,73 @@ class SolutionIndexDriverTest(unittest.TestCase):
             {False},
         )
         self.assertEqual(json.loads(self.config.read_text()), config)
+
+    def test_race_options_come_from_the_config_and_the_option(self):
+        config = json.loads(self.config.read_text())
+        config["plugins"] = {"race": {"lds_waw": True, "lds_flush": False}, "other": {}}
+        self.config.write_text(json.dumps(config))
+        run = self.run_driver("race-options", '--race-options={"lds_flush": true}')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        for options in (
+            ("--race-options=[]",),
+            ("--race-options={",),
+            ("--no-race", '--race-options={"lds_waw": true}'),
+        ):
+            with self.subTest(options=options):
+                run = self.run_driver("pass", *options)
+                self.assertEqual(run.returncode, 2, run.stderr)
+
+    def test_gfx1250_devices_keep_whole_xcds(self):
+        configs = self.root / "configs"
+        configs.mkdir()
+        device = {
+            "gfx_target_version": 120500,
+            "device_id": 30145,
+            "simd_count": 1024,
+            "simd_per_cu": 4,
+        }
+
+        def ranges(**ends):
+            return [{"var_name": v, "start": 0, "end": end} for v, end in ends.items()]
+
+        links = [
+            {
+                "pattern": "xcd[i].l2.req -> iod[i/4].msc.cpl_[i%4]",
+                "for_ranges": ranges(i=8),
+            },
+            {"pattern": "xcd[i].se[j].cu[k].req", "for_ranges": ranges(i=8, j=2, k=16)},
+            {
+                "pattern": "iod[i].peer_req -> iod[j].peer_cpl",
+                "for_ranges": ranges(i=2, j=2),
+            },
+        ]
+        nodes = [{"name": "iod[0:2]"}, {"name": "xcd[0:8]", "children": []}]
+        stock = {
+            "vm": {"gpu": {"device": device}},
+            "topology": {"root": {"name": "soc", "children": nodes}, "links": links},
+        }
+        (configs / "gfx1250_mi455x.json").write_text(json.dumps(stock))
+        run = self.run_driver(
+            "pass", devices=["--target", "gfx1250", "--configs", str(configs)]
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        (run_dir,) = self.out.glob("run-*")
+        for number, xcds in enumerate((8, 6, 3)):
+            with self.subTest(xcds=xcds):
+                config = json.loads((run_dir / f"device-{number}.json").read_text())
+                gpu = config["vm"]["gpu"]["device"]
+                self.assertEqual(gpu["simd_count"] // gpu["simd_per_cu"], 32 * xcds)
+                self.assertIn(f"{32 * xcds} CUs", gpu["marketing_name"])
+                topology = config["topology"]
+                self.assertEqual(
+                    topology["root"]["children"][1]["name"], f"xcd[0:{xcds}]"
+                )
+                ends = [
+                    [bounds["end"] for bounds in link["for_ranges"]]
+                    for link in topology["links"]
+                ]
+                self.assertEqual(ends, [[xcds], [xcds, 2, 16], [2, 2]])
 
     def test_known_failure_matches_only_its_device_reason_and_review_window(self):
         path = self.root / "known.json"

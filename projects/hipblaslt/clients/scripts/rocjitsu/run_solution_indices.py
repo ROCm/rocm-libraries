@@ -23,6 +23,8 @@ review date. --max-multiply-adds records larger cases as EXCLUDED.
 With --no-race, cases still check their numerical results but not the race log,
 so neither races nor the one dispatch of the intended kernel are checked. Each
 entry's race_log_checked field records which kind of sweep produced it.
+Otherwise the race plugin keeps the options a --config file gives it, with
+--race-options (a JSON object, for example '{"lds_waw": true}') on top.
 
 Example, the third of eight shards of every gfx950 index::
 
@@ -49,7 +51,8 @@ from datetime import date
 from pathlib import Path
 
 # The emulated devices each target's libraries need, from rocjitsu's stock
-# config for the target: PCI chip ID and CU count, most general first.
+# config for the target: PCI chip ID and CU count, or XCD count, most general
+# first.
 TARGET_DEVICES = {
     "gfx942": (
         "gfx942_cdna3.json",
@@ -59,6 +62,10 @@ TARGET_DEVICES = {
         "gfx950_mi350x.json",
         [{"pci": 0x75A3}, {"pci": 0x75A8}, {"pci": 0x75A3, "cus": 128}],
     ),
+    # The runtime sizes clusters by the CUs of a shader engine, so smaller
+    # gfx1250 devices drop whole XCDs; a lower CU count alone stops kernels
+    # with large clusters from launching.
+    "gfx1250": ("gfx1250_mi455x.json", [{}, {"xcds": 6}, {"xcds": 3}]),
 }
 
 SUITE = "Library/SolutionIndexTest"
@@ -84,6 +91,29 @@ MAX_INDEX = 2**31 - 1
 KERNEL = re.compile(r"^solution index [0-9]+, kernel (\S+?)(?: \(|$)", re.M)
 
 
+def keep_xcds(config, xcds):
+    """Keep the first xcds of the config's XCDs, each with all of its CUs."""
+    topology = config["topology"]
+    nodes = [
+        node
+        for node in topology["root"]["children"]
+        if re.fullmatch(r"xcd\[0:[0-9]+\]", node["name"])
+    ]
+    if len(nodes) != 1:
+        raise ValueError("the config's topology has no single xcd[0:N] node")
+    total = int(nodes[0]["name"][6:-1])
+    if not 0 < xcds <= total:
+        raise ValueError(f"cannot keep {xcds} of {total} XCDs")
+    nodes[0]["name"] = f"xcd[0:{xcds}]"
+    for link in topology["links"]:
+        if link["pattern"].startswith("xcd[i]"):
+            for bounds in link.get("for_ranges", []):
+                if bounds["var_name"] == "i" and bounds["end"] == total:
+                    bounds["end"] = xcds
+    gpu = config["vm"]["gpu"]["device"]
+    gpu["simd_count"] = gpu["simd_count"] // total * xcds
+
+
 def target_configs(args):
     """Build the stock configurations for the requested target's devices."""
     name, devices = TARGET_DEVICES[args.target]
@@ -103,6 +133,8 @@ def target_configs(args):
             gpu["device_id"] = device["pci"]
         if "cus" in device:
             gpu["simd_count"] = device["cus"] * gpu["simd_per_cu"]
+        if "xcds" in device:
+            keep_xcds(config, device["xcds"])
         cus = gpu["simd_count"] // gpu["simd_per_cu"]
         gpu["marketing_name"] = (
             f"{args.target} emulated PCI {gpu['device_id']:#x}, {cus} CUs"
@@ -321,8 +353,11 @@ def run_once(args, config_path, out, indices):
     if args.max_multiply_adds is not None:
         env["HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS"] = str(args.max_multiply_adds)
     if args.race:
-        # The cases read the race plugin's log to check races and dispatches.
-        config["plugins"] = {"race": {}}
+        # The cases read the race plugin's log to check races and dispatches,
+        # so no other plugin runs; the race plugin keeps its options.
+        plugins = config.get("plugins")
+        race = plugins.get("race") if isinstance(plugins, dict) else None
+        config["plugins"] = {"race": {**(race or {}), **args.race_options}}
         config["sinks"] = {"types": ["file"], "dir": str(out)}
         env["RJ_SINK_DIR"] = str(out)
     (out / "config.json").write_text(json.dumps(config))
@@ -451,6 +486,16 @@ def positive_float(text):
     value = float(text)
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError("expected a finite positive duration")
+    return value
+
+
+def json_object(text):
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"invalid JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError("expected a JSON object")
     return value
 
 
@@ -584,9 +629,17 @@ def main():
         action="store_false",
         help="Run without the race plugin, for targets it does not support",
     )
+    parser.add_argument(
+        "--race-options",
+        type=json_object,
+        default={},
+        help="JSON object of race plugin options, over those of --config files",
+    )
     args = parser.parse_args()
     if args.batch_size <= 0 or args.workers <= 0:
         parser.error("--batch-size and --workers must be positive")
+    if args.race_options and not args.race:
+        parser.error("--race-options needs the race plugin")
     if args.max_multiply_adds is not None and not 0 <= args.max_multiply_adds < 2**64:
         parser.error("--max-multiply-adds must be an unsigned 64-bit integer")
 
