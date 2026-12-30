@@ -3807,13 +3807,13 @@ namespace
 
     std::vector<uint8_t> mxScaleBytes(const roc::hostnumerics::Tensor& scales)
     {
-        std::vector<size_t> all(scales.elementCount());
-        std::iota(all.begin(), all.end(), size_t{0});
-        const auto flat = scales.copySelectedElements(
-            all, roc::hostnumerics::Permutation::identity(scales.shape().rank()));
+        const auto           bytes = scales.rawEncodedBackingStorage();
         std::vector<uint8_t> result;
-        for(const std::byte byte : flat.rawEncodedBackingStorage())
-            result.push_back(std::to_integer<uint8_t>(byte));
+        scales.shape().forEachCoordinateLastDimensionFastest([&](auto coordinates) {
+            const auto offset = scales.layout().elementOffset(coordinates);
+            ASSERT_TRUE(offset);
+            result.push_back(std::to_integer<uint8_t>(bytes[*offset]));
+        });
         return result;
     }
 
@@ -3841,6 +3841,29 @@ TEST(TileMxScalesAlongFreeDimension, PartialLastTileStopsAtTheFreeDimension)
 {
     const auto tiled = dt::tileMxScalesAlongFreeDimension(mxScales(kE8, {3, 1}, {5, 9, 4}), 0, 2);
     EXPECT_EQ(mxScaleBytes(tiled), (std::vector<uint8_t>{9, 4}));
+}
+
+TEST(TileMxScalesAlongFreeDimension, ReversedRowsWithPaddingKeepSourceBytes)
+{
+    const std::vector<uint8_t> bytes{255, 7, 8, 255, 3, 20, 255, 10, 1, 255};
+    const auto                 storage = mxScales(kE8, {bytes.size()}, bytes);
+    const auto                 scales  = storage.shareStorageWithLayout({{3, 2}, {-3, 1}, 7});
+    const auto                 maximum = dt::tileMxScalesAlongFreeDimension(scales, 0, 2);
+    const auto first  = dt::tileMxScalesAlongFreeDimension(scales, 0, 2, InitMode::Maf2_0);
+    const auto varied = dt::varyMxScaleTiles(scales, 0);
+    EXPECT_EQ(mxScaleBytes(maximum), (std::vector<uint8_t>{10, 20, 7, 8}));
+    EXPECT_EQ(mxScaleBytes(first), (std::vector<uint8_t>{10, 1, 7, 8}));
+    EXPECT_EQ(mxScaleBytes(varied), (std::vector<uint8_t>{8, 1, 2, 21, 7, 10}));
+    EXPECT_EQ(mxScaleBytes(storage), bytes);
+}
+
+TEST(TileMxScalesAlongFreeDimension, BroadcastColumnsVaryIndependently)
+{
+    const auto scales = mxScales(kE8, {2, 1}, {10, 20}).broadcastTo({2, 3});
+    const auto tiled  = dt::tileMxScalesAlongFreeDimension(scales, 1, 2);
+    EXPECT_EQ(mxScaleBytes(tiled), (std::vector<uint8_t>{10, 10, 20, 20}));
+    EXPECT_EQ(mxScaleBytes(dt::varyMxScaleTiles(tiled, 1)), (std::vector<uint8_t>{8, 9, 20, 21}));
+    EXPECT_EQ(mxScaleBytes(scales), (std::vector<uint8_t>{10, 10, 10, 20, 20, 20}));
 }
 
 // The maximum keeps NaN, whose 0xFF byte orders above every finite E8M0 scale.

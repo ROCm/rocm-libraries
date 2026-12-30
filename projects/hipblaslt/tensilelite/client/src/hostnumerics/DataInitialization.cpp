@@ -8,12 +8,17 @@
 #include <TensileLite/Client/hostnumerics/DataInitializationHelpers.hpp>
 
 #include <TensileLite/Client/hostnumerics/HostNumericsBridge.hpp>
+#include <TensileLite/Client/hostnumerics/MafInitialization.hpp>
+#include <TensileLite/Client/hostnumerics/MxOperand.hpp>
 #include <roc/hostnumerics/generation.hpp>
 #include <roc/hostnumerics/structured_sparsity.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -55,6 +60,14 @@ namespace TensileLite::Client
         using roc::hostnumerics::StructuredSparsitySelection;
         using roc::hostnumerics::StructuredSparsitySliceRange;
         using roc::hostnumerics::Tensor;
+
+        hipblaslt::hostnumerics::maf::Mode mafMode(InitMode mode)
+        {
+            using hipblaslt::hostnumerics::maf::Mode;
+            return mode == InitMode::Maf1_0            ? Mode::Maf1
+                   : mode == InitMode::Maf2_0UnitScale ? Mode::Maf2UnitScale
+                                                       : Mode::Maf2;
+        }
 
         GenerationRecipe generationRecipe(rocisa::DataType      dataType,
                                           InitMode              mode,
@@ -362,7 +375,7 @@ namespace TensileLite::Client
                           ? 1
                           : 2;
                 hipblaslt::hostnumerics::maf::fill(
-                    destination, hostnumerics::detail::mafMode(mode), operand, key.batchIndex);
+                    destination, mafMode(mode), operand, key.batchIndex);
                 return;
             }
             const auto order = roc::hostnumerics::Permutation::reverse(destination.shape().rank());
@@ -467,91 +480,415 @@ namespace TensileLite::Client
                                           key);
     }
 
-    void hostnumerics::detail::initializeMxDataIndependently(
-        rocisa::DataType                   dataType,
-        rocisa::DataType                   scaleType,
-        InitMode                           dataInitialization,
-        InitMode                           scaleInitialization,
-        uint64_t                           seed,
-        const roc::hostnumerics::MxTensor& generated)
+    namespace
     {
-        initializeStorageWithHostNumerics(generated.data.type(),
-                                          dataType,
-                                          dataInitialization,
-                                          generated.data.layout(),
-                                          generated.data.rawEncodedBackingStorage(),
-                                          true,
-                                          {seed, 0});
-        // Natural MX scale coordinates reverse the operand's dimension order.
-        const auto scales = generated.scales.permute(roc::hostnumerics::Permutation{1, 0});
-        initializeStorageWithHostNumerics(scales.type(),
-                                          scaleType,
-                                          scaleInitialization,
-                                          scales.layout(),
-                                          scales.rawEncodedBackingStorage(),
-                                          true,
-                                          {seed, 0});
-    }
-
-    void hostnumerics::detail::initializeKFastTrigonometricMxFp8(
-        const roc::hostnumerics::MxTensor&         generated,
-        const roc::hostnumerics::GenerationRecipe& recipe)
-    {
-        using namespace roc::hostnumerics;
-        constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
-                                                     IntegerOverflow::Identity};
-        constexpr int                     scaleBias         = 127;
-        constexpr int                     fractionBits      = 3;
-        constexpr int                     minNormalExponent = -6;
-
-        const auto& shape = generated.data.shape();
-        const auto  samples = generate(ScalarType::Float64,
-                                      Layout::contiguousFirstDimensionFastest(shape),
-                                      recipe,
-                                      Permutation{1, 0});
-        for(size_t column = 0; column < shape[1]; ++column)
+        void initializeMxDataIndependently(rocisa::DataType                   dataType,
+                                           rocisa::DataType                   scaleType,
+                                           InitMode                           dataInitialization,
+                                           InitMode                           scaleInitialization,
+                                           uint64_t                           seed,
+                                           const roc::hostnumerics::MxTensor& generated)
         {
-            size_t start = 0;
-            for(size_t block = 0; start < shape[0]; ++block)
-            {
-                const size_t end         = start + std::min(generated.blockSize, shape[0] - start);
-                double       exponentSum = 0.0;
-                size_t       nonzero     = 0;
-                for(size_t row = start; row < end; ++row)
-                {
-                    const double value = samples.loadAs<double>({row, column}, conversion);
-                    if(value != 0.0)
-                    {
-                        exponentSum += std::ilogb(value);
-                        ++nonzero;
-                    }
-                }
+            initializeStorageWithHostNumerics(generated.data.type(),
+                                              dataType,
+                                              dataInitialization,
+                                              generated.data.layout(),
+                                              generated.data.rawEncodedBackingStorage(),
+                                              true,
+                                              {seed, 0});
+            // Natural MX scale coordinates reverse the operand's dimension order.
+            const auto scales = generated.scales.permute(roc::hostnumerics::Permutation{1, 0});
+            initializeStorageWithHostNumerics(scales.type(),
+                                              scaleType,
+                                              scaleInitialization,
+                                              scales.layout(),
+                                              scales.rawEncodedBackingStorage(),
+                                              true,
+                                              {seed, 0});
+        }
 
-                // The mean of the sample exponents varies between blocks. The peak
-                // of a block of cosine samples is almost always near one.
-                const int scaleExponent
-                    = nonzero == 0 ? 0
-                                   : static_cast<int>(std::round(scaleBias + exponentSum / nonzero))
-                                         - scaleBias;
-                generated.scales.storeFrom(
-                    {column, block}, std::ldexp(1.0, scaleExponent), conversion);
-                for(size_t row = start; row < end; ++row)
+        void initializeKFastTrigonometricMxFp8(const roc::hostnumerics::MxTensor&         generated,
+                                               const roc::hostnumerics::GenerationRecipe& recipe)
+        {
+            using namespace roc::hostnumerics;
+            constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                         IntegerOverflow::Identity};
+            constexpr int                     scaleBias         = 127;
+            constexpr int                     fractionBits      = 3;
+            constexpr int                     minNormalExponent = -6;
+
+            const auto& shape   = generated.data.shape();
+            const auto  samples = generate(ScalarType::Float64,
+                                          Layout::contiguousFirstDimensionFastest(shape),
+                                          recipe,
+                                          Permutation{1, 0});
+            for(size_t column = 0; column < shape[1]; ++column)
+            {
+                size_t start = 0;
+                for(size_t block = 0; start < shape[0]; ++block)
                 {
-                    const double value = std::ldexp(
-                        samples.loadAs<double>({row, column}, conversion), -scaleExponent);
-                    // Truncate at the FP8 precision before encoding. Below the normal
-                    // range the subnormal step stays fixed at 2^-9.
-                    const int valueExponent = value == 0.0 ? minNormalExponent : std::ilogb(value);
-                    const int shift = fractionBits - std::max(valueExponent, minNormalExponent);
-                    generated.data.storeFrom(
-                        {row, column},
-                        std::ldexp(std::trunc(std::ldexp(value, shift)), -shift),
-                        conversion);
+                    const size_t end = start + std::min(generated.blockSize, shape[0] - start);
+                    double       exponentSum = 0.0;
+                    size_t       nonzero     = 0;
+                    for(size_t row = start; row < end; ++row)
+                    {
+                        const double value = samples.loadAs<double>({row, column}, conversion);
+                        if(value != 0.0)
+                        {
+                            exponentSum += std::ilogb(value);
+                            ++nonzero;
+                        }
+                    }
+
+                    // The mean of the sample exponents varies between blocks. The peak
+                    // of a block of cosine samples is almost always near one.
+                    const int scaleExponent
+                        = nonzero == 0
+                              ? 0
+                              : static_cast<int>(std::round(scaleBias + exponentSum / nonzero))
+                                    - scaleBias;
+                    generated.scales.storeFrom(
+                        {column, block}, std::ldexp(1.0, scaleExponent), conversion);
+                    for(size_t row = start; row < end; ++row)
+                    {
+                        const double value = std::ldexp(
+                            samples.loadAs<double>({row, column}, conversion), -scaleExponent);
+                        // Truncate at the FP8 precision before encoding. Below the normal
+                        // range the subnormal step stays fixed at 2^-9.
+                        const int valueExponent
+                            = value == 0.0 ? minNormalExponent : std::ilogb(value);
+                        const int shift = fractionBits - std::max(valueExponent, minNormalExponent);
+                        generated.data.storeFrom(
+                            {row, column},
+                            std::ldexp(std::trunc(std::ldexp(value, shift)), -shift),
+                            conversion);
+                    }
+                    start = end;
                 }
-                start = end;
             }
         }
-    }
+
+        roc::hostnumerics::MxScaleGeneration mxScaleGeneration(InitMode mode)
+        {
+            using roc::hostnumerics::MxScaleGenerationMode;
+            using roc::hostnumerics::Tensor;
+            switch(mode)
+            {
+            case InitMode::Zero:
+                return Tensor(0.0);
+            case InitMode::Two:
+                return Tensor(2.0);
+            case InitMode::Max:
+                return Tensor(std::numeric_limits<float>::max());
+            case InitMode::NaN:
+            case InitMode::BadInput:
+                return Tensor(std::numeric_limits<float>::quiet_NaN());
+            case InitMode::One:
+            case InitMode::NegOne:
+            case InitMode::DenormMin:
+            case InitMode::DenormMax:
+            case InitMode::Inf:
+            case InitMode::BadOutput:
+            case InitMode::Identity:
+            case InitMode::SerialIdx:
+            case InitMode::SerialDim0:
+            case InitMode::SerialDim1:
+            case InitMode::Random:
+                return Tensor(1.0);
+            case InitMode::TrigSin:
+            case InitMode::TrigCos:
+            case InitMode::TrigAbsSin:
+            case InitMode::TrigAbsCos:
+            case InitMode::RandomNarrow:
+            case InitMode::RandomNegPosLimited:
+            case InitMode::TrigIndSin:
+            case InitMode::TrigIndCos:
+            case InitMode::TrigIndAbsSin:
+            case InitMode::TrigIndAbsCos:
+            case InitMode::UniformLowPrecision:
+                return MxScaleGenerationMode::Derived;
+            case InitMode::Maf2_0:
+            case InitMode::Maf2_0UnitScale:
+            case InitMode::Maf1_0:
+            case InitMode::Free:
+            case InitMode::Count:
+                break;
+            }
+            throw std::runtime_error("Unsupported TensileLite MX scale initialization.");
+        }
+
+        roc::hostnumerics::MxTensor
+            generateQuantizedMx(const roc::hostnumerics::Shape&        shape,
+                                InitMode                               mode,
+                                uint64_t                               seed,
+                                roc::hostnumerics::MxGenerationOptions options)
+        {
+            using namespace roc::hostnumerics;
+            const auto        dataType = options.dataType;
+            const Permutation order{1, 0};
+            auto              quantize = [&](GenerationRecipe::Component component) {
+                return generateMx(
+                    shape, GenerationRecipe::realOnly(std::move(component), seed), order, options);
+            };
+
+            switch(mode)
+            {
+            case InitMode::Zero:
+                return quantize(GenerationRecipe::constant(0));
+            case InitMode::One:
+                return quantize(GenerationRecipe::constant(1.0));
+            case InitMode::Two:
+                return quantize(GenerationRecipe::constant(2.0));
+            case InitMode::NegOne:
+                return quantize(GenerationRecipe::constant(-1.0));
+            case InitMode::Max:
+                return quantize(GenerationRecipe::typeMaximum());
+            case InitMode::DenormMin:
+                return quantize(GenerationRecipe::typeDenormalMinimum());
+            case InitMode::DenormMax:
+                return quantize(GenerationRecipe::typeDenormalMaximum());
+            case InitMode::NaN:
+            case InitMode::BadInput:
+                return quantize(
+                    GenerationRecipe::constant(std::numeric_limits<double>::quiet_NaN()));
+            case InitMode::Inf:
+            case InitMode::BadOutput:
+                return quantize(GenerationRecipe::typeInfinity());
+            case InitMode::Identity:
+                return quantize(GenerationRecipe::constant(1).onDiagonal(0, 1));
+            case InitMode::SerialIdx:
+            case InitMode::SerialDim0:
+            case InitMode::SerialDim1:
+                return quantize(GenerationRecipe::affineIndexRemainder(
+                    {.dimensionCoefficients = {static_cast<int64_t>(shape[1] % 256U), 1},
+                     .positiveDivisor       = 256}));
+            case InitMode::TrigSin:
+            case InitMode::TrigCos:
+            case InitMode::TrigAbsSin:
+            case InitMode::TrigAbsCos:
+            case InitMode::TrigIndSin:
+            case InitMode::TrigIndCos:
+            case InitMode::TrigIndAbsSin:
+            case InitMode::TrigIndAbsCos:
+            {
+                const auto source
+                    = GenerationRecipe::uniformReal(
+                          {.lower = 0.0, .upper = 6.28318530717958647692528676655900576})
+                          .cos();
+                if(dataType == ScalarType::Float8E4M3 && options.scaleType == ScalarType::E8M0Zero
+                   && options.usesDerivedScales())
+                {
+                    auto generated = MxTensor::allocate(shape,
+                                                        dataType,
+                                                        options.scaleType,
+                                                        options.leadingDimension,
+                                                        options.blockAxis,
+                                                        options.blockSize);
+                    initializeKFastTrigonometricMxFp8(generated,
+                                                      GenerationRecipe::realOnly(source, seed));
+                    return generated;
+                }
+                return quantize(source);
+            }
+            case InitMode::Random:
+            {
+                std::pair<int, int> range{1, 10};
+                if(dataType == ScalarType::Float4E2M1)
+                    range = {-4, 4};
+                else if(dataType == ScalarType::Float6E2M3)
+                    range = {-7, 7};
+                else if(dataType == ScalarType::Float6E3M2)
+                    range = {-28, 28};
+                return quantize(GenerationRecipe::uniformInteger(
+                    {.lower = range.first, .upper = range.second}));
+            }
+            case InitMode::RandomNarrow:
+            case InitMode::RandomNegPosLimited:
+            case InitMode::UniformLowPrecision:
+            {
+                const double bound            = mode == InitMode::UniformLowPrecision ? 6.0 : 1.0;
+                options.representedValueRange = MxRepresentedValueRange{-bound, bound};
+                return quantize(GenerationRecipe::uniformReal({-bound, bound}));
+            }
+            case InitMode::Maf2_0:
+            case InitMode::Maf2_0UnitScale:
+            case InitMode::Maf1_0:
+            case InitMode::Free:
+            case InitMode::Count:
+                break;
+            }
+            throw std::runtime_error("Unsupported TensileLite MX data initialization.");
+        }
+    } // namespace
+
+    namespace hostnumerics::detail
+    {
+        roc::hostnumerics::MxTensor generateMxData(rocisa::DataType         dataType,
+                                                   rocisa::DataType         scaleType,
+                                                   roc::hostnumerics::Shape shape,
+                                                   size_t                   leadingDimension,
+                                                   size_t                   blockAxis,
+                                                   size_t                   blockSize,
+                                                   InitMode                 dataInitialization,
+                                                   InitMode                 scaleInitialization,
+                                                   uint64_t                 seed,
+                                                   bool                     independentData,
+                                                   size_t                   operand,
+                                                   size_t                   batchIndex)
+        {
+            using roc::hostnumerics::ScalarType;
+            const ScalarType hostDataType = toHostNumericsScalarType(dataType);
+            if(leadingDimension > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
+                throw std::runtime_error("TensileLite MX leading dimension exceeds ptrdiff_t.");
+            if(shape.rank() != 2 || leadingDimension < shape[0])
+                throw std::runtime_error(
+                    "Invalid TensileLite MX matrix shape or leading dimension.");
+            if(blockAxis == 1 && !independentData && dataInitialization != InitMode::Maf1_0)
+            {
+                auto canonical = generateMxData(dataType,
+                                                scaleType,
+                                                {shape[1], shape[0]},
+                                                shape[1],
+                                                0,
+                                                blockSize,
+                                                dataInitialization,
+                                                scaleInitialization,
+                                                seed,
+                                                false,
+                                                operand,
+                                                batchIndex);
+                return hipblaslt::hostnumerics::storeMxWithKAlongColumns(
+                    canonical, static_cast<ptrdiff_t>(leadingDimension));
+            }
+            const bool maf = isMaf(dataInitialization);
+            const auto hostScaleType
+                = maf && (scaleType == rocisa::DataType::None || scaleType == rocisa::DataType::E8)
+                      ? ScalarType::E8M0
+                      : toHostNumericsMxScaleType(scaleType);
+            if(independentData)
+            {
+                // The client initializes each buffer separately. A valid scale descriptor
+                // can use a type outside the coordinated MX generator's format pairs.
+                using namespace roc::hostnumerics;
+                if(blockAxis > 1 || blockSize == 0)
+                    throw std::invalid_argument("Invalid TensileLite MX block axis or size.");
+                const size_t blocks
+                    = shape[blockAxis] / blockSize + (shape[blockAxis] % blockSize != 0);
+                const Shape scaleShape
+                    = blockAxis == 0 ? Shape{shape[1], blocks} : Shape{blocks, shape[0]};
+                MxTensor generated{
+                    Tensor(hostDataType,
+                           Layout(shape, {1, static_cast<ptrdiff_t>(leadingDimension)}, 0)),
+                    Tensor(hostScaleType, scaleShape),
+                    blockAxis,
+                    blockSize};
+                initializeMxDataIndependently(
+                    dataType, scaleType, dataInitialization, scaleInitialization, seed, generated);
+                return generated;
+            }
+            if(maf)
+            {
+                auto generated = roc::hostnumerics::MxTensor::allocate(
+                    std::move(shape),
+                    hostDataType,
+                    hostScaleType,
+                    static_cast<ptrdiff_t>(leadingDimension),
+                    blockAxis,
+                    blockSize);
+                hipblaslt::hostnumerics::maf::fill(
+                    generated, mafMode(dataInitialization), operand, batchIndex);
+                return generated;
+            }
+            return generateQuantizedMx(
+                shape,
+                dataInitialization,
+                seed,
+                {.dataType         = hostDataType,
+                 .scaleType        = hostScaleType,
+                 .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
+                 .blockAxis        = blockAxis,
+                 .blockSize        = blockSize,
+                 .scale            = mxScaleGeneration(scaleInitialization)});
+        }
+
+        roc::hostnumerics::Tensor
+            tileMxScalesAlongFreeDimension(const roc::hostnumerics::Tensor& scales,
+                                           size_t                           freeAxis,
+                                           size_t                           freeBlock,
+                                           InitMode                         dataInit)
+        {
+            const auto& shape = scales.shape();
+            if(shape.rank() != 2 || freeAxis > 1 || freeBlock == 0)
+                throw std::invalid_argument(
+                    "MX scale tiling requires a rank-two tensor, a valid free axis and a "
+                    "nonzero tile extent.");
+            const size_t free  = shape[freeAxis];
+            const size_t tiles = free / freeBlock + static_cast<size_t>(free % freeBlock != 0);
+            const Shape  tiledShape
+                = freeAxis == 0 ? Shape{tiles, shape[1]} : Shape{shape[0], tiles};
+            Tensor tiled(scales.type(), tiledShape);
+            if(tiled.elementCount() == 0)
+                return tiled;
+
+            const Layout& layout = scales.layout();
+            if(isMaf(dataInit) || !isUnsignedExponentScale(scales.type()) || freeBlock == 1
+               || layout.stride(freeAxis) == 0)
+            {
+                // The first element of each tile is a strided view of the input.
+                std::vector<ptrdiff_t> strides{layout.stride(0), layout.stride(1)};
+                if(tiles > 1)
+                    strides[freeAxis] *= static_cast<ptrdiff_t>(freeBlock);
+                tiled.copyLogicalElementsFrom(scales.shareStorageWithLayout(
+                    Layout(tiledShape, std::move(strides), layout.offset())));
+                return tiled;
+            }
+
+            // E8M0 codes increase with the exponent, with NaN (0xff) last.
+            const auto input  = scales.rawEncodedBackingStorage();
+            const auto output = tiled.rawEncodedBackingStorage();
+            const auto stride = layout.stride(freeAxis);
+            for(size_t row = 0; row < tiledShape[0]; ++row)
+                for(size_t column = 0; column < tiledShape[1]; ++column)
+                {
+                    std::array<size_t, 2> start{row, column};
+                    start[freeAxis] *= freeBlock;
+                    const size_t count   = std::min(freeBlock, free - start[freeAxis]);
+                    const auto*  first   = input.data() + *layout.elementOffset(start);
+                    auto         maximum = *first;
+                    for(size_t i = 1; i < count; ++i)
+                        maximum = std::max(maximum, first[static_cast<ptrdiff_t>(i) * stride]);
+                    output[row * tiledShape[1] + column] = maximum;
+                }
+            return tiled;
+        }
+
+        // Uniform exponents can hide a kernel reading the wrong scale row. Offset each
+        // finite, nonzero code by up to two powers of two for both kernel and reference.
+        roc::hostnumerics::Tensor varyMxScaleTiles(const roc::hostnumerics::Tensor& scales,
+                                                   size_t                           freeAxis)
+        {
+            const auto& shape = scales.shape();
+            if(shape.rank() != 2 || freeAxis > 1 || !isUnsignedExponentScale(scales.type()))
+                throw std::invalid_argument(
+                    "MX scale variation requires rank-two E8M0 scales and a valid free axis.");
+            Tensor varied(scales.type(), shape);
+            varied.copyLogicalElementsFrom(scales);
+            const auto bytes = varied.rawEncodedBackingStorage();
+            for(size_t row = 0; row < shape[0]; ++row)
+                for(size_t column = 0; column < shape[1]; ++column)
+                {
+                    auto&     byte  = bytes[row * shape[1] + column];
+                    const int value = std::to_integer<int>(byte);
+                    if(value == 0x00 || value == 0xFF)
+                        continue;
+                    const size_t tile  = freeAxis == 0 ? row : column;
+                    const size_t block = freeAxis == 0 ? column : row;
+                    const int    delta = static_cast<int>((tile + 2 * block) % 5) - 2;
+                    byte               = static_cast<std::byte>(std::clamp(value + delta, 1, 254));
+                }
+            return varied;
+        }
+    } // namespace hostnumerics::detail
 
     double hostnumericsDoubleValue(InitMode mode, DataInitializationKey key, double freeValue)
     {
