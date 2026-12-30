@@ -48,6 +48,94 @@ ROCSOLVER_BEGIN_NAMESPACE
 #define SYEVJ_BDIM \
     ROCSOLVER_ASAN_VALUE(256, 1024) // Max number of threads per thread-block used in syevj_small kernel
 
+/** SYEVJ_SCALE_ON_OVERFLOW is called by every thread of the workgroup once A is in Acpy, with
+    res and diag the workgroup-uniform squared Frobenius norms of the off-diagonal and diagonal.
+    If their sum overflowed, it scales Acpy by a power of two, recomputes res and diag,
+    and returns the scale for the caller to divide back out of W and the residual; otherwise it
+    returns 1 and changes nothing. Active threads own rows tid, tid + dimx, ... of Acpy. **/
+template <typename T, typename S>
+__device__ S syevj_scale_on_overflow(const rocblas_int tid,
+                                     const rocblas_int dimx,
+                                     const bool active,
+                                     const rocblas_int n,
+                                     T* Acpy,
+                                     S* sh,
+                                     S& res,
+                                     S& diag)
+{
+    if(!std::isinf(res + diag))
+        return S(1);
+
+    // overflow-safe magnitude
+    S amax = 0;
+    if(active)
+    {
+        for(rocblas_int i = tid; i < n; i += dimx)
+            for(rocblas_int j = 0; j < n; j++)
+                amax = std::max(amax,
+                                std::max(std::abs(std::real(Acpy[i + j * n])),
+                                         std::abs(std::imag(Acpy[i + j * n]))));
+        sh[tid] = amax;
+    }
+    __syncthreads();
+    amax = 0;
+    for(rocblas_int i = 0; i < dimx; i++)
+        amax = std::max(amax, sh[i]);
+    __syncthreads();
+
+    // an infinite entry cannot be scaled; leave it as before
+    if(!std::isfinite(amax))
+        return S(1);
+
+    // scale amax just below 2^t, the largest power of two with n^2 * 4^t finite, so small
+    // entries stay as far above underflow and the rotation floor as possible (LAPACK's RMAX)
+    int e, ln;
+    std::frexp(amax, &e);
+    std::frexp(S(n), &ln);
+    int t = (std::numeric_limits<S>::max_exponent - 2) / 2 - ln;
+    S scl = std::ldexp(S(1), t - e);
+
+    S res_t = 0, diag_t = 0;
+    if(active)
+    {
+        for(rocblas_int i = tid; i < n; i += dimx)
+        {
+            for(rocblas_int j = 0; j < n; j++)
+            {
+                Acpy[i + j * n] = scl * Acpy[i + j * n];
+                if(j < i)
+                    res_t += 2 * std::norm(Acpy[i + j * n]);
+            }
+            diag_t += std::norm(Acpy[i + i * n]);
+        }
+        sh[tid] = res_t;
+    }
+    __syncthreads();
+    res = 0;
+    for(rocblas_int i = 0; i < dimx; i++)
+        res += sh[i];
+    __syncthreads();
+
+    if(active)
+        sh[tid] = diag_t;
+    __syncthreads();
+    diag = 0;
+    for(rocblas_int i = 0; i < dimx; i++)
+        diag += sh[i];
+    __syncthreads();
+
+    return scl;
+}
+
+/** SYEVJ_TOLERANCE returns the convergence tolerance (res + diag) * abstol^2, or NaN, which
+    fails every convergence test, when res + diag is not finite (an Inf entry, or a NaN). **/
+template <typename S>
+__device__ S syevj_tolerance(const S res, const S diag, const S abstol)
+{
+    S norm2 = res + diag;
+    return std::isfinite(norm2) ? norm2 * abstol * abstol : std::numeric_limits<S>::quiet_NaN();
+}
+
 /** SYEVJ_SMALL_KERNEL/RUN_SYEVJ applies the Jacobi eigenvalue algorithm to matrices of size
     n <= SYEVJ_BLOCKED_SWITCH. For each off-diagonal element A[i,j], a Jacobi rotation J is
     calculated so that (J'AJ)[i,j] = 0. J only affects rows i and j, and J' only affects
@@ -177,7 +265,9 @@ __device__ void run_syevj(const rocblas_int dimx,
     // -----------------------------------------------------------------------------
     __syncthreads();
 
-    S tolerance = (local_res + local_diag) * abstol * abstol;
+    S scl = syevj_scale_on_overflow(tix, dimx, tiy == 0, n, Acpy, cosines_res, local_res, local_diag);
+
+    S tolerance = syevj_tolerance(local_res, local_diag, abstol);
     S small_num = get_safemin<S>() / eps;
 
     // execute sweeps
@@ -341,18 +431,18 @@ __device__ void run_syevj(const rocblas_int dimx,
     {
         if(tix == 0)
         {
-            *residual = sqrt(local_res);
+            *residual = sqrt(local_res) / scl;
             *n_sweeps = sweeps;
 
-            // 1 when the cap ended the loop or the residual is NaN or Inf, as on the blocked path;
-            // callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
+            // 1 when the cap ended the loop, the residual is NaN or Inf, or the norm is not finite
+            // (NaN tolerance); STEDCJ passes nullptr for its info
             if(info)
                 *info = (std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
         }
 
         // update W
         for(i = tix; i < n; i += dimx)
-            W[i] = std::real(Acpy[i + i * n]);
+            W[i] = std::real(Acpy[i + i * n]) / scl;
     }
     __syncthreads();
 
@@ -466,7 +556,8 @@ ROCSOLVER_KERNEL void __launch_bounds__(SYEVJ_BDIM) syevj_small_kernel(const roc
 /*****************************************************************************/
 
 /** SYEVJ_INIT copies A to Acpy, calculates the residual norm of the matrix, and
-    initializes the top/bottom pairs.
+    initializes the top/bottom pairs. If the norm overflows, Acpy is scaled and the scale
+    is stored in scales for SYEVJ_UNSCALE.
 
     Call this kernel with batch_count groups in y, and any number of threads in x. **/
 template <typename T, typename S, typename U>
@@ -482,6 +573,7 @@ ROCSOLVER_KERNEL void syevj_init(const rocblas_evect evect,
                                  S* residual,
                                  T* AcpyA,
                                  S* norms,
+                                 S* scales,
                                  rocblas_int* top,
                                  rocblas_int* bottom,
                                  rocblas_int* completed)
@@ -565,15 +657,22 @@ ROCSOLVER_KERNEL void syevj_init(const rocblas_evect evect,
     sh_diag[tid] = local_diag;
     __syncthreads();
 
+    // every thread sums, in the same order, so the overflow test below is workgroup-uniform
+    local_res = sh_res[0];
+    local_diag = sh_diag[0];
+    for(i = 1; i < std::min(n, dimx); i++)
+    {
+        local_res += sh_res[i];
+        local_diag += sh_diag[i];
+    }
+    __syncthreads();
+
+    S scl = syevj_scale_on_overflow(tid, dimx, true, n, Acpy, sh_res, local_res, local_diag);
+
     if(tid == 0)
     {
-        for(i = 1; i < std::min(n, dimx); i++)
-        {
-            local_res += sh_res[i];
-            local_diag += sh_diag[i];
-        }
-
-        norms[bid] = (local_res + local_diag) * abstol * abstol;
+        scales[bid] = scl;
+        norms[bid] = syevj_tolerance(local_res, local_diag, abstol);
         residual[bid] = local_res;
         if(local_res < norms[bid])
         {
@@ -2134,6 +2233,26 @@ ROCSOLVER_KERNEL void syevj_finalize(const rocblas_esort esort,
     }
 }
 
+/** SYEVJ_UNSCALE divides the scale that SYEVJ_INIT applied to an overflowing matrix back out
+    of its eigenvalues and residual, after SYEVJ_FINALIZE (a positive scale keeps the order).
+
+    Call this kernel with batch_count groups in y, and any number of threads in x. **/
+template <typename S>
+ROCSOLVER_KERNEL void
+    syevj_unscale(const rocblas_int n, S* residual, S* WW, const rocblas_stride strideW, const S* scales)
+{
+    rocblas_int bid = hipBlockIdx_y;
+    S scl = scales[bid];
+    if(scl == S(1))
+        return;
+
+    S* W = WW + bid * strideW;
+    for(rocblas_int i = hipThreadIdx_x; i < n; i += hipBlockDim_x)
+        W[i] = W[i] / scl;
+    if(hipThreadIdx_x == 0)
+        residual[bid] = residual[bid] / scl;
+}
+
 /****** Template function, workspace size and argument validation **********/
 /***************************************************************************/
 
@@ -2190,8 +2309,8 @@ void rocsolver_syevj_heevj_getMemorySize(const rocblas_evect evect,
         *size_J = sizeof(T) * half_blocks * 4 * nb_max * nb_max * batch_count;
     }
 
-    // size of temporary workspace to store the full matrix norm
-    *size_norms = sizeof(S) * batch_count;
+    // size of temporary workspace to store the tolerance and the overflow scale of each matrix
+    *size_norms = 2 * sizeof(S) * batch_count;
 
     // size of arrays for temporary top/bottom pairs
     *size_top = sizeof(rocblas_int) * half_blocks * batch_count;
@@ -2420,7 +2539,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         // initialize top/bottom pairs (if applicable)
         ROCSOLVER_LAUNCH_KERNEL(syevj_init<T>, grid, threads, lmemsizeInit, stream, evect, uplo,
                                 half_blocks, n, A, shiftA, lda, strideA, atol, residual, Acpy,
-                                norms, top, bottom, completed);
+                                norms, norms + batch_count, top, bottom, completed);
 
         while(h_sweeps < max_sweeps)
         {
@@ -2579,6 +2698,8 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         ROCSOLVER_LAUNCH_KERNEL(syevj_finalize<T>, grid, threads, 0, stream, esort, evect, n, A,
                                 shiftA, lda, strideA, residual, max_sweeps, n_sweeps, W, strideW,
                                 info, Acpy, completed);
+        ROCSOLVER_LAUNCH_KERNEL(syevj_unscale<S>, grid, threads, 0, stream, n, residual, W, strideW,
+                                norms + batch_count);
     }
 
     return rocblas_status_success;
