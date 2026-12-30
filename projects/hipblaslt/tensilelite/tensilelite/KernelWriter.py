@@ -646,6 +646,8 @@ class StateValues:
   subtileOverflowIsFatal: bool           = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
+  # SrdC is set up at the head of the beta != 0 store tree, not with SrdD (cSrdSetupInBetaPath).
+  subtileCSrdInBetaPath: bool            = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
   # attached dynamically, so a misspelled name is an AttributeError instead of a
   # silent fall back to the default. All default to the "not weaving" value, so

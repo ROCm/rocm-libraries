@@ -20287,6 +20287,32 @@ class KernelWriterAssembly(KernelWriter):
 
     return module
 
+  def cSrdSetupInBetaPath(self, kernel):
+    """Whether SrdC is set up by the beta != 0 store tree instead of next to SrdD.
+
+    Only that tree reads C. Limited to data-parallel persistent subtile kernels, which have no
+    workspace, partials or GSU store that addresses C and never reclaim AddressC, the base the
+    deferred set-up still reads.
+    """
+    return bool(
+      kernel.get("UseSubtileImpl")
+      and kernel["BufferStore"]
+      and kernel["ProblemType"]["UseBeta"]
+      and isPersistentDataParallel(kernel)
+      and kernel["GlobalSplitU"] == 0
+      and kernel["AdaptiveGemm"] == 0
+      and not self.states.doShadowInit
+      and not self.states.postLoopStoreInNll
+      and not self.states.useGateResidual
+      and self.db["CheckStoreC"] < 0)
+
+  def cSrdInitInBetaPath(self, kernel):
+    """The SrdC set-up that cSrdSetupInBetaPath moved out of the common store init."""
+    module = Module("SubtileCSrdInit")
+    module.add(self.allocPostLoopSrd("C", kernel))
+    module.add(self.computeStoreSrdStart(kernel, ["C"], noMultipleBuffer=True))
+    return module
+
   @_logical_region_method("globalWriteWorkGroupInit")
   def globalWriteWorkGroupInit(self, kernel, skipUndefine=False, channels=None, labelSuffix="", noMultipleBuffer=False):
     # PLSIN emits this store-init twice: an early copy hoisted into the fused
@@ -20331,8 +20357,12 @@ class KernelWriterAssembly(KernelWriter):
       return module
 
     if kernel["BufferStore"]:
+      # Recorded here so the beta tree emits the same decision instead of re-evaluating the predicate.
+      cInBetaPath = self.cSrdSetupInBetaPath(kernel)
+      self.states.subtileCSrdInBetaPath = cInBetaPath
       module.add(self.allocPostLoopSrd("D", kernel))
-      module.add(self.allocPostLoopSrd("C", kernel))
+      if not cInBetaPath:
+        module.add(self.allocPostLoopSrd("C", kernel))
       self.sgprBpeList = ["GSULog2BpeC", "GSULog2BpeD"] if kernel["GlobalSplitU"] != 0 else []
 
       # Set BPE based on reduction algorithm
@@ -20370,7 +20400,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(bpeDoneLabel)
         self.sgprBpeList = [sgprLog2BpeC, sgprLog2BpeD]
 
-      module.add(self.computeStoreSrdStart(kernel, ["C", "D"], sgprBpeList=self.sgprBpeList))
+      module.add(self.computeStoreSrdStart(kernel, ["D"] if cInBetaPath else ["C", "D"], sgprBpeList=self.sgprBpeList))
       if not skipUndefine:
         if kernel["GlobalSplitU"] != 0:
           module.add(self.undefineSgpr("GSULog2BpeC"))
@@ -22434,6 +22464,10 @@ class KernelWriterAssembly(KernelWriter):
           checkIsFactorDimZero = betaModule.add(self.checkIsFactorDimZero(kernel, tmpSgprInfo, \
             writeLabels[beta][factorDims[1]][globalWriteMode]["Label"], isLongBranch=isLongBranch), pos=0)
           currentInstLength += countInstruction(checkIsFactorDimZero)
+
+      if beta and self.states.subtileCSrdInBetaPath:
+        cSrdInit = betaModule.add(self.cSrdInitInBetaPath(kernel), pos=0)
+        currentInstLength += countInstruction(cSrdInit)
 
       # Beta label
       betaModule.add(writeLabels[beta][globalWriteMode]["Label"], pos=0)
