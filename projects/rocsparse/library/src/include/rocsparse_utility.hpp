@@ -36,6 +36,9 @@
 #include "rocsparse_singularity.hpp"
 namespace rocsparse
 {
+    // Neither align_size overload checks for overflow. When the size is derived from user
+    // dimensions, use aligned_byte_count (for align_size<T>) or check_align_for_overflow
+    // (for align_size<VALUE>) from rocsparse_checked_size.hpp.
     template <typename T>
     inline size_t align_size(size_t size)
     {

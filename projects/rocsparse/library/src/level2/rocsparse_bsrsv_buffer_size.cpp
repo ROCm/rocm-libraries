@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,7 @@
 
 #include "internal/level2/rocsparse_bsrsv.h"
 #include "rocsparse_bsrsv.hpp"
+#include "rocsparse_checked_size.hpp"
 #include "rocsparse_csrsv.hpp"
 #include "rocsparse_templates.hpp"
 #include "rocsparse_utility.hpp"
@@ -119,7 +120,15 @@ namespace rocsparse
             /* Remove additional CSR buffer */
             *buffer_size -= ((sizeof(T) * nnzb - 1) / 256 + 1) * 256;
             /* Add BSR buffer instead */
-            *buffer_size += ((sizeof(T) * nnzb * block_dim * block_dim - 1) / 256 + 1) * 256;
+            int64_t bsr_block_elements{};
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::mul_count(block_dim, block_dim, bsr_block_elements));
+            int64_t bsr_elements{};
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(nnzb, bsr_block_elements, bsr_elements));
+            size_t bsr_bytes{};
+            RETURN_IF_ROCSPARSE_ERROR(
+                rocsparse::aligned_byte_count(bsr_elements, sizeof(T), bsr_bytes));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(*buffer_size, bsr_bytes));
         }
 
         return rocsparse_status_success;

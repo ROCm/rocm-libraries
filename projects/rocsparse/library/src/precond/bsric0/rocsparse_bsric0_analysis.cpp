@@ -22,6 +22,7 @@
  *
  * ************************************************************************ */
 
+#include "../level2/rocsparse_csrsv.hpp"
 #include "rocsparse_assign_async.hpp"
 #include "rocsparse_bsric0.hpp"
 #include "rocsparse_utility.hpp"
@@ -86,6 +87,9 @@ rocsparse_status rocsparse::bsric0_analysis(rocsparse_handle          handle,
         break;
     }
     }
+
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsv_analysis_check_size(handle, rocsparse_operation_none, A));
 
     if(bsric0_info == nullptr)
     {

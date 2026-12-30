@@ -84,6 +84,8 @@ rocsparse_status rocsparse::csrsm_analysis(rocsparse_handle            handle,
         }
     }
 
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_check_size(handle, op_A, A));
+
     if(csrsm_info == nullptr)
     {
         csrsm_info      = new _rocsparse_csrsm_info();
