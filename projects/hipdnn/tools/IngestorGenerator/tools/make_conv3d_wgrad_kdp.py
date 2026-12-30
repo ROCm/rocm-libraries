@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: MIT
 """Write the 3-D dense wgrad KDPs of the gfx950 wgrad AOT engine.
 
-The catalog is ``LABELS`` of rocKE's ``builders/common/convolution_wgrad_3d.py``. Two
+The catalog is ``LABELS`` of rocKE's ``builders/common/convolution_wgrad_3d.py``. Three
 descriptor files go into the bundle's root (small, kept in git):
 ``<bundle>_3d_single.kdp.json`` (one launch storing dW) and ``<bundle>_3d_fold.kdp.json``
-(the gradient kernel and the two slab folds). Every metadata field the engine's matcher
+(the gradient kernel and the two slab folds), whose ``EVEN_LABELS`` have a file of their
+own, ``<bundle>_3d_fold_even.kdp.json``. Every metadata field the engine's matcher
 does not read is a ranking feature: the KMD default, or the label's knob of that name.
 
     python tools/make_conv3d_wgrad_kdp.py --rocke "$ROCKE" \\
@@ -50,7 +51,7 @@ def main() -> None:
     )["kernelDescriptors"][0]["metadata"]
     names = [f["name"] for f in kmd["fields"]]
     spec_fields = [f.name for f in dataclasses.fields(w3.Gfx950Conv3dWgradAotSpec)]
-    packs: dict[str, list] = {"single": [], "fold": []}
+    packs: dict[str, list] = {"single": [], "fold": [], "fold_even": []}
     for ordinal, label in enumerate(w3.LABELS, 1):
         spec = w3.Gfx950Conv3dWgradAotSpec(label)
         ok, why = w3.supports_gfx950_conv3d_wgrad_aot(spec)
@@ -99,6 +100,8 @@ def main() -> None:
                 "fold2": launch(f"{BUILDER}_fold2"),
                 "fold8": launch(f"{BUILDER}_fold8"),
             }
+        if label in w3.EVEN_LABELS:
+            kind = "fold_even"
         packs[kind].append({**kernel, "metadata": metadata, "priority": 0})
     for kind, kernels in packs.items():
         name = f"hipkernel:{bundle.name}_3d_{kind}"
@@ -108,7 +111,9 @@ def main() -> None:
             "name": name,
             "matchers": [matcher],
             "engine": engine,
-            "dispatch": load(f"{bundle.name}_3d_{kind}.udd.json")["id"],
+            "dispatch": load(f"{bundle.name}_3d_{kind.removesuffix('_even')}.udd.json")[
+                "id"
+            ],
             "provenance": {
                 "specialization_contract": {
                     "schema_version": 1,

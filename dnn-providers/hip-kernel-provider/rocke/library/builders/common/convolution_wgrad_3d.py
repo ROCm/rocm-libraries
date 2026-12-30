@@ -55,7 +55,23 @@ _KNOBS = (
     "dw16=true-one_split=true-prefetch=2-q_groups=4-row_tail=true-row_unroll=0-rows_per_seg=0-target_blocks=256-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
     "prefetch=2-row_unroll=0-rows_per_seg=21-seg_tail=true-slab=true-target_blocks=1024-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
 )
-LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS)
+#: Slab instances whose short row segments and split counts fill every round of the grid
+#: (packed apart, ``_3d_fold_even``).
+_EVEN_KNOBS = (
+    # 96 output channels: a 96 x 32 channel tile. Then its form for long reductions, which
+    # flushes the accumulators into the slab in turn.
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=0-rows_per_seg=30-seg_tail=true-slab=true-target_blocks=252-unfold_n=1-wave_c16=1-wave_k16=3-waves_c=2-waves_k=2",
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=66-seg_tail=true-sf_rot=1-slab=true-target_blocks=252-unfold_n=1-wave_c16=1-wave_k16=3-waves_c=2-waves_k=2",
+    # 192 and more channels, large images.
+    "cw=true-pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=18-seg_tail=true-slab=true-target_blocks=256-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=2",
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=54-seg_tail=true-slab=true-target_blocks=216-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=2",
+    # The same, small images.
+    "pingpong=true-pp_tight=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=18-seg_tail=true-slab=true-target_blocks=216-unfold_n=1-wave_c16=2-wave_k16=2-waves_c=2-waves_k=1",
+    "pingpong=true-pp_tight=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=36-seg_tail=true-slab=true-target_blocks=216-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=1",
+)
+LABELS = tuple(LABEL_PREFIX + k + LABEL_SUFFIX for k in _KNOBS + _EVEN_KNOBS)
+#: The labels of the ``_3d_fold_even`` descriptor file.
+EVEN_LABELS = LABELS[len(_KNOBS) :]
 
 
 @dataclass(frozen=True)

@@ -47,11 +47,20 @@ PLANS = {
     (4, 322, 96, 3): [None] * 6 + [(9, 114)] + [None] * 3,
 }
 
+# The slab instances of EVEN_LABELS.
+EVEN_PLANS = {
+    (4, 162, 192, 192): [(36, 7), (36, 7), (27, 9), (27, 8), (54, 4), (54, 4)],
+    (8, 322, 96, 96): [(9, 28), (9, 28), (12, 16), (12, 18), (18, 12), (18, 12)],
+    (1, 42, 384, 384): [(144, 2), (144, 1), (108, 2), (108, 2), (216, 1), (216, 1)],
+    (1, 42, 16, 384): [(12, 2), (12, 1), None, None, None, None],
+    (4, 322, 96, 3): [None, None, None, None, None, None],
+}
+
 
 @pytest.mark.parametrize("shape", list(PLANS))
 def test_launch_plan(shape):
     n, hw, c, k = shape
-    for label, want in zip(w3.LABELS, PLANS[shape], strict=True):
+    for label, want in zip(w3.LABELS, PLANS[shape] + EVEN_PLANS[shape], strict=True):
         spec = dataclasses.replace(
             w3.Gfx950Conv3dWgradAotSpec(label).tiled_spec(),
             problem=_problem(n, hw, c, k),
@@ -79,6 +88,8 @@ def test_kd_is_a_plane_factor_of_the_grid():
         {"kd": 3, "problem": dataclasses.replace(_problem(), groups=2)},
         {"kpk": True, "kpad": True, "waves_k": 1, "wave_k16": 1},
         {"kd": 3, "kpk": True},
+        {"wave_k16": 3, "q_groups": 4, "waves_k": 1},
+        {"wave_k16": 3, "wave_c16": 3},
     ],
 )
 def test_refusals(knobs):
@@ -99,7 +110,7 @@ def test_catalog_builds_and_refuses_foreign_labels(monkeypatch):
         if spec.is_slab:
             symbols.add(w3.build_gfx950_conv3d_wgrad_aot_fold2(spec).name)
             symbols.add(w3.build_gfx950_conv3d_wgrad_aot_fold8(spec).name)
-    assert len(symbols) == 4 + 3 * 6
+    assert len(symbols) == 4 + 3 * (6 + len(w3.EVEN_LABELS))
     for bad in (
         w3.LABELS[0].replace("kd", "x").replace("bf16", "fp16"),
         w3.LABELS[0].replace("prefetch=2", "prefetch=2-kd=3"),
@@ -115,3 +126,13 @@ def test_2d_kernel_unchanged_by_the_default():
     assert "kd" not in spec.kernel_name()
     ir = print_ir(build_direct_wgrad_tiled(spec))
     assert "p_Do" not in ir
+
+
+def test_48_channel_wave_tile_stages_power_of_two_rows():
+    spec = DirectWgradTiledSpec(
+        problem=_problem(c=96, k=96), wave_k16=3, wave_c16=1, waves_k=2, waves_c=2
+    )
+    assert is_valid_wgrad_tiled_spec(spec) == (True, "ok")
+    assert (spec.block_k, spec.block_c) == (96, 32)
+    # 32 columns x 16 chunks (12 of them the tile's), over 4 waves of 64 lanes.
+    assert spec.dma_instrs()[0] == 2

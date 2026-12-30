@@ -50,7 +50,19 @@ const std::vector<std::string> KNOBS{
     "-rows_per_seg=0-target_blocks=256-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1"
     "-waves_k=1",
     "prefetch=2-row_unroll=0-rows_per_seg=21-seg_tail=true-slab=true-target_blocks=1024"
-    "-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1"};
+    "-unfold_n=2-wave_c16=1-wave_k16=1-waves_c=1-waves_k=1",
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=0-rows_per_seg=30-seg_tail=true-"
+    "slab=true-target_blocks=252-unfold_n=1-wave_c16=1-wave_k16=3-waves_c=2-waves_k=2",
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=66-seg_tail=true-"
+    "sf_rot=1-slab=true-target_blocks=252-unfold_n=1-wave_c16=1-wave_k16=3-waves_c=2-waves_k=2",
+    "cw=true-pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=18-seg_"
+    "tail=true-slab=true-target_blocks=256-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=2",
+    "pingpong=true-pp_sched=true-prefetch=2-q_groups=2-row_unroll=6-rows_per_seg=54-seg_tail=true-"
+    "slab=true-target_blocks=216-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=2",
+    "pingpong=true-pp_tight=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=18-seg_tail=true-"
+    "slab=true-target_blocks=216-unfold_n=1-wave_c16=2-wave_k16=2-waves_c=2-waves_k=1",
+    "pingpong=true-pp_tight=true-prefetch=2-q_groups=4-row_unroll=0-rows_per_seg=36-seg_tail=true-"
+    "slab=true-target_blocks=216-unfold_n=2-wave_c16=2-wave_k16=2-waves_c=2-waves_k=1"};
 
 std::string label(const std::string& knobs)
 {
@@ -77,9 +89,39 @@ TEST(TestConv3dWgradGeometry, PlansMatchRocke)
     const auto at = [](int64_t tiles, int64_t splits) { return Launch({tiles, splits}); };
     const std::vector<std::pair<conv_aot::Problem3d, std::vector<Launch>>> cases{
         {problem(1, 4, 162, 192, 192),
-         {at(54, 4), at(54, 9), at(27, 9), none, none, at(54, 18), none, none, none, none}},
+         {at(54, 4),
+          at(54, 9),
+          at(27, 9),
+          none,
+          none,
+          at(54, 18),
+          none,
+          none,
+          none,
+          none,
+          at(36, 7),
+          at(36, 7),
+          at(27, 9),
+          at(27, 8),
+          at(54, 4),
+          at(54, 4)}},
         {problem(2, 4, 322, 96, 96),
-         {none, none, at(12, 21), none, none, none, none, none, none, none}},
+         {none,
+          none,
+          at(12, 21),
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          at(9, 28),
+          none,
+          none,
+          none,
+          none}},
         {problem(1, 1, 42, 384, 384),
          {at(216, 1),
           at(216, 1),
@@ -90,7 +132,13 @@ TEST(TestConv3dWgradGeometry, PlansMatchRocke)
           none,
           none,
           none,
-          none}},
+          none,
+          at(144, 2),
+          at(144, 1),
+          at(108, 2),
+          at(108, 2),
+          at(216, 1),
+          at(216, 1)}},
         {problem(1, 1, 42, 16, 384),
          {none,
           none,
@@ -101,9 +149,30 @@ TEST(TestConv3dWgradGeometry, PlansMatchRocke)
           none,
           at(72, 1),
           at(72, 1),
-          at(72, 6)}},
+          at(72, 6),
+          at(12, 2),
+          at(12, 1),
+          none,
+          none,
+          none,
+          none}},
         {problem(1, 4, 322, 96, 3),
-         {none, none, none, none, none, none, at(9, 114), none, none, none}}};
+         {none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          at(9, 114),
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          none,
+          none}}};
     for(const auto& [p, launches] : cases)
     {
         ASSERT_EQ(launches.size(), KNOBS.size());
